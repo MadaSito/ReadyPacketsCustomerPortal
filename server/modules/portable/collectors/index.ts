@@ -18,6 +18,7 @@ const actor = (role: string) => ({
   kind: (role === "admin" || role === "staff" || role === "customer" ? role : "system") as UserRole | "system",
   publicId: null,
 });
+const badPhaseEvidence = () => validation("PORTABLE_SOURCE_PHASE_INVALID", "The selected orders have inconsistent source phase evidence.");
 
 /** Trash state as the source row holds it (orders and customers ports, increment 09). */
 interface SourceTrash { trashedAt: Date; batchId: string | null; reason: string | null; purgeStartedAt: Date | null; purgedAt: Date | null }
@@ -63,8 +64,9 @@ export async function collectAndWriteExport(
   // selected exports read live rows only through the owners' gates.
   const all = selection.kind === "all";
   const snapshot = await deps.db.transaction(async (tx) => {
-    const orders = new Map<number, { order: PortableOrder; ownerPublicId: string; tombstone: boolean }>();
+    const orders = new Map<number, { order: PortableOrder; record: RecordOf<"orders">; ownerPublicId: string; tombstone: boolean }>();
     const customerPublicIds = new Set<string>();
+    const exportedCustomerIds = new Set<string>();
     let rootCustomerIds: number[] | undefined;
     let rootOrderIds: number[] | undefined;
     if (selection.kind === "customers") {
@@ -100,7 +102,8 @@ export async function collectAndWriteExport(
     let cursor: number | undefined;
     do {
       const { items, nextAfter } = await deps.services.orders.portableOrders(tx, {
-        after: cursor, limit: ORDERS_PAGE, customerIds: rootCustomerIds, ...(groupRootIds ? { groupRootIds } : {}),
+        after: cursor, limit: ORDERS_PAGE, customerIds: rootCustomerIds, includePhaseAcknowledgements: true,
+        ...(groupRootIds ? { groupRootIds } : {}),
         ...(all ? { includeTrashed: true } : {}),
       });
       for (const order of items) {
@@ -115,8 +118,7 @@ export async function collectAndWriteExport(
         customerPublicIds.add(ownerPublicId);
         const trash = portableTrash(order.trash);
         const tombstone = Boolean(trash?.purgedAt);
-        orders.set(order.id, { order, ownerPublicId, tombstone });
-        emit("orders", {
+        const record: RecordOf<"orders"> = {
           publicId: order.publicId, customerPublicId: ownerPublicId, orderNumber: order.reference,
           // Omitted for a root so packages without groups stay readable by increment 07 installations.
           ...(order.groupRootPublicId ? { groupRootOrderPublicId: order.groupRootPublicId } : {}),
@@ -135,7 +137,9 @@ export async function collectAndWriteExport(
           },
           // Omitted for a live order so packages stay readable by increment 07 and 08 installations.
           ...(trash ? { trash } : {}),
-        });
+        };
+        orders.set(order.id, { order, record, ownerPublicId, tombstone });
+        emit("orders", record);
         // A tombstone holds only what a tombstone keeps: no lines, history or files.
         if (tombstone) continue;
         for (const [position, item] of order.lineItems.entries()) emit("order-items", {
@@ -178,6 +182,7 @@ export async function collectAndWriteExport(
             });
             continue;
           }
+          exportedCustomerIds.add(item.publicId);
           const billing = await deps.services.billingProfile.getForUserInTx(tx, item.userId);
           // Stored name parts travel as parts; otherwise the display name keeps its legacy place (preferredName).
           const parts = item.firstName && item.lastName
@@ -208,6 +213,77 @@ export async function collectAndWriteExport(
 
     const files: PortableStoredFile[] = [];
     const orderIds = [...orders.entries()].filter(([, entry]) => !entry.tombstone).map(([id]) => id);
+    const emittedPolicyVersions = new Set<string>();
+    let phaseEvidenceRead = 0;
+    for (let batch = 0; batch < orderIds.length; batch += ORDERS_PAGE) {
+      const selected = orderIds.slice(batch, batch + ORDERS_PAGE);
+      const evidenceByAcceptance = new Map<string, Awaited<ReturnType<typeof deps.services.compliance.portablePhasePolicyEvidenceInTx>>["items"][number]>();
+      let after: number | undefined;
+      do {
+        const page = await deps.services.compliance.portablePhasePolicyEvidenceInTx(tx, selected, after, 100);
+        phaseEvidenceRead += page.items.length;
+        if (phaseEvidenceRead > TRANSFER_MAX_RECORDS) {
+          throw validation("PORTABLE_EXPORT_LIMIT", "The selected orders have too much phase evidence. Make a smaller selection.");
+        }
+        for (const item of page.items) {
+          const origin = orders.get(item.orderId);
+          if (!origin || origin.tombstone || origin.order.publicId !== item.orderPublicId) throw badPhaseEvidence();
+          if (origin.order.workflowVersionId !== item.workflowVersionId) continue;
+          evidenceByAcceptance.set(item.publicId, item);
+          if (item.customerPublicId === null || !exportedCustomerIds.has(item.customerPublicId)) continue;
+          if (!emittedPolicyVersions.has(item.policyVersion.publicId)) {
+            emit("policy-versions", item.policyVersion);
+            emittedPolicyVersions.add(item.policyVersion.publicId);
+          }
+          emit("policy-acceptances", {
+            publicId: item.publicId,
+            orderPublicId: item.orderPublicId,
+            stageKey: item.stageKey,
+            policyVersionPublicId: item.policyVersion.publicId,
+            customerPublicId: item.customerPublicId,
+            method: item.method,
+            acceptedAt: item.acceptedAt.toISOString(),
+            evidenceNote: null,
+          });
+        }
+        if (page.nextAfter !== null && page.nextAfter <= (after ?? 0)) throw new CustodyError();
+        after = page.nextAfter ?? undefined;
+      } while (after !== undefined);
+
+      for (const id of selected) {
+        const { order, record } = orders.get(id)!;
+        const snapshots: NonNullable<RecordOf<"orders">["phaseAcknowledgements"]> = [];
+        for (const ack of order.phaseAcknowledgements ?? []) {
+          if (!ack.ackAt || !["message", "policy", "both"].includes(ack.ackSource)) throw badPhaseEvidence();
+          if (ack.ackPolicyAcceptancePublicId === null) {
+            if (!ack.noteAccepted || ack.ackSource === "policy" || ack.ackPolicyVersion !== null) throw badPhaseEvidence();
+            snapshots.push({ stageKey: ack.stageKey, source: "message", acceptedAt: ack.ackAt.toISOString() });
+            continue;
+          }
+          const item = evidenceByAcceptance.get(ack.ackPolicyAcceptancePublicId);
+          if (!item || item.orderId !== id || item.stageKey !== ack.stageKey || ack.ackPolicyVersion === null ||
+            item.policyVersion.version !== String(ack.ackPolicyVersion) ||
+            ack.ackSource === "message" || (ack.noteAccepted && ack.ackSource === "policy")) throw badPhaseEvidence();
+          snapshots.push({
+            stageKey: ack.stageKey, source: ack.noteAccepted ? "both" : "policy", acceptedAt: item.acceptedAt.toISOString(),
+            policy: {
+              documentPublicId: item.policyDocumentPublicId,
+              title: item.policyVersion.title,
+              versionNumber: ack.ackPolicyVersion,
+              acceptancePublicId: item.publicId,
+            },
+          });
+        }
+        if (snapshots.length) {
+          const before = Buffer.byteLength(JSON.stringify(record));
+          record.phaseAcknowledgements = snapshots;
+          metadata += Buffer.byteLength(JSON.stringify(record)) - before;
+          if (metadata > MAX_METADATA) {
+            throw validation("PORTABLE_EXPORT_LIMIT", "The selected records exceed the transfer limit. Make a smaller selection.");
+          }
+        }
+      }
+    }
     for (let batch = 0; batch < orderIds.length; batch += 250) {
       let after: string | undefined;
       do {
@@ -260,14 +336,14 @@ export async function collectAndWriteExport(
         { category: "provider-runtime", reason: "Provider and workflow execution state are outside business transfer." },
         { category: "file-history", reason: "Only active current file versions are included in this export." },
         { category: "internal-order-notes", reason: "Internal order comments, access grants, and order task notes and waivers are not exported." },
-        { category: "historical-evidence", reason: "Engagement, billing (invoices, payments and payment attempts including their booking source, payment receipts and receipt refund notes) and compliance collectors do not contribute to this export." },
+        { category: "historical-evidence", reason: "Engagement, billing and general compliance history are excluded. Order phase policy evidence is limited to acceptance and policy version metadata." },
         { category: "promotions", reason: "Promotion codes, batches and redemptions are live installation configuration and redeemable secrets; orders carry only the promo amount and label." },
         { category: "cart-upsell-offers", reason: "Cart upsell offers are installation sales configuration, not customer business records." },
         { category: "security-operations", reason: "Security incidents, their timelines and correlation state are installation security operations, not business records." },
         { category: "policy-notices", reason: "Policy notice and enforcement preferences, notices, recipients and actions are installation compliance operations." },
         { category: "report-definitions", reason: "Saved report definitions and the report run log are installation configuration and operational records." },
         { category: "ephemeral-access", reason: "ZIP archives, archive download tickets and audio playback grants are short-lived access artefacts." },
-        { category: "phase-workspace", reason: "Phase questions, answers, administrator tasks, phase progress, phase runs and completion jobs, and derived order progress, attention and payment state, are workflow runtime." },
+        { category: "phase-workspace", reason: "Phase questions, answers, administrator tasks, live phase progress, phase runs, completion jobs and derived state are excluded. Phase acknowledgement snapshots are inert historical metadata." },
         { category: "trash-operations", reason: "Trash purge run records are installation operations; trash state travels on orders and customers." },
         { category: "operational-diagnostics", reason: "Operational alerts and rejected payment webhook diagnostics are installation operations." },
         { category: "installation-configuration", reason: "SSO role mappings and SAML certificates, the order status catalogue, managed storage file sync and automations are installation configuration." },

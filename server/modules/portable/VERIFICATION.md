@@ -1,6 +1,6 @@
 # Portable transfer verification
 
-This is a business-record transfer, not a full installation backup or a legacy migration acceptance report. The portal export surface currently covers customer profiles, orders, order lines, order-status history and current active order files. The manifest records collector exclusions.
+This is a business-record transfer, not a full installation backup or a legacy migration acceptance report. The portal export surface covers customer profiles, orders, order lines, order-status history, current active order files and selected phase acknowledgement metadata. The manifest records collector exclusions.
 
 ## Reproduce
 
@@ -36,7 +36,7 @@ scripts/dev/lint.sh server/modules/portable client/src/features/portable
 
 ## Release limits and proposed decisions
 
-- **Historical modules**: This portal export does not collect engagement, support, billing, or compliance evidence; permissions/grants, internal notes and historical file revisions are excluded. When verified input contains historical evidence, inactive file versions, or optional unknown extensions, retain them inert rather than inserting live module rows or replaying side effects. Decide which historical evidence must be portable and which parts may be shown to authorized target users.
+- **Historical modules**: This portal export does not collect engagement, support, billing or general compliance evidence. Only phase-scoped policy acceptance metadata is collected. Permissions/grants, internal notes and historical file revisions are excluded. When verified input contains historical evidence, inactive file versions, or optional unknown extensions, retain them inert rather than inserting live module rows or replaying side effects.
 - **Custody and retention**: Local encrypted escrow survives request completion. The independent reader and file classifier use private plaintext spools/staging; an interrupted process can leave staging bytes. Provision encrypted, access-restricted volumes with space limits. Adopt an audited import retention and reviewed garbage-collection policy for quarantined input, escrow, prepared objects and orphaned workspaces before unattended operation.
 - **Conflicts**: No auto-link on email and no overwrite. Existing immutable mappings may link the same reserved package and record digest. Source order references may be remapped by Orders with provenance retained. Explicit skips, external-target matches, and a UI to resolve conflicts are not implemented. Do not treat same-package retries as permission to modify previously imported rows.
 - **Recovery**: The worker safe-retry contract is bounded by Jobs attempt limits and current approver authority. If attempts are exhausted or authorization/audit is unavailable, inspect the Job Console and oldest durable import checkpoint; the transfer can remain at its last checkpoint. No automatic rollback of committed rows, reservation clearance or unattended resume across expired approval. Decide how operators reauthorize or resolve held work without bypassing immutable receipts.
@@ -75,3 +75,10 @@ scripts/dev/lint.sh server/modules/portable client/src/features/portable
   - The purge participant running through the real trash coordinator; it was called directly here.
   - Imports of the same package that are still executing (they make the purge fail by design).
   - Kept financial records that reference a tombstone: billing evidence does not travel in this export, so the case does not arise yet.
+
+## Increment 10
+
+- **Two isolated MySQL installations (`portable.test.ts`, 15 cases):** Phase acknowledgement snapshots round-trip for note, policy and both. The policy snapshot uses the original acceptance time even when the phase's latest submit reused it. Selected order export retains a grantee's opaque acceptance ID without adding their profile or misattributing the acceptance to the owner. It excludes policy text, typed signatures, source addresses and user agents.
+- **Import and reconciliation:** The phase policy version and acceptance are sealed historical holds. The order stays read-only; no target phase progress, policy document or live consent row is created. The order status catalogue retains its target colour. The sealed evidence belongs to the order for purge purposes. The direct compliance import rejects a `stageKey` acceptance instead of writing it.
+- **Compatibility and field validation:** Existing archives still import. The portable round-trip tests verify exact invalid-field paths, the golden schema/fixture tests check the unchanged older shape, and legacy tests cover v1/v2 adapters. Required general compliance remains refused.
+- **Scope of verification:** The MySQL fixtures build from current Drizzle definitions. This does not validate a production upgrade, browser workflow or backup restore. The shared stage file-sync helper, storage phase slots and managed file-sync regressions passed.

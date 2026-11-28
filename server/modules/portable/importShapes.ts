@@ -189,7 +189,7 @@ export function projectedOrder(order: JsonRecord, items: JsonRecord[], history: 
     subtotalMinor: targetMoney(order.subtotal, currency), discountMinor,
     discountLabel: discountLabel.data ?? null, promoDiscountMinor, promoLabel: promoLabel.data ?? null,
     sourceReference: stringField(order.orderNumber), createdAt: targetDate(order.createdAt),
-    // heldUnknown must not control application state, amounts, access, or execution. It remains inert.
+    // heldUnknown and phaseAcknowledgements remain sealed; neither controls target state, access, or execution.
     submittedAt: order.submittedAt ? targetDate(order.submittedAt) : null,
     lineItems: items.map((record) => {
       const name = stringField(record.name);

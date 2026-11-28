@@ -10,7 +10,7 @@ import {
   canonical, copyExact, CustodyError, decryptEscrow, digest, encryptEscrow, inPrivateWorkspace, newEscrowKey,
 } from "./custody.js";
 import { importView, lockImport, readImport, recordReceived, transition } from "./importLedger.js";
-import { buildPlan, type JsonRecord, type PortableInputRecord } from "./importPlanning.js";
+import { buildPlan, hasHeldFields, supportsPhaseEvidence, type JsonRecord, type PortableInputRecord } from "./importPlanning.js";
 import { fileCategory, numberField, selectLiveVersions, stringField } from "./importShapes.js";
 import { createImportWorker } from "./importWorker.js";
 import { matchBytes } from "./custody.js";
@@ -29,6 +29,8 @@ const SAFE_SOURCE = /^[a-zA-Z0-9._:-]{1,128}$/;
 function stateConflict() {
   return conflict("PORTABLE_PHASE_MISMATCH", "The import is not ready for that operation.");
 }
+
+const INVALID_PHASE_FIELD = "PORTABLE_PHASE_FIELD_INVALID";
 
 export function createImportService(deps: ModuleDeps) {
   const apply = createImportWorker(deps);
@@ -122,9 +124,19 @@ export function createImportService(deps: ModuleDeps) {
           const pkg = await openPackage({ input: path, passphrase: input.passphrase, limits: PACKAGE_LIMITS, workDir: workspace });
           try {
             const report = await pkg.verify();
-            if (!report.ok) throw validation("PORTABLE_VERIFICATION_REFUSED", "The package failed integrity or compatibility verification.");
+            if (!report.ok) {
+              const phaseField = report.issues.find((issue) => issue.code === "RECORD_INVALID" && (
+                (issue.recordType === "orders" && (issue.path === "/phaseAcknowledgements" || issue.path?.startsWith("/phaseAcknowledgements/"))) ||
+                (issue.recordType === "policy-acceptances" && issue.path === "/stageKey")
+              ));
+              if (phaseField) {
+                const field = phaseField.recordType === "orders" ? "orders.phaseAcknowledgements" : "policy-acceptances.stageKey";
+                throw validation(INVALID_PHASE_FIELD, `The ${field} field is invalid. No business records were imported.`);
+              }
+              throw validation("PORTABLE_VERIFICATION_REFUSED", "The package failed integrity or compatibility verification.");
+            }
             if (pkg.manifest.dependencyClosure.external.length ||
-              pkg.manifest.compatibility.requiredModules.some((module) => module !== "core")) {
+              pkg.manifest.compatibility.requiredModules.some((module) => module !== "core" && module !== "compliance")) {
               throw validation("PORTABLE_UNSUPPORTED_REQUIRED_SCOPE", "This transfer requires records or history beyond the target import contract.");
             }
             const packageId = pkg.manifest.packageId;
@@ -146,6 +158,9 @@ export function createImportService(deps: ModuleDeps) {
                   throw validation("PORTABLE_RECORD_LIMIT", "The package exceeds the installation transfer limits.");
                 }
                 records.push({ type: entry.type, record });
+              }
+              if (!supportsPhaseEvidence(records, pkg.manifest.compatibility.requiredModules.includes("compliance"))) {
+                throw validation("PORTABLE_UNSUPPORTED_REQUIRED_SCOPE", "This transfer requires records or history beyond the target import contract.");
               }
               for (const extension of report.heldExtensions) {
                 let line = 0;
@@ -193,7 +208,7 @@ export function createImportService(deps: ModuleDeps) {
                   await tx.insert(portableImportRecords).values(plan.records.slice(batch, batch + 25).map((item) => ({
                     importId: row.id, portableId: item.record.publicId, recordType: item.type, position: item.position,
                     digest: item.digest, disposition: item.disposition,
-                    reasonCode: item.reason ?? (item.record.heldUnknown ? "PORTABLE_HELD_FIELDS" : undefined),
+                    reasonCode: item.reason ?? (hasHeldFields(item) ? "PORTABLE_HELD_FIELDS" : undefined),
                     encryptedPayload: deps.crypto.encrypt(canonical(item.record), `portable.record:${importId}:${item.position}:${item.digest}`),
                     destinationKey: item.type === "file-versions" && item.disposition === "create" ? deps.storage.newKey("files") : null,
                     adoptionKey: item.type === "file-versions" && item.disposition === "create" ? deps.storage.newKey("staging") : null,
@@ -258,7 +273,8 @@ export function createImportService(deps: ModuleDeps) {
         if (!(error instanceof PortableError) && !(error instanceof CustodyError) &&
           !(error instanceof DomainError && error.code === "VALIDATION")) throw error;
         const passphrase = error instanceof PortableError && error.code === "PASSPHRASE_REJECTED";
-        const reasonCode = passphrase ? "PORTABLE_PASSPHRASE_REJECTED" : "PORTABLE_VERIFICATION_REFUSED";
+        const phaseField = error instanceof DomainError && error.reasonCode === INVALID_PHASE_FIELD;
+        const reasonCode = passphrase ? "PORTABLE_PASSPHRASE_REJECTED" : phaseField ? INVALID_PHASE_FIELD : "PORTABLE_VERIFICATION_REFUSED";
         await deps.db.transaction(async (tx) => {
           const row = await lockImport(tx, importId);
           if (row.phase !== "quarantined" && row.phase !== "verified") return;
@@ -272,6 +288,7 @@ export function createImportService(deps: ModuleDeps) {
             await transition(deps, tx, row, "failed", { principal, reasonCode, state: "refused" });
           }
         });
+        if (phaseField) throw error;
         throw validation(reasonCode, passphrase
           ? "The passphrase or encrypted package was rejected. Check the passphrase and try again."
           : "The package did not pass verification. No business records were imported.");
