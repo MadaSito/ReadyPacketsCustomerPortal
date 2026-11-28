@@ -452,4 +452,46 @@ describe("workflow transfer: increment 10 phase policy acknowledgement (D2.7)", 
     expect(foreignPreview.workflows[0]).toMatchObject({ valid: false });
     expect(foreignPreview.workflows[0]!.findings.map((finding) => finding.code)).toContain("STAGE_ACK_POLICY_ID_FOREIGN");
   });
+
+  it("never writes a local policy id, even from a malformed draft", async () => {
+    await clearDrafts();
+    const stages = deriveStages(DEFAULT_WORKFLOW).map((stage, index) =>
+      index === 0 ? { ...stage, acknowledgement: { policy: "required", source: "policy", policyPublicId: 12345 } } : stage);
+    const draft = await mod.workflows.createDraft(admin.principal, { from: "standard", workflowKey: "zeus_sketch", name: "Zeus sketch" });
+    await mod.workflows.saveDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1, name: "Zeus sketch", definition: { ...toDraft(DEFAULT_WORKFLOW), stages } });
+    const { packageText } = await transfer().exportPackage(admin.principal, { selection: { workflowKeys: ["zeus_sketch"] } });
+    expect(packageText).not.toContain("policyPublicId");
+    expect(firstAck((JSON.parse(packageText) as Pkg).workflows[0]!.definition as { stages?: unknown[] })).toEqual({ policy: "required", source: "policy" });
+  });
+});
+
+describe("workflow transfer: increment 10 status colours (D1.4)", () => {
+  it("round-trips a named colour and Automatic; files without colour stay on format 2 or 3", async () => {
+    await clearDrafts();
+    const base = toDraft(DEFAULT_WORKFLOW);
+    const states = base.states.map((state, index) => (index === 0 ? { ...state, color: "teal" as const } : index === 1 ? { ...state, color: null } : state));
+    const draft = await mod.workflows.createDraft(admin.principal, { from: "standard", workflowKey: "ice_queen_colours", name: "Ice Queen colours" });
+    await mod.workflows.saveDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1, name: "Ice Queen colours", definition: { ...base, states } });
+    const { packageText } = await transfer().exportPackage(admin.principal, { selection: { workflowKeys: ["ice_queen_colours"] } });
+    const pkg = JSON.parse(packageText) as Pkg;
+    expect(pkg.formatVersion).toBe(4);
+    const exported = (pkg.workflows[0]!.definition as { states: { color?: unknown }[] }).states;
+    expect(exported[0]!.color).toBe("teal");
+    expect(exported.slice(1).every((state) => state.color === undefined || state.color === null)).toBe(true);
+    const imported = await transfer().applyImport(admin.principal, { packageText, idempotencyKey: idem(), decisions: [{ key: "ice_queen_colours", action: "create" }], policyMappings: [] });
+    const importedDraft = await mod.workflows.getDraft(imported.results[0]!.draftPublicId!);
+    expect((importedDraft.definition.states[0] as { color?: unknown }).color).toBe("teal");
+
+    // Unknown colour: refused with the field path, nothing stored.
+    const before = await counts();
+    (pkg.workflows[0]!.definition as { states: { color?: unknown }[] }).states[0]!.color = "#00ff00";
+    const error = await expectError(transfer().preview(admin.principal, { packageText: seal(pkg) }), "VALIDATION:PACKAGE_COLOR_UNKNOWN");
+    expect(error.details).toMatchObject({ issuePaths: ["workflows.0.definition.states.0.color"] });
+    await expectError(transfer().applyImport(admin.principal, { packageText: seal(pkg), idempotencyKey: idem(), decisions: [{ key: "ice_queen_colours", action: "create" }], policyMappings: [] }), "VALIDATION:PACKAGE_COLOR_UNKNOWN");
+    expect(await counts()).toEqual(before);
+
+    // A workflow without colours is still written as an older format.
+    const plain = JSON.parse((await transfer().exportPackage(admin.principal, { selection: { workflowKeys: ["standard"] } })).packageText) as Pkg;
+    expect([2, 3]).toContain(plain.formatVersion);
+  });
 });

@@ -368,7 +368,9 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
               const acknowledgement = record.acknowledgement;
               if (typeof acknowledgement !== "object" || acknowledgement === null) return stage;
               const { policyPublicId, ...ack } = acknowledgement as Record<string, unknown>;
-              return typeof policyPublicId === "string" ? { ...record, acknowledgement: { ...ack, policyRef: refFor(policyPublicId) } } : stage;
+              // A local id never leaves the installation, even from a malformed draft: only a reference is written.
+              if (!Object.hasOwn(acknowledgement, "policyPublicId")) return stage;
+              return { ...record, acknowledgement: typeof policyPublicId === "string" ? { ...ack, policyRef: refFor(policyPublicId) } : ack };
             });
             const definition: PackageDefinition = {
               ...rest, ...(portableStages ? { stages: portableStages } : {}), ...(gates.length ? { acceptanceGates: gates } : {}),
