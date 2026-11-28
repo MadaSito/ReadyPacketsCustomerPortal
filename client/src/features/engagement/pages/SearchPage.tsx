@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
-import { LifeBuoy, MessageSquare, Package, Search, Users } from "lucide-react";
+import { LifeBuoy, MessageSquare, Search, Users } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import type { SearchDomain } from "@server/modules/engagement/types";
 import type { AppRouter } from "@server/trpc/root";
@@ -19,6 +19,7 @@ import {
   Select,
   Skeleton,
 } from "@/ui";
+import { OrderStatusBadge } from "../../orders/shared";
 import { TicketPriorityBadge, TicketStatusBadge } from "../helpers";
 import { useBoundedSearch } from "../shell";
 
@@ -58,9 +59,7 @@ function SearchResultsList({ data, isStaffArea, domainFilter }: SearchResultsLis
                     Updated <DateTime value={order.updatedAt} format="relative" />
                   </p>
                 </div>
-                <Badge tone="info" icon={<Package aria-hidden="true" />}>
-                  {order.statusLabel}
-                </Badge>
+                <OrderStatusBadge label={order.statusLabel} tone={order.statusTone ?? "info"} color={order.statusColor} />
               </li>
             ))}
           </ul>

@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { roleHasCapability } from "../../../shared/capabilities.js";
+import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import type { SessionPrincipal } from "../../core/types.js";
@@ -31,6 +32,8 @@ export interface OrderSearchResultItem {
   reference: string;
   projectName: string;
   statusLabel: string;
+  statusTone?: string;
+  statusColor?: OrderStatusColor | null;
   updatedAt: Date;
 }
 

@@ -495,6 +495,7 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
       { path: "/search?q=RP-2026" },
     );
     expect(await screen.findByText(/RP-2026-0001 — Delaware Formation Packet/)).toBeInTheDocument();
+    expect(screen.getByText("In Review").closest("[data-rp-status-badge]")).toHaveAttribute("data-status-color", "auto");
     await expectNoAxeViolations(searchView.container);
     searchView.unmount();
 
@@ -976,6 +977,8 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
           reference: "RP-2026-0001",
           projectName: "Exhibit B Packet",
           statusLabel: "In review",
+          statusTone: "warning",
+          statusColor: "teal",
           updatedAt: FIXED_DATE,
         },
       ],
@@ -1027,6 +1030,9 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
 
     const staffOrderLink = await screen.findByRole("link", { name: /RP-2026-0001 — Exhibit B Packet/ });
     expect(staffOrderLink).toHaveAttribute("href", `/admin/orders/${ORDER_ID}`);
+    const staffStatusBadge = screen.getByText("In review").closest("[data-rp-status-badge]");
+    expect(staffStatusBadge).toHaveAttribute("data-status-color", "teal");
+    expect(staffStatusBadge).toHaveAttribute("data-status-tone", "warning");
     expect(
       screen.getByRole("link", { name: /TKT-20261120-ABCD23 — Exhibit B formatting question/ }),
     ).toHaveAttribute("href", `/admin/tickets/${TICKET_ID}`);
@@ -1080,6 +1086,7 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
       name: /RP-2026-0001 — Exhibit B Packet/,
     });
     expect(customerOrderLink).toHaveAttribute("href", `/orders/${ORDER_ID}`);
+    expect(screen.getByText("In review").closest("[data-rp-status-badge]")).toHaveAttribute("data-status-color", "teal");
     expect(
       screen.getByRole("link", { name: /TKT-20261120-ABCD23 — Exhibit B formatting question/ }),
     ).toHaveAttribute("href", `/support/${TICKET_ID}`);
