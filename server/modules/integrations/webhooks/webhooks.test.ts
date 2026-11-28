@@ -18,6 +18,7 @@ import type {
   Tx,
 } from "../../../core/types.js";
 import type { AuditTap, AuditTapEvent } from "../../audit/tap.js";
+import { createAutomationsModule } from "../../automations/index.js";
 import type {
   ApiCaller,
   ApiListQuery,
@@ -1146,5 +1147,149 @@ describe("Package I — integrations.webhooks (outbound, inbound HTTP, I-01, rep
       enabled: true,
     });
     expect(squareSandboxView.hosts).toEqual(["connect.squareupsandbox.com"]);
+  });
+
+  it("Increment 10 (D1 + D2): delivers outbound webhooks for custom order statuses and stage policy acknowledgements (including none-sentinel normalization)", async () => {
+    const admin = makeStepUpAdmin(h);
+    const caller = createCaller(admin);
+    await allowWebhookHost(admin);
+    await caller.admin.webhooks.settings.update({ enabled: true });
+
+    // Wire real automations trigger resolver so outbound webhook `data` resolves through `resolveTriggerEventFields`
+    h.services.automations = createAutomationsModule(h.deps);
+
+    await caller.admin.webhooks.subscriptions.create({
+      name: "Ice Queen Status & Stage Hook",
+      targetUrl: PARTNER_URL,
+      events: ["order.status_changed", "order.stage_submitted"],
+    });
+
+    const outboundTap = registeredTaps.find((tapItem) => tapItem.listens("order.status.changed"))!;
+    expect(outboundTap).toBeDefined();
+    expect(outboundTap.listens("order.stage.submitted")).toBe(true);
+
+    const ORDER_PUB_ID = "01JQRDER000000000000000101";
+    const POLICY_PUB_ID = "01JP0L1CY00000000000000101";
+    const ACCEPT_PUB_ID = "01JACCEPT00000000000000101";
+
+    // 1. Custom status transition (`submitted` -> `quality_audit`)
+    await tdb.db.transaction(async (tx) => {
+      await outboundTap.onRecorded(
+        {
+          eventId: "01JAUDITEVT000000000000101",
+          occurredAt: h.clock.now().toISOString(),
+          category: "business",
+          eventName: "order.status.changed",
+          action: "transition",
+          outcome: "completed",
+          actor: { role: "admin", userId: admin.userId },
+          resource: { type: "order", publicId: ORDER_PUB_ID },
+          correlationId: "corr_inc10_status_custom",
+          jobId: null,
+          reasonCode: null,
+          attributes: {
+            from_status: "submitted",
+            to_status: "quality_audit",
+          },
+          safeCounts: {},
+        },
+        tx,
+      );
+
+      // 2. Stage submitted WITH policy acceptance evidence (`source: "both"`)
+      await outboundTap.onRecorded(
+        {
+          eventId: "01JAUDITEVT000000000000102",
+          occurredAt: h.clock.now().toISOString(),
+          category: "business",
+          eventName: "order.stage.submitted",
+          action: "submit",
+          outcome: "completed",
+          actor: { role: "customer", userId: 42 },
+          resource: { type: "order", publicId: ORDER_PUB_ID },
+          correlationId: "corr_inc10_stage_policy",
+          jobId: null,
+          reasonCode: null,
+          attributes: {
+            stage_key: "intake_ack_phase",
+            stage_index: 0,
+            progress_percent: 40,
+            ack_source: "both",
+            policy_public_id: POLICY_PUB_ID,
+            policy_version: 2,
+            acceptance_public_id: ACCEPT_PUB_ID,
+          },
+          safeCounts: {},
+        },
+        tx,
+      );
+
+      // 3. Stage submitted WITHOUT policy (`ack_source: "message"`, `"none"` sentinels -> normalized to null)
+      await outboundTap.onRecorded(
+        {
+          eventId: "01JAUDITEVT000000000000103",
+          occurredAt: h.clock.now().toISOString(),
+          category: "business",
+          eventName: "order.stage.submitted",
+          action: "submit",
+          outcome: "completed",
+          actor: { role: "customer", userId: 42 },
+          resource: { type: "order", publicId: ORDER_PUB_ID },
+          correlationId: "corr_inc10_stage_note_only",
+          jobId: null,
+          reasonCode: null,
+          attributes: {
+            stage_key: "note_only_phase",
+            stage_index: 1,
+            progress_percent: 80,
+            ack_source: "message",
+            policy_public_id: "none",
+            policy_version: "none",
+            acceptance_public_id: "none",
+          },
+          safeCounts: {},
+        },
+        tx,
+      );
+    });
+
+    const results = await h.jobs.runAll(WEBHOOK_DELIVER_JOB);
+    expect(results).toHaveLength(3);
+    expect(results.every((r) => r.outcome === "completed")).toBe(true);
+    expect(httpCalls).toHaveLength(3);
+
+    const bodies = httpCalls.map(
+      (call) => JSON.parse(call.body) as { event: string; correlationId: string; data: Record<string, unknown> },
+    );
+    const customStatusBody = bodies.find((b) => b.correlationId === "corr_inc10_status_custom")!;
+    expect(customStatusBody.event).toBe("order.status_changed");
+    expect(customStatusBody.data).toMatchObject({
+      from_status: "submitted",
+      to_status: "quality_audit",
+    });
+
+    const stagePolicyBody = bodies.find((b) => b.correlationId === "corr_inc10_stage_policy")!;
+    expect(stagePolicyBody.event).toBe("order.stage_submitted");
+    expect(stagePolicyBody.data).toMatchObject({
+      stage_key: "intake_ack_phase",
+      stage_index: 0,
+      progress_percent: 40,
+      ack_source: "both",
+      policy_public_id: POLICY_PUB_ID,
+      policy_version: 2,
+      acceptance_public_id: ACCEPT_PUB_ID,
+    });
+
+    const stageNoteBody = bodies.find((b) => b.correlationId === "corr_inc10_stage_note_only")!;
+    expect(stageNoteBody.event).toBe("order.stage_submitted");
+    expect(stageNoteBody.data).toMatchObject({
+      stage_key: "note_only_phase",
+      stage_index: 1,
+      progress_percent: 80,
+      ack_source: "message",
+      policy_public_id: null,
+      policy_version: null,
+      acceptance_public_id: null,
+    });
   });
 });

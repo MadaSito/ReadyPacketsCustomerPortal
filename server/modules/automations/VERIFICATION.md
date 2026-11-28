@@ -39,5 +39,5 @@
 ## Scoped Checks Executed (Increment 07)
 - `scripts/dev/tc.sh` — 0 TypeScript errors across workspace
 - `source scripts/dev/env.sh && pnpm exec eslint server/modules/automations --max-warnings 0` — 0 errors, 0 warnings
-- `scripts/dev/test.sh server/modules/automations/phaseActions.test.ts` — 6/6 real-MySQL integration & security tests passed
-- `scripts/dev/test.sh server/modules/automations/automations.test.ts` — 12/12 real-MySQL regression tests passed
+- `scripts/dev/test.sh server/modules/automations/phaseActions.test.ts` — 7/7 real-MySQL integration & security tests passed (including Increment 10 D1 + D2 custom coloured statuses, `OrderStageStepView.color`, `catalogueOptions`, phase `setStatusKey`, completion jobs, and `order.stage_submitted` policy evidence + `"none"` sentinel normalization)
+- `scripts/dev/test.sh server/modules/automations/automations.test.ts` — 15/15 real-MySQL regression tests passed
