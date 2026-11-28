@@ -13,6 +13,59 @@ export type OrderStatusCategory = (typeof ORDER_STATUS_CATEGORIES)[number];
 export const ORDER_STATUS_TONES = ["neutral", "info", "success", "warning", "danger"] as const;
 export type OrderStatusTone = (typeof ORDER_STATUS_TONES)[number];
 
+export const ORDER_STATUS_COLORS = [
+  "slate",
+  "blue",
+  "indigo",
+  "purple",
+  "pink",
+  "red",
+  "orange",
+  "amber",
+  "lime",
+  "green",
+  "teal",
+  "brown",
+] as const;
+export type OrderStatusColor = (typeof ORDER_STATUS_COLORS)[number];
+export const orderStatusColorSchema = z.enum(ORDER_STATUS_COLORS);
+
+export const ORDER_STATUS_COLOR_LABELS: Record<OrderStatusColor, string> = {
+  slate: "Slate",
+  blue: "Blue",
+  indigo: "Indigo",
+  purple: "Purple",
+  pink: "Pink",
+  red: "Red",
+  orange: "Orange",
+  amber: "Amber",
+  lime: "Lime",
+  green: "Green",
+  teal: "Teal",
+  brown: "Brown",
+};
+
+const ORDER_STATUS_COLOR_SET: ReadonlySet<string> = new Set(ORDER_STATUS_COLORS);
+
+/**
+ * Defensive enum-bound parser for persisted/wire colour values.
+ * Unknown or empty values fall back to `null` (Automatic / derive from tone) and never reach style or class attributes.
+ */
+export function parseOrderStatusColor(value: unknown): OrderStatusColor | null {
+  if (typeof value !== "string" || !ORDER_STATUS_COLOR_SET.has(value)) {
+    return null;
+  }
+  return value as OrderStatusColor;
+}
+
+/** state colour (format 1/2/3 workflow status override) -> catalogue colour -> null (= derive from tone). */
+export function resolveStatusColor(
+  stateColor: OrderStatusColor | null | undefined,
+  catalogColor: OrderStatusColor | null | undefined,
+): OrderStatusColor | null {
+  return parseOrderStatusColor(stateColor) ?? parseOrderStatusColor(catalogColor);
+}
+
 export const ORDER_STATUS_ATTENTIONS = ["none", "staff_review", "customer_response"] as const;
 export type OrderStatusAttention = (typeof ORDER_STATUS_ATTENTIONS)[number];
 
@@ -60,6 +113,7 @@ export interface StatusCatalogLookup {
   staffLabel: string;
   customerLabel: string;
   tone: OrderStatusTone;
+  color: OrderStatusColor | null;
   category: OrderStatusCategory;
   attention: OrderStatusAttention;
   retired: boolean;
@@ -216,9 +270,11 @@ export function fallbackStatusCatalogLookup(
     staffLabel?: string;
     customerLabel?: string;
     tone?: OrderStatusTone;
+    color?: OrderStatusColor | null;
     kind?: "initial" | "active" | "terminal";
   },
 ): StatusCatalogLookup {
+  const resolvedColor = parseOrderStatusColor(snapshot?.color);
   const builtIn = BUILT_IN_BY_KEY.get(key);
   if (builtIn) {
     return {
@@ -226,6 +282,7 @@ export function fallbackStatusCatalogLookup(
       staffLabel: snapshot?.staffLabel ?? builtIn.staffLabel,
       customerLabel: snapshot?.customerLabel ?? builtIn.customerLabel,
       tone: snapshot?.tone ?? builtIn.tone,
+      color: resolvedColor,
       category: builtIn.category,
       attention: builtIn.attention,
       retired: false,
@@ -267,6 +324,7 @@ export function fallbackStatusCatalogLookup(
     staffLabel: snapshot?.staffLabel ?? fallbackLabel,
     customerLabel: snapshot?.customerLabel ?? snapshot?.staffLabel ?? fallbackLabel,
     tone: snapshot?.tone ?? defaultTone,
+    color: resolvedColor,
     category,
     attention,
     retired: false,

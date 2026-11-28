@@ -31,6 +31,8 @@ export const orderStatusCatalog = mysqlTable(
     staffLabel: varchar("staff_label", { length: 60 }).notNull(),
     customerLabel: varchar("customer_label", { length: 60 }).notNull(),
     tone: mysqlEnum("tone", ORDER_STATUS_TONES).notNull().default("neutral"),
+    /** Optional Increment 10 (D1.1) named palette override; `null` = Automatic (derive from `tone`). */
+    color: varchar("color", { length: 16 }),
     category: mysqlEnum("category", ORDER_STATUS_CATEGORIES).notNull(),
     attention: mysqlEnum("attention", ORDER_STATUS_ATTENTIONS).notNull().default("none"),
     position: int("position", { unsigned: true }).notNull().default(0),

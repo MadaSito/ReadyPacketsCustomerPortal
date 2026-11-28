@@ -52,6 +52,7 @@ const BASE_ITEMS: StatusCatalogItem[] = [
     staffLabel: "Intake open",
     customerLabel: "Upload your materials",
     tone: "warning",
+    color: null,
     category: "waiting",
     attention: "customer_response",
     position: 0,
@@ -66,6 +67,7 @@ const BASE_ITEMS: StatusCatalogItem[] = [
     staffLabel: "Intake review",
     customerLabel: "In review",
     tone: "info",
+    color: "indigo",
     category: "working",
     attention: "staff_review",
     position: 1,
@@ -80,6 +82,7 @@ const BASE_ITEMS: StatusCatalogItem[] = [
     staffLabel: "Legacy hold",
     customerLabel: "On hold",
     tone: "neutral",
+    color: null,
     category: "waiting",
     attention: "none",
     position: 2,
@@ -145,14 +148,21 @@ describe("D2 AdminWorkflowStatusesPage", () => {
 
   it("creates a status, enforces the bidirectional cancel category rule, and locks the key when editing", async () => {
     const user = userEvent.setup();
-    handlers.set("orders.statusCatalog.create", (input) => ({
-      ...(input as Omit<StatusCatalogItem, "publicId" | "position" | "retired" | "retiredAt" | "version">),
-      publicId: "01JSTATUS00000000000000099",
-      position: 3,
-      retired: false,
-      retiredAt: null,
-      version: 1,
-    }));
+    handlers.set("orders.statusCatalog.create", (input) => {
+      const payload = input as Omit<
+        StatusCatalogItem,
+        "publicId" | "position" | "retired" | "retiredAt" | "version" | "color"
+      > & { color?: StatusCatalogItem["color"] };
+      return {
+        ...payload,
+        color: payload.color ?? null,
+        publicId: "01JSTATUS00000000000000099",
+        position: 3,
+        retired: false,
+        retiredAt: null,
+        version: 1,
+      };
+    });
     handlers.set("orders.statusCatalog.update", (input) => ({
       ...BASE_ITEMS[0]!,
       ...(input as Partial<StatusCatalogItem>),
