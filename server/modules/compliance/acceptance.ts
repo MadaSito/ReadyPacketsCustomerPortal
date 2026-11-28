@@ -627,7 +627,7 @@ export function createAcceptanceService(deps: ModuleDeps) {
       if (!STAGE_KEY.test(input.stageKey)) throw notFound("PHASE_NOT_FOUND");
       // D2.8 review: one read-only REPEATABLE READ transaction, so the order/phase authorisation, the document's
       // active/audience check and the version body all come from the same snapshot.
-      return deps.db.transaction(async (tx) => forPhaseInTx(tx, principal, input));
+      return deps.db.transaction(async (tx) => forPhaseInTx(tx, principal, input), { isolationLevel: "repeatable read", accessMode: "read only" });
     },
 
     /** Customer (owner or grantee) records their own acceptance. Idempotent per (order, user, version, gate). */

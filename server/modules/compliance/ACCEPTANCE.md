@@ -56,7 +56,7 @@ Provider ports (on `orders.gates`; orders never imports compliance):
 - `phaseAcceptance({ tx, acceptancePublicId })` is a trusted read for the workspace evidence, returning `{ policyTitle, versionNumber, acceptedAt }` with the original row time. It returns null for unknown ids and non-phase rows.
 
 Reads:
-- `compliance.acceptance.forPhase { orderId, stageKey }` runs in one read-only transaction (D2.8 review), so the order/phase authorisation, the document's active/audience check and the version body come from the same snapshot. It is for the owner, a grantee or staff with order access, for a phase the workspace shows them. Everything else is `NOT_FOUND`.
+- `compliance.acceptance.forPhase { orderId, stageKey }` runs in one transaction pinned to REPEATABLE READ and READ ONLY (D2.8 review; a READ COMMITTED server default would not give one snapshot), so the order/phase authorisation, the document's active/audience check and the version body come from the same snapshot. It is for the owner, a grantee or staff with order access, for a phase the workspace shows them. Everything else is `NOT_FOUND`.
   - The policy comes only from the pinned phase.
   - It returns the title, version, effective date, version id, hash, text, signature mode, `available`, `required` and the caller's own acceptance on the current version.
 - Phase rows never satisfy, or appear in, `forOrder` gates or the blocking banner.
