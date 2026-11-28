@@ -1,7 +1,8 @@
 import { Ban, CheckCircle2, CircleDashed, CircleHelp, Clock, Loader2, XCircle, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import type { OperationState } from "@shared/domain";
 import { cn } from "./cn";
+import { statusColorBadgeClass } from "./statusColor";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger" | "brand";
 
@@ -14,17 +15,20 @@ const tones: Record<Tone, string> = {
   brand: "bg-action-soft text-action border-action/30",
 };
 
-export interface BadgeProps {
+export interface BadgeProps extends Omit<HTMLAttributes<HTMLSpanElement>, "children" | "className" | "color"> {
   tone?: Tone;
   icon?: ReactNode;
   children: ReactNode;
   className?: string;
+  /** Optional order status palette colour (increment 10). Untrusted: anything outside the palette keeps the tone. */
+  statusColor?: string | null;
 }
 
 /** Small status pill. Always carries text; add an icon when meaning is status (never colour alone). */
-export function Badge({ tone = "neutral", icon, children, className }: BadgeProps) {
+export function Badge({ tone = "neutral", icon, children, className, statusColor, ...rest }: BadgeProps) {
+  const palette = statusColorBadgeClass(statusColor);
   return (
-    <span className={cn("inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap [&_svg]:size-3.5 [&_svg]:shrink-0", tones[tone], className)}>
+    <span {...rest} className={cn("inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap [&_svg]:size-3.5 [&_svg]:shrink-0", palette ?? tones[tone], className)}>
       {icon}
       <span className="truncate">{children}</span>
     </span>

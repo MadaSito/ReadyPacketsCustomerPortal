@@ -138,3 +138,33 @@ export const RENDERED_PAIRS: ReadonlyArray<readonly [TokenName, TokenName, numbe
   ["nav-edge", "surface-soft", 3],
   ...([1, 2, 3, 4, 5, 6] as const).flatMap((n) => (["surface", "surface-soft", "surface-sunken"] as const).map((bg) => [`chart-${n}`, bg, 3] as const)),
 ];
+
+/** Order status palette (increment 10, D1.2), mirrored from index.css (`--color-status-<name>-bg|fg|border`). */
+export const LIGHT_STATUS_COLOR_TOKENS = {
+  slate: { bg: "#F1F5F9", fg: "#334155", border: "#64748B" },
+  blue: { bg: "#EFF6FF", fg: "#1E40AF", border: "#2563EB" },
+  indigo: { bg: "#EEF2FF", fg: "#3730A3", border: "#6366F1" },
+  purple: { bg: "#F5F3FF", fg: "#5B21B6", border: "#8B5CF6" },
+  pink: { bg: "#FDF2F8", fg: "#9D174D", border: "#DB2777" },
+  red: { bg: "#FEF2F2", fg: "#991B1B", border: "#DC2626" },
+  orange: { bg: "#FFF7ED", fg: "#9A3412", border: "#EA580C" },
+  amber: { bg: "#FFFBEB", fg: "#92400E", border: "#B45309" },
+  lime: { bg: "#F7FEE7", fg: "#3F6212", border: "#4D7C0F" },
+  green: { bg: "#F0FDF4", fg: "#166534", border: "#15803D" },
+  teal: { bg: "#F0FDFA", fg: "#115E59", border: "#0D9488" },
+  brown: { bg: "#FAF5F0", fg: "#6B4423", border: "#9C6B43" },
+} as const;
+export const DARK_STATUS_COLOR_TOKENS = {
+  slate: { bg: "#1E2A38", fg: "#E2E8F0", border: "#94A3B8" },
+  blue: { bg: "#13294B", fg: "#BFDBFE", border: "#60A5FA" },
+  indigo: { bg: "#1E1B4B", fg: "#C7D2FE", border: "#818CF8" },
+  purple: { bg: "#2E1A4F", fg: "#DDD6FE", border: "#A78BFA" },
+  pink: { bg: "#3D1530", fg: "#FBCFE8", border: "#F472B6" },
+  red: { bg: "#3B1518", fg: "#FECACA", border: "#F87171" },
+  orange: { bg: "#3B1F10", fg: "#FED7AA", border: "#FB923C" },
+  amber: { bg: "#33260B", fg: "#FDE68A", border: "#FBBF24" },
+  lime: { bg: "#1F2E0C", fg: "#D9F99D", border: "#A3E635" },
+  green: { bg: "#0F2E1C", fg: "#BBF7D0", border: "#4ADE80" },
+  teal: { bg: "#0B2E2C", fg: "#99F6E4", border: "#2DD4BF" },
+  brown: { bg: "#2E2118", fg: "#EBD5C1", border: "#C8A27E" },
+} as const satisfies Record<keyof typeof LIGHT_STATUS_COLOR_TOKENS, { bg: string; fg: string; border: string }>;
