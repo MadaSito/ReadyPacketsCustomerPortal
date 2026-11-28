@@ -9,21 +9,21 @@
  */
 import { and, eq } from "drizzle-orm";
 import { roleHasCapability } from "../../../shared/capabilities.js";
-import type { StageAdminTask, StageGovernance, StageUploadIntent, WorkflowStage } from "../../../shared/workflowStages.js";
+import { stageAckHasPolicy, stageAckSource, type StageAckSignature, type StageAckSource, type StageAdminTask, type StageGovernance, type StageUploadIntent, type WorkflowStage } from "../../../shared/workflowStages.js";
 import type { StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, SessionPrincipal, Tx } from "../../core/types.js";
 import { hasFreshStepUp } from "../../trpc/trpc.js";
 import type { ActorCheck } from "./actor.js";
-import type { OrderGatesService } from "./gates.js";
+import type { OrderGatePhase, OrderGatesService, PhasePolicyInfo } from "./gates.js";
 import type { OrderService } from "./orderService.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
 import type { ResolvedQuestionStage } from "./questionsAccess.js";
 import type { RequirementsService } from "./requirements.js";
 import { sha256Hex } from "./requirements.js";
-import { orderNotes, orderPhaseLocks, orders, orderStageProgress, type OrderPaymentState } from "./schema.js";
+import { orderNotes, orderPhaseLocks, orders, orderStageProgress, orderWorkflows, type OrderPaymentState } from "./schema.js";
 import { isCanceledStatus, type StageProgressRow, type StageRuntime } from "./stageRuntime.js";
 import { customerMayNext, stageAckText, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
 import type { OrderAccessView } from "./types.js";
@@ -40,7 +40,9 @@ export interface StagesDeps {
   actorCheck: ActorCheck;
   workflows: Pick<WorkflowService, "byVersionId">;
   requirements: Pick<RequirementsService, "assertRequirementsMetInTx">;
-  gates: Pick<OrderGatesService, "assertCustomerMayWork">;
+  gates: Pick<OrderGatesService, "assertCustomerMayWork"> & Partial<Pick<OrderGatesService, "attachPhaseView" | "phasePolicy" | "acceptPhaseInTx" | "phaseAcceptance">>;
+  /** Increment 10 (D2.3): deduplicated operational alert (warning) when a required phase policy is unavailable. */
+  opsAlert?: (input: { dedupKey: string; code: string; title: string; orderPublicId: string }) => Promise<void>;
   orders: Pick<OrderService, "applyStatusInTx" | "notifyStatusChanged">;
   runtime: StageRuntime;
 }
@@ -58,7 +60,7 @@ export interface StageWorkspaceStage {
   viewable: boolean;
   futureReason?: "PREVIOUS_PHASE_OPEN" | "NOT_REACHED";
   progression: WorkflowStage["progression"];
-  acknowledgement: { policy: WorkflowStage["acknowledgement"]["policy"]; message: string | null; textSha256: string | null };
+  acknowledgement: StageWorkspaceAcknowledgement;
   contentMarkdown: string | null;
   actions: WorkflowStage["actions"];
   governance: StageGovernance | null;
@@ -72,6 +74,22 @@ export interface StageWorkspaceStage {
   canSubmit: boolean;
   canReview: boolean;
   canReopen: boolean;
+}
+
+/** Increment 10 (D2.3): `policyDocument` (not `policy`, which is the None / Optional / Required setting). */
+export interface StageWorkspaceAcknowledgement {
+  policy: WorkflowStage["acknowledgement"]["policy"];
+  /** The note (source message or both); null when policy is none or the source is policy only. */
+  message: string | null;
+  textSha256: string | null;
+  /** "message" for every phase without a policy (and when policy is none). */
+  source: StageAckSource;
+  policyDocument: { policyPublicId: string; signatureMode: StageAckSignature } | null;
+  /**
+   * Once a policy was accepted on submit (else null). Title, version and `acceptedAt` come from the acceptance row
+   * (receipt); `acceptancePublicId` for the owner and staff only. The phase's submit time is `submittedAt`.
+   */
+  evidence: { acceptancePublicId?: string; policyTitle: string | null; versionNumber: number; acceptedAt: string } | null;
 }
 
 export interface StageWorkspace {
@@ -93,6 +111,34 @@ const stageLocked = () => new DomainError("FORBIDDEN", "STAGE_LOCKED", "This pha
 const stageActionOff = () => conflict("STAGE_ACTION_OFF", "This action is not available in this phase.");
 const isStaffSide = (view: Pick<OrderAccessView, "accessRole">) => view.accessRole === "staff" || view.accessRole === "admin";
 const workingStates = new Set<StageViewState>(["open", "reopened"]);
+/** Strict `orders.stages.submit` / `next` input (D2.3 adds `policyAck`). */
+export interface StageSubmitInput {
+  orderId: string;
+  stageKey: string;
+  expectedVersion: number;
+  ack?: { accepted: true; textSha256: string };
+  policyAck?: { policyVersionId: string; textSha256: string; typedName?: string };
+}
+const POLICY_UNAVAILABLE_MESSAGE = "This phase cannot be submitted right now. Our team has been told.";
+
+/** Thrown inside the submit transaction; the alert is raised after the rollback, then the error is rethrown. */
+class PhasePolicyUnavailable extends DomainError {
+  constructor(readonly workflowVersionId: number, readonly stageKey: string, readonly stageLabel: string, readonly workflowId: number, readonly orderPublicId: string) {
+    super("CONFLICT", "POLICY_UNAVAILABLE", POLICY_UNAVAILABLE_MESSAGE);
+  }
+}
+
+/** Normalised acknowledgement settings of a pinned phase (absent fields = today's behaviour). */
+export function phaseAckSettings(stage: Pick<WorkflowStage, "acknowledgement">): OrderGatePhase["acknowledgement"] {
+  const ack = stage.acknowledgement;
+  const withPolicy = stageAckHasPolicy(ack);
+  return {
+    policy: ack.policy,
+    source: ack.policy === "none" ? "message" : stageAckSource(ack),
+    policyPublicId: withPolicy ? (ack.policyPublicId ?? null) : null,
+    signatureMode: withPolicy ? (ack.signatureMode ?? "checkbox") : "checkbox",
+  };
+}
 
 function staffActor(principal: SessionPrincipal): WorkflowActor {
   return principal.role === "admin" ? "admin" : "staff";
@@ -222,6 +268,49 @@ export function createStagesService(deps: StagesDeps) {
 
   /* ------------------------------------------------------------------------------------------ workspace */
 
+  async function workspaceAck(db: DbOrTx, stage: WorkflowStage, row: StageProgressRow | null, receipt: boolean): Promise<StageWorkspaceAcknowledgement> {
+    const settings = phaseAckSettings(stage);
+    const withNote = settings.policy !== "none" && settings.source !== "policy";
+    const ack: StageWorkspaceAcknowledgement = {
+      policy: settings.policy,
+      message: withNote ? stageAckText(stage) : null,
+      textSha256: withNote ? sha256Hex(stageAckText(stage)) : null,
+      source: settings.source,
+      policyDocument: settings.policyPublicId ? { policyPublicId: settings.policyPublicId, signatureMode: settings.signatureMode } : null,
+      evidence: null,
+    };
+    const accepted = row?.ackPolicyAcceptancePublicId && row.ackPolicyVersion !== null && row.ackAt ? row : null;
+    if (!accepted) return ack;
+    // Lead ruling: the evidence date and title come from the acceptance row itself (the receipt), never from
+    // the progress row's ackAt (= the submit / note time, shown as "submitted"). Unreadable → no evidence shown.
+    const receiptRow = deps.gates.phaseAcceptance
+      ? await deps.gates.phaseAcceptance({ tx: db, acceptancePublicId: accepted.ackPolicyAcceptancePublicId! }).catch(() => null)
+      : null;
+    if (!receiptRow) return ack;
+    return {
+      ...ack,
+      evidence: {
+        ...(receipt ? { acceptancePublicId: accepted.ackPolicyAcceptancePublicId! } : {}),
+        policyTitle: receiptRow.policyTitle,
+        versionNumber: receiptRow.versionNumber,
+        acceptedAt: receiptRow.acceptedAt,
+      },
+    };
+  }
+
+  /** D2.2: the phases the workspace shows `actor` (pinned version), for the acceptance provider's context. */
+  async function phasesFor(db: DbOrTx, orderPublicId: string, actor: SessionPrincipal): Promise<OrderGatePhase[]> {
+    const view = await deps.policy.assertCanReadOrder(actor, orderPublicId, { tx: db as Tx });
+    const bound = await deps.workflows.byVersionId(db, view.workflowVersionId);
+    const projection = await project(db, view, bound);
+    if (projection.model.derived) return [];
+    const staff = isStaffSide(view);
+    return projection.model.stages.flatMap((stage, index) =>
+      staff || isViewable(projection, index) ? [{ key: stage.key, customerLabel: stage.customerLabel, staffLabel: stage.staffLabel, acknowledgement: phaseAckSettings(stage) }] : [],
+    );
+  }
+  deps.gates.attachPhaseView?.(phasesFor);
+
   async function buildWorkspace(db: DbOrTx, principal: SessionPrincipal, view: OrderAccessView, bound: BoundWorkflow): Promise<StageWorkspace> {
     const projection = await project(db, view, bound);
     const staff = isStaffSide(view);
@@ -241,7 +330,6 @@ export function createStagesService(deps: StagesDeps) {
       // QA (ui_foundation #3): a named customer status action already leaves this phase (e.g. Approve in Phase 3 review),
       // so Next would only duplicate it; the header's actions finish the phase.
       const exitsByStatusAction = customerCanWork && pickTransition(bound, view.statusKey, "customer", nextStageTargets(projection.model, index)) !== null;
-      const ackPolicy = stage.acknowledgement.policy;
       stages.push({
         key: stage.key,
         customerLabel: stage.customerLabel,
@@ -253,11 +341,7 @@ export function createStagesService(deps: StagesDeps) {
         viewable: staff || viewable,
         ...(state === "future" ? { futureReason: index === projection.currentIndex + 1 ? ("PREVIOUS_PHASE_OPEN" as const) : ("NOT_REACHED" as const) } : {}),
         progression: stage.progression,
-        acknowledgement: {
-          policy: ackPolicy,
-          message: ackPolicy === "none" ? null : stageAckText(stage),
-          textSha256: ackPolicy === "none" ? null : sha256Hex(stageAckText(stage)),
-        },
+        acknowledgement: await workspaceAck(db, stage, row, staff || owner),
         contentMarkdown: staff || viewable ? (stage.content?.markdown ?? null) : null,
         actions: stage.actions,
         governance: v3 ? (stage.governance ?? {}) : null,
@@ -297,7 +381,28 @@ export function createStagesService(deps: StagesDeps) {
 
   /* ------------------------------------------------------------------------------- customer: next / submit */
 
-  async function customerStep(principal: SessionPrincipal, input: { orderId: string; stageKey: string; expectedVersion: number; ack?: { accepted: true; textSha256: string } }, kind: "next" | "submit") {
+  async function customerStep(principal: SessionPrincipal, input: StageSubmitInput, kind: "next" | "submit") {
+    try {
+      return await customerStepTx(principal, input, kind);
+    } catch (error) {
+      if (error instanceof PhasePolicyUnavailable) {
+        const [workflow] = await deps.db.select({ name: orderWorkflows.name }).from(orderWorkflows).where(eq(orderWorkflows.id, error.workflowId)).limit(1).catch(() => []);
+        // After the rollback (nothing submitted): one open alert per workflow phase, never personal data or text.
+        await deps
+          .opsAlert?.({
+            dedupKey: `phase_policy:${error.workflowVersionId}:${error.stageKey}`,
+            code: "PHASE_POLICY_UNAVAILABLE",
+            title: `Policy for phase ${error.stageLabel} of workflow ${workflow?.name ?? "(unnamed)"} is not available`.slice(0, 120),
+            orderPublicId: error.orderPublicId,
+          })
+          .catch(() => undefined);
+        throw new DomainError("CONFLICT", "POLICY_UNAVAILABLE", POLICY_UNAVAILABLE_MESSAGE);
+      }
+      throw error;
+    }
+  }
+
+  async function customerStepTx(principal: SessionPrincipal, input: StageSubmitInput, kind: "next" | "submit") {
     const outcome = await deps.db.transaction(async (tx) => {
       const view = await deps.policy.assertCanWriteOrder(principal, input.orderId, { kind: "status", tx, forUpdate: true });
       await deps.actorCheck(principal, tx);
@@ -320,16 +425,62 @@ export function createStagesService(deps: StagesDeps) {
       await deps.requirements.assertRequirementsMetInTx(tx, view, bound);
       await assertStageQuestionsAnswered(view.id, view.workflowVersionId, stage.key, tx);
       const ackPolicy = stage.acknowledgement.policy;
+      const ackSettings = phaseAckSettings(stage);
       const expectedSha = sha256Hex(stageAckText(stage));
-      if (kind === "submit") {
+      // D2.3 table: which parts this phase asks for (none = nothing asked, whatever is sent is ignored).
+      const asksNote = kind === "submit" && ackPolicy !== "none" && ackSettings.source !== "policy";
+      const asksPolicy = kind === "submit" && ackPolicy !== "none" && ackSettings.policyPublicId !== null;
+      let policyInfo: Extract<PhasePolicyInfo, { available: true }> | null = null;
+      if (asksNote) {
         if (ackPolicy === "required" && !input.ack) throw validation("ACK_REQUIRED", "Please read and accept the statement before submitting.");
         if (input.ack && input.ack.textSha256 !== expectedSha) throw conflict("ACK_TEXT_CHANGED", "The statement changed. Read it again before submitting.");
+      }
+      if (asksPolicy && (ackPolicy === "required" || input.policyAck)) {
+        const info = deps.gates.phasePolicy && deps.gates.acceptPhaseInTx ? await deps.gates.phasePolicy({ tx, policyPublicId: ackSettings.policyPublicId! }) : null;
+        if (info?.available) policyInfo = info;
+        // Required and unavailable (or no port) → fail closed; optional and unavailable → the policy part is left out.
+        else if (ackPolicy === "required") throw new PhasePolicyUnavailable(view.workflowVersionId, stage.key, stage.staffLabel, bound.workflowId, view.publicId);
+        if (policyInfo && ackPolicy === "required" && !input.policyAck)
+          throw validation("ACK_POLICY_REQUIRED", `Please read and accept ${policyInfo.title} before submitting.`);
+        if (policyInfo && input.policyAck && (input.policyAck.policyVersionId !== policyInfo.versionId || input.policyAck.textSha256 !== policyInfo.textSha256))
+          throw conflict("POLICY_TEXT_CHANGED", "The policy changed. Read it again before submitting.");
+        if (policyInfo && input.policyAck && ackSettings.signatureMode === "typed_name" && !input.policyAck.typedName?.trim())
+          throw validation("TYPED_NAME_REQUIRED", "Type your full name to accept the policy.");
       }
       const row = await progressRow(tx, view.id, view.workflowVersionId, stage);
       const now = deps.clock.now();
       const reviewNeeded = kind === "submit" && stage.adminTasks.includes("review_submission");
+      let accepted: { acceptancePublicId: string; versionNumber: number } | null = null;
+      if (policyInfo && input.policyAck) {
+        // Evidence is written in this transaction: it commits only with the submit (D2.8). The provider re-reads
+        // the version under FOR SHARE; if the policy became unavailable since the read above, the table applies.
+        const result = await deps.gates
+          .acceptPhaseInTx!({
+          tx,
+          orderId: view.id,
+          orderPublicId: view.publicId,
+          workflowVersionId: view.workflowVersionId,
+          stageKey: stage.key,
+          policyPublicId: ackSettings.policyPublicId!,
+          signatureMode: ackSettings.signatureMode,
+          actor: principal,
+          policyVersionId: input.policyAck.policyVersionId,
+          textSha256: input.policyAck.textSha256,
+          ...(input.policyAck.typedName !== undefined ? { typedName: input.policyAck.typedName } : {}),
+          })
+          .catch((error: unknown) => {
+            if (error instanceof DomainError && error.reasonCode === "POLICY_UNAVAILABLE") return null;
+            throw error; // POLICY_TEXT_CHANGED, TYPED_NAME_REQUIRED, … are never swallowed
+          });
+        if (result) {
+          accepted = { acceptancePublicId: result.acceptancePublicId, versionNumber: result.versionNumber };
+        } else if (ackPolicy === "required") {
+          throw new PhasePolicyUnavailable(view.workflowVersionId, stage.key, stage.staffLabel, bound.workflowId, view.publicId);
+        }
+      }
+      const noteAcked = asksNote && Boolean(input.ack);
       if (kind === "submit") {
-        const acked = Boolean(input.ack) && ackPolicy !== "none";
+        const acked = noteAcked || accepted !== null;
         await tx
           .update(orderStageProgress)
           .set({
@@ -337,9 +488,12 @@ export function createStagesService(deps: StagesDeps) {
             submittedAt: now,
             submittedByUserId: principal.userId,
             ackPolicy,
-            ackTextSha256: acked ? expectedSha : null,
+            ackTextSha256: noteAcked ? expectedSha : null,
             ackAt: acked ? now : null,
             ackByUserId: acked ? principal.userId : null,
+            ackSource: ackPolicy === "none" ? null : ackSettings.source,
+            ackPolicyAcceptancePublicId: accepted?.acceptancePublicId ?? null,
+            ackPolicyVersion: accepted?.versionNumber ?? null,
             reviewOutcome: null,
             ...(reviewNeeded ? {} : { completedAt: now, completedHow: "submit" as const }),
             version: row.version + 1,
@@ -382,7 +536,15 @@ export function createStagesService(deps: StagesDeps) {
       await record(tx, principal, kind === "next" ? "order.stage.advanced" : "order.stage.submitted", view.publicId, {
         stage_key: stage.key,
         ack_policy: ackPolicy,
-        acknowledged: Boolean(input.ack),
+        acknowledged: noteAcked || accepted !== null,
+        ...(kind === "submit"
+          ? {
+              ack_source: ackPolicy === "none" ? "none" : ackSettings.source,
+              policy_public_id: ackSettings.policyPublicId ?? "none",
+              policy_version: accepted?.versionNumber ?? "none",
+              acceptance_public_id: accepted?.acceptancePublicId ?? "none",
+            }
+          : {}),
         review_needed: reviewNeeded,
         moved_to: target ?? "none",
         progress_percent: recalc.progressPercent,
@@ -450,7 +612,7 @@ export function createStagesService(deps: StagesDeps) {
     },
 
     /** `orders.stages.submit` — finish a "Submit and lock" phase (acknowledgement evidence + phase lock). */
-    submit(principal: SessionPrincipal, input: { orderId: string; stageKey: string; expectedVersion: number; ack?: { accepted: true; textSha256: string } }) {
+    submit(principal: SessionPrincipal, input: StageSubmitInput) {
       return customerStep(principal, input, "submit");
     },
 

@@ -255,7 +255,16 @@ const stagesRouter = router({
     .mutation(({ ctx, input }) => ctx.services.orders.stages.next(ctx.session, input)),
   submit: protectedProcedure
     .meta({ rateLimit: "form_submission" })
-    .input(z.strictObject({ ...stageRef, ack: z.strictObject({ accepted: z.literal(true), textSha256: z.string().regex(/^[a-f0-9]{64}$/) }).optional() }))
+    .input(
+      z.strictObject({
+        ...stageRef,
+        ack: z.strictObject({ accepted: z.literal(true), textSha256: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+        /** Increment 10 (D2.3): acceptance of the phase policy (published portal version shown to the customer). */
+        policyAck: z
+          .strictObject({ policyVersionId: id, textSha256: z.string().regex(/^[a-f0-9]{64}$/), typedName: nfc(1, 200).optional() })
+          .optional(),
+      }),
+    )
     .mutation(({ ctx, input }) => ctx.services.orders.stages.submit(ctx.session, input)),
   review: staffProcedure
     .use(requireCapability("orders.stage.review"))

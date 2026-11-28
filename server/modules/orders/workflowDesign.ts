@@ -8,6 +8,7 @@
  * Data only: no code, scripts, expressions or URLs.
  */
 import { z } from "zod";
+import { orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
 import { deriveStages, MAX_STAGES, validateStages, workflowStagesSchema } from "../../../shared/workflowStages.js";
 import { isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
 import {
@@ -89,6 +90,8 @@ export const draftStateSchema = z.strictObject({
   customerLabel: draftText(60),
   kind: z.enum(STATE_KINDS),
   tone: z.enum(STATE_TONES),
+  /** Increment 10 (D1): null / absent = "Automatic" (catalogue colour, else from the tone). */
+  color: orderStatusColorSchema.nullable().optional(),
   phase: draftText(48).optional(),
   requirements: z
     .strictObject({
@@ -386,7 +389,7 @@ export function toPublishable(definition: WorkflowDraftDefinition): WorkflowDefi
     point: gate.point === "order_start" ? ("order_start" as const) : { stepKey: gate.point.stepKey.trim() },
   }));
   return workflowDefinitionSchema.parse({
-    states: definition.states.map(({ phase, requirements, ...state }) => {
+    states: definition.states.map(({ phase, requirements, color, ...state }) => {
       const uploads = (requirements?.uploads ?? []).map(({ hint, storageFolder, ...slot }) => ({
         ...slot,
         key: slot.key.trim(),
@@ -412,6 +415,7 @@ export function toPublishable(definition: WorkflowDraftDefinition): WorkflowDefi
         key: state.key.trim(),
         label: state.label.trim(),
         customerLabel: state.customerLabel.trim(),
+        ...(color ? { color } : {}),
         ...(phase?.trim() ? { phase: phase.trim() } : {}),
         ...(uploads.length || acknowledgements.length || documents.length
           ? { requirements: { uploads, acknowledgements, ...(documents.length ? { documents } : {}) } }
@@ -443,7 +447,11 @@ function validateDraftStages(definition: WorkflowDraftDefinition, statusIndex: M
     error("STAGES_WITH_PHASES", "stages", "Use either phases (new) or phase groups on statuses (classic), not both.");
   const parsed = workflowStagesSchema.safeParse(raw);
   if (!parsed.success) {
-    for (const issue of parsed.error.issues.slice(0, 50)) error("STAGE_FIELD_INVALID", ["stages", ...issue.path].join("."), issue.message);
+    for (const issue of parsed.error.issues.slice(0, 50)) {
+      // Increment 10 (D2.1): the acknowledgement refine names its rule (e.g. STAGE_ACK_POLICY_REQUIRED).
+      const named = issue.code === "custom" ? (issue.params as { code?: unknown } | undefined)?.code : undefined;
+      error(typeof named === "string" ? named : "STAGE_FIELD_INVALID", ["stages", ...issue.path].join("."), issue.message);
+    }
     return;
   }
   for (const issue of validateStages(parsed.data, new Set(statusIndex.keys()))) error(issue.code, issue.path.join("."), issue.message);

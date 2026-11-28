@@ -11,7 +11,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../.
 import { orders, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { compileRuntimeDefinition, STANDARD_V3_DEFINITION, STANDARD_V3_WORKFLOW_KEY, STANDARD_V3_WORKFLOW_NAME } from "./stageModel.js";
-import { workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { stageAckHasPolicy, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
 import { DEFAULT_WORKFLOW, usesWorkflowRules, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 import {
   BLANK_DRAFT,
@@ -38,6 +38,32 @@ export interface WorkflowDeps {
   rulesEnabled?: (tx?: Tx) => Promise<boolean>;
   /** Increment 07 (D6/D7): integrations / storage checks of phase webhook and file-sync targets (throws on refusal). */
   checkStageTargets?: (stages: readonly WorkflowStage[], tx: Tx) => Promise<void>;
+  /**
+   * Increment 10 (D2.1): is a phase policy an active customer-facing document with a published portal version?
+   * null = the acceptance provider (or its port) is missing. Absent dep ⇒ publish of a policy phase fails closed.
+   */
+  phasePolicyAvailable?: (policyPublicId: string, db: DbOrTx) => Promise<boolean | null>;
+}
+
+/** D2.1: blocking STAGE_ACK_POLICY_UNAVAILABLE issues for phases whose chosen policy cannot be accepted now. */
+async function stagePolicyIssues(deps: Pick<WorkflowDeps, "phasePolicyAvailable">, stages: readonly WorkflowStage[], db: DbOrTx): Promise<WorkflowIssue[]> {
+  const issues: WorkflowIssue[] = [];
+  for (const [index, stage] of stages.entries()) {
+    const ack = stage.acknowledgement;
+    if (!stageAckHasPolicy(ack) || !ack.policyPublicId) continue;
+    const available = deps.phasePolicyAvailable ? await deps.phasePolicyAvailable(ack.policyPublicId, db) : null;
+    if (available === true) continue;
+    issues.push({
+      severity: "error",
+      code: "STAGE_ACK_POLICY_UNAVAILABLE",
+      path: `stages.${index}.acknowledgement.policyPublicId`,
+      message:
+        available === null
+          ? `Phase ${stage.customerLabel}: the policy centre could not be checked. Try again later.`
+          : `Phase ${stage.customerLabel}: the chosen policy is not available. Choose an active policy for customers with a published version.`,
+    });
+  }
+  return issues;
 }
 
 /** Only phases that already parse are checked on draft save (an unfinished phase is reported by the designer). */
@@ -261,7 +287,10 @@ export function createWorkflowService(deps: WorkflowDeps) {
     async getDraft(draftPublicId: string) {
       const row = await loadDraftRow(deps.db, draftPublicId, false);
       const context = await draftContext(deps.db, row);
-      return draftView(row, context.workflowPublicId, context.baseVersionNumber);
+      const view = draftView(row, context.workflowPublicId, context.baseVersionNumber);
+      const policyIssues = await stagePolicyIssues(deps, parsedStages(view.definition.stages), deps.db);
+      if (policyIssues.length === 0) return view;
+      return { ...view, issues: [...view.issues, ...policyIssues], publishable: false };
     },
 
     /**
@@ -565,6 +594,13 @@ export function createWorkflowService(deps: WorkflowDeps) {
           // Fail closed: a format-3 publish needs the target checks wired.
           if (!deps.checkStageTargets) throw validation("STAGE_TARGETS_UNCHECKED", "Phase targets could not be checked. Try again later.");
           await deps.checkStageTargets(definition.stages, tx);
+          const policyIssues = await stagePolicyIssues(deps, definition.stages, tx);
+          if (policyIssues.length)
+            throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
+              issues: policyIssues.map((issue) => issue.message),
+              issuePaths: policyIssues.map((issue) => issue.path),
+              issueCodes: policyIssues.map((issue) => issue.code),
+            });
         }
         const layout = pruneLayout(row.layout ? layoutSchema.parse(row.layout) : null, draft);
         const [hasDefault] = await tx.select({ id: orderWorkflows.id }).from(orderWorkflows).where(eq(orderWorkflows.isDefault, true)).limit(1);

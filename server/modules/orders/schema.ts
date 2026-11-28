@@ -651,6 +651,12 @@ export const orderStageProgress = mysqlTable(
     ackTextSha256: char("ack_text_sha256", { length: 64 }),
     ackAt: utcDateTime("ack_at"),
     ackByUserId: refColumn("ack_by_user_id").references(() => users.id),
+    /** Increment 10 (D2.3): what the acknowledgement covered — message / policy / both; NULL = before increment 10 (message). */
+    ackSource: varchar("ack_source", { length: 16 }),
+    /** Public id of the policy acceptance row (compliance evidence) when a phase policy was accepted. */
+    ackPolicyAcceptancePublicId: char("ack_policy_acceptance_public_id", { length: 26 }),
+    /** Version number of the accepted policy. */
+    ackPolicyVersion: int("ack_policy_version", { unsigned: true }),
     reviewOutcome: mysqlEnum("review_outcome", STAGE_REVIEW_OUTCOMES),
     reviewedAt: utcDateTime("reviewed_at"),
     reviewedByUserId: refColumn("reviewed_by_user_id").references(() => users.id),
