@@ -345,6 +345,70 @@
         }
       ]
     },
+    "phaseAcknowledgements": {
+      "minItems": 1,
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "stageKey": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 48,
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "message",
+              "policy",
+              "both"
+            ]
+          },
+          "acceptedAt": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$"
+          },
+          "policy": {
+            "type": "object",
+            "properties": {
+              "documentPublicId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "versionNumber": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "acceptancePublicId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              }
+            },
+            "required": [
+              "documentPublicId",
+              "title",
+              "versionNumber",
+              "acceptancePublicId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "stageKey",
+          "source",
+          "acceptedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
     "createdAt": {
       "type": "string",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$"

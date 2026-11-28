@@ -85,6 +85,23 @@ export const CustomerRecord = z.strictObject({
   updatedAt: UtcTime.nullable(),
 });
 
+const PhaseKey = z.string().min(2).max(48).regex(/^[a-z][a-z0-9_]*$/);
+const PhaseAcknowledgementSnapshot = z.strictObject({
+  stageKey: PhaseKey,
+  source: z.enum(["message", "policy", "both"]),
+  acceptedAt: UtcTime,
+  policy: z.strictObject({
+    documentPublicId: PublicId,
+    title: text(500, 1),
+    versionNumber: z.int().min(1).max(4_294_967_295),
+    acceptancePublicId: PublicId,
+  }).optional(),
+}).superRefine((snapshot, ctx) => {
+  if (Boolean(snapshot.policy) === (snapshot.source === "message")) {
+    ctx.addIssue({ code: "custom", path: ["policy"], message: "Policy evidence is required exactly when the source includes a policy." });
+  }
+});
+
 export const OrderRecord = z.strictObject({
   ...base,
   customerPublicId: PublicId,
@@ -120,8 +137,21 @@ export const OrderRecord = z.strictObject({
   closedAt: UtcTime.nullable(),
   /** Trash state (increment 09). Optional in 3.0. A tombstone has no items, history or files in the package. */
   trash: TrashState.nullable().optional(),
+  /** Source facts only, with no authority over live stage progress or consent. Optional in 3.0. */
+  phaseAcknowledgements: z.array(PhaseAcknowledgementSnapshot).min(1).max(20).optional(),
   createdAt: UtcTime,
   updatedAt: UtcTime.nullable(),
+}).superRefine((order, ctx) => {
+  const phases = new Set<string>();
+  for (const [index, snapshot] of (order.phaseAcknowledgements ?? []).entries()) {
+    if (phases.has(snapshot.stageKey)) {
+      ctx.addIssue({ code: "custom", path: ["phaseAcknowledgements", index, "stageKey"], message: "A phase may have only one acknowledgement snapshot." });
+    }
+    phases.add(snapshot.stageKey);
+  }
+  if (order.trash?.purgedAt && order.phaseAcknowledgements) {
+    ctx.addIssue({ code: "custom", path: ["phaseAcknowledgements"], message: "A tombstone cannot carry phase acknowledgements." });
+  }
 });
 
 export const OrderItemRecord = z.strictObject({
@@ -249,10 +279,16 @@ export const PolicyAcceptanceRecord = z.strictObject({
   policyVersionPublicId: PublicId,
   customerPublicId: PublicId,
   orderPublicId: PublicId.nullable(),
+  /** Source phase key; optional in 3.0 and only valid on order-scoped evidence. */
+  stageKey: PhaseKey.optional(),
   method: Token,
   acceptedAt: UtcTime,
   /** Statement of authenticity as recorded by the source; never re-executed or upgraded. */
   evidenceNote: text(1000).nullable(),
+}).superRefine((acceptance, ctx) => {
+  if (acceptance.stageKey !== undefined && acceptance.orderPublicId === null) {
+    ctx.addIssue({ code: "custom", path: ["orderPublicId"], message: "Phase acceptance evidence must be scoped to an order." });
+  }
 });
 
 const IntakeAnswerValue = z.union([

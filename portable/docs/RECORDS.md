@@ -61,6 +61,7 @@ File `records/orders.jsonl` · schema `schemas/v3/records/orders.schema.json`
 | `deliveredAt` | yes | UTC time \| null |
 | `closedAt` | yes | UTC time \| null |
 | `trash` | no | object \| null |
+| `phaseAcknowledgements` | no | array of object |
 | `createdAt` | yes | UTC time |
 | `updatedAt` | yes | UTC time \| null |
 
@@ -228,6 +229,7 @@ File `records/policy-acceptances.jsonl` · schema `schemas/v3/records/policy-acc
 | `policyVersionPublicId` | yes | ULID |
 | `customerPublicId` | yes | ULID |
 | `orderPublicId` | yes | ULID \| null |
+| `stageKey` | no | string ≤48 |
 | `method` | yes | string |
 | `acceptedAt` | yes | UTC time |
 | `evidenceNote` | yes | string ≤1000 \| null |
