@@ -34,13 +34,21 @@ export interface StepWizardProps {
   headingLevel?: 3 | 4;
   /** Ref to the error summary, so a dialog that failed can hand focus back to it on close. */
   summaryRef?: RefObject<HTMLDivElement | null>;
+  /** Reveals a specific step without stealing focus from the error summary (e.g. after changed-text reload). */
+  activeStepRequest?: { key: WizardStepKey; token: number } | null;
 }
 
 export interface WizardError { message: string; step?: WizardStepKey }
 
-export function StepWizard({ label, steps, initialIndex, renderStep, final, errors = [], headingLevel = 4, summaryRef }: StepWizardProps) {
+export function StepWizard({ label, steps, initialIndex, renderStep, final, errors = [], headingLevel = 4, summaryRef, activeStepRequest }: StepWizardProps) {
   const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), steps.length - 1));
   const [moved, setMoved] = useState(0);
+  const [seenRequestToken, setSeenRequestToken] = useState(0);
+  if (activeStepRequest && activeStepRequest.token !== seenRequestToken) {
+    setSeenRequestToken(activeStepRequest.token);
+    const i = steps.findIndex((s) => s.key === activeStepRequest.key);
+    if (i >= 0) setIndex(i);
+  }
   const headingRef = useRef<HTMLHeadingElement>(null);
   const ownSummaryRef = useRef<HTMLDivElement>(null);
   const errorsRef = summaryRef ?? ownSummaryRef;
@@ -52,9 +60,11 @@ export function StepWizard({ label, steps, initialIndex, renderStep, final, erro
   const go = (next: number) => { setIndex(Math.min(Math.max(next, 0), steps.length - 1)); setMoved((n) => n + 1); };
   const goToKey = (key: WizardStepKey) => { const i = steps.findIndex((s) => s.key === key); if (i >= 0) go(i); };
   useEffect(() => { if (moved) headingRef.current?.focus(); }, [moved]);
-  // A new error list is announced by moving focus to its summary.
-  const errorKey = errors.map((e) => e.message).join("\n");
-  useEffect(() => { if (errorKey) errorsRef.current?.focus(); }, [errorKey, errorsRef]);
+  // A new primary error is announced by moving focus to its summary; updating step items while typing must not steal focus.
+  const primaryError = errors[0]?.message ?? "";
+  useEffect(() => {
+    if (primaryError) errorsRef.current?.focus();
+  }, [primaryError, errorsRef]);
   const Heading = headingLevel === 3 ? "h3" : "h4";
   const reason = last ? (final.disabledReason ?? null) : step.blockedReason;
 

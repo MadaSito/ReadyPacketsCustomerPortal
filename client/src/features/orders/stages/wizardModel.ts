@@ -1,12 +1,62 @@
 /**
- * D4 customer phase wizard — model (package E, audit_engineer). Shapes follow server/modules/orders/API.md
- * "Increment 07" (`orders.stages.workspace`). The server decides everything; these helpers only present it.
+ * D4 customer phase wizard — model (package E, audit_engineer; D2.5 policy acknowledgement: engagement_engineer).
+ * Shapes follow server/modules/orders/API.md (`orders.stages.workspace`) and `compliance.acceptance.forPhase`.
+ * The server decides everything; these helpers only present it.
  */
 import type { StageActionKey } from "@shared/workflowStages";
 import type { OrderProgressStage } from "@/ui";
 
 export type StageState = "future" | "open" | "submitted" | "in_review" | "accepted" | "reopened";
 export type AckPolicy = "required" | "optional" | "none";
+export type AckSource = "message" | "policy" | "both";
+export type AckSignatureMode = "checkbox" | "typed_name";
+
+export interface AckPolicyDocument {
+  policyPublicId: string;
+  signatureMode: AckSignatureMode;
+}
+
+export interface AckEvidence {
+  acceptancePublicId?: string;
+  policyTitle: string | null;
+  versionNumber: number;
+  acceptedAt: string;
+}
+
+export interface StageAckInput {
+  accepted: true;
+  textSha256: string;
+}
+
+export interface StagePolicyAckInput {
+  policyVersionId: string;
+  textSha256: string;
+  typedName?: string;
+}
+
+export interface PhasePolicyDetail {
+  id: string;
+  title: string;
+  versionId: string;
+  versionNumber: number;
+  versionLabel: string;
+  effectiveAt: string;
+  contentFormat: "plain_text" | "safe_markdown";
+  text: string;
+  textSha256: string;
+}
+
+export interface PhasePolicyState {
+  orderId?: string;
+  stageKey?: string;
+  phaseName?: string;
+  required?: boolean;
+  signatureMode: AckSignatureMode;
+  expectedSignerName?: string | null;
+  available: boolean;
+  policy: PhasePolicyDetail | null;
+  acceptance?: { receiptId: string; acceptedAt: string; versionNumber: number } | null;
+}
 
 export interface WizardStage {
   key: string;
@@ -18,7 +68,14 @@ export interface WizardStage {
   viewable: boolean;
   futureReason?: "PREVIOUS_PHASE_OPEN" | "NOT_REACHED";
   progression: "next" | "submit_lock";
-  acknowledgement: { policy: AckPolicy; message: string | null; textSha256: string | null };
+  acknowledgement: {
+    policy: AckPolicy;
+    message: string | null;
+    textSha256: string | null;
+    source?: AckSource;
+    policyDocument?: AckPolicyDocument | null;
+    evidence?: AckEvidence | null;
+  };
   contentMarkdown: string | null;
   actions: Record<StageActionKey, boolean>;
   submittedAt: string | null;
@@ -43,6 +100,9 @@ export interface WizardWorkspace {
 /** The standard warning shown (and hashed by the server) when a phase has no acknowledgement message of its own. */
 export const STANDARD_ACK_MESSAGE =
   "When you submit this phase it is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase.";
+
+/** Customer message when a required phase policy is unavailable in the policy centre (D2.3 / D2.5). */
+export const POLICY_UNAVAILABLE_MESSAGE = "This phase cannot be submitted right now. Our team has been told.";
 
 export const STATE_LABEL: Record<StageState, string> = {
   future: "Not open yet",
@@ -98,7 +158,12 @@ export const WIZARD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   STAGE_LOCKED: "This phase is locked. An administrator can reopen it if something needs to change.",
   STAGE_NOT_FOUND: "This phase is no longer part of the order. The page has been refreshed.",
   ACK_REQUIRED: "Please confirm the acknowledgement before submitting.",
+  ACK_POLICY_REQUIRED: "Please read and accept the policy before submitting.",
   ACK_TEXT_CHANGED: "The acknowledgement text changed. Please read it again and confirm.",
+  POLICY_TEXT_CHANGED: "The policy was updated. Please read the current text and accept again.",
+  POLICY_UNAVAILABLE: POLICY_UNAVAILABLE_MESSAGE,
+  TYPED_NAME_REQUIRED: "Please type your full name to sign the policy.",
+  STAGE_OWNER_ONLY: "Only the order's owner can submit this phase.",
   QUESTIONS_UNANSWERED: "Please answer every required question in this phase first.",
   REQUIREMENTS_UNMET: "Something required in this phase is still missing. Check the items above.",
   STALE_VERSION: "This order changed in the meantime. The page has been refreshed; please try again.",
@@ -109,8 +174,36 @@ export const WIZARD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   STAGE_USE_STATUS_ACTION: "Use one of the actions at the top of the page to continue, such as Approve or Request changes.",
 };
 
-/** Codes after which the workspace should be read again (the server state moved on). */
-export const REFRESH_CODES: ReadonlySet<string> = new Set(["STALE_VERSION", "ACK_TEXT_CHANGED", "STAGE_NOT_FOUND", "STAGE_NOT_OPEN", "STAGE_LOCKED", "STAGE_NOT_CUSTOMER_ACTIONABLE", "STAGE_USE_STATUS_ACTION"]);
+/** Codes after which the workspace (and any phase policy) should be read again. */
+export const REFRESH_CODES: ReadonlySet<string> = new Set([
+  "STALE_VERSION",
+  "ACK_TEXT_CHANGED",
+  "POLICY_TEXT_CHANGED",
+  "POLICY_UNAVAILABLE",
+  "STAGE_NOT_FOUND",
+  "STAGE_NOT_OPEN",
+  "STAGE_LOCKED",
+  "STAGE_NOT_CUSTOMER_ACTIONABLE",
+  "STAGE_USE_STATUS_ACTION",
+]);
+
+/** Codes whose remediation belongs on Step 1 ("Review and accept"). */
+export const ACCEPT_STEP_ERROR_CODES: ReadonlySet<string> = new Set([
+  "ACK_REQUIRED",
+  "ACK_POLICY_REQUIRED",
+  "ACK_TEXT_CHANGED",
+  "POLICY_TEXT_CHANGED",
+  "POLICY_UNAVAILABLE",
+  "TYPED_NAME_REQUIRED",
+  "SIGNER_NAME_MISMATCH",
+]);
+
+/** Codes after which the customer's consent ticks and typed name must be cleared. */
+export const CONSENT_RESET_CODES: ReadonlySet<string> = new Set([
+  "ACK_TEXT_CHANGED",
+  "POLICY_TEXT_CHANGED",
+  "POLICY_UNAVAILABLE",
+]);
 
 export function wizardErrorMessage(reasonCode: string | undefined, safeMessage: string | undefined): string {
   return (reasonCode && WIZARD_ERROR_MESSAGES[reasonCode]) ?? safeMessage ?? "Something went wrong. Please try again.";
@@ -156,6 +249,36 @@ export function ackText(stage: WizardStage): string {
   return stage.acknowledgement.message?.trim() || STANDARD_ACK_MESSAGE;
 }
 
+/** Effective acknowledgement source; absent means `"message"` (backwards-compatible with pre-Increment 10 payloads). */
+export function effectiveAckSource(ack: Pick<WizardStage["acknowledgement"], "source">): AckSource {
+  return ack.source ?? "message";
+}
+
+/** True when the phase asks the customer to acknowledge a written note (source `"message"` or `"both"`). */
+export function stageUsesNote(stage: Pick<WizardStage, "acknowledgement">): boolean {
+  return stage.acknowledgement.policy !== "none" && effectiveAckSource(stage.acknowledgement) !== "policy";
+}
+
+/** True when the phase asks the customer to acknowledge a policy-centre document (source `"policy"` or `"both"`). */
+export function stageUsesPolicy(stage: Pick<WizardStage, "acknowledgement">): boolean {
+  return stage.acknowledgement.policy !== "none" && effectiveAckSource(stage.acknowledgement) !== "message";
+}
+
+/** Mirrors server `normalizeTypedName`: NFC, trimmed, inner whitespace collapsed, 2–120 code points, at least one letter, no control chars. */
+export function normalizeTypedSignature(raw: string): string | null {
+  const value = raw.normalize("NFC").replace(/\s+/gu, " ").trim();
+  const length = [...value].length;
+  if (length < 2 || length > 120) return null;
+  if (/[\p{Cc}\p{Cf}]/u.test(value)) return null;
+  if (!/\p{L}/u.test(value)) return null;
+  return value;
+}
+
+/** Customer receipt href for an accepted order/phase policy. */
+export function phaseReceiptHref(acceptancePublicId: string): string {
+  return `/acceptance-receipts/${encodeURIComponent(acceptancePublicId)}`;
+}
+
 /* ------------------------------------------------------------------------------------------------------------
  * Increment 08 (D6): steps inside the current phase. A step exists only when the workflow asks for it, always in
  * this order: review and accept → questions → documents → audio → review and submit. The server still checks
@@ -180,10 +303,12 @@ export interface StepFacts {
   present: boolean;
   /** Accept: an acknowledgement must be ticked. Questions: unanswered required count. Uploads: minimum file count. */
   required: number;
-  /** Accept: 1 when ticked. Questions: answered required. Uploads: files provided (current versions). */
+  /** Accept: items completed. Questions: answered required. Uploads: files provided (current versions). */
   provided: number;
   /** Files selected or uploading but not finished; Next waits for them. */
   pending?: number;
+  /** Explicit reason Next is blocked on this step (overrides default step message when set). */
+  blockedReason?: string | null;
 }
 
 export interface StepInputs {
@@ -218,8 +343,13 @@ export function buildSteps(inputs: StepInputs): WizardStep[] {
   const steps: WizardStep[] = [];
   const { accept, questions, documents, audio } = inputs;
   if (accept.present) {
-    const done = accept.provided >= accept.required;
-    steps.push({ key: "accept", title: STEP_TITLE.accept, complete: done, blockedReason: done ? null : "Tick the box to accept before you continue." });
+    const reason = accept.blockedReason !== undefined
+      ? accept.blockedReason
+      : accept.provided >= accept.required
+        ? null
+        : "Tick the box to accept before you continue.";
+    const done = accept.provided >= accept.required && reason === null;
+    steps.push({ key: "accept", title: STEP_TITLE.accept, complete: done, blockedReason: reason });
   }
   if (questions.present) {
     const missing = Math.max(0, questions.required - questions.provided);
