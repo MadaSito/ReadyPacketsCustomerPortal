@@ -659,7 +659,7 @@ A phase that ends with **Submit and lock** can ask the customer to acknowledge s
 After submitting, the locked phase shows "You accepted <title>, version N on <date>" with **View receipt**.
 
 **When the policy is unavailable.**
-- **Required.** If the policy becomes unavailable on a required phase, the customer cannot submit and sees "This phase cannot be submitted right now. Our team has been told." An operational alert, "Policy for phase <phase> of workflow <name> is not available", is raised once. Publish a policy version, or change the workflow.
+- **Required.** If the policy becomes unavailable on a required phase, the customer cannot submit and sees "This phase cannot be submitted right now. Our team has been told." An operational alert, "Policy for phase <phase> of workflow <name> is not available", is raised once. Restore the policy or make it customer-facing again, or change the workflow and publish a new version.
 - **Optional.** On an optional phase, the policy part is left out and the phase submits.
 
 **When the text changes.** If the policy is updated while the customer has the page open, their submission is refused with "The policy was updated. Please read the current text and accept again." The new text is shown and the tick is cleared, so they accept what they actually read.
@@ -669,12 +669,13 @@ After submitting, the locked phase shows "You accepted <title>, version N on <da
 **Where the evidence is.**
 - **Console phase panel.** The **Acknowledgement** block is marked **Recorded** or **Not yet given**. Its rows are **What was asked**, **Note**, **What was accepted**, **By**, **When**, **Policy version** and **Receipt** (**Open the acceptance receipt**).
 - **Order Acceptances tab.** Phase acceptances show "Phase: <name>" in the **Step** column.
-- **Policy acceptance log.** Phase acceptances have the source **Order phase**, with the order reference and phase name. This applies in the list, the detail, the filter and the CSV export. Each record holds:
+- **Policy acceptance log.** Phase acceptances have the source **Order phase** (filter and badge) and show "Phase: <name>" in the list. The **Acceptance evidence record** dialog has a **Phase** row, and the CSV export adds a `phase_name` column after `order_reference`. Each record holds:
   - the policy version and a SHA-256 hash of the exact text shown;
   - the signature mode, and the typed name (encrypted);
   - the time and the source address (encrypted);
   - the browser and the request ID.
-- **Policy page.** **Used by workflow phases** lists each workflow, phase, and published version or draft that uses the policy. Archiving, unpublishing or moving a policy to the trash warns you when a published workflow needs it.
+- **Policy page** (`/admin/policies/:documentId`). The **Used by workflow phases** card lists **Workflow**, **Phase**, **Mode** (**Required** or **Optional**) and **Version / status** ("Published v<N>", linking to the workflow's versions, or "Draft", linking to the draft). With none, it says "No workflow phases use this policy."
+- **Retiring or restricting a policy.** Policies cannot be moved to the trash or unpublished; published versions never change. **Retire policy** (or **Restore policy**) opens "Retire <title>?". That dialog, and **Policy settings** when you clear **Active** or set **Audience** to **Staff and admins**, show a **Used by published workflow phases** warning naming each workflow and phase: "Customers cannot submit required phases while this policy is unavailable."
 
 Staff cannot accept on a customer's behalf. Only the order's owner can accept a phase policy; people the order is shared with cannot.
 

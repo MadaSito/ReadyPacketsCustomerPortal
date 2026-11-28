@@ -352,7 +352,7 @@ The owner requested this on 2026-11-28 (prompt 38). The contract is [INCREMENT_1
   - **Progress.** `order_stage_progress` gains `ack_source`, `ack_policy_acceptance_public_id` and `ack_policy_version`.
   - **Audit.** `order.stage.submitted` gains `ack_source`, `policy_public_id`, `policy_version` and `acceptance_public_id`.
   - **Banner.** Phase policies never appear in the order-wide acceptance banner.
-  - **Log and policy page.** The policy acceptance log has the source **Order phase**. The query is `compliance.acceptance.forPhase`. The policy page lists **Used by workflow phases**. Transfer maps a phase's policy like `acceptanceGates`.
+  - **Log and policy page.** The policy acceptance log has the source **Order phase**. The query is `compliance.acceptance.forPhase`. The policy page lists **Used by workflow phases** and warns on **Retire policy** or on hiding it from customers (compliance, c6b6bca); the CSV adds `phase_name`. Transfer maps a phase's policy like `acceptanceGates`.
 - **D3 Documents.** These are CHANGELOG, STATUS, this file, the ADMIN_GUIDE and CUSTOMER_GUIDE sections, the UPGRADE section for `0010`, and go-live checklist rows `STC-*` and `PAK-*`.
 
 ## Deployment profiles

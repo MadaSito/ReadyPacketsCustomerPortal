@@ -22,7 +22,7 @@ Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engine
 - **Policy acknowledgement on a phase** (D2). A **Submit and lock** phase can ask the customer to accept a note, a policy from the policy centre, or both, by ticking a box or typing their full name.
   - **Which version.** The customer always accepts the version published at the moment of submission. The acceptance is recorded as policy acceptance evidence with the source **Order phase**.
   - **Where it appears.** It is shown in the console's phase panel and Acceptances tab, and in the policy acceptance log and its CSV export.
-  - **Policy page.** It lists **Used by workflow phases** and warns before archiving a policy that a published workflow needs.
+  - **Policy page.** It lists **Used by workflow phases** and warns before a policy that a published workflow needs is retired or hidden from customers. The acceptance log CSV adds `phase_name`.
   - **Required and unavailable.** A required phase whose policy is unavailable cannot be submitted. The team gets one alert.
 
 ### Changed
