@@ -189,6 +189,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   recordProviderPayment(input: RecordProviderPaymentInput): Promise<RecordProviderPaymentResult>;
 
   /* ---- portable-transfer hooks (portable -> compliance) ---- */
+  portablePhasePolicyEvidenceInTx: ReturnType<typeof createPortableComplianceService>["portablePhasePolicyEvidenceInTx"];
   portableEvidence(
     tx: DbOrTx,
     orderIds: readonly string[],
@@ -271,6 +272,7 @@ export function createComplianceModule(deps: ModuleDeps): ComplianceModule {
     assertRequiredPoliciesAccepted: policies.assertRequiredPoliciesAccepted,
     recordRegistrationAcceptances: policies.recordRegistrationAcceptances,
     recordProviderPayment: invoices.recordProviderPayment,
+    portablePhasePolicyEvidenceInTx: portable.portablePhasePolicyEvidenceInTx,
     portableEvidence: portable.portableEvidence,
     importPortableEvidence: portable.importPortableEvidence,
     quoteTaxMinor: invoices.quoteTaxMinor,
