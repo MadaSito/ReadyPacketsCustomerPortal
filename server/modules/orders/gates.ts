@@ -71,6 +71,8 @@ export interface OrderGateProvider {
    * already authorised the order). null when unknown. Reads only, inside `tx`.
    */
   phaseAcceptance?(input: { tx: DbOrTx; acceptancePublicId: string }): Promise<PhaseAcceptanceReceipt | null>;
+  /** After a refused phase submit has rolled back (pool, no order lock held): records denied-signature evidence. Never throws. */
+  phaseAcceptanceDenied?(input: { actor: { userId: number; role: UserRole }; orderPublicId: string; error: unknown }): Promise<void>;
 }
 
 export type PhasePolicyInfo =
@@ -167,6 +169,8 @@ export interface OrderGatesService {
   acceptPhaseInTx(input: PhaseAcceptanceInput): Promise<PhaseAcceptanceResult | null>;
   /** Increment 10: the acceptance row (receipt) for the workspace evidence; null when the port is missing or unknown. */
   phaseAcceptance(input: { tx: DbOrTx; acceptancePublicId: string }): Promise<PhaseAcceptanceReceipt | null>;
+  /** No-op without a provider port; errors are swallowed. */
+  phaseAcceptanceDenied(input: { actor: { userId: number; role: UserRole }; orderPublicId: string; error: unknown }): Promise<void>;
 }
 
 const unavailable = () =>
@@ -243,6 +247,7 @@ export function createGatesService(deps: {
       if (next.phasePolicy !== undefined && typeof next.phasePolicy !== "function") throw new Error("invalid order gate provider");
       if (next.acceptPhaseInTx !== undefined && typeof next.acceptPhaseInTx !== "function") throw new Error("invalid order gate provider");
       if (next.phaseAcceptance !== undefined && typeof next.phaseAcceptance !== "function") throw new Error("invalid order gate provider");
+      if (next.phaseAcceptanceDenied !== undefined && typeof next.phaseAcceptanceDenied !== "function") throw new Error("invalid order gate provider");
       provider = next;
     },
     attachPhaseView(view) {
@@ -259,6 +264,10 @@ export function createGatesService(deps: {
     async phaseAcceptance(input) {
       if (typeof provider?.phaseAcceptance !== "function") return null;
       return provider.phaseAcceptance(input);
+    },
+    async phaseAcceptanceDenied(input) {
+      if (typeof provider?.phaseAcceptanceDenied !== "function") return;
+      await provider.phaseAcceptanceDenied(input).catch(() => undefined);
     },
     async context(orderPublicId, actor, tx) {
       let view;

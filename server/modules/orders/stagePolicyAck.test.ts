@@ -40,6 +40,7 @@ const firstAcceptedAt = new Map<string, Date>();
 const receiptIds = new Map<string, string>();
 const receipts = new Map<string, { policyTitle: string; versionNumber: number; acceptedAt: string }>();
 const accepted: PhaseAcceptanceInput[] = [];
+const rollbackTasks: string[] = [];
 const alerts: { dedupKey: string; code: string; title: string; severity: string }[] = [];
 
 const caller = createCallerFactory(ordersRouter);
@@ -106,6 +107,9 @@ beforeAll(async () => {
         ? async (input: PhaseAcceptanceInput) => {
             // The provider's locked re-read lost a race with an archive / audience change.
             if (acceptRace) throw new DomainError("CONFLICT", "POLICY_UNAVAILABLE", "This policy is not available.");
+            if (input.typedName === "Not Zeus") {
+              throw new DomainError("VALIDATION", "SIGNER_NAME_MISMATCH", "The typed name does not match your account name.");
+            }
             const key = `${input.orderId}:${input.stageKey}:${input.policyVersionId}`;
             const duplicate = firstAcceptedAt.has(key);
             if (!duplicate) firstAcceptedAt.set(key, h.clock.now());
@@ -116,6 +120,10 @@ beforeAll(async () => {
             return { acceptancePublicId, versionNumber: 3, duplicate };
           }
         : undefined;
+    },
+    async phaseAcceptanceDenied({ orderPublicId, error }: { orderPublicId: string; error: unknown }) {
+      rollbackTasks.push(`denied:${orderPublicId}:${error instanceof DomainError ? error.reasonCode : "other"}`);
+      throw new Error("a provider failure never reaches the customer");
     },
     async phaseAcceptance({ acceptancePublicId }: { acceptancePublicId: string }) {
       return receipts.get(acceptancePublicId) ?? null;
@@ -349,5 +357,17 @@ describe("compliance read ports", () => {
     expect([...labels.keys()]).toEqual([versionId]);
     expect(labels.get(versionId)!.get(STAGE)).toBe("Phase 1 intake");
     expect((await mod.resolveWorkflowStageLabels([])).size).toBe(0);
+  });
+});
+
+describe("denied-signature hand-off", () => {
+  it("a refused submit calls phaseAcceptanceDenied after the rollback with the unchanged error; success never calls it", async () => {
+    const { orderId, submit, progress } = await orderWith({ policy: "required", source: "policy", policyPublicId: POLICY_ID, signatureMode: "typed_name" }, "Ice Queen rollback");
+    rollbackTasks.length = 0;
+    await expectCode(submit({ policyAck: policyAck({ typedName: "Not Zeus" }) }), "VALIDATION:SIGNER_NAME_MISMATCH");
+    expect(rollbackTasks).toEqual([`denied:${orderId}:SIGNER_NAME_MISMATCH`]);
+    expect((await progress())?.ackAt ?? null).toBeNull();
+    await submit({ policyAck: policyAck({ typedName: "Zeus Greene" }) });
+    expect(rollbackTasks).toEqual([`denied:${orderId}:SIGNER_NAME_MISMATCH`]);
   });
 });

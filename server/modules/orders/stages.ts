@@ -40,7 +40,7 @@ export interface StagesDeps {
   actorCheck: ActorCheck;
   workflows: Pick<WorkflowService, "byVersionId">;
   requirements: Pick<RequirementsService, "assertRequirementsMetInTx">;
-  gates: Pick<OrderGatesService, "assertCustomerMayWork"> & Partial<Pick<OrderGatesService, "attachPhaseView" | "phasePolicy" | "acceptPhaseInTx" | "phaseAcceptance">>;
+  gates: Pick<OrderGatesService, "assertCustomerMayWork"> & Partial<Pick<OrderGatesService, "attachPhaseView" | "phasePolicy" | "acceptPhaseInTx" | "phaseAcceptance" | "phaseAcceptanceDenied">>;
   /** Increment 10 (D2.3): deduplicated operational alert (warning) when a required phase policy is unavailable. */
   opsAlert?: (input: { dedupKey: string; code: string; title: string; orderPublicId: string }) => Promise<void>;
   orders: Pick<OrderService, "applyStatusInTx" | "notifyStatusChanged">;
@@ -385,6 +385,8 @@ export function createStagesService(deps: StagesDeps) {
     try {
       return await customerStepTx(principal, input, kind);
     } catch (error) {
+      // Outside the rolled-back tx (pool, no order lock): the provider records denied-signature evidence; never throws.
+      if (kind === "submit") await deps.gates.phaseAcceptanceDenied?.({ actor: principal, orderPublicId: input.orderId, error }).catch(() => undefined);
       if (error instanceof PhasePolicyUnavailable) {
         const [workflow] = await deps.db.select({ name: orderWorkflows.name }).from(orderWorkflows).where(eq(orderWorkflows.id, error.workflowId)).limit(1).catch(() => []);
         // After the rollback (nothing submitted): one open alert per workflow phase, never personal data or text.
