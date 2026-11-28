@@ -197,11 +197,9 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 10 and migration `0010`
 
-<!-- DRAFT by platform_engineer from INCREMENT_10_CONTRACT.md. PENDING-OWNER jobs_engineer: final statement count, index names and commit of migrations/0010_increment_10.sql. -->
+`0010_increment_10` (final at `c638093`) is additive only: 3 `ALTER TABLE` statements adding 5 nullable columns. It adds no tables or indexes, drops and renames nothing, and does no backfill.
 
-`0010_increment_10` is additive only. It adds new nullable columns and possibly indexes. It drops and renames nothing, and does no backfill.
-
-- **Schema** (columns named in the contract; the final list is in `migrations/0010_increment_10.sql`):
+- **Schema:**
   - `order_status_catalog.color` (`varchar(16)`, NULL). NULL means **Automatic**, the colour taken from the tone.
   - `order_policy_acceptances.stage_key` (`varchar(48)`, NULL), for acceptances recorded on a phase. Their `gate_key` is `phase:<stage key>`.
   - `order_stage_progress`: `ack_source` (`varchar(16)`), `ack_policy_acceptance_public_id` (`char(26)`) and `ack_policy_version` (`int`), all NULL.

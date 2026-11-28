@@ -329,7 +329,7 @@ The owner requested this on 2026-11-27 (prompt 37). The contract is [INCREMENT_0
 
 ## Increment 10: status colours, policy acknowledgement on a phase
 
-The owner requested this on 2026-11-28 (prompt 38). The contract is [INCREMENT_10_CONTRACT.md](../engineering/INCREMENT_10_CONTRACT.md), decisions D1–D3. Migration `0010_increment_10` is additive only. In progress on `feat/increment-10`.
+The owner requested this on 2026-11-28 (prompt 38). The contract is [INCREMENT_10_CONTRACT.md](../engineering/INCREMENT_10_CONTRACT.md), decisions D1–D3. Migration `0010_increment_10` (final at `c638093`) is additive only: 3 statements, 5 nullable columns, no new tables or indexes. In progress on `feat/increment-10`.
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
 
 - **D1 Status colours.**

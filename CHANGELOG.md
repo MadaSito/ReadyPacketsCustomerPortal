@@ -9,7 +9,7 @@ procedure.
 
 Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engineering/INCREMENT_10_CONTRACT.md).
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final commits, labels and migration statement count; verification wording is left for the lead. -->
-- **Database migration** `0010_increment_10`, additive only (statement count to be filled in when final). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-10-and-migration-0010).
+- **Database migration** `0010_increment_10` (final at `c638093`), additive only: 3 statements adding 5 nullable columns, no new tables or indexes. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-10-and-migration-0010).
 - **PR and merge commit:** (filled at merge).
 
 ### Added

@@ -384,7 +384,7 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 10
 
-Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT.md)). Migration `0010_increment_10`, additive only; see [UPGRADE.md](../operations/UPGRADE.md#increment-10-and-migration-0010). Work is in progress on `feat/increment-10`.
+Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT.md)). Migration `0010_increment_10` (final at `c638093`), additive only: 3 statements, 5 nullable columns; see [UPGRADE.md](../operations/UPGRADE.md#increment-10-and-migration-0010). Work is in progress on `feat/increment-10`.
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
