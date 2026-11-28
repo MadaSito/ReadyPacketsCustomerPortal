@@ -278,3 +278,19 @@ Emitter: recovery_ops (`server/modules/trash`). Status: **confirmed** by recover
 | `trash.cleanup_completed` | job, completed or failed, INFO (WARN when failed) | `run_public_id`, `purged`, `failed`, `due` |
 
 Order history (`orderActivity.ts`): `order.trashed`, `order.restored`, `order.purge_started`, `order.purged`, `customer.trashed`, `customer.restored` are **staff-only** entries under the `status` category ("Moved to trash", "Restored from trash", "Permanent deletion started", "Deleted permanently"). A purge erases the order's history; the audit centre keeps the events (no personal data).
+
+## Increment 10 — status colours and phase policy acknowledgement (D1, D2.6)
+
+Emitters: orders (`order.stage.submitted`, `order.status_catalog.*` via recovery_ops' catalogue router) and identity (`order.acceptance.recorded`). Public ids, keys and numbers only. Never policy text, typed names, note bodies or addresses.
+
+| Event | Category, outcome | New attributes |
+| --- | --- | --- |
+| `order.stage.submitted` | business, completed | `ack_source` (`message`, `policy`, `both`, `none`), `policy_public_id`, `policy_version`, `acceptance_public_id` (`none` when no policy was accepted) |
+| `order.acceptance.recorded` | business, completed | `stage_key` (only on phase acceptances; `gate_key` = `phase:<stageKey>`) |
+| `order.status_catalog.created`, `.updated` | admin, completed | `color` (one of the 12 palette names, or `none` = automatic from the tone) |
+
+**Correlation.** A phase submit writes `order.acceptance.recorded` and `order.stage.submitted` in one transaction under the same request, so they share `correlation_id` and `request_id`. `acceptance_public_id` on the submit event equals the receipt id on the acceptance event, and it opens `/admin/acceptance-receipts/:receiptId`. A reopened phase submitted again with an unchanged policy version reuses the acceptance id, so there is no second acceptance event.
+
+**Order history** (`orderActivity.ts`, unchanged names): "Phase submitted and locked" (phases) and "Policy accepted" (acceptance) are both customer-visible. Staff see the new attributes as details. Customers see only the existing safe detail keys. Status history items gain `fromTone`, `fromColor`, `toTone` and `toColor`, rendered with `OrderStatusBadge`.
+
+**Audit centre.** No new categories. Filter them with Event name *starts with* `order.stage.`, `order.acceptance.` or `order.status_catalog.`. Attribute conditions (`stage_key`, `ack_source`, `acceptance_public_id`, `color`) use the existing attribute term. **Automations**: the `order.stage_submitted` trigger adds the four acknowledgement fields.

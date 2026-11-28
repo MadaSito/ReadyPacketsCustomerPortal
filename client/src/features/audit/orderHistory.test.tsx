@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as trpcModule from "@/lib/trpc";
 import { pageA11y } from "@/test/a11y";
 import { renderUi } from "@/ui/testing";
+import { statusColorBadgeClass } from "@/ui/statusColor";
 import OrderHistoryTab from "./OrderHistoryTab";
 import { OrderHistoryTabLabel } from "./OrderHistoryTabLabel";
 import { auditFeature } from "./routes";
@@ -48,7 +49,7 @@ const AT = "2026-11-19T09:30:00.000Z";
 const customerStatus = {
   view: "customer",
   items: [
-    { key: "k1", kind: "transition", at: AT, actor: "ReadyPackets staff", from: "review", fromLabel: "In review", to: "done", toLabel: "Complete", note: null },
+    { key: "k1", kind: "transition", at: AT, actor: "ReadyPackets staff", from: "review", fromLabel: "In review", fromTone: "info", fromColor: "teal", to: "done", toLabel: "Complete", toTone: "success", toColor: null, note: null },
     { key: "k2", kind: "rename", at: AT, actor: "You" },
     { key: "k3", kind: "transition", at: AT, actor: "You", from: null, fromLabel: null, to: "new", toLabel: "Submitted", note: "Synthetic customer note" },
   ],
@@ -102,6 +103,12 @@ describe("Order history tab (S2)", () => {
     expect(entries).toHaveLength(3);
     expect(entries[0]!.textContent).toMatch(/Status changed from\s*In review\s*to\s*Complete/u);
     expect(entries[0]!.textContent).toContain("ReadyPackets staff");
+    // Increment 10 (D1): status badges carry the palette colour (or fall back to the tone) and keep the text label.
+    const fromBadge = within(entries[0]!).getByText("In review").closest(".rp-status-badge");
+    const toBadge = within(entries[0]!).getByText("Complete").closest(".rp-status-badge");
+    expect(fromBadge?.className).toContain(statusColorBadgeClass("teal")!.split(" ")[0]);
+    expect(statusColorBadgeClass(null)).toBeNull();
+    expect(toBadge).not.toBeNull();
     expect(entries[1]!.textContent).toContain("Order renamed");
     expect(entries[1]!.textContent).not.toContain("Renamed:");
     expect(entries[2]!.textContent).toContain("Synthetic customer note");
