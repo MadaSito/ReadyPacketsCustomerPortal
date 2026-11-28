@@ -608,16 +608,16 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Increment 10: status colours and policy acknowledgement on a phase (draft)
 
-<!-- DRAFT by platform_engineer from INCREMENT_10_CONTRACT.md D1 and D2. Labels follow the contract; PENDING-OWNER: recovery_ops_engineer and orders_engineer (status page, designer, workflows page), ui_foundation_engineer (picker, phase editor), engagement_engineer (customer wording), identity_engineer and compliance_engineer (acceptance log). -->
+<!-- DRAFT by platform_engineer. Labels confirmed by recovery_ops (e6e376f, 2edbe16), ui_foundation (10c29e8, 3d5e4f3), engagement (4496e6a), identity (4530aba), audit (c4259c7, 86b0939, 2619e21, 9453719). PENDING-OWNER orders_engineer (designer, workflows page), compliance_engineer (log, policy page). -->
 
 ### Status colours
 
 Statuses are managed on **Workflows → Statuses and colours** (`/admin/workflows/statuses`, needs `orders.statuses.manage`). Everything that existed before still works there: **Add**, **Edit**, **Move up** and **Move down**, **Retire** and **Restore**, the staff label, customer label, permanent key, category, default attention and **Badge tone**.
 
-- **Badge colour.** The Add and Edit dialogs now have **Badge colour** under **Badge tone**. Choose one of 12 named colours, or **Automatic**, which keeps the colour that the tone gives today:
+- **Badge colour.** The Add and Edit dialogs now have **Badge colour** under **Badge tone**. Choose one of 12 named colours, or **Automatic (from the tone)**, which keeps the colour that the tone gives today:
   - Slate, Blue, Indigo, Purple, Pink, Red;
   - Orange, Amber, Lime, Green, Teal, Brown.
-  A live preview shows the badge as it will look.
+  **Preview** shows the badge as it will look.
 - **Named colours only.** There is no free colour code. Every named colour is designed to meet contrast rules in light and dark themes, and the badge always keeps its icon and text, so colour is never the only cue.
 - **Colour is for display only.** The tone still decides the icon, the e-mail wording and the API `tone`. Filters, attention and categories ignore the colour.
 - **Where the colour shows.** Status badges on the customer and console order lists and pages, status history, the pipeline widget, the workflow list, the designer, version pages, status selects, reports that show a badge, and the phase **set status** pickers.
@@ -638,25 +638,25 @@ A phase that ends with **Submit and lock** can ask the customer to acknowledge s
 
 - **Acknowledgement policy:** **None**, **Optional** or **Required**.
 - **What the customer acknowledges** (when not **None**):
-  - **A note you write.** This is the earlier behaviour. If the note is left blank, the standard lock warning is used. The limit is 2,000 characters.
+  - **A note you write.** This is the earlier behaviour, in the **Acknowledgement message** field. If the note is left blank, the standard lock warning is used. The counter shows "N of 2,000 characters".
   - **A policy from the policy centre.**
   - **Both, the policy and a note.**
-- **Policy.** Choose from the published policies shown to customers. Each shows its title and current version. **Open the policy centre** opens it in a new tab.
+- **Policy.** Choose from the published policies shown to customers (**Choose a policy**). Each is listed as "<title> (version N)". **Open the policy centre** opens it in a new tab. If none is published yet, the editor says "No customer-facing policy is published yet. Publish one in the policy centre first."
 - **How the customer signs:** **Tick a box** or **Type their full name**.
 - **Which version is accepted.** The customer always accepts the version that is published when they submit. Each acceptance is recorded in the policy acceptance log.
-- **On a phase that uses Next.** The acknowledgement is asked only on **Submit and lock** phases, and the editor says so.
+- **On a phase that uses Next.** The acknowledgement is asked only on **Submit and lock** phases. The editor says: "The customer is asked to acknowledge only when a phase uses Submit and lock. This phase uses Next, so nothing is asked until you change Customer progression below."
 
 **Publishing checks.** A draft cannot be published while:
 - a phase asks for a policy but none is chosen (`STAGE_ACK_POLICY_REQUIRED`);
-- the chosen policy is no longer an active document for customers or everyone with a published portal version (`STAGE_ACK_POLICY_UNAVAILABLE`). The phase editor shows it as "(not available)", with the error at the field.
+- the chosen policy is no longer an active document for customers or everyone with a published portal version (`STAGE_ACK_POLICY_UNAVAILABLE`). The phase editor shows it as "<title> (not available)", with the error "This policy is no longer available to customers. Choose a published policy."
 
 **What the customer sees.** In **Review and accept** and in the submit dialog, the customer sees:
 - the policy title, version and effective date;
-- the full text in a scrollable region, with a link to open it in a new tab;
+- the full text in a scrollable region, with the link **Open in Policies & Agreements (opens in a new tab)**;
 - the note, when the phase uses both;
 - a checkbox for each item, and the name field when typed names are asked for.
 
-After submitting, the locked phase shows "You accepted <title>, version N on <date>".
+After submitting, the locked phase shows "You accepted <title>, version N on <date>" with **View receipt**.
 
 **When the policy is unavailable.**
 - **Required.** If the policy becomes unavailable on a required phase, the customer cannot submit and sees "This phase cannot be submitted right now. Our team has been told." An operational alert, "Policy for phase <phase> of workflow <name> is not available", is raised once. Publish a policy version, or change the workflow.
@@ -667,8 +667,8 @@ After submitting, the locked phase shows "You accepted <title>, version N on <da
 **Reopening a phase.** When a phase is reopened, the customer is asked again on the next submit. If the policy version has not changed, the existing acceptance is reused and no second record is created.
 
 **Where the evidence is.**
-- **Console phase panel.** The **Acknowledgement** block shows what was asked, what was accepted, by whom and when, the policy version and the receipt link.
-- **Order Acceptances tab.** Lists phase acceptances with the phase name.
+- **Console phase panel.** The **Acknowledgement** block is marked **Recorded** or **Not yet given**. Its rows are **What was asked**, **Note**, **What was accepted**, **By**, **When**, **Policy version** and **Receipt** (**Open the acceptance receipt**).
+- **Order Acceptances tab.** Phase acceptances show "Phase: <name>" in the **Step** column.
 - **Policy acceptance log.** Phase acceptances have the source **Order phase**, with the order reference and phase name. This applies in the list, the detail, the filter and the CSV export. Each record holds:
   - the policy version and a SHA-256 hash of the exact text shown;
   - the signature mode, and the typed name (encrypted);
@@ -690,7 +690,7 @@ The project `Ice Queen`, ordered by the synthetic customer Zeus Greene (`RPCUS-A
 6. Publish the draft. Orders bound to the new version use the acknowledgement; older orders keep their version.
 7. Zeus Greene opens the order and reaches **Review and accept**. He sees the policy text, ticks "I have read and accept Document Handling Policy, version 3", ticks the note's checkbox, types `Zeus Greene` and submits.
 8. The locked phase shows "You accepted Document Handling Policy, version 3 on <date>".
-9. In the console, the order's **Acknowledgement** block and its **Acceptances** tab show the acceptance. The policy acceptance log lists it with the source **Order phase**, the order reference and **Document review**.
+9. In the console, the order's **Acknowledgement** block shows **Recorded**, and its **Acceptances** tab shows "Phase: Document review". The policy acceptance log lists it with the source **Order phase**, the order reference and **Document review**.
 
 If the policy were updated to version 4 before Zeus submitted, his submission would be refused, version 4 would be shown, and he would accept version 4.
 

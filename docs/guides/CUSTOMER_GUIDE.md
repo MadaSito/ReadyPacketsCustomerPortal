@@ -239,16 +239,16 @@ These flows have not yet been checked in real browsers or on physical devices.
 
 ## What's new (increment 10)
 
-<!-- DRAFT by platform_engineer from INCREMENT_10_CONTRACT.md; PENDING-OWNER engagement_engineer: final customer wording. -->
+<!-- platform_engineer; customer wording confirmed by engagement_engineer (4496e6a). -->
 
 - **Status colours.** Order statuses can now have their own colour. The status name and its icon are always shown too, so you never need to tell statuses apart by colour alone.
 - **Accepting a policy before you submit a phase.** Some phases ask you to read and accept one of our policies, a note, or both, before **Submit**.
-  - You see the policy title, version and date, and the full text. You can scroll through it with the keyboard or open it in a new tab.
+  - You see the policy title, version and date, and the full text. You can scroll through it with the keyboard, or choose **Open in Policies & Agreements (opens in a new tab)**.
   - Only the order's owner can accept. If the order was shared with you, the owner submits this phase.
   - Tick the box for each item. If asked, type your full name.
   - If something is missing, a message under that item explains what to do.
   - If the policy was updated while you were reading, the new text is shown and you are asked to accept it again.
-  - After you submit, the phase shows "You accepted <policy>, version N on <date>", with a link to your receipt.
+  - After you submit, the phase shows "You accepted <policy>, version N on <date>", with **View receipt**.
 
 ## What's new (increment 08)
 
