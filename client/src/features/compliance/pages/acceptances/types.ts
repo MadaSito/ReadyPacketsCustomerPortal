@@ -20,6 +20,7 @@ export type AcceptanceLogSource =
   | "portal_reacceptance"
   | "checkout"
   | "order_gate"
+  | "order_phase"
   | "imported_historical";
 
 export type AcceptanceLogMethod = "checkbox" | "typed_signature" | "imported";
@@ -75,6 +76,8 @@ export interface AcceptanceLogItem {
   orderPublicId: string | null;
   orderReference: string | null;
   gateKey: string | null;
+  stageKey: string | null;
+  phaseName: string | null;
   addressPseudonym: string | null;
   correlationId: string | null;
   origin: "portal" | "import";

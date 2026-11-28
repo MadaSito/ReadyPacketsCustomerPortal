@@ -66,6 +66,7 @@ export const ACCEPTANCE_LOG_SOURCES = [
   "portal_reacceptance",
   "checkout",
   "order_gate",
+  "order_phase",
   "imported_historical",
 ] as const;
 export type AcceptanceLogSource = (typeof ACCEPTANCE_LOG_SOURCES)[number];
@@ -127,6 +128,8 @@ export interface AcceptanceLogItem {
   orderPublicId: string | null;
   orderReference: string | null;
   gateKey: string | null;
+  stageKey: string | null;
+  phaseName: string | null;
   addressPseudonym: string | null;
   correlationId: string | null;
   origin: "portal" | "import";
@@ -297,6 +300,7 @@ export const ACCEPTANCE_CSV_COLUMNS = [
   "source",
   "method",
   "order_reference",
+  "phase_name",
   "correlation_id",
 ] as const;
 
@@ -410,8 +414,15 @@ interface RawUnifiedCandidate {
   signatureMatch: SignatureNameMatchResult | null;
   orderPublicId: string | null;
   gateKey: string | null;
+  stageKey: string | null;
+  workflowVersionId: number | null;
   addressPseudonym: string | null;
   correlationId: string | null;
+}
+
+function extractStageKey(item: { gateKey: string; stageKey?: string | null }): string | null {
+  if (item.stageKey) return item.stageKey;
+  return item.gateKey.startsWith("phase:") ? item.gateKey.slice("phase:".length) : null;
 }
 
 function mapAccountMethod(
@@ -895,6 +906,26 @@ export function createAcceptanceLogService(
     return out;
   }
 
+  async function loadWorkflowStageLabels(
+    dbOrTx: DbOrTx,
+    workflowVersionIds: readonly number[],
+  ): Promise<ReadonlyMap<number, ReadonlyMap<string, string>>> {
+    const unique = [...new Set(workflowVersionIds)];
+    if (unique.length === 0) return new Map();
+    const ordersSvc = ordersPort() as
+      | {
+          resolveWorkflowStageLabels?: (
+            ids: readonly number[],
+            tx?: DbOrTx,
+          ) => Promise<ReadonlyMap<number, ReadonlyMap<string, string>>>;
+        }
+      | undefined;
+    if (ordersSvc?.resolveWorkflowStageLabels) {
+      return ordersSvc.resolveWorkflowStageLabels(unique, dbOrTx);
+    }
+    return new Map();
+  }
+
   /**
    * Determines which portal `policy_acceptances` rows (`context === 'portal'` or `context === null`,
    * excluding registration/checkout/import) had an earlier acceptance for the same `(userId, documentId)`.
@@ -1049,7 +1080,10 @@ export function createAcceptanceLogService(
     }
 
     // Source vs method incompatibilities:
-    if (filter.source === "order_gate" && filter.method === "imported") {
+    if (
+      (filter.source === "order_gate" || filter.source === "order_phase") &&
+      filter.method === "imported"
+    ) {
       return empty;
     }
     if (filter.source === "imported_historical" && filter.method && filter.method !== "imported") {
@@ -1148,7 +1182,7 @@ export function createAcceptanceLogService(
     before: KeysetCursor | undefined,
     batchLimit: number,
   ): Promise<{ items: RawUnifiedCandidate[]; hasMore: boolean }> {
-    if (resolved.source === "order_gate") {
+    if (resolved.source === "order_gate" || resolved.source === "order_phase") {
       return { items: [], hasMore: false };
     }
     if (resolved.orderPublicIds !== undefined && resolved.orderPublicIds.length === 0) {
@@ -1278,6 +1312,8 @@ export function createAcceptanceLogService(
         signatureMatch: r.signerNameMatch ?? null,
         orderPublicId: r.orderPublicId,
         gateKey: null,
+        stageKey: null,
+        workflowVersionId: null,
         addressPseudonym: r.sourceAddressPseudonym,
         correlationId: r.requestId,
       }),
@@ -1297,7 +1333,11 @@ export function createAcceptanceLogService(
     if (!acc?.evidencePage) {
       return { items: [], hasMore: false };
     }
-    if (resolved.source !== undefined && resolved.source !== "order_gate") {
+    if (
+      resolved.source !== undefined &&
+      resolved.source !== "order_gate" &&
+      resolved.source !== "order_phase"
+    ) {
       return { items: [], hasMore: false };
     }
     if (resolved.method === "imported") {
@@ -1332,6 +1372,12 @@ export function createAcceptanceLogService(
             : resolved.method === "typed_signature"
               ? "typed_name"
               : undefined,
+        scope:
+          resolved.source === "order_phase"
+            ? "phase"
+            : resolved.source === "order_gate"
+              ? "gate"
+              : undefined,
         from: resolved.from,
         to: resolved.to,
         before,
@@ -1357,6 +1403,8 @@ export function createAcceptanceLogService(
         signatureMatch: item.typedNameMatch ?? null,
         orderPublicId: item.orderPublicId,
         gateKey: item.gateKey,
+        stageKey: extractStageKey(item),
+        workflowVersionId: item.workflowVersionId,
         addressPseudonym: item.addressPseudonym,
         correlationId: item.correlationId,
       }),
@@ -1383,11 +1431,15 @@ export function createAcceptanceLogService(
     const orderPubIds = candidates
       .map((c) => c.orderPublicId)
       .filter((id): id is string => id !== null);
+    const phaseWorkflowVersionIds = candidates
+      .filter((c) => c.stageKey !== null && c.workflowVersionId !== null)
+      .map((c) => c.workflowVersionId!);
 
-    const [usersById, orderRefsByPubId, reacceptedIds] = await Promise.all([
+    const [usersById, orderRefsByPubId, reacceptedIds, stageLabelsByVersionId] = await Promise.all([
       loadUsersByIds(dbOrTx, userIds),
       loadOrderReferencesByPublicIds(dbOrTx, orderPubIds),
       findPortalReacceptanceKeys(dbOrTx, candidates),
+      loadWorkflowStageLabels(dbOrTx, phaseWorkflowVersionIds),
     ]);
 
     const items: AcceptanceLogItem[] = [];
@@ -1399,7 +1451,9 @@ export function createAcceptanceLogService(
       const user = c.userId !== null ? usersById.get(c.userId) ?? null : null;
       const source: AcceptanceLogSource =
         c.evidenceKind === "order_gate"
-          ? "order_gate"
+          ? c.stageKey !== null
+            ? "order_phase"
+            : "order_gate"
           : deriveAccountSource(c, user?.createdAt ?? null, reacceptedIds);
 
       if (resolved.source && source !== resolved.source) continue;
@@ -1407,6 +1461,13 @@ export function createAcceptanceLogService(
       const { freshness, supersededByVersionPublicId, supersededByVersionLabel } =
         deriveFreshness(ver, catalog);
       if (resolved.freshness && freshness !== resolved.freshness) continue;
+
+      const phaseName =
+        c.stageKey !== null
+          ? (c.workflowVersionId !== null
+              ? stageLabelsByVersionId.get(c.workflowVersionId)?.get(c.stageKey)
+              : undefined) ?? c.stageKey
+          : null;
 
       // IMPORTANT (privacy review): `typedSignerName` MUST NOT exist as a key on `AcceptanceLogItem`.
       const item: AcceptanceLogItem = {
@@ -1439,6 +1500,8 @@ export function createAcceptanceLogService(
         orderPublicId: c.orderPublicId,
         orderReference: c.orderPublicId ? orderRefsByPubId.get(c.orderPublicId) ?? null : null,
         gateKey: c.gateKey,
+        stageKey: c.stageKey,
+        phaseName,
         addressPseudonym: c.addressPseudonym,
         correlationId: c.correlationId,
         origin: c.origin,
@@ -1694,6 +1757,8 @@ export function createAcceptanceLogService(
         signatureMatch: acctRow.signerNameMatch ?? null,
         orderPublicId: acctRow.orderPublicId,
         gateKey: null,
+        stageKey: null,
+        workflowVersionId: null,
         addressPseudonym: acctRow.sourceAddressPseudonym,
         correlationId: acctRow.requestId,
       };
@@ -1796,6 +1861,8 @@ export function createAcceptanceLogService(
       signatureMatch: gateItem.typedNameMatch ?? null,
       orderPublicId: gateItem.orderPublicId,
       gateKey: gateItem.gateKey,
+      stageKey: extractStageKey(gateItem),
+      workflowVersionId: gateItem.workflowVersionId,
       addressPseudonym: gateItem.addressPseudonym,
       correlationId: gateItem.correlationId,
     };
@@ -2487,6 +2554,7 @@ export function createAcceptanceLogService(
         escapeAcceptanceCsvCell(item.source),
         escapeAcceptanceCsvCell(item.method),
         escapeAcceptanceCsvCell(item.orderReference ?? ""),
+        escapeAcceptanceCsvCell(item.phaseName ?? ""),
         escapeAcceptanceCsvCell(item.correlationId ?? ""),
       ];
       return `${cells.join(",")}\r\n`;

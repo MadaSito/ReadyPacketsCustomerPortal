@@ -176,7 +176,7 @@ export function AcceptanceEvidenceDialog({ publicId, onClose }: AcceptanceEviden
                       >
                         {data.orderReference}
                       </Link>
-                      {data.gateKey ? (
+                      {!data.phaseName && data.gateKey ? (
                         <span className="inline-flex flex-wrap items-center gap-1 text-xs text-muted">
                           <Badge tone="neutral">Gate</Badge>
                           <code className="font-mono break-all text-ink">{data.gateKey}</code>
@@ -195,6 +195,14 @@ export function AcceptanceEvidenceDialog({ publicId, onClose }: AcceptanceEviden
                     <span className="text-muted">—</span>
                   ),
               },
+              ...(data.phaseName
+                ? [
+                    {
+                      label: "Phase",
+                      value: <span className="font-medium break-words text-ink">{data.phaseName}</span>,
+                    },
+                  ]
+                : []),
               {
                 label: "Address pseudonym",
                 value: data.addressPseudonym ? (

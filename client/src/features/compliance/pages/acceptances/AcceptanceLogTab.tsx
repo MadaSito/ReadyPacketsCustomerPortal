@@ -208,15 +208,22 @@ export function AcceptanceLogTab({
         key: "order",
         header: "Order",
         cell: (row) =>
-          row.orderPublicId && row.orderReference ? (
-            <Link
-              href={`/admin/orders/${row.orderPublicId}`}
-              className="font-mono font-medium break-all text-action underline underline-offset-2"
-            >
-              {row.orderReference}
-            </Link>
-          ) : row.orderReference ? (
-            <span className="font-mono break-all text-ink">{row.orderReference}</span>
+          row.orderPublicId || row.orderReference || row.phaseName ? (
+            <div className="flex min-w-0 max-w-full flex-col items-start gap-0.5">
+              {row.orderPublicId && row.orderReference ? (
+                <Link
+                  href={`/admin/orders/${row.orderPublicId}`}
+                  className="font-mono font-medium break-all text-action underline underline-offset-2"
+                >
+                  {row.orderReference}
+                </Link>
+              ) : row.orderReference ? (
+                <span className="font-mono break-all text-ink">{row.orderReference}</span>
+              ) : null}
+              {row.phaseName ? (
+                <span className="text-xs break-words text-muted">{row.phaseName}</span>
+              ) : null}
+            </div>
           ) : (
             <span className="text-muted">—</span>
           ),
@@ -386,7 +393,7 @@ export function AcceptanceLogTab({
               description={
                 activeFilterCount > 0
                   ? "Adjust or clear the filters to inspect broader policy acceptance evidence."
-                  : "Account, checkout, and order-gate acceptances appear here automatically as customers accept policies."
+                  : "Account, checkout, order-gate, and order-phase acceptances appear here automatically as customers accept policies."
               }
               onClearFilters={activeFilterCount > 0 ? onResetFilters : undefined}
             />

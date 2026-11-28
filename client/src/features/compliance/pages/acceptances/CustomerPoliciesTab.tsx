@@ -130,12 +130,17 @@ export default function CustomerPoliciesTab({ customerId }: { customerId: string
             <span className="font-medium break-words text-ink">{formatAcceptanceSource(row.source)}</span>
             <span className="text-xs break-words text-muted">{formatAcceptanceMethod(row.method)}</span>
             {row.orderPublicId && row.orderReference ? (
-              <Link
-                href={`/admin/orders/${row.orderPublicId}`}
-                className="font-mono text-xs break-all text-action underline underline-offset-2"
-              >
-                Order {row.orderReference}
-              </Link>
+              <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                <Link
+                  href={`/admin/orders/${row.orderPublicId}`}
+                  className="font-mono break-all text-action underline underline-offset-2"
+                >
+                  Order {row.orderReference}
+                </Link>
+                {row.phaseName ? (
+                  <span className="break-words text-muted">· {row.phaseName}</span>
+                ) : null}
+              </span>
             ) : null}
           </div>
         ),

@@ -125,6 +125,8 @@ function logItemCurrent(overrides: Partial<AcceptanceLogItem> = {}): AcceptanceL
     orderPublicId: ORDER_ID,
     orderReference: "RP-1042",
     gateKey: "order_start",
+    stageKey: null,
+    phaseName: null,
     addressPseudonym: "addr_9f8e7d6c5b4a",
     correlationId: "corr_01jdacceptance99",
     origin: "portal",
@@ -160,6 +162,8 @@ function logItemSuperseded(overrides: Partial<AcceptanceLogItem> = {}): Acceptan
     orderPublicId: null,
     orderReference: null,
     gateKey: null,
+    stageKey: null,
+    phaseName: null,
     addressPseudonym: "addr_1a2b3c4d5e6f",
     correlationId: "corr_01jdreg88",
     origin: "portal",
@@ -897,6 +901,130 @@ describe("Package D2 — Policy Acceptance Log Centre & Customer Policies Tab", 
     }
     customerPoliciesView.unmount();
   });
+
+  it("Increment 10 (D2.6): filters by 'Order phase', renders order reference and phase name in list and detail dialog, and exports phase CSV", async () => {
+    const EV_PHASE = "01JPHASEACCEPTANCE00000001";
+    const ORDER_ICE = "01JICEQUEENORDER0000000001";
+    const CUST_ZEUS = "01JZEUSGREENECUST000000001";
+    const phaseItem = logItemCurrent({
+      publicId: EV_PHASE,
+      evidenceKind: "order_gate",
+      customer: {
+        userPublicId: CUST_ZEUS,
+        name: "Zeus Greene",
+        email: "zeus.greene@example.test",
+        customerRef: "RPCUS-A1B2CJJG5",
+      },
+      source: "order_phase",
+      method: "typed_signature",
+      hasTypedSignature: true,
+      orderPublicId: ORDER_ICE,
+      orderReference: "RP-JJG5-ZEUGRE-ICEQUE-001",
+      gateKey: "phase:phase_1_intake",
+      stageKey: "phase_1_intake",
+      phaseName: "Document review",
+    });
+
+    const listCalls: unknown[] = [];
+    const exportCalls: unknown[] = [];
+    const createObjectUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:phase-csv");
+    const revokeObjectUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      renderRoutes("/admin/policy-acceptances", "admin", {
+        "compliance.policies.admin.acceptanceLog.list": (input) => {
+          listCalls.push(input);
+          const filter = (input ?? {}) as { source?: string };
+          return {
+            items: filter.source === "order_phase" ? [phaseItem] : [phaseItem, logItemSuperseded()],
+            nextCursor: null,
+          };
+        },
+        "compliance.policies.admin.acceptanceLog.detail": () => ({
+          ...phaseItem,
+          contentFormat: "safe_markdown",
+          bodyText: "## Production terms\n\nPhase policy text.",
+          typedSignerName: "Zeus Greene",
+          signerNameRedacted: false,
+          typedNameMatch: "exact_case_insensitive",
+        }),
+        "compliance.policies.admin.acceptanceLog.export": (input) => {
+          exportCalls.push(input);
+          return {
+            filename: "policy-acceptances-phase.csv",
+            contentType: "text/csv; charset=utf-8",
+            csv: "evidence_public_id,source,order_reference,phase_name\r\n01JPHASEACCEPTANCE00000001,order_phase,RP-JJG5-ZEUGRE-ICEQUE-001,Document review\r\n",
+            rowCount: 1,
+            truncated: false,
+          };
+        },
+      });
+
+      expect((await screen.findAllByText("Zeus Greene")).length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Order phase").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Document review").length).toBeGreaterThan(0);
+      expect(
+        screen.getAllByRole("link", { name: "RP-JJG5-ZEUGRE-ICEQUE-001" })[0],
+      ).toHaveAttribute("href", `/admin/orders/${ORDER_ICE}`);
+
+      // Select "Order phase" in Source filter
+      const sourceSelect = screen.getByLabelText("Source");
+      await userEvent.selectOptions(sourceSelect, "order_phase");
+      expect(listCalls).toContainEqual(expect.objectContaining({ source: "order_phase" }));
+
+      // Open Evidence detail dialog and verify Phase row + Order reference without raw `phase:` gate badge
+      const viewBtn = screen.getAllByRole("button", {
+        name: /View evidence for Zeus Greene on Production terms v2\.0 \(RP-JJG5-ZEUGRE-ICEQUE-001\)/,
+      })[0]!;
+      await userEvent.click(viewBtn);
+      const dialog = await screen.findByRole("dialog", { name: "Acceptance evidence record" });
+      expect(await within(dialog).findByText("Order phase (Portal)")).toBeInTheDocument();
+      expect(within(dialog).getByText("Phase")).toBeInTheDocument();
+      expect(within(dialog).getByText("Document review")).toBeInTheDocument();
+      expect(within(dialog).queryByText("phase:phase_1_intake")).not.toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
+
+      // Export CSV with active `order_phase` filter
+      await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+      await waitFor(() => expect(exportCalls).toEqual([{ source: "order_phase" }]));
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+});
+
+pageA11y("/admin/policy-acceptances (Order phase row + Evidence dialog) ready", async () => {
+  const phaseItem = logItemCurrent({
+    source: "order_phase",
+    orderReference: "RP-JJG5-ZEUGRE-ICEQUE-001",
+    gateKey: "phase:phase_1_intake",
+    stageKey: "phase_1_intake",
+    phaseName: "Document review",
+  });
+  renderRoutes("/admin/policy-acceptances", "admin", {
+    "compliance.policies.admin.acceptanceLog.list": () => ({
+      items: [phaseItem],
+      nextCursor: null,
+    }),
+    "compliance.policies.admin.acceptanceLog.detail": () => ({
+      ...phaseItem,
+      contentFormat: "safe_markdown",
+      bodyText: "## Production terms\n\nPhase policy text.",
+      typedSignerName: "Zeus Greene",
+      signerNameRedacted: false,
+      typedNameMatch: "exact_case_insensitive",
+    }),
+  });
+  const btn = (
+    await screen.findAllByRole("button", {
+      name: /View evidence for Cara Customer on Production terms v2\.0 \(RP-JJG5-ZEUGRE-ICEQUE-001\)/,
+    })
+  )[0]!;
+  await userEvent.click(btn);
+  await screen.findByText("Zeus Greene");
 });
 
 pageA11y("/admin/policy-acceptances (Log tab) ready", async () => {

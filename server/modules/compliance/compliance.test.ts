@@ -13,7 +13,7 @@ import type { OrderAccessRole, OrderAccessView, OrderLockState, OrdersModule } f
 import { createTestDeps, fakePrincipal } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { computeInvoiceTotals, validateIntakeAnswers } from "./domain.js";
-import { createAcceptanceLogService } from "./acceptanceLogService.js";
+import { ACCEPTANCE_LOG_SOURCES, createAcceptanceLogService } from "./acceptanceLogService.js";
 import { createComplianceModule } from "./index.js";
 import { complianceRouter } from "./router.js";
 import * as complianceSchema from "./schema.js";
@@ -2828,14 +2828,14 @@ describe("compliance module — policies, intake, invoices, portable evidence & 
     expect(exported.truncated).toBe(false);
     const csvLines = exported.csv.trim().split("\r\n");
     expect(csvLines[0]).toBe(
-      "evidence_public_id,accepted_at_utc,customer_public_id,customer_reference,customer_name,customer_email,policy_slug,policy_title,version_number,version_label,content_sha256,freshness,source,method,order_reference,correlation_id",
+      "evidence_public_id,accepted_at_utc,customer_public_id,customer_reference,customer_name,customer_email,policy_slug,policy_title,version_number,version_label,content_sha256,freshness,source,method,order_reference,phase_name,correlation_id",
     );
     expect(csvLines[0]).not.toContain("signer");
     // Formula payload `=CMD|' /C calc'!A0` is neutralized with a leading single quote `'`!
     expect(exported.csv).toContain("'=CMD|' /C calc'!A0");
     expect(exported.csv).not.toContain(",=CMD|");
     // Plaintext signer names for non-formula customers must not appear as a signer column
-    expect(csvLines.every((line) => line.split(",").length >= 16)).toBe(true);
+    expect(csvLines.every((line) => line.split(",").length >= 17)).toBe(true);
 
     const exportAudits = h.audit.named("policy.acceptance_log.exported");
     expect(exportAudits).toHaveLength(1);
@@ -2899,5 +2899,250 @@ describe("compliance module — policies, intake, invoices, portable evidence & 
     await expect(
       staffCaller.policies.admin.acceptanceLog.export({}),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    // 11. Increment 10 (D2.6): `order_phase` source in list, detail, forCustomer, and CSV export + `usedByWorkflowPhases` on `getDocument`
+    expect(ACCEPTANCE_LOG_SOURCES).toContain("order_phase");
+
+    const phaseOrder: FakeOrderRecord = {
+      id: 803,
+      publicId: ulid(baseTime.getTime() + 803),
+      reference: "RP-JJG5-ZEUGRE-ICEQUE-001",
+      ownerUserId: d1CustAPrincipal.userId,
+      ownerPublicId: d1CustAPubId,
+      lockState: "none",
+      origin: "portal",
+      productPublicIds: [],
+      grants: new Map(),
+    };
+    localOrders.set(phaseOrder.publicId, phaseOrder);
+
+    (fakeOrders as unknown as Record<string, unknown>).resolveWorkflowStageLabels = async (
+      workflowVersionIds: readonly number[],
+    ) => {
+      const out = new Map<number, ReadonlyMap<string, string>>();
+      if (workflowVersionIds.includes(42)) {
+        out.set(42, new Map([["phase_1_intake", "Document review"]]));
+      }
+      return out;
+    };
+
+    const expectedWorkflowUsages = [
+      {
+        workflowPublicId: ulid(baseTime.getTime() + 910),
+        workflowKey: "ice_queen_standard",
+        workflowName: "Ice Queen Standard",
+        stageKey: "phase_1_intake",
+        stageName: "Document review",
+        status: "published" as const,
+        versionNumber: 2,
+        draftPublicId: null,
+        policyMode: "required" as const,
+      },
+      {
+        workflowPublicId: ulid(baseTime.getTime() + 910),
+        workflowKey: "ice_queen_standard",
+        workflowName: "Ice Queen Standard",
+        stageKey: "phase_2_delivery",
+        stageName: "Final handoff",
+        status: "draft" as const,
+        versionNumber: null,
+        draftPublicId: ulid(baseTime.getTime() + 911),
+        policyMode: "optional" as const,
+      },
+    ];
+    (fakeOrders as unknown as Record<string, unknown>).listWorkflowPhasePolicyUsages = async (
+      policyPublicId: string,
+    ) => (policyPublicId === createdDoc.documentPublicId ? expectedWorkflowUsages : []);
+
+    await expect(
+      compliance.policies.admin.getDocument(localStaff, createdDoc.documentPublicId),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    const docWithUsages = await compliance.policies.admin.getDocument(
+      localAdminFresh,
+      createdDoc.documentPublicId,
+    );
+    expect(docWithUsages.usedByWorkflowPhases).toEqual(expectedWorkflowUsages);
+
+    const adminCaller = complianceRouter.createCaller(makeTrpcCtx(localAdminFresh) as never);
+    const routerDocWithUsages = await adminCaller.policies.admin.getDocument({
+      documentPublicId: createdDoc.documentPublicId,
+    });
+    expect(routerDocWithUsages.usedByWorkflowPhases).toEqual(expectedWorkflowUsages);
+
+    const unusedDocDetail = await compliance.policies.admin.getDocument(
+      localAdminFresh,
+      optionalDoc.documentPublicId,
+    );
+    expect(unusedDocDetail.usedByWorkflowPhases).toEqual([]);
+
+    // Record two phase acceptances via the gate provider (`acceptPhaseInTx`): one mapped (version 42) and one fallback (version 99)
+    let activePhaseWorkflowVersionId = 42;
+    (fakeOrders.gates as unknown as Record<string, unknown>).context = async (
+      orderPublicId: string,
+      actor: SessionPrincipal,
+    ) => {
+      const o = localOrders.get(orderPublicId);
+      if (!o || o.ownerUserId !== actor.userId) return null;
+      return {
+        orderId: o.id,
+        orderPublicId: o.publicId,
+        reference: o.reference,
+        name: o.reference,
+        customerUserId: o.ownerUserId,
+        workflowVersionId: activePhaseWorkflowVersionId,
+        currentStatusKey: "in_progress",
+        gates: [],
+        phases: [
+          {
+            key: "phase_1_intake",
+            name: "Document review",
+            acknowledgement: {
+              policy: "required" as const,
+              source: "policy" as const,
+              policyPublicId: createdDoc.documentPublicId,
+              signatureMode: "typed_name" as const,
+            },
+          },
+          {
+            key: "phase_2_unmapped",
+            name: "Unmapped phase",
+            acknowledgement: {
+              policy: "optional" as const,
+              source: "policy" as const,
+              policyPublicId: createdDoc.documentPublicId,
+              signatureMode: "checkbox" as const,
+            },
+          },
+        ],
+        actorAccess: "owner" as const,
+      };
+    };
+
+    h.clock.advance(1_000);
+    const phaseAccMapped = await runWithRequestContext(
+      Object.assign(newRequestContext("http"), { ipAddress: "198.51.100.25" }),
+      () =>
+        tdb.db.transaction((tx) =>
+          compliance.acceptance.provider.acceptPhaseInTx({
+            tx,
+            actor: d1CustAPrincipal,
+            orderId: phaseOrder.id,
+            orderPublicId: phaseOrder.publicId,
+            workflowVersionId: 42,
+            stageKey: "phase_1_intake",
+            policyPublicId: createdDoc.documentPublicId,
+            policyVersionId: draftV2.versionPublicId,
+            textSha256: draftV2.contentHash,
+            signatureMode: "typed_name",
+            typedName: "CLARA SIGNER",
+          }),
+        ),
+    );
+    activePhaseWorkflowVersionId = 99;
+    h.clock.advance(1_000);
+    const phaseAccFallback = await runWithRequestContext(
+      Object.assign(newRequestContext("http"), { ipAddress: "198.51.100.25" }),
+      () =>
+        tdb.db.transaction((tx) =>
+          compliance.acceptance.provider.acceptPhaseInTx({
+            tx,
+            actor: d1CustAPrincipal,
+            orderId: phaseOrder.id,
+            orderPublicId: phaseOrder.publicId,
+            workflowVersionId: 99,
+            stageKey: "phase_2_unmapped",
+            policyPublicId: createdDoc.documentPublicId,
+            policyVersionId: draftV2.versionPublicId,
+            textSha256: draftV2.contentHash,
+            signatureMode: "checkbox",
+          }),
+        ),
+    );
+
+    // Filter by `source: "order_phase"` returns ONLY phase rows, never `order_gate` or account rows
+    const phaseOnlyList = await log.list(localStaff, {
+      policyDocumentPublicId: createdDoc.documentPublicId,
+      source: "order_phase",
+    });
+    expect(phaseOnlyList.items).toHaveLength(2);
+    expect(phaseOnlyList.items[0]).toMatchObject({
+      publicId: phaseAccFallback.acceptancePublicId,
+      source: "order_phase",
+      method: "checkbox",
+      orderPublicId: phaseOrder.publicId,
+      orderReference: "RP-JJG5-ZEUGRE-ICEQUE-001",
+      stageKey: "phase_2_unmapped",
+      phaseName: "phase_2_unmapped",
+    });
+    expect(phaseOnlyList.items[1]).toMatchObject({
+      publicId: phaseAccMapped.acceptancePublicId,
+      source: "order_phase",
+      method: "typed_signature",
+      orderPublicId: phaseOrder.publicId,
+      orderReference: "RP-JJG5-ZEUGRE-ICEQUE-001",
+      stageKey: "phase_1_intake",
+      phaseName: "Document review",
+    });
+    expect(phaseOnlyList.items.every((it) => !("typedSignerName" in it))).toBe(true);
+
+    // Filter by `source: "order_gate"` still returns ONLY non-phase order gate rows (`stageKey: null`)
+    const gateOnlyList = await log.list(localStaff, {
+      policyDocumentPublicId: createdDoc.documentPublicId,
+      source: "order_gate",
+    });
+    expect(gateOnlyList.items).toHaveLength(1);
+    expect(gateOnlyList.items[0]).toMatchObject({
+      source: "order_gate",
+      stageKey: null,
+      phaseName: null,
+    });
+
+    // `detail` resolves `source: "order_phase"`, `stageKey`, `phaseName`, and gates `typedSignerName` on `policies.manage`
+    const phaseDetailStaff = await log.detail(localStaff, {
+      publicId: phaseAccMapped.acceptancePublicId,
+    });
+    expect(phaseDetailStaff).toMatchObject({
+      publicId: phaseAccMapped.acceptancePublicId,
+      source: "order_phase",
+      orderReference: "RP-JJG5-ZEUGRE-ICEQUE-001",
+      stageKey: "phase_1_intake",
+      phaseName: "Document review",
+      typedSignerName: null,
+    });
+    const phaseDetailAdmin = await log.detail(localAdminFresh, {
+      publicId: phaseAccMapped.acceptancePublicId,
+    });
+    expect(phaseDetailAdmin.typedSignerName).toBe("CLARA SIGNER");
+
+    // `forCustomer` includes phase acceptances with `phaseName` and without `typedSignerName`
+    const claraProfileWithPhase = await log.forCustomer(localStaff, {
+      customerPublicId: d1CustAPubId,
+    });
+    const claraPhaseRow = claraProfileWithPhase.history.find(
+      (it) => it.publicId === phaseAccMapped.acceptancePublicId,
+    );
+    expect(claraPhaseRow).toMatchObject({
+      source: "order_phase",
+      orderReference: "RP-JJG5-ZEUGRE-ICEQUE-001",
+      stageKey: "phase_1_intake",
+      phaseName: "Document review",
+    });
+    expect("typedSignerName" in claraPhaseRow!).toBe(false);
+
+    // `export` with `source: "order_phase"` outputs `order_phase`, order reference, and `phase_name`, never `typedSignerName`
+    const phaseExportNow = h.clock.now();
+    localAdminFresh.stepUpAt = phaseExportNow;
+    sessionRegistry.get(localAdminFresh.sessionId)!.stepUpAt = phaseExportNow;
+    const phaseExported = await log.export(localAdminFresh, {
+      policyDocumentPublicId: createdDoc.documentPublicId,
+      source: "order_phase",
+    });
+    expect(phaseExported.rowCount).toBe(2);
+    const phaseCsvLines = phaseExported.csv.trim().split("\r\n");
+    expect(phaseCsvLines[0]).toContain(",order_reference,phase_name,correlation_id");
+    expect(phaseCsvLines[1]).toContain(",order_phase,checkbox,RP-JJG5-ZEUGRE-ICEQUE-001,phase_2_unmapped,");
+    expect(phaseCsvLines[2]).toContain(",order_phase,typed_signature,RP-JJG5-ZEUGRE-ICEQUE-001,Document review,");
+    expect(phaseExported.csv).not.toContain("CLARA SIGNER");
   });
 });

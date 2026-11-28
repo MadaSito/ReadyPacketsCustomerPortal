@@ -295,6 +295,99 @@ describe("policies", () => {
     );
     expect(callsTo("compliance.policies.admin.publishVersion")).toHaveLength(0);
   });
+
+  it("Increment 10 (D2.6): renders Used by workflow phases table and warns before retiring or restricting a policy used by a published workflow phase", async () => {
+    const WF_PUB = "01JICEQUEENWF0000000000001";
+    const WF_DRAFT = "01JICEQUEENWFDRAFT00000002";
+    let currentUsedBy = [
+      {
+        workflowPublicId: WF_PUB,
+        workflowKey: "ice_queen_standard",
+        workflowName: "Ice Queen Standard",
+        stageKey: "phase_1_intake",
+        stageName: "Document review",
+        status: "published" as const,
+        versionNumber: 2,
+        draftPublicId: null,
+        policyMode: "required" as const,
+      },
+      {
+        workflowPublicId: WF_DRAFT,
+        workflowKey: "ice_queen_rush",
+        workflowName: "Ice Queen Rush",
+        stageKey: "phase_2_handoff",
+        stageName: "Final handoff",
+        status: "draft" as const,
+        versionNumber: null,
+        draftPublicId: WF_DRAFT,
+        policyMode: "optional" as const,
+      },
+    ];
+    handlers.set("compliance.policies.admin.getDocument", () => ({
+      document: { ...summary },
+      versions: [version(V1, 1, "published")],
+      usedByWorkflowPhases: currentUsedBy,
+    }));
+    handlers.set("compliance.policies.admin.listAcceptances", () => ({ items: [], nextCursor: null }));
+    handlers.set("compliance.policies.admin.updateDocument", () => ({ updated: true }));
+
+    const user = userEvent.setup();
+    const { container, unmount } = pageByPath(`/admin/policies/${DOC}`, <PolicyDetailPage />, "/admin/policies/:documentId");
+
+    const usageRegion = await screen.findByRole("region", { name: "Used by workflow phases" });
+    expect(within(usageRegion).getAllByRole("link", { name: "Ice Queen Standard" })[0]).toHaveAttribute(
+      "href",
+      `/admin/workflows/${WF_PUB}/versions`,
+    );
+    expect(within(usageRegion).getAllByRole("link", { name: "Ice Queen Rush" })[0]).toHaveAttribute(
+      "href",
+      `/admin/workflows/drafts/${WF_DRAFT}`,
+    );
+    expect(within(usageRegion).getAllByText("Document review").length).toBeGreaterThan(0);
+    expect(within(usageRegion).getAllByText("Published v2").length).toBeGreaterThan(0);
+    expect(within(usageRegion).getAllByText("Draft").length).toBeGreaterThan(0);
+    await expectNoAxeViolations(container);
+
+    // Clicking "Retire policy" opens ConfirmDialog with warning naming only the published workflow phase
+    await user.click(screen.getByRole("button", { name: "Retire policy" }));
+    const retireDialog = await screen.findByRole("alertdialog", { name: "Retire Terms of service?" });
+    expect(within(retireDialog).getByText("Used by published workflow phases")).toBeInTheDocument();
+    expect(within(retireDialog).getByText(/1 published workflow phase uses this policy\./)).toBeInTheDocument();
+    expect(within(retireDialog).getByText(/Customers cannot submit required phases while this policy is unavailable\./)).toBeInTheDocument();
+    expect(within(retireDialog).getByText("Ice Queen Standard")).toBeInTheDocument();
+    expect(within(retireDialog).queryByText("Ice Queen Rush")).not.toBeInTheDocument();
+    await expectNoAxeViolations(retireDialog);
+
+    await user.click(within(retireDialog).getByRole("button", { name: "Retire policy" }));
+    await waitFor(() =>
+      expect(callsTo("compliance.policies.admin.updateDocument").at(-1)?.input).toMatchObject({
+        documentPublicId: DOC,
+        active: false,
+      }),
+    );
+
+    // Edit settings dialog shows the same warning when Audience is switched to Staff and admins
+    await user.click(screen.getByRole("button", { name: "Edit settings" }));
+    const settingsDialog = await screen.findByRole("dialog", { name: "Policy settings" });
+    expect(within(settingsDialog).queryByText("Used by published workflow phases")).not.toBeInTheDocument();
+    await user.selectOptions(within(settingsDialog).getByLabelText("Audience"), "staff");
+    expect(await within(settingsDialog).findByText("Used by published workflow phases")).toBeInTheDocument();
+    await expectNoAxeViolations(settingsDialog);
+    unmount();
+
+    // Empty state when no workflow phases reference the policy (tested in dark theme too)
+    currentUsedBy = [];
+    document.documentElement.dataset.theme = "dark";
+    try {
+      const emptyRender = pageByPath(`/admin/policies/${DOC}`, <PolicyDetailPage />, "/admin/policies/:documentId");
+      const emptyRegion = await screen.findByRole("region", { name: "Used by workflow phases" });
+      expect(within(emptyRegion).getByText("No workflow phases use this policy.")).toBeInTheDocument();
+      await expectNoAxeViolations(emptyRender.container);
+      emptyRender.unmount();
+    } finally {
+      delete document.documentElement.dataset.theme;
+    }
+  });
 });
 
 describe("intake builder", () => {

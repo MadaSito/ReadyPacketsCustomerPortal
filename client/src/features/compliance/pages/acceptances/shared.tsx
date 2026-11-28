@@ -59,6 +59,7 @@ export const SOURCE_OPTIONS: readonly SelectOption[] = [
   { value: "portal_reacceptance", label: "Re-acceptance" },
   { value: "checkout", label: "Checkout" },
   { value: "order_gate", label: "Order gate" },
+  { value: "order_phase", label: "Order phase" },
   { value: "imported_historical", label: "Imported record" },
 ];
 
@@ -85,6 +86,8 @@ export function formatAcceptanceSource(source: AcceptanceLogSource): string {
       return "Checkout";
     case "order_gate":
       return "Order gate";
+    case "order_phase":
+      return "Order phase";
     case "imported_historical":
       return "Imported record";
   }
