@@ -123,6 +123,16 @@ export interface PortableOrder {
   projectName: string;
   statusKey: string;
   workflowKey: string;
+  /** Narrow business archive projection, omitted for other consumers. */
+  workflowVersionId?: number;
+  phaseAcknowledgements?: {
+    stageKey: string;
+    ackSource: string;
+    ackAt: Date | null;
+    noteAccepted: boolean;
+    ackPolicyAcceptancePublicId: string | null;
+    ackPolicyVersion: number | null;
+  }[];
   lockState: OrderLockState;
   subtotalMinor: number;
   discountMinor: number;
@@ -143,6 +153,7 @@ export interface PortableOrder {
 }
 
 export interface PortableSelection {
+  includePhaseAcknowledgements?: boolean;
   after?: number;
   limit: number;
   customerIds?: number[];
