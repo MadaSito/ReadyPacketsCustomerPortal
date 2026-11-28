@@ -1,9 +1,10 @@
 /**
- * Console status catalogue (/admin/workflows/statuses). Owner: recovery_ops_engineer (Increment 07, D2).
+ * Console status catalogue (/admin/workflows/statuses). Owner: recovery_ops_engineer (Increment 07 D2; Increment 10 D1).
  *
- * Manages the shared order status catalogue (key, staff label, customer label, badge tone, category, default attention,
- * display order, and retirement). Keys are immutable once created. Renaming updates format-3 workflows immediately while
- * published format-1 and format-2 workflow versions keep their snapshot labels.
+ * Manages the shared order status catalogue (key, staff label, customer label, badge tone, badge colour, category,
+ * default attention, display order, and retirement). Keys are immutable once created. Badge colours apply immediately
+ * across every workflow unless a workflow sets its own colour for that status; label edits apply immediately on
+ * workflows with phases while older workflows without phases keep their published labels until a new version is published.
  */
 import {
   ORDER_STATUS_ATTENTIONS,
@@ -14,6 +15,7 @@ import {
   validateStatusCancelCategoryRule,
   type OrderStatusAttention,
   type OrderStatusCategory,
+  type OrderStatusColor,
   type OrderStatusTone,
   type StatusCatalogItem,
 } from "@shared/orderStatusCatalog";
@@ -38,6 +40,7 @@ import {
   PageHeader,
   Select,
   Skeleton,
+  StatusColorPicker,
   StepUpCancelledError,
   Switch,
   useStepUp,
@@ -178,7 +181,7 @@ export default function AdminWorkflowStatusesPage() {
       <Breadcrumbs items={[{ label: "Workflows", href: "/admin/workflows" }, { label: "Order statuses" }]} />
       <PageHeader
         title="Order statuses"
-        description="Manage the shared status catalogue for workflows, automations and console attention filters. Renaming updates format-3 workflows immediately while older published versions keep their snapshot labels."
+        description="Manage shared statuses, badge colours, categories and console attention defaults. Badge colours apply at once across every workflow (unless a workflow sets its own colour for that status), and label edits apply at once on workflows with phases; older workflows without phases keep their existing labels until you publish a new version."
         actions={catalog.data ? <Button onClick={() => setEditor({ mode: "create" })}>Add status</Button> : null}
       />
     </>
@@ -242,7 +245,7 @@ export default function AdminWorkflowStatusesPage() {
               cell: (item) => (
                 <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <OrderStatusBadge label={item.staffLabel} tone={item.tone} />
+                    <OrderStatusBadge label={item.staffLabel} tone={item.tone} color={item.color} />
                     {item.retired ? <Badge tone="neutral">Retired</Badge> : null}
                   </div>
                   <code className="text-xs break-all text-muted">{item.key}</code>
@@ -404,6 +407,7 @@ interface StatusEditorDialogProps {
       staffLabel: string;
       customerLabel: string;
       tone: OrderStatusTone;
+      color: OrderStatusColor | null;
       category: OrderStatusCategory;
       attention: OrderStatusAttention;
     }) => Promise<StatusCatalogItem>;
@@ -416,6 +420,7 @@ interface StatusEditorDialogProps {
       staffLabel: string;
       customerLabel: string;
       tone: OrderStatusTone;
+      color: OrderStatusColor | null;
       category: OrderStatusCategory;
       attention: OrderStatusAttention;
     }) => Promise<StatusCatalogItem>;
@@ -432,6 +437,7 @@ function StatusEditorDialog({ state, onClose, onSaved, createMutation, updateMut
   const [keyEdited, setKeyEdited] = useState(Boolean(initial));
   const [customerEdited, setCustomerEdited] = useState(Boolean(initial));
   const [tone, setTone] = useState<OrderStatusTone>(initial?.tone ?? "info");
+  const [color, setColor] = useState<OrderStatusColor | null>(initial?.color ?? null);
   const [category, setCategory] = useState<OrderStatusCategory>(initial?.category ?? "working");
   const [attention, setAttention] = useState<OrderStatusAttention>(initial?.attention ?? "none");
   const [formError, setFormError] = useState<string | null>(null);
@@ -489,6 +495,7 @@ function StatusEditorDialog({ state, onClose, onSaved, createMutation, updateMut
               staffLabel: parsedStaff.data,
               customerLabel: parsedCustomer.data,
               tone,
+              color,
               category,
               attention,
             }),
@@ -504,6 +511,7 @@ function StatusEditorDialog({ state, onClose, onSaved, createMutation, updateMut
               staffLabel: parsedStaff.data,
               customerLabel: parsedCustomer.data,
               tone,
+              color,
               category,
               attention,
             }),
@@ -527,7 +535,7 @@ function StatusEditorDialog({ state, onClose, onSaved, createMutation, updateMut
       description={
         state.mode === "create"
           ? "Status keys are permanent once created. Labels are plain text up to 60 characters."
-          : "Status keys cannot be changed. Label, tone, category and attention updates apply immediately to format-3 workflows."
+          : "Status keys cannot be changed. Badge colours apply at once across every workflow, and label updates apply at once on workflows with phases; older workflows without phases keep their existing labels until a new version is published."
       }
       footer={
         <>
@@ -542,11 +550,6 @@ function StatusEditorDialog({ state, onClose, onSaved, createMutation, updateMut
     >
       <form id="status-catalog-editor-form" className="flex flex-col gap-4" onSubmit={(e) => void submit(e)}>
         {formError ? <Callout tone="danger" title="Check this status">{formError}</Callout> : null}
-
-        <div className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-line bg-surface-soft px-3 py-2">
-          <span className="text-xs font-medium text-muted">Badge preview</span>
-          <OrderStatusBadge label={staffLabel.trim() || "Status preview"} tone={tone} />
-        </div>
 
         <Field label="Staff label" required hint="Shown in the staff console (up to 60 plain-text characters).">
           <Input
@@ -611,6 +614,14 @@ function StatusEditorDialog({ state, onClose, onSaved, createMutation, updateMut
             onChange={(e) => setTone(e.target.value as OrderStatusTone)}
           />
         </Field>
+
+        <StatusColorPicker
+          value={color}
+          onChange={setColor}
+          previewLabel={staffLabel.trim() || "Status preview"}
+          tone={tone}
+          hint="Choose one of 12 named colours, or leave on Automatic to keep the colour from the badge tone."
+        />
 
         <Field
           label="Default attention"
