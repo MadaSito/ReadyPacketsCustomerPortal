@@ -16,6 +16,7 @@ import { createOrdersModule, type OrdersModule } from "./index.js";
 import { ordersRouter } from "./router.js";
 import { orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { ORDER_WORKFLOW_TRANSFER_ENABLED } from "./settings.js";
+import { deriveStages } from "../../../shared/workflowStages.js";
 import { toDraft } from "./workflowDesign.js";
 import { DEFAULT_WORKFLOW } from "./workflowTypes.js";
 import { canonicalJson, jsonDepth, packageDigest } from "./workflowTransfer.js";
@@ -273,7 +274,7 @@ describe("workflow transfer: import abuse cases (§4)", () => {
     await structural(`[${"0,".repeat(600_000)}0]`, "VALIDATION:PACKAGE_TOO_LARGE");
     await structural(`{${Array.from({ length: 210_000 }, (_, i) => `"${i.toString(36)}":0`).join(",")}}`, "VALIDATION:PACKAGE_TOO_LARGE");
     const pkg = await exportAll();
-    await structural(JSON.stringify({ ...pkg, formatVersion: 4 }), "VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
+    await structural(JSON.stringify({ ...pkg, formatVersion: 5 }), "VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
     await structural(JSON.stringify({ ...pkg, format: "something.else" }), "VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
   });
 
@@ -402,5 +403,53 @@ describe("workflow transfer: format version 2 (increment 06, D8)", () => {
       documents: [{ ...tasks.documents[0], script: "x" }],
     };
     await expectError(transfer().preview(admin.principal, { packageText: seal(bad) }), "VALIDATION:PACKAGE_INVALID");
+  });
+});
+
+describe("workflow transfer: increment 10 phase policy acknowledgement (D2.7)", () => {
+  const firstAck = (definition: { stages?: unknown[] }) => (definition.stages?.[0] as { acknowledgement?: Record<string, unknown> } | undefined)?.acknowledgement;
+  it("exports the phase policy as a package reference and maps it back on import; unresolved keeps the requirement on the placeholder", async () => {
+    await clearDrafts();
+    const stages = deriveStages(DEFAULT_WORKFLOW).map((stage, index) =>
+      index === 0 ? { ...stage, acknowledgement: { policy: "required" as const, source: "policy" as const, policyPublicId: POLICY_TERMS, signatureMode: "typed_name" as const } } : stage);
+    const draft = await mod.workflows.createDraft(admin.principal, { from: "standard", workflowKey: "ice_queen", name: "Ice Queen phases" });
+    await mod.workflows.saveDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1, name: "Ice Queen phases", definition: { ...toDraft(DEFAULT_WORKFLOW), stages } });
+    const { packageText } = await transfer().exportPackage(admin.principal, { selection: { workflowKeys: ["ice_queen"] } });
+    const pkg = JSON.parse(packageText) as Pkg;
+    expect(pkg.formatVersion).toBe(4);
+    const ack = (pkg.workflows[0]!.definition as { stages: { acknowledgement: Record<string, unknown> }[] }).stages[0]!.acknowledgement;
+    expect(ack).toEqual({ policy: "required", source: "policy", policyRef: "policy_1", signatureMode: "typed_name" });
+    expect(pkg.references.policies).toEqual([{ ref: "policy_1", slug: "terms", title: "Synthetic terms", audience: "customer" }]);
+    expect(packageText).not.toContain(POLICY_TERMS);
+
+    // Matched by slug on the target: the local policy id comes back.
+    const decisions = [{ key: "ice_queen", action: "create" as const }];
+    const matched = await transfer().applyImport(admin.principal, { packageText, idempotencyKey: idem(), decisions, policyMappings: [] });
+    const matchedDraft = await mod.workflows.getDraft(matched.results[0]!.draftPublicId!);
+    expect(firstAck(matchedDraft.definition)).toMatchObject({ source: "policy", policyPublicId: POLICY_TERMS, signatureMode: "typed_name" });
+
+    // Not on the target: a mapping is required (the reference counts as used), and an explicit removal keeps the
+    // requirement on the placeholder so the draft cannot be published until an administrator picks a policy.
+    pkg.references.policies[0]!.slug = "missing-on-target";
+    const text = seal(pkg);
+    const preview = await transfer().preview(admin.principal, { packageText: text });
+    expect(preview.references.policies[0]).toMatchObject({ ref: "policy_1", usedBy: ["ice_queen"], resolution: { status: "not_found" } });
+    expect(preview.workflows[0]!.findings.map((finding) => finding.code)).toContain("STAGE_ACK_POLICY_UNRESOLVED");
+    await expectError(transfer().applyImport(admin.principal, { packageText: text, idempotencyKey: idem(), decisions, policyMappings: [] }), "VALIDATION:POLICY_MAPPING_REQUIRED");
+    const mapped = await transfer().applyImport(admin.principal, { packageText: text, idempotencyKey: idem(), decisions, policyMappings: [{ ref: "policy_1", localPolicyPublicId: POLICY_OTHER }] });
+    expect(firstAck((await mod.workflows.getDraft(mapped.results[0]!.draftPublicId!)).definition)?.policyPublicId).toBe(POLICY_OTHER);
+    const removed = await transfer().applyImport(admin.principal, { packageText: text, idempotencyKey: idem(), decisions, policyMappings: [{ ref: "policy_1", removeGates: true }] });
+    const removedDraft = await mod.workflows.getDraft(removed.results[0]!.draftPublicId!);
+    expect(firstAck(removedDraft.definition)).toMatchObject({ policy: "required", source: "policy", policyPublicId: "0".repeat(26) });
+    expect(removedDraft.publishable).toBe(false);
+
+    // A local id from another installation is never accepted.
+    const foreign = JSON.parse(packageText) as Pkg;
+    const foreignAck = (foreign.workflows[0]!.definition as { stages: { acknowledgement: Record<string, unknown> }[] }).stages[0]!.acknowledgement;
+    delete foreignAck.policyRef;
+    foreignAck.policyPublicId = POLICY_TERMS;
+    const foreignPreview = await transfer().preview(admin.principal, { packageText: seal(foreign) });
+    expect(foreignPreview.workflows[0]).toMatchObject({ valid: false });
+    expect(foreignPreview.workflows[0]!.findings.map((finding) => finding.code)).toContain("STAGE_ACK_POLICY_ID_FOREIGN");
   });
 });
