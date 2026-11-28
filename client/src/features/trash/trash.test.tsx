@@ -214,6 +214,7 @@ describe("Trash centre", () => {
     const dialog = await screen.findByRole("alertdialog", { name: /Delete RP-2026-001 Synthetic Rollout permanently/ });
     expect(within(dialog).getByRole("heading", { name: "Erased" })).toBeInTheDocument();
     expect(within(dialog).getByRole("heading", { name: /Kept/ })).toBeInTheDocument();
+    expect(within(dialog).getByText("Need to keep this for a legal matter? Restore it, then place a legal hold.")).toBeInTheDocument();
     const confirm = within(dialog).getByRole("button", { name: "Delete permanently" });
     expect(confirm).toBeDisabled();
     await user.type(within(dialog).getByLabelText(/to confirm/), "RP-2026-001");

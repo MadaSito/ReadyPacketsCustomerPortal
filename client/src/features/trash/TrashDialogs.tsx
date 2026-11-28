@@ -309,10 +309,14 @@ export function PurgeDialog({ open, onOpenChange, kind, items, onDone, returnFoc
       <p className="mt-2">Unpaid and draft invoices are voided; their numbers are never reused.</p>
       <h3 className="mt-3 font-semibold text-ink">Not touched</h3>
       <SummaryList lines={NOT_TOUCHED} label="Not touched" />
+      {kind === "order" ? <p className="mt-3">{LEGAL_HOLD_HINT}</p> : null}
       <ErrorLine message={error} />
     </ConfirmDialog>
   );
 }
+
+/** Lead ruling (increment 09): no trash-scoped legal-hold setter; point to the order page instead. */
+export const LEGAL_HOLD_HINT = "Need to keep this for a legal matter? Restore it, then place a legal hold.";
 
 /**
  * Lead ruling (B): a purge run stopped with EXTERNAL_COPIES_UNREACHABLE. The administrator may finish it and leave
