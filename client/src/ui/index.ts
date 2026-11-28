@@ -30,6 +30,7 @@ export {
   toStatusColor,
   statusColorBadgeClass,
   statusColorSwatchClass,
+  statusColorAccentBarClass,
   type StatusColor,
 } from "./statusColor";
 export {

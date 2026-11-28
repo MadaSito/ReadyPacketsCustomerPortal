@@ -187,3 +187,20 @@ describe("increment 10 D1.2: StatusColorPicker", () => {
     });
   }
 });
+
+describe("increment 10 D1.2: parity with the shared contract palette", () => {
+  it("the UI palette lists exactly ORDER_STATUS_COLORS, in order, with the same labels", async () => {
+    const shared = await import("@shared/orderStatusCatalog");
+    expect([...STATUS_COLORS]).toEqual([...shared.ORDER_STATUS_COLORS]);
+    for (const color of STATUS_COLORS) expect(STATUS_COLOR_LABELS[color]).toBe(shared.ORDER_STATUS_COLOR_LABELS[color]);
+  });
+
+  it("flow canvas accent bar: palette class only for palette members, tone bar otherwise", async () => {
+    const { statusColorAccentBarClass } = await import("./statusColor");
+    expect(statusColorAccentBarClass("teal")).toBe("border-l-status-teal-border");
+    expect(statusColorAccentBarClass("constructor")).toBeNull();
+    const source = readFileSync(resolve(ROOT, "client/src/ui/flow/FlowCanvasImpl.tsx"), "utf8");
+    expect(source).toContain('statusColorAccentBarClass(node.statusColor) ?? toneBar[node.tone ?? "neutral"]');
+    expect(source).toContain('data-flow-status-color={toStatusColor(node.statusColor) ?? "auto"}');
+  });
+});

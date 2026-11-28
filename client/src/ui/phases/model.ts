@@ -11,6 +11,29 @@ export interface PhaseStatusOption {
   label: string;
   category?: "start" | "working" | "waiting" | "done" | "canceled";
   retired?: boolean;
+  /** Increment 10: badge tone and palette colour (untrusted; validated by WorkflowStatusBadge). */
+  tone?: string;
+  color?: string | null;
+}
+
+/** Increment 10 (D2.4): one published, customer-facing policy offered for a phase acknowledgement. */
+export interface PhaseAckPolicyOption {
+  /** Policy-centre document public id (ULID). */
+  policyPublicId: string;
+  title: string;
+  /** Current published portal version; null when none is published. */
+  versionNumber: number | null;
+  /** False when the policy is archived, unpublished, in the trash or not shown to customers. */
+  available: boolean;
+}
+
+/** Slot data for the acknowledgement policy select (supplied by the designer host, orders). */
+export interface PhaseAckPolicyData {
+  options: readonly PhaseAckPolicyOption[];
+  /** "loading" while the list is fetched; "error" when it could not be read. Absent = ready. */
+  status?: "ready" | "loading" | "error";
+  /** Route of the policy centre (console), e.g. "/admin/policies". */
+  policyCentreHref: string;
 }
 
 export const MB = 1024 * 1024;

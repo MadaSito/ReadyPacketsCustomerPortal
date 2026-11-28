@@ -7,6 +7,8 @@ export interface FlowNode {
   /** Small tag above the label, e.g. "Trigger", "Condition", "Action". */
   kind?: string;
   tone?: FlowTone;
+  /** Increment 10: order status palette colour (untrusted; unknown or absent = the tone bar). */
+  statusColor?: string | null;
   x: number;
   y: number;
 }

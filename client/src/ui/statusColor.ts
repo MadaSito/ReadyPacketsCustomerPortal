@@ -57,6 +57,22 @@ const SWATCH_CLASSES: Readonly<Record<StatusColor, string>> = Object.freeze({
   brown: "bg-status-brown-border",
 });
 
+/** Left accent bar (flow canvas cards): the border token on the start edge. */
+const ACCENT_BAR_CLASSES: Readonly<Record<StatusColor, string>> = Object.freeze({
+  slate: "border-l-status-slate-border",
+  blue: "border-l-status-blue-border",
+  indigo: "border-l-status-indigo-border",
+  purple: "border-l-status-purple-border",
+  pink: "border-l-status-pink-border",
+  red: "border-l-status-red-border",
+  orange: "border-l-status-orange-border",
+  amber: "border-l-status-amber-border",
+  lime: "border-l-status-lime-border",
+  green: "border-l-status-green-border",
+  teal: "border-l-status-teal-border",
+  brown: "border-l-status-brown-border",
+});
+
 /** Untrusted input → a palette member or null ("Automatic"). Exact, case-sensitive match only. */
 export function toStatusColor(value: unknown): StatusColor | null {
   if (typeof value !== "string") return null;
@@ -74,4 +90,10 @@ export function statusColorBadgeClass(value: unknown): string | null {
 export function statusColorSwatchClass(value: unknown): string | null {
   const color = toStatusColor(value);
   return color ? SWATCH_CLASSES[color] : null;
+}
+
+/** Left accent bar class for a colour, or null when the value is not a palette member. */
+export function statusColorAccentBarClass(value: unknown): string | null {
+  const color = toStatusColor(value);
+  return color ? ACCENT_BAR_CLASSES[color] : null;
 }
