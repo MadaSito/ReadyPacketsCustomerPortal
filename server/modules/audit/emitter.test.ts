@@ -103,6 +103,18 @@ describe("audit emitter (real MySQL)", () => {
     expect(env.attributes).toEqual(shapes);
   });
 
+  it("keeps the exact sentinel none under *_public_id keys but never as the order id (increment 10, D2.3)", async () => {
+    await emitter.record({
+      category: "business", eventName: "order.stage.submitted", action: "submit", outcome: "completed",
+      attributes: { ack_source: "message", policy_public_id: "none", acceptance_public_id: "none", order_public_id: "none", note_public_id: "None", stage_key: "intake" },
+    });
+    const [row] = await t.db.select().from(auditEvents);
+    const env = rowToEnvelope(row!);
+    expect(env.attributes).toMatchObject({ ack_source: "message", policy_public_id: "none", acceptance_public_id: "none", stage_key: "intake" });
+    expect(env.attributes).not.toHaveProperty("note_public_id");
+    expect(env.order_public_id ?? null).toBeNull();
+  });
+
   it("still drops personal or token-shaped values under id/digest keys", async () => {
     await emitter.record({
       category: "business", eventName: "order.note.added", action: "create", outcome: "completed",

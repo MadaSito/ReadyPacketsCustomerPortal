@@ -162,6 +162,20 @@ describe("console Acceptances tab", () => {
     expect(screen.queryByText("Source address")).toBeNull();
   });
 
+  it("names the phase on phase acceptance rows (increment 10, D2.6)", async () => {
+    renderTab({
+      "compliance.acceptance.console.list": () => ({ total: 3, items: [
+        listItem({ stageKey: null, phaseName: null }),
+        listItem({ receiptId: "01JD0000000000000000000503", gateKey: "phase:phase_1_intake", stageKey: "phase_1_intake", phaseName: "Intake for Ice Queen" }),
+        listItem({ receiptId: "01JD0000000000000000000504", gateKey: "phase:old_review", stageKey: "old_review", phaseName: null }),
+      ], nextCursor: null }),
+    }, "staff");
+    expect((await screen.findAllByText("Phase: Intake for Ice Queen")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Phase: old_review").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Before work starts").length).toBeGreaterThan(0);
+    expect(screen.queryByText("phase:phase_1_intake")).toBeNull();
+  });
+
   it("label shows the count in the console", async () => {
     renderWithTrpc(<AcceptancesTabLabel orderId={orderId} area="console" />, fixtures(null));
     expect(await screen.findByText("Acceptances (2)")).toBeInTheDocument();
@@ -186,6 +200,10 @@ pageA11y("acceptance gate (customer) ready", async () => {
 pageA11y("Acceptances tab ready", async () => {
   renderTab({ "compliance.acceptance.console.list": () => ({ total: 1, items: [listItem({ sourceAddress: "198.51.100.23" })], nextCursor: null }) });
   await screen.findAllByText("Signed by Cara Customer using typed signature");
+});
+pageA11y("Acceptances tab with a phase row ready", async () => {
+  renderTab({ "compliance.acceptance.console.list": () => ({ total: 1, items: [listItem({ gateKey: "phase:phase_1_intake", stageKey: "phase_1_intake", phaseName: "Intake for Ice Queen" })], nextCursor: null }) });
+  await screen.findAllByText("Phase: Intake for Ice Queen");
 });
 pageA11y("/acceptance-receipts/:id (customer) ready", async () => {
   renderWithTrpc(<AppRoutes routes={acceptanceRoutes} />, { "compliance.acceptance.receipt": () => receipt }, { path: `/acceptance-receipts/${receiptId}`, role: "customer" });

@@ -33,6 +33,13 @@ export function signatureText(item: Pick<AcceptanceItem, "signerName" | "signatu
   return item.signatureMode === "typed_name" ? `Signed by ${item.typedName ?? item.signerName} using typed signature` : `Accepted by ${item.signerName} using checkbox`;
 }
 
+/** Increment 10 (D2.6): phase acceptances (`gate_key` = `phase:<stageKey>`) name the phase; owner: audit_engineer. */
+export function stepText(item: Pick<AcceptanceItem, "gateKey" | "stageKey" | "phaseName">): string {
+  if (item.gateKey === "order_start") return "Before work starts";
+  if (item.stageKey) return `Phase: ${item.phaseName ?? item.stageKey}`;
+  return item.gateKey;
+}
+
 export default function AcceptancesTab({ orderId, area }: AcceptancesTabProps) {
   const trpc = useTRPC();
   const { view } = useSession();
@@ -60,7 +67,7 @@ export default function AcceptancesTab({ orderId, area }: AcceptancesTabProps) {
     },
     { key: "acceptedAt", header: "Accepted", cell: (r) => <DateTime value={r.acceptedAt} format="datetime" /> },
     { key: "policy", header: "Policy", cell: (r) => <span>{r.policy.title} · version {r.policy.versionLabel}</span> },
-    { key: "gate", header: "Step", cell: (r) => (r.gateKey === "order_start" ? "Before work starts" : r.gateKey) },
+    { key: "gate", header: "Step", cell: (r) => <span className="break-words">{stepText(r)}</span> },
     ...(showAddress
       ? [{ key: "address", header: "Source address", cell: (r: AcceptanceItem) => <span className="font-mono text-sm break-all">{r.sourceAddress ?? "Not recorded"}</span> }]
       : []),

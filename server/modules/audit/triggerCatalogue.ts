@@ -247,6 +247,10 @@ const ENTRIES: TriggerCatalogueEntry[] = [
     description: "A customer submitted and locked a phase of an order.",
     eventName: "order.stage.submitted", outcomes: ["completed"], resourceType: "order",
     fields: [f("stage_key", "Phase", "string"), f("stage_index", "Phase number", "number"), f("progress_percent", "Progress (percent)", "number"),
+      /* Increment 10 (D2.3): what the phase acknowledgement recorded. Public ids and numbers only, never policy text. */
+      f("ack_source", "Acknowledgement", "enum", "event", { enumValues: ["message", "policy", "both", "none"] }),
+      f("policy_public_id", "Policy id", "public_id"), f("policy_version", "Policy version", "number"),
+      f("acceptance_public_id", "Acceptance receipt id", "public_id"),
       actorRole, ...orderContext.slice(1), recipientName],
     recipients: [ORDER_OWNER, ORDER_ASSIGNEE, ACTOR, ADMINS],
   },
