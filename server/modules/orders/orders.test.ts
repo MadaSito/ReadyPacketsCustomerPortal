@@ -350,7 +350,7 @@ describe("workflow transitions", () => {
     const order = await newOrder(alice);
     let view = await mod.assertCanReadOrder(alice.principal, order.publicId);
     expect((await mod.orders.get(alice.principal, order.publicId)).transitions).toEqual([
-      { to: "canceled", kind: "cancel", label: "Canceled", actionLabel: "Cancel order", destructive: true, requiresNote: false },
+      { to: "canceled", kind: "cancel", label: "Canceled", tone: "neutral", color: null, actionLabel: "Cancel order", destructive: true, requiresNote: false },
     ]);
     expect((await mod.orders.get(staff.principal, order.publicId, "console")).transitions.map((t) => t.actionLabel)).toEqual(["Move to In review", "Cancel order"]);
     await expectError(mod.orders.transition(alice.principal, { orderId: order.publicId, expectedVersion: view.version, toStatus: "in_review" }), "FORBIDDEN:TRANSITION_NOT_ALLOWED");

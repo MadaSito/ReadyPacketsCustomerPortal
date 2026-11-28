@@ -905,3 +905,56 @@ describe("published versions", () => {
     await expectNoAxeViolations(container);
   });
 });
+
+describe("increment 10 (D1): status colours", () => {
+  const catalog = [
+    { key: "submitted", staffLabel: "Submitted", customerLabel: "Submitted", tone: "info", color: "purple", category: "active", retired: false },
+    { key: "completed", staffLabel: "Completed", customerLabel: "Completed", tone: "success", color: null, category: "completed", retired: false },
+  ];
+
+  it("the workflows page links to Statuses and colours, names it in the intro, and chips use the resolved colour", async () => {
+    handlers.set("orders.statusCatalog.list", () => catalog);
+    handlers.set("orders.admin.workflows.list", () => [{ ...workflowRow, definition: { states: [{ ...states[0], color: "teal" }, states[1]], transitions: [transition] } }]);
+    handlers.set("orders.admin.workflows.drafts.list", () => []);
+    const { container } = renderUi(<AdminWorkflowsPage />, { path: "/admin/workflows" });
+    expect(await screen.findByRole("link", { name: "Statuses and colours" })).toHaveAttribute("href", "/admin/workflows/statuses");
+    expect(screen.getByText(/Use Statuses and colours to change the labels and badge colours shared by every workflow\./)).toBeInTheDocument();
+    // The state's own colour wins over the catalogue; a status without either keeps the tone colour.
+    await waitFor(() => expect(container.querySelector('[data-rp-status-badge][data-status-tone="info"]')).toHaveAttribute("data-status-color", "teal"));
+    expect(container.querySelector('[data-rp-status-badge][data-status-tone="success"]')).toHaveAttribute("data-status-color", "auto");
+    await expectNoAxeViolations(container);
+  });
+
+  it("designer status form: colour picker (Automatic by default) with the hint, saved on the state, and a Manage shared statuses link in a new tab", async () => {
+    handlers.set("orders.statusCatalog.list", () => catalog);
+    handlers.set("orders.admin.workflows.drafts.get", () => draftView());
+    let saved: { definition: { states: { key: string; color?: string | null }[] } } | null = null;
+    handlers.set("orders.admin.workflows.drafts.save", (input) => {
+      saved = input as typeof saved;
+      return { rowVersion: 2, issues: [deadEnd], publishable: false };
+    });
+    handlers.set("orders.admin.workflows.drafts.list", () => []);
+    handlers.set("orders.admin.workflows.list", () => []);
+    const user = userEvent.setup();
+    const { container } = designer();
+    await user.click(await screen.findByRole("tab", { name: "Statuses wizard" }));
+    await screen.findByRole("heading", { level: 2, name: "Statuses" });
+    const pickers = container.querySelectorAll<HTMLElement>("[data-rp-status-color-picker]");
+    expect(pickers).toHaveLength(2);
+    const first = within(pickers[0]!);
+    expect(first.getByRole("radio", { name: /Automatic/ })).toBeChecked();
+    expect(first.getByText("Leave on Automatic to follow the colour set on the Order statuses page")).toBeInTheDocument();
+    const links = screen.getAllByRole("link", { name: "Manage shared statuses (opens in a new tab)" });
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute("href", "/admin/workflows/statuses");
+    expect(links[0]).toHaveAttribute("target", "_blank");
+    expect(links[0]).toHaveAttribute("rel", "noopener noreferrer");
+    await user.click(first.getByRole("radio", { name: /^Teal/ }));
+    expect(first.getByRole("radio", { name: /^Teal/ })).toBeChecked();
+    await expectNoAxeViolations(container);
+    await user.click(screen.getByRole("button", { name: "Save and continue" }));
+    await waitFor(() => expect(saved).not.toBeNull());
+    expect(saved!.definition.states[0]).toMatchObject({ key: "submitted", color: "teal" });
+    expect(saved!.definition.states[1]!.color ?? null).toBeNull();
+  });
+});

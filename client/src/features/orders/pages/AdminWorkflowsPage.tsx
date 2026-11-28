@@ -14,6 +14,7 @@ import { Link, useLocation } from "wouter";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Badge, Button, Callout, Card, ConfirmDialog, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, RadioGroup, Select, Skeleton, StepUpCancelledError, useStepUp, useToast } from "@/ui";
 import { OrderStatusBadge } from "../shared";
+import { stateColor, useCatalogColors } from "./workflows/catalogColors";
 import { PublishDraftRowAction } from "./workflows/PublishDraftDialog";
 import { keyFromLabel, type DraftListRow, type WorkflowListRow } from "./workflows/model";
 import { useWorkflowTransfer } from "./workflows/useWorkflowTransfer";
@@ -25,6 +26,7 @@ export default function AdminWorkflowsPage() {
   const stepUp = useStepUp();
   const [, navigate] = useLocation();
   const workflows = useQuery(trpc.orders.admin.workflows.list.queryOptions());
+  const catalogColors = useCatalogColors();
   const drafts = useQuery(trpc.orders.admin.workflows.drafts.list.queryOptions());
   const install = useMutation(trpc.orders.admin.workflows.installStandard.mutationOptions());
   const createDraft = useMutation(trpc.orders.admin.workflows.drafts.create.mutationOptions());
@@ -111,12 +113,12 @@ export default function AdminWorkflowsPage() {
   const header = (
     <PageHeader
       title="Workflows"
-      description="Order statuses and who may move an order between them. Publishing creates a new version; existing orders keep theirs."
+      description="Order statuses and who may move an order between them. Publishing creates a new version; existing orders keep theirs. Use Statuses and colours to change the labels and badge colours shared by every workflow."
       actions={
         workflows.data ? (
           <>
             <Button asChild variant="secondary">
-              <Link href="/admin/workflows/statuses">Statuses</Link>
+              <Link href="/admin/workflows/statuses">Statuses and colours</Link>
             </Button>
             <Button onClick={() => setCreating(true)}>New workflow</Button>
             {transfer.importAction}
@@ -236,7 +238,7 @@ export default function AdminWorkflowsPage() {
                     <ul aria-label={`Statuses in ${wf.name}`} className="flex flex-wrap gap-2">
                       {wf.definition.states.map((state) => (
                         <li key={state.key}>
-                          <OrderStatusBadge label={state.label} tone={state.tone} />
+                          <OrderStatusBadge label={state.label} tone={state.tone} color={stateColor(state, catalogColors)} />
                         </li>
                       ))}
                     </ul>

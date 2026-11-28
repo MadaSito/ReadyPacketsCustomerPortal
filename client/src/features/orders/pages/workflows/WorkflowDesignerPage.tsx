@@ -34,6 +34,8 @@ import {
 import { PhaseEditor, type PhaseStatusOption } from "@/ui/phases";
 import { PHASE_FORM_SLOTS } from "@/app/slots";
 import { deriveStages, type WorkflowStage } from "@shared/workflowStages";
+import { parseOrderStatusColor, resolveStatusColor, type OrderStatusColor } from "@shared/orderStatusCatalog";
+import { stateColor, useCatalogColors } from "./catalogColors";
 import { OrderStatusBadge } from "../../shared";
 import { IssueList, StatusFields, TransitionNoticeFields, TransitionRouteFields, TransitionWhoFields } from "./fields";
 import {
@@ -401,11 +403,17 @@ function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[
       .filter((state) => state.key.trim())
       .map((state) => {
         const entry = catalogByKey.get(state.key);
-        return { key: state.key, label: state.label.trim() || entry?.staffLabel || state.key, ...(entry ? { category: entry.category, retired: entry.retired } : {}) };
+        return {
+          key: state.key,
+          label: state.label.trim() || entry?.staffLabel || state.key,
+          tone: state.tone,
+          color: resolveStatusColor(parseOrderStatusColor((state as { color?: string | null }).color), parseOrderStatusColor(entry?.color)),
+          ...(entry ? { category: entry.category, retired: entry.retired } : {}),
+        };
       }),
     ...catalogItems
       .filter((entry) => !entry.retired && !used.has(entry.key))
-      .map((entry) => ({ key: entry.key, label: `${entry.staffLabel} (not in this workflow yet)`, category: entry.category })),
+      .map((entry) => ({ key: entry.key, label: `${entry.staffLabel} (not in this workflow yet)`, category: entry.category, tone: entry.tone, color: parseOrderStatusColor(entry.color) })),
   ];
   const [added, setAdded] = useState<string[]>([]);
   const errors: Record<string, string> = {};
@@ -609,13 +617,14 @@ function StepBody(props: StepBodyProps) {
 
 function ReviewStep({ work, issues, newWorkflow, publishable, dirty, onJump }: StepBodyProps) {
   const { definition } = work;
+  const catalogColors = useCatalogColors();
   return (
     <>
       <IssueList issues={issues} title={errorsOf(issues).length ? "Fix these problems before publishing" : "Warnings (publishing is still allowed)"} onJump={onJump} />
       {publishable ? <Callout tone="success">The draft has no problems and is ready to publish.</Callout> : null}
       {dirty ? <Callout tone="info">You have unsaved changes. Publishing saves them first.</Callout> : null}
       <p className="text-sm text-body">Publish opens a short dialog to add a change note and choose whether this becomes the default workflow for new orders.</p>
-      <DefinitionTables definition={definition} />
+      <DefinitionTables definition={definition} catalogColors={catalogColors} />
       <RulesReviewSummary definition={definition} />
       {/* Increment 07.2: say where the default lives, so it can be found later. */}
       <p className="text-sm text-body">
@@ -628,7 +637,7 @@ function ReviewStep({ work, issues, newWorkflow, publishable, dirty, onJump }: S
   );
 }
 
-export function DefinitionTables({ definition, caption = "" }: { definition: { states: DraftState[] | readonly DraftState[]; transitions: readonly (Omit<DraftTransition, "actionLabel"> & { actionLabel?: string | undefined })[] }; caption?: string }) {
+export function DefinitionTables({ definition, caption = "", catalogColors }: { definition: { states: DraftState[] | readonly DraftState[]; transitions: readonly (Omit<DraftTransition, "actionLabel"> & { actionLabel?: string | undefined })[] }; caption?: string; catalogColors?: ReadonlyMap<string, OrderStatusColor | null> }) {
   const label = (key: string) => definition.states.find((state) => state.key === key)?.label || key;
   return (
     <div className="grid gap-6 xl:grid-cols-2">
@@ -638,7 +647,7 @@ export function DefinitionTables({ definition, caption = "" }: { definition: { s
         rows={[...definition.states]}
         rowKey={(state) => `${state.key}-${definition.states.indexOf(state)}`}
         columns={[
-          { key: "label", header: "Status", primary: true, cell: (state) => <OrderStatusBadge label={state.label || "(no label)"} tone={state.tone} /> },
+          { key: "label", header: "Status", primary: true, cell: (state) => <OrderStatusBadge label={state.label || "(no label)"} tone={state.tone} color={stateColor(state, catalogColors)} /> },
           { key: "customer", header: "Customers see", cell: (state) => state.customerLabel },
           { key: "kind", header: "Stage", cell: (state) => KIND_LABEL[state.kind] ?? state.kind },
           { key: "key", header: "Key", hideOnMobile: true, cell: (state) => <code className="font-mono text-sm">{state.key}</code> },
@@ -663,7 +672,7 @@ export function DefinitionTables({ definition, caption = "" }: { definition: { s
 
 /* ------------------------------------------------------------------ canvas */
 
-export function toCanvas(definition: { states: readonly DraftState[]; transitions: readonly { from: string; to: string }[] }, layout: Layout) {
+export function toCanvas(definition: { states: readonly DraftState[]; transitions: readonly { from: string; to: string }[] }, layout: Layout, catalogColors?: ReadonlyMap<string, OrderStatusColor | null>) {
   const indexByKey = new Map<string, number>();
   definition.states.forEach((state, index) => {
     if (state.key && !indexByKey.has(state.key)) indexByKey.set(state.key, index);
@@ -674,6 +683,7 @@ export function toCanvas(definition: { states: readonly DraftState[]; transition
     sublabel: state.customerLabel && state.customerLabel !== state.label ? `Customers see: ${state.customerLabel}` : undefined,
     kind: KIND_LABEL[state.kind] ?? "Status",
     tone: state.tone,
+    statusColor: stateColor(state, catalogColors),
     ...positionOf(layout, state.key, index),
   }));
   const edges = definition.transitions.flatMap((transition, index) => {
@@ -688,7 +698,8 @@ function CanvasView({ work, issues, edit, setDefinition }: { work: Editable; iss
   const { definition, layout } = work;
   const [selected, setSelected] = useState<FlowSelection>(null);
   const [connect, setConnect] = useState({ from: "", to: "" });
-  const graph = useMemo(() => toCanvas(definition, layout), [definition, layout]);
+  const catalogColors = useCatalogColors();
+  const graph = useMemo(() => toCanvas(definition, layout, catalogColors), [definition, layout, catalogColors]);
   const keyOf = (id: string) => definition.states[indexOfId(id)]?.key ?? "";
 
   const addTransition = (from: string, to: string) => {
