@@ -75,6 +75,7 @@ export const PHASE_GATE_PREFIX = "phase:";
 export const phaseGateKey = (stageKey: string) => `${PHASE_GATE_PREFIX}${stageKey}`;
 export const isPhaseGateKey = (gateKey: string) => gateKey.startsWith(PHASE_GATE_PREFIX);
 const STAGE_KEY = /^[a-z][a-z0-9_]{1,47}$/;
+const PUBLIC_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export type PhasePolicyInfo =
   | { available: true; title: string; versionId: string; versionNumber: number; effectiveAt: string; textSha256: string }
@@ -117,6 +118,17 @@ export interface AssertMetInput {
   point: { kind: "order_start" } | { kind: "step"; stepKey: string };
 }
 
+/**
+ * Increment 10 (D2.8 review): called by orders AFTER the submit transaction has rolled back, with the error that
+ * acceptPhaseInTx threw. Records the durable denied audit (typed-name mismatch) on its own connection. Never
+ * called inside a transaction, so a small pool can't stall. Never throws to the caller.
+ */
+export interface PhaseAcceptanceDeniedInput {
+  actor: { userId: number; role: UserRole };
+  orderPublicId: string;
+  error: unknown;
+}
+
 interface OrderGatesPort {
   context(orderPublicId: string, actor: SessionPrincipal, tx?: Tx): Promise<OrderGateContext | null>;
   registerProvider(
@@ -127,6 +139,7 @@ interface OrderGatesPort {
       phasePolicy?(input: { tx: DbOrTx; policyPublicId: string }): Promise<PhasePolicyInfo>;
       acceptPhaseInTx?(input: PhaseAcceptanceInput): Promise<PhaseAcceptanceResult>;
       phaseAcceptance?(input: { tx: DbOrTx; acceptancePublicId: string }): Promise<PhaseAcceptanceReceipt | null>;
+      phaseAcceptanceDenied?(input: PhaseAcceptanceDeniedInput): Promise<void>;
     },
   ): void;
 }
@@ -272,6 +285,43 @@ export function createAcceptanceService(deps: ModuleDeps) {
     return ctx;
   }
 
+  /** Increment 10 (D2.2): forPhase inside one snapshot (see forPhase). */
+  async function forPhaseInTx(tx: Tx, principal: SessionPrincipal, input: { orderId: string; stageKey: string }) {
+      const ctx = await contextOrNotFound(input.orderId, principal, tx);
+      const phase = phasePolicyOf(ctx, input.stageKey);
+      if (!phase) throw notFound("PHASE_NOT_FOUND");
+      const staff = isStaffRole(principal.role) || ctx.actorAccess === "staff";
+      const ack = phase.acknowledgement;
+      const policy = (await currentPolicies(tx, [ack.policyPublicId!])).get(ack.policyPublicId!);
+      let acceptance: { receiptId: string; acceptedAt: string; versionNumber: number } | null = null;
+      if (!staff && policy) {
+        const [row] = await tx
+          .select()
+          .from(orderPolicyAcceptances)
+          .where(and(
+            eq(orderPolicyAcceptances.orderId, ctx.orderId), eq(orderPolicyAcceptances.userId, principal.userId),
+            eq(orderPolicyAcceptances.gateKey, phaseGateKey(phase.key)), eq(orderPolicyAcceptances.workflowVersionId, ctx.workflowVersionId),
+            eq(orderPolicyAcceptances.policyVersionId, policy.versionId), eq(orderPolicyAcceptances.textSha256, policy.contentHash),
+          ))
+          .limit(1);
+        if (row) acceptance = { receiptId: row.publicId, acceptedAt: row.acceptedAt.toISOString(), versionNumber: row.policyVersionNumber };
+      }
+      const expectedSignerName = !staff && ack.signatureMode === "typed_name" ? await loadAccountDisplayName(deps, principal.userId, tx) : null;
+      return {
+        orderId: ctx.orderPublicId,
+        stageKey: phase.key,
+        phaseName: staff ? phase.staffLabel : phase.customerLabel,
+        required: !staff && ack.policy === "required",
+        signatureMode: ack.signatureMode,
+        expectedSignerName,
+        available: policy !== undefined,
+        policy: policy
+          ? { id: policy.documentPublicId, title: policy.title, versionId: policy.versionPublicId, versionNumber: policy.versionNumber, versionLabel: policy.versionLabel, effectiveAt: policy.effectiveAt.toISOString(), contentFormat: policy.contentFormat, text: policy.bodyText, textSha256: policy.contentHash }
+          : null,
+        acceptance,
+      };
+  }
+
   /** Increment 10: the phase name for a phase row, from the pinned version (staff label for staff readers). */
   function phaseNameOf(row: OrderPolicyAcceptanceRow, ctx: Pick<OrderGateContext, "phases">, staffReader: boolean): string | null {
     if (!row.stageKey) return null;
@@ -386,83 +436,89 @@ export function createAcceptanceService(deps: ModuleDeps) {
       const { tx } = input;
       if (isStaffRole(input.actor.role)) throw forbidden("STAFF_NOT_GATED");
       if (!STAGE_KEY.test(input.stageKey)) throw validation("STAGE_KEY_INVALID", "This phase is not valid.");
-      try {
-        const actor = await assertLiveActorInTx(deps, input.actor, tx);
-        if (isStaffRole(actor.role)) throw forbidden("STAFF_NOT_GATED");
-        const ctx = await gatesPort().context(input.orderPublicId, input.actor, tx);
-        if (!ctx || ctx.actorAccess === null || ctx.orderId !== input.orderId || ctx.workflowVersionId !== input.workflowVersionId) throw notFound("ORDER_NOT_FOUND");
-        if (ctx.actorAccess === "staff") throw forbidden("STAFF_NOT_GATED");
-        if (ctx.actorAccess !== "owner") throw forbidden("STAGE_OWNER_ONLY");
-        if (!ctx.phases) throw conflict("POLICY_UNAVAILABLE", "This policy isn't available right now. Please contact support.");
-        const phase = phasePolicyOf(ctx, input.stageKey);
-        if (!phase || phase.acknowledgement.policyPublicId !== input.policyPublicId || phase.acknowledgement.signatureMode !== input.signatureMode) throw notFound("PHASE_NOT_FOUND");
-        const policy = (await currentPolicies(tx, [input.policyPublicId], { lockShared: true })).get(input.policyPublicId);
-        if (!policy) throw conflict("POLICY_UNAVAILABLE", "This policy isn't available right now. Please contact support.");
-        if (input.policyVersionId !== policy.versionPublicId || input.textSha256 !== policy.contentHash) {
-          throw conflict("POLICY_TEXT_CHANGED", "The policy was updated. Please read the current text and accept again.");
-        }
-        let typedName: string | null = null;
-        let typedNameMatch: SignatureNameMatchResult | null = null;
-        if (input.signatureMode === "typed_name") {
-          const candidate = input.typedName === undefined ? null : normalizeTypedName(input.typedName);
-          if (!candidate) throw validation("TYPED_NAME_REQUIRED", "Type your full name to sign.", { field: "typedName" });
-          const verified = await verifyTypedSignatureInTx(deps, {
-            tx,
-            userId: actor.userId,
-            actorRole: actor.role,
-            typedName: candidate,
-            requiredErrorCode: "TYPED_NAME_REQUIRED",
-            requiredErrorMessage: "Type your full name to sign.",
-            requiredField: "typedName",
-            resource: { type: "order", publicId: ctx.orderPublicId },
-          });
-          typedName = verified.cleanedTypedName;
-          typedNameMatch = verified.matchResult;
-        }
-        const gateKey = phaseGateKey(input.stageKey);
-        const [existing] = await tx
-          .select({ publicId: orderPolicyAcceptances.publicId, versionNumber: orderPolicyAcceptances.policyVersionNumber })
-          .from(orderPolicyAcceptances)
-          .where(and(
-            eq(orderPolicyAcceptances.orderId, ctx.orderId), eq(orderPolicyAcceptances.userId, actor.userId),
-            eq(orderPolicyAcceptances.policyVersionId, policy.versionId), eq(orderPolicyAcceptances.gateKey, gateKey),
-            eq(orderPolicyAcceptances.workflowVersionId, ctx.workflowVersionId),
-          ))
-          .limit(1);
-        if (existing) return { acceptancePublicId: existing.publicId, versionNumber: existing.versionNumber, duplicate: true };
-        const publicId = ulid();
-        const now = deps.clock.now();
-        const meta = requestMeta();
-        await tx.insert(orderPolicyAcceptances).values({
-          publicId, orderId: ctx.orderId, orderPublicId: ctx.orderPublicId, userId: actor.userId, gateKey, stageKey: input.stageKey,
-          workflowVersionId: ctx.workflowVersionId, policyDocumentId: policy.documentId, policyVersionId: policy.versionId,
-          policyPublicId: policy.documentPublicId, policyVersionNumber: policy.versionNumber, textSha256: policy.contentHash,
-          signatureMode: input.signatureMode, typedNameEnc: typedName ? deps.crypto.encrypt(typedName, typedNameAad(publicId)) : null,
-          typedNameMatch,
-          acceptedAt: now, sourceAddressEnc: meta.ip ? deps.crypto.encrypt(meta.ip, sourceAddressAad(publicId)) : null,
-          userAgent: meta.userAgent, requestId: meta.requestId, createdAt: now,
-        });
-        await deps.audit.record(
-          {
-            category: "business",
-            eventName: "order.acceptance.recorded",
-            action: "accept",
-            outcome: "completed",
-            actor: { userId: actor.userId, role: actor.role },
-            resource: { type: "order", publicId: ctx.orderPublicId },
-            attributes: {
-              acceptance_public_id: publicId, gate_key: gateKey, stage_key: input.stageKey, policy_public_id: policy.documentPublicId,
-              policy_version: policy.versionNumber, text_sha256: policy.contentHash, signature_mode: input.signatureMode,
-              ...(typedNameMatch ? { signature_match: typedNameMatch } : {}),
-              access: ctx.actorAccess,
-            },
-          },
+      // D2.8 review: no audit on failure here. The caller's transaction still holds its connection; the denied
+      // audit (typed-name mismatch) is recorded by phaseAcceptanceDenied after orders has rolled back.
+      const actor = await assertLiveActorInTx(deps, input.actor, tx);
+      if (isStaffRole(actor.role)) throw forbidden("STAFF_NOT_GATED");
+      const ctx = await gatesPort().context(input.orderPublicId, input.actor, tx);
+      if (!ctx || ctx.actorAccess === null || ctx.orderId !== input.orderId || ctx.workflowVersionId !== input.workflowVersionId) throw notFound("ORDER_NOT_FOUND");
+      if (ctx.actorAccess === "staff") throw forbidden("STAFF_NOT_GATED");
+      if (ctx.actorAccess !== "owner") throw forbidden("STAGE_OWNER_ONLY");
+      if (!ctx.phases) throw conflict("POLICY_UNAVAILABLE", "This policy isn't available right now. Please contact support.");
+      const phase = phasePolicyOf(ctx, input.stageKey);
+      if (!phase || phase.acknowledgement.policyPublicId !== input.policyPublicId || phase.acknowledgement.signatureMode !== input.signatureMode) throw notFound("PHASE_NOT_FOUND");
+      const policy = (await currentPolicies(tx, [input.policyPublicId], { lockShared: true })).get(input.policyPublicId);
+      if (!policy) throw conflict("POLICY_UNAVAILABLE", "This policy isn't available right now. Please contact support.");
+      if (input.policyVersionId !== policy.versionPublicId || input.textSha256 !== policy.contentHash) {
+        throw conflict("POLICY_TEXT_CHANGED", "The policy was updated. Please read the current text and accept again.");
+      }
+      let typedName: string | null = null;
+      let typedNameMatch: SignatureNameMatchResult | null = null;
+      if (input.signatureMode === "typed_name") {
+        const candidate = input.typedName === undefined ? null : normalizeTypedName(input.typedName);
+        if (!candidate) throw validation("TYPED_NAME_REQUIRED", "Type your full name to sign.", { field: "typedName" });
+        const verified = await verifyTypedSignatureInTx(deps, {
           tx,
-        );
-        return { acceptancePublicId: publicId, versionNumber: policy.versionNumber, duplicate: false };
-      } catch (err) {
-        if (err instanceof DomainError) await recordSignatureMismatchAuditIfNeeded(deps, { userId: input.actor.userId, role: input.actor.role }, { type: "order", publicId: input.orderPublicId }, err);
-        throw err;
+          userId: actor.userId,
+          actorRole: actor.role,
+          typedName: candidate,
+          requiredErrorCode: "TYPED_NAME_REQUIRED",
+          requiredErrorMessage: "Type your full name to sign.",
+          requiredField: "typedName",
+          resource: { type: "order", publicId: ctx.orderPublicId },
+        });
+        typedName = verified.cleanedTypedName;
+        typedNameMatch = verified.matchResult;
+      }
+      const gateKey = phaseGateKey(input.stageKey);
+      const [existing] = await tx
+        .select({ publicId: orderPolicyAcceptances.publicId, versionNumber: orderPolicyAcceptances.policyVersionNumber })
+        .from(orderPolicyAcceptances)
+        .where(and(
+          eq(orderPolicyAcceptances.orderId, ctx.orderId), eq(orderPolicyAcceptances.userId, actor.userId),
+          eq(orderPolicyAcceptances.policyVersionId, policy.versionId), eq(orderPolicyAcceptances.gateKey, gateKey),
+          eq(orderPolicyAcceptances.workflowVersionId, ctx.workflowVersionId),
+        ))
+        .limit(1);
+      if (existing) return { acceptancePublicId: existing.publicId, versionNumber: existing.versionNumber, duplicate: true };
+      const publicId = ulid();
+      const now = deps.clock.now();
+      const meta = requestMeta();
+      await tx.insert(orderPolicyAcceptances).values({
+        publicId, orderId: ctx.orderId, orderPublicId: ctx.orderPublicId, userId: actor.userId, gateKey, stageKey: input.stageKey,
+        workflowVersionId: ctx.workflowVersionId, policyDocumentId: policy.documentId, policyVersionId: policy.versionId,
+        policyPublicId: policy.documentPublicId, policyVersionNumber: policy.versionNumber, textSha256: policy.contentHash,
+        signatureMode: input.signatureMode, typedNameEnc: typedName ? deps.crypto.encrypt(typedName, typedNameAad(publicId)) : null,
+        typedNameMatch,
+        acceptedAt: now, sourceAddressEnc: meta.ip ? deps.crypto.encrypt(meta.ip, sourceAddressAad(publicId)) : null,
+        userAgent: meta.userAgent, requestId: meta.requestId, createdAt: now,
+      });
+      await deps.audit.record(
+        {
+          category: "business",
+          eventName: "order.acceptance.recorded",
+          action: "accept",
+          outcome: "completed",
+          actor: { userId: actor.userId, role: actor.role },
+          resource: { type: "order", publicId: ctx.orderPublicId },
+          attributes: {
+            acceptance_public_id: publicId, gate_key: gateKey, stage_key: input.stageKey, policy_public_id: policy.documentPublicId,
+            policy_version: policy.versionNumber, text_sha256: policy.contentHash, signature_mode: input.signatureMode,
+            ...(typedNameMatch ? { signature_match: typedNameMatch } : {}),
+            access: ctx.actorAccess,
+          },
+        },
+        tx,
+      );
+      return { acceptancePublicId: publicId, versionNumber: policy.versionNumber, duplicate: false };
+    },
+
+    async phaseAcceptanceDenied(input: PhaseAcceptanceDeniedInput): Promise<void> {
+      if (!(input.error instanceof DomainError) || !PUBLIC_ID.test(input.orderPublicId)) return;
+      try {
+        await recordSignatureMismatchAuditIfNeeded(deps, { userId: input.actor.userId, role: input.actor.role }, { type: "order", publicId: input.orderPublicId }, input.error);
+      } catch {
+        deps.logger.warn("Phase acceptance denied audit failed", { reasonCode: "PHASE_DENIED_AUDIT_FAILED" });
       }
     },
 
@@ -569,39 +625,9 @@ export function createAcceptanceService(deps: ModuleDeps) {
      */
     async forPhase(principal: SessionPrincipal, input: { orderId: string; stageKey: string }) {
       if (!STAGE_KEY.test(input.stageKey)) throw notFound("PHASE_NOT_FOUND");
-      const ctx = await contextOrNotFound(input.orderId, principal);
-      const phase = phasePolicyOf(ctx, input.stageKey);
-      if (!phase) throw notFound("PHASE_NOT_FOUND");
-      const staff = isStaffRole(principal.role) || ctx.actorAccess === "staff";
-      const ack = phase.acknowledgement;
-      const policy = (await currentPolicies(deps.db, [ack.policyPublicId!])).get(ack.policyPublicId!);
-      let acceptance: { receiptId: string; acceptedAt: string; versionNumber: number } | null = null;
-      if (!staff && policy) {
-        const [row] = await deps.db
-          .select()
-          .from(orderPolicyAcceptances)
-          .where(and(
-            eq(orderPolicyAcceptances.orderId, ctx.orderId), eq(orderPolicyAcceptances.userId, principal.userId),
-            eq(orderPolicyAcceptances.gateKey, phaseGateKey(phase.key)), eq(orderPolicyAcceptances.workflowVersionId, ctx.workflowVersionId),
-            eq(orderPolicyAcceptances.policyVersionId, policy.versionId), eq(orderPolicyAcceptances.textSha256, policy.contentHash),
-          ))
-          .limit(1);
-        if (row) acceptance = { receiptId: row.publicId, acceptedAt: row.acceptedAt.toISOString(), versionNumber: row.policyVersionNumber };
-      }
-      const expectedSignerName = !staff && ack.signatureMode === "typed_name" ? await loadAccountDisplayName(deps, principal.userId, deps.db) : null;
-      return {
-        orderId: ctx.orderPublicId,
-        stageKey: phase.key,
-        phaseName: staff ? phase.staffLabel : phase.customerLabel,
-        required: !staff && ack.policy === "required",
-        signatureMode: ack.signatureMode,
-        expectedSignerName,
-        available: policy !== undefined,
-        policy: policy
-          ? { id: policy.documentPublicId, title: policy.title, versionId: policy.versionPublicId, versionNumber: policy.versionNumber, versionLabel: policy.versionLabel, effectiveAt: policy.effectiveAt.toISOString(), contentFormat: policy.contentFormat, text: policy.bodyText, textSha256: policy.contentHash }
-          : null,
-        acceptance,
-      };
+      // D2.8 review: one read-only REPEATABLE READ transaction, so the order/phase authorisation, the document's
+      // active/audience check and the version body all come from the same snapshot.
+      return deps.db.transaction(async (tx) => forPhaseInTx(tx, principal, input));
     },
 
     /** Customer (owner or grantee) records their own acceptance. Idempotent per (order, user, version, gate). */

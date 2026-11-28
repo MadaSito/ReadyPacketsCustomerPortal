@@ -574,6 +574,25 @@ describe("order acceptance gateway (MySQL)", () => {
       expect(JSON.stringify(h.audit.named("order.acceptance.recorded"))).not.toContain("Zeus");
     });
 
+    it("typed-name mismatch (require): no audit inside the caller's transaction; phaseAcceptanceDenied records it after rollback", async () => {
+      const { owner, order, view } = await setup({ signatureMode: "typed_name", name: "Zeus Greene" });
+      let caught: unknown;
+      await at(() => db.db.transaction(async (tx) => {
+        await svc.provider.acceptPhaseInTx({ ...input(order, owner, view, { typedName: "Ice Queen" }), tx: tx as Tx });
+      })).catch((err: unknown) => { caught = err; });
+      expect(caught).toMatchObject({ code: "VALIDATION", reasonCode: "SIGNER_NAME_MISMATCH" });
+      expect(h.audit.named("compliance.signature_name.mismatch")).toHaveLength(0);
+      await svc.provider.phaseAcceptanceDenied({ actor: { userId: owner.userId, role: owner.role }, orderPublicId: order.publicId, error: caught });
+      const denied = h.audit.named("compliance.signature_name.mismatch");
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ outcome: "denied", resource: { type: "order", publicId: order.publicId } });
+      expect(JSON.stringify(denied)).not.toMatch(/Ice Queen|Zeus/);
+      // Other errors and malformed ids record nothing.
+      await svc.provider.phaseAcceptanceDenied({ actor: { userId: owner.userId, role: owner.role }, orderPublicId: order.publicId, error: new Error("x") });
+      await svc.provider.phaseAcceptanceDenied({ actor: { userId: owner.userId, role: owner.role }, orderPublicId: "bad", error: caught });
+      expect(h.audit.named("compliance.signature_name.mismatch")).toHaveLength(1);
+    });
+
     it("the evidence row and audit roll back with the caller's transaction (no evidence without a successful submit)", async () => {
       const { owner, order, view } = await setup();
       const failure = new Error("submit failed after acceptance");

@@ -52,10 +52,11 @@ Provider ports (on `orders.gates`; orders never imports compliance):
   - Errors: `CONFLICT POLICY_UNAVAILABLE` (thrown before any write), `CONFLICT POLICY_TEXT_CHANGED`, `VALIDATION TYPED_NAME_REQUIRED` and `SIGNER_NAME_MISMATCH`.
   - On success it writes the row and `order.acceptance.recorded` (with the added `stage_key` attribute) in the caller's transaction.
   - If the same order, user, workflow version, phase and policy version already have a row, it returns `duplicate: true` and writes no second row.
+- `phaseAcceptanceDenied({ actor, orderPublicId, error })` (D2.8 review) is called by orders after the submit transaction has rolled back. It records the durable `compliance.signature_name.mismatch` denied audit for a typed-name mismatch on its own connection and never throws. `acceptPhaseInTx` records no audit on failure, so it never needs a second connection while the caller's transaction is open (pool size 1 is safe).
 - `phaseAcceptance({ tx, acceptancePublicId })` is a trusted read for the workspace evidence, returning `{ policyTitle, versionNumber, acceptedAt }` with the original row time. It returns null for unknown ids and non-phase rows.
 
 Reads:
-- `compliance.acceptance.forPhase { orderId, stageKey }` is for the owner, a grantee or staff with order access, for a phase the workspace shows them. Everything else is `NOT_FOUND`.
+- `compliance.acceptance.forPhase { orderId, stageKey }` runs in one read-only transaction (D2.8 review), so the order/phase authorisation, the document's active/audience check and the version body come from the same snapshot. It is for the owner, a grantee or staff with order access, for a phase the workspace shows them. Everything else is `NOT_FOUND`.
   - The policy comes only from the pinned phase.
   - It returns the title, version, effective date, version id, hash, text, signature mode, `available`, `required` and the caller's own acceptance on the current version.
 - Phase rows never satisfy, or appear in, `forOrder` gates or the blocking banner.
@@ -63,4 +64,4 @@ Reads:
 - Receipts and `console.list` gain `stageKey` and `phaseName`: the customer label for the signer, the staff label for staff.
 - `evidencePage` items gain `stageKey`, and the filter gains `scope: "gate" | "phase"`.
 
-Verification: `acceptance.test.ts` now has 22 tests; the 7 new ones cover forPhase access and NOT_FOUND, record and duplicate (keeping the original time), the non-blocking rule, replay refusals, stale and unavailable policies, typed names, and rollback with the caller's transaction. These use a fake gates port. The assembled path is assurance's job.
+Verification: `acceptance.test.ts` now has 23 tests; the 8 new ones cover forPhase access and NOT_FOUND, record and duplicate (keeping the original time), the non-blocking rule, replay refusals, stale and unavailable policies, typed names, the post-rollback mismatch audit, and rollback with the caller's transaction. These use a fake gates port. The assembled path is assurance's job.
