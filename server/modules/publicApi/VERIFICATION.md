@@ -9,7 +9,7 @@ Data is synthetic. **Nothing was tested against real domain providers, the real 
 
 | File | Result |
 | --- | --- |
-| server/modules/publicApi/publicApi.test.ts | 26 passed |
+| server/modules/publicApi/publicApi.test.ts | 29 passed |
 | client/src/features/publicApi/publicApi.test.tsx | 10 passed: axe (jsdom) in light and dark for /admin/api, the create dialog, /admin/api/log and /admin/api/log/:requestId, plus 2 interaction tests |
 
 The scoped typecheck (`tc.sh 'publicApi'`) and lint are clean for `server/modules/publicApi` and `client/src/features/publicApi`.
@@ -26,7 +26,7 @@ The scoped typecheck (`tc.sh 'publicApi'`) and lint are clean for `server/module
   - The per-key minute limit returns RateLimit-* headers and a 429 with Retry-After.
   - Scope 403, unknown route 404 and wrong method 405 are returned without calling a provider.
   - Query allowlist and filter checks; strict body validation; 415 for non-JSON bodies.
-- **Responses:** fields outside the DTO are stripped, and lists are wrapped. A missing provider gives 503.
+- **Responses:** fields outside the DTO are stripped, and lists are wrapped. A missing provider gives 503. Order status responses (`GET /orders`, `GET /orders/{id}`, `POST /orders`, `POST /orders/{id}/transitions`, and `/openapi.json`) expose additive `tone` (`ORDER_STATUS_TONES`) and `color` (`ORDER_STATUS_COLORS | null`), while rejecting unallowlisted colour values.
 - **Idempotency:**
   - `Idempotency-Key` is required on writes. A repeat returns the stored response; reusing a key with a different body gives 422.
   - A durable audit record is written as "attempted" and then "completed". If that audit is unavailable, nothing runs (fails closed).

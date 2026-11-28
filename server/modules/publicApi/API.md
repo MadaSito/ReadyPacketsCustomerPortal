@@ -27,6 +27,7 @@ services.publicApi.registerProvider<K extends ProviderKey>(key: K, provider: Pub
   only the documented ones per resource (validated here). Providers issue their own opaque cursors (≤ 200 chars).
 - Return DTOs in the documented shapes; they are re-validated and unknown fields are stripped. Dates may be
   returned as ISO strings (`toISOString()`).
+  - **Increment 10 (D1.1 — additive order status `tone` and `color`):** `orderDto.status` carries `{ key, label, tone?, color? }` across `GET /orders`, `GET /orders/{id}`, `POST /orders`, `POST /orders/{id}/transitions`, and `GET /openapi.json`. `tone` is one of `ORDER_STATUS_TONES` (`neutral`, `info`, `success`, `warning`, `danger`); `color` is one of `ORDER_STATUS_COLORS` (`slate`, `blue`, `indigo`, `purple`, `pink`, `red`, `orange`, `amber`, `lime`, `green`, `teal`, `brown`) or `null` (`Automatic`, derived from `tone`). Any unallowlisted colour value fails output validation and is never emitted.
 - Throw `DomainError`: `NOT_FOUND` → 404, `VALIDATION` → 422, `CONFLICT` → 409, `LOCKED` → 423,
   `FORBIDDEN` → 403, `UNAVAILABLE`/`MAINTENANCE` → 503. Any other error → 500 with no detail.
 - Writes: record your own durable audit with `actor: { role: "system" }`, `correlationId: caller.requestId`.

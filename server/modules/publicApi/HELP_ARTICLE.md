@@ -17,6 +17,8 @@ Authorization: Bearer rpk_xxxxxxxxxxxx_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
 Lists return `{ "data": [...], "next_cursor": "..." }`. Pass `cursor=<next_cursor>` to get the next page.
 
+Each order carries `status: { "key", "label", "tone", "color" }`: `tone` is the semantic status tone (`neutral`, `info`, `success`, `warning`, `danger`), and `color` is either one of the 12 named badge colours (`slate`, `blue`, `indigo`, `purple`, `pink`, `red`, `orange`, `amber`, `lime`, `green`, `teal`, `brown`) or `null` when the badge colour follows `tone` automatically.
+
 ## Creating data safely
 
 Every create or change call needs an `Idempotency-Key` header: a unique value you choose for that action, such as your own order number. If a call times out, send it again with the **same** key. You get the original result instead of a duplicate.

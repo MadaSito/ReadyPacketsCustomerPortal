@@ -14,6 +14,7 @@
  * An unregistered provider answers 503 `RESOURCE_UNAVAILABLE` (fail closed).
  */
 import { z } from "zod";
+import { ORDER_STATUS_TONES, orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
 import type { Tx } from "../../core/types.js";
 
 export const API_SCOPES = [
@@ -74,11 +75,18 @@ export const customerDto = z.object({
   updatedAt: ts,
 });
 
+export const orderStatusDto = z.object({
+  key: label(64),
+  label: label(120),
+  tone: z.enum(ORDER_STATUS_TONES).optional().describe("Semantic badge tone"),
+  color: orderStatusColorSchema.nullable().optional().describe("Named badge colour, or null for Automatic (from tone)"),
+});
+
 export const orderDto = z.object({
   id: publicIdSchema,
   reference: label(64),
   customerId: publicIdSchema,
-  status: z.object({ key: label(64), label: label(120) }),
+  status: orderStatusDto,
   currency,
   subtotalMinor: money,
   discountMinor: money,
