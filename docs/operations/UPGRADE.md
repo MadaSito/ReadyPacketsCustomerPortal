@@ -208,8 +208,9 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 - **What stays the same:**
   - every status keeps its tone and shows the same colour as before, until you choose a **Badge colour**;
   - published workflow versions, phases and acknowledgements behave as before;
-  - API v1 responses only gain an optional `color` beside `tone`;
+  - API v1 order status data gains `status.tone` and `status.color` (`null` for **Automatic**);
   - older workflow export and portable files import as before.
+- **Upgrade the receiving side first.** A workflow export that uses a status colour or a phase policy is written in format 4, and installations older than increment 10 refuse it. Exports without either keep the earlier format.
 - **After the upgrade:**
   - **Colours.** Open **Workflows → Statuses and colours** and choose colours if you want them. They show at once on orders of every workflow that has not set its own colour for that status.
   - **Policy acknowledgement.** To ask for a policy acknowledgement on a phase, publish the policy in the policy centre first. Then edit the phase and publish a new workflow version. Orders keep the version they are bound to.

@@ -388,9 +388,9 @@ Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | Order status colours: 12 named colours on top of the tone; the shared status colour reaches every workflow format | recovery_ops_engineer, orders_engineer, ui_foundation_engineer, files_engineer, integrations_engineer, portable_contract_engineer, portable_ops_engineer | in progress |
-| D2 | Policy acknowledgement on a phase: a note, a policy from the policy centre, or both; recorded as policy acceptance evidence | orders_engineer, identity_engineer, engagement_engineer, audit_engineer, compliance_engineer, ui_foundation_engineer, jobs_engineer (migration) | in progress |
-| D3 | Documents and go-live checklist rows `STC` and `PAK` | platform_engineer | drafted from the contract; to be corrected against what lands |
+| D1 | Order status colours: 12 named colours on top of the tone; the shared status colour reaches every workflow format | recovery_ops_engineer, orders_engineer, ui_foundation_engineer, files_engineer, integrations_engineer, portable_contract_engineer, portable_ops_engineer | landed on `feat/increment-10` (status page e6e376f, 2edbe16; UI 10c29e8, 3d5e4f3; migration c638093); verification pending the lead |
+| D2 | Policy acknowledgement on a phase: a note, a policy from the policy centre, or both; recorded as policy acceptance evidence | orders_engineer, identity_engineer, engagement_engineer, audit_engineer, compliance_engineer, ui_foundation_engineer, jobs_engineer (migration) | landed on `feat/increment-10` (identity 4530aba; customer UI 4496e6a; console c4259c7, 86b0939, 2619e21, 9453719; policy centre c6b6bca); verification pending the lead |
+| D3 | Documents and go-live checklist rows `STC` and `PAK` | platform_engineer | c172d9a, 5a10c1b, d51ea9f, 42a435b, c8c0456 and this update; corrected against what landed |
 
 ### Verification for increment 10
 

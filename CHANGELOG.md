@@ -11,19 +11,22 @@ Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engine
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final commits, labels and migration statement count; verification wording is left for the lead. -->
 - **Database migration** `0010_increment_10` (final at `c638093`), additive only: 3 statements adding 5 nullable columns, no new tables or indexes. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-10-and-migration-0010).
 - **PR and merge commit:** (filled at merge).
+- **Verification:** PENDING-LEAD, to be written by the lead.
 
 ### Added
 
 - **Status colours** (D1). Each order status can have a **Badge colour**: one of 12 named colours (slate, blue, indigo, purple, pink, red, orange, amber, lime, green, teal, brown), or **Automatic**, which follows the tone.
   - **Where to set it.** Set it on **Workflows → Statuses and colours** (`/admin/workflows/statuses`), or for one workflow in the designer.
   - **Which colour applies.** An order shows its workflow version's own colour for the status. Without one, it shows the shared status colour, so older workflows without phases pick it up too.
-  - **Where it appears.** The colour appears on every status badge in the customer portal and the console, in data returned by the API (as `color` beside `tone`), in workflow export and import, and in portable transfer.
+  - **Where it appears.** The colour appears on every status badge in the customer portal and the console, in API v1 (`status.tone` and `status.color`), in workflow export and import, and in portable transfer.
   - **Audit.** Status catalogue audit events record the colour.
+  - **Transfer.** Workflow exports use format 4 only when a colour or phase policy is used; older installations refuse format 4 files. Portable business archives carry no shared status colour.
 - **Policy acknowledgement on a phase** (D2). A **Submit and lock** phase can ask the customer to accept a note, a policy from the policy centre, or both, by ticking a box or typing their full name.
   - **Which version.** The customer always accepts the version published at the moment of submission. The acceptance is recorded as policy acceptance evidence with the source **Order phase**.
   - **Where it appears.** It is shown in the console's phase panel and Acceptances tab, and in the policy acceptance log and its CSV export.
   - **Policy page.** It lists **Used by workflow phases** and warns before a policy that a published workflow needs is retired or hidden from customers. The acceptance log CSV adds `phase_name`.
-  - **Required and unavailable.** A required phase whose policy is unavailable cannot be submitted. The team gets one alert.
+  - **Required and unavailable.** A required phase whose policy is unavailable cannot be submitted. The team gets one operational alert, with source `stage_bundle` and reason `PHASE_POLICY_UNAVAILABLE`.
+  - **Transfer.** Workflow transfer maps a phase's policy like acceptance gates. Portable business archives keep a phase acknowledgement as sealed history, which is not displayed and not mapped.
 
 ### Changed
 

@@ -608,11 +608,11 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Increment 10: status colours and policy acknowledgement on a phase (draft)
 
-<!-- DRAFT by platform_engineer. Labels confirmed by recovery_ops (e6e376f, 2edbe16), ui_foundation (10c29e8, 3d5e4f3), engagement (4496e6a), identity (4530aba), audit (c4259c7, 86b0939, 2619e21, 9453719). PENDING-OWNER orders_engineer (designer, workflows page), compliance_engineer (log, policy page). -->
+<!-- DRAFT by platform_engineer. Labels confirmed by recovery_ops (e6e376f, 2edbe16), ui_foundation (10c29e8, 3d5e4f3), engagement (4496e6a), identity (4530aba), audit (c4259c7, 86b0939, 2619e21, 9453719). compliance (c6b6bca); orders labels read from the landed source. -->
 
 ### Status colours
 
-Statuses are managed on **Workflows → Statuses and colours** (`/admin/workflows/statuses`, needs `orders.statuses.manage`). Everything that existed before still works there: **Add**, **Edit**, **Move up** and **Move down**, **Retire** and **Restore**, the staff label, customer label, permanent key, category, default attention and **Badge tone**.
+Statuses are managed on the **Order statuses** page (`/admin/workflows/statuses`, needs `orders.statuses.manage`). Open it from **Workflows** with the header action **Statuses and colours**. Everything that existed before still works there: **Add status**, **Edit**, **Move up** and **Move down**, **Retire** and **Restore**, the staff label, customer label, permanent key, category, default attention and **Badge tone**.
 
 - **Badge colour.** The Add and Edit dialogs now have **Badge colour** under **Badge tone**. Choose one of 12 named colours, or **Automatic (from the tone)**, which keeps the colour that the tone gives today:
   - Slate, Blue, Indigo, Purple, Pink, Red;
@@ -626,9 +626,13 @@ Statuses are managed on **Workflows → Statuses and colours** (`/admin/workflow
 - **Colour.** A colour set on **Statuses and colours** applies at once to orders of every workflow, including older workflows without phases, unless that workflow set its own colour for the status.
 - **Labels.** New labels apply at once on workflows with phases. Workflows without phases keep their own labels until you publish a new version.
 
-**A colour for one workflow only.** In the workflow designer, the status form has the same colour picker with the hint "Leave on Automatic to follow the colour set on the Order statuses page", and a **Manage shared statuses** link. A colour chosen here is stored in the draft and applies to orders on the version you publish.
+**A colour for one workflow only.** In the workflow designer, the status form has the same colour picker with the hint "Leave on Automatic to follow the colour set on the Order statuses page", and a **Manage shared statuses** link, which opens in a new tab. A colour chosen here is stored in the draft and applies to orders on the version you publish.
 
-**Transfer.** Workflow export and import, and portable transfer, carry the colour. Older files without colours import as before. A file with an unknown colour name is refused, with a message at the field.
+**Transfer.**
+- **Workflow export.** A workflow export is written in format 4 only when it uses a status colour or a phase policy. Otherwise it stays in the earlier format. Installations older than increment 10 refuse format 4 files, so upgrade the receiving installation first.
+- **Import.** Older files without colours import as before. A file with an unknown colour name is refused, with a message at the field.
+- **Business archives.** Portable business archives carry no shared status colour. Set colours again on the receiving installation.
+- **API v1.** Order status data includes `status.tone` and `status.color`. `color` is `null` for **Automatic**.
 
 **Audit.** `order.status_catalog.created` and `order.status_catalog.updated` record the colour, or `none` for **Automatic**.
 
@@ -659,7 +663,7 @@ A phase that ends with **Submit and lock** can ask the customer to acknowledge s
 After submitting, the locked phase shows "You accepted <title>, version N on <date>" with **View receipt**.
 
 **When the policy is unavailable.**
-- **Required.** If the policy becomes unavailable on a required phase, the customer cannot submit and sees "This phase cannot be submitted right now. Our team has been told." An operational alert, "Policy for phase <phase> of workflow <name> is not available", is raised once. Restore the policy or make it customer-facing again, or change the workflow and publish a new version.
+- **Required.** If the policy becomes unavailable on a required phase, the customer cannot submit and sees "This phase cannot be submitted right now. Our team has been told." An operational alert, "Policy for phase <phase> of workflow <name> is not available", is raised once per workflow version and phase. It has the source `stage_bundle` and the reason `PHASE_POLICY_UNAVAILABLE`. Restore the policy or make it customer-facing again, or change the workflow and publish a new version.
 - **Optional.** On an optional phase, the policy part is left out and the phase submits.
 
 **When the text changes.** If the policy is updated while the customer has the page open, their submission is refused with "The policy was updated. Please read the current text and accept again." The new text is shown and the tick is cleared, so they accept what they actually read.
@@ -676,6 +680,8 @@ After submitting, the locked phase shows "You accepted <title>, version N on <da
   - the browser and the request ID.
 - **Policy page** (`/admin/policies/:documentId`). The **Used by workflow phases** card lists **Workflow**, **Phase**, **Mode** (**Required** or **Optional**) and **Version / status** ("Published v<N>", linking to the workflow's versions, or "Draft", linking to the draft). With none, it says "No workflow phases use this policy."
 - **Retiring or restricting a policy.** Policies cannot be moved to the trash or unpublished; published versions never change. **Retire policy** (or **Restore policy**) opens "Retire <title>?". That dialog, and **Policy settings** when you clear **Active** or set **Audience** to **Staff and admins**, show a **Used by published workflow phases** warning naming each workflow and phase: "Customers cannot submit required phases while this policy is unavailable."
+
+**Transfer.** Workflow export and import map a phase's policy in the same way as acceptance gates. Portable business archives keep a phase acknowledgement only as sealed history of the order. It is not displayed and not mapped to a policy on the receiving installation.
 
 Staff cannot accept on a customer's behalf. Only the order's owner can accept a phase policy; people the order is shared with cannot.
 
