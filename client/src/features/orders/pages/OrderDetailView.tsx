@@ -76,7 +76,7 @@ export function OrderDetailView({ area }: { area: Area }) {
         description={description}
         meta={
           <span className="flex flex-wrap items-center gap-2">
-            <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} />
+            <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} color={order.statusColor} />
             <LockBadge state={lockState} />
             {header?.payment ? <Badge tone={PAYMENT_TONES[header.payment.state]}>{PAYMENT_LABELS[header.payment.state]}</Badge> : null}
             {consoleArea ? (
@@ -269,7 +269,7 @@ function Overview({ order, area }: { order: OrderDetail; area: Area }) {
           columns={1}
           items={[
             { label: "Reference", value: <span className="break-all">{order.reference}</span> },
-            { label: "Status", value: <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} /> },
+            { label: "Status", value: <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} color={order.statusColor} /> },
             { label: "Placed", value: <DateTime value={order.submittedAt ?? order.createdAt} format="datetime" /> },
             { label: "Last updated", value: <DateTime value={order.updatedAt} format="relative" /> },
             { label: "Your access", value: ACCESS_ROLE_LABELS[order.accessRole] ?? order.accessRole },
@@ -437,8 +437,15 @@ function Activity({ order, area }: { order: OrderDetail; area: Area }) {
         <ol className="flex flex-col gap-3">
           {order.history.map((entry) => (
             <li key={entry.publicId} className="flex flex-col">
-              <span className="text-ink">
-                {entry.fromLabel ? `${entry.fromLabel} → ${entry.toLabel}` : entry.toLabel}
+              <span className="flex flex-wrap items-center gap-1.5">
+                {entry.fromLabel ? (
+                  <>
+                    <OrderStatusBadge label={entry.fromLabel} tone={entry.fromTone ?? "neutral"} color={entry.fromColor} />
+                    <span aria-hidden="true">→</span>
+                    <span className="sr-only">to</span>
+                  </>
+                ) : null}
+                <OrderStatusBadge label={entry.toLabel} tone={entry.toTone ?? "neutral"} color={entry.toColor} />
               </span>
               <span className="text-sm text-muted">
                 <DateTime value={entry.occurredAt} format="datetime" /> · {entry.actorRole === "customer" ? "Customer" : entry.actorRole === "readypackets" ? "ReadyPackets" : (ACCESS_ROLE_LABELS[entry.actorRole] ?? entry.actorRole)}
@@ -569,6 +576,7 @@ function TransitionControl({ order }: { order: OrderDetail }) {
         }
       >
         <div className="flex flex-col gap-4">
+          {target ? <div><OrderStatusBadge label={target.label} tone={target.tone ?? "neutral"} color={target.color} /></div> : null}
           {error ? (
             <Callout tone="danger" live="assertive">
               {error}

@@ -15,7 +15,7 @@ import { PromoCodeField } from "@/features/promotions/PromoCodeField";
 import {
   Badge, Button, Callout, DataTable, DateTime, Dialog, Field, Input, Money, RadioGroup, Select, StepUpCancelledError, Textarea, useStepUp, useToast,
 } from "@/ui";
-import { ACCESS_ROLE_LABELS, money, newIdempotencyKey } from "./shared";
+import { ACCESS_ROLE_LABELS, OrderStatusBadge, money, newIdempotencyKey } from "./shared";
 
 export type PickedCustomer = { publicId: string; name: string; customerRef: string | null; emailMasked: string };
 
@@ -418,7 +418,7 @@ export default function CustomerOrdersTab({ customerId }: { customerId: string }
             ),
           },
           { key: "project", header: "Project", cell: (row) => <span className="break-words">{row.projectName}</span> },
-          { key: "status", header: "Status", cell: (row) => row.statusLabel },
+          { key: "status", header: "Status", cell: (row) => <OrderStatusBadge label={row.statusLabel} tone={row.statusTone} color={row.statusColor} /> },
           { key: "updated", header: "Updated", hideOnMobile: true, cell: (row) => <DateTime value={row.updatedAt} format="relative" /> },
         ]}
         empty={<p className="text-body">{orders.isPending ? "Loading…" : "No orders yet."}</p>}

@@ -7,10 +7,12 @@
  */
 import { Link } from "wouter";
 import { Button, Card, DateTime } from "@/ui";
+import { OrderStatusBadge } from "../shared";
+import type { OrderStatusColor } from "@shared/orderStatusCatalog";
 
 export interface OrderGroupView {
   rootPublicId: string;
-  orders: { publicId: string; reference: string; createdAt: Date | string; statusLabel: string; packetNumbers: number[]; current: boolean }[];
+  orders: { publicId: string; reference: string; createdAt: Date | string; statusLabel: string; statusTone: string; statusColor: OrderStatusColor | null; packetNumbers: number[]; current: boolean }[];
 }
 
 export function addPacketsHref(orderPublicId: string): string {
@@ -55,9 +57,10 @@ export function OrderGroupPanel({ group, area }: { group: OrderGroupView | undef
                   {member.publicId === group.rootPublicId ? " · first order" : ""}
                 </p>
               </div>
-              <p className="text-sm text-muted sm:shrink-0 sm:text-right">
-                {member.statusLabel} · <DateTime value={member.createdAt} format="date" />
-              </p>
+              <span className="flex flex-wrap items-center gap-2 text-sm text-muted sm:justify-end">
+                <OrderStatusBadge label={member.statusLabel} tone={member.statusTone} color={member.statusColor} />
+                <DateTime value={member.createdAt} format="date" />
+              </span>
             </li>
           ))}
         </ul>

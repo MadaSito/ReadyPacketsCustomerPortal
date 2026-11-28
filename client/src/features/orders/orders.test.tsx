@@ -5,6 +5,7 @@ import { Route } from "wouter";
 import type * as agreementGateModule from "@/lib/agreementGate";
 import type * as trpcModule from "@/lib/trpc";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
+import CustomerOrdersTab from "./ConsoleOrderTools";
 import AdminCatalogPage, { parseAmountToMinor, parseDeliverables, parsePacketNumbers } from "./pages/AdminCatalogPage";
 import AdminOrdersPage from "./pages/AdminOrdersPage";
 import NewOrderPage from "./pages/NewOrderPage";
@@ -89,6 +90,7 @@ const listItem = {
   statusKey: "submitted",
   statusLabel: "Submitted",
   statusTone: "info",
+  statusColor: "teal",
   lockState: "none",
   totalMinor: 2500,
   currency: "USD",
@@ -129,8 +131,18 @@ const detail = {
   ],
   notes: [{ publicId: "01JTESTNOTE00000000000000A", visibility: "customer", authorRole: "customer", mine: true, body: "Customer note", createdAt: now }],
   history: [{ publicId: "01JTESTHIST00000000000000A", fromLabel: null, toLabel: "Submitted", toStatus: "submitted", actorRole: "customer", reasonCode: "CREATED", hasNote: false, occurredAt: now }],
-  transitions: [{ to: "canceled", label: "Canceled", actionLabel: "Cancel order", destructive: true, requiresNote: true }],
+  transitions: [{ to: "canceled", label: "Canceled", tone: "danger", color: "brown", actionLabel: "Cancel order", destructive: true, requiresNote: true }],
 };
+
+function expectStatusBadge(label: string, color: string, tone: string, scope: HTMLElement = document.body) {
+  const labels = within(scope).getAllByText(label);
+  const badges = labels.map((node) => node.closest("[data-rp-status-badge]")).filter((node) => node !== null);
+  expect(badges.length).toBeGreaterThan(0);
+  for (const badge of badges) {
+    expect(badge).toHaveAttribute("data-status-color", color);
+    expect(badge).toHaveAttribute("data-status-tone", tone);
+  }
+}
 const catalog = [
   {
     publicId: "01JTESTGROUP000000000000A",
@@ -218,7 +230,7 @@ describe("customer order list", () => {
     handlers.set("orders.list", () => ({ items: [listItem], nextCursor: null }));
     const { container } = renderUi(<OrdersListPage />, { path: "/orders" });
     expect((await screen.findAllByRole("link", { name: "Synthetic project" }))[0]).toHaveAttribute("href", "/orders/" + ORDER_ID);
-    expect(screen.getAllByText("Submitted").length).toBeGreaterThan(0);
+    expectStatusBadge("Submitted", "teal", "info");
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     await expectNoAxeViolations(container);
   });
@@ -573,6 +585,24 @@ describe("order detail host", () => {
     const tabs = screen.getByRole("tablist", { name: "Order sections" });
     expect(within(tabs).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Files", "Notes", "Sharing"]);
     expect(screen.getAllByText("Synthetic item").length).toBeGreaterThan(0);
+    expectStatusBadge("Submitted", "teal", "info");
+    await expectNoAxeViolations(container);
+  });
+
+  it("renders each project order and each end of a Notes status change with its own resolved colour", async () => {
+    handlers.set("orders.get", () => ({
+      ...detail,
+      group: { rootPublicId: ORDER_ID, orders: [
+        { publicId: ORDER_ID, reference: listItem.reference, createdAt: now, statusLabel: "Submitted", statusTone: "info", statusColor: "teal", packetNumbers: [1], current: true },
+        { publicId: "01JTESTORDER0000000000000B", reference: "RP-2026-000002", createdAt: now, statusLabel: "In review", statusTone: "warning", statusColor: "orange", packetNumbers: [2], current: false },
+      ] },
+      history: [{ ...detail.history[0], fromLabel: "Received", fromTone: "info", fromColor: "blue", toLabel: "Queued", toTone: "warning", toColor: null }],
+    }));
+    const { container } = renderDetail(`/orders/${ORDER_ID}/notes`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic project" });
+    expectStatusBadge("In review", "orange", "warning");
+    expectStatusBadge("Received", "blue", "info");
+    expectStatusBadge("Queued", "auto", "warning");
     await expectNoAxeViolations(container);
   });
 
@@ -589,6 +619,7 @@ describe("order detail host", () => {
     renderDetail(`/orders/${ORDER_ID}`);
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     const dialog = await screen.findByRole("dialog", { name: "Cancel this order?" });
+    expectStatusBadge("Canceled", "brown", "danger", dialog);
     await user.click(within(dialog).getByRole("button", { name: "Yes, cancel order" }));
     expect(await within(dialog).findByText("A note is required for this change.")).toBeInTheDocument();
     expect(calls.some((c) => c.path === "orders.transition")).toBe(false);
@@ -671,6 +702,16 @@ describe("console", () => {
     handlers.set("orders.admin.list", () => ({ items: [{ ...listItem, ownerName: "Synthetic Customer" }], nextCursor: null }));
     const { container } = renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
     expect((await screen.findAllByRole("link", { name: "RP-2026-000001" }))[0]).toHaveAttribute("href", `/admin/orders/${ORDER_ID}`);
+    expectStatusBadge("Submitted", "teal", "info");
+    await expectNoAxeViolations(container);
+  });
+
+  it("shows the resolved status colour in a console customer's order table", async () => {
+    session.role = "staff";
+    handlers.set("orders.admin.list", () => ({ items: [listItem], nextCursor: null }));
+    const { container } = renderUi(<CustomerOrdersTab customerId="01JTESTUSER00000000000000A" />);
+    await screen.findAllByText("Submitted");
+    expectStatusBadge("Submitted", "teal", "info");
     await expectNoAxeViolations(container);
   });
 
@@ -881,6 +922,7 @@ describe("console orders pipeline widget", () => {
     });
     const { container } = renderUi(<OrdersPipelineWidget />, { path: "/admin" });
     expect(await screen.findByRole("link", { name: "RP-2026-000001" })).toHaveAttribute("href", `/admin/orders/${ORDER_ID}`);
+    expectStatusBadge("Submitted", "teal", "info");
     expect(screen.getByRole("link", { name: "All orders" })).toHaveAttribute("href", "/admin/orders");
     expect(screen.getByRole("link", { name: "1+ In review orders" })).toHaveAttribute("href", "/admin/orders?status=in_review");
     expect(screen.getByRole("link", { name: "0 Awaiting customer orders" })).toBeInTheDocument();
@@ -1020,6 +1062,7 @@ describe("dashboard widget and helpers", () => {
     handlers.set("orders.list", () => ({ items: [listItem], nextCursor: null }));
     const { container } = renderUi(<RecentOrdersWidget />);
     expect(await screen.findByRole("link", { name: "Synthetic project" })).toBeInTheDocument();
+    expectStatusBadge("Submitted", "teal", "info");
     await expectNoAxeViolations(container);
   });
 
@@ -1083,6 +1126,7 @@ describe("increment 04 part B — console order workspace (S1)", () => {
     await screen.findByRole("heading", { level: 1, name: "Synthetic project" });
     expect(screen.getByText(/^RP-2026-000001 · Synthetic Customer · placed /)).toBeInTheDocument();
     expect(screen.getByText("Paid")).toBeInTheDocument();
+    expectStatusBadge("Submitted", "teal", "info");
     expect(screen.getAllByText(/^Total/).length).toBeGreaterThan(0);
     const group = screen.getByRole("group", { name: "Order actions" });
     const names = Array.from(group.querySelectorAll("a, button")).map((el) => el.textContent?.trim());
