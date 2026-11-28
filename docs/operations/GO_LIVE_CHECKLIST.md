@@ -259,7 +259,7 @@ Use a synthetic policy and a disposable workflow draft. Run the unavailable-poli
 | PAK-11 | Important | Set the phase to **Optional** with the policy unavailable, and submit. | The phase submits without the policy part. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | PAK-12 | Important | Reopen the submitted phase from the console and let the customer submit again with the same policy version. | The customer is asked again; no second acceptance row for the same version. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | PAK-13 | Important | Open the policy page. | **Used by workflow phases** lists the workflow, phase and version or draft. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
-| PAK-14 | Important | Try to accept the phase policy signed in as staff. | Refused; staff cannot accept on the customer's behalf. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-14 | Important | Try to accept the phase policy signed in as staff, then as a second synthetic customer the order is shared with. | Both refused; only the order's owner can accept. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | PAK-15 | Important | Repeat the customer steps at 240 px and 390 px, in light and dark, keyboard only. | No sideways scrolling; the policy region scrolls with the keyboard; every control has a visible label and focus. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
 ## Files and audio

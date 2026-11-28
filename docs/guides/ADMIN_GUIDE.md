@@ -662,7 +662,7 @@ After submitting, the locked phase shows "You accepted <title>, version N on <da
 - **Required.** If the policy becomes unavailable on a required phase, the customer cannot submit and sees "This phase cannot be submitted right now. Our team has been told." An operational alert, "Policy for phase <phase> of workflow <name> is not available", is raised once. Publish a policy version, or change the workflow.
 - **Optional.** On an optional phase, the policy part is left out and the phase submits.
 
-**When the text changes.** If the policy is updated while the customer has the page open, their submission is refused. The new text is shown and the tick is cleared, so they accept what they actually read.
+**When the text changes.** If the policy is updated while the customer has the page open, their submission is refused with "The policy was updated. Please read the current text and accept again." The new text is shown and the tick is cleared, so they accept what they actually read.
 
 **Reopening a phase.** When a phase is reopened, the customer is asked again on the next submit. If the policy version has not changed, the existing acceptance is reused and no second record is created.
 
@@ -676,7 +676,7 @@ After submitting, the locked phase shows "You accepted <title>, version N on <da
   - the browser and the request ID.
 - **Policy page.** **Used by workflow phases** lists each workflow, phase, and published version or draft that uses the policy. Archiving, unpublishing or moving a policy to the trash warns you when a published workflow needs it.
 
-Staff cannot accept on a customer's behalf.
+Staff cannot accept on a customer's behalf. Only the order's owner can accept a phase policy; people the order is shared with cannot.
 
 #### Worked example (synthetic data)
 

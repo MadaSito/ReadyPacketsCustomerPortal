@@ -345,7 +345,7 @@ The owner requested this on 2026-11-28 (prompt 38). The contract is [INCREMENT_1
   - **Evidence.** Rows go in `order_policy_acceptances`, with `gate_key` `phase:<stageKey>` and the new `stage_key`. Each row holds:
     - the published version in effect at acceptance, and the SHA-256 of its text;
     - the typed name and address, encrypted.
-  - **Port.** The identity port is `phasePolicy` / `acceptPhaseInTx`. Its errors are `POLICY_TEXT_CHANGED`, `POLICY_UNAVAILABLE`, `TYPED_NAME_REQUIRED` and `STAFF_NOT_GATED`. The same order, user, version and stage is a duplicate, and no new row is written.
+  - **Port.** The identity port is `phasePolicy` / `acceptPhaseInTx`. Its errors are `POLICY_TEXT_CHANGED`, `POLICY_UNAVAILABLE`, `TYPED_NAME_REQUIRED`, `STAFF_NOT_GATED`, `STAGE_OWNER_ONLY` (only the order owner records a phase acceptance, not a grantee) and `STAGE_KEY_INVALID`; `forPhase` returns `PHASE_NOT_FOUND` for an unknown or hidden phase (identity, 4530aba). The same order, user, version and stage is a duplicate, and no new row is written.
   - **Submit.** `orders.stages.submit` takes an optional `policyAck { policyVersionId, textSha256, typedName? }`.
     - **Required.** Missing parts give `ACK_REQUIRED` or `ACK_POLICY_REQUIRED`. A required but unavailable policy fails closed with `POLICY_UNAVAILABLE` and raises a deduplicated warning alert.
     - **Optional.** An unavailable policy is left out.
