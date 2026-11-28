@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-11-28 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-11-28 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 in progress on `feat/increment-10`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,20 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 10
+
+Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT.md)). Migration `0010_increment_10`, additive only; see [UPGRADE.md](../operations/UPGRADE.md#increment-10-and-migration-0010). Work is in progress on `feat/increment-10`.
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | Order status colours: 12 named colours on top of the tone; the shared status colour reaches every workflow format | recovery_ops_engineer, orders_engineer, ui_foundation_engineer, files_engineer, integrations_engineer, portable_contract_engineer, portable_ops_engineer | in progress |
+| D2 | Policy acknowledgement on a phase: a note, a policy from the policy centre, or both; recorded as policy acceptance evidence | orders_engineer, identity_engineer, engagement_engineer, audit_engineer, compliance_engineer, ui_foundation_engineer, jobs_engineer (migration) | in progress |
+| D3 | Documents and go-live checklist rows `STC` and `PAK` | platform_engineer | drafted from the contract; to be corrected against what lands |
+
+### Verification for increment 10
+
+PENDING-LEAD: to be written by the lead.
 
 ## Increment 09
 

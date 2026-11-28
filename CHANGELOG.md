@@ -5,6 +5,38 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 10
+
+Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engineering/INCREMENT_10_CONTRACT.md).
+<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final commits, labels and migration statement count; verification wording is left for the lead. -->
+- **Database migration** `0010_increment_10`, additive only (statement count to be filled in when final). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-10-and-migration-0010).
+- **PR and merge commit:** (filled at merge).
+
+### Added
+
+- **Status colours** (D1). Each order status can have a **Badge colour**: one of 12 named colours (slate, blue, indigo, purple, pink, red, orange, amber, lime, green, teal, brown), or **Automatic**, which follows the tone.
+  - **Where to set it.** Set it on **Workflows → Statuses and colours** (`/admin/workflows/statuses`), or for one workflow in the designer.
+  - **Which colour applies.** An order shows its workflow version's own colour for the status. Without one, it shows the shared status colour, so older workflows without phases pick it up too.
+  - **Where it appears.** The colour appears on every status badge in the customer portal and the console, in data returned by the API (as `color` beside `tone`), in workflow export and import, and in portable transfer.
+  - **Audit.** Status catalogue audit events record the colour.
+- **Policy acknowledgement on a phase** (D2). A **Submit and lock** phase can ask the customer to accept a note, a policy from the policy centre, or both, by ticking a box or typing their full name.
+  - **Which version.** The customer always accepts the version published at the moment of submission. The acceptance is recorded as policy acceptance evidence with the source **Order phase**.
+  - **Where it appears.** It is shown in the console's phase panel and Acceptances tab, and in the policy acceptance log and its CSV export.
+  - **Policy page.** It lists **Used by workflow phases** and warns before archiving a policy that a published workflow needs.
+  - **Required and unavailable.** A required phase whose policy is unavailable cannot be submitted. The team gets one alert.
+
+### Changed
+
+- **Workflows page.** The `/admin/workflows` header action is now **Statuses and colours**. The status page intro explains, in plain words, what changes at once and what needs a new workflow version.
+- **Badge tone.** The tone still decides a status's icon, e-mail wording and API `tone`. The colour is presentation only.
+- **Phase acknowledgement editor.** It gains **What the customer acknowledges**, a policy choice, and **How the customer signs**.
+- **Submitting a phase.** Phase submission accepts an optional policy acknowledgement. Reopened phases ask again, and an unchanged policy version reuses its earlier acceptance.
+
+### Accessibility
+
+- Status colours are designed and tested against WCAG 2.2 AA contrast in light and dark themes, and badges always keep their icon and label. Forced-colours mode uses system colours with a visible border. The colour picker works with the keyboard.
+- The policy text region scrolls with the keyboard. Each checkbox and the name field show their error at the field. Focus moves to the message when the policy text changed.
+
 ## Increment 09
 
 Requested by the owner on 2026-11-27 (prompt 37). See the [session log](docs/session-logs/2026-11-27-session-01.md) and the [contract](docs/engineering/INCREMENT_09_CONTRACT.md).

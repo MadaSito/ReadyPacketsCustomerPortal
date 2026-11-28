@@ -327,6 +327,34 @@ The owner requested this on 2026-11-27 (prompt 37). The contract is [INCREMENT_0
 - **D4 Documents.** The Trash centre section of [ADMIN_GUIDE.md](../guides/ADMIN_GUIDE.md), [UPGRADE.md](../operations/UPGRADE.md) (migration 0009 and the mistyped-confirmation box in §6), [BACKUP_AND_RESTORE.md](../operations/BACKUP_AND_RESTORE.md) (deleting items again after a restore), the [threat model](../security/THREAT_MODEL.md) and the [security review record](../verification/INCREMENT_09_SECURITY_REVIEW.md).
 - **Limits.** These were not verifiable here: real mail clients, real storage and payment providers, screen readers, Windows forced colours, other browsers, a real backup and restore, and the owner's server.
 
+## Increment 10: status colours, policy acknowledgement on a phase
+
+The owner requested this on 2026-11-28 (prompt 38). The contract is [INCREMENT_10_CONTRACT.md](../engineering/INCREMENT_10_CONTRACT.md), decisions D1–D3. Migration `0010_increment_10` is additive only. In progress on `feat/increment-10`.
+<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
+
+- **D1 Status colours.**
+  - **Palette.** `ORDER_STATUS_COLORS` holds 12 names: slate, blue, indigo, purple, pink, red, orange, amber, lime, green, teal, brown. There are no hex values in data, and `null` means **Automatic**.
+  - **Storage.** The shared colour is in `order_status_catalog.color` (`varchar(16)`, NULL). A workflow can store its own colour as an optional `color` field on a state in its definition.
+  - **Resolution, for every definition format.** The pinned version's state colour comes first, then the live catalogue colour, then `null`.
+  - **Tone.** The tone still drives the icon, semantics, e-mail and API v1 `tone`.
+  - **Where it appears.** Every DTO that carries a tone also carries `color`.
+  - **Rendering.** Tokens `--status-<color>-bg`, `-fg` and `-border` exist for light and dark themes. `StatusBadge` always keeps its icon and label, and supports forced colours. `StatusColorPicker` has 13 options.
+  - **Transfer and audit.** Transfer validates the colour name. Catalogue audit events record `color`, or `none`.
+- **D2 Policy acknowledgement on a phase.**
+  - **Definition.** `stageAcknowledgementSchema` gains `source` (`message` | `policy` | `both`; absent means `message`), `policyPublicId`, and `signatureMode` (`checkbox` | `typed_name`; absent means `checkbox`). The acknowledgement applies to **Submit and lock** phases. Draft issues are `STAGE_ACK_POLICY_REQUIRED` and `STAGE_ACK_POLICY_UNAVAILABLE`.
+  - **Evidence.** Rows go in `order_policy_acceptances`, with `gate_key` `phase:<stageKey>` and the new `stage_key`. Each row holds:
+    - the published version in effect at acceptance, and the SHA-256 of its text;
+    - the typed name and address, encrypted.
+  - **Port.** The identity port is `phasePolicy` / `acceptPhaseInTx`. Its errors are `POLICY_TEXT_CHANGED`, `POLICY_UNAVAILABLE`, `TYPED_NAME_REQUIRED` and `STAFF_NOT_GATED`. The same order, user, version and stage is a duplicate, and no new row is written.
+  - **Submit.** `orders.stages.submit` takes an optional `policyAck { policyVersionId, textSha256, typedName? }`.
+    - **Required.** Missing parts give `ACK_REQUIRED` or `ACK_POLICY_REQUIRED`. A required but unavailable policy fails closed with `POLICY_UNAVAILABLE` and raises a deduplicated warning alert.
+    - **Optional.** An unavailable policy is left out.
+  - **Progress.** `order_stage_progress` gains `ack_source`, `ack_policy_acceptance_public_id` and `ack_policy_version`.
+  - **Audit.** `order.stage.submitted` gains `ack_source`, `policy_public_id`, `policy_version` and `acceptance_public_id`.
+  - **Banner.** Phase policies never appear in the order-wide acceptance banner.
+  - **Log and policy page.** The policy acceptance log has the source **Order phase**. The query is `compliance.acceptance.forPhase`. The policy page lists **Used by workflow phases**. Transfer maps a phase's policy like `acceptanceGates`.
+- **D3 Documents.** These are CHANGELOG, STATUS, this file, the ADMIN_GUIDE and CUSTOMER_GUIDE sections, the UPGRADE section for `0010`, and go-live checklist rows `STC-*` and `PAK-*`.
+
 ## Deployment profiles
 
 | Profile | Purpose | Session transport | Routing |
