@@ -401,7 +401,7 @@ Owner's prompt 40 of 2026-11-29. Install kit only (`deploy/lib.sh`, `deploy/upgr
 - With `shopt -s nocasematch`, a lower-case answer was still refused.
 - shellcheck on the deploy scripts and `scripts/ci/native-install-upgrade.sh`: clean. eslint on the two test files: exit 0.
 
-**Run by CI** (GitHub Actions, on the pull request): recorded in the session log, including the upgrade from baseline `f251a10` run on a terminal with every confirmation answered wrongly first.
+**Run by CI** (GitHub Actions, PR #29, merged as `143fb0a`): all four workflows succeeded on `e22f992`. Details are in the session log, including the upgrade from baseline `f251a10` run on a terminal with every confirmation answered wrongly first.
 
 **Review.** A source review by http_security_engineer ended CLEAR at `4e79ca3` after four low findings were fixed: shell options could have loosened the comparison; the `DRAINED` and `REOPEN` stop notes overstated the state; the test driver could wait without limit. Two points were accepted and not changed: bash `read` drops NUL bytes, and the answer length is not bounded. Both need deliberate input by root at the terminal.
 

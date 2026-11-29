@@ -7,7 +7,7 @@ procedure.
 
 ## Increment 10.1
 
-Requested by the owner on 2026-11-29 (prompt 40). No database migration and no change to the application itself: only the install kit in `deploy/`.
+Requested by the owner on 2026-11-29 (prompt 40). PR #29, merged on 2026-11-29 with merge commit `143fb0a` on `main`. No database migration and no change to the application itself: only the install kit in `deploy/`.
 
 ### Changed
 
