@@ -253,7 +253,7 @@ check_http local
 check_http edge
 if ((!assume_yes)); then
     confirm 'Candidate services passed local and edge health checks while public traffic remains fenced. Reopen public traffic now?' REOPEN \
-        'Stopping here leaves the portal offline: the new release is installed and its migrations have run, but public traffic stays fenced and the script then stops the services. Do not roll back. To finish by hand, follow "Stopped at REOPEN" in docs/operations/UPGRADE.md.'
+        'Stopping here leaves the portal offline: the new release is installed and its migrations have run, but public traffic stays fenced and the script then tries to stop the services (check with systemctl is-active). Do not roll back. To finish by hand, follow "Stopped at REOPEN" in docs/operations/UPGRADE.md.'
 fi
 systemctl enable "$worker" "$web"
 if [[ "$timer_enabled" == yes ]]; then systemctl enable --now "$timer"; fi

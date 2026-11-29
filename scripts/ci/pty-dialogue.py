@@ -87,11 +87,18 @@ def main() -> int:
             done += 1
         seen = seen[-keep:] if done < len(steps) else b""
 
+    # The terminal can close while the command lives on, so even this wait is held to the deadline.
+    code = None
+    while not timed_out and code is None:
+        done_pid, status = os.waitpid(pid, os.WNOHANG)
+        if done_pid:
+            code = os.waitstatus_to_exitcode(status)
+        elif time.monotonic() > deadline:
+            timed_out = True
+        else:
+            time.sleep(0.1)
     if timed_out:
         code = stop(pid, fd)
-    else:
-        _, status = os.waitpid(pid, 0)
-        code = os.waitstatus_to_exitcode(status)
     if timed_out:
         print(f"\npty-dialogue: timed out waiting for: {steps[done][0].decode() if done < len(steps) else 'the command to end'}",
               file=sys.stderr)
