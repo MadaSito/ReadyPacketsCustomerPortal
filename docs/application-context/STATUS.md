@@ -382,6 +382,31 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 10.1: typed confirmations ask again
+
+Owner's prompt 40 of 2026-11-29. Install kit only (`deploy/lib.sh`, `deploy/upgrade.sh`, `deploy/install.sh`, `deploy/uninstall.sh`); no migration and no application change. Session log: [2026-11-29-session-01.md](../session-logs/2026-11-29-session-01.md).
+
+| What | State |
+| --- | --- |
+| A wrong answer at `DRAINED`, `BACKUP-VERIFIED`, `REOPEN`, `INSTALL` or `UNINSTALL` asks again instead of ending the run | landed (`ef09f46`, `965cfdb`, `4e79ca3`) |
+| `EXIT` says what stopping leaves behind, then asks once more before stopping | landed |
+| Closed terminal input still ends the run; `--yes` unchanged | landed |
+| UPGRADE.md section 6, go-live row `UPG-05` | landed |
+
+### Verification for increment 10.1
+
+**Run by the lead in the sandbox** (bash 5.3, a pseudo-terminal, no real installation):
+- `scripts/ci/deploy-confirm.test.ts` and `scripts/ci/deploy-node-runtime.test.ts`: 27 of 27 passed. The nine dialogue tests fail when run against the previous `confirm()`.
+- Dialogues seen by hand on a pseudo-terminal: misspelt word, wrong case, word with spaces around it, `EXIT` then Enter, `EXIT` then `EXIT` (exit status 1), Ctrl-D (exit status 1), and no terminal at all (exit status 1).
+- With `shopt -s nocasematch`, a lower-case answer was still refused.
+- shellcheck on the deploy scripts and `scripts/ci/native-install-upgrade.sh`: clean. eslint on the two test files: exit 0.
+
+**Run by CI** (GitHub Actions, on the pull request): recorded in the session log, including the upgrade from baseline `f251a10` run on a terminal with every confirmation answered wrongly first.
+
+**Review.** A source review by http_security_engineer ended CLEAR at `4e79ca3` after four low findings were fixed: shell options could have loosened the comparison; the `DRAINED` and `REOPEN` stop notes overstated the state; the test driver could wait without limit. Two points were accepted and not changed: bash `read` drops NUL bytes, and the answer length is not bounded. Both need deliberate input by root at the terminal.
+
+**Not verified:** the owner's server. A real upgrade answered by a person. Terminals other than the Linux pseudo-terminal used here (for example a serial console).
+
 ## Increment 10
 
 Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT.md)). Migration `0010_increment_10` (final at `c638093`), additive only: 3 statements, 5 nullable columns; see [UPGRADE.md](../operations/UPGRADE.md#increment-10-and-migration-0010). Session log: [2026-11-28-session-01.md](../session-logs/2026-11-28-session-01.md).

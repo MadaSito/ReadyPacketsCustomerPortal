@@ -113,8 +113,8 @@ describe("deploy confirm()", () => {
   });
 
   it("stops when there is no terminal at all", () => {
-    // detached: a new session, so the fixture has no controlling terminal even when the tests are run from one.
-    const run = spawnSync("bash", [fixture, resolve(repo, "deploy/lib.sh")], { encoding: "utf8", detached: true, input: "BACKUP-VERIFIED\n", timeout: 20_000 });
+    // setsid: a new session, so the fixture has no controlling terminal even when the tests are run from one.
+    const run = spawnSync("setsid", ["--wait", "bash", fixture, resolve(repo, "deploy/lib.sh")], { encoding: "utf8", input: "BACKUP-VERIFIED\n", timeout: 20_000 });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("no answer from the terminal; nothing was confirmed");
     expect(run.stdout).toBe("exit-status=1\n");

@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 10.1
+
+Requested by the owner on 2026-11-29 (prompt 40). No database migration and no change to the application itself: only the install kit in `deploy/`.
+
+### Changed
+
+- **Typed confirmations ask again instead of stopping.** `deploy/upgrade.sh` (`DRAINED`, `BACKUP-VERIFIED`, `REOPEN`), `deploy/install.sh` (`INSTALL`) and `deploy/uninstall.sh` (`UNINSTALL`) share one `confirm` function in `deploy/lib.sh`.
+  - **A wrong answer no longer ends the run.** The script says the answer did not match and asks the same question again. Nothing is done until the exact word is typed. The word is still case-sensitive; spaces around it are ignored.
+  - **`EXIT` stops on purpose.** The script says what stopping at that point leaves behind, then asks `Stop now?`. Typing `EXIT` again stops; pressing Enter goes back to the question.
+  - **No terminal, no loop.** A closed terminal, a dropped session, Ctrl-C or Ctrl-D still end the run. `--yes` is unchanged.
+  - **Before.** One mistyped `BACKUP-VERIFIED` or `REOPEN` stopped the upgrade with the portal fenced and the services stopped, and the operator recovered by hand.
+- **Documents.** [UPGRADE.md](docs/operations/UPGRADE.md#6-recovery-if-an-upgrade-stops-mid-way) section 6 describes the new behaviour and keeps the recovery steps for a run that did end at a question. Go-live checklist row `UPG-05`.
+- **Not changed.** The Docker `rp-docker.sh destroy` confirmation still stops on a mismatch; it deletes data, and nothing is left half-done when it stops.
+
+### Tests
+
+- `scripts/ci/deploy-confirm.test.ts` runs the real function on a pseudo-terminal (`scripts/ci/pty-dialogue.py`).
+- The native-install workflow's upgrade from baseline `f251a10` now runs on a terminal with every confirmation answered wrongly first. The upgrade from `89c5cb8` keeps `--yes`.
+- Verification is recorded in [STATUS.md](docs/application-context/STATUS.md#increment-101-typed-confirmations-ask-again).
+
 ## Increment 10
 
 Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engineering/INCREMENT_10_CONTRACT.md).
