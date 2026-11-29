@@ -94,6 +94,18 @@ describe("deploy confirm()", () => {
     expect(run.stdout).not.toContain("continued past the gate");
   });
 
+  it("stays case-sensitive even when the shell was told to ignore case", () => {
+    const loose = join(dir, "loose.sh");
+    writeFileSync(loose, `shopt -s nocasematch extglob\n${readFileSync(fixture, "utf8")}`);
+    const run = spawnSync("python3", [
+      resolve(repo, "scripts/ci/pty-dialogue.py"), "30", QUESTION, "backup-verified", QUESTION, "BACKUP-VERIFIE?", QUESTION, "^D",
+      "--", "bash", loose, resolve(repo, "deploy/lib.sh"),
+    ], { encoding: "utf8", timeout: 45_000 });
+    expect(run.status).toBe(1);
+    expect(asked(run.stdout)).toBe(3);
+    expect(run.stdout).not.toContain("continued past the gate");
+  });
+
   it("stops instead of looping when the terminal input ends", () => {
     const run = dialogue([QUESTION, "nope"], [QUESTION, "^D"]);
     expect(run.status).toBe(1);
@@ -111,7 +123,7 @@ describe("deploy confirm()", () => {
 
 describe("the confirmations in the deploy scripts", () => {
   it.each([
-    ["deploy/upgrade.sh", "DRAINED", "Stopping here changes nothing"],
+    ["deploy/upgrade.sh", "DRAINED", "Stopping here leaves the portal running: public traffic is not fenced and no service was stopped."],
     ["deploy/upgrade.sh", "BACKUP-VERIFIED", 'follow "Stopped at BACKUP-VERIFIED" in docs/operations/UPGRADE.md'],
     ["deploy/upgrade.sh", "REOPEN", 'follow "Stopped at REOPEN" in docs/operations/UPGRADE.md'],
     ["deploy/install.sh", "INSTALL", "Stopping here installs nothing"],

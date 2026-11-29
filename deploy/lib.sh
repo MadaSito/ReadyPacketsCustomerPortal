@@ -37,19 +37,21 @@ ask_terminal() {
 }
 # confirm <question> <word> [<what stopping here leaves behind>]
 # Continues only on the exact, case-sensitive word. Any other answer asks again instead of ending the run.
+# The word is compared with the POSIX test "=", a plain string comparison that no shell option (nocasematch,
+# extglob) can loosen; only the friendlier wording of the hints uses case folding.
 # EXIT (any case) offers to stop: it first says what stopping at this point leaves behind and asks once more,
 # so a deliberate stop is never a surprise and a slip of the keyboard is never a stop.
 confirm() {
     local reply
     while :; do
         ask_terminal reply "$1 Type $2 to continue, or EXIT to stop: "
-        if [[ $reply == "$2" ]]; then return 0; fi
-        if [[ ${reply^^} == EXIT ]]; then
+        if [ "$reply" = "$2" ]; then return 0; fi
+        if [ "${reply^^}" = EXIT ]; then
             printf '\n%s\n' "${3:-Stopping ends this run here.}" >&2
             ask_terminal reply 'Stop now? Type EXIT again to stop, or press Enter to go back to the question: '
-            [[ ${reply^^} != EXIT ]] || die "stopped at the $2 confirmation, as you asked"
+            [ "${reply^^}" != EXIT ] || die "stopped at the $2 confirmation, as you asked"
             printf '%s\n\n' 'Not stopped.' >&2
-        elif [[ ${reply^^} == "${2^^}" ]]; then
+        elif [ "${reply^^}" = "${2^^}" ]; then
             printf '%s\n\n' "That is the right word, but it must be typed in capital letters exactly as shown: $2" >&2
         else
             printf '%s\n\n' "That does not match, so nothing was done. Type $2 exactly as shown (capital letters), or EXIT to stop." >&2

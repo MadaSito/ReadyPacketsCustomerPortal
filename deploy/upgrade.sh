@@ -156,7 +156,7 @@ if ((!assume_yes)); then
     printf '%s\n' 'Recommended before fencing traffic (when an administrator has enrolled MFA):'
     printf '%s\n' '  Open Administration -> Maintenance (/admin/maintenance), click "Start maintenance", and confirm Drain status reads "Queue drained".'
     confirm 'Have you verified no external writers are active and approved fencing public traffic now?' DRAINED \
-        'Stopping here changes nothing: the portal keeps running, traffic is not fenced and no service was stopped. Run the same upgrade command again when you are ready.'
+        'Stopping here leaves the portal running: public traffic is not fenced and no service was stopped. The new release is already built on disk and is reused next time. If you switched on Maintenance in the portal, it stays on until you end it there. Run the same upgrade command again when you are ready.'
 fi
 
 timer_enabled=no
@@ -253,7 +253,7 @@ check_http local
 check_http edge
 if ((!assume_yes)); then
     confirm 'Candidate services passed local and edge health checks while public traffic remains fenced. Reopen public traffic now?' REOPEN \
-        'Stopping here leaves the portal offline: the new release is installed and its migrations have run, but public traffic stays fenced and the services are stopped. Do not roll back. To finish by hand, follow "Stopped at REOPEN" in docs/operations/UPGRADE.md.'
+        'Stopping here leaves the portal offline: the new release is installed and its migrations have run, but public traffic stays fenced and the script then stops the services. Do not roll back. To finish by hand, follow "Stopped at REOPEN" in docs/operations/UPGRADE.md.'
 fi
 systemctl enable "$worker" "$web"
 if [[ "$timer_enabled" == yes ]]; then systemctl enable --now "$timer"; fi

@@ -302,9 +302,9 @@ Never delete `/etc/readypackets/upgrade-state` or `/etc/nginx/readypackets-maint
 >
 > | Stopped at | State file | What already happened | Recover |
 > | --- | --- | --- | --- |
-> | `DRAINED` | none | Nothing: the script stops before it fences traffic or stops anything. | Run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again. |
+> | `DRAINED` | none | The portal is still running: traffic was not fenced and no service was stopped. The new release is already built under `/opt/readypackets/releases` and is reused, and any packages the preflight installed stay installed. Maintenance in the portal stays as you set it. | Run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again. If you are not upgrading now, end Maintenance in **Administration → Maintenance**. |
 > | `BACKUP-VERIFIED` | `phase=backup` | Traffic is fenced. The services and the backup timer are stopped and disabled, and a verified `pre_upgrade` backup was taken. **No migration has run**, and `current` still points to the old release. | The five steps below. |
-> | `REOPEN` | `phase=verifying` | The migrations ran, the new release is `current`, and its local and edge health checks passed. On exit the script stopped and disabled the services and the timer. Traffic is still fenced. | Do not roll back. Finish by hand (see below). |
+> | `REOPEN` | `phase=verifying` | The migrations ran, the new release is `current`, and its local and edge health checks passed. On exit the script tries to stop and disable the services and the timer; check with `systemctl is-active readypackets-portal.service readypackets-worker.service`. Traffic is still fenced. | Do not roll back. Finish by hand (see below). |
 >
 > **Stopped at `BACKUP-VERIFIED`** (the same applies to `phase=draining`). If the state file shows `phase=migration_started`, stop: that is not this case, so use the general guidance below.
 >

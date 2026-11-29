@@ -19,6 +19,26 @@ import termios
 import time
 
 
+def stop(pid: int, fd: int) -> int:
+    """End a command that ran out of time: ask first, then kill its whole session. Never waits unbounded."""
+    for sig, grace in ((signal.SIGTERM, 10.0), (signal.SIGKILL, 10.0)):
+        try:
+            os.killpg(pid, sig)  # pty.fork made the command a session and process-group leader
+        except ProcessLookupError:
+            pass
+        until = time.monotonic() + grace
+        while time.monotonic() < until:
+            try:  # keep emptying the terminal so a command blocked on output can react to the signal
+                if select.select([fd], [], [], 0.2)[0]:
+                    os.read(fd, 65536)
+            except OSError:
+                pass
+            done_pid, status = os.waitpid(pid, os.WNOHANG)
+            if done_pid:
+                return os.waitstatus_to_exitcode(status)
+    return -signal.SIGKILL
+
+
 def main() -> int:
     args = sys.argv[1:]
     if "--" not in args:
@@ -44,7 +64,6 @@ def main() -> int:
     while True:
         if time.monotonic() > deadline:
             timed_out = True
-            os.kill(pid, signal.SIGTERM)
             break
         readable, _, _ = select.select([fd], [], [], 1.0)
         if fd not in readable:
@@ -68,8 +87,11 @@ def main() -> int:
             done += 1
         seen = seen[-keep:] if done < len(steps) else b""
 
-    _, status = os.waitpid(pid, 0)
-    code = os.waitstatus_to_exitcode(status)
+    if timed_out:
+        code = stop(pid, fd)
+    else:
+        _, status = os.waitpid(pid, 0)
+        code = os.waitstatus_to_exitcode(status)
     if timed_out:
         print(f"\npty-dialogue: timed out waiting for: {steps[done][0].decode() if done < len(steps) else 'the command to end'}",
               file=sys.stderr)
