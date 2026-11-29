@@ -6,7 +6,7 @@ import { canonical, digest } from "./custody.js";
 import { portableMappings, type PlanSummary } from "./schema.js";
 import { TRANSFER_MAX_RECORDS } from "./transferPolicy.js";
 import {
-  customerBillingProfile, customerCreatedAt, customerIdentity, fileCategory, groupLinkProblem, orderTrashProblem, projectedOrder,
+  customerBillingProfile, customerCreatedAt, customerIdentity, fieldObject, fileCategory, groupLinkProblem, orderTrashProblem, projectedOrder,
   selectLiveVersions, stringField, targetDate, trashOf, trashProblem,
 } from "./importShapes.js";
 
@@ -27,6 +27,64 @@ export const EVIDENCE_TYPES = new Set([
 ]);
 
 export const LIVE_TYPES = new Set(["customers", "orders", "order-items", "order-status-history", "files", "file-versions"]);
+
+export function hasHeldFields({ type, record }: PortableInputRecord): boolean {
+  return Boolean(record.heldUnknown || (type === "orders" && record.phaseAcknowledgements));
+}
+
+/**
+ * The archive reader checks field shape and ordinary reference closure. Narrow the portal's new
+ * compliance allowance to order-scoped phase metadata, without opening any live compliance import.
+ */
+export function supportsPhaseEvidence(records: readonly PortableInputRecord[], requiresCompliance: boolean): boolean {
+  // Older archives could carry optional compliance records already held inert by this portal.
+  // Do not apply the new scope rules to them unless they actually use the new phase evidence field.
+  if (!requiresCompliance && !records.some(({ type, record }) => type === "policy-acceptances" && record.stageKey !== undefined)) return true;
+  const versions = new Map<string, JsonRecord>();
+  const acceptances = new Map<string, JsonRecord>();
+  const orders = new Map<string, JsonRecord>();
+  const customers = new Map<string, JsonRecord>();
+  for (const { type, record } of records) {
+    if (type === "intake-definitions" || type === "intake-submissions") return false;
+    if (type === "policy-versions") versions.set(record.publicId, record);
+    if (type === "policy-acceptances") acceptances.set(record.publicId, record);
+    if (type === "orders") orders.set(record.publicId, record);
+    if (type === "customers") customers.set(record.publicId, record);
+  }
+  if (!versions.size || !acceptances.size) return false;
+
+  const usedVersions = new Set<string>();
+  for (const acceptance of acceptances.values()) {
+    if (typeof acceptance.stageKey !== "string" || typeof acceptance.orderPublicId !== "string") return false;
+    const order = orders.get(stringField(acceptance.orderPublicId));
+    const customer = customers.get(stringField(acceptance.customerPublicId));
+    const versionId = stringField(acceptance.policyVersionPublicId);
+    const version = versions.get(versionId);
+    if (!order || !customer || !version ||
+      trashOf(order)?.purgedAt || trashOf(customer)?.purgedAt ||
+      acceptance.evidenceNote !== null || version.contentText !== null ||
+      acceptance.heldUnknown !== undefined || version.heldUnknown !== undefined ||
+      (acceptance.method !== "checkbox" && acceptance.method !== "typed_name")) return false;
+    usedVersions.add(versionId);
+  }
+  for (const order of orders.values()) {
+    if (!Array.isArray(order.phaseAcknowledgements)) continue;
+    // Snapshot IDs are source provenance, not forward dependencies. When the matching record is
+    // present, it must describe the same order, phase, policy version and time.
+    for (const value of order.phaseAcknowledgements) {
+      const snapshot = fieldObject(value);
+      const policy = fieldObject(snapshot.policy);
+      if (typeof policy.acceptancePublicId !== "string") continue;
+      const acceptance = acceptances.get(policy.acceptancePublicId);
+      if (!acceptance) continue;
+      const version = versions.get(stringField(acceptance.policyVersionPublicId));
+      if (acceptance.orderPublicId !== order.publicId || acceptance.stageKey !== snapshot.stageKey ||
+        Date.parse(String(acceptance.acceptedAt)) !== Date.parse(String(snapshot.acceptedAt)) ||
+        !version || version.version !== String(policy.versionNumber) || version.title !== policy.title) return false;
+    }
+  }
+  return versions.size === usedVersions.size;
+}
 
 export function computePlanDigest(args: {
   inputSha256: string; packageId: string; manifestSha256: string; sourceSystem: string; installationId: string;
@@ -193,7 +251,7 @@ export async function buildPlan(deps: ModuleDeps, args: {
         step.disposition = "conflict"; step.reason = "PORTABLE_ORDER_NOT_PLANNED";
       }
       // Unknown fields on a known record are preserved separately in its sealed provenance.
-      if (item.record.heldUnknown && step.disposition !== "hold") summary.counts.heldUnknown += 1;
+      if (hasHeldFields(item) && step.disposition !== "hold") summary.counts.heldUnknown += 1;
       const counter = {
         create: "creates", link: "links", conflict: "conflicts", hold: "heldUnknown",
       } as const;

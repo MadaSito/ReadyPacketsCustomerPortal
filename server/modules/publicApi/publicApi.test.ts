@@ -11,6 +11,7 @@ import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
 import { createTrashRegistry, unfencedPurgeRunForTests } from "../trash/ports.js";
 import type { SessionPrincipal } from "../../core/types.js";
+import { ORDER_STATUS_COLORS, ORDER_STATUS_TONES } from "../../../shared/orderStatusCatalog.js";
 import { TOKEN_RE, computeSignature, generateKeyToken, hasControlChar, ipAllowed, normaliseCidr, parseBearer } from "./credentials.js";
 import type { ApiHttpRequest } from "./engine.js";
 import { PURGE_JOB, createPublicApiModule, type ApiCaller, type KeyInput, type OrderDto, type PublicApiModule } from "./index.js";
@@ -683,5 +684,101 @@ describe("public API administration", () => {
       ),
     ).toEqual({ deleted: {} });
     expect((await mod.handle(req(custKeyToken))).status).toBe(401);
+  });
+
+  it("Increment 10 D1.1: exposes additive status tone and allowlisted color (or null Automatic) on orders and OpenAPI while rejecting unallowlisted colors", async () => {
+    await enable();
+    const { token } = await newKey();
+
+    // 1. OpenAPI 3.1 schema advertises optional tone + nullable allowlisted color on order status
+    const openApiRes = await mod.handle(req(null, { target: "/openapi.json" }));
+    expect(openApiRes.status).toBe(200);
+    const openApiDoc = json(openApiRes.body) as {
+      paths: Record<
+        string,
+        Record<
+          string,
+          { responses: Record<string, { content: { "application/json": { schema: Record<string, unknown> } } }> }
+        >
+      >;
+    };
+    const getOrderSchema = openApiDoc.paths["/orders/{id}"]!.get!.responses["200"]!.content["application/json"]
+      .schema as {
+      properties: {
+        status: {
+          properties: {
+            key: unknown;
+            label: unknown;
+            tone: { enum: string[] };
+            color: { anyOf: { enum?: string[]; type?: string }[] };
+          };
+          required: string[];
+        };
+      };
+    };
+    expect(getOrderSchema.properties.status.required).toEqual(["key", "label"]);
+    expect(getOrderSchema.properties.status.properties.tone.enum).toEqual([...ORDER_STATUS_TONES]);
+    expect(getOrderSchema.properties.status.properties.color.anyOf).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "string", enum: [...ORDER_STATUS_COLORS] }),
+        expect.objectContaining({ type: "null" }),
+      ]),
+    );
+
+    // 2. Custom status with explicit named palette colour + Automatic (null) + legacy { key, label } all pass cleanly
+    const ORDER_AUTO = "01JQRDER000000000000000002";
+    const ORDER_LEGACY = "01JQRDER000000000000000003";
+    orderList = async () => ({
+      items: [
+        {
+          ...order(),
+          status: { key: "quality_audit", label: "Quality audit", tone: "info", color: "teal" },
+          extraInternal: "stripped",
+        },
+        { ...order(), id: ORDER_AUTO, status: { key: "submitted", label: "Submitted", tone: "info", color: null } },
+        { ...order(), id: ORDER_LEGACY, status: { key: "submitted", label: "Submitted" } },
+      ],
+      nextCursor: null,
+    });
+    const listRes = await mod.handle(req(token));
+    expect(listRes.status).toBe(200);
+    const listPayload = json(listRes.body) as { data: OrderDto[] };
+    expect(listPayload.data[0]!.status).toEqual({
+      key: "quality_audit",
+      label: "Quality audit",
+      tone: "info",
+      color: "teal",
+    });
+    expect(listPayload.data[1]!.status).toEqual({
+      key: "submitted",
+      label: "Submitted",
+      tone: "info",
+      color: null,
+    });
+    expect(listPayload.data[2]!.status).toEqual({ key: "submitted", label: "Submitted" });
+    expect((listPayload.data[0] as unknown as Record<string, unknown>).extraInternal).toBeUndefined();
+
+    // Create & transition return additive status tone + color too
+    createOrder = async () => ({
+      ...order(),
+      status: { key: "quality_audit", label: "Quality audit", tone: "warning", color: "purple" },
+    });
+    const created = await mod.handle(post(token, "idem-inc10-color-1"));
+    expect(created.status).toBe(201);
+    expect((json(created.body) as { data: OrderDto }).data.status).toEqual({
+      key: "quality_audit",
+      label: "Quality audit",
+      tone: "warning",
+      color: "purple",
+    });
+
+    // 3. Defence in depth: unallowlisted colour (e.g. arbitrary CSS / hex) fails output validation (500, never emitted)
+    orderList = async () => ({
+      items: [{ ...order(), status: { key: "quality_audit", label: "Quality audit", tone: "info", color: "#ff0000" } }],
+      nextCursor: null,
+    });
+    const badColorRes = await mod.handle(req(token));
+    expect(badColorRes.status).toBe(500);
+    expect(badColorRes.body).not.toContain("#ff0000");
   });
 });

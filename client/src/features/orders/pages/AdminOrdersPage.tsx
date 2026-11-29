@@ -177,7 +177,7 @@ export default function AdminOrdersPage() {
               header: "Status",
               cell: (order) => (
                 <span className="flex flex-wrap gap-1">
-                  <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} />
+                  <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} color={order.statusColor} />
                   <LockBadge state={order.lockState as LockState} />
                 </span>
               ),

@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import { DEFAULT_STAGE_FILE_SYNC } from "../../../shared/orderStageFileSync.js";
+import { ORDER_STATUS_COLORS, orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
 import { MAX_STAGES } from "../../../shared/workflowStages.js";
 import { z } from "zod";
 import { validation } from "../../core/errors.js";
@@ -36,11 +37,32 @@ export const TRANSFER_FORMAT = "readypackets.workflows";
 export const TRANSFER_FORMAT_VERSION = 2;
 /** Increment 07 (D1): version 3 adds phases (`definition.stages`); written only when an exported workflow has them. */
 export const TRANSFER_FORMAT_VERSION_STAGES = 3;
+/**
+ * Increment 10 (D1.4, D2.7): version 4 adds an optional status `color` and phase policy acknowledgements
+ * (`acknowledgement.policyRef`). Written only when an exported workflow uses one, so other files stay readable by
+ * increment 07-09 installations.
+ */
+export const TRANSFER_FORMAT_VERSION_COLORS = 4;
 /** Versions this installation can import. Each version's files are a subset of the next. */
-export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3];
-/** The version to write for a set of exported definitions. */
-export function transferFormatVersionFor(definitions: readonly { stages?: readonly unknown[] }[]): number {
+export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3, 4];
+/** The version to write for a set of exported (package) definitions. */
+export function transferFormatVersionFor(definitions: readonly { stages?: readonly unknown[]; states?: readonly { color?: unknown }[] }[]): number {
+  if (definitions.some((definition) => (definition.states ?? []).some((state) => typeof state.color === "string") ||
+    (definition.stages ?? []).some((stage) => stagePolicyRef(stage) !== null))) return TRANSFER_FORMAT_VERSION_COLORS;
   return definitions.some((definition) => (definition.stages?.length ?? 0) > 0) ? TRANSFER_FORMAT_VERSION_STAGES : TRANSFER_FORMAT_VERSION;
+}
+
+/** Own-property read of a phase acknowledgement (untrusted, unknown shape). */
+function stageAck(stage: unknown): Record<string, unknown> | null {
+  if (!stage || typeof stage !== "object" || Array.isArray(stage) || !Object.hasOwn(stage, "acknowledgement")) return null;
+  const ack = (stage as Record<string, unknown>).acknowledgement;
+  return ack && typeof ack === "object" && !Array.isArray(ack) ? ack as Record<string, unknown> : null;
+}
+/** The package reference of a phase policy, or null. */
+export function stagePolicyRef(stage: unknown): string | null {
+  const ack = stageAck(stage);
+  const ref = ack && Object.hasOwn(ack, "policyRef") ? ack.policyRef : undefined;
+  return typeof ref === "string" ? ref : null;
 }
 export const TRANSFER_MAX_BYTES = 2 * 1024 * 1024;
 export const TRANSFER_MAX_WORKFLOWS = 50;
@@ -56,6 +78,8 @@ const PLACEHOLDER_POLICY_ID = "0".repeat(26);
 
 const draftText = (max: number) => z.string().max(max).transform((value) => value.normalize("NFC"));
 export const policyRefSchema = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/);
+const POLICY_REF = /^[a-z][a-z0-9_]{0,31}$/;
+const KNOWN_COLORS: ReadonlySet<string> = new Set(ORDER_STATUS_COLORS);
 
 const packageGateSchema = z.strictObject({
   key: draftText(48),
@@ -71,6 +95,8 @@ const packageDefinitionSchema = z.strictObject({
     .array(
       z.strictObject({
         ...draftStateSchema.shape,
+        /** Version 4 (D1.4): named badge colour; checked with a field-level message before this schema runs. */
+        color: orderStatusColorSchema.nullable().optional(),
         requirements: z
           .strictObject({
             uploads: z.array(draftUploadSchema).max(10),
@@ -112,7 +138,7 @@ export type PackagePolicy = z.output<typeof packagePolicySchema>;
 
 const packageSchema = z.strictObject({
   format: z.literal(TRANSFER_FORMAT),
-  formatVersion: z.union([z.literal(1), z.literal(TRANSFER_FORMAT_VERSION), z.literal(TRANSFER_FORMAT_VERSION_STAGES)]),
+  formatVersion: z.union([z.literal(1), z.literal(TRANSFER_FORMAT_VERSION), z.literal(TRANSFER_FORMAT_VERSION_STAGES), z.literal(TRANSFER_FORMAT_VERSION_COLORS)]),
   exportedAt: z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), "Use an ISO date."),
   source: z.strictObject({ release: z.string().max(80), label: z.string().max(120) }),
   // Bounded far above the product limit so "51 workflows" is reported as a plain blocking error, not a schema dump.
@@ -192,6 +218,25 @@ function walkKeys(value: unknown): void {
   }
 }
 
+/**
+ * D1.4: the first status colour that is not one of the named palette (own properties only), as a field path.
+ * Absent and null are Automatic. The value itself never appears in the message (it is untrusted text).
+ */
+export function unknownColorPath(workflows: unknown): string | null {
+  if (!Array.isArray(workflows)) return null;
+  for (const [w, workflow] of workflows.entries()) {
+    const definition = workflow && typeof workflow === "object" && Object.hasOwn(workflow, "definition") ? (workflow as Record<string, unknown>).definition : null;
+    const states = definition && typeof definition === "object" && Object.hasOwn(definition, "states") ? (definition as Record<string, unknown>).states : null;
+    if (!Array.isArray(states)) continue;
+    for (const [i, state] of states.entries()) {
+      if (!state || typeof state !== "object" || !Object.hasOwn(state, "color")) continue;
+      const color = (state as Record<string, unknown>).color;
+      if (color !== null && (typeof color !== "string" || !KNOWN_COLORS.has(color))) return `workflows.${w}.definition.states.${i}.color`;
+    }
+  }
+  return null;
+}
+
 export interface ParsedPackage {
   pkg: WorkflowPackage;
   /** Digest recomputed from the raw values (what the file actually contains). */
@@ -215,6 +260,12 @@ export function parsePackage(packageText: string): ParsedPackage {
   if (head.format !== TRANSFER_FORMAT) throw refuse("PACKAGE_FORMAT_UNSUPPORTED", "The file is not a ReadyPackets workflow export.");
   if (typeof head.formatVersion !== "number" || !TRANSFER_READABLE_VERSIONS.includes(head.formatVersion))
     throw refuse("PACKAGE_FORMAT_UNSUPPORTED", "The file was made by a version of ReadyPackets this installation cannot read. Update this installation or export again.");
+  const badColor = unknownColorPath(head.workflows);
+  if (badColor) {
+    throw refuse("PACKAGE_COLOR_UNKNOWN", `A status in the file has a badge colour this installation does not know (${badColor}). Use one of the named colours, or leave it on Automatic.`, {
+      issuePaths: [badColor], issueCodes: ["invalid_value"],
+    });
+  }
   const parsed = packageSchema.safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues.slice(0, 10);
@@ -261,8 +312,41 @@ export function toDraftDefinition(definition: PackageDefinition, resolution: Gat
     if (resolved && "removeGates" in resolved) return [];
     return [{ ...gateRest, policyPublicId: resolved ? resolved.localPolicyPublicId : PLACEHOLDER_POLICY_ID }];
   });
-  const stages = rest.stages?.map(portableStage);
+  const stages = rest.stages?.map((stage) => stagePolicyToLocal(portableStage(stage), resolution));
   return { ...rest, ...(stages ? { stages } : {}), ...(gates.length ? { acceptanceGates: gates } : {}) };
+}
+
+/**
+ * D2.7: a phase policy travels as `acknowledgement.policyRef` (a package reference, like acceptance gates) and is
+ * mapped here to a local policy id. Unresolved or removed → the placeholder id, so the draft keeps the policy
+ * requirement and the designer reports a blocking issue until a local policy is chosen (never silently weakened).
+ * A local id in the file (`policyPublicId`) is never kept: `stageAckFindings` refuses it.
+ */
+function stagePolicyToLocal(stage: unknown, resolution: GateResolution | null): unknown {
+  const ack = stageAck(stage);
+  if (!ack) return stage;
+  const { policyRef, policyPublicId: _foreign, ...rest } = ack;
+  if (typeof policyRef !== "string") return { ...(stage as Record<string, unknown>), acknowledgement: rest };
+  const resolved = resolution?.get(policyRef);
+  const local = resolved && "localPolicyPublicId" in resolved ? resolved.localPolicyPublicId : PLACEHOLDER_POLICY_ID;
+  return { ...(stage as Record<string, unknown>), acknowledgement: { ...rest, policyPublicId: local } };
+}
+
+/** D2.7 findings for phase policies: a foreign local id, or a reference that the file does not list. */
+function stageAckFindings(definition: PackageDefinition, knownRefs: ReadonlySet<string>, resolution: GateResolution | null, out: TransferFinding[]): void {
+  (definition.stages ?? []).forEach((stage, index) => {
+    const ack = stageAck(stage);
+    if (!ack) return;
+    const path = `definition.stages.${index}.acknowledgement`;
+    if (Object.hasOwn(ack, "policyPublicId"))
+      out.push({ severity: "error", code: "STAGE_ACK_POLICY_ID_FOREIGN", path: `${path}.policyPublicId`, message: `Phase ${index + 1}: the policy must be named by a reference in the file, not by an id from another installation. Export the workflow again.` });
+    if (!Object.hasOwn(ack, "policyRef")) return;
+    const ref = ack.policyRef;
+    if (typeof ref !== "string" || !POLICY_REF.test(ref) || !knownRefs.has(ref))
+      out.push({ severity: "error", code: "STAGE_ACK_REFERENCE_UNKNOWN", path: `${path}.policyRef`, message: `Phase ${index + 1} points to a policy that is not listed in the file.` });
+    else if (resolution && (!resolution.has(ref) || "removeGates" in (resolution.get(ref) ?? {})))
+      out.push({ severity: "warning", code: "STAGE_ACK_POLICY_UNRESOLVED", path: `${path}.policyRef`, message: `Phase ${index + 1}: choose a local policy for this phase in the designer before publishing.` });
+  });
 }
 
 /**
@@ -307,6 +391,7 @@ export function workflowFindings(workflow: PackageWorkflow, knownRefs: ReadonlyS
       findings.push({ severity: "error", code: "GATE_REFERENCE_UNKNOWN", path: `definition.acceptanceGates.${index}.policyRef`, message: `Acceptance gate ${index + 1} points to a policy that is not listed in the file.` });
   });
   stageTargetFindings(workflow.definition, findings);
+  stageAckFindings(workflow.definition, knownRefs, resolution, findings);
   const draft = toDraftDefinition(workflow.definition, resolution);
   const issues: WorkflowIssue[] = validateDraft(draft);
   for (const issue of issues) findings.push({ severity: issue.severity, code: issue.code, path: issue.path ? `definition.${issue.path}` : "definition", message: issue.message });
@@ -356,12 +441,19 @@ export function analysePackage(parsed: ParsedPackage): PackageAnalysis {
   }
   if (duplicateRef) blocking.push({ code: "DUPLICATE_REFERENCE", message: "The file lists the same policy reference more than once." });
   const usedBy = new Map<string, string[]>();
-  for (const workflow of pkg.workflows)
-    for (const gate of workflow.definition.acceptanceGates ?? []) {
-      const list = usedBy.get(gate.policyRef) ?? [];
-      if (!list.includes(workflow.key)) list.push(workflow.key);
-      usedBy.set(gate.policyRef, list);
+  const use = (ref: string, key: string) => {
+    const list = usedBy.get(ref) ?? [];
+    if (!list.includes(key)) list.push(key);
+    usedBy.set(ref, list);
+  };
+  for (const workflow of pkg.workflows) {
+    for (const gate of workflow.definition.acceptanceGates ?? []) use(gate.policyRef, workflow.key);
+    // D2.7: a phase policy is a use of its reference too (mapped, or explicitly left for the designer).
+    for (const stage of workflow.definition.stages ?? []) {
+      const ref = stagePolicyRef(stage);
+      if (ref !== null && POLICY_REF.test(ref)) use(ref, workflow.key);
     }
+  }
   return { blocking, keys: [...seen], refs, usedBy };
 }
 

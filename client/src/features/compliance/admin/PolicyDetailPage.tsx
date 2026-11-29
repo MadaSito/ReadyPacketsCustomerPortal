@@ -10,7 +10,7 @@ import { PolicyEnforcementCard } from "../policyUpdates/PolicyEnforcementCards";
 import { PolicyNoticeCard } from "../policyUpdates/PolicyNoticeCard";
 import { SafePolicyText } from "../shared";
 import { QueryState, useGuardedAction } from "./common";
-import { ACCEPTANCE_METHOD_LABELS, AUDIENCE_LABELS, FORMAT_LABELS, ULID, acceptanceCounts, fromLocalInput, shortHash, toLocalInput, type PolicyAcceptance, type PolicyAudience, type PolicyDocumentDetail, type PolicyFormat, type PolicyVersion } from "./model";
+import { ACCEPTANCE_METHOD_LABELS, AUDIENCE_LABELS, FORMAT_LABELS, ULID, acceptanceCounts, fromLocalInput, shortHash, toLocalInput, type PolicyAcceptance, type PolicyAudience, type PolicyDocumentDetail, type PolicyFormat, type PolicyVersion, type PolicyWorkflowPhaseUsage } from "./model";
 import { AUDIENCE_OPTIONS, FORMAT_OPTIONS } from "./PoliciesAdminPage";
 
 const REASON = "Managing policies needs verification.";
@@ -20,6 +20,7 @@ export default function PolicyDetailPage() {
   const trpc = useTRPC();
   const detail = useQuery(trpc.compliance.policies.admin.getDocument.queryOptions({ documentPublicId: documentId }, { enabled: ULID.test(documentId) }));
   const [editing, setEditing] = useState(false);
+  const [retiring, setRetiring] = useState(false);
   const [draftEditor, setDraftEditor] = useState<PolicyVersion | "new" | null>(null);
   const [preview, setPreview] = useState<PolicyVersion | null>(null);
   const [publishing, setPublishing] = useState<PolicyVersion | null>(null);
@@ -34,6 +35,9 @@ export default function PolicyDetailPage() {
           <>
             <Button variant="secondary" onClick={() => setEditing(true)}>
               Edit settings
+            </Button>
+            <Button variant="secondary" onClick={() => setRetiring(true)}>
+              {detail.data.document.active ? "Retire policy" : "Restore policy"}
             </Button>
             <Button leadingIcon={<Plus aria-hidden />} onClick={() => setDraftEditor("new")}>
               New draft version
@@ -55,6 +59,8 @@ export default function PolicyDetailPage() {
       {() => {
         const data = detail.data as PolicyDocumentDetail;
         const doc = data.document;
+        const usages = data.usedByWorkflowPhases ?? [];
+        const publishedUsages = usages.filter((u) => u.status === "published");
         return (
           <div className="flex flex-col gap-6">
             <Card title="Settings">
@@ -103,6 +109,7 @@ export default function PolicyDetailPage() {
                 empty={<p className="text-body">No versions yet.</p>}
               />
             </Card>
+            <UsedByWorkflowPhasesCard title={doc.title} usages={usages} />
             {doc.requiresAcceptance ? (
               <>
                 <PolicyNoticeCard documentPublicId={doc.documentPublicId} />
@@ -110,7 +117,8 @@ export default function PolicyDetailPage() {
               </>
             ) : null}
             <AcceptanceEvidence documentPublicId={doc.documentPublicId} versions={data.versions.filter((v) => v.status === "published")} requiresAcceptance={doc.requiresAcceptance} />
-            {editing ? <SettingsDialog document={doc} onClose={() => setEditing(false)} /> : null}
+            {editing ? <SettingsDialog document={doc} publishedUsages={publishedUsages} onClose={() => setEditing(false)} /> : null}
+            {retiring ? <RetirePolicyDialog document={doc} publishedUsages={publishedUsages} onClose={() => setRetiring(false)} /> : null}
             {draftEditor ? <DraftDialog documentPublicId={doc.documentPublicId} version={draftEditor === "new" ? null : draftEditor} latest={data.versions[0] ?? null} onClose={() => setDraftEditor(null)} /> : null}
             {preview ? (
               <Dialog open size="lg" onOpenChange={(open) => (open ? undefined : setPreview(null))} title={`${doc.title} — v${preview.versionNumber} (${preview.versionLabel})`} description={preview.changeSummary ?? undefined}>
@@ -126,12 +134,172 @@ export default function PolicyDetailPage() {
   );
 }
 
-function SettingsDialog({ document: doc, onClose }: { document: PolicyDocumentDetail["document"]; onClose: () => void }) {
+function UsedByWorkflowPhasesCard({ title, usages }: { title: string; usages: readonly PolicyWorkflowPhaseUsage[] }) {
+  return (
+    <Card
+      as="section"
+      aria-label="Used by workflow phases"
+      title="Used by workflow phases"
+      description="Workflow phases that ask customers to accept this policy before submitting."
+    >
+      {usages.length === 0 ? (
+        <p className="text-sm text-muted">No workflow phases use this policy.</p>
+      ) : (
+        <DataTable<PolicyWorkflowPhaseUsage>
+          caption={`Workflow phases using ${title}`}
+          rows={usages}
+          rowKey={(u) => `${u.workflowKey}:${u.stageKey}:${u.status}:${u.draftPublicId ?? u.versionNumber ?? 0}`}
+          columns={[
+            {
+              key: "workflow",
+              header: "Workflow",
+              primary: true,
+              cell: (u) => {
+                const href =
+                  u.status === "draft" && u.draftPublicId
+                    ? `/admin/workflows/drafts/${u.draftPublicId}`
+                    : u.workflowPublicId
+                      ? `/admin/workflows/${u.workflowPublicId}/versions`
+                      : "/admin/workflows";
+                return (
+                  <Link href={href} className="font-semibold break-words text-action underline-offset-2 hover:underline">
+                    {u.workflowName}
+                  </Link>
+                );
+              },
+            },
+            {
+              key: "phase",
+              header: "Phase",
+              cell: (u) => <span className="break-words">{u.stageName}</span>,
+            },
+            {
+              key: "mode",
+              header: "Policy check",
+              hideOnMobile: true,
+              cell: (u) => (
+                <Badge tone={u.policyMode === "required" ? "info" : "neutral"}>
+                  {u.policyMode === "required" ? "Required" : "Optional"}
+                </Badge>
+              ),
+            },
+            {
+              key: "status",
+              header: "Version",
+              cell: (u) =>
+                u.status === "published" ? (
+                  <Badge tone="success">
+                    {u.versionNumber !== null ? `Published v${u.versionNumber}` : "Published"}
+                  </Badge>
+                ) : (
+                  <Badge tone="neutral">Draft</Badge>
+                ),
+            },
+          ]}
+        />
+      )}
+    </Card>
+  );
+}
+
+function PublishedWorkflowWarning({ usages }: { usages: readonly PolicyWorkflowPhaseUsage[] }) {
+  if (usages.length === 0) return null;
+  const hasRequired = usages.some((u) => u.policyMode === "required");
+  return (
+    <Callout tone="warning" title="Used by published workflow phases">
+      <div className="flex min-w-0 flex-col gap-2">
+        <p className="break-words">
+          {usages.length === 1
+            ? "1 published workflow phase uses this policy."
+            : `${usages.length} published workflow phases use this policy.`}{" "}
+          {hasRequired
+            ? "Customers cannot submit required phases while this policy is unavailable."
+            : "Optional phases will omit this policy while it is unavailable."}
+        </p>
+        <ul className="list-disc pl-5 text-sm">
+          {usages.map((u) => (
+            <li key={`${u.workflowKey}:${u.stageKey}:${u.versionNumber ?? 0}`} className="break-words">
+              <span className="font-medium">{u.workflowName}</span> — {u.stageName}
+              {u.versionNumber !== null ? ` (Published v${u.versionNumber})` : ""}
+              {u.policyMode === "required" ? " · Required" : " · Optional"}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Callout>
+  );
+}
+
+function RetirePolicyDialog({
+  document: doc,
+  publishedUsages,
+  onClose,
+}: {
+  document: PolicyDocumentDetail["document"];
+  publishedUsages: readonly PolicyWorkflowPhaseUsage[];
+  onClose: () => void;
+}) {
+  const trpc = useTRPC();
+  const guarded = useGuardedAction();
+  const update = useMutation(trpc.compliance.policies.admin.updateDocument.mutationOptions());
+  const [error, setError] = useState<string | null>(null);
+  const nextActive = !doc.active;
+  return (
+    <ConfirmDialog
+      open
+      destructive={!nextActive}
+      onOpenChange={(open) => (open ? undefined : onClose())}
+      title={nextActive ? `Restore ${doc.title}?` : `Retire ${doc.title}?`}
+      description={
+        nextActive
+          ? "Restoring makes this policy active again for its configured audience."
+          : "Retired policies are no longer shown to customers or available to workflow phases. Published versions and acceptance records are kept."
+      }
+      confirmLabel={nextActive ? "Restore policy" : "Retire policy"}
+      onConfirm={async () => {
+        setError(null);
+        const result = await guarded(
+          () =>
+            update.mutateAsync({
+              documentPublicId: doc.documentPublicId,
+              expectedVersion: doc.version,
+              title: doc.title,
+              audience: doc.audience,
+              requiresAcceptance: doc.requiresAcceptance,
+              requiresTypedSignature: doc.requiresAcceptance && doc.requiresTypedSignature,
+              active: nextActive,
+            }),
+          { reason: REASON, success: nextActive ? "Policy restored" : "Policy retired" },
+        );
+        if (!result.ok) {
+          setError(result.error);
+          throw new Error("failed");
+        }
+      }}
+    >
+      <div className="flex flex-col gap-3">
+        {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
+        {!nextActive ? <PublishedWorkflowWarning usages={publishedUsages} /> : null}
+      </div>
+    </ConfirmDialog>
+  );
+}
+
+function SettingsDialog({
+  document: doc,
+  publishedUsages,
+  onClose,
+}: {
+  document: PolicyDocumentDetail["document"];
+  publishedUsages: readonly PolicyWorkflowPhaseUsage[];
+  onClose: () => void;
+}) {
   const trpc = useTRPC();
   const guarded = useGuardedAction();
   const update = useMutation(trpc.compliance.policies.admin.updateDocument.mutationOptions());
   const [values, setValues] = useState({ title: doc.title, audience: doc.audience, requiresAcceptance: doc.requiresAcceptance, requiresTypedSignature: doc.requiresTypedSignature, active: doc.active });
   const [error, setError] = useState<string | null>(null);
+  const makesUnavailableToCustomers = !values.active || values.audience === "staff";
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (values.title.trim().length < 2) return setError("Enter a title of at least 2 characters.");
@@ -156,6 +324,7 @@ function SettingsDialog({ document: doc, onClose }: { document: PolicyDocumentDe
     >
       <form onSubmit={submit} noValidate className="flex flex-col gap-4">
         {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
+        {makesUnavailableToCustomers ? <PublishedWorkflowWarning usages={publishedUsages} /> : null}
         <Field label="Title" required>
           <Input value={values.title} onChange={(event) => setValues((c) => ({ ...c, title: event.target.value }))} maxLength={160} />
         </Field>

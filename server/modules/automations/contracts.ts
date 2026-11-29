@@ -33,6 +33,7 @@ import type {
   TriggerFieldType,
   TriggerRecipient,
 } from "../audit/triggerCatalogue.js";
+import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import type { StageActions, StageCompletion } from "../../../shared/workflowStages.js";
 
 export type {
@@ -578,6 +579,7 @@ export interface OrderStageStepView {
   customerLabel: string;
   kind: "initial" | "active" | "terminal";
   tone: "neutral" | "info" | "success" | "warning" | "danger";
+  color?: OrderStatusColor | null;
   phaseKey: string | null;
   isCurrentOrderStep: boolean;
   configuredAutomationCount: number;

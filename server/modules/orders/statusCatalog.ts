@@ -22,9 +22,12 @@ import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import {
   BUILT_IN_STATUS_CATALOG,
   fallbackStatusCatalogLookup,
+  orderStatusColorSchema,
+  parseOrderStatusColor,
   validateStatusCancelCategoryRule,
   type OrderStatusAttention,
   type OrderStatusCategory,
+  type OrderStatusColor,
   type OrderStatusTone,
   type StatusCatalogItem,
   type StatusCatalogLookup,
@@ -53,6 +56,7 @@ export interface CreateStatusCatalogInput {
   staffLabel: string;
   customerLabel: string;
   tone: OrderStatusTone;
+  color?: OrderStatusColor | null;
   category: OrderStatusCategory;
   attention: OrderStatusAttention;
 }
@@ -63,6 +67,7 @@ export interface UpdateStatusCatalogInput {
   staffLabel: string;
   customerLabel: string;
   tone: OrderStatusTone;
+  color?: OrderStatusColor | null;
   category: OrderStatusCategory;
   attention: OrderStatusAttention;
 }
@@ -95,6 +100,15 @@ export interface OrderStatusCatalogService {
   restore(principal: SessionPrincipal, input: { key: string; expectedVersion: number }): Promise<StatusCatalogItem>;
 }
 
+function normalizeInputColor(raw: OrderStatusColor | null | undefined): OrderStatusColor | null {
+  if (raw === undefined || raw === null) return null;
+  const parsed = orderStatusColorSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw validation("INVALID_STATUS_COLOR", "Choose one of the supported badge colours or Automatic.");
+  }
+  return parsed.data;
+}
+
 function rowToItem(row: OrderStatusCatalogRow, usage?: StatusCatalogUsage): StatusCatalogItem {
   return {
     publicId: row.publicId,
@@ -102,6 +116,7 @@ function rowToItem(row: OrderStatusCatalogRow, usage?: StatusCatalogUsage): Stat
     staffLabel: row.staffLabel,
     customerLabel: row.customerLabel,
     tone: row.tone,
+    color: parseOrderStatusColor(row.color),
     category: row.category,
     attention: row.attention,
     position: row.position,
@@ -118,6 +133,7 @@ function rowToLookup(row: OrderStatusCatalogRow): StatusCatalogLookup {
     staffLabel: row.staffLabel,
     customerLabel: row.customerLabel,
     tone: row.tone,
+    color: parseOrderStatusColor(row.color),
     category: row.category,
     attention: row.attention,
     retired: row.retired,
@@ -130,6 +146,7 @@ function deriveSeedFromWorkflowState(state: WorkflowState, position: number) {
     staffLabel: state.label.trim().slice(0, 60) || undefined,
     customerLabel: state.customerLabel.trim().slice(0, 60) || undefined,
     tone: state.tone,
+    color: parseOrderStatusColor((state as { color?: unknown }).color),
     kind: state.kind,
   });
 
@@ -138,6 +155,7 @@ function deriveSeedFromWorkflowState(state: WorkflowState, position: number) {
     staffLabel: derived.staffLabel.slice(0, 60),
     customerLabel: derived.customerLabel.slice(0, 60),
     tone: derived.category === "canceled" && derived.tone === "success" ? ("neutral" as const) : derived.tone,
+    color: derived.color,
     category: derived.category,
     attention: derived.attention,
     position,
@@ -209,6 +227,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
       staffLabel: string;
       customerLabel: string;
       tone: OrderStatusTone;
+      color: OrderStatusColor | null;
       category: OrderStatusCategory;
       attention: OrderStatusAttention;
       position: number;
@@ -225,6 +244,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
         staffLabel: builtIn.staffLabel,
         customerLabel: builtIn.customerLabel,
         tone: builtIn.tone,
+        color: null,
         category: builtIn.category,
         attention: builtIn.attention,
         position: pos,
@@ -263,6 +283,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
           staffLabel: candidate.staffLabel,
           customerLabel: candidate.customerLabel,
           tone: candidate.tone,
+          color: candidate.color,
           category: candidate.category,
           attention: candidate.attention,
           position: candidate.position,
@@ -450,6 +471,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
       const normalizedKey = input.key.trim();
       const staffLabel = input.staffLabel.trim().normalize("NFC");
       const customerLabel = input.customerLabel.trim().normalize("NFC");
+      const normalizedColor = normalizeInputColor(input.color);
       assertCancelCategoryRule(normalizedKey, input.category);
 
       return deps.db.transaction(async (tx) => {
@@ -477,6 +499,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
           staffLabel,
           customerLabel,
           tone: input.tone,
+          color: normalizedColor,
           category: input.category,
           attention: input.attention,
           position,
@@ -502,6 +525,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
               status_key: normalizedKey,
               status_category: input.category,
               status_tone: input.tone,
+              color: normalizedColor ?? "none",
               status_attention: input.attention,
               version: 1,
             },
@@ -518,6 +542,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
       const normalizedKey = input.key.trim();
       const staffLabel = input.staffLabel.trim().normalize("NFC");
       const customerLabel = input.customerLabel.trim().normalize("NFC");
+      const explicitColor = input.color === undefined ? undefined : normalizeInputColor(input.color);
       assertCancelCategoryRule(normalizedKey, input.category);
 
       return deps.db.transaction(async (tx) => {
@@ -536,6 +561,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
           throw conflict("VERSION_CONFLICT", "This status was updated by another administrator. Reload and try again.");
         }
 
+        const nextColor = explicitColor === undefined ? parseOrderStatusColor(row.color) : explicitColor;
         const nextVersion = row.version + 1;
         await tx
           .update(orderStatusCatalog)
@@ -543,6 +569,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
             staffLabel,
             customerLabel,
             tone: input.tone,
+            color: nextColor,
             category: input.category,
             attention: input.attention,
             version: nextVersion,
@@ -567,6 +594,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
               status_key: row.key,
               status_category: input.category,
               status_tone: input.tone,
+              color: nextColor ?? "none",
               status_attention: input.attention,
               version: nextVersion,
             },

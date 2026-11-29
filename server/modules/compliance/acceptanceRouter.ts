@@ -15,6 +15,12 @@ export const acceptanceRouter = router({
     .input(z.strictObject({ orderId: publicIdSchema }))
     .query(({ ctx, input }) => ctx.services.compliance.acceptance.forOrder(ctx.session, input)),
 
+  /** Increment 10 (D2.2): the policy of one phase for display (owner, grantee or staff with order access). */
+  forPhase: protectedProcedure
+    .meta({ rateLimit: "api" })
+    .input(z.strictObject({ orderId: publicIdSchema, stageKey: z.string().regex(/^[a-z][a-z0-9_]{1,47}$/, "Invalid phase.") }))
+    .query(({ ctx, input }) => ctx.services.compliance.acceptance.forPhase(ctx.session, input)),
+
   /** Customer (owner or person with access) accepts for themselves. Bound to the exact text hash. */
   accept: protectedProcedure
     .meta({ rateLimit: "form_submission" })

@@ -2,6 +2,7 @@
  * Admin-configurable order workflow definitions (data only — never code, scripts or URLs).
  */
 import { z } from "zod";
+import { orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
 import { isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
 import { MAX_STAGES, validateStages, workflowStageSchema } from "../../../shared/workflowStages.js";
 
@@ -137,6 +138,8 @@ export const workflowStateSchema = z.strictObject({
   customerLabel: label,
   kind: z.enum(STATE_KINDS),
   tone: z.enum(STATE_TONES),
+  /** Increment 10 (D1): badge colour for this workflow; absent / null = the catalogue colour, else from the tone. */
+  color: orderStatusColorSchema.nullable().optional(),
   phase: key.optional(),
   requirements: stateRequirementsSchema.optional(),
 });

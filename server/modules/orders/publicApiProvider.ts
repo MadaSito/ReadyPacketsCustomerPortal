@@ -19,6 +19,8 @@ import { orderLineItems, orders } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import type { WorkflowService } from "./workflows.js";
 import { findState } from "./workflowTypes.js";
+import { createStatusColorResolver } from "./statusColors.js";
+import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 
 /** Structural copies of the public API port types (features never import each other's internals). */
 interface ApiCaller {
@@ -39,7 +41,8 @@ export interface OrderApiDto {
   id: string;
   reference: string;
   customerId: string;
-  status: { key: string; label: string };
+  /** Increment 10 (D1): `tone` and `color` (state, else catalogue; null = the tone colour) are additive. */
+  status: { key: string; label: string; tone: string; color: OrderStatusColor | null };
   currency: string;
   subtotalMinor: number;
   discountMinor: number;
@@ -63,6 +66,7 @@ export interface OrdersApiProviderDeps {
 const iso = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, ".000Z");
 
 export function createOrdersApiProvider(deps: OrdersApiProviderDeps) {
+  const statusColors = createStatusColorResolver(deps.services);
   async function toDtos(rows: (typeof orders.$inferSelect)[]): Promise<OrderApiDto[]> {
     if (rows.length === 0) return [];
     const lines = await deps.db
@@ -72,6 +76,7 @@ export function createOrdersApiProvider(deps: OrdersApiProviderDeps) {
     const identity = identityPort(deps.services);
     const owners = new Map<number, string>();
     const out: OrderApiDto[] = [];
+    const catalogColors = await statusColors.catalogColors(deps.db, rows.map((row) => row.statusKey));
     for (const row of rows) {
       if (!owners.has(row.ownerUserId)) owners.set(row.ownerUserId, (await identity.getUser(row.ownerUserId))?.publicId ?? "");
       const bound = await deps.workflows.byVersionId(deps.db, row.workflowVersionId);
@@ -80,7 +85,7 @@ export function createOrdersApiProvider(deps: OrdersApiProviderDeps) {
         id: row.publicId,
         reference: row.reference,
         customerId: owners.get(row.ownerUserId)!,
-        status: { key: row.statusKey, label: state?.customerLabel ?? row.statusKey },
+        status: { key: row.statusKey, label: state?.customerLabel ?? row.statusKey, tone: state?.tone ?? "neutral", color: statusColors.resolveWith(catalogColors, bound.definition, row.statusKey) },
         currency: row.currency,
         subtotalMinor: row.subtotalMinor,
         discountMinor: row.discountMinor,

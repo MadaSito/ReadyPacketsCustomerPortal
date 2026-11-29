@@ -72,7 +72,7 @@ describe("order activity port (real MySQL)", () => {
         const all = TRANSITIONS.filter((x) => orderId === 1 && (opts.cursor ? x.id < Number(opts.cursor) : true));
         const page = all.slice(0, opts.limit);
         return {
-          items: page.map((x) => ({ at: x.at, from: x.from, fromLabel: x.from, to: x.to, toLabel: x.to, note: opts.customerView && x.internal ? null : x.note, actorUserId: x.actor, actorRole: x.role })),
+          items: page.map((x) => ({ at: x.at, from: x.from, fromLabel: x.from, fromTone: x.from ? "neutral" : null, fromColor: null, to: x.to, toLabel: x.to, toTone: "info", toColor: x.to === "done" ? "teal" : null, note: opts.customerView && x.internal ? null : x.note, actorUserId: x.actor, actorRole: x.role })),
           nextCursor: all.length > opts.limit ? String(page[page.length - 1]!.id) : null,
         };
       },
@@ -222,6 +222,12 @@ describe("order activity port (real MySQL)", () => {
       ["transition", "Someone with access to this order", "new"],
       ["rename", "ReadyPackets staff", null],
     ]);
+    // Increment 10 (D1): tone and palette colour pass through from the orders port (same order scope).
+    expect(page.items[0]).toMatchObject({ fromTone: "neutral", fromColor: null, toTone: "info", toColor: "teal" });
+    expect(page.items.find((x) => x.to === "new")).toMatchObject({ fromTone: null, toColor: null });
+    // Increment 10 (D1): tone and palette colour pass through from the orders port (same order scope).
+    expect(page.items[0]).toMatchObject({ fromTone: "neutral", fromColor: null, toTone: "info", toColor: "teal" });
+    expect(page.items.find((i) => i.to === "new")).toMatchObject({ fromTone: null, toColor: null });
     const json = JSON.stringify(page);
     for (const leak of [STAFF_NAME, "Staff-only synthetic note", "Synthetic name", "oldName", "newName"]) expect(json).not.toContain(leak);
     const staffView = await listOrderStatusHistory(ctx, staff, { orderPublicId: ORDER_A });

@@ -2,7 +2,8 @@
  * Schema contract: the committed migrations must produce exactly the schema the application code declares.
  * A module that changes its Drizzle schema without `pnpm db:generate` fails here (and in the CI drift check).
  */
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzle } from "drizzle-orm/mysql2";
@@ -10,7 +11,7 @@ import { migrate } from "drizzle-orm/mysql2/migrator";
 import { createTestDb, type TestDb } from "./helpers/testDb.js";
 
 const migrationsFolder = path.resolve(import.meta.dirname, "../migrations");
-const journal = JSON.parse(readFileSync(path.join(migrationsFolder, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
+const journal = JSON.parse(readFileSync(path.join(migrationsFolder, "meta/_journal.json"), "utf8")) as { entries: { idx: number; tag: string }[] };
 const statementsOf = (tag: string) =>
   readFileSync(path.join(migrationsFolder, `${tag}.sql`), "utf8")
     .split("--> statement-breakpoint")
@@ -83,6 +84,116 @@ describe("migrations", () => {
     }
   });
 
+  it("0010 upgrades a populated 0009 database without rewriting legacy status or acceptance data", async () => {
+    const upgraded = await createTestDb({ schema: {} });
+    const previousFolder = mkdtempSync(path.join(tmpdir(), "rp-migrations-0009-"));
+    try {
+      const priorJournal = { ...journal, entries: journal.entries.filter(({ idx }) => idx <= 9) };
+      expect(priorJournal.entries.at(-1)?.tag).toBe("0009_increment_09");
+      mkdirSync(path.join(previousFolder, "meta"));
+      writeFileSync(path.join(previousFolder, "meta", "_journal.json"), JSON.stringify(priorJournal));
+      for (const { tag } of priorJournal.entries) {
+        copyFileSync(path.join(migrationsFolder, `${tag}.sql`), path.join(previousFolder, `${tag}.sql`));
+      }
+      const connection = await upgraded.pool.getConnection();
+      try {
+        const db = drizzle(connection);
+        const applied = async () => {
+          const [rows] = await connection.query("SELECT `id`, `hash`, `created_at` FROM `__drizzle_migrations` ORDER BY `id`");
+          return rows as { id: number; hash: string; created_at: number }[];
+        };
+        await migrate(db, { migrationsFolder: previousFolder });
+        const priorMigrations = await applied();
+        expect(priorMigrations).toHaveLength(priorJournal.entries.length);
+        await connection.query(`
+          INSERT INTO users (id, public_id, status, email_enc, email_index, name_enc)
+          VALUES (101, '01AAAAAAAAAAAAAAAAAAAAAAAA', 'active', 'synthetic', REPEAT('a', 64), 'synthetic')
+        `);
+        await connection.query(`
+          INSERT INTO order_workflows (id, public_id, workflow_key, name)
+          VALUES (102, '01BBBBBBBBBBBBBBBBBBBBBBBB', 'synthetic', 'Synthetic workflow')
+        `);
+        await connection.query(`
+          INSERT INTO order_workflow_versions (id, public_id, workflow_id, version_number, definition)
+          VALUES (103, '01CCCCCCCCCCCCCCCCCCCCCCCC', 102, 1, JSON_OBJECT('format', 3))
+        `);
+        await connection.query(`
+          INSERT INTO orders (id, public_id, reference, owner_user_id, project_name, workflow_version_id,
+                              status_key, subtotal_minor, total_minor, currency)
+          VALUES (104, '01DDDDDDDDDDDDDDDDDDDDDDDD', 'RP-A1B2-ZEUGRE-ICEQUE-001', 101, 'Ice Queen', 103, 'review', 2500, 2500, 'USD')
+        `);
+        await connection.query(`
+          INSERT INTO order_status_catalog (id, public_id, \`key\`, staff_label, customer_label, tone, category, position)
+          VALUES (105, '01EEEEEEEEEEEEEEEEEEEEEEEE', 'review', 'Staff review', 'In review', 'warning', 'waiting', 7)
+        `);
+        await connection.query(`
+          INSERT INTO order_stage_progress (
+            id, order_id, workflow_version_id, stage_key, state, opened_at, submitted_at, submitted_by_user_id,
+            ack_policy, ack_text_sha256, ack_at, ack_by_user_id
+          )
+          VALUES (
+            106, 104, 103, 'review', 'submitted', '2026-11-27 12:00:00.000', '2026-11-27 12:01:00.000',
+            101, 'required', SHA2('Synthetic acknowledgement note.', 256), '2026-11-27 12:01:00.000', 101
+          )
+        `);
+        await connection.query(`
+          INSERT INTO policy_documents (id, public_id, slug, title)
+          VALUES (107, '01FFFFFFFFFFFFFFFFFFFFFFFF', 'synthetic-policy', 'Synthetic policy')
+        `);
+        await connection.query(`
+          INSERT INTO policy_versions (id, public_id, document_id, version_number, version_label, status, body_text, content_hash, effective_at)
+          VALUES (108, '01GGGGGGGGGGGGGGGGGGGGGGGG', 107, 1, '1', 'published', 'Synthetic policy text.',
+                  SHA2('Synthetic policy text.', 256), '2026-11-26 12:00:00.000')
+        `);
+        await connection.query("UPDATE policy_documents SET current_published_version_id = 108 WHERE id = 107");
+        await connection.query(`
+          INSERT INTO order_policy_acceptances (
+            id, public_id, order_id, order_public_id, user_id, gate_key, workflow_version_id, policy_document_id,
+            policy_version_id, policy_public_id, policy_version_number, text_sha256, signature_mode, accepted_at, request_id
+          )
+          VALUES (
+            109, '01HHHHHHHHHHHHHHHHHHHHHHHH', 104, '01DDDDDDDDDDDDDDDDDDDDDDDD', 101, 'order_start', 103, 107,
+            108, '01FFFFFFFFFFFFFFFFFFFFFFFF', 1, SHA2('Synthetic policy text.', 256), 'checkbox',
+            '2026-11-27 12:00:00.000', 'synthetic-request'
+          )
+        `);
+        const readRows = async () => {
+          const [statuses] = await connection.query("SELECT * FROM order_status_catalog WHERE id = 105");
+          const [stages] = await connection.query("SELECT * FROM order_stage_progress WHERE id = 106");
+          const [acceptances] = await connection.query("SELECT * FROM order_policy_acceptances WHERE id = 109");
+          return {
+            statuses: statuses as Record<string, unknown>[],
+            stages: stages as Record<string, unknown>[],
+            acceptances: acceptances as Record<string, unknown>[],
+          };
+        };
+        const before = await readRows();
+        expect(before.statuses).toHaveLength(1);
+        expect(before.stages).toHaveLength(1);
+        expect(before.acceptances).toHaveLength(1);
+        const expected = {
+          statuses: [{ ...before.statuses[0], color: null }],
+          stages: [{ ...before.stages[0], ack_source: null, ack_policy_acceptance_public_id: null, ack_policy_version: null }],
+          acceptances: [{ ...before.acceptances[0], stage_key: null }],
+        };
+
+        await migrate(db, { migrationsFolder });
+        expect(await readRows()).toEqual(expected);
+        const upgradedMigrations = await applied();
+        expect(upgradedMigrations.slice(0, priorMigrations.length)).toEqual(priorMigrations);
+        expect(upgradedMigrations).toHaveLength(journal.entries.length);
+        await migrate(db, { migrationsFolder });
+        expect(await applied()).toEqual(upgradedMigrations);
+        expect(await readRows()).toEqual(expected);
+      } finally {
+        connection.release();
+      }
+    } finally {
+      rmSync(previousFolder, { recursive: true, force: true });
+      await upgraded.cleanup();
+    }
+  }, 120_000);
+
   it("0001 and every later migration upgrade a baseline database that already holds orders and catalog rows", async () => {
     const upgraded = await createTestDb({ schema: {} });
     try {
@@ -112,7 +223,6 @@ describe("migrations", () => {
         const [after] = await connection.query("SELECT `reference` AS r, `total_minor` AS t, `workflow_version_id` AS w FROM `orders`");
         expect((after as { r: string; t: number | string; w: number | string }[]).map((r) => [r.r.startsWith("RP-TEST"), Number(r.t)])).toEqual([[true, 2500]]);
         // Every later migration (increment 04 onwards) is additive too: apply each in journal order on top of the same rows.
-        const journal = JSON.parse(readFileSync(path.join(migrationsFolder, "meta", "_journal.json"), "utf8")) as { entries: { idx: number; tag: string }[] };
         for (const entry of journal.entries.filter((item) => item.idx >= 3).sort((a, b) => a.idx - b.idx)) {
           for (const statement of statementsOf(entry.tag)) await connection.query(statement);
         }

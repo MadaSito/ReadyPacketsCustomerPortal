@@ -388,6 +388,7 @@ export type AcceptanceLogSource =
   | "portal_reacceptance"
   | "checkout"
   | "order_gate"
+  | "order_phase"
   | "imported_historical";
 
 export type AcceptanceLogMethod = "checkbox" | "typed_signature" | "imported";
@@ -447,9 +448,12 @@ export interface AcceptanceLogItem {
   orderPublicId: string | null;
   orderReference: string | null;
   gateKey: string | null;
+  stageKey: string | null;
+  phaseName: string | null;
   addressPseudonym: string | null;
   correlationId: string | null;
   origin: "portal" | "import";
+  signatureMatch: SignatureMatchStatus;
 }
 
 export interface AcceptanceLogDetailView extends AcceptanceLogItem {
@@ -691,3 +695,21 @@ export interface AcceptanceLogExportResult {
 - **Immutability preservation**:
   - Invoices render PDFs on demand (`downloadPdf`), so pre-existing invoices automatically adopt the branded layout and live `projectName` (upgrading legacy default `"ReadyPackets"` `issuerNameSnapshot` values to `"Ready Packets Consulting LLC"` while keeping custom admin legal names).
   - Stored encrypted receipt and refund-note PDFs (`pdf_enc` + `pdf_sha256`) are never rewritten; pre-existing receipts retain their exact original PDF bytes while surfacing `Order` and `Project` on screen and in resent emails via live order fallback.
+
+---
+
+## 13. Increment 10 — D2.6 Phase Policy Acceptance Log, Policy Usage & Retire/Restrict Warnings
+
+- **Acceptance Log Centre `"Order phase"` source (`server/modules/compliance/acceptanceLogService.ts`)**:
+  - `AcceptanceLogSource` adds `"order_phase"`. Rows recorded in `order_policy_acceptances` with `stage_key IS NOT NULL` classify as `source = "order_phase"` (both portal and sealed-archive imported phase evidence) and push down `scope: "phase"` (or `scope: "gate"` for `"order_gate"`) to `compliance.acceptance.listEvidence`.
+  - `AcceptanceLogItem` and `AcceptanceLogDetailView` expose `stageKey: string | null` and `phaseName: string | null` resolved via `orders.resolveWorkflowStageLabels` from the order's `workflowVersionId` (falling back cleanly to `stageKey`).
+  - `policies.admin.acceptanceLog.export` adds `phase_name` immediately after `order_reference` (`ACCEPTANCE_CSV_COLUMNS`), serializing `source = "order_phase"` and applying CSV formula-injection neutralization to `phase_name`.
+- **Policy Detail `"Used by workflow phases"` & Retire/Restrict Confirmation Warnings (`server/modules/compliance/policiesService.ts`, `client/src/features/compliance/admin/PolicyDetailPage.tsx`)**:
+  - `policies.admin.getDocument` returns `usedByWorkflowPhases: WorkflowPhasePolicyUsage[]` via `orders.listWorkflowPhasePolicyUsages(documentPublicId, tx)`, listing workflow name/link, phase name, `Required` / `Optional` mode, and `Published v<N>` or `Draft` status.
+  - Retiring a policy (`Retire policy` confirmation dialog) or restricting an active customer-facing policy in `Policy settings` (unchecking `Active` or changing `Audience` to `Staff and admins`) displays a warning callout listing every published workflow phase that references the policy when `usedByWorkflowPhases` has published entries; administrators can still confirm.
+- **Customer-Facing Policy Availability Ports (`server/modules/compliance/policiesService.ts`, `index.ts`)**:
+  - `compliance.policies.listPublishedCustomerPolicies(tx?)`: returns active, published (`effectiveAt <= now`), customer-visible (`audience IN ("all", "customer")`) policies as `{ documentPublicId, slug, title, versionPublicId, versionNumber, versionLabel, contentFormat, contentHash, requiresTypedSignature }[]` for the workflow phase editor and phase validation.
+  - `compliance.policies.getPublishedCustomerPolicyById(documentPublicId, tx?)`: returns the full `PublishedPolicyView | null` for customer-visible active published policies so phase policy acceptance renders and snapshots the current published version.
+- **Accessibility**:
+  - All updated Acceptance Log Centre and Policy Detail console surfaces and confirmation dialogs are designed and tested against WCAG 2.2 AA in light and dark themes.
+

@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-11-28 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-11-28 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 in progress on `feat/increment-10`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,59 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 10
+
+Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT.md)). Migration `0010_increment_10` (final at `c638093`), additive only: 3 statements, 5 nullable columns; see [UPGRADE.md](../operations/UPGRADE.md#increment-10-and-migration-0010). Session log: [2026-11-28-session-01.md](../session-logs/2026-11-28-session-01.md).
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | Order status colours: 12 named colours on top of the tone; the shared status colour reaches every workflow format | recovery_ops_engineer, orders_engineer, ui_foundation_engineer, files_engineer, integrations_engineer, portable_contract_engineer, portable_ops_engineer | landed on `feat/increment-10` (status page e6e376f, 2edbe16; UI 10c29e8, 3d5e4f3; migration c638093); verified by the lead on QA at `c8c0456` and `76a447f` |
+| D2 | Policy acknowledgement on a phase: a note, a policy from the policy centre, or both; recorded as policy acceptance evidence | orders_engineer, identity_engineer, engagement_engineer, audit_engineer, compliance_engineer, ui_foundation_engineer, jobs_engineer (migration) | landed on `feat/increment-10` (identity 4530aba; customer UI 4496e6a; console c4259c7, 86b0939, 2619e21, 9453719; policy centre c6b6bca); verified by the lead on QA at `c8c0456` and `76a447f` |
+| D3 | Documents and go-live checklist rows `STC` and `PAK` | platform_engineer | c172d9a, 5a10c1b, d51ea9f, 42a435b, c8c0456 and this update; corrected against what landed |
+
+### Verification for increment 10
+
+The PR number and merge commit are recorded in [CHANGELOG.md](../../CHANGELOG.md#increment-10) after the merge.
+
+**Verified by the lead** on QA production builds of `feat/increment-10` at `c8c0456` and `76a447f`, in Chromium only. The builds ran on a copy of the QA database with synthetic data, in pay-by-invoice mode, with mail not configured and local storage only.
+- **Static checks.**
+  - The type check was clean at `76a447f`, and eslint over the whole repository exited 0.
+  - Full vitest run at `76a447f`: 262 files, 3,545 passed, 4 todo, 1 failed. The failure was `referrals.test.tsx`, a page-level accessibility test in a file this increment does not touch, which timed out under load. Run alone it passed 17 of 17, and it passed in the previous full run.
+  - gitleaks over `main..HEAD` (41 commits) found no leaks, after one false positive (a synthetic phase key in a compliance test) was added to `.gitleaksignore` (`689dbc8`).
+  - The production build exited 0. Migration 0010 applied to the QA copy: "Migrations are up to date (11 applied)".
+- **D1, status colours.**
+  - `/admin/workflows` shows **Statuses and colours** and the new introduction. The status page explains what changes at once and what needs a new workflow version.
+  - **Add status** offers 13 choices (**Automatic** and 12 named colours). A purple status was created through the dialog after the two-step check.
+  - Three shared statuses were recoloured (teal, pink, indigo). The new colours appeared on the console order list for orders on workflow formats 1, 2 and 3, on the workflow cards (including a format 1 workflow named "Standard"), and on the customer's order page.
+  - A value outside the palette (`#ff0000`) was refused with 400.
+- **D2, phase editor.** The acknowledgement section offers a note, a policy from the policy centre, or both, lists the published customer policies with their current version, and offers signing by tick box or typed full name. Two versions of the standard workflow were saved and published this way.
+- **D2, both with tick box** (synthetic order `RP-9RCO-AVECUS-ICEQUE-003`).
+  - The customer sees the policy text and two boxes. **Next** stays disabled, with the reason written, until both are ticked.
+  - After the submit dialog, the phase shows "You accepted Demo Terms of Service (synthetic), version 1 on Nov 28, 2026" and **View receipt**.
+  - Console: the Phases tab shows the **Acknowledgement** block (what was asked, what was accepted, by whom, when, policy version, receipt). The Acceptances tab names the phase. The policy acceptance log shows the row with source **Order phase**, and the **Source** filter lists **Order phase**. The policy page lists the workflow and phase under **Used by workflow phases**.
+- **D2, changed policy.** After an administrator reopened the phase and published version 2 of the policy:
+  - the customer was asked again, with version 2;
+  - a submit carrying version 1 was refused with 409 "The policy changed. Read it again before submitting.", and so was a wrong text hash;
+  - a submit with no policy acceptance was refused with 400;
+  - a submit with version 2 succeeded, and a second evidence row was written for the same phase.
+- **D2, unavailable policy.** With the policy made inactive, the customer read reported the policy as unavailable, and the submit was refused with 409 "This phase cannot be submitted right now. Our team has been told." The phase stayed open. One operational alert was raised: source `stage_bundle`, code `PHASE_POLICY_UNAVAILABLE`, naming the phase and the workflow. After the policy was made active again, the submit succeeded.
+- **D2, policy only with typed name** (synthetic order `RP-9RCO-AVECUS-ICEQUE-005`). The customer sees the expected account name. A submit with no name was refused ("Type your full name to accept the policy."), a different name was refused ("The typed signature must match your account profile name."), and the account name was accepted and recorded.
+- **Accessibility and layout.** axe-core with the WCAG 2.0, 2.1 and 2.2 A and AA rules reported 0 violations, in light and dark, on 11 pages: the Workflows page, the status page, a draft in the designer, the console order list, an order's Phases tab, the policy acceptance log, a policy page, the customer's order list, two customer order pages (one with the acknowledgement step open) and a receipt. None scrolled sideways at 240, 320, 390, 768, 1024 or 1440 px. The pages are designed and tested against WCAG 2.2 AA.
+- **One defect fixed by the lead.** `76a447f`: the customer wizard removes stored ticks and a typed name whenever the presented note or policy changes, becomes unavailable or cannot be read. Regression tests fail on the earlier source and pass now (the phase wizard suite: 91 passed).
+
+**Security review.** A source review by http_security_engineer ended CLEAR at `76a447f` ([record](../verification/INCREMENT_10_SECURITY_REVIEW.md)).
+
+**Reported by peers** (run inside the lead's full test run, not checked individually in the browser by the lead):
+- the assembled D1 and D2 journeys (assurance_engineer);
+- a workflow's own colour set in the designer, and the colour on the pipeline, search results and history badges;
+- workflow export and import in format 4, and portable transfer;
+- API v1 `status.tone` and `status.color`, automation triggers, SIEM mapping and audit events;
+- the warnings before a policy that a published workflow needs is retired or hidden;
+- a note only, and an optional acknowledgement;
+- the view of a person an order is shared with (policy title, version and time only).
+
+**Not verified:** real mail clients, real storage and payment providers, Windows forced colours, screen readers, browsers other than Chromium, a real backup and restore, and install or upgrade on the owner's server. The go-live checklist rows `STC` and `PAK` have not been run on the owner's server.
 
 ## Increment 09
 

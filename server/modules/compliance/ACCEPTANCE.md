@@ -36,3 +36,32 @@ Owner: identity_engineer. Server: `acceptance.ts`, `acceptanceRouter.ts`, `accep
 - `client/src/features/compliance/acceptance/acceptance.test.tsx`: 18 tests, including axe in light and dark for the gate, the tab and both receipt pages.
 - The assembled path is covered by assurance in `tests/integration/orderAcceptance.test.ts`.
 - Not verified here: real-browser print layout and 320 px rendering in a live browser.
+
+## Increment 10 — policy acknowledgement on a phase (D2.2)
+
+Phase evidence goes in the same append-only table, `order_policy_acceptances`.
+- A phase row has `gate_key = phase:<stageKey>` (workflow gate keys can't contain `:`) and the new nullable `stage_key varchar(48)` column (migration 0010). Older rows keep `stage_key` NULL.
+- The row content is the same as for a gate acceptance: the policy document and version, the SHA-256 of the exact text shown, the signature mode, the typed name (encrypted), the time from `deps.clock`, the source address (encrypted), the user agent and the request id.
+
+Provider ports (on `orders.gates`; orders never imports compliance):
+- `phasePolicy({ tx, policyPublicId })` reads the published portal version in effect of an active policy for customers or everyone. It returns `{ available: false }` otherwise.
+- `acceptPhaseInTx(input)` runs only inside the phase-submit transaction.
+  - It first re-checks the scoped gate context with the actor. The order id, workflow version, phase, policy and signature mode must all match the pinned phase, so evidence can't be replayed onto another order, phase or user.
+  - Only the order owner can record (lead ruling). A grantee gets `FORBIDDEN STAGE_OWNER_ONLY` and staff get `FORBIDDEN STAFF_NOT_GATED`.
+  - It locks the policy document and then the version `FOR SHARE`. Both are current reads, so a publication that committed earlier in the same REPEATABLE READ transaction is still seen. The same lock now also applies to `accept`.
+  - Errors: `CONFLICT POLICY_UNAVAILABLE` (thrown before any write), `CONFLICT POLICY_TEXT_CHANGED`, `VALIDATION TYPED_NAME_REQUIRED` and `SIGNER_NAME_MISMATCH`.
+  - On success it writes the row and `order.acceptance.recorded` (with the added `stage_key` attribute) in the caller's transaction.
+  - If the same order, user, workflow version, phase and policy version already have a row, it returns `duplicate: true` and writes no second row.
+- `phaseAcceptanceDenied({ actor, orderPublicId, error })` (D2.8 review) is called by orders after the submit transaction has rolled back. It records the durable `compliance.signature_name.mismatch` denied audit for a typed-name mismatch on its own connection and never throws. `acceptPhaseInTx` records no audit on failure, so it never needs a second connection while the caller's transaction is open (pool size 1 is safe).
+- `phaseAcceptance({ tx, acceptancePublicId })` is a trusted read for the workspace evidence, returning `{ policyTitle, versionNumber, acceptedAt }` with the original row time. It returns null for unknown ids and non-phase rows.
+
+Reads:
+- `compliance.acceptance.forPhase { orderId, stageKey }` runs in one transaction pinned to REPEATABLE READ and READ ONLY (D2.8 review; a READ COMMITTED server default would not give one snapshot), so the order/phase authorisation, the document's active/audience check and the version body come from the same snapshot. It is for the owner, a grantee or staff with order access, for a phase the workspace shows them. Everything else is `NOT_FOUND`.
+  - The policy comes only from the pinned phase.
+  - It returns the title, version, effective date, version id, hash, text, signature mode, `available`, `required` and the caller's own acceptance on the current version.
+- Phase rows never satisfy, or appear in, `forOrder` gates or the blocking banner.
+- The public `accept` refuses `phase:` keys.
+- Receipts and `console.list` gain `stageKey` and `phaseName`: the customer label for the signer, the staff label for staff.
+- `evidencePage` items gain `stageKey`, and the filter gains `scope: "gate" | "phase"`.
+
+Verification: `acceptance.test.ts` now has 23 tests; the 8 new ones cover forPhase access and NOT_FOUND, record and duplicate (keeping the original time), the non-blocking rule, replay refusals, stale and unavailable policies, typed names, the post-rollback mismatch audit, and rollback with the caller's transaction. These use a fake gates port. The assembled path is assurance's job.

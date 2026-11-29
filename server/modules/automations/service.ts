@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import { roleHasCapability } from "../../../shared/capabilities.js";
+import { resolveStatusColor, type OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, conflict, notFound, validation } from "../../core/errors.js";
 import { ULID_PATTERN, ulid } from "../../core/ids.js";
@@ -897,7 +898,15 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
         for (const f of entry.fields) {
           if (f.from === "event" && !f.personal) {
             const val = eventFieldValue(event, f.key);
-            if (val !== undefined) fields[f.key] = val;
+            if (val !== undefined) {
+              if (f.type === "public_id" && val === "none") {
+                fields[f.key] = null;
+              } else if ((f.type === "number" || f.type === "money_minor") && typeof val !== "number") {
+                fields[f.key] = null;
+              } else {
+                fields[f.key] = val;
+              }
+            }
           }
         }
         if (event.actor.userId && Number.isSafeInteger(event.actor.userId)) {
@@ -4102,6 +4111,12 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       .orderBy(asc(automations.sortOrder), asc(automations.id));
 
     const verByAutoId = await loadLatestVersionsByAutomationId(db, candidateAutos);
+    const catalogEntries = deps.services.orders?.statusCatalog?.listEntries
+      ? await deps.services.orders.statusCatalog.listEntries({ includeRetired: true })
+      : [];
+    const catalogColorByKey = new Map<string, OrderStatusColor | null>(
+      catalogEntries.map((entry) => [entry.key, entry.color ?? null]),
+    );
 
     const steps: OrderStageStepView[] = bound.definition.states.map((state) => {
       const boundViews: OrderStageBoundAutomationView[] = [];
@@ -4115,12 +4130,14 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
           configuredActionCount += view.actionCount;
         }
       }
+      const stateColor = (state as { color?: OrderStatusColor | null }).color;
       return {
         stepKey: state.key,
         label: state.label,
         customerLabel: state.customerLabel,
         kind: state.kind,
         tone: state.tone,
+        color: resolveStatusColor(stateColor, catalogColorByKey.get(state.key)),
         phaseKey: state.phase ?? null,
         isCurrentOrderStep: access.statusKey === state.key,
         configuredAutomationCount: boundViews.length,

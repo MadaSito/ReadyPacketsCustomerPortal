@@ -1,6 +1,7 @@
 /**
- * D4 customer phase wizard — container (package E, audit_engineer). Mounted on the customer order page at the
- * "increment 07 customer phase mount" anchor of OrderDetailView. Reads `orders.stages.workspace` and calls
+ * D4 customer phase wizard — container (package E, audit_engineer; D2.5 policy acknowledgement: engagement_engineer).
+ * Mounted on the customer order page at the "increment 07 customer phase mount" anchor of OrderDetailView. Reads
+ * `orders.stages.workspace` (and `compliance.acceptance.forPhase` when the phase acknowledges a policy) and calls
  * `next` / `submit`; the action panels belong to assurance (questions) and files_engineer (uploads, team files).
  * If the workspace cannot be read, the previous checklist (`fallback`) is shown so the page keeps working.
  * The workspace is read again on window focus and every 30 s while the page is visible; changes made elsewhere
@@ -18,7 +19,17 @@ import { DerivedOrderWizard } from "./DerivedOrderWizard";
 import { PhaseWizard, type UnansweredQuestion } from "./PhaseWizard";
 import { StageQuestions } from "./StageQuestions";
 import {
-  INVOICE_PREPARING_MESSAGE, REFRESH_CODES, currentStage, describeWorkspaceChange, isWritable, wizardErrorMessage, type WaitingKind, type WizardStage, type WizardWorkspace,
+  INVOICE_PREPARING_MESSAGE,
+  REFRESH_CODES,
+  currentStage,
+  describeWorkspaceChange,
+  isWritable,
+  stageUsesPolicy,
+  wizardErrorMessage,
+  type PhasePolicyState,
+  type WaitingKind,
+  type WizardStage,
+  type WizardWorkspace,
 } from "./wizardModel";
 
 export const WORKSPACE_REFRESH_MS = 30_000;
@@ -43,6 +54,8 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   const next = useMutation(trpc.orders.stages.next.mutationOptions());
   const submit = useMutation(trpc.orders.stages.submit.mutationOptions());
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [expectedSignerName, setExpectedSignerName] = useState<string | null>(null);
 
   // Upload panels report files that are selected, in flight or unknown; keyed by phase and intent.
   const [pending, setPending] = useState<Record<string, number>>({});
@@ -66,17 +79,39 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
     [pending],
   );
 
-  // Each read of the workspace (30 s, focus, after an action) also refreshes the phase file lists.
+  const data: WizardWorkspace | undefined = workspaceQuery.data;
+  const current = data ? currentStage(data) : null;
+  const writableCurrent = Boolean(data && current && isWritable(data, current));
+  const policyOn = writableCurrent && Boolean(current && stageUsesPolicy(current));
+
+  // Policy display for the current writable phase, scoped strictly to `(orderId, stageKey)` (D2.2 / D2.5 / D2.8).
+  // Any query error fails closed (`null`) so stale cached policy data cannot keep prior consent alive.
+  const phasePolicyQuery = useQuery({
+    ...trpc.compliance.acceptance.forPhase.queryOptions({ orderId, stageKey: current?.key ?? "" }),
+    enabled: policyOn,
+    retry: false,
+  });
+  const phasePolicy: PhasePolicyState | null =
+    policyOn && !phasePolicyQuery.isError && phasePolicyQuery.data
+      ? (!phasePolicyQuery.data.orderId || phasePolicyQuery.data.orderId === orderId) &&
+        (!phasePolicyQuery.data.stageKey || phasePolicyQuery.data.stageKey === current?.key)
+        ? { ...phasePolicyQuery.data, orderId, stageKey: current?.key }
+        : null
+      : null;
+
+  // Each read of the workspace (30 s, focus, after an action) also refreshes the phase file lists and any phase policy.
   const readAt = workspaceQuery.dataUpdatedAt;
   const firstRead = useRef(true);
   useEffect(() => {
     if (!readAt) return;
     if (firstRead.current) { firstRead.current = false; return; }
     void client.invalidateQueries({ queryKey: trpc.files.list.pathKey() });
-  }, [readAt, client, trpc]);
+    if (policyOn && current) {
+      void client.invalidateQueries({ queryKey: trpc.compliance.acceptance.forPhase.queryKey({ orderId, stageKey: current.key }) });
+    }
+  }, [readAt, client, trpc, policyOn, current, orderId]);
 
   // Changes found by a later read (not caused by this page's own Next / Submit) are announced politely.
-  const data: WizardWorkspace | undefined = workspaceQuery.data;
   const [announcement, setAnnouncement] = useState<string | null>(null);
   const previous = useRef<WizardWorkspace | undefined>(undefined);
   const ownVersion = useRef<number | null>(null);
@@ -94,7 +129,6 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   }, [data, client, trpc, orderId]);
 
   // Required questions of the current writable phase (same cache as the questions panel).
-  const current = data ? currentStage(data) : null;
   const questionsOn = Boolean(data && current && current.actions.answerQuestions && isWritable(data, current));
   const questions = useQuery({
     ...trpc.orders.questions.customerList.queryOptions({ orderId, stageKey: current?.key ?? "" }),
@@ -109,7 +143,6 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
     questionsOn && stage.key === current?.key && questions.data ? questions.data.questions.length : null;
 
   // Files already uploaded in the current writable phase (same queries as "Uploaded in this phase").
-  const writableCurrent = Boolean(data && current && isWritable(data, current));
   const docsOn = writableCurrent && Boolean(current?.actions.uploadDocuments);
   const audioOn = writableCurrent && Boolean(current && (current.actions.recordAudio || current.actions.uploadAudio));
   const listOptions = { getNextPageParam: (page: { nextCursor: string | null }) => page.nextCursor, retry: false } as const;
@@ -131,7 +164,12 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   const settled = (q: { isPending: boolean; failureCount: number }) => !q.isPending || q.failureCount > 0;
   const factsReady = (stage: WizardStage) =>
     stage.key !== current?.key ||
-    ((!questionsOn || settled(questions)) && (!docsOn || settled(docFiles)) && (!audioOn || settled(audioFiles)));
+    (
+      (!policyOn || settled(phasePolicyQuery)) &&
+      (!questionsOn || settled(questions)) &&
+      (!docsOn || settled(docFiles)) &&
+      (!audioOn || settled(audioFiles))
+    );
 
   // A phase that waits for payment links to the first payable invoice (its page has "Pay online").
   const waitsForPayment = current?.waitingOn === "payment";
@@ -144,23 +182,39 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   if (workspaceQuery.error || !workspaceQuery.data) return <>{fallback ?? null}</>;
   const workspace = workspaceQuery.data;
 
-  const refresh = async () => {
-    await Promise.all([
+  const refresh = async (stageKey?: string) => {
+    const tasks: Promise<unknown>[] = [
       client.invalidateQueries({ queryKey: trpc.orders.stages.workspace.queryKey({ orderId }) }),
       client.invalidateQueries({ queryKey: trpc.orders.get.queryKey({ orderId }) }),
       client.invalidateQueries({ queryKey: trpc.orders.list.queryKey() }),
-    ]);
+    ];
+    const targetStage = stageKey ?? (policyOn ? current?.key : undefined);
+    if (targetStage) {
+      tasks.push(client.invalidateQueries({ queryKey: trpc.compliance.acceptance.forPhase.queryKey({ orderId, stageKey: targetStage }) }));
+    }
+    await Promise.all(tasks);
   };
-  const run = async (action: () => Promise<unknown>) => {
+  const run = async (action: () => Promise<unknown>, stageKey?: string) => {
     setError(null);
+    setErrorCode(null);
+    setExpectedSignerName(null);
     try {
       const result = await action();
       if (result && typeof result === "object" && "version" in result && typeof result.version === "number") ownVersion.current = result.version;
-      await refresh();
+      await refresh(stageKey);
     } catch (e) {
       const safe = safeError(e);
-      setError(wizardErrorMessage(safe?.reasonCode, safe?.safeMessage));
-      if (safe?.reasonCode && REFRESH_CODES.has(safe.reasonCode)) await refresh();
+      const code = safe?.reasonCode;
+      setErrorCode(code ?? null);
+      if (
+        code === "SIGNER_NAME_MISMATCH" &&
+        safe?.details &&
+        typeof (safe.details as { expectedName?: unknown }).expectedName === "string"
+      ) {
+        setExpectedSignerName((safe.details as { expectedName: string }).expectedName);
+      }
+      setError(wizardErrorMessage(code, safe?.safeMessage));
+      if (code && REFRESH_CODES.has(code)) await refresh(stageKey);
       throw e;
     }
   };
@@ -228,6 +282,9 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
         ) : null}
       busy={next.isPending || submit.isPending}
       error={error}
+      errorCode={errorCode}
+      expectedSignerName={expectedSignerName}
+      phasePolicy={phasePolicy}
       pendingUploads={pendingUploads}
       unansweredRequired={unansweredRequired}
       questionCount={questionCount}
@@ -237,8 +294,20 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       completion={completion}
       announcement={announcement}
       paymentAction={paymentAction}
-      onNext={(stage) => run(() => next.mutateAsync({ orderId, stageKey: stage.key, expectedVersion: workspace.version }))}
-      onSubmit={(stage, ack) => run(() => submit.mutateAsync({ orderId, stageKey: stage.key, expectedVersion: workspace.version, ...(ack ? { ack } : {}) }))}
+      onNext={(stage) => run(() => next.mutateAsync({ orderId, stageKey: stage.key, expectedVersion: workspace.version }), stage.key)}
+      onSubmit={(stage, ack, policyAck) =>
+        run(
+          () =>
+            submit.mutateAsync({
+              orderId,
+              stageKey: stage.key,
+              expectedVersion: workspace.version,
+              ...(ack ? { ack } : {}),
+              ...(policyAck ? { policyAck } : {}),
+            }),
+          stage.key,
+        )
+      }
     />
   );
 }

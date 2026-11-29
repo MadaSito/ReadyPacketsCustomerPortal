@@ -145,7 +145,9 @@ export function sanitiseAttribute(key: string, value: unknown): SafeAttributeVal
   if (SENSITIVE_KEY.test(key)) return typeof value === "boolean" ? value : undefined;
   // Opaque public identifiers (`note_public_id`): the key may contain a personal-field word ("note") but the value is
   // an id, so only an id-shaped value is accepted, and a long id is not mistaken for a token.
-  if (key.endsWith("_public_id") && typeof value === "string") return PUBLIC_ID_VALUE.test(value) ? value : undefined;
+  // Increment 10 (D2.3): the exact sentinel "none" (e.g. `acceptance_public_id` when no policy was accepted) is kept;
+  // it never becomes the envelope's `order_public_id` (orderPublicIdOf below still requires an id shape).
+  if (key.endsWith("_public_id") && typeof value === "string") return value === "none" || PUBLIC_ID_VALUE.test(value) ? value : undefined;
   // D7 (increment 06): correlation keys. `address_ref` is the audit source-address pseudonym (32 lowercase hex, same
   // as `source_address_ref`); `account_ref` is identity's keyed blind index of the sign-in identifier. Both are opaque
   // keyed digests, never the address or identifier itself; anything else under these keys is dropped. They stay in

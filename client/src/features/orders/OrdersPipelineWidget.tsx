@@ -117,7 +117,7 @@ export default function OrdersPipelineWidget() {
                       </span>
                     </span>
                     <span className="w-fit shrink-0 self-start sm:self-center">
-                      <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} />
+                      <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} color={order.statusColor} />
                     </span>
                   </li>
                 ))}

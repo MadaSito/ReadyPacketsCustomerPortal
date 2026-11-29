@@ -17,7 +17,7 @@ import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { users } from "../identity/schema.js";
 import { nameAad } from "../identity/users.js";
-import { createAcceptanceService, gatesForPoint, normalizeTypedName, type AcceptanceGate, type AcceptanceService, type AssertMetInput, type OrderGateContext } from "./acceptance.js";
+import { createAcceptanceService, gatesForPoint, normalizeTypedName, type AcceptanceGate, type AcceptanceService, type AssertMetInput, type OrderGateContext, type PhaseAcceptanceInput, type PhaseContext } from "./acceptance.js";
 import { orderPolicyAcceptances } from "./acceptanceSchema.js";
 import { normalizePolicyBody } from "./domain.js";
 import { policyDocuments, policyVersions } from "./schema.js";
@@ -56,7 +56,7 @@ describe("order acceptance gateway (MySQL)", () => {
   let svc: AcceptanceService;
   let provider: { assertMet(input: AssertMetInput): Promise<void> } | null;
 
-  interface FakeOrder { id: number; publicId: string; reference: string; ownerUserId: number; grantees: Set<number>; statusKey: string; gates: AcceptanceGate[]; workflowVersionId: number }
+  interface FakeOrder { id: number; publicId: string; reference: string; ownerUserId: number; grantees: Set<number>; statusKey: string; gates: AcceptanceGate[]; workflowVersionId: number; phases?: PhaseContext[] }
   const orders = new Map<string, FakeOrder>();
   let orderSeq = 0;
   let userSeq = 0;
@@ -72,7 +72,7 @@ describe("order acceptance gateway (MySQL)", () => {
         if (!o) return null;
         const access = actor.role === "staff" || actor.role === "admin" ? "staff" : o.ownerUserId === actor.userId ? "owner" : o.grantees.has(actor.userId) ? "grantee" : null;
         if (!access) return null;
-        return { orderId: o.id, orderPublicId: o.publicId, reference: o.reference, name: `Project ${o.id}`, customerUserId: o.ownerUserId, workflowVersionId: o.workflowVersionId, currentStatusKey: o.statusKey, gates: o.gates, actorAccess: access };
+        return { orderId: o.id, orderPublicId: o.publicId, reference: o.reference, name: `Project ${o.id}`, customerUserId: o.ownerUserId, workflowVersionId: o.workflowVersionId, currentStatusKey: o.statusKey, gates: o.gates, actorAccess: access, ...(o.phases ? { phases: o.phases } : {}) };
       },
       registerProvider(key: "acceptance", impl: { assertMet(input: AssertMetInput): Promise<void> }) {
         if (key === "acceptance") provider = impl;
@@ -414,5 +414,193 @@ describe("order acceptance gateway (MySQL)", () => {
     expect(by.get(item.policyVersionId)).toEqual([a.userId]);
     expect((await svc.acceptorsByVersion([v], { userIds: [b.userId] })).get(v)).toEqual([b.userId]);
     expect((await svc.acceptorsByVersion([])).size).toBe(0);
+  });
+
+  /* ------------------------------------------------------------ Increment 10 D2.2: phase acknowledgement evidence */
+
+  describe("phase policy acknowledgement (D2.2)", () => {
+    const phase = (policyPublicId: string, patch: Partial<PhaseContext["acknowledgement"]> = {}, key = "review"): PhaseContext => ({
+      key, customerLabel: "Review and accept", staffLabel: "Customer review", acknowledgement: { policy: "required", source: "policy", policyPublicId, signatureMode: "checkbox", ...patch },
+    });
+    async function setup(opts: { signatureMode?: "checkbox" | "typed_name"; name?: string } = {}) {
+      const owner = await makeUser("customer", opts.name);
+      const policy = await makePolicy("Phase terms for project Ice Queen.");
+      const order = makeOrder(owner, []);
+      order.phases = [phase(policy.documentPublicId, { signatureMode: opts.signatureMode ?? "checkbox" }), phase(policy.documentPublicId, {}, "delivery")];
+      const view = await svc.forPhase(owner, { orderId: order.publicId, stageKey: "review" });
+      return { owner, policy, order, view };
+    }
+    const input = (order: FakeOrder, actor: SessionPrincipal, view: { policy: { id: string; versionId: string; textSha256: string } | null; signatureMode: "checkbox" | "typed_name" }, patch: Partial<PhaseAcceptanceInput> = {}) =>
+      ({ orderId: order.id, orderPublicId: order.publicId, workflowVersionId: order.workflowVersionId, stageKey: "review", policyPublicId: view.policy!.id, signatureMode: view.signatureMode, actor, policyVersionId: view.policy!.versionId, textSha256: view.policy!.textSha256, ...patch }) as Omit<PhaseAcceptanceInput, "tx">;
+    const acceptPhase = (i: Omit<PhaseAcceptanceInput, "tx">) => at(() => db.db.transaction((tx) => svc.provider.acceptPhaseInTx({ ...i, tx: tx as Tx })));
+
+    it("forPhase returns the pinned policy for owner, grantee and staff; NOT_FOUND for others and for phases without a policy", async () => {
+      const { owner, policy, order, view } = await setup();
+      expect(view).toMatchObject({ orderId: order.publicId, stageKey: "review", phaseName: "Review and accept", required: true, signatureMode: "checkbox", available: true, acceptance: null, expectedSignerName: null });
+      expect(view.policy).toMatchObject({ id: policy.documentPublicId, versionNumber: 1, contentFormat: "plain_text", text: "Phase terms for project Ice Queen." });
+      expect(view.policy!.textSha256).toBe(createHash("sha256").update(view.policy!.text, "utf8").digest("hex"));
+      expect(Number.isNaN(Date.parse(view.policy!.effectiveAt))).toBe(false);
+      const grantee = await makeUser();
+      order.grantees.add(grantee.userId);
+      expect((await svc.forPhase(grantee, { orderId: order.publicId, stageKey: "review" })).required).toBe(true);
+      const staff = await makeUser("staff");
+      expect(await svc.forPhase(staff, { orderId: order.publicId, stageKey: "review" })).toMatchObject({ phaseName: "Customer review", required: false, acceptance: null });
+      const stranger = await makeUser();
+      await rejects(svc.forPhase(stranger, { orderId: order.publicId, stageKey: "review" }), "NOT_FOUND", "ORDER_NOT_FOUND");
+      await rejects(svc.forPhase(stranger, { orderId: ulid(), stageKey: "review" }), "NOT_FOUND", "ORDER_NOT_FOUND");
+      // Unknown, hidden or message-only phases all answer the same.
+      await rejects(svc.forPhase(owner, { orderId: order.publicId, stageKey: "hidden_phase" }), "NOT_FOUND", "PHASE_NOT_FOUND");
+      order.phases!.push({ ...phase(policy.documentPublicId, { source: "message", policyPublicId: null }, "notes_only") });
+      await rejects(svc.forPhase(owner, { orderId: order.publicId, stageKey: "notes_only" }), "NOT_FOUND", "PHASE_NOT_FOUND");
+      await rejects(svc.forPhase(owner, { orderId: order.publicId, stageKey: "BAD:key" }), "NOT_FOUND", "PHASE_NOT_FOUND");
+      // An older orders port without phase data fails closed.
+      delete order.phases;
+      await rejects(svc.forPhase(owner, { orderId: order.publicId, stageKey: "review" }), "NOT_FOUND", "PHASE_NOT_FOUND");
+    });
+
+    it("records the owner's acceptance once (duplicate reuses the row), with stage_key, request metadata and audit; forPhase then shows it", async () => {
+      const { owner, order, view } = await setup();
+      const first = await acceptPhase(input(order, owner, view));
+      expect(first).toMatchObject({ versionNumber: 1, duplicate: false });
+      const firstAt = h.clock.now().toISOString();
+      h.clock.advance(10_000);
+      const again = await acceptPhase(input(order, owner, view));
+      expect(again).toEqual({ acceptancePublicId: first.acceptancePublicId, versionNumber: 1, duplicate: true });
+      // Workspace evidence read: the ORIGINAL row time on a duplicate; null for unknown ids and non-phase rows.
+      expect(await svc.provider.phaseAcceptance({ tx: db.db, acceptancePublicId: first.acceptancePublicId })).toEqual({ policyTitle: view.policy!.title, versionNumber: 1, acceptedAt: firstAt });
+      expect(await svc.provider.phaseAcceptance({ tx: db.db, acceptancePublicId: ulid() })).toBeNull();
+      expect(await svc.provider.phaseAcceptance({ tx: db.db, acceptancePublicId: "bad" })).toBeNull();
+      const rows = await db.db.select().from(orderPolicyAcceptances).where(eq(orderPolicyAcceptances.orderId, order.id));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ gateKey: "phase:review", stageKey: "review", userId: owner.userId, signatureMode: "checkbox", userAgent: UA, typedNameEnc: null });
+      expect(rows[0]!.sourceAddressEnc).not.toContain(IP);
+      expect(rows[0]!.acceptedAt.toISOString()).toBe(firstAt);
+      const audit = h.audit.named("order.acceptance.recorded");
+      expect(audit).toHaveLength(1);
+      expect(audit[0]!.attributes).toMatchObject({ gate_key: "phase:review", stage_key: "review", acceptance_public_id: first.acceptancePublicId, policy_version: 1, signature_mode: "checkbox", access: "owner" });
+      expect(JSON.stringify(audit)).not.toContain("Phase terms");
+      expect((await svc.forPhase(owner, { orderId: order.publicId, stageKey: "review" })).acceptance).toMatchObject({ receiptId: first.acceptancePublicId, versionNumber: 1 });
+      // Receipts and the console list name the phase (customer label for the signer, staff label for staff).
+      expect(await svc.receipt(owner, { receiptId: first.acceptancePublicId })).toMatchObject({ gateKey: "phase:review", stageKey: "review", phaseName: "Review and accept" });
+      const admin = await makeUser("admin");
+      expect(await svc.receipt(admin, { receiptId: first.acceptancePublicId })).toMatchObject({ phaseName: "Customer review" });
+      const list = await svc.consoleList(admin, { orderId: order.publicId });
+      expect(list.items[0]).toMatchObject({ stageKey: "review", phaseName: "Customer review" });
+      // The log read port carries the phase key.
+      expect((await svc.evidencePage({ orderIds: [order.id], limit: 10 })).items[0]).toMatchObject({ gateKey: "phase:review", stageKey: "review" });
+      expect((await svc.evidencePage({ orderIds: [order.id], scope: "phase", limit: 10 })).items).toHaveLength(1);
+      expect((await svc.evidencePage({ orderIds: [order.id], scope: "gate", limit: 10 })).items).toHaveLength(0);
+    });
+
+    it("phase rows never satisfy or join the order-wide blocking set, and the public accept refuses phase keys", async () => {
+      const { owner, policy, order, view } = await setup();
+      order.gates = [gate(policy.documentPublicId)];
+      await acceptPhase(input(order, owner, view));
+      const forOrder = await svc.forOrder(owner, { orderId: order.publicId });
+      expect(forOrder.gates.map((g) => g.key)).toEqual(["terms"]);
+      expect(forOrder.gates[0]!.met).toBe(false);
+      const gateRow = await acceptCurrent(owner, order);
+      expect(await svc.provider.phaseAcceptance({ tx: db.db, acceptancePublicId: gateRow.receipt.receiptId })).toBeNull();
+      // Restore the blocking state for the assertions below (a fresh order with the same gate, phase row only).
+      order.gates = [gate(policy.documentPublicId, { key: "second" })];
+      expect(forOrder.blocking).toBe(true);
+      await rejects(mayWork(order, owner), "CONFLICT", "ORDER_ACCEPTANCE_REQUIRED");
+      expect((await svc.forOrder(owner, { orderId: order.publicId })).gates.find((g) => g.key === "second")!.met).toBe(false);
+      await rejects(at(() => svc.accept(owner, { orderId: order.publicId, gateKey: "phase:review", policyVersionId: view.policy!.versionId, textSha256: view.policy!.textSha256 })), "NOT_FOUND", "GATE_NOT_FOUND");
+      // A phase-only order is never blocking.
+      order.gates = [];
+      expect((await svc.forOrder(owner, { orderId: order.publicId })).blocking).toBe(false);
+    });
+
+    it("refuses replay onto another order, phase, workflow version or user, and grantees and staff", async () => {
+      const { owner, order, view } = await setup();
+      const other = makeOrder(owner, []);
+      other.phases = order.phases!.map((p) => ({ ...p }));
+      // Internal id of another order with this order's public id (and vice versa) → NOT_FOUND.
+      await rejects(acceptPhase(input(order, owner, view, { orderId: other.id })), "NOT_FOUND", "ORDER_NOT_FOUND");
+      await rejects(acceptPhase(input(order, owner, view, { workflowVersionId: 8 })), "NOT_FOUND", "ORDER_NOT_FOUND");
+      // Another phase whose pinned policy differs, a phase that does not exist, another policy or signature mode.
+      const second = await makePolicy("Delivery terms.");
+      order.phases![1] = phase(second.documentPublicId, {}, "delivery");
+      await rejects(acceptPhase(input(order, owner, view, { stageKey: "delivery" })), "NOT_FOUND", "PHASE_NOT_FOUND");
+      await rejects(acceptPhase(input(order, owner, view, { stageKey: "unknown_phase" })), "NOT_FOUND", "PHASE_NOT_FOUND");
+      await rejects(acceptPhase(input(order, owner, view, { signatureMode: "typed_name", typedName: "Synthetic Signer" })), "NOT_FOUND", "PHASE_NOT_FOUND");
+      await rejects(acceptPhase(input(order, owner, view, { stageKey: "Bad:Key" })), "VALIDATION", "STAGE_KEY_INVALID");
+      // Another user: a stranger, a grantee (submit is owner-only), staff.
+      const stranger = await makeUser();
+      await rejects(acceptPhase(input(order, stranger, view)), "NOT_FOUND", "ORDER_NOT_FOUND");
+      const grantee = await makeUser();
+      order.grantees.add(grantee.userId);
+      await rejects(acceptPhase(input(order, grantee, view)), "FORBIDDEN", "STAGE_OWNER_ONLY");
+      const staff = await makeUser("staff");
+      await rejects(acceptPhase(input(order, staff, view)), "FORBIDDEN", "STAFF_NOT_GATED");
+      expect(await db.db.select().from(orderPolicyAcceptances).where(eq(orderPolicyAcceptances.orderId, order.id))).toEqual([]);
+      expect(h.audit.named("order.acceptance.recorded")).toHaveLength(0);
+    });
+
+    it("stale version or hash → POLICY_TEXT_CHANGED; unavailable policy → POLICY_UNAVAILABLE (also with no phase data); phasePolicy reports it", async () => {
+      const { owner, policy, order, view } = await setup();
+      await rejects(acceptPhase(input(order, owner, view, { textSha256: "0".repeat(64) })), "CONFLICT", "POLICY_TEXT_CHANGED");
+      await publishVersion(policy.documentId, 2, "Phase terms, revised.");
+      await rejects(acceptPhase(input(order, owner, view)), "CONFLICT", "POLICY_TEXT_CHANGED");
+      const fresh = await svc.forPhase(owner, { orderId: order.publicId, stageKey: "review" });
+      expect(fresh.policy!.versionNumber).toBe(2);
+      expect((await acceptPhase(input(order, owner, fresh))).versionNumber).toBe(2);
+      const info = await svc.provider.phasePolicy({ tx: db.db, policyPublicId: policy.documentPublicId });
+      expect(info).toMatchObject({ available: true, versionId: fresh.policy!.versionId, versionNumber: 2, textSha256: fresh.policy!.textSha256, title: fresh.policy!.title });
+      // Deactivated → unavailable everywhere.
+      await db.db.update(policyDocuments).set({ active: false }).where(eq(policyDocuments.id, policy.documentId));
+      expect(await svc.provider.phasePolicy({ tx: db.db, policyPublicId: policy.documentPublicId })).toEqual({ available: false });
+      expect(await svc.provider.phasePolicy({ tx: db.db, policyPublicId: "not-a-ulid" })).toEqual({ available: false });
+      expect(await svc.forPhase(owner, { orderId: order.publicId, stageKey: "review" })).toMatchObject({ available: false, policy: null, acceptance: null });
+      await rejects(acceptPhase(input(order, owner, fresh)), "CONFLICT", "POLICY_UNAVAILABLE");
+      delete order.phases;
+      await rejects(acceptPhase(input(order, owner, fresh)), "CONFLICT", "POLICY_UNAVAILABLE");
+      // Staff-only audience is never available to a phase.
+      const internal = await makePolicy("Internal only.", "staff");
+      expect(await svc.provider.phasePolicy({ tx: db.db, policyPublicId: internal.documentPublicId })).toEqual({ available: false });
+    });
+
+    it("typed-name mode: missing or invalid name refused; stored encrypted with the match result", async () => {
+      const { owner, order, view } = await setup({ signatureMode: "typed_name", name: "Zeus Greene" });
+      expect(view.expectedSignerName).toBe("Zeus Greene");
+      await rejects(acceptPhase(input(order, owner, view)), "VALIDATION", "TYPED_NAME_REQUIRED");
+      await rejects(acceptPhase(input(order, owner, view, { typedName: "1" })), "VALIDATION", "TYPED_NAME_REQUIRED");
+      const done = await acceptPhase(input(order, owner, view, { typedName: "  Zeus   Greene " }));
+      const [row] = await db.db.select().from(orderPolicyAcceptances).where(eq(orderPolicyAcceptances.publicId, done.acceptancePublicId));
+      expect(row).toMatchObject({ signatureMode: "typed_name", typedNameMatch: "exact" });
+      expect(row!.typedNameEnc).not.toContain("Zeus");
+      expect(h.deps.crypto.decrypt(row!.typedNameEnc!, `order_policy_acceptances.typed_name:${row!.publicId}`)).toBe("Zeus Greene");
+      expect(JSON.stringify(h.audit.named("order.acceptance.recorded"))).not.toContain("Zeus");
+    });
+
+    it("typed-name mismatch (require): no audit inside the caller's transaction; phaseAcceptanceDenied records it after rollback", async () => {
+      const { owner, order, view } = await setup({ signatureMode: "typed_name", name: "Zeus Greene" });
+      let caught: unknown;
+      await at(() => db.db.transaction(async (tx) => {
+        await svc.provider.acceptPhaseInTx({ ...input(order, owner, view, { typedName: "Ice Queen" }), tx: tx as Tx });
+      })).catch((err: unknown) => { caught = err; });
+      expect(caught).toMatchObject({ code: "VALIDATION", reasonCode: "SIGNER_NAME_MISMATCH" });
+      expect(h.audit.named("compliance.signature_name.mismatch")).toHaveLength(0);
+      await svc.provider.phaseAcceptanceDenied({ actor: { userId: owner.userId, role: owner.role }, orderPublicId: order.publicId, error: caught });
+      const denied = h.audit.named("compliance.signature_name.mismatch");
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ outcome: "denied", resource: { type: "order", publicId: order.publicId } });
+      expect(JSON.stringify(denied)).not.toMatch(/Ice Queen|Zeus/);
+      // Other errors and malformed ids record nothing.
+      await svc.provider.phaseAcceptanceDenied({ actor: { userId: owner.userId, role: owner.role }, orderPublicId: order.publicId, error: new Error("x") });
+      await svc.provider.phaseAcceptanceDenied({ actor: { userId: owner.userId, role: owner.role }, orderPublicId: "bad", error: caught });
+      expect(h.audit.named("compliance.signature_name.mismatch")).toHaveLength(1);
+    });
+
+    it("the evidence row and audit roll back with the caller's transaction (no evidence without a successful submit)", async () => {
+      const { owner, order, view } = await setup();
+      const failure = new Error("submit failed after acceptance");
+      await expect(at(() => db.db.transaction(async (tx) => {
+        await svc.provider.acceptPhaseInTx({ ...input(order, owner, view), tx: tx as Tx });
+        throw failure;
+      }))).rejects.toBe(failure);
+      expect(await db.db.select().from(orderPolicyAcceptances).where(eq(orderPolicyAcceptances.orderId, order.id))).toEqual([]);
+    });
   });
 });

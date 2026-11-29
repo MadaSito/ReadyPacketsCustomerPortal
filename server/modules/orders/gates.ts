@@ -52,6 +52,59 @@ export interface OrderGateProvider {
    * (its current version when `gate.askAgainOnNewVersion`)? Reads only, inside `tx`.
    */
   agreementStatus?(input: { tx: DbOrTx; userId: number; gate: AcceptanceGate }): Promise<{ met: boolean }>;
+  /**
+   * Increment 10 (D2.2), optional: the published portal version in effect of a phase policy. `versionId` is the
+   * policy version's public id (ULID). `available: false` when the document is not active for customers or
+   * everyone, or has no published portal version. Reads only, inside `tx`.
+   */
+  phasePolicy?(input: { tx: DbOrTx; policyPublicId: string }): Promise<PhasePolicyInfo>;
+  /**
+   * Increment 10 (D2.2), optional: records the phase acceptance (gate key `phase:<stageKey>`) and the
+   * `order.acceptance.recorded` audit event in the caller's transaction, re-reading the current version FOR SHARE.
+   * Request metadata comes from the request context, as `accept` does. Throws CONFLICT POLICY_TEXT_CHANGED (stale
+   * version id or hash), CONFLICT POLICY_UNAVAILABLE, VALIDATION TYPED_NAME_REQUIRED, FORBIDDEN STAFF_NOT_GATED.
+   * Same order, user, policy version and stage → `duplicate: true`, no second row.
+   */
+  acceptPhaseInTx?(input: PhaseAcceptanceInput): Promise<PhaseAcceptanceResult>;
+  /**
+   * Increment 10 (lead ruling), optional: trusted read of a phase acceptance row by its public id (the caller has
+   * already authorised the order). null when unknown. Reads only, inside `tx`.
+   */
+  phaseAcceptance?(input: { tx: DbOrTx; acceptancePublicId: string }): Promise<PhaseAcceptanceReceipt | null>;
+  /** After a refused phase submit has rolled back (pool, no order lock held): records denied-signature evidence. Never throws. */
+  phaseAcceptanceDenied?(input: { actor: { userId: number; role: UserRole }; orderPublicId: string; error: unknown }): Promise<void>;
+}
+
+export type PhasePolicyInfo =
+  | { available: true; title: string; versionId: string; versionNumber: number; effectiveAt: string; textSha256: string }
+  | { available: false };
+
+export interface PhaseAcceptanceInput {
+  tx: Tx;
+  orderId: number;
+  orderPublicId: string;
+  workflowVersionId: number;
+  stageKey: string;
+  policyPublicId: string;
+  signatureMode: "checkbox" | "typed_name";
+  actor: SessionPrincipal;
+  policyVersionId: string;
+  textSha256: string;
+  typedName?: string;
+}
+
+export interface PhaseAcceptanceResult {
+  acceptancePublicId: string;
+  versionNumber: number;
+  duplicate: boolean;
+}
+
+/** The stored acceptance row (receipt) of a phase acceptance: the policy title and version accepted, and when. */
+export interface PhaseAcceptanceReceipt {
+  policyTitle: string;
+  versionNumber: number;
+  /** ISO time of the acceptance row itself (unchanged when a later submit reuses it). */
+  acceptedAt: string;
 }
 
 export interface AgreementRequirement {
@@ -72,7 +125,27 @@ export interface OrderGateContext {
   currentStatusKey: string;
   gates: AcceptanceGate[];
   actorAccess: "owner" | "grantee" | "staff";
+  /**
+   * Increment 10 (D2.2): the pinned version's phases that the workspace shows THIS actor (empty for formats 1
+   * and 2), with normalised acknowledgement settings. Absent only when the phase view is not wired (fail closed).
+   */
+  phases?: OrderGatePhase[];
 }
+
+export interface OrderGatePhase {
+  key: string;
+  customerLabel: string;
+  staffLabel: string;
+  acknowledgement: {
+    policy: "none" | "optional" | "required";
+    source: "message" | "policy" | "both";
+    policyPublicId: string | null;
+    signatureMode: "checkbox" | "typed_name";
+  };
+}
+
+/** Wired by the stages service: the phases the workspace shows `actor` on this order (pinned version). */
+export type OrderGatePhaseView = (db: DbOrTx, orderPublicId: string, actor: SessionPrincipal) => Promise<OrderGatePhase[]>;
 
 export interface OrderGatesService {
   registerProvider(key: "acceptance", provider: OrderGateProvider): void;
@@ -88,6 +161,16 @@ export interface OrderGatesService {
   agreementFor(input: { tx?: DbOrTx; actor: SessionPrincipal; scope: "placeOrder" | "workOnOrder" }): Promise<AgreementRequirement>;
   /** Trusted: the gates of a pinned version (empty when none). */
   gatesOf(definition: WorkflowDefinition): AcceptanceGate[];
+  /** Increment 10: the stages service wires the per-actor phase view used by `context().phases`. */
+  attachPhaseView(view: OrderGatePhaseView): void;
+  /** Increment 10 (D2.2): the provider's phase policy; null when no provider or the port is missing (fail closed). */
+  phasePolicy(input: { tx: DbOrTx; policyPublicId: string }): Promise<PhasePolicyInfo | null>;
+  /** Increment 10 (D2.2): records a phase acceptance; null when the port is missing (caller fails closed). */
+  acceptPhaseInTx(input: PhaseAcceptanceInput): Promise<PhaseAcceptanceResult | null>;
+  /** Increment 10: the acceptance row (receipt) for the workspace evidence; null when the port is missing or unknown. */
+  phaseAcceptance(input: { tx: DbOrTx; acceptancePublicId: string }): Promise<PhaseAcceptanceReceipt | null>;
+  /** No-op without a provider port; errors are swallowed. */
+  phaseAcceptanceDenied(input: { actor: { userId: number; role: UserRole }; orderPublicId: string; error: unknown }): Promise<void>;
 }
 
 const unavailable = () =>
@@ -116,6 +199,7 @@ export function createGatesService(deps: {
   agreementGate: (tx?: DbOrTx) => Promise<AgreementGateSetting>;
 }): OrderGatesService {
   let provider: OrderGateProvider | null = null;
+  let phaseView: OrderGatePhaseView | null = null;
   const gatesOf = (definition: WorkflowDefinition) => definition.acceptanceGates ?? [];
   const isStaff = (actor: SessionPrincipal) => actor.role === "staff" || actor.role === "admin";
 
@@ -160,7 +244,30 @@ export function createGatesService(deps: {
     registerProvider(key, next) {
       if (key !== "acceptance" || typeof next?.assertMet !== "function") throw new Error("invalid order gate provider");
       if (next.agreementStatus !== undefined && typeof next.agreementStatus !== "function") throw new Error("invalid order gate provider");
+      if (next.phasePolicy !== undefined && typeof next.phasePolicy !== "function") throw new Error("invalid order gate provider");
+      if (next.acceptPhaseInTx !== undefined && typeof next.acceptPhaseInTx !== "function") throw new Error("invalid order gate provider");
+      if (next.phaseAcceptance !== undefined && typeof next.phaseAcceptance !== "function") throw new Error("invalid order gate provider");
+      if (next.phaseAcceptanceDenied !== undefined && typeof next.phaseAcceptanceDenied !== "function") throw new Error("invalid order gate provider");
       provider = next;
+    },
+    attachPhaseView(view) {
+      phaseView = view;
+    },
+    async phasePolicy({ tx, policyPublicId }) {
+      if (typeof provider?.phasePolicy !== "function") return null;
+      return provider.phasePolicy({ tx, policyPublicId });
+    },
+    async acceptPhaseInTx(input) {
+      if (typeof provider?.acceptPhaseInTx !== "function") return null;
+      return provider.acceptPhaseInTx(input);
+    },
+    async phaseAcceptance(input) {
+      if (typeof provider?.phaseAcceptance !== "function") return null;
+      return provider.phaseAcceptance(input);
+    },
+    async phaseAcceptanceDenied(input) {
+      if (typeof provider?.phaseAcceptanceDenied !== "function") return;
+      await provider.phaseAcceptanceDenied(input).catch(() => undefined);
     },
     async context(orderPublicId, actor, tx) {
       let view;
@@ -183,6 +290,7 @@ export function createGatesService(deps: {
         currentStatusKey: view.statusKey,
         gates: gatesOf(bound.definition),
         actorAccess: view.accessRole === "staff" || view.accessRole === "admin" ? "staff" : view.accessRole === "owner" ? "owner" : "grantee",
+        ...(phaseView ? { phases: await phaseView(db, view.publicId, actor) } : {}),
       };
     },
     async assertCustomerMayWork({ tx, orderId, actor, statusKey }) {

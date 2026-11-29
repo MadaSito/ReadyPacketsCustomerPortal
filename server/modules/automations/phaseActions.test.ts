@@ -1733,4 +1733,492 @@ describe("automations module — Increment 07 D5 (Package F)", () => {
     expect(intakeTrigger).toBeDefined();
     expect(intakeTrigger!.fields.some((f) => f.key.includes("answer"))).toBe(false);
   });
+
+  it("Increment 10 (D1 + D2): custom status with colour + stage policy acknowledgement work across catalogueOptions, phase set-status actions, completion jobs, orderStage.overview, and status/stage triggers", async () => {
+    const admin = await insertUser(h, t.db, { role: "admin", stepUp: true });
+    const customer = await insertUser(h, t.db, { role: "customer", name: "Zeus Greene" });
+    const adminCaller = callerFor(admin.principal);
+    await adminCaller.automations.settings.update({ enabled: true });
+
+    // Register synthetic phase policy provider so D2.1/D2.3 policy acknowledgements validate & record cleanly
+    const POLICY_PUBLIC_ID = ulid(h.clock.now().getTime() + 501);
+    const POLICY_VERSION_ID = ulid(h.clock.now().getTime() + 502);
+    const ACCEPTANCE_PUBLIC_ID = ulid(h.clock.now().getTime() + 503);
+    const POLICY_SHA = "a".repeat(64);
+    orders.gates.registerProvider("acceptance", {
+      async assertMet() {},
+      async phasePolicy({ policyPublicId }) {
+        if (policyPublicId !== POLICY_PUBLIC_ID) return { available: false };
+        return {
+          available: true,
+          title: "Ice Queen Phase Policy",
+          versionId: POLICY_VERSION_ID,
+          versionNumber: 2,
+          effectiveAt: h.clock.now().toISOString(),
+          textSha256: POLICY_SHA,
+        };
+      },
+      async acceptPhaseInTx() {
+        return {
+          acceptancePublicId: ACCEPTANCE_PUBLIC_ID,
+          versionNumber: 2,
+          duplicate: false,
+        };
+      },
+    });
+
+    // 1. Create brand-new custom active + custom canceled statuses with named D1 palette colours
+    const customActiveKey = `quality_audit_${++seq}`;
+    const customCancelKey = `canceled_audit_${seq}`;
+    await orders.statusCatalog.create(admin.principal, {
+      key: customActiveKey,
+      staffLabel: "Quality audit",
+      customerLabel: "Under quality audit",
+      tone: "info",
+      color: "teal",
+      category: "working",
+      attention: "staff_review",
+    });
+    await orders.statusCatalog.create(admin.principal, {
+      key: customCancelKey,
+      staffLabel: "Canceled by audit",
+      customerLabel: "Canceled",
+      tone: "danger",
+      color: "purple",
+      category: "canceled",
+      attention: "none",
+    });
+
+    // 2. Publish workflow using custom statuses (one overriding state colour -> indigo, one inheriting catalogue -> purple)
+    //    AND stages using D2.1 policy acknowledgement additions (`source: "both"`, `source: "policy"`, `policyPublicId`, `signatureMode`)
+    const wfKey = `wf_inc10_${++seq}`;
+    const draft = await orders.workflows.createDraft(admin.principal, {
+      from: "standard",
+      workflowKey: wfKey,
+      name: `Ice Queen Workflow ${seq}`,
+    });
+    const fullDraft = await orders.workflows.getDraft(draft.publicId);
+    const baseStates = DEFAULT_WORKFLOW.states;
+    const s0 = baseStates[0]!.key; // submitted (initial)
+    const terminalDoneKey = baseStates.find((s) => s.kind === "terminal" && !s.key.includes("cancel"))!.key;
+    const { phases: _unusedPhases, ...baseDef } = fullDraft.definition;
+    void _unusedPhases;
+
+    const { phase: _p0, ...initialBase } = baseStates[0]!;
+    const { phase: _pTerm, ...terminalBase } = baseStates.find((s) => s.key === terminalDoneKey)!;
+    void _p0;
+    void _pTerm;
+
+    const customStates = [
+      { ...initialBase, color: null },
+      {
+        key: customActiveKey,
+        label: "Quality audit",
+        customerLabel: "Under quality audit",
+        kind: "active" as const,
+        tone: "info" as const,
+        color: "indigo" as const,
+      },
+      terminalBase,
+      {
+        key: customCancelKey,
+        label: "Canceled by audit",
+        customerLabel: "Canceled",
+        kind: "terminal" as const,
+        tone: "danger" as const,
+        color: null,
+      },
+    ];
+    const customTransitions = [
+      {
+        from: s0,
+        to: customActiveKey,
+        allowedBy: ["customer" as const, "staff" as const, "admin" as const],
+        notifyCustomer: false,
+        requiresNote: false,
+      },
+      {
+        from: customActiveKey,
+        to: terminalDoneKey,
+        allowedBy: ["customer" as const, "staff" as const, "admin" as const],
+        notifyCustomer: false,
+        requiresNote: false,
+      },
+      {
+        from: s0,
+        to: customCancelKey,
+        allowedBy: ["staff" as const, "admin" as const],
+        notifyCustomer: false,
+        requiresNote: false,
+      },
+      {
+        from: customActiveKey,
+        to: customCancelKey,
+        allowedBy: ["staff" as const, "admin" as const],
+        notifyCustomer: false,
+        requiresNote: false,
+      },
+    ];
+    const customDef = {
+      ...baseDef,
+      states: customStates,
+      transitions: customTransitions,
+      stages: [
+        {
+          key: "intake_ack_phase",
+          customerLabel: "Intake & Policy Sign-off",
+          staffLabel: "Phase 1 Policy Intake",
+          statusKeys: [s0],
+          actions: {
+            uploadDocuments: false,
+            answerQuestions: false,
+            recordAudio: false,
+            uploadAudio: false,
+            teamFileReview: false,
+          },
+          folders: { ...DEFAULT_STAGE_FOLDERS },
+          fileSync: { ...DEFAULT_STAGE_FILE_SYNC },
+          acknowledgement: {
+            policy: "required" as const,
+            source: "both" as const,
+            message: "I confirm the Ice Queen packet inputs are complete.",
+            policyPublicId: POLICY_PUBLIC_ID,
+            signatureMode: "typed_name" as const,
+          },
+          progression: "submit_lock" as const,
+          adminTasks: ["run_automation" as const],
+          completesOn: "manual" as const,
+          weight: 40,
+          stageActions: {
+            setStatusKey: customActiveKey,
+            completion: { kind: "fixed" as const, percent: 55, delayMinutes: 0 },
+          },
+        },
+        {
+          key: "audit_ack_phase",
+          customerLabel: "Quality Audit Review",
+          staffLabel: "Phase 2 Quality Audit",
+          statusKeys: [customActiveKey],
+          actions: {
+            uploadDocuments: false,
+            answerQuestions: false,
+            recordAudio: false,
+            uploadAudio: false,
+            teamFileReview: false,
+          },
+          folders: { ...DEFAULT_STAGE_FOLDERS },
+          fileSync: { ...DEFAULT_STAGE_FILE_SYNC },
+          acknowledgement: {
+            policy: "optional" as const,
+            source: "policy" as const,
+            policyPublicId: POLICY_PUBLIC_ID,
+            signatureMode: "checkbox" as const,
+          },
+          progression: "submit_lock" as const,
+          adminTasks: [],
+          completesOn: "manual" as const,
+          weight: 45,
+          stageActions: {
+            completion: { kind: "fixed" as const, percent: 85, delayMinutes: 30 },
+          },
+        },
+        {
+          key: "closed_phase",
+          customerLabel: "Closed",
+          staffLabel: "Phase 3 Closed",
+          statusKeys: [terminalDoneKey, customCancelKey],
+          actions: {
+            uploadDocuments: false,
+            answerQuestions: false,
+            recordAudio: false,
+            uploadAudio: false,
+            teamFileReview: false,
+          },
+          folders: { ...DEFAULT_STAGE_FOLDERS },
+          fileSync: { ...DEFAULT_STAGE_FILE_SYNC },
+          acknowledgement: { policy: "none" as const },
+          progression: "next" as const,
+          adminTasks: [],
+          completesOn: "manual" as const,
+          weight: 15,
+        },
+      ],
+    };
+
+    const saved = await orders.workflows.saveDraft(admin.principal, {
+      draftId: draft.publicId,
+      expectedVersion: draft.rowVersion,
+      name: `Ice Queen Workflow ${seq}`,
+      definition: customDef,
+    });
+    expect(saved.publishable).toBe(true);
+    await orders.workflows.publishDraft(admin.principal, {
+      draftId: draft.publicId,
+      expectedVersion: saved.rowVersion,
+      makeDefault: true,
+      changeNote: "Publish Ice Queen workflow with D1 colours and D2 policy acknowledgements",
+    });
+
+    // 3. Verify catalogueOptions returns newly created custom statuses AND stages with D2.1 acknowledgement fields
+    const cat = await adminCaller.automations.catalogue();
+    expect(cat.pickerOptions.statuses).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          value: customActiveKey,
+          label: "Quality audit",
+          secondaryLabel: "Under quality audit",
+        }),
+        expect.objectContaining({
+          value: customCancelKey,
+          label: "Canceled by audit",
+          secondaryLabel: "Canceled",
+        }),
+      ]),
+    );
+    expect(cat.pickerOptions.stages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: "intake_ack_phase", label: "Phase 1 Policy Intake" }),
+        expect.objectContaining({ value: "audit_ack_phase", label: "Phase 2 Quality Audit" }),
+      ]),
+    );
+
+    // 4. Create status-named trigger rule (`to_status == customActiveKey`) and stage-submitted trigger rules (D2.3 policy fields)
+    await adminCaller.automations.create({
+      name: "Custom Status Reached Rule",
+      enabled: true,
+      trigger: {
+        kind: "event",
+        triggerKey: "order.status_changed",
+      },
+      conditions: {
+        match: "all",
+        groups: [
+          {
+            match: "all",
+            conditions: [{ field: "to_status", operator: "eq", value: customActiveKey }],
+          },
+        ],
+      },
+      actions: [
+        {
+          stepKey: "s1",
+          actionKey: "dashboard.create_alert",
+          config: {
+            severity: "warning",
+            titleTemplate: "Entered custom status {{to_status}} for {{order_reference}}",
+            code: "INC10_CUSTOM_STATUS_HIT",
+          },
+        },
+      ],
+    });
+
+    await adminCaller.automations.create({
+      name: "Stage Submitted With Policy Evidence Rule",
+      enabled: true,
+      trigger: {
+        kind: "event",
+        triggerKey: "order.stage_submitted",
+      },
+      conditions: {
+        match: "all",
+        groups: [
+          {
+            match: "all",
+            conditions: [
+              { field: "ack_source", operator: "eq", value: "both" },
+              { field: "policy_public_id", operator: "eq", value: POLICY_PUBLIC_ID },
+              { field: "policy_version", operator: "gte", value: 2 },
+              { field: "acceptance_public_id", operator: "exists" },
+            ],
+          },
+        ],
+      },
+      actions: [
+        {
+          stepKey: "s1",
+          actionKey: "dashboard.create_alert",
+          config: {
+            severity: "warning",
+            titleTemplate: "Policy {{policy_public_id}} v{{policy_version}} accepted ({{acceptance_public_id}})",
+            code: "INC10_POLICY_STAGE_SUBMITTED",
+          },
+        },
+      ],
+    });
+
+    const order = await placeCustomerOrder(admin.principal, customer.principal, "Ice Queen");
+    await drainAllJobs();
+
+    // 5. Verify orderStageActions.get returns resolved D1 `color` alongside `tone` on steps
+    const overview = await adminCaller.automations.orderStageActions.get({
+      orderPublicId: order.publicId,
+    });
+    const stepByKey = new Map(overview.steps.map((st) => [st.stepKey, st]));
+    expect(stepByKey.get(s0)).toMatchObject({ tone: "info", color: null });
+    // State colour override ("indigo") wins over status catalogue ("teal")
+    expect(stepByKey.get(customActiveKey)).toMatchObject({ tone: "info", color: "indigo" });
+    // State colour null inherits status catalogue colour ("purple")
+    expect(stepByKey.get(customCancelKey)).toMatchObject({ tone: "danger", color: "purple" });
+
+    // 6. Execute phase "set status" action (`stageActions.setStatusKey = customActiveKey`) + schedule delayed completion job
+    const preview = await adminCaller.automations.orderStageActions.previewBundle({
+      orderPublicId: order.publicId,
+      stageKey: "intake_ack_phase",
+    });
+    expect(preview.slots.find((sl) => sl.slot === "status")?.warning).toBeNull();
+
+    const bundleRes = await adminCaller.automations.orderStageActions.runBundle({
+      orderPublicId: order.publicId,
+      stageKey: "intake_ack_phase",
+      idempotencyKey: "inc10-bundle-custom-status-1",
+      confirmationToken: preview.confirmationToken,
+    });
+    expect(bundleRes.stageRun.state).toBe("completed");
+    await drainAllJobs();
+
+    const [afterBundleOrd] = await t.db
+      .select({ statusKey: orderTables.orders.statusKey, completionPercent: orderTables.orders.completionPercent })
+      .from(orderTables.orders)
+      .where(eq(orderTables.orders.publicId, order.publicId));
+    expect(afterBundleOrd!.statusKey).toBe(customActiveKey);
+    expect(afterBundleOrd!.completionPercent).toBe(55);
+
+    // Status-named trigger fired for newly created custom status
+    const alertsAfterStatus = await opsAlerts.list({ state: "open" });
+    expect(alertsAfterStatus.items.some((a) => a.code === "INC10_CUSTOM_STATUS_HIT")).toBe(true);
+
+    // 7. Schedule delayed completion job on `audit_ack_phase` while order is in custom status `customActiveKey`,
+    //    advance clock 31m, and verify delayed completion job applies cleanly
+    const previewAudit = await adminCaller.automations.orderStageActions.previewBundle({
+      orderPublicId: order.publicId,
+      stageKey: "audit_ack_phase",
+    });
+    await adminCaller.automations.orderStageActions.runBundle({
+      orderPublicId: order.publicId,
+      stageKey: "audit_ack_phase",
+      idempotencyKey: "inc10-bundle-delayed-comp-1",
+      confirmationToken: previewAudit.confirmationToken,
+    });
+    h.clock.advance(31 * 60_000);
+    await h.jobs.runAll(JOB_APPLY_COMPLETION);
+    const [afterCompOrd] = await t.db
+      .select({ completionPercent: orderTables.orders.completionPercent })
+      .from(orderTables.orders)
+      .where(eq(orderTables.orders.publicId, order.publicId));
+    expect(afterCompOrd!.completionPercent).toBe(85);
+
+    // Refresh MFA step-up after advancing clock 31m past the 15m step-up window
+    const freshAdminPrincipal = fakePrincipal({
+      userId: admin.id,
+      userPublicId: admin.publicId,
+      role: "admin",
+      stepUpAt: h.clock.now(),
+      state: "full",
+    });
+    const freshAdminCaller = callerFor(freshAdminPrincipal);
+
+    // Place a second order, move it to `customActiveKey`, schedule delayed completion on `audit_ack_phase`,
+    // then transition into custom canceled status (`canceled_audit_*`) and verify completionJobs supersedes
+    // it with `ORDER_CANCELED` via `currentEntry?.category === "canceled"`
+    const order2 = await placeCustomerOrder(freshAdminPrincipal, customer.principal, "Ice Queen Cancel Check");
+    const previewOrder2Intake = await freshAdminCaller.automations.orderStageActions.previewBundle({
+      orderPublicId: order2.publicId,
+      stageKey: "intake_ack_phase",
+    });
+    await freshAdminCaller.automations.orderStageActions.runBundle({
+      orderPublicId: order2.publicId,
+      stageKey: "intake_ack_phase",
+      idempotencyKey: "inc10-bundle-order2-intake",
+      confirmationToken: previewOrder2Intake.confirmationToken,
+    });
+    const previewOrder2Audit = await freshAdminCaller.automations.orderStageActions.previewBundle({
+      orderPublicId: order2.publicId,
+      stageKey: "audit_ack_phase",
+    });
+    await freshAdminCaller.automations.orderStageActions.runBundle({
+      orderPublicId: order2.publicId,
+      stageKey: "audit_ack_phase",
+      idempotencyKey: "inc10-bundle-order2-audit",
+      confirmationToken: previewOrder2Audit.confirmationToken,
+    });
+    const [order2Row] = await t.db
+      .select({ version: orderTables.orders.version })
+      .from(orderTables.orders)
+      .where(eq(orderTables.orders.publicId, order2.publicId));
+    await orders.orders.transition(freshAdminPrincipal, {
+      orderId: order2.publicId,
+      toStatus: customCancelKey,
+      expectedVersion: order2Row!.version,
+      note: "Synthetic audit cancellation",
+    });
+    const order2Jobs = await freshAdminCaller.automations.orderStageActions.listCompletionJobs({
+      orderPublicId: order2.publicId,
+    });
+    expect(
+      order2Jobs.items.some((cj) => cj.state === "superseded" && cj.reasonCode === "ORDER_CANCELED"),
+    ).toBe(true);
+
+    // 8. Emit D2.3 `order.stage.submitted` both WITH policy evidence and WITHOUT ("none" sentinels)
+    //    Verify "none" sentinels normalize to null in `resolveTriggerEventFields` and do NOT false-trigger `exists` / `gte`
+    const noPolicyTapEvent = {
+      eventId: ulid(h.clock.now().getTime() + 600),
+      occurredAt: h.clock.now().toISOString(),
+      category: "business" as const,
+      eventName: "order.stage.submitted",
+      action: "submit",
+      outcome: "completed" as const,
+      actor: { role: "customer" as const, userId: customer.id },
+      resource: { type: "order", publicId: order.publicId },
+      correlationId: "corr-inc10-none-sentinel",
+      jobId: null,
+      reasonCode: null,
+      attributes: {
+        stage_key: "closed_phase",
+        stage_index: 2,
+        progress_percent: 100,
+        ack_source: "none",
+        policy_public_id: "none",
+        policy_version: "none",
+        acceptance_public_id: "none",
+      },
+      safeCounts: {},
+    };
+    const resolvedNone = await automationsMod.resolveTriggerEventFields({
+      triggerKey: "order.stage_submitted",
+      event: noPolicyTapEvent,
+    });
+    expect(resolvedNone?.fields).toMatchObject({
+      stage_key: "closed_phase",
+      ack_source: "none",
+      policy_public_id: null,
+      policy_version: null,
+      acceptance_public_id: null,
+    });
+
+    await h.deps.audit.record({
+      category: "business",
+      eventName: "order.stage.submitted",
+      action: "submit",
+      outcome: "completed",
+      actor: { userId: customer.id, role: "customer" },
+      resource: { type: "order", publicId: order.publicId },
+      orderPublicId: order.publicId,
+      attributes: {
+        stage_key: "intake_ack_phase",
+        stage_index: 0,
+        progress_percent: 40,
+        ack_source: "both",
+        policy_public_id: POLICY_PUBLIC_ID,
+        policy_version: 2,
+        acceptance_public_id: ACCEPTANCE_PUBLIC_ID,
+      },
+    });
+    await drainAllJobs();
+
+    const alertsAfterStageAck = await opsAlerts.list({ state: "open" });
+    const policyAlert = alertsAfterStageAck.items.find((a) => a.code === "INC10_POLICY_STAGE_SUBMITTED");
+    expect(policyAlert).toBeDefined();
+    expect(policyAlert!.title).toContain(POLICY_PUBLIC_ID);
+    expect(policyAlert!.title).toContain(ACCEPTANCE_PUBLIC_ID);
+  });
 });

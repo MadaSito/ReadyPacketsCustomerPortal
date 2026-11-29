@@ -50,7 +50,7 @@ export default function RecentOrdersWidget() {
                 <OrderListProgress name={order.projectName} progressPercent={order.progressPercent} phaseLabel={order.phaseLabel} phaseIndex={order.phaseIndex} phaseTotal={order.phaseTotal} canceled={order.progressCanceled} className="mt-2 w-full sm:w-64" />
               </span>
               <span className="w-fit shrink-0 self-start sm:self-center">
-                <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} />
+                <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} color={order.statusColor} />
               </span>
             </li>
           ))}

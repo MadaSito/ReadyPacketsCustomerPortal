@@ -606,6 +606,101 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
   - the feature in use is on at `/admin/settings/features`.
   Then look up the request's correlation ID in the audit centre.
 
+## Increment 10: status colours and policy acknowledgement on a phase (draft)
+
+<!-- DRAFT by platform_engineer. Labels confirmed by recovery_ops (e6e376f, 2edbe16), ui_foundation (10c29e8, 3d5e4f3), engagement (4496e6a), identity (4530aba), audit (c4259c7, 86b0939, 2619e21, 9453719). compliance (c6b6bca); orders labels read from the landed source. -->
+
+### Status colours
+
+Statuses are managed on the **Order statuses** page (`/admin/workflows/statuses`, needs `orders.statuses.manage`). Open it from **Workflows** with the header action **Statuses and colours**. Everything that existed before still works there: **Add status**, **Edit**, **Move up** and **Move down**, **Retire** and **Restore**, the staff label, customer label, permanent key, category, default attention and **Badge tone**.
+
+- **Badge colour.** The Add and Edit dialogs now have **Badge colour** under **Badge tone**. Choose one of 12 named colours, or **Automatic (from the tone)**, which keeps the colour that the tone gives today:
+  - Slate, Blue, Indigo, Purple, Pink, Red;
+  - Orange, Amber, Lime, Green, Teal, Brown.
+  **Preview** shows the badge as it will look.
+- **Named colours only.** There is no free colour code. Every named colour is designed to meet contrast rules in light and dark themes, and the badge always keeps its icon and text, so colour is never the only cue.
+- **Colour is for display only.** The tone still decides the icon, the e-mail wording and the API `tone`. Filters, attention and categories ignore the colour.
+- **Where the colour shows.** Status badges on the customer and console order lists and pages, status history, the pipeline widget, the workflow list, the designer, version pages, status selects, reports that show a badge, and the phase **set status** pickers.
+
+**What changes at once, and what needs a new version.**
+- **Colour.** A colour set on **Statuses and colours** applies at once to orders of every workflow, including older workflows without phases, unless that workflow set its own colour for the status.
+- **Labels.** New labels apply at once on workflows with phases. Workflows without phases keep their own labels until you publish a new version.
+
+**A colour for one workflow only.** In the workflow designer, the status form has the same colour picker with the hint "Leave on Automatic to follow the colour set on the Order statuses page", and a **Manage shared statuses** link, which opens in a new tab. A colour chosen here is stored in the draft and applies to orders on the version you publish.
+
+**Transfer.**
+- **Workflow export.** A workflow export is written in format 4 only when it uses a status colour or a phase policy. Otherwise it stays in the earlier format. Installations older than increment 10 refuse format 4 files, so upgrade the receiving installation first.
+- **Import.** Older files without colours import as before. A file with an unknown colour name is refused, with a message at the field.
+- **Business archives.** Portable business archives carry no shared status colour. Set colours again on the receiving installation.
+- **API v1.** Order status data includes `status.tone` and `status.color`. `color` is `null` for **Automatic**.
+
+**Audit.** `order.status_catalog.created` and `order.status_catalog.updated` record the colour, or `none` for **Automatic**.
+
+### Policy acknowledgement on a phase
+
+A phase that ends with **Submit and lock** can ask the customer to acknowledge something before submitting. Edit the phase in the workflow designer: **Phases** → the phase → **Customer submission acknowledgement**.
+
+- **Acknowledgement policy:** **None**, **Optional** or **Required**.
+- **What the customer acknowledges** (when not **None**):
+  - **A note you write.** This is the earlier behaviour, in the **Acknowledgement message** field. If the note is left blank, the standard lock warning is used. The counter shows "N of 2,000 characters".
+  - **A policy from the policy centre.**
+  - **Both, the policy and a note.**
+- **Policy.** Choose from the published policies shown to customers (**Choose a policy**). Each is listed as "<title> (version N)". **Open the policy centre** opens it in a new tab. If none is published yet, the editor says "No customer-facing policy is published yet. Publish one in the policy centre first."
+- **How the customer signs:** **Tick a box** or **Type their full name**.
+- **Which version is accepted.** The customer always accepts the version that is published when they submit. Each acceptance is recorded in the policy acceptance log.
+- **On a phase that uses Next.** The acknowledgement is asked only on **Submit and lock** phases. The editor says: "The customer is asked to acknowledge only when a phase uses Submit and lock. This phase uses Next, so nothing is asked until you change Customer progression below."
+
+**Publishing checks.** A draft cannot be published while:
+- a phase asks for a policy but none is chosen (`STAGE_ACK_POLICY_REQUIRED`);
+- the chosen policy is no longer an active document for customers or everyone with a published portal version (`STAGE_ACK_POLICY_UNAVAILABLE`). The phase editor shows it as "<title> (not available)", with the error "This policy is no longer available to customers. Choose a published policy."
+
+**What the customer sees.** In **Review and accept** and in the submit dialog, the customer sees:
+- the policy title, version and effective date;
+- the full text in a scrollable region, with the link **Open in Policies & Agreements (opens in a new tab)**;
+- the note, when the phase uses both;
+- a checkbox for each item, and the name field when typed names are asked for.
+
+After submitting, the locked phase shows "You accepted <title>, version N on <date>" with **View receipt**.
+
+**When the policy is unavailable.**
+- **Required.** If the policy becomes unavailable on a required phase, the customer cannot submit and sees "This phase cannot be submitted right now. Our team has been told." An operational alert, "Policy for phase <phase> of workflow <name> is not available", is raised once per workflow version and phase. It has the source `stage_bundle` and the reason `PHASE_POLICY_UNAVAILABLE`. Restore the policy or make it customer-facing again, or change the workflow and publish a new version.
+- **Optional.** On an optional phase, the policy part is left out and the phase submits.
+
+**When the text changes.** If the policy is updated while the customer has the page open, their submission is refused with "The policy was updated. Please read the current text and accept again." The new text is shown and the tick is cleared, so they accept what they actually read.
+
+**Reopening a phase.** When a phase is reopened, the customer is asked again on the next submit. If the policy version has not changed, the existing acceptance is reused and no second record is created.
+
+**Where the evidence is.**
+- **Console phase panel.** The **Acknowledgement** block is marked **Recorded** or **Not yet given**. Its rows are **What was asked**, **Note**, **What was accepted**, **By**, **When**, **Policy version** and **Receipt** (**Open the acceptance receipt**).
+- **Order Acceptances tab.** Phase acceptances show "Phase: <name>" in the **Step** column.
+- **Policy acceptance log.** Phase acceptances have the source **Order phase** (filter and badge) and show "Phase: <name>" in the list. The **Acceptance evidence record** dialog has a **Phase** row, and the CSV export adds a `phase_name` column after `order_reference`. Each record holds:
+  - the policy version and a SHA-256 hash of the exact text shown;
+  - the signature mode, and the typed name (encrypted);
+  - the time and the source address (encrypted);
+  - the browser and the request ID.
+- **Policy page** (`/admin/policies/:documentId`). The **Used by workflow phases** card lists **Workflow**, **Phase**, **Mode** (**Required** or **Optional**) and **Version / status** ("Published v<N>", linking to the workflow's versions, or "Draft", linking to the draft). With none, it says "No workflow phases use this policy."
+- **Retiring or restricting a policy.** Policies cannot be moved to the trash or unpublished; published versions never change. **Retire policy** (or **Restore policy**) opens "Retire <title>?". That dialog, and **Policy settings** when you clear **Active** or set **Audience** to **Staff and admins**, show a **Used by published workflow phases** warning naming each workflow and phase: "Customers cannot submit required phases while this policy is unavailable."
+
+**Transfer.** Workflow export and import map a phase's policy in the same way as acceptance gates. Portable business archives keep a phase acknowledgement only as sealed history of the order. It is not displayed and not mapped to a policy on the receiving installation.
+
+Staff cannot accept on a customer's behalf. Only the order's owner can accept a phase policy; people the order is shared with cannot.
+
+#### Worked example (synthetic data)
+
+The project `Ice Queen`, ordered by the synthetic customer Zeus Greene (`RPCUS-A1B2CJJG5`), uses a workflow whose **Document review** phase ends with **Submit and lock**.
+
+1. In the policy centre, publish a customer-facing policy titled `Document Handling Policy`. Say it is at version 3.
+2. In **Workflows**, open a draft of the workflow. Go to **Phases** → **Document review** → **Customer submission acknowledgement**.
+3. Set **Acknowledgement policy** to **Required**, and **What the customer acknowledges** to **Both, the policy and a note**.
+4. Choose `Document Handling Policy` as the policy, and set **How the customer signs** to **Type their full name**.
+5. Write the note: `I confirm the uploaded documents are complete and current.`
+6. Publish the draft. Orders bound to the new version use the acknowledgement; older orders keep their version.
+7. Zeus Greene opens the order and reaches **Review and accept**. He sees the policy text, ticks "I have read and accept Document Handling Policy, version 3", ticks the note's checkbox, types `Zeus Greene` and submits.
+8. The locked phase shows "You accepted Document Handling Policy, version 3 on <date>".
+9. In the console, the order's **Acknowledgement** block shows **Recorded**, and its **Acceptances** tab shows "Phase: Document review". The policy acceptance log lists it with the source **Order phase**, the order reference and **Document review**.
+
+If the policy were updated to version 4 before Zeus submitted, his submission would be refused, version 4 would be shown, and he would accept version 4.
+
 ## Increment 09: Trash centre (draft)
 
 <!-- DRAFT by platform_engineer from INCREMENT_09_CONTRACT.md D2. Settings, states and job name confirmed by recovery_ops_engineer; storage copies by files_engineer. PENDING-OWNER audit_engineer, orders_engineer, identity_engineer: screen labels. -->

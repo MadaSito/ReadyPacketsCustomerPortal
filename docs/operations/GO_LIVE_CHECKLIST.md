@@ -221,6 +221,47 @@ In Stripe, open **each** configured endpoint and compare its subscribed events w
 | PUB-03 | Blocker | `/admin/workflows` → valid draft row → **Publish**.<br>Set **Change note (optional)** to `Go-live exercise`.<br>Click **Publish** and complete fresh MFA. | **Workflow published** names the version and default status. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | PUB-04 | Blocker | In isolated QA, publish with **Use for new orders (default workflow)** checked; place a new order. | New order uses that default version. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
+## Status colours
+
+Use a disposable synthetic status and workflow draft. Record the status key you create; retire it at the end.
+
+| ID | Priority | Where and what to do | Expected | Result / evidence / tester |
+| --- | --- | --- | --- | --- |
+| STC-01 | Blocker | `/admin/workflows` → **Statuses and colours**. | `/admin/workflows/statuses` opens; the intro explains in plain words what changes at once and what needs a new workflow version. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-02 | Blocker | **Add** a status with staff label `Go-live colour check`, customer label `In review`, any category, **Badge tone** Blue and **Badge colour** Teal. Save. | The status appears in the list with a teal badge, its icon and its label; the preview in the dialog matched. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-03 | Blocker | **Edit** that status: rename the staff label to `Go-live colour check 2` and change **Badge colour** to Purple. Save. Then **Move up** once. | Label, colour and order change; nothing else about the status changes. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-04 | Blocker | Open the colour picker with the keyboard only. | 13 options (**Automatic (from the tone)** and 12 named colours), each with a visible name; arrow keys move between them; focus is visible. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-05 | Blocker | Open a draft in the workflow designer → add the status to a phase with a transition → **Publish** (fresh MFA). | Publishes; the designer status form showed the picker with the hint "Leave on Automatic to follow the colour set on the Order statuses page" and a **Manage shared statuses** link. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-06 | Blocker | Move a synthetic order of that version into the status from `/admin/orders/:id`. Open the order as staff and as its customer. | Both show the customer or staff label and the purple badge with its icon. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-07 | Important | `/admin/orders` → filter by the new status. | The order is listed; the filter works as before. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-08 | Important | Open an order on an older workflow without phases (format 1 or 2) whose status has no colour of its own. On **Statuses and colours** set that status's **Badge colour** to Orange. | The order's badge turns orange without publishing a new workflow version. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-09 | Important | **Retire** the new status while a draft still uses it; then remove it from the draft, **Retire** again, then **Restore**. | First attempt refused with a reason; after removal it retires and restores; orders already in it keep it. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-10 | Important | Export the workflow from `/admin/workflows` and import the file as a new draft. | The imported draft keeps the status colour. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-11 | Important | Switch to dark theme and to Windows high contrast (forced colours) and view a coloured badge. | Text stays readable; in forced colours the badge has a visible border and uses system colours; the icon and label stay. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| STC-12 | Important | At 240 px and 390 px, open **Statuses and colours** and the **Add** dialog. | No sideways scrolling; the colour options wrap. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+
+## Policy acknowledgement on a phase
+
+Use a synthetic policy and a disposable workflow draft. Run the unavailable-policy check only on an isolated copy. Use Zeus Greene and project `Ice Queen`.
+
+| ID | Priority | Where and what to do | Expected | Result / evidence / tester |
+| --- | --- | --- | --- | --- |
+| PAK-01 | Blocker | In the policy centre, publish a customer-facing synthetic policy `Document Handling Policy`. Note its version. | The policy is published with a version number. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-02 | Blocker | `/admin/workflows` → draft → **Phases** → a **Submit and lock** phase → **Customer submission acknowledgement**. Set **Acknowledgement policy** **Required**, **What the customer acknowledges** **A policy from the policy centre**, choose the policy, **How the customer signs** **Tick a box**. | The editor shows the policy select with title and version, **Open the policy centre**, and the line about the published version and the policy acceptance log. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-03 | Blocker | Clear the policy choice and try **Publish**. | Publishing is refused; the phase shows that a policy is required. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-04 | Blocker | Choose the policy again and **Publish** (fresh MFA). As Zeus Greene, open an order on that version and reach **Review and accept**. | Title, version, effective date and full text are shown in a scrollable region with **Open in Policies & Agreements (opens in a new tab)**, and the checkbox "I have read and accept Document Handling Policy, version N". | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-05 | Blocker | Try **Submit** without ticking. | Submit is refused with a message at the checkbox, not a disabled button without a reason. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-06 | Blocker | Tick and **Submit**, confirm. | The phase is submitted and shows "You accepted Document Handling Policy, version N on <date>" with **View receipt**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-07 | Blocker | As staff: open the order → phase panel **Acknowledgement**, the **Acceptances** tab, and the policy acceptance log. | The block shows **Recorded** with the policy version and time; the tab shows "Phase: <name>"; the log shows source **Order phase** and "Phase: <name>"; the CSV export has it with `order_reference` and `phase_name`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-08 | Blocker | Repeat with **Both, the policy and a note**, a note of your own, and **Type their full name**. Submit as Zeus Greene, typing `Zeus Greene`. | Two checkboxes and the name field are asked; both are recorded. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-09 | Blocker | Open the phase as the customer, then publish a new version of the policy in another session, then submit. | The submission is refused; the new text is shown, the tick is cleared and focus moves to the message; accepting again records the new version. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-10 | Blocker | On an isolated copy: choose **Retire policy** on the chosen policy (the "Retire <title>?" dialog shows the **Used by published workflow phases** warning), confirm, then try to submit the required phase. | Customer sees "This phase cannot be submitted right now. Our team has been told."; one operational alert names the phase and workflow; nothing is submitted. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-11 | Important | Set the phase to **Optional** with the policy unavailable, and submit. | The phase submits without the policy part. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-12 | Important | Reopen the submitted phase from the console and let the customer submit again with the same policy version. | The customer is asked again; no second acceptance row for the same version. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-13 | Important | Open the policy page. | **Used by workflow phases** lists the workflow, phase, mode and "Published v<N>" or "Draft". | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-14 | Important | Try to accept the phase policy signed in as staff, then as a second synthetic customer the order is shared with. | Both refused; only the order's owner can accept. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| PAK-15 | Important | Repeat the customer steps at 240 px and 390 px, in light and dark, keyboard only. | No sideways scrolling; the policy region scrolls with the keyboard; every control has a visible label and focus. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+
 ## Files and audio
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
@@ -404,6 +445,8 @@ To verify that the MFA prompt actually appears, start each purge and retention c
 | Stripe live mode and live events | ___ | ___ | ___ | ___ |
 | Invoices and receipts | ___ | ___ | ___ | ___ |
 | Order workflow wizard and publishing | ___ | ___ | ___ | ___ |
+| Status colours | ___ | ___ | ___ | ___ |
+| Policy acknowledgement on a phase | ___ | ___ | ___ | ___ |
 | Files and audio | ___ | ___ | ___ | ___ |
 | Mail | ___ | ___ | ___ | ___ |
 | Trash, restore, and retention | ___ | ___ | ___ | ___ |

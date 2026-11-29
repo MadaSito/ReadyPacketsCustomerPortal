@@ -25,6 +25,7 @@ import { Maximize, Minus, Plus } from "lucide-react";
 import { createContext, useEffect, useCallback, useContext, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button, IconButton } from "../Button";
 import { cn } from "../cn";
+import { statusColorAccentBarClass, toStatusColor } from "../statusColor";
 import { arrangeFlow, FLOW_GRID, FLOW_HEIGHTS, snap, type FlowCanvasProps, type FlowEdge, type FlowNode, type FlowSelection, type FlowTone } from "./types";
 
 type RpNode = Node<{ node: FlowNode }, "rp">;
@@ -66,6 +67,7 @@ function NodeCard({ id, data, selected }: NodeProps<RpNode>) {
       <button
         type="button"
         data-flow-node={id}
+        data-flow-status-color={toStatusColor(node.statusColor) ?? "auto"}
         aria-pressed={selected ? "true" : "false"}
         aria-describedby={api.helpId}
         onClick={() => api.select({ type: "node", id })}
@@ -73,7 +75,7 @@ function NodeCard({ id, data, selected }: NodeProps<RpNode>) {
         onFocus={(event) => api.reveal(event.currentTarget)}
         className={cn(
           "flex w-52 min-w-0 flex-col items-start gap-0.5 rounded-[var(--radius-card)] border border-l-4 border-line bg-surface px-3 py-2 text-left shadow-[var(--shadow-card)]",
-          toneBar[node.tone ?? "neutral"],
+          statusColorAccentBarClass(node.statusColor) ?? toneBar[node.tone ?? "neutral"],
           selected && "ring-2 ring-action ring-offset-2 ring-offset-surface",
           connecting && "outline-2 outline-offset-4 outline-dashed outline-action",
         )}

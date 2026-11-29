@@ -6,6 +6,8 @@ import { openPackage } from "../src/reader.js";
 import { createPackageWriter } from "../src/writer.js";
 import { RECORD_TYPE_ORDER } from "../src/contract/records.js";
 import { PortableError } from "../src/errors.js";
+import { resolveLimits } from "../src/limits.js";
+import { checkRecord } from "../src/validate.js";
 import { FAST_KDF, ID, OBJECT_BYTES, OBJECT_SHA, PASS, T, cleanup, decryptToZip, sampleRecords, seededRandom, tmpDir, writeSample } from "./fixtures.js";
 
 let dir: string;
@@ -21,6 +23,44 @@ async function collect<T>(it: AsyncIterable<T>): Promise<T[]> {
 }
 
 describe("portable v3 round trip", () => {
+  it("preserves optional phase acknowledgements as source metadata and refuses unknown values at their fields", async () => {
+    const phase = {
+      stageKey: "review",
+      source: "both",
+      acceptedAt: T,
+      policy: { documentPublicId: ID.policy, title: "Synthetic policy", versionNumber: 2, acceptancePublicId: ID.accept },
+    } as const;
+    const phaseAcknowledgements = [phase, { source: "message", acceptedAt: T, stageKey: "delivery" } as const];
+    const file = path.join(dir, "phase-ack.rpkg");
+    const writer = await createPackageWriter({
+      output: file, passphrase: PASS, kdf: FAST_KDF,
+      manifest: { sourceSystem: { pseudonym: "rp-src-test" }, sourceRelease: null, scope: { profile: "custom", description: "Phase evidence fixture" } },
+    });
+    for (const [type, record] of sampleRecords()) {
+      if (type === "orders") {
+        await writer.addRecord(type, { ...record, phaseAcknowledgements });
+        expect(checkRecord(type, { ...record, phaseAcknowledgements: [{ ...phase, source: "custom" }] }, false, resolveLimits()))
+          .toMatchObject({ ok: false, issue: { path: "/phaseAcknowledgements/0/source" } });
+        expect(checkRecord(type, { ...record, phaseAcknowledgements: [phase, phase] }, false, resolveLimits()))
+          .toMatchObject({ ok: false, issue: { path: "/phaseAcknowledgements/1/stageKey" } });
+      } else if (type === "policy-acceptances") {
+        await writer.addRecord(type, { ...record, stageKey: phase.stageKey });
+        expect(checkRecord(type, { ...record, stageKey: "Invalid key" }, false, resolveLimits()))
+          .toMatchObject({ ok: false, issue: { path: "/stageKey" } });
+      } else await writer.addRecord(type, record as never);
+    }
+    await writer.addObject({ source: OBJECT_BYTES, expectedSha256: OBJECT_SHA });
+    await writer.finalize();
+    const pkg = await openPackage({ input: file, passphrase: PASS });
+    try {
+      expect((await pkg.verify()).issues).toEqual([]);
+      expect(await collect(pkg.records("orders"))).toMatchObject([{ phaseAcknowledgements }]);
+      expect(await collect(pkg.records("policy-acceptances"))).toMatchObject([{ stageKey: phase.stageKey }]);
+    } finally {
+      await pkg.close();
+    }
+  });
+
   it("writes, verifies and reads every record type and object", async () => {
     const { file, result } = await writeSample(dir);
     expect(result.manifest.records.map((r) => r.type)).toEqual(RECORD_TYPE_ORDER.filter((t) => sampleRecords().some(([x]) => x === t)));

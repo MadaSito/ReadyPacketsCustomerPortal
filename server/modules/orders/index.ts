@@ -39,7 +39,7 @@ import { createGatesService, type OrderGatesService } from "./gates.js";
 import { createAgreementGateService, type AgreementGateService } from "./agreementGate.js";
 export type { AgreementRequirement } from "./gates.js";
 export { AGREEMENT_GATE_KEY } from "./gates.js";
-export type { AcceptanceGate, OrderGateAction, OrderGateContext, OrderGatePoint, OrderGateProvider, OrderGatesService } from "./gates.js";
+export type { AcceptanceGate, OrderGateAction, OrderGateContext, OrderGatePhase, OrderGatePoint, OrderGateProvider, OrderGatesService, PhaseAcceptanceInput, PhaseAcceptanceReceipt, PhaseAcceptanceResult, PhasePolicyInfo } from "./gates.js";
 import { createFolderRouting, type OrderFileFolderRouting } from "./folders.js";
 export type { OrderFileFolderRouting } from "./folders.js";
 import type { OrderPaymentSummaryProvider } from "./orderService.js";
@@ -48,6 +48,8 @@ import { readSetting, writeSetting } from "../platform/index.js";
 import { ORDER_AGREEMENT_GATE, ORDER_WORKFLOW_RULES_ENABLED, ORDER_WORKFLOW_TRANSFER_ENABLED, parseAgreementGate } from "./settings.js";
 import { createWorkflowTransferService, type WorkflowTransferService } from "./workflowTransferService.js";
 export type { TransferApplyInput, TransferApplyResult, TransferPreview, TransferSelection, TransferStatus } from "./workflowTransferService.js";
+import { listWorkflowPhasePolicyUsages, resolveWorkflowStageLabels, type WorkflowPhasePolicyUsage } from "./phasePolicyUsage.js";
+export type { WorkflowPhasePolicyUsage } from "./phasePolicyUsage.js";
 import { createOrderStatusCatalogService, type OrderStatusCatalogService } from "./statusCatalog.js";
 export type { AttentionCountsView, OrderStatusCatalogService } from "./statusCatalog.js";
 import { createStageRuntime } from "./stageRuntime.js";
@@ -139,6 +141,10 @@ export interface OrdersModule extends ModuleLifecycle {
   agreementGate: AgreementGateService;
   /** Increment 07 (D2): admin-managed order status catalogue (`orders.statusCatalog.*`). */
   statusCatalog: OrderStatusCatalogService;
+  /** Increment 10 (D2, compliance port): workflow phases (current published versions and drafts) that use a policy-centre document. */
+  listWorkflowPhasePolicyUsages(policyPublicId: string, tx?: DbOrTx): Promise<WorkflowPhasePolicyUsage[]>;
+  /** Increment 10 (D2, compliance port): staff phase labels keyed by pinned workflow version id, then stage key. */
+  resolveWorkflowStageLabels(workflowVersionIds: readonly number[], tx?: DbOrTx): Promise<Map<number, Map<string, string>>>;
   /** Increment 07 (D1/D3/D8): `orders.stages.*` and the stage ports (resolveStageForUpload, listForOrder, ...). */
   stages: ReturnType<typeof createStagesService>;
   /** Increment 07 (D9): payment state writes (compliance calls these in its own tx). */
@@ -168,6 +174,11 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     actorCheck,
     rulesEnabled: (tx) => readSetting(deps.settings, ORDER_WORKFLOW_RULES_ENABLED, tx),
     checkStageTargets: (stages, tx) => checkStageTargets(deps.services, stages, tx),
+    // Called only after wiring (gates is created just below).
+    phasePolicyAvailable: async (policyPublicId, db) => {
+      const info = await gates.phasePolicy({ tx: db, policyPublicId });
+      return info === null ? null : info.available;
+    },
   });
   const gates = createGatesService({
     db: deps.db,
@@ -193,6 +204,11 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     gates,
     orders,
     runtime: stageRuntime,
+    opsAlert: async (alert) => {
+      const opsAlerts = (deps.services as Partial<Services>).opsAlerts;
+      if (typeof opsAlerts?.emit !== "function") return;
+      await opsAlerts.emit({ source: "stage_bundle", severity: "warning", dedupKey: alert.dedupKey, code: alert.code, title: alert.title, orderPublicId: alert.orderPublicId });
+    },
   });
   const payments = createOrderPaymentsPort({ clock: deps.clock, audit: deps.audit, logger: deps.logger, workflows, orders, runtime: stageRuntime });
   const phaseWork = createPhaseWorkServices({
@@ -299,6 +315,8 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     workflowTransfer,
     agreementGate,
     statusCatalog,
+    listWorkflowPhasePolicyUsages: (policyPublicId, tx) => listWorkflowPhasePolicyUsages(tx ?? deps.db, policyPublicId),
+    resolveWorkflowStageLabels: (workflowVersionIds, tx) => resolveWorkflowStageLabels(tx ?? deps.db, workflowVersionIds),
     stages,
     payments,
     phaseWork,

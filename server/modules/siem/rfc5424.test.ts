@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ORDER_STATUS_COLORS } from "../../../shared/orderStatusCatalog.js";
 import {
   EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS,
   EXTERNAL_HEX_DIGEST_ATTRIBUTE_KEYS,
@@ -869,5 +870,285 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(wireText).not.toContain("Zeus Greene");
     expect(wireText).not.toContain("RPCUS-A1B2CJJG5");
     expect(wireText).not.toContain("DELETE 4");
+  });
+
+  it("maps Increment 10 status colours, phase policy acceptance, phase submission, and unavailable-policy alerts while withholding personal data", () => {
+    const acceptanceEntry = findSiemCatalogueEntry("order.acceptance.recorded");
+    expect(acceptanceEntry).not.toBeNull();
+    expect(acceptanceEntry!.category).toBe("business");
+    expect(acceptanceEntry!.resourceType).toBe("order");
+    expect(acceptanceEntry!.forwardable).toBe(true);
+    expect(acceptanceEntry!.increment).toBe("10");
+    expect(acceptanceEntry!.forwardedAttributes).toEqual(
+      expect.arrayContaining([
+        "gate_key",
+        "stage_key",
+        "policy_version",
+        "text_sha256",
+        "signature_mode",
+        "signature_match",
+        "access",
+      ]),
+    );
+    expect(acceptanceEntry!.withheldLocalKeys).toEqual(
+      expect.arrayContaining([
+        "acceptance_public_id",
+        "policy_public_id",
+        "order_public_id",
+        "typed_name",
+        "signer_name",
+        "policy_text",
+        "policy_title",
+        "source_address",
+        "user_agent",
+      ]),
+    );
+
+    const statusCatalogEntry = findSiemCatalogueEntry("order.status_catalog.updated");
+    expect(statusCatalogEntry).not.toBeNull();
+    expect(statusCatalogEntry!.forwardedAttributes).toContain("color");
+    expect(statusCatalogEntry!.withheldLocalKeys).toEqual(
+      expect.arrayContaining(["label", "staff_label", "customer_label"]),
+    );
+
+    const stageSubmittedEntry = findSiemCatalogueEntry("order.stage.submitted");
+    expect(stageSubmittedEntry).not.toBeNull();
+    expect(stageSubmittedEntry!.forwardedAttributes).toEqual(
+      expect.arrayContaining(["ack_source", "policy_version", "acknowledged", "review_needed", "moved_to"]),
+    );
+    expect(stageSubmittedEntry!.withheldLocalKeys).toEqual(
+      expect.arrayContaining([
+        "order_public_id",
+        "policy_public_id",
+        "acceptance_public_id",
+        "typed_name",
+        "policy_text",
+        "ack_message",
+      ]),
+    );
+
+    // D1: every named palette colour plus "none" forwards; non-palette/hex values and labels drop.
+    for (const paletteColor of [...ORDER_STATUS_COLORS, "none"] as const) {
+      const projected = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "admin",
+          severity_text: "INFO",
+          event_name: "order.status_catalog.created",
+          action: "create",
+          outcome: "completed",
+          resource_type: "order_status",
+        }),
+        attributes: {
+          status_key: "ice_queen_check",
+          status_category: "working",
+          status_tone: "info",
+          color: paletteColor,
+          status_attention: "staff_review",
+          version: 2,
+          label: "Ice Queen Staff Check",
+          staff_label: "Ice Queen Staff Check",
+          customer_label: "In Review for Zeus Greene",
+        },
+      });
+      expect(projected.attributes).toEqual({
+        status_key: "ice_queen_check",
+        status_category: "working",
+        status_tone: "info",
+        color: paletteColor,
+        status_attention: "staff_review",
+        version: 2,
+      });
+      expect(projected.dropped_attributes).toBe(3);
+    }
+
+    for (const invalidColor of ["#3b82f6", "crimson", "rgb(0,0,0)"]) {
+      const rejectedColor = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "admin",
+          event_name: "order.status_catalog.updated",
+          resource_type: "order_status",
+        }),
+        attributes: {
+          status_key: "ice_queen_check",
+          color: invalidColor,
+        },
+      });
+      expect(rejectedColor.attributes).toEqual({ status_key: "ice_queen_check" });
+      expect(rejectedColor.dropped_attributes).toBe(1);
+    }
+
+    // D2.2 / D2.6: order.acceptance.recorded (including max-length 48-char stage_key -> 54-char gate_key).
+    const maxStageKey = `intake_${"a".repeat(41)}`;
+    expect(maxStageKey.length).toBe(48);
+    const sha = "a".repeat(64);
+    const acceptanceProjected = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        severity_text: "INFO",
+        event_name: "order.acceptance.recorded",
+        action: "accept",
+        outcome: "completed",
+        resource_type: "order",
+      }),
+      attributes: {
+        acceptance_public_id: "01JEACCEPT0000000000000001",
+        policy_public_id: "01JEPOLICY0000000000000001",
+        order_public_id: "01JEORDER00000000000000001",
+        gate_key: `phase:${maxStageKey}`,
+        stage_key: maxStageKey,
+        policy_version: 4,
+        text_sha256: sha,
+        signature_mode: "typed_name",
+        signature_match: "exact",
+        access: "owner",
+        typed_name: "Zeus Greene",
+        signer_name: "Zeus Greene",
+        policy_title: "Ice Queen Phase Policy",
+        policy_text: "Full policy text signed by Zeus Greene (RPCUS-A1B2CJJG5).",
+        source_address: "203.0.113.42",
+        user_agent: "ReadyPacketsTestBrowser/1.0",
+      },
+    });
+    expect(acceptanceProjected.attributes).toEqual({
+      gate_key: `phase:${maxStageKey}`,
+      stage_key: maxStageKey,
+      policy_version: 4,
+      text_sha256: sha,
+      signature_mode: "typed_name",
+      signature_match: "exact",
+      access: "owner",
+    });
+    expect(acceptanceProjected.dropped_attributes).toBe(9);
+
+    // D2.3 / D2.6: order.stage.submitted with policy + note ("both") and with note-only ("none" sentinels).
+    const submittedBoth = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        severity_text: "INFO",
+        event_name: "order.stage.submitted",
+        action: "update",
+        outcome: "completed",
+        resource_type: "order",
+      }),
+      attributes: {
+        stage_key: "intake_review",
+        ack_policy: "required",
+        acknowledged: true,
+        ack_source: "both",
+        ack_text_hash: sha,
+        policy_public_id: "01JEPOLICY0000000000000001",
+        policy_version: 4,
+        acceptance_public_id: "01JEACCEPT0000000000000001",
+        review_needed: true,
+        moved_to: "ice_queen_check",
+        progress_percent: 60,
+        order_public_id: "01JEORDER00000000000000001",
+        typed_name: "Zeus Greene",
+        policy_text: "Policy body for Ice Queen.",
+        ack_message: "Zeus Greene confirms phase documents are complete.",
+      },
+    });
+    expect(submittedBoth.attributes).toEqual({
+      stage_key: "intake_review",
+      ack_policy: "required",
+      acknowledged: true,
+      ack_source: "both",
+      ack_text_hash: sha,
+      policy_version: 4,
+      review_needed: true,
+      moved_to: "ice_queen_check",
+      progress_percent: 60,
+    });
+    expect(submittedBoth.dropped_attributes).toBe(6);
+
+    const submittedNoteOnly = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        severity_text: "INFO",
+        event_name: "order.stage.submitted",
+        action: "update",
+        outcome: "completed",
+        resource_type: "order",
+      }),
+      attributes: {
+        stage_key: "intake_review",
+        ack_policy: "required",
+        acknowledged: true,
+        ack_source: "message",
+        policy_public_id: "none",
+        policy_version: "none",
+        acceptance_public_id: "none",
+        review_needed: false,
+        moved_to: "none",
+        progress_percent: 40,
+      },
+    });
+    expect(submittedNoteOnly.attributes).toEqual({
+      stage_key: "intake_review",
+      ack_policy: "required",
+      acknowledged: true,
+      ack_source: "message",
+      policy_version: "none",
+      review_needed: false,
+      moved_to: "none",
+      progress_percent: 40,
+    });
+    expect(submittedNoteOnly.dropped_attributes).toBe(2);
+
+    const invalidStringPolicyVersion = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "order.stage.submitted",
+        resource_type: "order",
+      }),
+      attributes: {
+        stage_key: "intake_review",
+        policy_version: "v4_ice_queen",
+      },
+    });
+    expect(invalidStringPolicyVersion.attributes).toEqual({ stage_key: "intake_review" });
+    expect(invalidStringPolicyVersion.dropped_attributes).toBe(1);
+
+    // D2.3: unavailable required phase policy operational alert (PHASE_POLICY_UNAVAILABLE).
+    const unavailablePolicyAlert = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        severity_text: "WARN",
+        event_name: "ops.alert.opened",
+        action: "create",
+        outcome: "completed",
+        reason_code: "PHASE_POLICY_UNAVAILABLE",
+        resource_type: "operational_alert",
+      }),
+      attributes: {
+        alert_source: "stage_bundle",
+        alert_severity: "warning",
+        alert_public_id: "01JEOPSALERT00000000000001",
+        order_public_id: "01JEORDER00000000000000001",
+        dedup_key: "phase_policy:42:intake_review",
+        title: "Policy for phase Intake Review of workflow Ice Queen is not available",
+        text: "Customer Zeus Greene (RPCUS-A1B2CJJG5) opened an unavailable policy phase.",
+      },
+    });
+    expect(unavailablePolicyAlert.reason_code).toBe("PHASE_POLICY_UNAVAILABLE");
+    expect(unavailablePolicyAlert.attributes).toEqual({
+      alert_source: "stage_bundle",
+      alert_severity: "warning",
+    });
+    expect(unavailablePolicyAlert.dropped_attributes).toBe(5);
+
+    const wireFormats = [
+      formatRfc5424Message(acceptanceProjected).text,
+      formatJsonlRecord(submittedBoth).toString("utf8"),
+      formatCefSyslogFrame(unavailablePolicyAlert).cefText,
+      formatOtlpLogsPayload([acceptanceProjected, submittedBoth, unavailablePolicyAlert]).toString("utf8"),
+    ].join("\n");
+    expect(wireFormats).not.toContain("Zeus Greene");
+    expect(wireFormats).not.toContain("RPCUS-A1B2CJJG5");
+    expect(wireFormats).not.toContain("Ice Queen");
+    expect(wireFormats).not.toContain("01JEACCEPT0000000000000001");
+    expect(wireFormats).not.toContain("01JEPOLICY0000000000000001");
+    expect(wireFormats).not.toContain("01JEORDER00000000000000001");
+    expect(wireFormats).not.toContain("203.0.113.42");
   });
 });

@@ -11,6 +11,7 @@ type In = inferRouterInputs<AppRouter>["compliance"];
 export type PolicyDocumentSummary = Out["policies"]["admin"]["listDocuments"][number];
 export type PolicyDocumentDetail = Out["policies"]["admin"]["getDocument"];
 export type PolicyVersion = PolicyDocumentDetail["versions"][number];
+export type PolicyWorkflowPhaseUsage = PolicyDocumentDetail["usedByWorkflowPhases"][number];
 export type PolicyAcceptance = Out["policies"]["admin"]["listAcceptances"]["items"][number];
 export type PolicyAudience = PolicyDocumentSummary["audience"];
 export type PolicyFormat = PolicyVersion["contentFormat"];

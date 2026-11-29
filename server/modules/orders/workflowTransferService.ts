@@ -345,8 +345,8 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
         const workflows = [...sources.values()]
           .sort((a, b) => (a.key < b.key ? -1 : 1))
           .map((source) => {
-            const { acceptanceGates, ...rest } = source.definition;
-            const gates = (acceptanceGates ?? []).map(({ policyPublicId, ...gate }) => {
+            const { acceptanceGates, stages, ...rest } = source.definition;
+            const refFor = (policyPublicId: string) => {
               let ref = refOf.get(policyPublicId);
               if (!ref) {
                 ref = `policy_${refOf.size + 1}`;
@@ -358,9 +358,23 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
                     : { ref, slug: "", title: "Policy not published on the source installation", audience: "customer" },
                 );
               }
-              return { ...gate, policyRef: ref };
+              return ref;
+            };
+            const gates = (acceptanceGates ?? []).map(({ policyPublicId, ...gate }) => ({ ...gate, policyRef: refFor(policyPublicId) }));
+            // Increment 10 (D2.7): a phase policy travels as a package reference, never as a local id.
+            const portableStages = stages?.map((stage: unknown) => {
+              if (typeof stage !== "object" || stage === null) return stage;
+              const record = stage as Record<string, unknown>;
+              const acknowledgement = record.acknowledgement;
+              if (typeof acknowledgement !== "object" || acknowledgement === null) return stage;
+              const { policyPublicId, ...ack } = acknowledgement as Record<string, unknown>;
+              // A local id never leaves the installation, even from a malformed draft: only a reference is written.
+              if (!Object.hasOwn(acknowledgement, "policyPublicId")) return stage;
+              return { ...record, acknowledgement: typeof policyPublicId === "string" ? { ...ack, policyRef: refFor(policyPublicId) } : ack };
             });
-            const definition: PackageDefinition = { ...rest, ...(gates.length ? { acceptanceGates: gates } : {}) };
+            const definition: PackageDefinition = {
+              ...rest, ...(portableStages ? { stages: portableStages } : {}), ...(gates.length ? { acceptanceGates: gates } : {}),
+            };
             return { key: source.key, name: source.name, description: null, unpublished: source.unpublished, definition, layout: source.layout };
           });
         const references = { policies };

@@ -3,8 +3,9 @@
  * Import NEVER trusts archive-supplied identity: the target owner comes from the portable mapping and is
  * re-validated here; target public ids are freshly generated; no workflow, notification or mail is replayed.
  */
-import { and, asc, eq, gt, inArray, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { MAX_STAGES } from "../../../shared/workflowStages.js";
 import { conflict, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, SettingsStore, Tx } from "../../core/types.js";
@@ -19,6 +20,7 @@ import {
   orderNotes,
   orderReferences,
   orders,
+  orderStageProgress,
   orderStatusHistory,
   orderWorkflows,
   orderWorkflowVersions,
@@ -314,6 +316,32 @@ export function createPortableHooks(deps: PortableDeps) {
       const page = rows.slice(0, limit);
       const ids = page.map((r) => r.order.id);
       if (ids.length === 0) return { items: [], nextAfter: null };
+      const acknowledgements = new Map<number, NonNullable<PortableOrder["phaseAcknowledgements"]>>();
+      if (selection.includePhaseAcknowledgements) {
+        const phaseLimit = ids.length * MAX_STAGES;
+        const progress = await tx.select({
+          orderId: orderStageProgress.orderId,
+          stageKey: orderStageProgress.stageKey,
+          ackAt: orderStageProgress.ackAt,
+          ackSource: orderStageProgress.ackSource,
+          noteAccepted: sql<number>`${orderStageProgress.ackTextSha256} IS NOT NULL`,
+          ackPolicyAcceptancePublicId: orderStageProgress.ackPolicyAcceptancePublicId,
+          ackPolicyVersion: orderStageProgress.ackPolicyVersion,
+        }).from(orderStageProgress).innerJoin(orders, and(
+          eq(orders.id, orderStageProgress.orderId), eq(orders.workflowVersionId, orderStageProgress.workflowVersionId),
+        )).where(and(
+          inArray(orders.id, ids), isNull(orders.purgedAt), isNull(orders.purgeStartedAt),
+          isNotNull(orderStageProgress.ackSource), isNotNull(orderStageProgress.ackAt),
+        )).orderBy(asc(orderStageProgress.orderId), asc(orderStageProgress.stageKey)).limit(phaseLimit + 1);
+        if (progress.length > phaseLimit) throw validation("PORTABLE_EXPORT_LIMIT", "The selected orders have too many phase acknowledgements.");
+        for (const { orderId, ackSource, noteAccepted, ...row } of progress) {
+          if (ackSource === null) continue;
+          const items = acknowledgements.get(orderId) ?? [];
+          items.push({ ...row, ackSource, noteAccepted: Boolean(noteAccepted) });
+          if (items.length > MAX_STAGES) throw validation("PORTABLE_SOURCE_PHASE_INVALID", "An order has too many phase acknowledgements.");
+          acknowledgements.set(orderId, items);
+        }
+      }
       const rootIds = [...new Set(page.map((r) => r.order.groupRootOrderId).filter((v): v is number => v !== null))];
       const rootPublicIds = new Map(
         rootIds.length ? (await tx.select({ id: orders.id, publicId: orders.publicId }).from(orders).where(inArray(orders.id, rootIds))).map((r) => [r.id, r.publicId] as const) : [],
@@ -343,6 +371,10 @@ export function createPortableHooks(deps: PortableDeps) {
           projectName: order.projectName,
           statusKey: order.statusKey,
           workflowKey,
+          ...(selection.includePhaseAcknowledgements ? {
+            workflowVersionId: order.workflowVersionId,
+            phaseAcknowledgements: acknowledgements.get(order.id) ?? [],
+          } : {}),
           lockState: order.lockState,
           subtotalMinor: order.subtotalMinor,
           discountMinor: order.discountMinor,

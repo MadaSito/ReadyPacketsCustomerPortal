@@ -7,7 +7,6 @@ import { ArrowRightLeft, Bell, ClipboardCheck, Download, FileAudio, FileText, In
 import { useId, useState, type ReactNode } from "react";
 import {
   MAX_STAGE_STATUSES,
-  STAGE_ACK_MESSAGE_MAX,
   STAGE_MARKDOWN_MAX,
   STAGE_WEIGHT_MAX,
   type StageActionKey,
@@ -17,10 +16,12 @@ import {
 } from "@shared/workflowStages";
 import { SafePolicyText } from "@/lib/agreementGate/SafePolicyText";
 import { Badge } from "../Badge";
+import { WorkflowStatusBadge } from "../StatusColor";
+import { AcknowledgementSection } from "./AcknowledgementSection";
 import { Callout } from "../Feedback";
 import { Checkbox, Field, Input, Select, Textarea } from "../Field";
 import { cn } from "../cn";
-import { MB, bytesToMb, configuredActionCount, fieldError, parseLimit, subErrors, type PhaseStatusOption } from "./model";
+import { MB, bytesToMb, configuredActionCount, fieldError, parseLimit, subErrors, type PhaseAckPolicyData, type PhaseStatusOption } from "./model";
 import type { PhaseActionsSlotValue, PhaseSlotContext, PhaseSlotProps } from "./slotTypes";
 
 export type PhaseSlotName = "actions" | "webhook" | "fileSync";
@@ -49,6 +50,8 @@ export interface PhaseFormProps {
   slots?: PhaseSlotRenderer;
   /** Unique per form instance (canvas card id). */
   idPrefix: string;
+  /** Published policies for the acknowledgement select; absent = read from compliance.policies.listPublished. */
+  ackPolicies?: PhaseAckPolicyData;
 }
 
 const CUSTOMER_ACTIONS: { key: StageActionKey; label: string; description: string; icon: LucideIcon }[] = [
@@ -146,7 +149,7 @@ function LimitField({ id, label, unit, placeholder, value, onChange, disabled, e
   );
 }
 
-export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses, workflowStatusKeys, errors, disabled = false, headingLevel = 4, keyWarning, slots, idPrefix }: PhaseFormProps) {
+export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses, workflowStatusKeys, errors, disabled = false, headingLevel = 4, keyWarning, slots, idPrefix, ackPolicies }: PhaseFormProps) {
   const uid = useId().replace(/:/g, "");
   const id = (part: string) => `${idPrefix}-${part}-${uid}`;
   const set = <K extends keyof WorkflowStage>(field: K, value: WorkflowStage[K]) => onChange({ ...stage, [field]: value });
@@ -181,7 +184,6 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
     onChange(copy);
   };
 
-  const ackPolicy = stage.acknowledgement.policy;
   const statusError = fieldError(errors, "statusKeys");
 
   return (
@@ -227,7 +229,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                 id={id(`status-${option.key}`)}
                 checked={checked}
                 disabled={disabled || (!checked && (Boolean(takenBy) || stage.statusKeys.length >= MAX_STAGE_STATUSES))}
-                label={option.label}
+                label={option.tone || option.color ? <WorkflowStatusBadge label={option.label} tone={option.tone ?? "neutral"} color={option.color} className="whitespace-normal [&>span]:whitespace-normal [&>span]:[overflow-wrap:anywhere]" /> : option.label}
                 description={takenBy ? `Used by phase: ${takenBy}` : option.retired ? "Retired" : undefined}
                 onCheckedChange={(on) => set("statusKeys", on
                   ? workflowStatusKeys.length
@@ -279,22 +281,8 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       </Region>
 
       <Region id={id("ack")} headingLevel={headingLevel} title="Customer submission acknowledgement" description="Whether a customer must acknowledge before submitting this phase, may acknowledge, or submits without a prompt.">
-        <div className="grid min-w-0 gap-3">
-          <Field id={id("ack-policy")} label="Acknowledgement policy" error={errors["acknowledgement.policy"]}>
-            <Select value={ackPolicy} disabled={disabled}
-              onChange={(event) => set("acknowledgement", { ...stage.acknowledgement, policy: event.currentTarget.value as WorkflowStage["acknowledgement"]["policy"] })}
-              options={[{ value: "required", label: "Required acknowledgement" }, { value: "optional", label: "Optional acknowledgement" }, { value: "none", label: "No acknowledgement" }]} />
-          </Field>
-          {ackPolicy !== "none" ? (
-            <Field id={id("ack-message")} label="Acknowledgement message" hint={`Optional, plain text, up to ${STAGE_ACK_MESSAGE_MAX} characters. When blank, the portal uses its standard lock warning.`} error={errors["acknowledgement.message"]}>
-              <Textarea rows={3} maxLength={STAGE_ACK_MESSAGE_MAX} value={stage.acknowledgement.message ?? ""} disabled={disabled}
-                onChange={(event) => {
-                  const message = event.currentTarget.value;
-                  set("acknowledgement", message ? { ...stage.acknowledgement, message } : { policy: stage.acknowledgement.policy });
-                }} />
-            </Field>
-          ) : null}
-        </div>
+        <AcknowledgementSection value={stage.acknowledgement} onChange={(next) => set("acknowledgement", next)} errors={subErrors(errors, "acknowledgement")}
+          disabled={disabled} progression={stage.progression} id={id} policies={ackPolicies} />
       </Region>
 
       <Region id={id("content")} headingLevel={headingLevel} tone="accent" title="Customer instructions and progression" description="Optionally show one message in this phase, then choose whether the customer continues with Next or with Submit and lock.">

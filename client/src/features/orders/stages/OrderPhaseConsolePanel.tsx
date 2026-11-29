@@ -6,6 +6,7 @@ import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Badge, Button, Callout, Card, Checkbox, DateTime, Dialog, Field, OrderProgress, Select, Skeleton, Textarea, useStepUp, useToast, type OrderProgressStage } from "@/ui";
 import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
 import { AdminPhaseChecklist, StaffPhaseQuestions } from "./PhaseConsoleWork";
+import { PhaseAcknowledgementBlock } from "./PhaseAcknowledgementBlock";
 
 type Workspace = inferRouterOutputs<AppRouter>["orders"]["stages"]["workspace"];
 type Phase = Workspace["stages"][number];
@@ -185,6 +186,7 @@ function PhaseContent({ phase, workspace, renderActions, retainPhase }: {
           {phase.canReopen ? <Button variant="secondary" onClick={() => open("reopen")}>Reopen phase</Button> : null}
         </div> : null}
       </div>
+      <PhaseAcknowledgementBlock phase={phase} />
       {phase.actions.answerQuestions ? <StaffPhaseQuestions orderId={orderId} stageKey={stageKey} /> : null}
       {phase.adminTasks?.length ? <AdminPhaseChecklist orderId={orderId} stageKey={stageKey} /> : null}
       {actions}

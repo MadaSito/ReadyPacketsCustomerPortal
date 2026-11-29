@@ -317,6 +317,7 @@ function probes(): Record<string, Probe> {
       kind: "mutation", input: () => ({ versionPublicId: o.staffPolicyVersionId, contentHash: o.staffPolicyHash }),
     },
     "compliance.acceptance.forOrder": { kind: "query", input: () => ({ orderId: o.orderId }) },
+    "compliance.acceptance.forPhase": { kind: "query", input: phaseRef },
     "compliance.acceptance.accept": {
       kind: "mutation", input: () => ({ orderId: o.orderId, gateKey, policyVersionId: o.policyVersionId, textSha256: o.policyHash }),
     },

@@ -5,6 +5,40 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 10
+
+Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engineering/INCREMENT_10_CONTRACT.md).
+- **Database migration** `0010_increment_10` (final at `c638093`), additive only: 3 statements adding 5 nullable columns, no new tables or indexes. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-10-and-migration-0010).
+- **PR and merge commit:** (filled at merge).
+- **Verification:** checked in the lead's QA on 2026-11-28 and 2026-11-29. What was and was not verified is recorded in [STATUS.md](docs/application-context/STATUS.md#verification-for-increment-10). Security review: [INCREMENT_10_SECURITY_REVIEW.md](docs/verification/INCREMENT_10_SECURITY_REVIEW.md).
+
+### Added
+
+- **Status colours** (D1). Each order status can have a **Badge colour**: one of 12 named colours (slate, blue, indigo, purple, pink, red, orange, amber, lime, green, teal, brown), or **Automatic**, which follows the tone.
+  - **Where to set it.** Set it on **Workflows → Statuses and colours** (`/admin/workflows/statuses`), or for one workflow in the designer.
+  - **Which colour applies.** An order shows its workflow version's own colour for the status. Without one, it shows the shared status colour, so older workflows without phases pick it up too.
+  - **Where it appears.** The colour appears on every status badge in the customer portal and the console, in API v1 (`status.tone` and `status.color`), in workflow export and import, and in portable transfer.
+  - **Audit.** Status catalogue audit events record the colour.
+  - **Transfer.** Workflow exports use format 4 only when a colour or phase policy is used; older installations refuse format 4 files. Portable business archives carry no shared status colour.
+- **Policy acknowledgement on a phase** (D2). A **Submit and lock** phase can ask the customer to accept a note, a policy from the policy centre, or both, by ticking a box or typing their full name.
+  - **Which version.** The customer always accepts the version published at the moment of submission. The acceptance is recorded as policy acceptance evidence with the source **Order phase**.
+  - **Where it appears.** It is shown in the console's phase panel and Acceptances tab, and in the policy acceptance log and its CSV export.
+  - **Policy page.** It lists **Used by workflow phases** and warns before a policy that a published workflow needs is retired or hidden from customers. The acceptance log CSV adds `phase_name`.
+  - **Required and unavailable.** A required phase whose policy is unavailable cannot be submitted. The team gets one operational alert, with source `stage_bundle` and reason `PHASE_POLICY_UNAVAILABLE`.
+  - **Transfer.** Workflow transfer maps a phase's policy like acceptance gates. Portable business archives keep a phase acknowledgement as sealed history, which is not displayed and not mapped.
+
+### Changed
+
+- **Workflows page.** The `/admin/workflows` header action is now **Statuses and colours**. The status page intro explains, in plain words, what changes at once and what needs a new workflow version.
+- **Badge tone.** The tone still decides a status's icon, e-mail wording and API `tone`. The colour is presentation only.
+- **Phase acknowledgement editor.** It gains **What the customer acknowledges**, a policy choice, and **How the customer signs**.
+- **Submitting a phase.** Phase submission accepts an optional policy acknowledgement. Reopened phases ask again, and an unchanged policy version reuses its earlier acceptance.
+
+### Accessibility
+
+- Status colours are designed and tested against WCAG 2.2 AA contrast in light and dark themes, and badges always keep their icon and label. Forced-colours mode uses system colours with a visible border. The colour picker works with the keyboard.
+- The policy text region scrolls with the keyboard. Each checkbox and the name field show their error at the field. Focus moves to the message when the policy text changed.
+
 ## Increment 09
 
 Requested by the owner on 2026-11-27 (prompt 37). See the [session log](docs/session-logs/2026-11-27-session-01.md) and the [contract](docs/engineering/INCREMENT_09_CONTRACT.md).

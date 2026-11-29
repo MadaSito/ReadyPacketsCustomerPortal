@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { useParams } from "wouter";
 import { useTRPC } from "@/lib/trpc";
 import { Badge, Breadcrumbs, Callout, DateTime, ErrorState, FlowCanvas, KeyValueList, PageHeader, Skeleton, type FlowSelection } from "@/ui";
+import { useCatalogColors } from "./catalogColors";
 import { DefinitionTables, toCanvas } from "./WorkflowDesignerPage";
 
 export default function WorkflowVersionPage() {
@@ -12,7 +13,8 @@ export default function WorkflowVersionPage() {
   const version = useQuery(trpc.orders.admin.workflows.version.queryOptions({ versionId }));
   const [selected, setSelected] = useState<FlowSelection>(null);
   const data = version.data;
-  const graph = useMemo(() => (data ? toCanvas(data.definition, data.layout ?? { nodes: [] }) : { nodes: [], edges: [] }), [data]);
+  const catalogColors = useCatalogColors();
+  const graph = useMemo(() => (data ? toCanvas(data.definition, data.layout ?? { nodes: [] }, catalogColors) : { nodes: [], edges: [] }), [data, catalogColors]);
   const title = data ? `${data.workflowName}: version ${data.versionNumber}` : "Workflow version";
   const header = (
     <PageHeader
@@ -49,7 +51,7 @@ export default function WorkflowVersionPage() {
           ]}
         />
         <FlowCanvas label={`Workflow canvas, version ${data.versionNumber} (read-only)`} readOnly height="md" nodes={graph.nodes} edges={graph.edges} selected={selected} onSelect={setSelected} />
-        <DefinitionTables definition={data.definition} caption={` in version ${data.versionNumber}`} />
+        <DefinitionTables definition={data.definition} caption={` in version ${data.versionNumber}`} catalogColors={catalogColors} />
       </div>
     </>
   );

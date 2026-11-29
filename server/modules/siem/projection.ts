@@ -1,3 +1,4 @@
+import { ORDER_STATUS_COLORS } from "../../../shared/orderStatusCatalog.js";
 import {
   AUDIT_CATEGORIES,
   AUDIT_OUTCOMES,
@@ -31,8 +32,10 @@ const SAFE_ATTR_KEY = /^[a-z][a-z0-9_]{0,39}$/;
  * Arbitrary free-form text keys (`note`, `comment`, `summary`, `customer_label`, etc.) are NEVER exported.
  */
 export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "access",
   "ack_key",
   "ack_policy",
+  "ack_source",
   "action_kind",
   "alert_severity",
   "alert_source",
@@ -45,6 +48,7 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "check_mode",
   "checkpoint_reason",
   "close_reason",
+  "color",
   "completion_kind",
   "continuity_mode",
   "dataset",
@@ -68,6 +72,7 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "from_state",
   "from_status",
   "from_value",
+  "gate_key",
   "integrity",
   "key_custody",
   "key_readiness",
@@ -81,11 +86,13 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "mode",
   "mode_from",
   "mode_to",
+  "moved_to",
   "next_step",
   "outcome",
   "panel",
   "payment_state",
   "phase",
+  "policy_version",
   "preset",
   "previous_status",
   "priority",
@@ -110,10 +117,15 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "selection",
   "setting_key",
   "severity",
+  "signature_match",
+  "signature_mode",
   "slot",
   "stage_key",
   "status",
+  "status_attention",
+  "status_category",
   "status_key",
+  "status_tone",
   "target",
   "target_key",
   "target_role",
@@ -183,6 +195,7 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "order_retention_days",
   "pause_minutes",
   "percent",
+  "policy_version",
   "port",
   "progress_percent",
   "purged",
@@ -195,6 +208,7 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "settings_version",
   "stage_index",
   "status_code",
+  "status_count",
   "task_version",
   "threshold",
   "tolerance_seconds",
@@ -208,6 +222,7 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
 
 /** Explicit allowlist of boolean/null flag keys permitted in external audit projections. */
 export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "acknowledged",
   "active",
   "affects_current_audience",
   "allow_private_address",
@@ -248,6 +263,7 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "recovery_used",
   "remember_device",
   "required",
+  "review_needed",
   "revoked",
   "secrets_included",
   "secrets_modified",
@@ -341,13 +357,22 @@ const SAFE_PURGE_COUNT_KEY_RE = /^(?:deleted|kept)_[a-z0-9_]{1,31}$/;
  * Closed value vocabularies for discrete enum attributes; remaining allowlisted string keys require strict lowercase identifier syntax.
  */
 export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<string>>> = {
+  access: new Set(["owner", "grantee", "staff", "none"]),
   category: new Set([...VALID_CATEGORIES, "start", "working", "waiting", "done", "canceled"]),
+  status_category: new Set(["start", "working", "waiting", "done", "canceled"]),
+  status_tone: new Set(["neutral", "info", "success", "warning", "danger"]),
+  color: new Set([...ORDER_STATUS_COLORS, "none"]),
   min_severity: VALID_SEVERITIES,
   severity: new Set(["low", "medium", "high", "critical", ...SEVERITIES]),
   alert_severity: new Set(["warning", "error", "critical"]),
   ack_policy: new Set(["required", "optional", "none"]),
+  ack_source: new Set(["message", "policy", "both", "none"]),
+  policy_version: new Set(["none"]),
+  signature_mode: new Set(["checkbox", "typed_name"]),
+  signature_match: new Set(["exact", "first_last", "mismatch_warn", "skipped_off"]),
   completion_kind: new Set(["fixed", "range"]),
   attention: new Set(["none", "staff_review", "customer_response", "true", "false"]),
+  status_attention: new Set(["none", "staff_review", "customer_response"]),
   scope: new Set(["phase", "order", "all", "selected"]),
   outcome: new Set([...VALID_OUTCOMES, "accepted", "changes_requested", "partial_failed"]),
   payment_state: new Set([
@@ -419,7 +444,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
 };
 
 /** Strict lowercase identifier syntax for open-enum technical vocabulary keys (never mixed-case tokens, base64, or prose). */
-const SAFE_VOCAB_IDENTIFIER_RE = /^[a-z0-9][a-z0-9_.:/-]{0,47}$/;
+const SAFE_VOCAB_IDENTIFIER_RE = /^[a-z0-9][a-z0-9_.:/-]{0,63}$/;
 /** Controlled machine reason codes (all-uppercase or all-lowercase identifier; never mixed-case tokens or prose). */
 const SAFE_REASON_CODE_RE = /^(?:[A-Z0-9][A-Z0-9_.:-]{0,63}|[a-z0-9][a-z0-9_.:/-]{0,63})$/;
 const SAFE_SHA256_HEX_RE = /^[a-f0-9]{64}$/;

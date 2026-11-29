@@ -5,7 +5,7 @@ import { DomainError, conflict } from "../../core/errors.js";
 import type { JobResult, SessionPrincipal, Tx } from "../../core/types.js";
 import { CustodyError, decryptEscrow, digest, matchBytes, readExactObject } from "./custody.js";
 import { type ImportJob, type ImportRow, lockImport, readImport, transition } from "./importLedger.js";
-import { computePlanDigest, groupChildren, type JsonRecord, mappedRecord } from "./importPlanning.js";
+import { computePlanDigest, groupChildren, hasHeldFields, type JsonRecord, mappedRecord } from "./importPlanning.js";
 import {
   customerBillingProfile, customerCreatedAt, customerIdentity, fileCategory, groupRootOf, numberField, projectedOrder, stringField,
   targetDate, trashOf,
@@ -360,7 +360,7 @@ export function createImportWorker(deps: ModuleDeps) {
         if (!result) report.discrepancies += 1;
         if (entry.disposition === "link") report.linked += 1;
         if (entry.disposition === "create") report.imported += 1;
-        if (entry.disposition === "hold" || entry.record.heldUnknown) report.heldUnknown += 1;
+        if (entry.disposition === "hold" || hasHeldFields({ type: entry.recordType, record: entry.record })) report.heldUnknown += 1;
       }
 
       await fenced(job, initial, async (tx, row) => {

@@ -329,6 +329,11 @@ export interface OrderStatusHistoryItem {
   fromLabel?: string | null;
   to?: string;
   toLabel?: string;
+  /** Increment 10 (D1): badge tone and palette colour (null = from the tone), resolved by orders in the order's scope. */
+  fromTone?: string | null;
+  fromColor?: string | null;
+  toTone?: string;
+  toColor?: string | null;
   note?: string | null;
   /** rename — staff/admin projection only; customers get a generic "Order renamed" entry (lead decision, B2). */
   oldName?: string | null;
@@ -426,7 +431,7 @@ export async function listOrderStatusHistory(
   const items: OrderStatusHistoryItem[] = picked.map((p, i) => {
     if (p.lane === "t") {
       const t = p.v;
-      return { key: keyOf("t", t.at, i), kind: "transition", at: t.at.toISOString(), actor: actorOf(t.actorUserId, t.actorRole), from: t.from, fromLabel: t.fromLabel, to: t.to, toLabel: t.toLabel, note: t.note };
+      return { key: keyOf("t", t.at, i), kind: "transition", at: t.at.toISOString(), actor: actorOf(t.actorUserId, t.actorRole), from: t.from, fromLabel: t.fromLabel, fromTone: t.fromTone, fromColor: t.fromColor, to: t.to, toLabel: t.toLabel, toTone: t.toTone, toColor: t.toColor, note: t.note };
     }
     const r = p.v;
     const base: OrderStatusHistoryItem = { key: keyOf("r", r.at, i), kind: "rename", at: r.at.toISOString(), actor: actorOf(r.actorUserId, r.actorRole) };

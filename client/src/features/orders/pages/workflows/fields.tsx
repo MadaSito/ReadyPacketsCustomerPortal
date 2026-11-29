@@ -1,6 +1,6 @@
 /** Workflow designer — form fields shared by the wizard steps and the canvas side panel. */
-import { AlertTriangle, CircleAlert } from "lucide-react";
-import { Callout, Checkbox, Field, Input, Select } from "@/ui";
+import { AlertTriangle, CircleAlert, ExternalLink } from "lucide-react";
+import { Callout, Checkbox, Field, Input, Select, StatusColorPicker } from "@/ui";
 import { ACTORS, fieldError, KIND_OPTIONS, stateLabel, toggleActor, TONE_OPTIONS, type DraftDefinition, type DraftState, type DraftTransition, type WorkflowIssue } from "./model";
 
 export function StatusFields({ state, index, issues, onChange }: { state: DraftState; index: number; issues: readonly WorkflowIssue[]; onChange: (patch: Partial<DraftState>) => void }) {
@@ -19,9 +19,31 @@ export function StatusFields({ state, index, issues, onChange }: { state: DraftS
       <Field label="Stage">
         <Select value={state.kind} options={KIND_OPTIONS} onChange={(event) => onChange({ kind: event.target.value as DraftState["kind"] })} />
       </Field>
-      <Field label="Colour">
+      <Field label="Badge tone">
         <Select value={state.tone} options={TONE_OPTIONS} onChange={(event) => onChange({ tone: event.target.value as DraftState["tone"] })} />
       </Field>
+      <div className="min-w-0 space-y-2 sm:col-span-2">
+        <StatusColorPicker
+          name={`state-color-${index}`}
+          value={state.color ?? null}
+          onChange={(color) => onChange({ color })}
+          previewLabel={state.label.trim() || state.key || "Status"}
+          tone={state.tone}
+          hint="Leave on Automatic to follow the colour set on the Order statuses page"
+          error={at("color")}
+        />
+        {/* A new tab keeps unsaved designer edits (the designer has no leave guard). */}
+        <a
+          href="/admin/workflows/statuses"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Manage shared statuses (opens in a new tab)"
+          className="inline-flex min-h-11 items-center gap-1 rounded px-1 text-sm font-semibold text-link underline underline-offset-2 hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2"
+        >
+          Manage shared statuses
+          <ExternalLink aria-hidden="true" className="size-4 shrink-0" />
+        </a>
+      </div>
     </div>
   );
 }

@@ -27,6 +27,8 @@ import type { BoundWorkflow, WorkflowService } from "./workflows.js";
 import type { RequirementsService } from "./requirements.js";
 import type { OrderGatesService } from "./gates.js";
 import type { StageRuntime } from "./stageRuntime.js";
+import { createStatusColorResolver } from "./statusColors.js";
+import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import { stageIndexOfStatus, stageModelOf, submitLockStageOf } from "./stageModel.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
 import type { OrderAttention, OrderPaymentState as OrderPaymentStateV7 } from "./schema.js";
@@ -116,6 +118,8 @@ export interface OrderListItem {
   statusKey: string;
   statusLabel: string;
   statusTone: string;
+  /** Increment 10 (D1): resolved badge colour (state, else catalogue); null = the tone colour. */
+  statusColor: OrderStatusColor | null;
   lockState: OrderLockState;
   totalMinor: number;
   currency: string;
@@ -146,6 +150,8 @@ export function createOrderService(deps: OrderServiceDeps) {
 
   /** In-tx actor re-validation against PERSISTED session state (see actor.ts for the lock order). */
   const actorCheck = createActorCheck(deps.services, deps.clock);
+  /** Increment 10 (D1): state colour, else catalogue colour, else null. */
+  const statusColors = createStatusColorResolver(deps.services);
   const assertActorCurrent = (principal: SessionPrincipal, tx: Tx, capability?: Capability) => actorCheck(principal, tx, capability);
 
   const { policy, workflows } = deps;
@@ -234,13 +240,14 @@ export function createOrderService(deps: OrderServiceDeps) {
     return { id: row!.id, publicId };
   }
 
-  async function statusPresentation(versionId: number, statusKey: string, db: DbOrTx = deps.db) {
+  async function statusPresentation(versionId: number, statusKey: string, db: DbOrTx = deps.db, catalog?: ReadonlyMap<string, OrderStatusColor | null>) {
     const bound = await workflows.byVersionId(db, versionId);
     const state = findState(bound.definition, statusKey);
     return {
       label: state?.label ?? statusKey,
       customerLabel: state?.customerLabel ?? statusKey,
       tone: state?.tone ?? "neutral",
+      color: catalog ? statusColors.resolveWith(catalog, bound.definition, statusKey) : await statusColors.colorOf(db, bound.definition, statusKey),
       kind: state?.kind ?? "active",
     };
   }
@@ -485,7 +492,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     order: typeof orders.$inferSelect,
     consoleView: boolean,
   ): Promise<{
-    group: { rootPublicId: string; orders: { publicId: string; reference: string; createdAt: Date; statusLabel: string; packetNumbers: number[]; current: boolean }[] };
+    group: { rootPublicId: string; orders: { publicId: string; reference: string; createdAt: Date; statusLabel: string; statusTone: string; statusColor: OrderStatusColor | null; packetNumbers: number[]; current: boolean }[] };
     canAddPackets: boolean;
   }> {
     const rootId = order.groupRootOrderId ?? order.id;
@@ -505,13 +512,17 @@ export function createOrderService(deps: OrderServiceDeps) {
       return bound;
     };
     const items = [];
+    const memberColors = await statusColors.catalogColors(tx, members.map((m) => m.statusKey));
     for (const member of members) {
-      const state = findState((await boundOf(member.workflowVersionId)).definition, member.statusKey);
+      const definition = (await boundOf(member.workflowVersionId)).definition;
+      const state = findState(definition, member.statusKey);
       items.push({
         publicId: member.publicId,
         reference: member.reference,
         createdAt: member.createdAt,
         statusLabel: state ? (consoleView ? state.label : state.customerLabel) : member.statusKey,
+        statusTone: state?.tone ?? "neutral",
+        statusColor: statusColors.resolveWith(memberColors, definition, member.statusKey),
         packetNumbers: packets.get(member.id) ?? [],
         current: member.id === order.id,
       });
@@ -562,8 +573,9 @@ export function createOrderService(deps: OrderServiceDeps) {
           )
         : [],
     );
+    const catalogColors = await statusColors.catalogColors(deps.db, rows.map((row) => row.statusKey));
     for (const row of rows) {
-      const status = await statusPresentation(row.workflowVersionId, row.statusKey);
+      const status = await statusPresentation(row.workflowVersionId, row.statusKey, deps.db, catalogColors);
       const staffSide = principal.role !== "customer";
       const root = row.groupRootOrderId !== null ? roots.get(row.groupRootOrderId) : undefined;
       const showsGroup = root !== undefined && root.ownerUserId === row.ownerUserId && (staffSide || row.ownerUserId === principal.userId);
@@ -577,6 +589,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         statusKey: row.statusKey,
         statusLabel: staffSide ? status.label : status.customerLabel,
         statusTone: status.tone,
+        statusColor: status.color,
         lockState: row.lockState,
         totalMinor: row.totalMinor,
         currency: row.currency,
@@ -894,6 +907,9 @@ export function createOrderService(deps: OrderServiceDeps) {
       };
       const state = findState(bound.definition, order.statusKey);
       const visibleNoteIds = new Set(notes.map((n) => n.id));
+      const catalogColors = await statusColors.catalogColors(tx, [order.statusKey, ...history.flatMap((h) => (h.fromStatus ? [h.fromStatus, h.toStatus] : [h.toStatus])), ...transitions.map((t) => t.to)]);
+      const toneOf = (key: string | null) => (key === null ? null : (findState(bound.definition, key)?.tone ?? "neutral"));
+      const colorOf = (key: string | null) => (key === null ? null : statusColors.resolveWith(catalogColors, bound.definition, key));
       return {
         publicId: order.publicId,
         reference: order.reference,
@@ -901,6 +917,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         statusKey: order.statusKey,
         statusLabel: label(order.statusKey)!,
         statusTone: state?.tone ?? "neutral",
+        statusColor: colorOf(order.statusKey),
         statusKind: state?.kind ?? "active",
         lockState: order.lockState,
         origin: order.origin,
@@ -949,6 +966,10 @@ export function createOrderService(deps: OrderServiceDeps) {
           fromLabel: label(entry.fromStatus),
           toLabel: label(entry.toStatus)!,
           toStatus: entry.toStatus,
+          fromTone: toneOf(entry.fromStatus),
+          fromColor: colorOf(entry.fromStatus),
+          toTone: toneOf(entry.toStatus)!,
+          toColor: colorOf(entry.toStatus),
           actorRole: consoleView ? entry.actorRole : entry.actorRole === "customer" ? "customer" : "readypackets",
           reasonCode: entry.reasonCode,
           hasNote: entry.noteId !== null && visibleNoteIds.has(entry.noteId),
@@ -960,6 +981,8 @@ export function createOrderService(deps: OrderServiceDeps) {
           return {
             to: t.to,
             label: targetLabel,
+            tone: target?.tone ?? "neutral",
+            color: colorOf(t.to),
             actionLabel: transitionActionLabel(t, target, targetLabel),
             destructive: target ? isCancelState(target) : false,
             /** Increment 08 (D6 wizard): "cancel" = moves to a cancel state; anything else moves the order forward. */
@@ -988,6 +1011,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         statusKey: order.statusKey,
         statusLabel: staffSide ? status.label : status.customerLabel,
         statusTone: status.tone,
+        statusColor: status.color,
         lockState: order.lockState,
         totalMinor: order.totalMinor,
         currency: order.currency,
@@ -1097,6 +1121,9 @@ export function createOrderService(deps: OrderServiceDeps) {
         const state = findState(bound.definition, key);
         return (opts.customerView ? state?.customerLabel : state?.label) ?? key;
       };
+      const catalogColors = await statusColors.catalogColors(db, page.flatMap((entry) => (entry.fromStatus ? [entry.fromStatus, entry.toStatus] : [entry.toStatus])));
+      const toneOf = (key: string | null) => (key === null ? null : (findState(bound.definition, key)?.tone ?? "neutral"));
+      const colorOf = (key: string | null) => (key === null ? null : statusColors.resolveWith(catalogColors, bound.definition, key));
       const roleOf = (role: string): "customer" | "staff" | "admin" | "system" => (role === "admin" || role === "staff" || role === "system" ? role : "customer");
       return {
         items: page.map((entry) => {
@@ -1106,8 +1133,12 @@ export function createOrderService(deps: OrderServiceDeps) {
             at: entry.occurredAt,
             from: entry.fromStatus,
             fromLabel: label(entry.fromStatus),
+            fromTone: toneOf(entry.fromStatus),
+            fromColor: colorOf(entry.fromStatus),
             to: entry.toStatus,
             toLabel: label(entry.toStatus)!,
+            toTone: toneOf(entry.toStatus)!,
+            toColor: colorOf(entry.toStatus),
             note: visible ? decryptNote(note.bodyEnc, note.publicId) : null,
             actorUserId: entry.actorUserId,
             actorRole: roleOf(entry.actorRole),
@@ -1786,7 +1817,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         .orderBy(desc(orders.id))
         .limit(max);
       const items = await toListItems(rows, principal, false);
-      return items.map((item) => ({ publicId: item.publicId, reference: item.reference, projectName: item.projectName, statusLabel: item.statusLabel, updatedAt: item.updatedAt }));
+      return items.map((item) => ({ publicId: item.publicId, reference: item.reference, projectName: item.projectName, statusLabel: item.statusLabel, statusTone: item.statusTone, statusColor: item.statusColor, updatedAt: item.updatedAt }));
     },
 
     /** Server price of a selection (same validation and figures as create); writes nothing. */

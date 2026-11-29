@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { RECORD_SCHEMAS, type RecordOf } from "../../../portable/src/index.js";
 import type { ModuleDeps } from "../../container.js";
 import { validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { DbOrTx, Tx } from "../../core/types.js";
 import { users } from "../identity/schema.js";
+import { orderPolicyAcceptances } from "./acceptanceSchema.js";
 import { canonicalizeIntakeFields, deriveInvoiceStatus, hashPolicyContent, hashQuestionnaireFields, normalizePolicyBody } from "./domain.js";
 import {
   complianceInvoiceLines,
@@ -85,6 +86,57 @@ function toSafeReasonCode(raw: string | null | undefined): string | null {
 }
 
 export function createPortableComplianceService(deps: ModuleDeps) {
+  /**
+   * Internal snapshot read for already-selected orders. Deliberately selects no policy text, typed
+   * names, network data, request IDs or user agent. It grants no live consent on either installation.
+   */
+  async function portablePhasePolicyEvidenceInTx(tx: DbOrTx, orderIds: readonly number[], after: number | undefined, limit: number) {
+    if (orderIds.length > 100) throw validation("PORTABLE_EXPORT_LIMIT", "Too many orders in a phase evidence batch.");
+    if (!orderIds.length) return { items: [], nextAfter: null };
+    const pageLimit = Math.max(1, Math.min(limit, 100));
+    const evidence = orderPolicyAcceptances;
+    const rows = await tx.select({
+      id: evidence.id,
+      publicId: evidence.publicId,
+      orderId: evidence.orderId,
+      orderPublicId: evidence.orderPublicId,
+      workflowVersionId: evidence.workflowVersionId,
+      stageKey: evidence.stageKey,
+      gateKey: evidence.gateKey,
+      method: evidence.signatureMode,
+      acceptedAt: evidence.acceptedAt,
+      customerPublicId: users.publicId,
+      policyDocumentPublicId: policyDocuments.publicId,
+      slug: policyDocuments.slug,
+      title: policyDocuments.title,
+      versionPublicId: policyVersions.publicId,
+      versionNumber: policyVersions.versionNumber,
+      contentSha256: evidence.textSha256,
+      effectiveAt: policyVersions.effectiveAt,
+    }).from(evidence).leftJoin(users, and(eq(users.id, evidence.userId), eq(users.role, "customer")))
+      .innerJoin(policyDocuments, and(eq(policyDocuments.id, evidence.policyDocumentId), eq(policyDocuments.publicId, evidence.policyPublicId)))
+      .innerJoin(policyVersions, and(
+        eq(policyVersions.id, evidence.policyVersionId), eq(policyVersions.documentId, evidence.policyDocumentId),
+        eq(policyVersions.versionNumber, evidence.policyVersionNumber), eq(policyVersions.contentHash, evidence.textSha256),
+      )).where(and(
+        inArray(evidence.orderId, [...orderIds]), isNotNull(evidence.stageKey), after === undefined ? undefined : gt(evidence.id, after),
+      )).orderBy(asc(evidence.id)).limit(pageLimit + 1);
+
+    const page = rows.slice(0, pageLimit);
+    return {
+      items: page.map(({ id: _id, stageKey, gateKey, versionPublicId, versionNumber, contentSha256, effectiveAt, slug, title, ...row }) => {
+        if (!stageKey || gateKey !== `phase:${stageKey}` || !effectiveAt || !row.acceptedAt) {
+          throw validation("PORTABLE_SOURCE_PHASE_INVALID", "An order has inconsistent source phase evidence.");
+        }
+        const policyVersion: RecordOf<"policy-versions"> = {
+          publicId: versionPublicId, policyKey: toSafeToken(slug, "policy"), version: String(versionNumber), title,
+          contentSha256, contentText: null, effectiveAt: effectiveAt.toISOString(), retiredAt: null,
+        };
+        return { ...row, stageKey, policyVersion };
+      }),
+      nextAfter: rows.length > pageLimit ? page.at(-1)!.id : null,
+    };
+  }
   function decryptAnswersForExport(ciphertext: string, submissionPublicId: string): Record<string, unknown> {
     const plain = deps.crypto.decrypt(ciphertext, `intake_submissions.answers:${submissionPublicId}`);
     const parsed = JSON.parse(plain) as unknown;
@@ -518,6 +570,9 @@ export function createPortableComplianceService(deps: ModuleDeps) {
     input: ImportPortableEvidenceInput,
     tx: Tx,
   ): Promise<ImportPortableEvidenceReceipt> {
+    if (input.policyAcceptances?.some((acceptance) => acceptance.stageKey !== undefined)) {
+      throw validation("PORTABLE_PHASE_EVIDENCE_SEALED_ONLY", "Phase policy evidence may only be retained in the sealed business archive.");
+    }
     if (!input.importId || !input.sourceInstallationId) {
       throw validation("INVALID_IMPORT_PROVENANCE", "importId and sourceInstallationId are required.");
     }
@@ -1031,6 +1086,7 @@ export function createPortableComplianceService(deps: ModuleDeps) {
   }
 
   return {
+    portablePhasePolicyEvidenceInTx,
     portableEvidence,
     importPortableEvidence,
   };

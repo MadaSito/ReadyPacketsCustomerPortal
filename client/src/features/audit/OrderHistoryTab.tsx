@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { ArrowRight, History, ListChecks } from "lucide-react";
-import { Badge, DateTime, EmptyState, ErrorState, Field, LoadMore, Section, Select, Skeleton } from "@/ui";
+import { Badge, DateTime, EmptyState, ErrorState, Field, LoadMore, Section, Select, Skeleton, WorkflowStatusBadge } from "@/ui";
 import { useTRPC } from "@/lib/trpc";
 import type { OrderActivityCategory, OrderActivityCustomerItem, OrderActivityStaffItem, OrderStatusHistoryItem } from "@server/modules/audit/index";
 
@@ -94,14 +94,14 @@ function StatusEntry({ item }: { item: OrderStatusHistoryItem }) {
           {item.fromLabel ? (
             <>
               <span className="sr-only">Status changed from </span>
-              <Badge>{item.fromLabel}</Badge>
+              <WorkflowStatusBadge label={item.fromLabel} tone={item.fromTone ?? "neutral"} color={item.fromColor} />
               <ArrowRight aria-hidden="true" className="size-4 text-muted" />
               <span className="sr-only">to </span>
             </>
           ) : (
             <span>Order started as </span>
           )}
-          <Badge tone="brand">{item.toLabel ?? item.to}</Badge>
+          <WorkflowStatusBadge label={item.toLabel ?? item.to ?? ""} tone={item.toTone ?? "neutral"} color={item.toColor} />
         </p>
       )}
       {item.note ? <p className="break-words whitespace-pre-line text-sm text-ink">{item.note}</p> : null}

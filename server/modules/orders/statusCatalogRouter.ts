@@ -12,6 +12,7 @@ import {
   ORDER_STATUS_ATTENTIONS,
   ORDER_STATUS_CATEGORIES,
   ORDER_STATUS_TONES,
+  orderStatusColorSchema,
   statusCatalogKeySchema,
   statusCatalogLabelSchema,
   validateStatusCancelCategoryRule,
@@ -33,6 +34,7 @@ const createInputSchema = z
     staffLabel: statusCatalogLabelSchema,
     customerLabel: statusCatalogLabelSchema,
     tone: z.enum(ORDER_STATUS_TONES),
+    color: orderStatusColorSchema.nullable().optional(),
     category: z.enum(ORDER_STATUS_CATEGORIES),
     attention: z.enum(ORDER_STATUS_ATTENTIONS),
   })
@@ -50,6 +52,7 @@ const updateInputSchema = z
     staffLabel: statusCatalogLabelSchema,
     customerLabel: statusCatalogLabelSchema,
     tone: z.enum(ORDER_STATUS_TONES),
+    color: orderStatusColorSchema.nullable().optional(),
     category: z.enum(ORDER_STATUS_CATEGORIES),
     attention: z.enum(ORDER_STATUS_ATTENTIONS),
   })

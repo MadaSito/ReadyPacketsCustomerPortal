@@ -70,3 +70,18 @@ Both lines appear on your online invoice page (`/invoices/:invoiceId`) and on th
 ### Full Promotional Discounts and `$0.00` Invoices
 
 If a promotion reduces your invoice total to `$0.00`, your issued invoice is automatically marked **Paid** with a `$0.00` balance due, and you can download the PDF receipt immediately for your records.
+
+---
+
+## 4. Increment 10 (D2.6) — Order Phase Policy Acceptances & Workflow Phase Usage
+
+### `"Order phase"` Source in Policy Acceptances
+
+- In **Billing & compliance -> Policy acceptances** (`/admin/policy-acceptances`) and on any customer profile's **Policies** tab (`/admin/customers/:customerId`), policy acknowledgements recorded on an order workflow phase appear with source **Order phase** (`order_phase`), linking to the order reference and showing the human-readable workflow phase name (`Phase: <name>`) in the log table, phone card, and **Acceptance evidence record** dialog.
+- Filter the log by **Source -> Order phase** (optionally combined with **Order reference**, **Policy**, **Version**, **Method**, or date bounds) and export matching rows via **Export CSV** (`policies.acceptances.export` + step-up MFA), which includes `source = order_phase`, `order_reference`, and `phase_name`.
+
+### `"Used by workflow phases"` & Retire / Restrict Warnings on Policy Detail
+
+- Opening **Billing & compliance -> Policies -> `<Policy>`** (`/admin/policies/:documentId`) displays a **Used by workflow phases** card listing every published workflow version (`Published v<N>`, linked to `/admin/workflows/:workflowId/versions`) and open draft (`Draft`, linked to `/admin/workflows/drafts/:draftId`) whose phase references the policy, along with phase name and `Required` or `Optional` mode.
+- Clicking **Retire policy** opens a `Retire <Policy>?` confirmation dialog. When one or more published workflow phases reference the policy, both **Retire policy** and restricting an active customer-facing policy inside **Edit settings** (`Policy settings` — unchecking **Active** or switching **Audience** to **Staff and admins**) display a **Used by published workflow phases** warning callout naming the affected published workflows and phases before confirmation.
+

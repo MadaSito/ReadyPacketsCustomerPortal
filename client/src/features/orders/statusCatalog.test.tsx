@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { StatusCatalogItem } from "@shared/orderStatusCatalog";
+import { ORDER_STATUS_COLOR_LABELS, ORDER_STATUS_COLORS, type StatusCatalogItem } from "@shared/orderStatusCatalog";
 import type * as trpcModule from "@/lib/trpc";
 import { pageA11y } from "@/test/a11y";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
@@ -52,6 +52,7 @@ const BASE_ITEMS: StatusCatalogItem[] = [
     staffLabel: "Intake open",
     customerLabel: "Upload your materials",
     tone: "warning",
+    color: null,
     category: "waiting",
     attention: "customer_response",
     position: 0,
@@ -66,6 +67,7 @@ const BASE_ITEMS: StatusCatalogItem[] = [
     staffLabel: "Intake review",
     customerLabel: "In review",
     tone: "info",
+    color: "indigo",
     category: "working",
     attention: "staff_review",
     position: 1,
@@ -80,6 +82,7 @@ const BASE_ITEMS: StatusCatalogItem[] = [
     staffLabel: "Legacy hold",
     customerLabel: "On hold",
     tone: "neutral",
+    color: null,
     category: "waiting",
     attention: "none",
     position: 2,
@@ -115,13 +118,13 @@ describe("D2 status catalogue route and workflow header navigation", () => {
     handlers.set("orders.admin.workflows.list", () => []);
     handlers.set("orders.admin.workflows.drafts.list", () => []);
     renderUi(<AdminWorkflowsPage />, { path: "/admin/workflows" });
-    const link = await screen.findByRole("link", { name: "Statuses" });
+    const link = await screen.findByRole("link", { name: /^Statuses( and colours)?$/ });
     expect(link).toHaveAttribute("href", "/admin/workflows/statuses");
   });
 });
 
-describe("D2 AdminWorkflowStatusesPage", () => {
-  it("lists active statuses, toggles retired statuses, and shows explicit non-colour attention and draft usage badges", async () => {
+describe("D2 & Increment 10 D1 AdminWorkflowStatusesPage", () => {
+  it("renders a plain-words intro without 'format-3', lists active statuses with badge colours, toggles retired statuses, and shows explicit non-colour attention and draft usage badges", async () => {
     const user = userEvent.setup();
     renderUi(<AdminWorkflowStatusesPage />, { path: "/admin/workflows/statuses" });
 
@@ -133,6 +136,18 @@ describe("D2 AdminWorkflowStatusesPage", () => {
     expect(t.getByText("In 1 draft")).toBeInTheDocument();
     expect(t.queryByText("Legacy hold")).not.toBeInTheDocument();
 
+    // Plain-words intro: never mentions internal "format-3"; explains immediate colours + phase labels vs older workflows.
+    expect(screen.queryByText(/format-3/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Badge colours apply at once across every workflow/i)).toBeInTheDocument();
+    expect(screen.getByText(/workflows with phases/i)).toBeInTheDocument();
+    expect(screen.getByText(/publish a new version/i)).toBeInTheDocument();
+
+    // Status badges carry resolved colour hook ("auto" for null, "indigo" for named colour).
+    const intakeBadge = t.getByText("Intake open").closest("[data-rp-status-badge]");
+    const reviewBadge = t.getByText("Intake review").closest("[data-rp-status-badge]");
+    expect(intakeBadge).toHaveAttribute("data-status-color", "auto");
+    expect(reviewBadge).toHaveAttribute("data-status-color", "indigo");
+
     // Draft-referenced status cannot be retired while an open draft references it.
     expect(t.getByRole("button", { name: "Retire Intake review" })).toBeDisabled();
     expect(t.getByRole("button", { name: "Retire Intake open" })).toBeEnabled();
@@ -143,20 +158,27 @@ describe("D2 AdminWorkflowStatusesPage", () => {
     expect(table().getByRole("button", { name: "Restore Legacy hold" })).toBeEnabled();
   });
 
-  it("creates a status, enforces the bidirectional cancel category rule, and locks the key when editing", async () => {
+  it("creates a status with Badge colour picker & live preview, enforces the bidirectional cancel category rule, and updates/resets colour with immutable key on edit", async () => {
     const user = userEvent.setup();
-    handlers.set("orders.statusCatalog.create", (input) => ({
-      ...(input as Omit<StatusCatalogItem, "publicId" | "position" | "retired" | "retiredAt" | "version">),
-      publicId: "01JSTATUS00000000000000099",
-      position: 3,
-      retired: false,
-      retiredAt: null,
-      version: 1,
-    }));
+    handlers.set("orders.statusCatalog.create", (input) => {
+      const payload = input as Omit<
+        StatusCatalogItem,
+        "publicId" | "position" | "retired" | "retiredAt" | "version" | "color"
+      > & { color?: StatusCatalogItem["color"] };
+      return {
+        ...payload,
+        color: payload.color ?? null,
+        publicId: "01JSTATUS00000000000000099",
+        position: 3,
+        retired: false,
+        retiredAt: null,
+        version: 1,
+      };
+    });
     handlers.set("orders.statusCatalog.update", (input) => ({
-      ...BASE_ITEMS[0]!,
+      ...BASE_ITEMS[1]!,
       ...(input as Partial<StatusCatalogItem>),
-      version: 2,
+      version: 3,
     }));
 
     renderUi(<AdminWorkflowStatusesPage />, { path: "/admin/workflows/statuses" });
@@ -165,6 +187,18 @@ describe("D2 AdminWorkflowStatusesPage", () => {
     await user.click(screen.getByRole("button", { name: "Add status" }));
     let dialog = await screen.findByRole("dialog", { name: "Add order status" });
     await expectNoAxeViolations(dialog);
+
+    // Badge colour radio group has Automatic + 12 named colours and a live preview.
+    const colorGroup = within(dialog).getByRole("group", { name: /Badge colour/i });
+    expect(within(colorGroup).getByRole("radio", { name: /Automatic/i })).toHaveAttribute("aria-checked", "true");
+    for (const paletteColor of ORDER_STATUS_COLORS) {
+      expect(
+        within(colorGroup).getByRole("radio", { name: ORDER_STATUS_COLOR_LABELS[paletteColor] }),
+      ).toBeInTheDocument();
+    }
+    const previewContainer = dialog.querySelector("[data-rp-status-preview]") as HTMLElement;
+    expect(previewContainer).not.toBeNull();
+    expect(previewContainer.querySelector("[data-rp-status-badge]")).toHaveAttribute("data-status-color", "auto");
 
     const staffInput = within(dialog).getByLabelText(/Staff label/);
     const keyInput = within(dialog).getByLabelText(/Status key/);
@@ -178,7 +212,11 @@ describe("D2 AdminWorkflowStatusesPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Add status" }));
     expect(calls.some((call) => call.path === "orders.statusCatalog.create")).toBe(false);
 
-    // Selecting 'working' and 'staff_review' succeeds.
+    // Choose named colour 'Purple', verify live preview updates immediately, then submit.
+    await user.click(within(colorGroup).getByRole("radio", { name: "Purple" }));
+    expect(previewContainer.querySelector("[data-rp-status-badge]")).toHaveAttribute("data-status-color", "purple");
+    expect(within(previewContainer).getByText("Peer QA")).toBeInTheDocument();
+
     await user.selectOptions(categorySelect, "working");
     await user.selectOptions(within(dialog).getByLabelText("Default attention"), "staff_review");
     await user.click(within(dialog).getByRole("button", { name: "Add status" }));
@@ -189,29 +227,42 @@ describe("D2 AdminWorkflowStatusesPage", () => {
         staffLabel: "Peer QA",
         customerLabel: "Peer QA",
         tone: "info",
+        color: "purple",
         category: "working",
         attention: "staff_review",
       }),
     );
 
-    // Editing an existing status keeps the key immutable and sends expectedVersion.
-    await user.click(table().getByRole("button", { name: "Edit Intake open" }));
-    dialog = await screen.findByRole("dialog", { name: 'Edit "Intake open"' });
+    // Editing an existing coloured status ("Intake review", color: "indigo") pre-selects Indigo, avoids "format-3",
+    // keeps key immutable, allows switching back to Automatic (null) or another named colour ("Teal"), and sends expectedVersion.
+    await user.click(table().getByRole("button", { name: "Edit Intake review" }));
+    dialog = await screen.findByRole("dialog", { name: 'Edit "Intake review"' });
+    expect(within(dialog).queryByText(/format-3/i)).not.toBeInTheDocument();
     expect(within(dialog).getByLabelText(/Status key/)).toBeDisabled();
+
+    const editColorGroup = within(dialog).getByRole("group", { name: /Badge colour/i });
+    expect(within(editColorGroup).getByRole("radio", { name: "Indigo" })).toHaveAttribute("aria-checked", "true");
+    const editPreview = dialog.querySelector("[data-rp-status-preview] [data-rp-status-badge]");
+    expect(editPreview).toHaveAttribute("data-status-color", "indigo");
+
+    await user.click(within(editColorGroup).getByRole("radio", { name: /Automatic/i }));
+    expect(editPreview).toHaveAttribute("data-status-color", "auto");
+
     const editCustomer = within(dialog).getByLabelText(/Customer label/);
     await user.clear(editCustomer);
-    await user.type(editCustomer, "Provide your documents");
+    await user.type(editCustomer, "Under specialist review");
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() =>
       expect(calls.find((call) => call.path === "orders.statusCatalog.update")?.input).toEqual({
-        key: "intake_open",
-        expectedVersion: 1,
-        staffLabel: "Intake open",
-        customerLabel: "Provide your documents",
-        tone: "warning",
-        category: "waiting",
-        attention: "customer_response",
+        key: "in_review",
+        expectedVersion: 2,
+        staffLabel: "Intake review",
+        customerLabel: "Under specialist review",
+        tone: "info",
+        color: null,
+        category: "working",
+        attention: "staff_review",
       }),
     );
   });
@@ -331,5 +382,19 @@ describe("D2 pages — WCAG 2.2 AA axe (light & dark)", () => {
     await (await findTable()).findByText("Intake open");
     await userEvent.click(screen.getByRole("button", { name: "Add status" }));
     await screen.findByRole("dialog", { name: "Add order status" });
+  });
+
+  pageA11y("admin workflow statuses page with Edit coloured status dialog", async () => {
+    document.title = "Order statuses · ReadyPackets";
+    renderUi(
+      <main>
+        <AdminWorkflowStatusesPage />
+      </main>,
+      { path: "/admin/workflows/statuses" },
+    );
+    const t = await findTable();
+    await t.findByText("Intake review");
+    await userEvent.click(t.getByRole("button", { name: "Edit Intake review" }));
+    await screen.findByRole("dialog", { name: 'Edit "Intake review"' });
   });
 });

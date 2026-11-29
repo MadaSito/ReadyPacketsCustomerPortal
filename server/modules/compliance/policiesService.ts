@@ -159,6 +159,18 @@ export interface PolicyForGateView {
   currentVersion: PolicyGateVersionView | null;
 }
 
+export interface PolicyWorkflowPhaseUsageView {
+  workflowPublicId: string;
+  workflowKey: string;
+  workflowName: string;
+  stageKey: string;
+  stageName: string;
+  status: "published" | "draft";
+  versionNumber: number | null;
+  draftPublicId: string | null;
+  policyMode: "optional" | "required";
+}
+
 async function assertAdminPoliciesReadCapability(
   deps: ModuleDeps,
   principal: SessionPrincipal,
@@ -855,6 +867,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
   ): Promise<{
     document: Omit<PolicyDocumentAdminSummary, "draftCount" | "publishedCount" | "currentPublishedVersion">;
     versions: PolicyVersionAdminView[];
+    usedByWorkflowPhases: PolicyWorkflowPhaseUsageView[];
   }> {
     await assertAdminPoliciesReadCapability(deps, principal, { type: "policy_document", publicId: documentPublicId });
     const [doc] = await deps.db
@@ -864,11 +877,25 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       .limit(1);
     if (!doc) throw notFound("POLICY_DOCUMENT_NOT_FOUND");
 
-    const versions = await deps.db
-      .select()
-      .from(policyVersions)
-      .where(eq(policyVersions.documentId, doc.id))
-      .orderBy(desc(policyVersions.versionNumber));
+    const ordersSvc = (deps.services as Partial<typeof deps.services>).orders as
+      | {
+          listWorkflowPhasePolicyUsages?: (
+            policyPublicId: string,
+            tx?: DbOrTx,
+          ) => Promise<PolicyWorkflowPhaseUsageView[]>;
+        }
+      | undefined;
+
+    const [versions, usedByWorkflowPhases] = await Promise.all([
+      deps.db
+        .select()
+        .from(policyVersions)
+        .where(eq(policyVersions.documentId, doc.id))
+        .orderBy(desc(policyVersions.versionNumber)),
+      ordersSvc?.listWorkflowPhasePolicyUsages
+        ? ordersSvc.listWorkflowPhasePolicyUsages(doc.publicId, deps.db)
+        : Promise.resolve([] as PolicyWorkflowPhaseUsageView[]),
+    ]);
 
     return {
       document: {
@@ -896,6 +923,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         origin: v.origin,
         createdAt: v.createdAt,
       })),
+      usedByWorkflowPhases,
     };
   }
 

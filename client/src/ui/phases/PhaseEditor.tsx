@@ -13,7 +13,7 @@ import { Callout } from "../Feedback";
 import { Field, Select } from "../Field";
 import { ConfirmDialog } from "../Overlay";
 import { cn } from "../cn";
-import { canAddStage, configuredActionCount, enabledCustomerActions, move, newStage, removeAt, stageErrors, type PhaseStatusOption } from "./model";
+import { canAddStage, configuredActionCount, enabledCustomerActions, move, newStage, removeAt, stageErrors, type PhaseAckPolicyData, type PhaseStatusOption } from "./model";
 import { PhaseForm, type PhaseSlotRenderer } from "./PhaseForm";
 
 export type PhaseDesignerView = "canvas" | "guided";
@@ -35,6 +35,8 @@ export interface PhaseEditorProps {
   onViewChange?: (view: PhaseDesignerView) => void;
   /** Level of the editor's own heading ("Phases"); cards use the next level. */
   headingLevel?: 2 | 3;
+  /** Published policies for phase acknowledgements; absent = each form reads compliance.policies.listPublished. */
+  ackPolicies?: PhaseAckPolicyData;
 }
 
 let idCounter = 0;
@@ -59,7 +61,7 @@ function summary(stage: WorkflowStage): string[] {
 }
 
 export function PhaseEditor({
-  value, onChange, statusOptions, errors = {}, disabled = false, publishedKeys, slots, view: controlledView, defaultView = "canvas", onViewChange, headingLevel = 2,
+  value, onChange, statusOptions, errors = {}, disabled = false, publishedKeys, slots, view: controlledView, defaultView = "canvas", onViewChange, headingLevel = 2, ackPolicies,
 }: PhaseEditorProps) {
   const uid = useId().replace(/:/g, "");
   const [ownIds, setIds] = useState<string[]>(() => value.map(() => nextId()));
@@ -240,7 +242,7 @@ export function PhaseEditor({
                 <div id={bodyId} hidden={!open} className="@container min-w-0 border-t border-line p-3 @md:p-4">
                   {open ? (
                     <PhaseForm stage={stage} index={index} onChange={(next) => update(index, next)} statusOptions={statusOptions} takenStatuses={takenFor(index)}
-                      workflowStatusKeys={workflowStatusKeys} errors={cardErrors} disabled={disabled} headingLevel={formLevel} keyWarning={keyWarning(index)} slots={slots} idPrefix={`${uid}-${cardId}`} />
+                      workflowStatusKeys={workflowStatusKeys} errors={cardErrors} disabled={disabled} headingLevel={formLevel} keyWarning={keyWarning(index)} slots={slots} idPrefix={`${uid}-${cardId}`} ackPolicies={ackPolicies} />
                   ) : null}
                 </div>
               </li>
@@ -259,7 +261,7 @@ export function PhaseEditor({
         >
           <PhaseForm key={ids[guidedIndex]} stage={value[guidedIndex]!} index={guidedIndex} onChange={(next) => update(guidedIndex, next)} statusOptions={statusOptions}
             takenStatuses={takenFor(guidedIndex)} workflowStatusKeys={workflowStatusKeys} errors={stageErrors(errors, guidedIndex)} disabled={disabled}
-            headingLevel={formLevel} keyWarning={keyWarning(guidedIndex)} slots={slots} idPrefix={`${uid}-g-${ids[guidedIndex]}`} />
+            headingLevel={formLevel} keyWarning={keyWarning(guidedIndex)} slots={slots} idPrefix={`${uid}-g-${ids[guidedIndex]}`} ackPolicies={ackPolicies} />
         </Guided>
       )}
       <ConfirmDialog

@@ -2,6 +2,7 @@
 import type { DbOrTx, Tx } from "../../core/types.js";
 import type { Deliverable, PacketTier, ORDER_LOCK_STATES, GRANT_ROLES, GRANT_STATUSES, NOTE_VISIBILITIES } from "./schema.js";
 import type { WorkflowDefinition } from "./workflowTypes.js";
+import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import type { BundleQuote } from "./pricing.js";
 import type { input as ZodInput } from "zod";
 import type { importOrderInputSchema } from "./portable.js";
@@ -53,6 +54,8 @@ export interface OrderSummary {
   statusKey: string;
   statusLabel: string;
   statusTone: string;
+  /** Increment 10 (D1): resolved badge colour (state, else catalogue); null = the tone colour. */
+  statusColor: OrderStatusColor | null;
   lockState: OrderLockState;
   totalMinor: number;
   currency: string;
@@ -123,6 +126,16 @@ export interface PortableOrder {
   projectName: string;
   statusKey: string;
   workflowKey: string;
+  /** Narrow business archive projection, omitted for other consumers. */
+  workflowVersionId?: number;
+  phaseAcknowledgements?: {
+    stageKey: string;
+    ackSource: string;
+    ackAt: Date | null;
+    noteAccepted: boolean;
+    ackPolicyAcceptancePublicId: string | null;
+    ackPolicyVersion: number | null;
+  }[];
   lockState: OrderLockState;
   subtotalMinor: number;
   discountMinor: number;
@@ -143,6 +156,7 @@ export interface PortableOrder {
 }
 
 export interface PortableSelection {
+  includePhaseAcknowledgements?: boolean;
   after?: number;
   limit: number;
   customerIds?: number[];
@@ -161,6 +175,9 @@ export interface OrderSearchHit {
   reference: string;
   projectName: string;
   statusLabel: string;
+  /** Increment 10 (D1). */
+  statusTone: string;
+  statusColor: OrderStatusColor | null;
   updatedAt: Date;
 }
 

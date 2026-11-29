@@ -746,6 +746,7 @@ export const acceptanceLogSourceSchema = z.enum([
   "portal_reacceptance",
   "checkout",
   "order_gate",
+  "order_phase",
   "imported_historical",
 ]);
 

@@ -34,6 +34,11 @@ export const orderPolicyAcceptances = mysqlTable(
     userId: refColumn("user_id").notNull(),
     /** `order_start` or the workflow step key the gate guards. */
     gateKey: varchar("gate_key", { length: 64 }).notNull(),
+    /**
+     * Increment 10 D2.2: the workflow phase key for a phase acknowledgement (`gate_key` = `phase:<stageKey>`;
+     * workflow gate keys cannot contain `:`). NULL for order-start and step gates (all rows before 0010).
+     */
+    stageKey: varchar("stage_key", { length: 48 }),
     workflowVersionId: refColumn("workflow_version_id").notNull(),
     policyDocumentId: refColumn("policy_document_id").notNull(),
     policyVersionId: refColumn("policy_version_id").notNull(),

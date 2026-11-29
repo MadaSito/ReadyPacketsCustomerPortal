@@ -75,11 +75,63 @@ export type StageGovernance = z.output<typeof stageGovernanceSchema>;
 export { stageFileSyncSchema, stageFoldersSchema } from "./orderStageFileSync.js";
 export type { StageFileSync, StageFileSyncPlan, StageFolders } from "./orderStageFileSync.js";
 
-export const stageAcknowledgementSchema = z.strictObject({
-  policy: z.enum(STAGE_ACK_POLICIES),
-  /** Empty or absent = the portal's standard irreversible-lock warning. */
-  message: stagePlainText(STAGE_ACK_MESSAGE_MAX, 0).optional(),
-});
+/** Increment 10 (D2.1): what the customer acknowledges. Absent = "message" (today's behaviour). */
+export const STAGE_ACK_SOURCES = ["message", "policy", "both"] as const;
+export type StageAckSource = (typeof STAGE_ACK_SOURCES)[number];
+/** How the customer signs a phase policy. Absent = "checkbox". */
+export const STAGE_ACK_SIGNATURES = ["checkbox", "typed_name"] as const;
+export type StageAckSignature = (typeof STAGE_ACK_SIGNATURES)[number];
+const STAGE_ACK_ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+export const stageAcknowledgementSchema = z
+  .strictObject({
+    policy: z.enum(STAGE_ACK_POLICIES),
+    /** Empty or absent = the portal's standard irreversible-lock warning. With "both" this is the note. */
+    message: stagePlainText(STAGE_ACK_MESSAGE_MAX, 0).optional(),
+    source: z.enum(STAGE_ACK_SOURCES).optional(),
+    /** Public id of a policy-centre document (its published portal version is accepted at submit). */
+    policyPublicId: z.string().regex(STAGE_ACK_ULID, "Choose a policy from the policy centre.").optional(),
+    signatureMode: z.enum(STAGE_ACK_SIGNATURES).optional(),
+  })
+  .superRefine((ack, ctx) => {
+    for (const issue of stageAcknowledgementIssues(ack)) ctx.addIssue({ code: "custom", path: issue.path, message: issue.message, params: { code: issue.code } });
+  });
+export type StageAcknowledgement = z.output<typeof stageAcknowledgementSchema>;
+
+/** The effective source: absent = "message". */
+export function stageAckSource(ack: { source?: StageAckSource | undefined }): StageAckSource {
+  return ack.source ?? "message";
+}
+/** True when the acknowledgement includes a policy-centre document. */
+export function stageAckHasPolicy(ack: { policy: StageAckPolicy; source?: StageAckSource | undefined }): boolean {
+  return ack.policy !== "none" && stageAckSource(ack) !== "message";
+}
+
+/**
+ * D2.1 field rules (paths relative to the acknowledgement): a policy source needs policy ≠ none and a
+ * policyPublicId; policyPublicId / signatureMode are refused when the source is "message" or absent.
+ */
+export function stageAcknowledgementIssues(ack: {
+  policy: StageAckPolicy;
+  source?: StageAckSource | undefined;
+  policyPublicId?: string | undefined;
+  signatureMode?: StageAckSignature | undefined;
+}): StageIssue[] {
+  const issues: StageIssue[] = [];
+  const source = stageAckSource(ack);
+  if (source === "message") {
+    if (ack.policyPublicId !== undefined)
+      issues.push({ path: ["policyPublicId"], code: "STAGE_ACK_POLICY_NOT_USED", message: "A policy is only used when the customer acknowledges a policy." });
+    if (ack.signatureMode !== undefined)
+      issues.push({ path: ["signatureMode"], code: "STAGE_ACK_SIGNATURE_NOT_USED", message: "How the customer signs is only used with a policy." });
+    return issues;
+  }
+  if (ack.policy === "none")
+    issues.push({ path: ["source"], code: "STAGE_ACK_SOURCE_NEEDS_POLICY", message: "Choose Optional or Required before asking for a policy." });
+  if (ack.policyPublicId === undefined)
+    issues.push({ path: ["policyPublicId"], code: "STAGE_ACK_POLICY_REQUIRED", message: "Choose a policy from the policy centre." });
+  return issues;
+}
 
 /** Safe Markdown source; rendered only by the shared safe renderer. Raw HTML is refused. */
 export const stageContentSchema = z.strictObject({ markdown: stagePlainText(STAGE_MARKDOWN_MAX) });

@@ -1,27 +1,14 @@
 /** Orders feature — shared presentation helpers. Owner: orders_engineer. */
-import { Archive, CheckCircle2, CircleDot, Clock, Lock, ShieldAlert, XCircle } from "lucide-react";
-import type { ReactNode } from "react";
-import { Badge, type Tone } from "@/ui";
+import { Archive, Lock } from "lucide-react";
+import { Badge, WorkflowStatusBadge } from "@/ui";
 
 export type WorkflowTone = "neutral" | "info" | "success" | "warning" | "danger";
 export type LockState = "none" | "review" | "finalized" | "legal_hold" | "imported_read_only";
 
-const TONE_ICON: Record<WorkflowTone, ReactNode> = {
-  neutral: <CircleDot aria-hidden />,
-  info: <Clock aria-hidden />,
-  success: <CheckCircle2 aria-hidden />,
-  warning: <ShieldAlert aria-hidden />,
-  danger: <XCircle aria-hidden />,
-};
-
-/** Workflow status pill: icon + text, never colour alone. Unknown tones fall back to neutral. */
-export function OrderStatusBadge({ label, tone }: { label: string; tone: string }) {
-  const safeTone: WorkflowTone = tone in TONE_ICON ? (tone as WorkflowTone) : "neutral";
-  return (
-    <Badge tone={safeTone as Tone} icon={TONE_ICON[safeTone]}>
-      {label}
-    </Badge>
-  );
+/** Workflow status pill: icon + text, never colour alone. Unknown tones fall back to neutral; an unknown or absent
+ * `color` keeps the tone colours (rendering and validation live in @/ui WorkflowStatusBadge). */
+export function OrderStatusBadge({ label, tone, color }: { label: string; tone: string; color?: string | null }) {
+  return <WorkflowStatusBadge label={label} tone={tone} color={color} />;
 }
 
 export const LOCK_LABELS: Record<LockState, string> = {

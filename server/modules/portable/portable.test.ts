@@ -12,6 +12,10 @@ import type { JobResult, SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createBillingProfileModule } from "../billingProfile/index.js";
 import * as billingProfileSchema from "../billingProfile/schema.js";
+import { orderPolicyAcceptances } from "../compliance/acceptanceSchema.js";
+import { createComplianceModule } from "../compliance/index.js";
+import { policyEnforcementActions, policyEnforcementPreferences } from "../compliance/policyEnforcementSchema.js";
+import { policyAcceptances, policyDocuments, policyVersions } from "../compliance/schema.js";
 import { examplePdf } from "../files/fixtures.test-support.js";
 import { createFilesModule } from "../files/index.js";
 import * as filesSchema from "../files/schema.js";
@@ -23,7 +27,7 @@ import { fakeIdentity, insertUser, ordersTestSchema } from "../orders/testSuppor
 import { workflowDefinitionSchema } from "../orders/workflowTypes.js";
 import * as ordersSchema from "../orders/schema.js";
 import { copyExact, inPrivateWorkspace } from "./custody.js";
-import { buildPlan, type JsonRecord, type PortableInputRecord } from "./importPlanning.js";
+import { buildPlan, supportsPhaseEvidence, type JsonRecord, type PortableInputRecord } from "./importPlanning.js";
 import { customerBillingProfile, customerIdentity, groupLinkProblem, orderTrashProblem, projectedOrder, trashOf } from "./importShapes.js";
 import { createPortableModule } from "./index.js";
 import * as portableSchema from "./schema.js";
@@ -31,7 +35,10 @@ import { REDACTED_PAYLOAD, createPortableTrashParticipant, sealedClosure } from 
 import { unfencedPurgeRunForTests } from "../trash/ports.js";
 import { PORTABLE_EXPORT_JOB, PORTABLE_IMPORT_JOB, PORTABLE_RETENTION_JOB } from "./transferPolicy.js";
 
-const testSchema = { ...identitySchema, ...ordersSchema, ...filesSchema, ...portableSchema, ...billingProfileSchema };
+const testSchema = {
+  ...identitySchema, ...ordersSchema, ...filesSchema, ...portableSchema, ...billingProfileSchema,
+  orderPolicyAcceptances, policyAcceptances, policyDocuments, policyVersions, policyEnforcementActions, policyEnforcementPreferences,
+};
 const CREATED = new Date("2025-07-15T17:07:33.123Z");
 const CUSTOMER_EMAIL = "case.owner@example.test";
 const AUTH_MARKER = "source-password-hash-must-not-travel";
@@ -80,6 +87,7 @@ async function environment(t: TestDb, installationId: string) {
   h.services.orders = createOrdersModule(h.deps);
   h.services.files = createFilesModule(h.deps);
   h.services.billingProfile = createBillingProfileModule(h.deps);
+  h.services.compliance = createComplianceModule(h.deps);
   h.services.portable = createPortableModule(h.deps);
   for (const email of ["first.admin@example.test", "second.admin@example.test"]) {
     const user = await t.db.transaction((tx) => identity.auth.insertUser(tx, {
@@ -500,6 +508,150 @@ describe("imported order on a format-3 workflow (increment 07, no phase-workspac
       await db.cleanup();
     }
   }, 20_000);
+});
+
+describe("increment 10: sealed phase acceptance across installations", () => {
+  it("keeps historical phase metadata without importing active evidence, progress, or catalogue colours", async () => {
+    const sourceDb = await createTestDb({ schema: testSchema });
+    const targetDb = await createTestDb({ schema: testSchema });
+    try {
+      const source = await environment(sourceDb, "inc10-source");
+      const target = await environment(targetDb, "inc10-target");
+      const customer = (email: string, name: string) => sourceDb.db.transaction((tx) =>
+        source.services.identity.createPendingCustomer({ email, name, createdAt: CREATED }, { tx }));
+      const owner = await customer("zeus.greene@example.test", "Zeus Greene");
+      const grantee = await customer("grantee@example.test", "Synthetic Grantee");
+      const order = await sourceDb.db.transaction((tx) => source.services.orders.importOrder({
+        importId: ulid(), sourceInstallationId: "inc10-fixture", sourceOrderPublicId: ulid(),
+        targetOwnerUserId: owner.userId, projectName: "Ice Queen", statusKey: "submitted",
+        ...OFFERING_PRICE, currency: "USD", createdAt: CREATED, submittedAt: CREATED, editable: false,
+        lineItems: [{ sourcePublicId: ulid(), productPublicId: null, productVersion: null, name: "Fixture line",
+          description: "", features: [], ...OFFERING_SNAPSHOT, unitPriceMinor: 2500, currency: "USD", quantity: 1, lineTotalMinor: 2500 }],
+      }, tx));
+      const [sourceOrder] = await sourceDb.db.select().from(ordersSchema.orders).where(eq(ordersSchema.orders.id, order.id));
+      const workflowVersionId = sourceOrder!.workflowVersionId;
+      const documentPublicId = ulid();
+      const versionPublicId = ulid();
+      const bodyText = "Synthetic policy body must not travel";
+      const contentHash = createHash("sha256").update(bodyText).digest("hex");
+      const [{ id: documentId }] = await sourceDb.db.insert(policyDocuments).values({
+        publicId: documentPublicId, slug: "phase-policy", title: "Synthetic Phase Policy",
+      }).$returningId() as [{ id: number }];
+      const [{ id: versionId }] = await sourceDb.db.insert(policyVersions).values({
+        publicId: versionPublicId, documentId, versionNumber: 2, versionLabel: "v2",
+        status: "published", bodyText, contentHash, effectiveAt: CREATED, publishedAt: CREATED,
+      }).$returningId() as [{ id: number }];
+      const ownerAcceptance = ulid();
+      const granteeAcceptance = ulid();
+      const gateAcceptance = ulid();
+      const evidenceBase = {
+        orderId: order.id, orderPublicId: order.publicId, workflowVersionId, policyDocumentId: documentId, policyVersionId: versionId,
+        policyPublicId: documentPublicId, policyVersionNumber: 2, textSha256: contentHash, acceptedAt: CREATED,
+        signatureMode: "typed_name" as const, typedNameEnc: "synthetic-hidden-signature",
+        sourceAddressEnc: "synthetic-hidden-address", userAgent: "synthetic-hidden-agent", requestId: "synthetic-hidden-request",
+      };
+      await sourceDb.db.insert(orderPolicyAcceptances).values([
+        { ...evidenceBase, publicId: ownerAcceptance, userId: owner.userId, stageKey: "review", gateKey: "phase:review" },
+        { ...evidenceBase, publicId: granteeAcceptance, userId: grantee.userId, stageKey: "delivery", gateKey: "phase:delivery" },
+        { ...evidenceBase, publicId: gateAcceptance, userId: owner.userId, stageKey: null, gateKey: "order_start" },
+      ]);
+      const progressBase = { orderId: order.id, workflowVersionId, state: "accepted" as const, openedAt: CREATED, ackAt: CREATED };
+      await sourceDb.db.insert(ordersSchema.orderStageProgress).values([
+        { ...progressBase, stageKey: "intake", ackSource: "both", ackTextSha256: "b".repeat(64) },
+        { ...progressBase, stageKey: "review", ackSource: "both", ackTextSha256: "c".repeat(64),
+          ackAt: new Date(CREATED.getTime() + 60_000), ackPolicyAcceptancePublicId: ownerAcceptance, ackPolicyVersion: 2 },
+        { ...progressBase, stageKey: "delivery", ackSource: "policy", ackPolicyAcceptancePublicId: granteeAcceptance, ackPolicyVersion: 2 },
+        { ...progressBase, stageKey: "skipped", ackSource: "policy", ackAt: null },
+      ]);
+      const catalogue = ordersSchema.orderStatusCatalog;
+      const catalogueBase = { key: "submitted", staffLabel: "Submitted", customerLabel: "Submitted", category: "working" as const };
+      await sourceDb.db.insert(catalogue).values({ ...catalogueBase, publicId: ulid(), color: "teal" });
+      await targetDb.db.insert(catalogue).values({ ...catalogueBase, publicId: ulid(), color: "brown" });
+      const catalogueBefore = await targetDb.db.select().from(catalogue);
+
+      const sourceAdmin = source.admins[0]!;
+      const exported = await source.services.portable.startExport(sourceAdmin, {
+        selection: { kind: "orders", ids: [order.publicId] }, passphrase: PASSPHRASE,
+      });
+      expect(await source.jobs.runAll(PORTABLE_EXPORT_JOB)).toEqual([expect.objectContaining({ outcome: "completed" })]);
+      const opened = await source.services.portable.openExport(sourceAdmin, exported.exportId);
+      const payload = Buffer.concat(await collect(opened.stream as AsyncIterable<Buffer>));
+      await opened.finish("completed");
+      const acceptedAt = CREATED.toISOString();
+      const common = { documentPublicId, title: "Synthetic Phase Policy", versionNumber: 2 };
+      const expectedSnapshots = [
+        { stageKey: "delivery", source: "policy", acceptedAt, policy: { ...common, acceptancePublicId: granteeAcceptance } },
+        { stageKey: "intake", source: "message", acceptedAt },
+        { stageKey: "review", source: "both", acceptedAt, policy: { ...common, acceptancePublicId: ownerAcceptance } },
+      ];
+      await inPrivateWorkspace(async (dir) => {
+        const [row] = await sourceDb.db.select().from(portableSchema.portableExports);
+        if (!row?.sha256 || !row.size) throw new Error("no export receipt");
+        await copyExact(source.storage, row.storageKey, `${dir}/inc10.rpkg`, { size: row.size, sha256: row.sha256 });
+        const pkg = await openPackage({ input: `${dir}/inc10.rpkg`, passphrase: PASSPHRASE });
+        try {
+          expect((await pkg.verify()).issues).toEqual([]);
+          expect(pkg.manifest.compatibility.requiredModules).toEqual(["compliance", "core"]);
+          const records = await collect(pkg.allRecords()) as PortableInputRecord[];
+          expect(records.filter(({ type }) => type === "orders").map(({ record }) => record))
+            .toMatchObject([{ phaseAcknowledgements: expectedSnapshots, status: "submitted" }]);
+          expect(records.filter(({ type }) => type === "policy-acceptances").map(({ record }) => record)).toEqual([{
+            publicId: ownerAcceptance, orderPublicId: order.publicId, stageKey: "review", policyVersionPublicId: versionPublicId,
+            customerPublicId: owner.publicId, method: "typed_name", acceptedAt, evidenceNote: null,
+          }]);
+          expect(records.filter(({ type }) => type === "policy-versions").map(({ record }) => record))
+            .toMatchObject([{ publicId: versionPublicId, version: "2", contentSha256: contentHash, contentText: null }]);
+          const serialized = JSON.stringify(records);
+          for (const excluded of [bodyText, gateAcceptance, grantee.publicId, "grantee@example.test", "synthetic-hidden", "\"color\""]) {
+            expect(serialized).not.toContain(excluded);
+          }
+          const changeAcceptance = (fields: Record<string, unknown>) => records.map((item) => item.type === "policy-acceptances"
+            ? { ...item, record: { ...item.record, ...fields } } : item);
+          expect(supportsPhaseEvidence(records, true)).toBe(true);
+          expect(supportsPhaseEvidence(changeAcceptance({ stageKey: "delivery" }), true)).toBe(false);
+          expect(supportsPhaseEvidence(changeAcceptance({ stageKey: undefined }), true)).toBe(false);
+          expect(supportsPhaseEvidence(changeAcceptance({ stageKey: undefined }), false)).toBe(true);
+          expect(supportsPhaseEvidence(changeAcceptance({ evidenceNote: "unexpected evidence" }), true)).toBe(false);
+        } finally { await pkg.close(); }
+      });
+
+      const targetAdmin = target.admins[0]!;
+      const importer = target.services.portable;
+      const uploaded = await importer.upload(targetAdmin, Readable.from(payload));
+      const planned = await importer.verifyAndPlan(targetAdmin, { importId: uploaded.importId, passphrase: PASSPHRASE });
+      // The order and its line also carry existing source-provenance fields.
+      expect(planned.plan?.counts).toMatchObject({ conflicts: 0, heldUnknown: 4 });
+      await importer.approve(targetAdmin, { importId: uploaded.importId, planDigest: planned.planDigest! });
+      expect(await target.jobs.runAll(PORTABLE_IMPORT_JOB)).toEqual([expect.objectContaining({ outcome: "completed" })]);
+      const detail = await importer.getImport(targetAdmin, uploaded.importId);
+      expect(detail.reconciliation).toMatchObject({ discrepancies: 0, heldUnknown: 4 });
+      expect(JSON.stringify(detail)).not.toContain("Synthetic Phase Policy");
+      expect(await targetDb.db.select().from(ordersSchema.orders)).toMatchObject([{ lockState: "imported_read_only" }]);
+      expect(await targetDb.db.select().from(ordersSchema.orderStageProgress)).toEqual([]);
+      expect(await targetDb.db.select().from(orderPolicyAcceptances)).toEqual([]);
+      expect(await targetDb.db.select().from(policyAcceptances)).toEqual([]);
+      expect(await targetDb.db.select().from(policyDocuments)).toEqual([]);
+      expect(await targetDb.db.select().from(catalogue)).toEqual(catalogueBefore);
+      const sealed = await targetDb.db.select().from(portableSchema.portableImportRecords);
+      const sealedOrder = sealed.find((item) => item.recordType === "orders")!;
+      expect(sealedOrder.encryptedPayload).not.toContain("Synthetic Phase Policy");
+      const readSealed = (row: typeof sealedOrder) => JSON.parse(target.deps.crypto.decrypt(row.encryptedPayload,
+        `portable.record:${uploaded.importId}:${row.position}:${row.digest}`)) as JsonRecord;
+      expect(readSealed(sealedOrder).phaseAcknowledgements).toEqual(expectedSnapshots);
+      const sealedAcceptance = sealed.find((item) => item.recordType === "policy-acceptances")!;
+      expect(sealedAcceptance.disposition).toBe("hold");
+      expect(readSealed(sealedAcceptance)).toMatchObject({ publicId: ownerAcceptance, stageKey: "review" });
+      expect(sealedClosure(sealed.map((row) => ({ ...row, record: readSealed(row) })), [`orders:${order.publicId}`]))
+        .toContain(`policy-acceptances:${ownerAcceptance}`);
+      await expect(targetDb.db.transaction((tx) => target.services.compliance.importPortableEvidence({
+        importId: ulid(), sourceInstallationId: "inc10-source", customerIdBySourcePublicId: new Map(), orderBySourcePublicId: new Map(),
+        policyAcceptances: [{ publicId: ownerAcceptance, orderPublicId: order.publicId, stageKey: "review",
+          policyVersionPublicId: versionPublicId, customerPublicId: owner.publicId, method: "typed_name", acceptedAt, evidenceNote: null }],
+      }, tx))).rejects.toMatchObject({ reasonCode: "PORTABLE_PHASE_EVIDENCE_SEALED_ONLY" });
+    } finally {
+      await Promise.all([sourceDb.cleanup(), targetDb.cleanup()]);
+    }
+  }, 60_000);
 });
 
 describe("increment 08: name parts, saved billing profile and order groups", () => {

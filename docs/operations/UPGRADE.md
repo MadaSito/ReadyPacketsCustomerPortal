@@ -195,6 +195,27 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 10 and migration `0010`
+
+`0010_increment_10` (final at `c638093`) is additive only: 3 `ALTER TABLE` statements adding 5 nullable columns. It adds no tables or indexes, drops and renames nothing, and does no backfill.
+
+- **Schema:**
+  - `order_status_catalog.color` (`varchar(16)`, NULL). NULL means **Automatic**, the colour taken from the tone.
+  - `order_policy_acceptances.stage_key` (`varchar(48)`, NULL), for acceptances recorded on a phase. Their `gate_key` is `phase:<stage key>`.
+  - `order_stage_progress`: `ack_source` (`varchar(16)`), `ack_policy_acceptance_public_id` (`char(26)`) and `ack_policy_version` (`int`), all NULL.
+  - **Not a column.** A workflow status's own colour, and a phase's policy acknowledgement, are optional fields inside the workflow definition JSON.
+- **Native upgrade and Docker Compose.** These are the same as for increment 09: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand. If you mistype a confirmation, see the box at the top of [section 6](#6-recovery-if-an-upgrade-stops-mid-way).
+- **What stays the same:**
+  - every status keeps its tone and shows the same colour as before, until you choose a **Badge colour**;
+  - published workflow versions, phases and acknowledgements behave as before;
+  - API v1 order status data gains `status.tone` and `status.color` (`null` for **Automatic**);
+  - older workflow export and portable files import as before.
+- **Upgrade the receiving side first.** A workflow export that uses a status colour or a phase policy is written in format 4, and installations older than increment 10 refuse it. Exports without either keep the earlier format.
+- **After the upgrade:**
+  - **Colours.** Open **Workflows → Statuses and colours** and choose colours if you want them. They show at once on orders of every workflow that has not set its own colour for that status.
+  - **Policy acknowledgement.** To ask for a policy acknowledgement on a phase, publish the policy in the policy centre first. Then edit the phase and publish a new workflow version. Orders keep the version they are bound to.
+  - **Go-live checklist.** Run the `STC` and `PAK` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md).
+
 ## Increment 09 and migration `0009`
 
 `0009_increment_09` is additive only: new tables, new nullable columns or columns with defaults, new indexes, and enum widening. It drops and renames nothing, and does no backfill in SQL.

@@ -281,4 +281,305 @@ describe("CustomerPhaseWizard", () => {
     expect(hasFileActions(stage({ actions: { ...actions, uploadDocuments: false } }))).toBe(false);
     expect(hasFileActions(stage({ actions: { ...actions, uploadDocuments: false, teamFileReview: true } }))).toBe(true);
   });
+
+  it("D2.5: reads compliance.acceptance.forPhase, sends policyAck on submit, and reloads + clears consent on POLICY_TEXT_CHANGED", async () => {
+    const POLICY_ID = "01JTESTPOLICY0000000000001";
+    const V1_ID = "01JTESTVERSION000000000001";
+    const V2_ID = "01JTESTVERSION000000000002";
+    const H1 = "1".repeat(64);
+    const H2 = "2".repeat(64);
+    const NOTE_H = "3".repeat(64);
+    let currentVer = 1;
+    let forPhaseReads = 0;
+    const submitted: unknown[] = [];
+
+    handlers["orders.questions.customerList"] = () => ({ canAnswer: true, questions: [] });
+    handlers["orders.stages.workspace"] = () =>
+      ws({
+        stages: [
+          stage({
+            progression: "submit_lock",
+            canNext: false,
+            canSubmit: true,
+            actions: { ...actions, answerQuestions: false, uploadDocuments: false },
+            acknowledgement: {
+              policy: "required",
+              source: "both",
+              message: "Confirm Ice Queen intake pages.",
+              textSha256: NOTE_H,
+              policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+              evidence: null,
+            },
+          }),
+        ],
+      });
+    handlers["compliance.acceptance.forPhase"] = (input) => {
+      forPhaseReads += 1;
+      expect(input).toEqual({ orderId: ORDER, stageKey: "intake" });
+      return {
+        orderId: ORDER,
+        stageKey: "intake",
+        phaseName: "Intake",
+        required: true,
+        signatureMode: "typed_name" as const,
+        expectedSignerName: "Zeus Greene",
+        available: true,
+        policy: {
+          id: POLICY_ID,
+          title: "Document Handling Policy",
+          versionId: currentVer === 1 ? V1_ID : V2_ID,
+          versionNumber: currentVer,
+          versionLabel: `${currentVer}.0`,
+          effectiveAt: "2026-11-15T00:00:00.000Z",
+          contentFormat: "plain_text" as const,
+          text: currentVer === 1 ? "Policy body version one." : "Policy body version two.",
+          textSha256: currentVer === 1 ? H1 : H2,
+        },
+        acceptance: null,
+      };
+    };
+    handlers["orders.stages.submit"] = (input) => {
+      submitted.push(input);
+      if (currentVer === 1) {
+        currentVer = 2;
+        throw safeError("POLICY_TEXT_CHANGED");
+      }
+      return { version: 13 };
+    };
+
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Policy body version one.")).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
+    await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
+    await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(withinSnapshotDialog(dialog));
+
+    // First submit failed with POLICY_TEXT_CHANGED -> refetches forPhase, reveals Step 1 with v2 text, clears ticks & typed name, focuses summary.
+    expect(await screen.findByText("The policy was updated. Please read the current text and accept again.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Please check the following" })).toHaveFocus();
+    expect(await screen.findByText("Policy body version two.")).toBeInTheDocument();
+    expect(forPhaseReads).toBeGreaterThanOrEqual(2);
+
+    const v2Box = screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 2/ });
+    expect(v2Box).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+
+    // Re-accept version 2 and submit cleanly.
+    await user.click(v2Box);
+    await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
+    await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    const dialog2 = await screen.findByRole("dialog");
+    await user.click(withinSnapshotDialog(dialog2));
+
+    await waitFor(() => expect(submitted).toHaveLength(2));
+    expect(submitted[0]).toEqual({
+      orderId: ORDER,
+      stageKey: "intake",
+      expectedVersion: 12,
+      ack: { accepted: true, textSha256: NOTE_H },
+      policyAck: { policyVersionId: V1_ID, textSha256: H1, typedName: "Zeus Greene" },
+    });
+    expect(submitted[1]).toEqual({
+      orderId: ORDER,
+      stageKey: "intake",
+      expectedVersion: 12,
+      ack: { accepted: true, textSha256: NOTE_H },
+      policyAck: { policyVersionId: V2_ID, textSha256: H2, typedName: "Zeus Greene" },
+    });
+  });
+
+  it("D2.5: surfaces SIGNER_NAME_MISMATCH expectedName and /account link on the Review and accept step", async () => {
+    const POLICY_ID = "01JTESTPOLICY0000000000001";
+    const V1_ID = "01JTESTVERSION000000000001";
+    const H1 = "1".repeat(64);
+
+    handlers["orders.questions.customerList"] = () => ({ canAnswer: true, questions: [] });
+    handlers["orders.stages.workspace"] = () =>
+      ws({
+        stages: [
+          stage({
+            progression: "submit_lock",
+            canNext: false,
+            canSubmit: true,
+            actions: { ...actions, answerQuestions: false, uploadDocuments: false },
+            acknowledgement: {
+              policy: "required",
+              source: "policy",
+              message: null,
+              textSha256: null,
+              policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+            },
+          }),
+        ],
+      });
+    handlers["compliance.acceptance.forPhase"] = () => ({
+      orderId: ORDER,
+      stageKey: "intake",
+      phaseName: "Intake",
+      required: true,
+      signatureMode: "typed_name" as const,
+      expectedSignerName: null,
+      available: true,
+      policy: {
+        id: POLICY_ID,
+        title: "Document Handling Policy",
+        versionId: V1_ID,
+        versionNumber: 1,
+        versionLabel: "1.0",
+        effectiveAt: "2026-11-15T00:00:00.000Z",
+        contentFormat: "plain_text" as const,
+        text: "Policy body.",
+        textSha256: H1,
+      },
+      acceptance: null,
+    });
+    handlers["orders.stages.submit"] = () => {
+      throw Object.assign(new Error("SIGNER_NAME_MISMATCH"), {
+        data: {
+          safe: {
+            reasonCode: "SIGNER_NAME_MISMATCH",
+            safeMessage: "Typed name must match your account name.",
+            domainCode: "VALIDATION",
+            requestId: "r",
+            details: { expectedName: "Zeus Greene" },
+          },
+        },
+      });
+    };
+
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
+    await user.type(screen.getByLabelText(/Type your full name/), "Wrong Name");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(withinSnapshotDialog(dialog));
+
+    expect(await screen.findByRole("heading", { name: "Step 1 of 2: Review and accept" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Update your profile name" })).toHaveAttribute("href", "/account");
+    expect(screen.getAllByText(/Zeus Greene/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("D2.5: persists reset of both ticks and typed name across refresh, unavailable, and A -> B -> A", async () => {
+    const POLICY_ID = "01JTESTPOLICY0000000000001";
+    const V1_ID = "01JTESTVERSION000000000001";
+    const V2_ID = "01JTESTVERSION000000000002";
+    const NOTE_H = "a".repeat(64);
+    const H1 = "1".repeat(64);
+    const H2 = "2".repeat(64);
+    let wsTick = 1;
+    let mode: "A" | "B" | "unavailable" = "A";
+
+    handlers["orders.questions.customerList"] = () => ({ canAnswer: true, questions: [] });
+    handlers["orders.stages.workspace"] = () => {
+      wsTick += 1;
+      return ws({
+        version: wsTick,
+        stages: [
+          stage({
+            progression: "submit_lock",
+            canNext: false,
+            canSubmit: true,
+            actions: { ...actions, answerQuestions: false, uploadDocuments: false },
+            acknowledgement: {
+              policy: "required",
+              source: "both",
+              message: "Confirm Ice Queen packet completeness.",
+              textSha256: NOTE_H,
+              policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+            },
+          }),
+        ],
+      });
+    };
+    handlers["compliance.acceptance.forPhase"] = () => {
+      if (mode === "unavailable") {
+        return {
+          orderId: ORDER,
+          stageKey: "intake",
+          phaseName: "Intake",
+          required: true,
+          signatureMode: "typed_name" as const,
+          expectedSignerName: "Zeus Greene",
+          available: false,
+          policy: null,
+          acceptance: null,
+        };
+      }
+      const isB = mode === "B";
+      return {
+        orderId: ORDER,
+        stageKey: "intake",
+        phaseName: "Intake",
+        required: true,
+        signatureMode: "typed_name" as const,
+        expectedSignerName: "Zeus Greene",
+        available: true,
+        policy: {
+          id: POLICY_ID,
+          title: "Document Handling Policy",
+          versionId: isB ? V2_ID : V1_ID,
+          versionNumber: isB ? 2 : 1,
+          versionLabel: isB ? "2.0" : "1.0",
+          effectiveAt: "2026-11-15T00:00:00.000Z",
+          contentFormat: "plain_text" as const,
+          text: isB ? "Updated policy text B." : "Original policy text A.",
+          textSha256: isB ? H2 : H1,
+        },
+        acceptance: null,
+      };
+    };
+
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
+    await user.click(screen.getByRole("checkbox", { name: /^I have read and accept this/ }));
+    await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
+
+    // 1. A -> B -> A via workspace focus refreshes must wipe both ticks and typed name and keep them wiped on A.
+    mode = "B";
+    window.dispatchEvent(new Event("visibilitychange"));
+    await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 2/ });
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+
+    mode = "A";
+    window.dispatchEvent(new Event("visibilitychange"));
+    const boxBackOnA = await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ });
+    expect(boxBackOnA).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+
+    // 2. Re-tick & sign on A, then A -> unavailable -> A must also wipe both ticks and typed name.
+    await user.click(boxBackOnA);
+    await user.click(screen.getByRole("checkbox", { name: /^I have read and accept this/ }));
+    await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
+
+    mode = "unavailable";
+    window.dispatchEvent(new Event("visibilitychange"));
+    await screen.findAllByText("This phase cannot be submitted right now. Our team has been told.");
+
+    mode = "A";
+    window.dispatchEvent(new Event("visibilitychange"));
+    const restoredBox = await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ });
+    expect(restoredBox).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+  });
 });
+
+function withinSnapshotDialog(dialog: HTMLElement): HTMLElement {
+  const btn = Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Submit");
+  if (!btn) throw new Error("Submit button not found in confirm dialog");
+  return btn;
+}
+
