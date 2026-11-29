@@ -9,7 +9,7 @@ procedure.
 
 Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engineering/INCREMENT_10_CONTRACT.md).
 - **Database migration** `0010_increment_10` (final at `c638093`), additive only: 3 statements adding 5 nullable columns, no new tables or indexes. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-10-and-migration-0010).
-- **PR and merge commit:** (filled at merge).
+- **PR and merge commit:** PR #27, merged on 2026-11-29 with merge commit `03215f9` on `main`.
 - **Verification:** checked in the lead's QA on 2026-11-28 and 2026-11-29. What was and was not verified is recorded in [STATUS.md](docs/application-context/STATUS.md#verification-for-increment-10). Security review: [INCREMENT_10_SECURITY_REVIEW.md](docs/verification/INCREMENT_10_SECURITY_REVIEW.md).
 
 ### Added
