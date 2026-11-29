@@ -5,7 +5,8 @@
 #   2. Over verified TLS, complete first-admin MFA enrollment + forced password change, create a customer
 #      and a real order, switch on Maintenance mode, and confirm queue_drained.
 #   3. Advance /opt/readypackets-src (root-owned, umask 022) to the commit under test, verify upgrade.sh
-#      refusal gates, and run deploy/upgrade.sh --yes <candidate-sha>.
+#      refusal gates, and run deploy/upgrade.sh <candidate-sha>: with --yes from baseline 89c5cb8, and on a
+#      terminal from baseline f251a10, where each typed confirmation is first answered wrongly.
 #   4. Verify release symlinks (previous -> baseline, current -> HEAD), verified pre-upgrade backup archive,
 #      post-upgrade admin sign-in + MFA, Maintenance mode clear, pre-upgrade order + customer preservation,
 #      migrations 0003 through 0007 exactly once each, and existing integration endpoints.
@@ -281,9 +282,33 @@ order_pins_sql='SELECT id, workflow_version_id FROM readypackets.orders ORDER BY
 order_pins_before=$(query_release_journal "$order_pins_sql")
 [[ -n $order_pins_before ]] || fail 'baseline was not seeded with a pinned order'
 
-step "running deploy/upgrade.sh --yes $candidate_sha"
 upgrade_start=$SECONDS
-bash "$repo_dir/deploy/upgrade.sh" --yes "$candidate_sha" | tee "$work/upgrade.stdout"
+if [[ $baseline_ref == f251a10 ]]; then
+    # The way an operator runs it: on a terminal, answering the three questions. Every question is first
+    # answered wrongly (misspelt, wrong case, EXIT then "go back"), which must ask again and change nothing.
+    step "running deploy/upgrade.sh $candidate_sha on a terminal, with mistyped confirmations first"
+    drained='Type DRAINED to continue, or EXIT to stop: '
+    backup='Type BACKUP-VERIFIED to continue, or EXIT to stop: '
+    reopen='Type REOPEN to continue, or EXIT to stop: '
+    go_back='go back to the question: '
+    python3 "$ci_scripts_dir/pty-dialogue.py" 900 \
+        "$drained" 'drained' "$drained" 'DRAINED' \
+        "$backup" 'BACKUP-VERFIED' "$backup" 'exit' "$go_back" '' "$backup" 'BACKUP-VERIFIED' \
+        "$reopen" 'REOPENN' "$reopen" 'EXIT' "$go_back" 'no' "$reopen" 'REOPEN' \
+        -- bash "$repo_dir/deploy/upgrade.sh" "$candidate_sha" | tee "$work/upgrade.stdout"
+    expect 'DRAINED question count' "$(grep -cF "$drained" "$work/upgrade.stdout")" 2
+    expect 'BACKUP-VERIFIED question count' "$(grep -cF "$backup" "$work/upgrade.stdout")" 3
+    expect 'REOPEN question count' "$(grep -cF "$reopen" "$work/upgrade.stdout")" 3
+    expect 'stop offers declined' "$(grep -cxF 'Not stopped.' "$work/upgrade.stdout")" 2
+    grep -qF 'To bring the old release back, follow "Stopped at BACKUP-VERIFIED"' "$work/upgrade.stdout" ||
+        fail 'EXIT at BACKUP-VERIFIED did not say what stopping leaves behind'
+    grep -qF 'Do not roll back.' "$work/upgrade.stdout" || fail 'EXIT at REOPEN did not say what stopping leaves behind'
+    if grep -qF 'Upgrade interrupted' "$work/upgrade.stdout"; then fail 'a mistyped confirmation interrupted the upgrade'; fi
+else
+    step "running deploy/upgrade.sh --yes $candidate_sha"
+    bash "$repo_dir/deploy/upgrade.sh" --yes "$candidate_sha" | tee "$work/upgrade.stdout"
+    if grep -qF 'to continue, or EXIT to stop' "$work/upgrade.stdout"; then fail '--yes still asked a question'; fi
+fi
 printf 'Upgrade finished in %ds.\n' "$((SECONDS - upgrade_start))"
 
 grep -q 'Verified pre-upgrade encrypted backup:' "$work/upgrade.stdout" || fail 'upgrade did not report verified pre-upgrade backup'

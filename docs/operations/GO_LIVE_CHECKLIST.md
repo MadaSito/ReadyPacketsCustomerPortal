@@ -370,6 +370,7 @@ To verify that the MFA prompt actually appears, start each purge and retention c
 | UPG-02 | Blocker | Operator: review the candidate upgrade record on the isolated copy. | Migration `0008` applied successfully after verified backup. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | UPG-03 | Blocker | Operator: rehearse stopped upgrade before migration per [recovery guidance](UPGRADE.md#6-recovery-if-an-upgrade-stops-mid-way). | Healthy old release can be recovered without changing schema. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | UPG-04 | Blocker | Operator: separately rehearse an interruption after migration may have begun. | Site stays fenced pending approved forward repair or isolated compatible restore. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| UPG-05 | Should | Operator: on the isolated copy, at the `BACKUP-VERIFIED` question of [Upgrade](UPGRADE.md), type a wrong word, then `EXIT` and press Enter at `Stop now?`, then the exact word. | Each wrong answer asks the question again. `EXIT` says what stopping leaves behind. The upgrade is not interrupted and finishes. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
 ## Security headers and rate limits
 

@@ -63,6 +63,7 @@ What `deploy/upgrade.sh` does and asks at each gate:
    - Installs Ubuntu's `ffmpeg` and `util-linux` packages if needed, before stopping services or starting database work. On minimal hosts the kit enables the `universe` package component if FFmpeg has no candidate. Allow access to your approved Ubuntu mirrors.
    - Builds and promotes `/opt/readypackets/releases/$TARGET_SHA` under the unprivileged `readypackets-build` sandbox (`InaccessiblePaths=/etc/readypackets`).
    - Prints live MySQL queue counts (`Current release`, `Target release`, `Portal maintenance`, `Running jobs`, `Unresolved unknown`) and prompts:
+     - Each of the three questions accepts only its exact word. A wrong answer asks again; `EXIT` offers to stop (see the box at the top of [section 6](#6-recovery-if-an-upgrade-stops-mid-way)).
      - Type **`DRAINED`** to fence public traffic (`/etc/nginx/readypackets-maintenance` → HTTP `503` externally) and stop `readypackets-portal.service` and `readypackets-worker.service`.
    - Verifies clean zero-exit shutdown of both services (`ExecMainStatus=0`) and re-verifies `running_jobs = 0` and `unknown_jobs = 0` in MySQL.
 
@@ -204,7 +205,7 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - `order_policy_acceptances.stage_key` (`varchar(48)`, NULL), for acceptances recorded on a phase. Their `gate_key` is `phase:<stage key>`.
   - `order_stage_progress`: `ack_source` (`varchar(16)`), `ack_policy_acceptance_public_id` (`char(26)`) and `ack_policy_version` (`int`), all NULL.
   - **Not a column.** A workflow status's own colour, and a phase's policy acknowledgement, are optional fields inside the workflow definition JSON.
-- **Native upgrade and Docker Compose.** These are the same as for increment 09: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand. If you mistype a confirmation, see the box at the top of [section 6](#6-recovery-if-an-upgrade-stops-mid-way).
+- **Native upgrade and Docker Compose.** These are the same as for increment 09: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand. A mistyped confirmation asks again; if you stop the run at a question, see the box at the top of [section 6](#6-recovery-if-an-upgrade-stops-mid-way).
 - **What stays the same:**
   - every status keeps its tone and shows the same colour as before, until you choose a **Badge colour**;
   - published workflow versions, phases and acknowledgements behave as before;
@@ -286,25 +287,34 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 Never delete `/etc/readypackets/upgrade-state` or `/etc/nginx/readypackets-maintenance` blindly. Inspect `/etc/readypackets/upgrade-state` (`sudo cat /etc/readypackets/upgrade-state` — read as data, never `source` it):
 
-> **Mistyped confirmation**
+> **Typed confirmations: a mistake asks again, `EXIT` stops**
 >
-> `deploy/upgrade.sh` stops with `confirmation did not match` whenever the typed word differs from the one asked for, even by case or a space. Retyping will not resume it. Read `sudo cat /etc/readypackets/upgrade-state` (as data) and follow the row for the word you mistyped. The words are case-sensitive.
+> `deploy/upgrade.sh` continues only when you type the word it asks for, exactly and in capital letters. Spaces before or after the word are ignored.
 >
-> | Mistyped word | State file | What already happened | Recover |
+> - **A wrong answer does not stop the upgrade.** The script says the answer did not match and asks the same question again, as often as needed. Nothing is done until the word matches.
+> - **To stop on purpose, type `EXIT`** (any case). The script first says what stopping at that point leaves behind, then asks `Stop now?`. Type `EXIT` again to stop, or press Enter to go back to the question.
+> - **The run also ends** if the terminal closes, the SSH session drops, or you press Ctrl-C or Ctrl-D at the question. The script cannot ask again without a terminal.
+> - `install.sh` and `uninstall.sh` ask in the same way.
+>
+> If the run did end at a question, read `sudo cat /etc/readypackets/upgrade-state` (as data) and follow the row for the question it ended at.
+>
+> Releases before this change did not ask again: they stopped with `confirmation did not match` after any wrong answer. The table and steps below apply to that case too.
+>
+> | Stopped at | State file | What already happened | Recover |
 > | --- | --- | --- | --- |
-> | `DRAINED` | none | Nothing: the script stops before it fences traffic or stops anything. | Run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again. |
+> | `DRAINED` | none | The portal is still running: traffic was not fenced and no service was stopped. The new release is already built under `/opt/readypackets/releases` and is reused, and any packages the preflight installed stay installed. Maintenance in the portal stays as you set it. | Run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again. If you are not upgrading now, end Maintenance in **Administration → Maintenance**. |
 > | `BACKUP-VERIFIED` | `phase=backup` | Traffic is fenced. The services and the backup timer are stopped and disabled, and a verified `pre_upgrade` backup was taken. **No migration has run**, and `current` still points to the old release. | The five steps below. |
-> | `REOPEN` | `phase=verifying` | The migrations ran, the new release is `current`, and its local and edge health checks passed. On exit the script stopped and disabled the services and the timer. Traffic is still fenced. | Do not roll back. Finish by hand (see below). |
+> | `REOPEN` | `phase=verifying` | The migrations ran, the new release is `current`, and its local and edge health checks passed. On exit the script tries to stop and disable the services and the timer; check with `systemctl is-active readypackets-portal.service readypackets-worker.service`. Traffic is still fenced. | Do not roll back. Finish by hand (see below). |
 >
-> **After a mistyped `BACKUP-VERIFIED`** (the same applies to `phase=draining`). If the state file shows `phase=migration_started`, stop: that is not this case, so use the general guidance below.
+> **Stopped at `BACKUP-VERIFIED`** (the same applies to `phase=draining`). If the state file shows `phase=migration_started`, stop: that is not this case, so use the general guidance below.
 >
 > 1. Start the old release while traffic is still fenced: `sudo systemctl start readypackets-worker.service readypackets-portal.service`.
 > 2. Check that it is ready: `curl -fsS http://127.0.0.1:5000/readyz`, and check that `systemctl is-active readypackets-portal.service readypackets-worker.service` shows `active` twice.
 > 3. Re-enable the services: `sudo systemctl enable readypackets-worker.service readypackets-portal.service`. If the state file says `backup_timer_enabled=yes`, also run `sudo systemctl enable --now readypackets-backup.timer`. If it says `no`, leave the timer as it was.
 > 4. Remove the two state files, and only these two: `sudo rm -f /etc/nginx/readypackets-maintenance /etc/readypackets/upgrade-state`. The script refuses to start while either one exists.
-> 5. Run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again, and type the words exactly. It takes a new pre-upgrade backup.
+> 5. Run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again. It takes a new pre-upgrade backup.
 >
-> **After a mistyped `REOPEN`.** Only use this if the last prompt you saw was the `REOPEN` question, which appears only after the health checks passed. These are the steps the script would have run next:
+> **Stopped at `REOPEN`.** Only use this if the last prompt you saw was the `REOPEN` question, which appears only after the health checks passed. These are the steps the script would have run next:
 >
 > 1. `sudo systemctl enable --now readypackets-worker.service readypackets-portal.service`
 > 2. `curl -fsS http://127.0.0.1:5000/readyz`
@@ -312,7 +322,7 @@ Never delete `/etc/readypackets/upgrade-state` or `/etc/nginx/readypackets-maint
 > 4. `sudo rm -f /etc/nginx/readypackets-maintenance /etc/readypackets/upgrade-state`
 > 5. End maintenance in **Administration → Maintenance** with fresh MFA, if it is on.
 >
-> If you are unsure which prompt you mistyped, treat `phase=verifying` with the general guidance below.
+> If you are unsure which question the run ended at, treat `phase=verifying` with the general guidance below.
 
 - **`phase=draining` or `phase=backup` (before `migration_started`)**:
   - Database migrations have **not** started and `/opt/readypackets/current` still points to the old release.

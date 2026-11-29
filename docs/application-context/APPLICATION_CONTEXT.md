@@ -355,6 +355,18 @@ The owner requested this on 2026-11-28 (prompt 38). The contract is [INCREMENT_1
   - **Log and policy page.** The policy acceptance log has the source **Order phase**. The query is `compliance.acceptance.forPhase`. The policy page lists **Used by workflow phases** and warns on **Retire policy** or on hiding it from customers (compliance, c6b6bca); the CSV adds `phase_name`. Workflow transfer maps a phase's policy like `acceptanceGates`. Business archives keep the phase acknowledgement as sealed provenance, which is not displayed and not mapped.
 - **D3 Documents.** These are CHANGELOG, STATUS, this file, the ADMIN_GUIDE and CUSTOMER_GUIDE sections, the UPGRADE section for `0010`, and go-live checklist rows `STC-*` and `PAK-*`.
 
+## Increment 10.1: typed confirmations ask again
+
+The owner requested this on 2026-11-29 (prompt 40). It changes only the install kit; there is no migration.
+
+- **One function.** `confirm <question> <word> [<stop note>]` in `deploy/lib.sh` serves `upgrade.sh` (`DRAINED`, `BACKUP-VERIFIED`, `REOPEN`), `install.sh` (`INSTALL`) and `uninstall.sh` (`UNINSTALL`). It reads from `/dev/tty`, never from standard input.
+- **Wrong answer.** The question is asked again; the run does not end. The word is compared as a plain string (POSIX `=`), so it stays case-sensitive whatever the shell options are. Spaces around the answer are ignored.
+- **`EXIT`.** Any case. The stop note for that call site is printed, then `Stop now?` is asked. `EXIT` again ends the run through `die` (exit status 1, so `upgrade.sh`'s `on_upgrade_exit` runs as before); anything else returns to the question.
+- **Closed input.** A failed `read` (no terminal, Ctrl-D, dropped session) ends the run, so the loop cannot spin without a person.
+- **Stop notes.** Each call site states what stopping there leaves behind. The two upgrade notes that need manual recovery name the headings in [UPGRADE.md](../operations/UPGRADE.md#6-recovery-if-an-upgrade-stops-mid-way) section 6; a test checks the headings exist.
+- **Tests.** `scripts/ci/deploy-confirm.test.ts` drives the real function on a pseudo-terminal with `scripts/ci/pty-dialogue.py` (test and CI use only). The native-install workflow upgrades from baseline `f251a10` on a terminal with wrong answers first, and from `89c5cb8` with `--yes`.
+- **Unchanged.** `--yes`; the `/dev/tty` check at the start of `upgrade.sh`; the Docker `rp-docker.sh destroy` confirmation, which still stops on a mismatch.
+
 ## Deployment profiles
 
 | Profile | Purpose | Session transport | Routing |
