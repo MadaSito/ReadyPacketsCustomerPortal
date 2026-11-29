@@ -43,7 +43,7 @@ it("keeps the upgrader check before build and drain and the fresh install pin un
   expect(upgrade).toMatch(/^check_host\nresolve_release/m);
   const check = upgrade.indexOf("\ncheck_host\n");
   expect(upgrade.indexOf("\nbuild_release\n")).toBeGreaterThan(check);
-  expect(upgrade.search(/^ +confirm .* DRAINED$/m)).toBeGreaterThan(check);
+  expect(upgrade.search(/^ +confirm .* DRAINED \\$/m)).toBeGreaterThan(check);
   expect(upgrade.indexOf("\nphase=draining\n")).toBeGreaterThan(check);
   const installer = read("deploy/auto-install.sh");
   expect(installer).toMatch(/^readonly node_version=22\.23\.5$/m);

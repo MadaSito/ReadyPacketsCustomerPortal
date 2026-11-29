@@ -6,7 +6,8 @@ deploy_src=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")
 source "$deploy_src/lib.sh"
 [[ $# == 0 ]] || die 'usage: uninstall.sh'
 lock_deploy
-confirm 'Disable ReadyPackets services and nginx site? Data, releases, keys and backups will be retained.' UNINSTALL
+confirm 'Disable ReadyPackets services and nginx site? Data, releases, keys and backups will be retained.' UNINSTALL \
+    'Stopping here disables nothing: the portal keeps running as it is.'
 for unit in "$timer" "$web" "$worker"; do
     if [[ -f "$unit_dir/$unit" ]]; then systemctl disable --now "$unit"; fi
 done

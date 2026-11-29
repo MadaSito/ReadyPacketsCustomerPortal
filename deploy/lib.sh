@@ -27,10 +27,34 @@ readonly -a app_keys=(rp_data_keyring rp_index_key rp_pseudonym_key rp_token_has
 unset NODE_OPTIONS NODE_PATH
 
 die() { printf 'ReadyPackets: %s\n' "$*" >&2; exit 1; }
+# Read one line from the terminal into the named variable, without the spaces around it. Closed input
+# (no terminal, Ctrl-D, a dropped session) stops the script rather than being taken for an answer.
+ask_terminal() {
+    local -n answer=$1
+    IFS= read -r -p "$2" answer </dev/tty || { printf '\n' >&2; die 'no answer from the terminal; nothing was confirmed'; }
+    answer=${answer#"${answer%%[![:space:]]*}"}
+    answer=${answer%"${answer##*[![:space:]]}"}
+}
+# confirm <question> <word> [<what stopping here leaves behind>]
+# Continues only on the exact, case-sensitive word. Any other answer asks again instead of ending the run.
+# EXIT (any case) offers to stop: it first says what stopping at this point leaves behind and asks once more,
+# so a deliberate stop is never a surprise and a slip of the keyboard is never a stop.
 confirm() {
     local reply
-    read -r -p "$1 Type $2 to continue: " reply </dev/tty
-    [[ "$reply" == "$2" ]] || die 'confirmation did not match'
+    while :; do
+        ask_terminal reply "$1 Type $2 to continue, or EXIT to stop: "
+        if [[ $reply == "$2" ]]; then return 0; fi
+        if [[ ${reply^^} == EXIT ]]; then
+            printf '\n%s\n' "${3:-Stopping ends this run here.}" >&2
+            ask_terminal reply 'Stop now? Type EXIT again to stop, or press Enter to go back to the question: '
+            [[ ${reply^^} != EXIT ]] || die "stopped at the $2 confirmation, as you asked"
+            printf '%s\n\n' 'Not stopped.' >&2
+        elif [[ ${reply^^} == "${2^^}" ]]; then
+            printf '%s\n\n' "That is the right word, but it must be typed in capital letters exactly as shown: $2" >&2
+        else
+            printf '%s\n\n' "That does not match, so nothing was done. Type $2 exactly as shown (capital letters), or EXIT to stop." >&2
+        fi
+    done
 }
 lock_deploy() {
     # One lock for every entry point. auto-install.sh takes it first and install.sh, started by it, inherits

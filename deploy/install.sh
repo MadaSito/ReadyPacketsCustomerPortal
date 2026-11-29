@@ -19,7 +19,8 @@ if ((unattended)); then
     [[ -n ${RP_BOOTSTRAP_ADMIN_EMAIL:-} && -n ${RP_BOOTSTRAP_ADMIN_NAME:-} && -n ${RP_BOOTSTRAP_ADMIN_PASSWORD_FILE:-} ]] ||
         die 'an unattended install needs the first administrator details; use auto-install.sh'
 else
-    confirm "Install ReadyPackets for $origin on this host?" INSTALL
+    confirm "Install ReadyPackets for $origin on this host?" INSTALL \
+        'Stopping here installs nothing and changes nothing on this host.'
 fi
 [[ ! -e "$conf/upgrade-state" && ! -e "$conf/install-migration-pending" ]] ||
     die 'a previous operation needs manual reconciliation; see INSTALL.md'
