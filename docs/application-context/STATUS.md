@@ -394,7 +394,8 @@ Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT
 
 ### Verification for increment 10
 
-The PR number and merge commit are recorded in [CHANGELOG.md](../../CHANGELOG.md#increment-10) after the merge.
+PR #27, "Increment 10: status colours across every workflow, policy acknowledgement on a phase", was merged on 2026-11-29 with merge commit `03215f9` on `main`. `main` was at `253578f` before the merge, and the branch head at merge was `13fb8df`.
+- **CI on `13fb8df`.** All four workflows succeeded: ci, security, container and native-install. The full test job passed in CI, including the referrals test that had timed out once locally.
 
 **Verified by the lead** on QA production builds of `feat/increment-10` at `c8c0456` and `76a447f`, in Chromium only. The builds ran on a copy of the QA database with synthetic data, in pay-by-invoice mode, with mail not configured and local storage only.
 - **Static checks.**
