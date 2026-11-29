@@ -245,3 +245,17 @@ Full type check clean, eslint zero warnings, every touched test file green, migr
 increment-09 data and on an empty database, security review CLEAR, `/root` live pass on the QA server
 (D1.5 list; D2 with note, policy, both; optional and required; typed name; changed policy text; unavailable
 policy; reopen and resubmit; log and export; axe in light and dark; 240–1440 px), documents updated.
+
+## 4. Amendments during the build
+
+Rulings by `/root` after the contract was written. Where they differ from the text above, these apply.
+
+- **Business archives (D1.4, D2.7).** A portable business archive carries no shared status colour and never changes the receiving installation's status catalogue. A phase acknowledgement travels as sealed history: it is not displayed and not mapped to a local policy, and no phase progress is created from it. Workflow export and import do carry the colour and the phase's policy.
+- **Workflow transfer format.** Format 4 is written only when a colour or a phase policy is used. Installations older than increment 10 refuse format 4 files.
+- **Field and code names.** The phase DTO field is `policyDocument`. The unavailable-policy alert reuses the source `stage_bundle` with the code `PHASE_POLICY_UNAVAILABLE`. API v1 adds `status.tone` and `status.color`.
+- **Who may accept.** Only the order owner can submit a phase and accept its policy. A person an order is shared with sees the policy title, the version number and the time, and no receipt.
+- **Evidence time.** `acceptedAt` is the immutable receipt time for every source.
+- **Mid-submit changes.** A policy that becomes unavailable during a submit takes the unavailable path. The public accept call refuses `phase:` keys.
+- **SIEM.** `policy_public_id` and `acceptance_public_id` stay withheld.
+- **Automations.** Phase automation slots and reports are unchanged; they show no status badge.
+- **Customer wizard (review finding).** Consent given in the wizard is deleted, not hidden, whenever the presented note or policy changes, becomes unavailable or cannot be read (`76a447f`).

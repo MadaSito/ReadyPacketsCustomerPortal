@@ -8,10 +8,9 @@ procedure.
 ## Increment 10
 
 Requested by the owner on 2026-11-28 (prompt 38). See the [contract](docs/engineering/INCREMENT_10_CONTRACT.md).
-<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final commits, labels and migration statement count; verification wording is left for the lead. -->
 - **Database migration** `0010_increment_10` (final at `c638093`), additive only: 3 statements adding 5 nullable columns, no new tables or indexes. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-10-and-migration-0010).
 - **PR and merge commit:** (filled at merge).
-- **Verification:** PENDING-LEAD, to be written by the lead.
+- **Verification:** checked in the lead's QA on 2026-11-28 and 2026-11-29. What was and was not verified is recorded in [STATUS.md](docs/application-context/STATUS.md#verification-for-increment-10). Security review: [INCREMENT_10_SECURITY_REVIEW.md](docs/verification/INCREMENT_10_SECURITY_REVIEW.md).
 
 ### Added
 
