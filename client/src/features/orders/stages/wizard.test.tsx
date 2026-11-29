@@ -747,6 +747,179 @@ describe("D2.5 phase policy acknowledgement", () => {
     await waitFor(() => expect(notice.closest("[tabindex='-1']")).toHaveFocus());
   });
 
+  it("persists reset of both ticks and typed name across refresh, unavailable, and A -> B -> A even while viewing another phase", async () => {
+    const ws = workspace({ currentStageKey: "phase_2" }, [
+      stage(0, {
+        state: "accepted",
+        completed: true,
+        locked: true,
+        viewable: true,
+        submittedAt: "2026-11-20T10:00:00.000Z",
+      }),
+      stage(1, {
+        state: "open",
+        viewable: true,
+        progression: "submit_lock",
+        canSubmit: true,
+        acknowledgement: {
+          policy: "required",
+          source: "both",
+          message: "Confirm Ice Queen packet completeness.",
+          textSha256: NOTE_HASH,
+          policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+        },
+      }),
+    ]);
+    const policyA = policyState({ stageKey: "phase_2", signatureMode: "typed_name" });
+    const policyASameVerNewHash = policyState({
+      stageKey: "phase_2",
+      signatureMode: "typed_name",
+      policy: { ...policyA.policy!, text: "Refreshed version 3 policy body.", textSha256: "e".repeat(64) },
+    });
+    const policyB = policyState({
+      stageKey: "phase_2",
+      signatureMode: "typed_name",
+      policy: {
+        ...policyA.policy!,
+        versionId: "01JTESTVERSION000000000002",
+        versionNumber: 4,
+        text: "Version 4 policy body.",
+        textSha256: "d".repeat(64),
+      },
+    });
+    const policyUnavail = policyState({ stageKey: "phase_2", signatureMode: "typed_name", available: false, policy: null });
+
+    let swapPolicy!: (next: PhasePolicyState | null) => void;
+    function PersistenceHarness() {
+      const [currentPolicy, setCurrentPolicy] = useState<PhasePolicyState | null>(policyA);
+      swapPolicy = setCurrentPolicy;
+      return (
+        <PhaseWizard
+          workspace={ws}
+          phasePolicy={currentPolicy}
+          renderAction={() => null}
+          onNext={async () => undefined}
+          onSubmit={async () => undefined}
+          busy={false}
+          error={null}
+        />
+      );
+    }
+
+    renderUi(<PersistenceHarness />);
+    const user = userEvent.setup();
+
+    const tickAndSignAll = async (version = 3) => {
+      await user.click(screen.getByRole("checkbox", { name: new RegExp(`I have read and accept Document Handling Policy, version ${version}`) }));
+      await user.click(screen.getByRole("checkbox", { name: /^I have read and accept this/ }));
+      await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
+      expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).toBeChecked();
+      expect(screen.getByLabelText(/Type your full name/)).toHaveValue("Zeus Greene");
+    };
+
+    // 1. Same-version textSha256 refresh resets BOTH ticks and typed name, and reverting -> policyA does NOT resurrect them.
+    await tickAndSignAll(3);
+    act(() => { swapPolicy(policyASameVerNewHash); });
+    expect(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 3/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+
+    // 2. Direct A -> B -> A without user edits must never resurrect consent given against A.
+    act(() => { swapPolicy(policyA); });
+    await tickAndSignAll(3);
+    act(() => { swapPolicy(policyB); });
+    expect(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 4/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    act(() => { swapPolicy(policyA); });
+    expect(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 3/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+
+    // 3. A -> unavailable -> A resets BOTH ticks and typed name and focuses the notice once A returns.
+    await tickAndSignAll(3);
+    act(() => { swapPolicy(policyUnavail); });
+    expect(screen.getAllByText(POLICY_UNAVAILABLE_MESSAGE).length).toBeGreaterThanOrEqual(1);
+    act(() => { swapPolicy(policyA); });
+    expect(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 3/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+    const notice = await screen.findByText("The text to accept was updated. Please review the current version and accept it again.");
+    await waitFor(() => expect(notice.closest("[tabindex='-1']")).toHaveFocus());
+
+    // 4. A -> null -> B -> A while reviewing an earlier read-only phase persists the reset in parent state.
+    await tickAndSignAll(3);
+    await user.click(screen.getByRole("button", { name: /Intake/ }));
+    expect(screen.getByRole("button", { name: /Back to the current phase/ })).toBeInTheDocument();
+
+    act(() => { swapPolicy(null); });
+    act(() => { swapPolicy(policyB); });
+    act(() => { swapPolicy(policyA); });
+
+    await user.click(screen.getByRole("button", { name: /Back to the current phase/ }));
+    expect(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 3/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+    expect(screen.getByText("The text to accept was updated. Please review the current version and accept it again.")).toBeInTheDocument();
+  });
+
+  it("closes SubmitConfirmDialog and returns to Review and accept when optional policy changes or becomes unavailable", async () => {
+    const ws = workspace({ currentStageKey: "phase_1" }, [
+      stage(0, {
+        state: "open",
+        viewable: true,
+        progression: "submit_lock",
+        canSubmit: true,
+        acknowledgement: {
+          policy: "optional",
+          source: "both",
+          message: "Optional cover note.",
+          textSha256: NOTE_HASH,
+          policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+        },
+      }),
+    ]);
+    const optA = policyState({ required: false, signatureMode: "typed_name" });
+    const optUnavail = policyState({ required: false, signatureMode: "typed_name", available: false, policy: null });
+    const onSubmit = vi.fn(async () => undefined);
+
+    let swapPolicy!: (next: PhasePolicyState) => void;
+    function OptionalModalHarness() {
+      const [currentPolicy, setCurrentPolicy] = useState<PhasePolicyState>(optA);
+      swapPolicy = setCurrentPolicy;
+      return (
+        <PhaseWizard
+          workspace={ws}
+          phasePolicy={currentPolicy}
+          renderAction={() => null}
+          onNext={async () => undefined}
+          onSubmit={onSubmit}
+          busy={false}
+          error={null}
+        />
+      );
+    }
+
+    renderUi(<OptionalModalHarness />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(screen.getByRole("checkbox", { name: "I have read and accept Document Handling Policy, version 3 (optional)" }));
+    await user.click(screen.getByRole("checkbox", { name: "I have read this (optional)" }));
+    await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+    // Policy becomes unavailable then returns to A while modal was open -> modal closes and both ticks + signature are gone.
+    act(() => { swapPolicy(optUnavail); });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => { swapPolicy(optA); });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 2: Review and accept" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "I have read and accept Document Handling Policy, version 3 (optional)" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "I have read this (optional)" })).not.toBeChecked();
+    expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+  });
+
   it("shows the acceptance evidence line with receipt link for owner, without receipt link for grantee, and hides it when reopened", () => {
     const ownerWs = workspace({ currentStageKey: "phase_1" }, [
       stage(0, {

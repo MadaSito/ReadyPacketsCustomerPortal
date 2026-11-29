@@ -79,20 +79,10 @@ function resolveConsent(
   noteHash: string | null,
   policyKey: string | null,
 ): PhaseConsentState {
-  if (!raw || raw.instanceKey !== instanceKey) {
+  if (!raw || raw.instanceKey !== instanceKey || raw.noteHash !== noteHash || raw.policyKey !== policyKey) {
     return { instanceKey, noteHash, noteTicked: false, policyKey, policyTicked: false, typedName: "" };
   }
-  const sameNote = raw.noteHash === noteHash;
-  const samePolicy = raw.policyKey === policyKey;
-  if (sameNote && samePolicy) return raw;
-  return {
-    instanceKey,
-    noteHash,
-    noteTicked: sameNote ? raw.noteTicked : false,
-    policyKey,
-    policyTicked: samePolicy ? raw.policyTicked : false,
-    typedName: samePolicy ? raw.typedName : "",
-  };
+  return raw;
 }
 
 /** Policy data is valid only when scoped to the exact `(orderId, stageKey)` being rendered (D2.8). */
@@ -101,6 +91,19 @@ function scopedPhasePolicy(phasePolicy: PhasePolicyState | null | undefined, ord
   if (phasePolicy.orderId && phasePolicy.orderId !== orderId) return null;
   if (phasePolicy.stageKey && phasePolicy.stageKey !== stageKey) return null;
   return phasePolicy;
+}
+
+function stageConsentIdentity(
+  workspace: WizardWorkspace,
+  stage: WizardStage,
+  phasePolicy: PhasePolicyState | null | undefined,
+): { instanceKey: string; noteHash: string | null; policyKey: string | null } {
+  const scoped = scopedPhasePolicy(phasePolicy, workspace.orderId, stage.key);
+  return {
+    instanceKey: makeInstanceKey(workspace.orderId, stage),
+    noteHash: stageUsesNote(stage) ? stage.acknowledgement.textSha256 : null,
+    policyKey: stageUsesPolicy(stage) ? makePolicyKey(scoped?.available ? scoped.policy : null) : null,
+  };
 }
 
 export interface PhaseWizardProps {
@@ -167,14 +170,65 @@ export function PhaseWizard({
   const current = currentStage(workspace);
   const [viewKey, setViewKey] = useState<string | null>(null);
   const [consents, setConsents] = useState<Record<string, PhaseConsentState>>({});
+  const [pendingNotices, setPendingNotices] = useState<Record<string, boolean>>({});
+  const [invalidationTokens, setInvalidationTokens] = useState<Record<string, number>>({});
+
+  // Persist consent invalidation in parent state whenever note/policy identity changes or becomes unavailable,
+  // even while viewing another phase, so A -> B -> A or A -> unavailable -> A can never resurrect prior ticks/signatures.
+  let mutatedConsents: Record<string, PhaseConsentState> | null = null;
+  const invalidatedStageKeys: string[] = [];
+  const droppedNoticeKeys: string[] = [];
+  for (const [stageKey, raw] of Object.entries(consents)) {
+    const stageObj = workspace.stages.find((s) => s.key === stageKey);
+    if (!stageObj || !isWritable(workspace, stageObj)) {
+      mutatedConsents ??= { ...consents };
+      delete mutatedConsents[stageKey];
+      if (pendingNotices[stageKey]) droppedNoticeKeys.push(stageKey);
+      continue;
+    }
+    const id = stageConsentIdentity(workspace, stageObj, phasePolicy);
+    if (raw.instanceKey !== id.instanceKey || raw.noteHash !== id.noteHash || raw.policyKey !== id.policyKey) {
+      const sameInstance = raw.instanceKey === id.instanceKey;
+      const hadUserConsent = Boolean(raw.noteTicked || raw.policyTicked || raw.typedName.length > 0);
+      mutatedConsents ??= { ...consents };
+      delete mutatedConsents[stageKey];
+      if (!sameInstance) {
+        if (pendingNotices[stageKey]) droppedNoticeKeys.push(stageKey);
+      } else if (hadUserConsent) {
+        invalidatedStageKeys.push(stageKey);
+      }
+    }
+  }
+  if (mutatedConsents !== null) {
+    setConsents(mutatedConsents);
+  }
+  if (invalidatedStageKeys.length > 0 || droppedNoticeKeys.length > 0) {
+    const nextNotices = { ...pendingNotices };
+    for (const k of droppedNoticeKeys) delete nextNotices[k];
+    for (const k of invalidatedStageKeys) nextNotices[k] = true;
+    setPendingNotices(nextNotices);
+    if (invalidatedStageKeys.length > 0) {
+      const nextTokens = { ...invalidationTokens };
+      for (const k of invalidatedStageKeys) nextTokens[k] = (nextTokens[k] ?? 0) + 1;
+      setInvalidationTokens(nextTokens);
+    }
+  }
+
   const wizardErrorSig = error ? `${errorCode ?? ""}:${error}` : null;
   const [seenWizardErrorSig, setSeenWizardErrorSig] = useState<string | null>(null);
   if (wizardErrorSig !== seenWizardErrorSig) {
     setSeenWizardErrorSig(wizardErrorSig);
-    if (wizardErrorSig && errorCode && CONSENT_RESET_CODES.has(errorCode) && current && current.key in consents) {
-      const next = { ...consents };
-      delete next[current.key];
-      setConsents(next);
+    if (wizardErrorSig && errorCode && CONSENT_RESET_CODES.has(errorCode) && current) {
+      if (current.key in consents) {
+        const next = { ...consents };
+        delete next[current.key];
+        setConsents(next);
+      }
+      if (pendingNotices[current.key]) {
+        const nextNotices = { ...pendingNotices };
+        delete nextNotices[current.key];
+        setPendingNotices(nextNotices);
+      }
     }
   }
   /** Set when leaving the current phase would discard selected files (the panels unmount); bumps focus. */
@@ -231,6 +285,12 @@ export function PhaseWizard({
                   delete copy[s.key];
                   return copy;
                 });
+                setPendingNotices((prev) => {
+                  if (!prev[s.key]) return prev;
+                  const copy = { ...prev };
+                  delete copy[s.key];
+                  return copy;
+                });
               }),
             )
           }
@@ -240,7 +300,17 @@ export function PhaseWizard({
           expectedSignerName={expectedSignerName}
           phasePolicy={phasePolicy}
           consent={consents[viewed.key]}
-          onConsentChange={(next) => setConsents((prev) => ({ ...prev, [viewed.key]: next }))}
+          hasReloadNotice={Boolean(pendingNotices[viewed.key])}
+          invalidationToken={invalidationTokens[viewed.key] ?? 0}
+          onConsentChange={(next) => {
+            setConsents((prev) => ({ ...prev, [viewed.key]: next }));
+            setPendingNotices((prev) => {
+              if (!prev[viewed.key]) return prev;
+              const copy = { ...prev };
+              delete copy[viewed.key];
+              return copy;
+            });
+          }}
           pendingUploads={pendingUploads}
           unansweredRequired={unansweredRequired}
           questionCount={questionCount}
@@ -275,6 +345,8 @@ function StagePanel({
   expectedSignerName,
   phasePolicy,
   consent,
+  hasReloadNotice,
+  invalidationToken,
   onConsentChange,
   pendingUploads,
   unansweredRequired,
@@ -292,6 +364,8 @@ function StagePanel({
   focusToken: number;
   leaveBlock: number;
   consent: PhaseConsentState | undefined;
+  hasReloadNotice: boolean;
+  invalidationToken: number;
   onConsentChange: (next: PhaseConsentState) => void;
 } & Omit<PhaseWizardProps, "workspace" | "announcement" | "completion" | "currentBody">) {
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -387,6 +461,8 @@ function StagePanel({
               expectedSignerName={expectedSignerName}
               phasePolicy={phasePolicy}
               consent={consent}
+              hasReloadNotice={hasReloadNotice}
+              invalidationToken={invalidationToken}
               onConsentChange={onConsentChange}
               pendingUploads={pendingUploads}
               unansweredRequired={unansweredRequired}
@@ -553,6 +629,8 @@ function CurrentPhaseSteps({
   expectedSignerName,
   phasePolicy,
   consent: rawConsent,
+  hasReloadNotice,
+  invalidationToken,
   onConsentChange,
   pendingUploads,
   unansweredRequired,
@@ -562,6 +640,8 @@ function CurrentPhaseSteps({
   workspace: WizardWorkspace;
   stage: WizardStage;
   consent: PhaseConsentState | undefined;
+  hasReloadNotice: boolean;
+  invalidationToken: number;
   onConsentChange: (next: PhaseConsentState) => void;
 } & Pick<
   PhaseWizardProps,
@@ -580,46 +660,40 @@ function CurrentPhaseSteps({
   | "uploadCounts"
 >) {
   const ackPolicy = stage.acknowledgement.policy;
-  const noteHash = stage.acknowledgement.textSha256;
   const scoped = scopedPhasePolicy(phasePolicy, workspace.orderId, stage.key);
-  const policyKey = stageUsesPolicy(stage) ? makePolicyKey(scoped?.available ? scoped.policy : null) : null;
-  const instanceKey = makeInstanceKey(workspace.orderId, stage);
+  const { instanceKey, noteHash, policyKey } = stageConsentIdentity(workspace, stage, phasePolicy);
   const consent = resolveConsent(rawConsent, instanceKey, noteHash, policyKey);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [typedTouched, setTypedTouched] = useState(false);
-  const [inlineReloadNotice, setInlineReloadNotice] = useState<string | null>(null);
   const [stepRequest, setStepRequest] = useState<{ key: WizardStepKey; token: number } | null>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
   const reloadNoticeRef = useRef<HTMLDivElement>(null);
 
-  // If the user already ticked or typed something and a live read swaps the hash/version underneath them,
-  // `resolveConsent` clears their invalidated consent and we surface + focus the inline reload notice.
-  const [prevSnapshot, setPrevSnapshot] = useState({ instanceKey, noteHash, policyKey });
+  // Whenever note/policy identity changes or parent invalidates stored consent, close any open confirm modal,
+  // clear touched state, and bring the user back to "Review and accept" when their prior consent was wiped.
+  const [prevSnapshot, setPrevSnapshot] = useState({ instanceKey, noteHash, policyKey, invalidationToken });
   if (
     prevSnapshot.instanceKey !== instanceKey ||
     prevSnapshot.noteHash !== noteHash ||
-    prevSnapshot.policyKey !== policyKey
+    prevSnapshot.policyKey !== policyKey ||
+    prevSnapshot.invalidationToken !== invalidationToken
   ) {
-    const sameInstance = prevSnapshot.instanceKey === instanceKey;
-    const noteChanged = sameInstance && prevSnapshot.noteHash !== null && prevSnapshot.noteHash !== noteHash && Boolean(rawConsent?.noteTicked);
-    const policyChanged =
-      sameInstance &&
-      prevSnapshot.policyKey !== null &&
-      prevSnapshot.policyKey !== policyKey &&
-      Boolean(rawConsent?.policyTicked || rawConsent?.typedName);
-    setPrevSnapshot({ instanceKey, noteHash, policyKey });
+    const invalidated = prevSnapshot.invalidationToken !== invalidationToken;
+    setPrevSnapshot({ instanceKey, noteHash, policyKey, invalidationToken });
     setTypedTouched(false);
-    if (!sameInstance) {
-      setInlineReloadNotice(null);
-    } else if ((noteChanged || policyChanged) && !error) {
-      setInlineReloadNotice(TEXT_UPDATED_NOTICE);
+    setConfirmOpen(false);
+    if (invalidated) {
+      setStepRequest((prev) => ({ key: "accept", token: (prev?.token ?? 0) + 1 }));
     }
   }
 
+  const evalAck = evaluateAcknowledgement(stage, scoped, consent);
+  const showReloadNotice = hasReloadNotice && !error && !evalAck.policyUnavailableRequired;
+
   useEffect(() => {
-    if (inlineReloadNotice && !error) reloadNoticeRef.current?.focus();
-  }, [inlineReloadNotice, error]);
+    if (showReloadNotice) reloadNoticeRef.current?.focus();
+  }, [showReloadNotice, invalidationToken]);
 
   // When a submit fails on an acknowledgement / changed-text code, clear touched state and reveal "Review and accept".
   const currentErrorSignature = error ? `${errorCode ?? ""}:${error}` : null;
@@ -636,7 +710,6 @@ function CurrentPhaseSteps({
     }
   }
 
-  const evalAck = evaluateAcknowledgement(stage, scoped, consent);
   const unanswered = stage.actions.answerQuestions ? (unansweredRequired?.(stage) ?? []) : [];
   const counts = uploadCounts?.(stage.key) ?? { documents: 0, audio: 0 };
   const steps = buildSteps({
@@ -650,7 +723,13 @@ function CurrentPhaseSteps({
     documents: { present: stage.actions.uploadDocuments, required: 0, provided: counts.documents, pending: pendingUploads?.(stage.key, "document") ?? 0 },
     audio: { present: stage.actions.recordAudio || stage.actions.uploadAudio, required: 0, provided: counts.audio, pending: pendingUploads?.(stage.key, "audio") ?? 0 },
   });
-  const [initialIndex] = useState(() => resumeIndex(steps));
+  const [initialIndex] = useState(() => {
+    if (hasReloadNotice) {
+      const acceptIdx = steps.findIndex((s) => s.key === "accept");
+      if (acceptIdx >= 0) return acceptIdx;
+    }
+    return resumeIndex(steps);
+  });
   const open = openRequirements(steps);
   const submitLock = stage.progression === "submit_lock";
 
@@ -674,9 +753,9 @@ function CurrentPhaseSteps({
       case "accept":
         return (
           <div className="flex min-w-0 flex-col gap-4">
-            {inlineReloadNotice && !error ? (
+            {showReloadNotice ? (
               <div ref={reloadNoticeRef} tabIndex={-1} className="outline-none">
-                <Callout tone="warning">{inlineReloadNotice}</Callout>
+                <Callout tone="warning">{TEXT_UPDATED_NOTICE}</Callout>
               </div>
             ) : null}
             {stage.contentMarkdown ? (
@@ -697,17 +776,14 @@ function CurrentPhaseSteps({
               headingLevel={5}
               noteTicked={consent.noteTicked}
               onNoteTickedChange={(on) => {
-                setInlineReloadNotice(null);
                 onConsentChange({ ...consent, noteTicked: on });
               }}
               policyTicked={consent.policyTicked}
               onPolicyTickedChange={(on) => {
-                setInlineReloadNotice(null);
                 onConsentChange({ ...consent, policyTicked: on });
               }}
               typedName={consent.typedName}
               onTypedNameChange={(val) => {
-                setInlineReloadNotice(null);
                 onConsentChange({ ...consent, typedName: val });
               }}
               onTypedBlur={() => setTypedTouched(true)}
@@ -1065,7 +1141,7 @@ export function AcknowledgementDialog({
   onConfirm: (ack: StageAckInput | undefined, policyAck?: StagePolicyAckInput) => Promise<void>;
 }) {
   const ackPolicy = stage.acknowledgement.policy;
-  const noteHash = stage.acknowledgement.textSha256;
+  const noteHash = stageUsesNote(stage) ? stage.acknowledgement.textSha256 : null;
   const scoped = orderId ? scopedPhasePolicy(phasePolicy, orderId, stage.key) : (phasePolicy ?? null);
   const policyKey = stageUsesPolicy(stage) ? makePolicyKey(scoped?.available ? scoped.policy : null) : null;
 
@@ -1103,32 +1179,29 @@ export function AcknowledgementDialog({
     if (!open) resetForm();
   }
 
-  // Reset consent and typed name if the note hash or policy version/hash changes while the dialog is open (D2.5 / D2.8).
-  const [prevKeys, setPrevKeys] = useState({ stageKey: stage.key, noteHash, policyKey });
-  if (prevKeys.stageKey !== stage.key || prevKeys.noteHash !== noteHash || prevKeys.policyKey !== policyKey) {
+  // Reset BOTH ticks and the typed name whenever the note hash or policy identity changes or becomes unavailable (D2.5 / D2.8).
+  const [prevKeys, setPrevKeys] = useState({ orderId: orderId ?? "", stageKey: stage.key, noteHash, policyKey });
+  if (
+    prevKeys.orderId !== (orderId ?? "") ||
+    prevKeys.stageKey !== stage.key ||
+    prevKeys.noteHash !== noteHash ||
+    prevKeys.policyKey !== policyKey
+  ) {
     const prev = prevKeys;
-    setPrevKeys({ stageKey: stage.key, noteHash, policyKey });
-    if (open) {
-      if (prev.stageKey !== stage.key) {
-        resetForm();
-      } else {
-        const noteChanged = prev.noteHash !== noteHash;
-        const policyChanged = prev.policyKey !== policyKey;
-        const hadInput = (noteChanged && noteTicked) || (policyChanged && (policyTicked || typedName.length > 0));
-        if (noteChanged) {
-          setNoteTicked(false);
-          setNoteError(null);
-        }
-        if (policyChanged) {
-          setPolicyTicked(false);
-          setTypedName("");
-          setPolicyError(null);
-          setTypedError(null);
-          setMismatchName(null);
-        }
-        if (hadInput) {
-          setBannerError((current) => current ?? TEXT_UPDATED_NOTICE);
-        }
+    setPrevKeys({ orderId: orderId ?? "", stageKey: stage.key, noteHash, policyKey });
+    if (prev.orderId !== (orderId ?? "") || prev.stageKey !== stage.key) {
+      resetForm();
+    } else {
+      const hadInput = noteTicked || policyTicked || typedName.length > 0;
+      setNoteTicked(false);
+      setPolicyTicked(false);
+      setTypedName("");
+      setNoteError(null);
+      setPolicyError(null);
+      setTypedError(null);
+      setMismatchName(null);
+      if (open && hadInput) {
+        setBannerError((current) => current ?? TEXT_UPDATED_NOTICE);
       }
     }
   }

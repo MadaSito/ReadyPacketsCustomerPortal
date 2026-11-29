@@ -85,13 +85,14 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   const policyOn = writableCurrent && Boolean(current && stageUsesPolicy(current));
 
   // Policy display for the current writable phase, scoped strictly to `(orderId, stageKey)` (D2.2 / D2.5 / D2.8).
+  // Any query error fails closed (`null`) so stale cached policy data cannot keep prior consent alive.
   const phasePolicyQuery = useQuery({
     ...trpc.compliance.acceptance.forPhase.queryOptions({ orderId, stageKey: current?.key ?? "" }),
     enabled: policyOn,
     retry: false,
   });
   const phasePolicy: PhasePolicyState | null =
-    policyOn && phasePolicyQuery.data
+    policyOn && !phasePolicyQuery.isError && phasePolicyQuery.data
       ? (!phasePolicyQuery.data.orderId || phasePolicyQuery.data.orderId === orderId) &&
         (!phasePolicyQuery.data.stageKey || phasePolicyQuery.data.stageKey === current?.key)
         ? { ...phasePolicyQuery.data, orderId, stageKey: current?.key }
