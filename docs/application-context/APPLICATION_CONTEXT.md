@@ -369,7 +369,7 @@ The owner requested this on 2026-11-29 (prompt 40). It changes only the install 
 
 ## Increment 11: order folders in Microsoft 365
 
-The owner requested this on 2026-12-04 (prompt 41): order folders set in the workflow should be created in SharePoint when the order syncs. The contract is [INCREMENT_11_CONTRACT.md](../engineering/INCREMENT_11_CONTRACT.md). Migration `0011_increment_11` (at `744eb1c`) is additive only: one `CREATE TABLE`. Code final at `66fd22e` on `feat/increment-11`.
+The owner requested this on 2026-12-04 (prompt 41): order folders set in the workflow should be created in SharePoint when the order syncs. The contract is [INCREMENT_11_CONTRACT.md](../engineering/INCREMENT_11_CONTRACT.md). Migration `0011_increment_11` (at `744eb1c`) is additive only: one `CREATE TABLE`. Code final at `4dd0fb0`; merged to `main` as `b089b5d` through PR #35 on 2026-12-04.
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
 
 - **Before.** Folders were created only as a side effect of `adapter.put`. A file whose status had no phase went to the literal `{phase}` value `unphased`, and route A ignored the per-phase **Document folder** and **Audio folder**.
