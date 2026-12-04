@@ -439,7 +439,9 @@ function OnboardingBuilder({ initial }: { initial: OnboardingAdminGetResult }) {
       );
       setWizardEnabled(res.enabled);
       setHeadRowVersion(res.rowVersion);
-      setAutomationsGloballyEnabled(res.automationsGloballyEnabled);
+      if (res.enabled) {
+        setAutomationsGloballyEnabled(res.automationsGloballyEnabled);
+      }
       await queryClient.invalidateQueries(onboarding.get.pathFilter());
       toast.show({
         title: res.enabled ? "Welcome wizard enabled" : "Welcome wizard turned off",

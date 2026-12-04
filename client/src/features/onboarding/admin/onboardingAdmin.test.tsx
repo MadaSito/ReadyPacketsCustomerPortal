@@ -833,6 +833,71 @@ describe("OnboardingAdminPage", () => {
     ).toHaveLength(2);
   });
 
+  it("keeps the automations-off warning visible after turning the wizard off", async () => {
+    const populatedDef = insertStepAt(
+      emptyOnboardingDraft(),
+      createDraftStep("info", [], { title: "Welcome slide" }),
+    );
+    handlers["onboarding.admin.get"] = () =>
+      makeBaseAdminGet({
+        automationsGloballyEnabled: false,
+        head: {
+          enabled: true,
+          firstEnabledAt: SYNTH_DATE,
+          rowVersion: 3,
+          lastRequireRepeatVersion: 0,
+          currentVersion: {
+            versionPublicId: VERSION_1_ID,
+            versionNumber: 1,
+            welcomeTitle: "Welcome to ReadyPackets",
+            audience: "all_customers",
+            definitionSha256: "d".repeat(64),
+            changeSummary: "Initial launch",
+            requireRepeat: false,
+            publishedAt: SYNTH_DATE,
+          },
+        },
+        draft: {
+          definition: populatedDef,
+          layout: null,
+          baseVersionNumber: 1,
+          rowVersion: 2,
+          updatedAt: SYNTH_DATE,
+          issues: [],
+          publishable: true,
+        },
+      });
+
+    let disableCalled = false;
+    handlers["onboarding.admin.setEnabled"] = () => {
+      disableCalled = true;
+      // Server returns hardcoded `automationsGloballyEnabled: true` on `enabled: false` so disable never blocks on automations port.
+      return {
+        enabled: false,
+        firstEnabledAt: SYNTH_DATE,
+        rowVersion: 4,
+        automationsGloballyEnabled: true,
+      };
+    };
+
+    renderUi(
+      <main id="main">
+        <OnboardingAdminPage />
+      </main>,
+    );
+    await screen.findByLabelText(/Welcome title/i);
+
+    expect(screen.getByTestId("onboarding-automations-off-banner")).toBeVisible();
+    const enabledSwitch = screen.getByRole("switch", { name: "Enabled" });
+    expect(enabledSwitch).toHaveAttribute("aria-checked", "true");
+
+    await userEvent.click(enabledSwitch);
+    await waitFor(() => expect(disableCalled).toBe(true));
+    await waitFor(() => expect(enabledSwitch).toHaveAttribute("aria-checked", "false"));
+
+    expect(screen.getByTestId("onboarding-automations-off-banner")).toBeVisible();
+  });
+
   pageA11y("welcome wizard admin builder", async () => {
     document.title = "Welcome wizard · ReadyPackets";
     renderUi(
