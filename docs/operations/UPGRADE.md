@@ -198,7 +198,7 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 13 and migration `0013`
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (with A1–A3). Migration details from portable_ops_engineer (d7c9de9). -->
+<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Migration details confirmed by portable_ops_engineer (d7c9de9). -->
 
 `0013_increment_13` (at `d7c9de9`) is additive only: three statements, two `CREATE TABLE` and one `CREATE INDEX` on the existing folder ledger `storage_order_folder_sets` (used to check how much folder work is waiting). There is no backfill. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**; the database allows only one run in progress at a time). No default folder list is created. Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
 

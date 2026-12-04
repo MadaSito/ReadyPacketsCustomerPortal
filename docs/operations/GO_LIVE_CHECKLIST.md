@@ -319,7 +319,7 @@ Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Exclu
 
 ## Default order folders
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (A1–A3). Page labels from recovery_ops_engineer (72bdc34). PENDING-OWNER: ui_foundation_engineer (order page labels). -->
+<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
 
 Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Excluded`. Use synthetic orders and a dedicated test library, never a customer's folder. See [Default order folders](../guides/ADMIN_GUIDE.md#default-order-folders). These steps have not yet been run against a real Microsoft 365 tenant.
 

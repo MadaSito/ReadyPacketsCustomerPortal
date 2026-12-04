@@ -792,7 +792,7 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 ## Default order folders
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (030f233, amendments A1 5893999, A2 e43cb6e, A3 a432c17). Codes and commits from portable_ops_engineer (d7c9de9, cafd7ed, 3eefbc9, 16c45c1, 257f3e7); page labels from recovery_ops_engineer (72bdc34, 42e95ae); order page labels from ui_foundation_engineer (6d82ba0). PENDING-OWNER: orders_engineer (name rules). -->
+<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
 
 You can choose a set of folders, with subfolders, that ReadyPackets creates in SharePoint or OneDrive for every order. For example, you can give each order a `Stage One` folder with `Notes`, `Drafts`, `Final` and `Review` inside it. These default folders are created alongside the folders your workflows already create for each phase.
 
@@ -836,7 +836,7 @@ This is where you build the folder list: "Literal folder names created inside ea
 - **Depth and number.** At most 4 levels (a folder, its subfolder, and two more levels), and at most 60 folders in total.
 - **Plain names only.** Order details such as `{order_ref}` cannot be used in these names.
 - **Long paths.** Keep names short. If the connection's root folder plus a folder's full path inside the order would be longer than 320 characters, that folder is skipped and counted on the order page. This is the portal's own cautious limit: Microsoft 365 also counts the site and library name, which the portal does not know, so a shorter path can still be refused. When Microsoft 365 refuses a path as too long, the destination shows **Could not create** with `PROVIDER_PATH_TOO_LONG`, and it is not retried by itself. Shorten the names or the connection's root folder, then choose **Create folders now**.
-- **`Forms` at the top.** A default folder named `Forms` (in any case) at the top level is skipped, because SharePoint libraries use that name for themselves.
+- **`Forms` at the top.** A top-level default folder named `Forms` (in any case) can be saved, but it is skipped when folders are created, because SharePoint libraries use that name for themselves.
 
 **Removing a folder.** The page always shows **Existing Microsoft 365 folders are never deleted**: "Removing a folder here does not delete anything in Microsoft 365. Folders already created stay where they are." Removing a folder only stops it being created for orders from then on. To get rid of a folder that already exists, delete it in SharePoint yourself.
 

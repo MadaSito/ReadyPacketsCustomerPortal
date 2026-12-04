@@ -384,7 +384,7 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 13: default order folders
 
-Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-03.md), [contract](../engineering/INCREMENT_13_CONTRACT.md)). Migration `0013_increment_13`, additive only; 14 migrations applied after the upgrade. Nothing changes on upgrade. Work is in progress on `feat/increment-13`.
+Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-03.md), [contract](../engineering/INCREMENT_13_CONTRACT.md)). Migration `0013_increment_13`, additive only; 14 migrations applied after the upgrade. Nothing changes on upgrade. Work is on `feat/increment-13`.
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
@@ -393,9 +393,9 @@ Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessi
 | D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | landed (`d7c9de9` migration, `cafd7ed`, `3eefbc9` security, `16c45c1` fence, `257f3e7` destination preview for re-approval; 58 targeted tests, no real tenant); verification pending the lead |
 | D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | landed (`cafd7ed`, `3eefbc9`, `16c45c1`; order ports `38201dc`); verification pending the lead |
 | D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | admin page landed (`72bdc34`, configured location `42e95ae`); order page landed (`6d82ba0`); verification pending the lead |
-| D6 | Read-only list of the folders workflows create | orders_engineer | in progress |
+| D6 | Read-only list of the folders workflows create | orders_engineer, recovery_ops_engineer | landed (`38201dc`; page `72bdc34`); verification pending the lead |
 | D7 | Not in scope: per-workflow templates, tokens in names, moving files, deleting or renaming in Microsoft 365, Dropbox and Google Drive, restoring an earlier template from the page | — | not planned |
-| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform_engineer | drafted from the contract |
+| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform_engineer | updated to the owners' labels and codes |
 
 Contract amended: A1 (`5893999`, storage rulings), A2 (`e43cb6e`, security design review) and A3 (`a432c17`, clarifications): `{order_ref}` is required for default folders; extra destinations are approvals that need re-approval after a connection is moved; a run ends when the default folders are saved during it; **Cancel** leaves queued folders to finish and needs no step-up; runs pause while Microsoft 365 is busy (at most 12 orders a minute); **Planned folders** is shown to `storage.manage` only; a top-level `Forms` folder is skipped. Go-live rows `FTP-01` to `FTP-16`.
 
