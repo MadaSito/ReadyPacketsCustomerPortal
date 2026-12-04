@@ -129,6 +129,8 @@ export interface EmbeddedActionIssue {
 export interface ValidateEmbeddedActionsOptions {
   /** Defaults to `"onboarding.step_completed"`. */
   triggerKey?: string | undefined;
+  /** Defaults to `true` (checks live webhook subscriptions and published mail templates). Pass `false` on draft save for structural-only validation. */
+  checkLiveDependencies?: boolean | undefined;
 }
 
 export interface ValidateEmbeddedActionsResult {

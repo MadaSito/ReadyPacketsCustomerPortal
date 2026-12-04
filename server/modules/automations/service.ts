@@ -603,6 +603,18 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       const cleanConfig = cfgParsed.data as Record<string, unknown>;
 
       if (
+        actionDef.key === "webhook.enqueue_subscription" &&
+        !hasOrderContext &&
+        typeof cleanConfig.targetKey === "string" &&
+        !EMBEDDED_SUBSCRIPTION_TARGET_PATTERN.test(cleanConfig.targetKey)
+      ) {
+        throw validation(
+          "AUTOMATION_ORDER_CONTEXT_REQUIRED",
+          "Production stage webhook targets (P101–P401) require an order trigger; choose a saved webhook subscription instead.",
+        );
+      }
+
+      if (
         typeof cleanConfig.recipientKey === "string" &&
         cleanConfig.recipientMode !== "fixed" &&
         !allowedRecipientKeys.has(cleanConfig.recipientKey)
@@ -4958,7 +4970,7 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     opts?: ValidateEmbeddedActionsOptions,
     tx?: DbOrTx,
   ): Promise<ValidateEmbeddedActionsResult> {
-    return validateEmbeddedActionsInternal(steps, opts, tx, true);
+    return validateEmbeddedActionsInternal(steps, opts, tx, opts?.checkLiveDependencies ?? true);
   }
 
   function formatEmbeddedRecipientLabel(recipientKey: unknown): string {
