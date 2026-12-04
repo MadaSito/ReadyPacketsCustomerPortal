@@ -1249,7 +1249,7 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       expect(entry!.category).toBe("integration");
       expect(entry!.forwardable).toBe(true);
       expect(entry!.withheldLocalKeys).toEqual(expect.arrayContaining(["folder_name", "folder_path", "paths", "remote_path", "order_public_id", "run_public_id"]));
-      for (const key of entry!.forwardedAttributes) expect(key).not.toMatch(/name|path|template$/);
+      for (const key of entry!.forwardedAttributes) expect(key.includes("name") || key.includes("path") || key.endsWith("template"), key).toBe(false);
     }
     for (const name of contracted) expect(findSiemCatalogueEntry(name)!.increment).toBe("13");
 
