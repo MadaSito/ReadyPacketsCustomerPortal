@@ -30,6 +30,7 @@ import { paymentsRouter } from "../modules/payments/router.js";
 import { opsAlertsRouter } from "../modules/opsAlerts/router.js";
 import { trashRouter } from "../modules/trash/router.js";
 import { fileArchivesRouter } from "../modules/files/archivesRouter.js";
+import { onboardingRouter } from "../modules/onboarding/router.js";
 
 export const appRouter = router({
   identity: identityRouter,
@@ -62,6 +63,7 @@ export const appRouter = router({
   opsAlerts: opsAlertsRouter,
   trash: trashRouter,
   fileArchives: fileArchivesRouter,
+  onboarding: onboardingRouter,
 });
 
 export type AppRouter = typeof appRouter;

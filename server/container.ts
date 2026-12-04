@@ -56,6 +56,7 @@ import { createPaymentsModule, type PaymentsModule } from "./modules/payments/in
 import { createOpsAlertsModule, type OpsAlertsModule } from "./modules/opsAlerts/index.js";
 import { createFileArchivesModule, type FileArchivesModule } from "./modules/files/archives.js";
 import { createTrashModule, type TrashModule } from "./modules/trash/index.js";
+import { createOnboardingModule, type OnboardingModule } from "./modules/onboarding/index.js";
 
 export interface ModuleRegistry {
   identity: IdentityModule;
@@ -91,6 +92,8 @@ export interface ModuleRegistry {
   fileArchives: FileArchivesModule;
   /** Increment 09: trash registry and coordinator. Participants register from their own init(). */
   trash: TrashModule;
+  /** Increment 12: configurable customer welcome wizard (builder, versions, runner, transition port). */
+  onboarding: OnboardingModule;
 }
 
 /** Everything a request handler can reach: infrastructure + every module. */
@@ -173,6 +176,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
   services.opsAlerts = createOpsAlertsModule(deps);
   services.fileArchives = createFileArchivesModule(deps);
   services.trash = createTrashModule(deps);
+  services.onboarding = createOnboardingModule(deps);
   services.sessionResolver = {
     // Late-bound so the identity module owns session truth without the container knowing its shape.
     resolve: (credentials) => services.identity.sessionResolver.resolve(credentials),
@@ -209,6 +213,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
     services.payments,
     services.opsAlerts,
     services.fileArchives,
+    services.onboarding,
     // Last: every participant has registered by the time the trash coordinator initialises.
     services.trash,
   ];
