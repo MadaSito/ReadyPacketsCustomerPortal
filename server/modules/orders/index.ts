@@ -130,6 +130,10 @@ export interface OrdersModule extends ModuleLifecycle {
   listOrderIdsForFolders(input: { afterId: number; throughId?: number; limit: number; scope: OrderFolderScope }, tx: DbOrTx): Promise<{ id: number; publicId: string }[]>;
   /** Increment 13 (D4): eligible counts and the upper id watermark (0 when none), one SELECT. */
   countOrderIdsForFolders(tx: DbOrTx): Promise<{ open: number; all: number; upperOrderId: number }>;
+  /** Increment 13 (D4): per-order re-check under the caller's order row lock (that row and its pinned version only). */
+  isOrderInFolderScope(input: { orderId: number; scope: OrderFolderScope }, tx: DbOrTx): Promise<boolean>;
+  /** Increment 13 (D4): scope check for an order row the caller already holds locked (live-ness is the caller's). */
+  orderMatchesFolderScope(order: { workflowVersionId: number; statusKey: string }, scope: OrderFolderScope, tx: DbOrTx): Promise<boolean>;
   /** Increment 13 (D6): published workflows' folders (at most 100). Authorization is the caller's (storage.manage + workflow list). */
   listWorkflowFolderSummaries(tx: DbOrTx): Promise<WorkflowFolderSummary[]>;
   /** Part B (S2, trusted — caller authorised first): status transitions newest first. */
@@ -316,6 +320,8 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     getOrderFolderPlanSource,
     listOrderIdsForFolders: folderBulk.listOrderIdsForFolders,
     countOrderIdsForFolders: folderBulk.countOrderIdsForFolders,
+    isOrderInFolderScope: folderBulk.isOrderInFolderScope,
+    orderMatchesFolderScope: folderBulk.orderMatchesFolderScope,
     listWorkflowFolderSummaries: folderBulk.listWorkflowFolderSummaries,
     listStatusTransitions: orders.listStatusTransitions,
     listNameHistory: orders.listNameHistory,

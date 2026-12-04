@@ -204,6 +204,16 @@ describe("increment 13 ports (D4, D6)", () => {
     const id = ids.get(done.orderId)!;
     expect(await mod.listOrderIdsForFolders({ afterId: id - 1, throughId: id, limit: 1, scope: "all" }, t.db)).toEqual([{ id, publicId: done.orderId }]);
     expect(await mod.listOrderIdsForFolders({ afterId: id - 1, throughId: id, limit: 1, scope: "open" }, t.db)).toEqual([]);
+    // Per-order re-check (one row + its pinned version).
+    expect(await mod.isOrderInFolderScope({ orderId: id, scope: "all" }, t.db)).toBe(true);
+    expect(await mod.isOrderInFolderScope({ orderId: id, scope: "open" }, t.db)).toBe(false);
+    expect(await mod.isOrderInFolderScope({ orderId: ids.get(open.orderId)!, scope: "open" }, t.db)).toBe(true);
+    expect(await mod.isOrderInFolderScope({ orderId: ids.get(trashed.orderId)!, scope: "all" }, t.db)).toBe(false);
+    expect(await mod.isOrderInFolderScope({ orderId: ids.get(purged.orderId)!, scope: "all" }, t.db)).toBe(false);
+    expect(await mod.isOrderInFolderScope({ orderId: 0, scope: "all" }, t.db)).toBe(false);
+    expect(await mod.orderMatchesFolderScope({ workflowVersionId: done.versionId, statusKey: "completed" }, "open", t.db)).toBe(false);
+    expect(await mod.orderMatchesFolderScope({ workflowVersionId: done.versionId, statusKey: "completed" }, "all", t.db)).toBe(true);
+    expect(await mod.orderMatchesFolderScope({ workflowVersionId: open.versionId, statusKey: "intake_open" }, "open", t.db)).toBe(true);
     // Watermark and paging: never past throughId; limit clamps to 1..200.
     const first = ids.get(open.orderId)!;
     expect(await mod.listOrderIdsForFolders({ afterId: first, throughId: first, limit: 50, scope: "all" }, t.db)).toEqual([]);

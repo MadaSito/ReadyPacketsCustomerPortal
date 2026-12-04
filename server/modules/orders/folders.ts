@@ -71,16 +71,40 @@ const SUMMARY_MAX = 100;
  * workflow names / folder templates (configuration, not customer data).
  */
 export function createFolderBulkPorts(deps: { workflows: WorkflowService }) {
-  /** "Open" = the status is not terminal in the order's PINNED version. One predicate per pinned version in use. */
-  async function openPredicate(db: DbOrTx): Promise<SQL | undefined> {
-    const versions = await db.selectDistinct({ id: orders.workflowVersionId }).from(orders).where(liveOrderPredicate());
+  const terminalKeys = async (db: DbOrTx, versionId: number) =>
+    (await deps.workflows.byVersionId(db, versionId)).definition.states.filter((state) => state.kind === "terminal").map((state) => state.key);
+
+  /**
+   * "Open" = the status is not terminal in the order's PINNED version. One predicate per pinned version in use,
+   * looked up only inside `window` (definitions come from the workflow version cache).
+   */
+  async function openPredicate(db: DbOrTx, window?: SQL): Promise<SQL | undefined> {
+    const versions = await db.selectDistinct({ id: orders.workflowVersionId }).from(orders).where(and(liveOrderPredicate(), window));
     const closed: SQL[] = [];
     for (const { id } of versions) {
-      const { definition } = await deps.workflows.byVersionId(db, id);
-      const terminal = definition.states.filter((state) => state.kind === "terminal").map((state) => state.key);
+      const terminal = await terminalKeys(db, id);
       if (terminal.length) closed.push(and(eq(orders.workflowVersionId, id), inArray(orders.statusKey, terminal))!);
     }
     return closed.length ? not(or(...closed)!) : undefined;
+  }
+
+  /**
+   * Per-order re-check under the caller's lock of that order row: live and in scope, from that one row and its
+   * pinned version only (no scan).
+   */
+  /** Same check for a row the caller already holds locked (live-ness is the caller's): its pinned version only. */
+  async function orderMatchesFolderScope(order: { workflowVersionId: number; statusKey: string }, scope: OrderFolderScope, tx: DbOrTx): Promise<boolean> {
+    return scope === "all" || !(await terminalKeys(tx, order.workflowVersionId)).includes(order.statusKey);
+  }
+
+  async function isOrderInFolderScope(input: { orderId: number; scope: OrderFolderScope }, tx: DbOrTx): Promise<boolean> {
+    const [row] = await tx
+      .select({ versionId: orders.workflowVersionId, statusKey: orders.statusKey })
+      .from(orders)
+      .where(and(eq(orders.id, input.orderId), liveOrderPredicate()))
+      .limit(1);
+    if (!row) return false;
+    return orderMatchesFolderScope({ workflowVersionId: row.versionId, statusKey: row.statusKey }, input.scope, tx);
   }
 
   /** Live orders with afterId < id ≤ throughId (inclusive, optional), ascending, at most `limit` (1–200). */
@@ -90,24 +114,34 @@ export function createFolderBulkPorts(deps: { workflows: WorkflowService }) {
   ): Promise<{ id: number; publicId: string }[]> {
     const limit = Math.min(LIST_MAX, Math.max(1, Math.trunc(input.limit) || 1));
     const afterId = Math.max(0, Math.trunc(input.afterId) || 0);
-    const conditions: (SQL | undefined)[] = [liveOrderPredicate(), gt(orders.id, afterId)];
-    if (input.throughId !== undefined) conditions.push(lte(orders.id, Math.trunc(input.throughId)));
-    if (input.scope === "open") conditions.push(await openPredicate(tx));
+    const window = and(gt(orders.id, afterId), input.throughId === undefined ? undefined : lte(orders.id, Math.trunc(input.throughId)))!;
+    const conditions: (SQL | undefined)[] = [liveOrderPredicate(), window];
+    if (input.scope === "open") conditions.push(await openPredicate(tx, window));
     return tx.select({ id: orders.id, publicId: orders.publicId }).from(orders).where(and(...conditions)).orderBy(asc(orders.id)).limit(limit);
   }
 
-  /** Eligible counts and the upper id watermark (0 when none), from one aggregate SELECT. */
+  /**
+   * Eligible counts and the upper id watermark (0 when none) from ONE aggregate SELECT grouped by pinned version and
+   * status (rows ≤ versions × statuses); terminal keys are read once per distinct version from the version cache.
+   */
   async function countOrderIdsForFolders(tx: DbOrTx): Promise<{ open: number; all: number; upperOrderId: number }> {
-    const open = await openPredicate(tx);
-    const [row] = await tx
-      .select({
-        all: sql<string | number>`count(*)`,
-        open: open ? sql<string | number | null>`sum(case when ${open} then 1 else 0 end)` : sql<string | number>`count(*)`,
-        upperOrderId: sql<string | number | null>`max(${orders.id})`,
-      })
+    const groups = await tx
+      .select({ versionId: orders.workflowVersionId, statusKey: orders.statusKey, count: sql<string | number>`count(*)`, maxId: sql<string | number>`max(${orders.id})` })
       .from(orders)
-      .where(liveOrderPredicate());
-    return { all: Number(row?.all ?? 0), open: Number(row?.open ?? 0), upperOrderId: Number(row?.upperOrderId ?? 0) };
+      .where(liveOrderPredicate())
+      .groupBy(orders.workflowVersionId, orders.statusKey);
+    const terminal = new Map<number, string[]>();
+    let all = 0;
+    let open = 0;
+    let upperOrderId = 0;
+    for (const group of groups) {
+      const count = Number(group.count);
+      all += count;
+      upperOrderId = Math.max(upperOrderId, Number(group.maxId));
+      if (!terminal.has(group.versionId)) terminal.set(group.versionId, await terminalKeys(tx, group.versionId));
+      if (!terminal.get(group.versionId)!.includes(group.statusKey)) open += count;
+    }
+    return { open, all, upperOrderId };
   }
 
   /** D6: workflows with a current (published) version, by name, at most 100. */
@@ -126,5 +160,5 @@ export function createFolderBulkPorts(deps: { workflows: WorkflowService }) {
     return out;
   }
 
-  return { listOrderIdsForFolders, countOrderIdsForFolders, listWorkflowFolderSummaries };
+  return { listOrderIdsForFolders, countOrderIdsForFolders, isOrderInFolderScope, orderMatchesFolderScope, listWorkflowFolderSummaries };
 }
