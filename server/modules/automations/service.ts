@@ -262,6 +262,59 @@ function isDuplicateKeyError(err: unknown): boolean {
   );
 }
 
+function isMysqlDeadlockError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const anyErr = err as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
+  return (
+    anyErr.code === "ER_LOCK_DEADLOCK" ||
+    anyErr.errno === 1213 ||
+    anyErr.cause?.code === "ER_LOCK_DEADLOCK" ||
+    anyErr.cause?.errno === 1213
+  );
+}
+
+/**
+ * Shared rate-limit bucket slots stored as sentinel rows in `automation_versions` with `automation_id = 0`
+ * (real `automations.id` is `AUTO_INCREMENT >= 1`, matching `automation_runs.automation_id = 0` for embedded runs).
+ *
+ * Canonical run-start lock order:
+ *   1. `job_runs` (`job.assertStillOwned(tx)`)
+ *   2. Global per-minute bucket: `automation_versions (automation_id = 0, version = GLOBAL_RATE_BUCKET_SLOT = 1)` `FOR UPDATE`
+ *   3. Per-scope hourly bucket:
+ *      - standalone rule: `automations (id = autoRow.id)` `FOR UPDATE`
+ *      - embedded step: `automation_versions (automation_id = 0, version = embeddedRateBucketSlot(...) >= 2)` `FOR UPDATE`
+ *   4. `automation_runs (id = runRow.id)` `FOR UPDATE`
+ *   5. `automation_run_steps (run_id = runRow.id)`
+ *   6. `audit_chain_head` (`audit.record(..., tx)`)
+ */
+const GLOBAL_RATE_BUCKET_SLOT = 1;
+
+function embeddedRateBucketSlot(
+  sourcePublicId: string,
+  sourceVersion: number,
+  stepKey: string,
+): number {
+  const digest = createHash("sha256")
+    .update(`embedded:${sourcePublicId}:v${sourceVersion}:step:${stepKey}`)
+    .digest();
+  return 2 + (digest.readUInt32BE(0) % 0xfffffffd);
+}
+
+function rateBucketPublicId(slot: number): string {
+  return `000000000000000000${(slot >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+}
+
+function isTerminalRunState(state: AutomationRunState): boolean {
+  return (
+    state === "completed" ||
+    state === "skipped_conditions" ||
+    state === "rate_limited" ||
+    state === "failed" ||
+    state === "partial_unknown" ||
+    state === "canceled"
+  );
+}
+
 function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
   try {
@@ -1490,13 +1543,83 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     return { outcome: "completed", safeCounts: { queued_runs: queuedRuns } };
   }
 
+  async function ensureRateLimitBucketRow(slot: number): Promise<void> {
+    const publicId = rateBucketPublicId(slot);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        await db
+          .insert(automationVersions)
+          .values({
+            publicId,
+            automationId: 0,
+            version: slot,
+            triggerJson: "{}",
+            conditionsJson: '{"match":"all","groups":[]}',
+            actionsJson: "[]",
+            canvasLayoutJson: null,
+            createdByUserId: null,
+            createdAt: clock.now(),
+          })
+          .onDuplicateKeyUpdate({
+            set: { version: sql`${automationVersions.version}` },
+          });
+        return;
+      } catch (err) {
+        if (isMysqlDeadlockError(err) && attempt < 3) {
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async function lockRateLimitBucketInTx(tx: Tx, slot: number): Promise<void> {
+    const locked = await tx
+      .select({ id: automationVersions.id })
+      .from(automationVersions)
+      .where(and(eq(automationVersions.automationId, 0), eq(automationVersions.version, slot)))
+      .for("update");
+    if (locked.length > 0) return;
+
+    await tx
+      .insert(automationVersions)
+      .values({
+        publicId: rateBucketPublicId(slot),
+        automationId: 0,
+        version: slot,
+        triggerJson: "{}",
+        conditionsJson: '{"match":"all","groups":[]}',
+        actionsJson: "[]",
+        canvasLayoutJson: null,
+        createdByUserId: null,
+        createdAt: clock.now(),
+      })
+      .onDuplicateKeyUpdate({
+        set: { version: sql`${automationVersions.version}` },
+      });
+    await tx
+      .select({ id: automationVersions.id })
+      .from(automationVersions)
+      .where(and(eq(automationVersions.automationId, 0), eq(automationVersions.version, slot)))
+      .for("update");
+  }
+
+  type RunAdmissionDecision =
+    | { status: "admitted"; startedAt: Date }
+    | { status: "already_terminal" }
+    | { status: "rate_limited"; reasonCode: string };
+
   async function checkRateLimitsAndStartRunInTx(
     tx: Tx,
     autoRow: typeof automations.$inferSelect | null,
     runRow: typeof automationRuns.$inferSelect,
     evaluatedFieldsJson: string,
     cfg: AutomationSettingsView,
-  ): Promise<{ allowed: true } | { allowed: false; reasonCode: string }> {
+  ): Promise<RunAdmissionDecision> {
+    // 1. Always lock the shared global per-minute bucket first.
+    await lockRateLimitBucketInTx(tx, GLOBAL_RATE_BUCKET_SLOT);
+
+    // 2. Lock the shared per-scope hourly bucket second (standalone automation row or embedded version+step slot >= 2).
     if (autoRow) {
       await tx
         .select({ id: automations.id })
@@ -1504,11 +1627,37 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
         .where(eq(automations.id, autoRow.id))
         .for("update");
     } else {
-      await tx
-        .select({ id: automationRuns.id })
-        .from(automationRuns)
-        .where(eq(automationRuns.id, runRow.id))
-        .for("update");
+      const embeddedSlot = embeddedRateBucketSlot(
+        runRow.automationPublicId,
+        runRow.automationVersion,
+        runRow.stageStepKey ?? "",
+      );
+      await lockRateLimitBucketInTx(tx, embeddedSlot);
+    }
+
+    // 3. Lock the individual run row third and verify live state for retry idempotency / concurrent cancellation.
+    const [freshRun] = await tx
+      .select()
+      .from(automationRuns)
+      .where(eq(automationRuns.id, runRow.id))
+      .for("update");
+    if (!freshRun || isTerminalRunState(freshRun.state)) {
+      return { status: "already_terminal" };
+    }
+    if (freshRun.state === "running" || freshRun.startedAt !== null) {
+      const existingStart = freshRun.startedAt ?? clock.now();
+      if (freshRun.state !== "running") {
+        await tx
+          .update(automationRuns)
+          .set({
+            state: "running",
+            evaluatedFieldsJson,
+            startedAt: existingStart,
+            updatedAt: clock.now(),
+          })
+          .where(eq(automationRuns.id, freshRun.id));
+      }
+      return { status: "admitted", startedAt: existingStart };
     }
 
     const now = clock.now();
@@ -1520,7 +1669,7 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       .from(automationRuns)
       .where(and(isNotNull(automationRuns.startedAt), gte(automationRuns.startedAt, oneMinuteAgo)));
     if (Number(globalRow?.total ?? 0) >= cfg.globalRunsPerMinute) {
-      return { allowed: false, reasonCode: "AUTOMATION_GLOBAL_RATE_LIMITED" };
+      return { status: "rate_limited", reasonCode: "AUTOMATION_GLOBAL_RATE_LIMITED" };
     }
 
     const hourlyCap = autoRow
@@ -1538,14 +1687,15 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
             )
           : and(
               eq(automationRuns.automationId, 0),
-              eq(automationRuns.automationPublicId, runRow.automationPublicId),
-              eq(automationRuns.stageStepKey, runRow.stageStepKey ?? ""),
+              eq(automationRuns.automationPublicId, freshRun.automationPublicId),
+              eq(automationRuns.automationVersion, freshRun.automationVersion),
+              eq(automationRuns.stageStepKey, freshRun.stageStepKey ?? ""),
               isNotNull(automationRuns.startedAt),
               gte(automationRuns.startedAt, oneHourAgo),
             ),
       );
     if (Number(perAutoRow?.total ?? 0) >= hourlyCap) {
-      return { allowed: false, reasonCode: "AUTOMATION_RATE_LIMITED" };
+      return { status: "rate_limited", reasonCode: "AUTOMATION_RATE_LIMITED" };
     }
 
     await tx
@@ -1553,12 +1703,12 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       .set({
         state: "running",
         evaluatedFieldsJson,
-        startedAt: runRow.startedAt ?? now,
+        startedAt: now,
         updatedAt: now,
       })
-      .where(eq(automationRuns.id, runRow.id));
+      .where(eq(automationRuns.id, freshRun.id));
 
-    return { allowed: true };
+    return { status: "admitted", startedAt: now };
   }
 
   async function finalizeRunInTx(
@@ -1578,6 +1728,16 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
         ? formatOnboardingSourceKey(runRow.automationVersion, runRow.stageStepKey)
         : null;
 
+    if (autoRow) {
+      await tx
+        .update(automations)
+        .set({
+          lastRunId: runRow.id,
+          updatedAt: now,
+        })
+        .where(eq(automations.id, autoRow.id));
+    }
+
     await tx
       .update(automationRuns)
       .set({
@@ -1591,14 +1751,19 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       })
       .where(eq(automationRuns.id, runRow.id));
 
-    if (autoRow) {
-      await tx
-        .update(automations)
-        .set({
-          lastRunId: runRow.id,
-          updatedAt: now,
-        })
-        .where(eq(automations.id, autoRow.id));
+    let completedSteps = 0;
+    let skippedSteps = 0;
+    let failedSteps = 0;
+    if (runRow.automationId === 0) {
+      const stepStateRows = await tx
+        .select({ state: automationRunSteps.state })
+        .from(automationRunSteps)
+        .where(eq(automationRunSteps.runId, runRow.id));
+      for (const s of stepStateRows) {
+        if (s.state === "completed") completedSteps += 1;
+        else if (s.state === "skipped") skippedSteps += 1;
+        else if (s.state === "failed" || s.state === "unknown") failedSteps += 1;
+      }
     }
 
     if (
@@ -1684,18 +1849,6 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     }
 
     if (runRow.automationId === 0) {
-      const stepStateRows = await tx
-        .select({ state: automationRunSteps.state })
-        .from(automationRunSteps)
-        .where(eq(automationRunSteps.runId, runRow.id));
-      let completedSteps = 0;
-      let skippedSteps = 0;
-      let failedSteps = 0;
-      for (const s of stepStateRows) {
-        if (s.state === "completed") completedSteps += 1;
-        else if (s.state === "skipped") skippedSteps += 1;
-        else if (s.state === "failed" || s.state === "unknown") failedSteps += 1;
-      }
       const isSuccess = finalState === "completed";
       const onboardingOutcome = isSuccess
         ? "completed"
@@ -1751,23 +1904,17 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     job.signal.throwIfAborted();
     const { runPublicId } = job.payload;
 
-    const [runRow] = await db
+    const [initialRunRow] = await db
       .select()
       .from(automationRuns)
       .where(eq(automationRuns.publicId, runPublicId))
       .limit(1);
-    if (!runRow) {
+    if (!initialRunRow) {
       return { outcome: "completed", safeCounts: { missing_run: 1 } };
     }
+    let runRow = initialRunRow;
 
-    if (
-      runRow.state === "completed" ||
-      runRow.state === "skipped_conditions" ||
-      runRow.state === "rate_limited" ||
-      runRow.state === "failed" ||
-      runRow.state === "partial_unknown" ||
-      runRow.state === "canceled"
-    ) {
+    if (isTerminalRunState(runRow.state)) {
       return { outcome: "completed", safeCounts: { already_terminal: 1 } };
     }
 
@@ -1942,40 +2089,62 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
             return { outcome: "completed", safeCounts: { skipped_conditions: 1 } };
           }
 
-          const rateDecision = await db.transaction(async (tx) => {
-            await job.assertStillOwned(tx);
-            const decision = await checkRateLimitsAndStartRunInTx(
-              tx,
-              autoRow,
-              runRow,
-              evaluatedFieldsJson,
-              cfg,
+          await ensureRateLimitBucketRow(GLOBAL_RATE_BUCKET_SLOT);
+          if (!autoRow) {
+            await ensureRateLimitBucketRow(
+              embeddedRateBucketSlot(
+                runRow.automationPublicId,
+                runRow.automationVersion,
+                runRow.stageStepKey ?? "",
+              ),
             );
-            if (!decision.allowed) {
-              await tx
-                .update(automationRunSteps)
-                .set({
-                  state: "skipped",
-                  reasonCode: decision.reasonCode,
-                  updatedAt: clock.now(),
-                })
-                .where(eq(automationRunSteps.runId, runRow.id));
-              await finalizeRunInTx(
+          }
+
+          const rateDecision = await db.transaction(
+            async (tx) => {
+              await job.assertStillOwned(tx);
+              const decision = await checkRateLimitsAndStartRunInTx(
                 tx,
                 autoRow,
                 runRow,
-                "rate_limited",
-                decision.reasonCode,
                 evaluatedFieldsJson,
-                snapshot.parentCorrelationId,
+                cfg,
               );
-            }
-            return decision;
-          });
+              if (decision.status === "rate_limited") {
+                await tx
+                  .update(automationRunSteps)
+                  .set({
+                    state: "skipped",
+                    reasonCode: decision.reasonCode,
+                    updatedAt: clock.now(),
+                  })
+                  .where(eq(automationRunSteps.runId, runRow.id));
+                await finalizeRunInTx(
+                  tx,
+                  autoRow,
+                  runRow,
+                  "rate_limited",
+                  decision.reasonCode,
+                  evaluatedFieldsJson,
+                  snapshot.parentCorrelationId,
+                );
+              }
+              return decision;
+            },
+            { isolationLevel: "read committed" },
+          );
 
-          if (!rateDecision.allowed) {
+          if (rateDecision.status === "already_terminal") {
+            return { outcome: "completed", safeCounts: { already_terminal: 1 } };
+          }
+          if (rateDecision.status === "rate_limited") {
             return { outcome: "completed", safeCounts: { rate_limited: 1 } };
           }
+          runRow = {
+            ...runRow,
+            state: "running",
+            startedAt: rateDecision.startedAt,
+          };
         }
 
         const stepRows = await db

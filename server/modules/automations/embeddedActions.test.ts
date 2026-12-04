@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
@@ -8,7 +8,7 @@ import type { Services } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
-import type { Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
+import type { ClaimedJob, Db, DbOrTx, JobResult, SessionPrincipal, Tx } from "../../core/types.js";
 import { createCallerFactory, router, type TrpcContext } from "../../trpc/trpc.js";
 import { createAuditEmitter } from "../audit/emitter.js";
 import { createAuditModule, type AuditModule } from "../audit/index.js";
@@ -1013,5 +1013,298 @@ describe("automations module — Increment 12 D4 embedded onboarding actions & u
     expect(persistedRuleRuns[0]!.state).toBe("canceled");
     expect(persistedRuleRuns[0]!.reasonCode).toBe("CUSTOMER_TRASHED");
     expect(capturedWebhooks).toHaveLength(0);
+  });
+
+  it("atomically enforces embedded version+step hourly ceiling and global per-minute ceiling under parallel MySQL starts with idempotent retries", async () => {
+    const admin = await insertUser(h, t.db, { role: "admin", stepUp: true });
+    const wizardPubId = ulid(h.clock.now().getTime() + 9_100);
+
+    const notifySteps: OnboardingEmbeddedAction[] = [
+      {
+        stepKey: "notify_1",
+        actionKey: "notification.send_in_app",
+        config: {
+          recipientKey: "actor",
+          title: "Welcome aboard",
+          body: "Step {{step_key}} completed on v{{wizard_version}}.",
+        },
+      },
+    ];
+
+    async function runQueuedExecuteJobsInParallel(): Promise<JobResult[]> {
+      const handler = h.jobs.handlers.get(JOB_EXECUTE_RUN) as
+        | ((job: ClaimedJob<{ runPublicId: string }>) => Promise<JobResult>)
+        | undefined;
+      if (!handler) throw new Error(`missing handler for ${JOB_EXECUTE_RUN}`);
+      const pending = h.jobs.enqueued.filter((j) => j.type === JOB_EXECUTE_RUN);
+      h.jobs.enqueued = h.jobs.enqueued.filter((j) => j.type !== JOB_EXECUTE_RUN);
+      return Promise.all(
+        pending.map((job) =>
+          handler({
+            jobId: job.jobId,
+            type: job.type,
+            payload: job.payload as { runPublicId: string },
+            attempt: 1,
+            fencingToken: 1,
+            correlationId: job.options?.correlationId ?? job.jobId,
+            signal: new AbortController().signal,
+            assertStillOwned: async () => {},
+          }),
+        ),
+      );
+    }
+
+    // Part A: Embedded (wizard, version, step) hourly ceiling K = 3, start K + M = 8 runs for different customers in parallel
+    const K = 3;
+    const M = 5;
+    await automationsMod.updateSettings(admin.principal, {
+      enabled: true,
+      globalRunsPerMinute: 120,
+      defaultPerAutomationRunsPerHour: K,
+      maxPerAutomationRunsPerHour: 600,
+    });
+
+    const customers: SyntheticUser[] = [];
+    for (let i = 0; i < K + M; i += 1) {
+      customers.push(await insertUser(h, t.db, { role: "customer", name: "Zeus Greene" }));
+    }
+    const v3Customers = [
+      await insertUser(h, t.db, { role: "customer", name: "Zeus Greene" }),
+      await insertUser(h, t.db, { role: "customer", name: "Zeus Greene" }),
+    ];
+
+    const v2RunPubIds: string[] = [];
+    for (const cust of customers) {
+      const enq = await t.db.transaction((tx) =>
+        automationsMod.enqueueEmbeddedActions(
+          {
+            sourcePublicId: wizardPubId,
+            sourceVersion: 2,
+            stepKey: "step_parallel_cap",
+            idempotencyKey: `onb:v2:u${cust.id}:s:step_parallel_cap`,
+            actorUserId: cust.id,
+            subjectUserId: cust.id,
+            fields: { wizard_version: 2, step_key: "step_parallel_cap" },
+            steps: notifySteps,
+          },
+          tx,
+        ),
+      );
+      expect(enq.status).toBe("queued");
+      expect(enq.runPublicId).toBeTruthy();
+      v2RunPubIds.push(enq.runPublicId!);
+    }
+
+    // Enqueue 2 runs on wizard version 3 (same stepKey) in the same parallel batch to verify version scoping & multi-bucket lock order
+    const v3RunPubIds: string[] = [];
+    for (const cust of v3Customers) {
+      const enq = await t.db.transaction((tx) =>
+        automationsMod.enqueueEmbeddedActions(
+          {
+            sourcePublicId: wizardPubId,
+            sourceVersion: 3,
+            stepKey: "step_parallel_cap",
+            idempotencyKey: `onb:v3:u${cust.id}:s:step_parallel_cap`,
+            actorUserId: cust.id,
+            subjectUserId: cust.id,
+            fields: { wizard_version: 3, step_key: "step_parallel_cap" },
+            steps: notifySteps,
+          },
+          tx,
+        ),
+      );
+      expect(enq.status).toBe("queued");
+      v3RunPubIds.push(enq.runPublicId!);
+    }
+
+    const preRunRows = await t.db
+      .select({
+        publicId: automationTables.automationRuns.publicId,
+        contextSnapshotEnc: automationTables.automationRuns.contextSnapshotEnc,
+      })
+      .from(automationTables.automationRuns)
+      .where(inArray(automationTables.automationRuns.publicId, v2RunPubIds));
+    const originalSnapshotByPubId = new Map(
+      preRunRows.map((r) => [r.publicId, r.contextSnapshotEnc]),
+    );
+
+    await runQueuedExecuteJobsInParallel();
+
+    const v2Rows = await t.db
+      .select()
+      .from(automationTables.automationRuns)
+      .where(inArray(automationTables.automationRuns.publicId, v2RunPubIds));
+    expect(v2Rows).toHaveLength(K + M);
+
+    const v2Admitted = v2Rows.filter((r) => r.state === "completed");
+    const v2Refused = v2Rows.filter((r) => r.state === "rate_limited");
+    expect(v2Admitted).toHaveLength(K);
+    expect(v2Refused).toHaveLength(M);
+    for (const r of v2Admitted) {
+      expect(r.startedAt).not.toBeNull();
+      expect(r.reasonCode).toBeNull();
+    }
+    for (const r of v2Refused) {
+      expect(r.startedAt).toBeNull();
+      expect(r.reasonCode).toBe("AUTOMATION_RATE_LIMITED");
+    }
+
+    // Both version-3 runs were admitted independently without deadlock
+    const v3Rows = await t.db
+      .select()
+      .from(automationTables.automationRuns)
+      .where(inArray(automationTables.automationRuns.publicId, v3RunPubIds));
+    expect(v3Rows.filter((r) => r.state === "completed")).toHaveLength(2);
+
+    // Verify refused audit events preserve today's outcome/reasonCode
+    const failedAuditRows = await t.db
+      .select()
+      .from(auditTables.auditEvents)
+      .where(eq(auditTables.auditEvents.eventName, "onboarding.action_failed"));
+    const v2RefusedCorrSet = new Set(v2Refused.map((r) => r.correlationId));
+    const v2RefusedEvents = failedAuditRows.filter((e) =>
+      v2RefusedCorrSet.has(e.correlationId ?? ""),
+    );
+    expect(v2RefusedEvents).toHaveLength(M);
+    for (const ev of v2RefusedEvents) {
+      expect(ev.outcome).toBe("refused");
+      expect(ev.reasonCode).toBe("AUTOMATION_RATE_LIMITED");
+    }
+
+    // Retry idempotency: re-running an admitted run (both terminal redelivery and re-entering admission with startedAt set)
+    // must NOT change the admitted count or consume an extra slot when capacity is raised to K + 1.
+    const admittedTarget = v2Admitted[0]!;
+    await automationsMod.updateSettings(admin.principal, {
+      enabled: true,
+      globalRunsPerMinute: 120,
+      defaultPerAutomationRunsPerHour: K + 1,
+      maxPerAutomationRunsPerHour: 600,
+    });
+
+    const executeHandler = h.jobs.handlers.get(JOB_EXECUTE_RUN) as (
+      job: ClaimedJob<{ runPublicId: string }>,
+    ) => Promise<JobResult>;
+
+    // 1) Terminal redelivery of an already-completed run
+    const terminalRetryRes = await executeHandler({
+      jobId: "job_retry_terminal",
+      type: JOB_EXECUTE_RUN,
+      payload: { runPublicId: admittedTarget.publicId },
+      attempt: 2,
+      fencingToken: 2,
+      correlationId: admittedTarget.correlationId,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(terminalRetryRes.outcome).toBe("completed");
+
+    // 2) Simulate lease-reclaim retry of a run that already stamped startedAt during admission before step completion
+    await t.db
+      .update(automationTables.automationRuns)
+      .set({
+        state: "queued",
+        finishedAt: null,
+        contextSnapshotEnc: originalSnapshotByPubId.get(admittedTarget.publicId) ?? null,
+      })
+      .where(eq(automationTables.automationRuns.id, admittedTarget.id));
+
+    const inFlightRetryRes = await executeHandler({
+      jobId: "job_retry_inflight",
+      type: JOB_EXECUTE_RUN,
+      payload: { runPublicId: admittedTarget.publicId },
+      attempt: 3,
+      fencingToken: 3,
+      correlationId: admittedTarget.correlationId,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(inFlightRetryRes.outcome).toBe("completed");
+
+    const startedV2AfterRetry = await t.db
+      .select()
+      .from(automationTables.automationRuns)
+      .where(
+        and(
+          eq(automationTables.automationRuns.automationId, 0),
+          eq(automationTables.automationRuns.automationPublicId, wizardPubId),
+          eq(automationTables.automationRuns.automationVersion, 2),
+          eq(automationTables.automationRuns.stageStepKey, "step_parallel_cap"),
+          isNotNull(automationTables.automationRuns.startedAt),
+        ),
+      );
+    expect(startedV2AfterRetry).toHaveLength(K);
+
+    // Enqueue one new customer under ceiling K + 1 -> must be admitted because retries consumed 0 extra slots
+    const extraCustomer = await insertUser(h, t.db, { role: "customer", name: "Zeus Greene" });
+    const extraEnq = await t.db.transaction((tx) =>
+      automationsMod.enqueueEmbeddedActions(
+        {
+          sourcePublicId: wizardPubId,
+          sourceVersion: 2,
+          stepKey: "step_parallel_cap",
+          idempotencyKey: `onb:v2:u${extraCustomer.id}:s:step_parallel_cap`,
+          actorUserId: extraCustomer.id,
+          subjectUserId: extraCustomer.id,
+          fields: { wizard_version: 2, step_key: "step_parallel_cap" },
+          steps: notifySteps,
+        },
+        tx,
+      ),
+    );
+    await runQueuedExecuteJobsInParallel();
+    const [extraRow] = await t.db
+      .select()
+      .from(automationTables.automationRuns)
+      .where(eq(automationTables.automationRuns.publicId, extraEnq.runPublicId!));
+    expect(extraRow?.state).toBe("completed");
+
+    // Part B: Global per-minute ceiling K_global = 5 across distinct embedded steps started concurrently
+    h.clock.advance(120_000); // Advance past prior 1-minute window
+    const globalK = 5;
+    const globalM = 4;
+    await automationsMod.updateSettings(admin.principal, {
+      enabled: true,
+      globalRunsPerMinute: globalK,
+      defaultPerAutomationRunsPerHour: 60,
+      maxPerAutomationRunsPerHour: 600,
+    });
+
+    const globalRunPubIds: string[] = [];
+    for (let i = 0; i < globalK + globalM; i += 1) {
+      const cust = await insertUser(h, t.db, { role: "customer", name: "Zeus Greene" });
+      const stepKey = `step_global_${i}`;
+      const enq = await t.db.transaction((tx) =>
+        automationsMod.enqueueEmbeddedActions(
+          {
+            sourcePublicId: wizardPubId,
+            sourceVersion: 4,
+            stepKey,
+            idempotencyKey: `onb:v4:u${cust.id}:s:${stepKey}`,
+            actorUserId: cust.id,
+            subjectUserId: cust.id,
+            fields: { wizard_version: 4, step_key: stepKey },
+            steps: notifySteps,
+          },
+          tx,
+        ),
+      );
+      expect(enq.status).toBe("queued");
+      globalRunPubIds.push(enq.runPublicId!);
+    }
+
+    await runQueuedExecuteJobsInParallel();
+
+    const globalRows = await t.db
+      .select()
+      .from(automationTables.automationRuns)
+      .where(inArray(automationTables.automationRuns.publicId, globalRunPubIds));
+    expect(globalRows).toHaveLength(globalK + globalM);
+    expect(globalRows.filter((r) => r.state === "completed")).toHaveLength(globalK);
+    const globalRefused = globalRows.filter((r) => r.state === "rate_limited");
+    expect(globalRefused).toHaveLength(globalM);
+    for (const r of globalRefused) {
+      expect(r.startedAt).toBeNull();
+      expect(r.reasonCode).toBe("AUTOMATION_GLOBAL_RATE_LIMITED");
+    }
   });
 });

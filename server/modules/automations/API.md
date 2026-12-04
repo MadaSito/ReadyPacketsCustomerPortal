@@ -109,8 +109,17 @@ Hard guardrail (`assertAllowedActionKey`): **no action may mutate order status, 
 - **Deduplication**:
   - `automation_runs` enforces `UNIQUE (automation_id, trigger_event_id)` so duplicate tap deliveries never create two runs for the same `(automation, event)`.
   - `automation_run_steps` enforces `UNIQUE (run_id, step_index)` and supplies deterministic `idempotencyKey = "auto:" + runPublicId + ":step:" + stepKey`.
-- **Rate Limits & Quotas**:
-  - Global run ceiling (`automations.limits` setting: default `120` runs/min) and per-automation ceiling (`maxRunsPerHour`, default `60`, max `600`) enforced across event, schedule, manual, and live test runs. Exceeding either records `state = "rate_limited"` (`reasonCode = "AUTOMATION_RATE_LIMITED"` / `"GLOBAL_RATE_LIMITED"`) and durable audit event `automation.run.rate_limited`.
+- **Rate Limits, Quotas & Canonical Run-Start Lock Order**:
+  - Global run ceiling (`automations.config.globalRunsPerMinute`: default `120` runs/min) and per-scope hourly ceiling (`maxRunsPerHour` for standalone rules; `defaultPerAutomationRunsPerHour` capped by `maxPerAutomationRunsPerHour` per `(wizardPublicId, wizardVersion, stepKey)` for embedded onboarding runs, default `60`, max `600`) are enforced atomically inside the `JOB_EXECUTE_RUN` run-start transaction (`{ isolationLevel: "read committed" }`). Exceeding either ceiling records `state = "rate_limited"` (`reasonCode = "AUTOMATION_GLOBAL_RATE_LIMITED"` / `"AUTOMATION_RATE_LIMITED"`), durable audit event `automation.run.rate_limited`, and (for embedded onboarding runs) `onboarding.action_failed` (`outcome = "refused"`), without ever failing the customer's wizard step.
+  - **Canonical lock order** (deadlock-free across concurrent run starts, standalone rule updates/deletes, and `trash.onTrashedInTx` cancellation):
+    1. `job_runs` (`job.assertStillOwned(tx)`)
+    2. Shared global per-minute bucket: `automation_versions` sentinel row `(automation_id = 0, version = 1)` `SELECT ... FOR UPDATE`
+    3. Shared per-scope hourly bucket:
+       - Standalone automation rule: `automations (id = autoRow.id)` `SELECT ... FOR UPDATE`
+       - Embedded wizard-version+step: `automation_versions` sentinel row `(automation_id = 0, version = slot)` (`slot >= 2`, SHA-256 derived from `(sourcePublicId, sourceVersion, stepKey)`) `SELECT ... FOR UPDATE`
+    4. Individual run row: `automation_runs (id = runRow.id)` `SELECT ... FOR UPDATE` (re-verifies live `state` and `started_at` so retried jobs are idempotent and never consume a second budget slot or resurrect a canceled run)
+    5. Step rows: `automation_run_steps (run_id = runRow.id)`
+    6. Audit chain head: `audit_chain_head` (`audit.record(..., tx)`)
 
 ---
 
