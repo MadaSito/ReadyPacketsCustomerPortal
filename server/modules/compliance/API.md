@@ -386,6 +386,7 @@ export type AcceptanceLogSource =
   | "registration"
   | "portal_acceptance"
   | "portal_reacceptance"
+  | "onboarding"
   | "checkout"
   | "order_gate"
   | "order_phase"
@@ -712,4 +713,31 @@ export interface AcceptanceLogExportResult {
   - `compliance.policies.getPublishedCustomerPolicyById(documentPublicId, tx?)`: returns the full `PublishedPolicyView | null` for customer-visible active published policies so phase policy acceptance renders and snapshots the current published version.
 - **Accessibility**:
   - All updated Acceptance Log Centre and Policy Detail console surfaces and confirmation dialogs are designed and tested against WCAG 2.2 AA in light and dark themes.
+
+---
+
+## 14. Increment 12 — Welcome Wizard Policy Ports, Custom Acceptances, Decline Evidence & Retire Guard (D3/D5)
+
+- **Schema & Custom Acceptance Isolation (`server/modules/compliance/schema.ts`, `policiesService.ts`, `acceptance.ts`, `policyNotices.ts`, `policyEnforcement.ts`, `acceptanceLogService.ts`)**:
+  - `policy_documents.kind` (`"standard" | "custom_acceptance"`, default `"standard"`): `custom_acceptance` documents enforce the service invariant `requiresAcceptance = false && audience === "customer"` (`CONFLICT` / `CUSTOM_ACCEPTANCE_INVARIANT` on any violation; `kind` is immutable).
+  - Custom acceptance documents are isolated across `/legal`, `/register`, customer `/policies` (`myStatus.published`, `myStatus.pendingRequired`, and `myStatus.acceptances`), `compliance.policies.accept` / `acceptRemediation` / `recordRegistrationAcceptances` / `recordCheckoutAcceptances`, global `requiredAcceptancesFor`, `versionForGate` / `versionById`, order/phase `currentPolicies`, `policyNotices` (`CUSTOM_ACCEPTANCE_NOTICES_UNSUPPORTED`), `policyEnforcement` (`CUSTOM_ACCEPTANCE_ENFORCEMENT_UNSUPPORTED`), `acceptanceLog.coverage`, and `acceptanceLog.forCustomer.policies`.
+  - They remain visible in the Policy Centre (`admin.listDocuments` and `admin.getDocument` expose `kind`, rendered with the `"Custom acceptance"` badge) and in the Acceptance Log (`list`, `detail`, `filterOptions`, `updates`, `versionText`, `forCustomer.history`, and CSV `export`).
+  - `policy_acceptances.context` adds `"onboarding"`, which classifies as `AcceptanceLogSource = "onboarding"` (UI label `"Welcome wizard"`, CSV `source = "onboarding"`).
+  - `policy_declines` records append-only explicit welcome-wizard policy declines keyed uniquely on `(user_id, policy_version_id, wizard_version)` (`cmp_pol_dec_usr_ver_wiz_uq`). Customer trash `summarize` reports `policyDeclines` when `> 0`, and customer `purge` deletes `policy_declines` rows for `user_id` (`deleted.policyDeclines`).
+- **One-Step Custom Acceptance Creation (`compliance.policies.admin.createCustomAcceptance`)**:
+  - Input (`createCustomAcceptanceSchema`): `{ title, slug?, versionLabel? = "1.0", contentFormat? = "safe_markdown", bodyText, requiresTypedSignature? = false, changeSummary? }` (`policies.manage` + fresh step-up MFA).
+  - Creates the `policy_documents` row (`kind = "custom_acceptance"`, `audience = "customer"`, `requiresAcceptance = false`, `active = true`) and immediately publishes `v1` (`origin = "portal"`, `effectiveAt = publishedAt = now`), recording `policy.document.created` and `policy.version.published` without scheduling global policy notices.
+  - Output (`CreateCustomAcceptanceResult`): `{ documentPublicId, slug, title, kind: "custom_acceptance", requiresTypedSignature, versionPublicId, versionNumber: 1, versionLabel, contentFormat, contentHash, effectiveAt, publishedAt }`.
+- **Welcome Wizard Service Ports (`services.compliance.policies.*`)**:
+  - `listOnboardingPolicyChoices(opts?: { kind?: PolicyDocumentKind; tx?: DbOrTx; lockShared?: boolean }): Promise<OnboardingPolicyChoice[]>` — returns active, customer-visible (`audience IN ("all", "customer")`), effective published policies (`standard` and/or `custom_acceptance`) with effective `requiresTypedSignature` and published version metadata/body.
+  - `evaluateUserPolicySet(input: { userId: number; items: readonly EvaluateUserPolicyItemInput[]; tx?: DbOrTx; lockShared?: boolean }): Promise<{ items: EvaluatedUserPolicyItem[]; expectedSignerName: string | null }>` — evaluates current published version availability and satisfaction. Effective signature mode is `"typed_name"` when either the step or policy requires a typed signature; a `"typed_name"` requirement is satisfied only by stored `typed_signature` evidence (never by a checkbox acceptance).
+  - `acceptOnboardingInTx(tx, { userId, actorRole: "customer", versionPublicId, contentHash, signatureMode, signerName?, expectedKind? }): Promise<AcceptOnboardingResult>` — locks version + document `FOR SHARE`, verifies `ONBOARDING_POLICY_UNAVAILABLE` vs `POLICY_VERSION_CHANGED`, enforces typed-signature verification (upgrading a prior checkbox row on the same version when `typed_name` is required), inserts `policy_acceptances` with `context = "onboarding"`, and audits `policy.accepted` (`attributes.context = "onboarding"`).
+  - `recordOnboardingSignatureMismatch(actor, versionPublicId, error): Promise<void>` — post-rollback durable `policy.signature_mismatch` helper when `SIGNER_NAME_MISMATCH` rolled back the transaction.
+  - `recordOnboardingDeclineInTx(tx, { userId, actorRole: "customer", versionPublicId, contentHash, wizardVersion?, sessionEnded }): Promise<RecordOnboardingDeclineResult>` — locks version + document `FOR SHARE`, checks `ONBOARDING_POLICY_UNAVAILABLE` vs `POLICY_VERSION_CHANGED`, deduplicates on `(userId, policyVersionId, wizardVersion)` (`{ ..., duplicate: true }` with no second audit event), inserts `policy_declines`, and audits `policy.declined` (`category: "security"`, `action: "refuse"`). A prior decline never blocks a subsequent acceptance.
+- **Welcome Wizard Retire / Re-Scope Guard (`policies.admin.updateDocument`, `policies.admin.getDocument`)**:
+  - `policies.admin.getDocument` returns `usedByWelcomeWizard: PolicyWelcomeWizardUsageView` via `services.onboarding.getPolicyWizardUsage(documentPublicId, db)`.
+  - When `updateDocument` sets `active = false` or `audience = "staff"`, it acquires `services.onboarding.lockHeadForShare(tx)` **before** locking `policy_documents` `FOR UPDATE`, then checks `services.onboarding.getPolicyWizardUsage(doc.publicId, tx)` and throws `CONFLICT` / `POLICY_IN_USE_BY_WELCOME_WIZARD` when `usedByEnabledPublished === true`.
+- **Shared Presentational Policy Review Form (`client/src/lib/agreementGate/PolicyStepReviewForm.tsx`)**:
+  - Exported from `@/lib/agreementGate` for both the customer `/welcome` runner and the admin builder Preview; performs zero network calls, renders policy text via `SafePolicyText`, supports `"checkbox"` and `"typed_name"` modes with 44 px minimum touch targets from 320 px, and is designed and tested against WCAG 2.2 AA.
+
 

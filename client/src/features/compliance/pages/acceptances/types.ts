@@ -18,6 +18,7 @@ export type AcceptanceLogSource =
   | "registration"
   | "portal_acceptance"
   | "portal_reacceptance"
+  | "onboarding"
   | "checkout"
   | "order_gate"
   | "order_phase"
@@ -103,6 +104,7 @@ export interface AcceptanceFilterOptionsView {
     slug: string;
     title: string;
     audience: PolicyAudience;
+    kind?: "standard" | "custom_acceptance";
     active: boolean;
     requiresAcceptance: boolean;
     versions: Array<{

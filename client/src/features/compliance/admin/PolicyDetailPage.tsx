@@ -10,7 +10,7 @@ import { PolicyEnforcementCard } from "../policyUpdates/PolicyEnforcementCards";
 import { PolicyNoticeCard } from "../policyUpdates/PolicyNoticeCard";
 import { SafePolicyText } from "../shared";
 import { QueryState, useGuardedAction } from "./common";
-import { ACCEPTANCE_METHOD_LABELS, AUDIENCE_LABELS, FORMAT_LABELS, ULID, acceptanceCounts, fromLocalInput, shortHash, toLocalInput, type PolicyAcceptance, type PolicyAudience, type PolicyDocumentDetail, type PolicyFormat, type PolicyVersion, type PolicyWorkflowPhaseUsage } from "./model";
+import { ACCEPTANCE_METHOD_LABELS, AUDIENCE_LABELS, FORMAT_LABELS, ULID, acceptanceCounts, fromLocalInput, shortHash, toLocalInput, type PolicyAcceptance, type PolicyAudience, type PolicyDocumentDetail, type PolicyFormat, type PolicyVersion, type PolicyWelcomeWizardUsage, type PolicyWorkflowPhaseUsage } from "./model";
 import { AUDIENCE_OPTIONS, FORMAT_OPTIONS } from "./PoliciesAdminPage";
 
 const REASON = "Managing policies needs verification.";
@@ -59,16 +59,43 @@ export default function PolicyDetailPage() {
       {() => {
         const data = detail.data as PolicyDocumentDetail;
         const doc = data.document;
+        const isCustomAcceptance = doc.kind === "custom_acceptance";
         const usages = data.usedByWorkflowPhases ?? [];
         const publishedUsages = usages.filter((u) => u.status === "published");
+        const welcomeUsage: PolicyWelcomeWizardUsage = data.usedByWelcomeWizard ?? {
+          usedByEnabledPublished: false,
+          usedByDisabledPublished: false,
+          usedByDraft: false,
+          publishedVersionNumber: null,
+          stepLabels: [],
+        };
+        const hasWelcomeWizardUsage =
+          welcomeUsage.usedByEnabledPublished ||
+          welcomeUsage.usedByDisabledPublished ||
+          welcomeUsage.usedByDraft;
         return (
           <div className="flex flex-col gap-6">
+            {hasWelcomeWizardUsage ? <UsedByWelcomeWizardCallout usage={welcomeUsage} /> : null}
             <Card title="Settings">
               <KeyValueList
                 items={[
                   { label: "Address name", value: <span className="break-all">{doc.slug}</span> },
+                  ...(isCustomAcceptance
+                    ? [{ label: "Type", value: <Badge tone="info">Custom acceptance</Badge> }]
+                    : []),
                   { label: "Audience", value: AUDIENCE_LABELS[doc.audience] },
-                  { label: "Acceptance", value: doc.requiresAcceptance ? (doc.requiresTypedSignature ? "Required, with typed signature" : "Required") : "Informational only" },
+                  {
+                    label: "Acceptance",
+                    value: isCustomAcceptance
+                      ? doc.requiresTypedSignature
+                        ? "Welcome wizard only, with typed signature"
+                        : "Welcome wizard only"
+                      : doc.requiresAcceptance
+                        ? doc.requiresTypedSignature
+                          ? "Required, with typed signature"
+                          : "Required"
+                        : "Informational only",
+                  },
                   { label: "Status", value: <Badge tone={doc.active ? "success" : "neutral"}>{doc.active ? "Active" : "Retired"}</Badge> },
                   { label: "Last updated", value: <DateTime value={doc.updatedAt} /> },
                 ]}
@@ -109,16 +136,16 @@ export default function PolicyDetailPage() {
                 empty={<p className="text-body">No versions yet.</p>}
               />
             </Card>
-            <UsedByWorkflowPhasesCard title={doc.title} usages={usages} />
-            {doc.requiresAcceptance ? (
+            {!isCustomAcceptance ? <UsedByWorkflowPhasesCard title={doc.title} usages={usages} /> : null}
+            {doc.requiresAcceptance && !isCustomAcceptance ? (
               <>
                 <PolicyNoticeCard documentPublicId={doc.documentPublicId} />
                 <PolicyEnforcementCard documentPublicId={doc.documentPublicId} />
               </>
             ) : null}
-            <AcceptanceEvidence documentPublicId={doc.documentPublicId} versions={data.versions.filter((v) => v.status === "published")} requiresAcceptance={doc.requiresAcceptance} />
-            {editing ? <SettingsDialog document={doc} publishedUsages={publishedUsages} onClose={() => setEditing(false)} /> : null}
-            {retiring ? <RetirePolicyDialog document={doc} publishedUsages={publishedUsages} onClose={() => setRetiring(false)} /> : null}
+            <AcceptanceEvidence documentPublicId={doc.documentPublicId} versions={data.versions.filter((v) => v.status === "published")} requiresAcceptance={doc.requiresAcceptance || isCustomAcceptance} />
+            {editing ? <SettingsDialog document={doc} publishedUsages={publishedUsages} welcomeUsage={welcomeUsage} onClose={() => setEditing(false)} /> : null}
+            {retiring ? <RetirePolicyDialog document={doc} publishedUsages={publishedUsages} welcomeUsage={welcomeUsage} onClose={() => setRetiring(false)} /> : null}
             {draftEditor ? <DraftDialog documentPublicId={doc.documentPublicId} version={draftEditor === "new" ? null : draftEditor} latest={data.versions[0] ?? null} onClose={() => setDraftEditor(null)} /> : null}
             {preview ? (
               <Dialog open size="lg" onOpenChange={(open) => (open ? undefined : setPreview(null))} title={`${doc.title} — v${preview.versionNumber} (${preview.versionLabel})`} description={preview.changeSummary ?? undefined}>
@@ -131,6 +158,68 @@ export default function PolicyDetailPage() {
         );
       }}
     </QueryState>
+  );
+}
+
+function UsedByWelcomeWizardCallout({ usage }: { usage: PolicyWelcomeWizardUsage }) {
+  const states: string[] = [];
+  if (usage.usedByEnabledPublished) {
+    states.push(
+      usage.publishedVersionNumber !== null
+        ? `enabled published version (v${usage.publishedVersionNumber})`
+        : "enabled published version",
+    );
+  }
+  if (usage.usedByDisabledPublished) {
+    states.push(
+      usage.publishedVersionNumber !== null
+        ? `disabled published version (v${usage.publishedVersionNumber})`
+        : "disabled published version",
+    );
+  }
+  if (usage.usedByDraft) {
+    states.push("current draft");
+  }
+  return (
+    <section aria-label="Used by the welcome wizard">
+      <Callout tone={usage.usedByEnabledPublished ? "warning" : "info"} title="Used by the welcome wizard">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <p className="break-words">
+            Referenced in the{" "}
+            <Link href="/admin/onboarding" className="font-semibold text-action underline-offset-2 hover:underline">
+              Welcome wizard
+            </Link>
+            {states.length > 0 ? ` (${states.join(", ")})` : ""}.{" "}
+            {usage.usedByEnabledPublished
+              ? "While the welcome wizard is enabled, this policy cannot be retired or restricted to staff."
+              : "Retiring or restricting this policy is allowed while the welcome wizard is disabled or only references it in a draft."}
+          </p>
+          {usage.stepLabels.length > 0 ? (
+            <p className="text-sm break-words">
+              Steps: <span className="font-medium">{usage.stepLabels.join(", ")}</span>
+            </p>
+          ) : null}
+        </div>
+      </Callout>
+    </section>
+  );
+}
+
+function WelcomeWizardRetireCallout({ usage }: { usage: PolicyWelcomeWizardUsage }) {
+  if (!usage.usedByEnabledPublished && !usage.usedByDisabledPublished && !usage.usedByDraft) {
+    return null;
+  }
+  if (usage.usedByEnabledPublished) {
+    return (
+      <Callout tone="warning" title="Used by the welcome wizard">
+        This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff.
+      </Callout>
+    );
+  }
+  return (
+    <Callout tone="info" title="Used by the welcome wizard">
+      This policy is referenced by a disabled welcome wizard or welcome wizard draft. Enablement or publishing that step later will require an active customer policy.
+    </Callout>
   );
 }
 
@@ -233,10 +322,12 @@ function PublishedWorkflowWarning({ usages }: { usages: readonly PolicyWorkflowP
 function RetirePolicyDialog({
   document: doc,
   publishedUsages,
+  welcomeUsage,
   onClose,
 }: {
   document: PolicyDocumentDetail["document"];
   publishedUsages: readonly PolicyWorkflowPhaseUsage[];
+  welcomeUsage: PolicyWelcomeWizardUsage;
   onClose: () => void;
 }) {
   const trpc = useTRPC();
@@ -244,6 +335,8 @@ function RetirePolicyDialog({
   const update = useMutation(trpc.compliance.policies.admin.updateDocument.mutationOptions());
   const [error, setError] = useState<string | null>(null);
   const nextActive = !doc.active;
+  const preserveTypedSignature =
+    (doc.kind === "custom_acceptance" || doc.requiresAcceptance) && doc.requiresTypedSignature;
   return (
     <ConfirmDialog
       open
@@ -266,7 +359,7 @@ function RetirePolicyDialog({
               title: doc.title,
               audience: doc.audience,
               requiresAcceptance: doc.requiresAcceptance,
-              requiresTypedSignature: doc.requiresAcceptance && doc.requiresTypedSignature,
+              requiresTypedSignature: preserveTypedSignature,
               active: nextActive,
             }),
           { reason: REASON, success: nextActive ? "Policy restored" : "Policy retired" },
@@ -279,6 +372,7 @@ function RetirePolicyDialog({
     >
       <div className="flex flex-col gap-3">
         {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
+        {!nextActive ? <WelcomeWizardRetireCallout usage={welcomeUsage} /> : null}
         {!nextActive ? <PublishedWorkflowWarning usages={publishedUsages} /> : null}
       </div>
     </ConfirmDialog>
@@ -288,15 +382,18 @@ function RetirePolicyDialog({
 function SettingsDialog({
   document: doc,
   publishedUsages,
+  welcomeUsage,
   onClose,
 }: {
   document: PolicyDocumentDetail["document"];
   publishedUsages: readonly PolicyWorkflowPhaseUsage[];
+  welcomeUsage: PolicyWelcomeWizardUsage;
   onClose: () => void;
 }) {
   const trpc = useTRPC();
   const guarded = useGuardedAction();
   const update = useMutation(trpc.compliance.policies.admin.updateDocument.mutationOptions());
+  const isCustomAcceptance = doc.kind === "custom_acceptance";
   const [values, setValues] = useState({ title: doc.title, audience: doc.audience, requiresAcceptance: doc.requiresAcceptance, requiresTypedSignature: doc.requiresTypedSignature, active: doc.active });
   const [error, setError] = useState<string | null>(null);
   const makesUnavailableToCustomers = !values.active || values.audience === "staff";
@@ -304,8 +401,22 @@ function SettingsDialog({
     event?.preventDefault();
     if (values.title.trim().length < 2) return setError("Enter a title of at least 2 characters.");
     setError(null);
+    const effectiveAudience: PolicyAudience = isCustomAcceptance ? "customer" : values.audience;
+    const effectiveRequiresAcceptance = isCustomAcceptance ? false : values.requiresAcceptance;
+    const effectiveRequiresTypedSignature = isCustomAcceptance
+      ? values.requiresTypedSignature
+      : values.requiresAcceptance && values.requiresTypedSignature;
     const result = await guarded(
-      () => update.mutateAsync({ documentPublicId: doc.documentPublicId, expectedVersion: doc.version, ...values, title: values.title.trim(), requiresTypedSignature: values.requiresAcceptance && values.requiresTypedSignature }),
+      () =>
+        update.mutateAsync({
+          documentPublicId: doc.documentPublicId,
+          expectedVersion: doc.version,
+          title: values.title.trim(),
+          audience: effectiveAudience,
+          requiresAcceptance: effectiveRequiresAcceptance,
+          requiresTypedSignature: effectiveRequiresTypedSignature,
+          active: values.active,
+        }),
       { reason: REASON, success: "Policy settings saved" },
     );
     if (result.ok) onClose();
@@ -324,15 +435,27 @@ function SettingsDialog({
     >
       <form onSubmit={submit} noValidate className="flex flex-col gap-4">
         {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
+        {makesUnavailableToCustomers ? <WelcomeWizardRetireCallout usage={welcomeUsage} /> : null}
         {makesUnavailableToCustomers ? <PublishedWorkflowWarning usages={publishedUsages} /> : null}
         <Field label="Title" required>
           <Input value={values.title} onChange={(event) => setValues((c) => ({ ...c, title: event.target.value }))} maxLength={160} />
         </Field>
-        <Field label="Audience">
-          <Select options={AUDIENCE_OPTIONS} value={values.audience} onChange={(event) => setValues((c) => ({ ...c, audience: event.target.value as PolicyAudience }))} />
-        </Field>
-        <Checkbox label="Acceptance required" checked={values.requiresAcceptance} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresAcceptance: checked }))} />
-        {values.requiresAcceptance ? <Checkbox label="Require a typed signature" checked={values.requiresTypedSignature} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresTypedSignature: checked }))} /> : null}
+        {isCustomAcceptance ? (
+          <>
+            <Callout tone="info">
+              Custom acceptance policies apply only in the welcome wizard for customers.
+            </Callout>
+            <Checkbox label="Require a typed signature" checked={values.requiresTypedSignature} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresTypedSignature: checked }))} />
+          </>
+        ) : (
+          <>
+            <Field label="Audience">
+              <Select options={AUDIENCE_OPTIONS} value={values.audience} onChange={(event) => setValues((c) => ({ ...c, audience: event.target.value as PolicyAudience }))} />
+            </Field>
+            <Checkbox label="Acceptance required" checked={values.requiresAcceptance} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresAcceptance: checked }))} />
+            {values.requiresAcceptance ? <Checkbox label="Require a typed signature" checked={values.requiresTypedSignature} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresTypedSignature: checked }))} /> : null}
+          </>
+        )}
         <Checkbox label="Active" description="Retired policies are no longer shown or required." checked={values.active} onCheckedChange={(checked) => setValues((c) => ({ ...c, active: checked }))} />
       </form>
     </Dialog>

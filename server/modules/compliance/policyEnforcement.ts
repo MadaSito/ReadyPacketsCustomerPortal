@@ -84,6 +84,7 @@ export function createPolicyEnforcement(deps: ModuleDeps) {
 
   function candidates(db: DbOrTx, userId: number, role: ActorRole, now: Date) {
     return and(
+      eq(policyDocuments.kind, "standard"),
       eq(policyDocuments.active, true), eq(policyDocuments.requiresAcceptance, true),
       eq(preference.mode, "required_to_continue"), activeAudience(role), latestEffective(db, now),
       notExists(hasPortalAcceptance(db, policyVersions.id, userId)),
@@ -165,7 +166,7 @@ export function createPolicyEnforcement(deps: ModuleDeps) {
     const [impact] = version ? await deps.db.select({ size: count() }).from(users)
       .where(and(audienceUserFilter(row.doc.audience), notExists(hasPortalAcceptance(deps.db, version.id, users.id)))) : [];
     return {
-      disabledByHost, canEnable: row.doc.active && row.doc.requiresAcceptance && Boolean(version),
+      disabledByHost, canEnable: row.doc.kind === "standard" && row.doc.active && row.doc.requiresAcceptance && Boolean(version),
       mode: row.config?.mode ?? "none", graceHours: row.config?.graceHours ?? 24,
       warningText: row.config?.warningText ?? null, expectedVersion: row.config?.version ?? 0, affectedCount: impact?.size ?? 0,
     };
@@ -201,6 +202,9 @@ export function createPolicyEnforcement(deps: ModuleDeps) {
       const actor = await assertLiveActorInTx(deps, principal, tx, "policies.manage");
       const [doc] = await tx.select().from(policyDocuments).where(eq(policyDocuments.publicId, input.documentPublicId)).for("update").limit(1);
       if (!doc) throw notFound("POLICY_DOCUMENT_NOT_FOUND");
+      if (doc.kind !== "standard") {
+        throw conflict("CUSTOM_ACCEPTANCE_ENFORCEMENT_UNSUPPORTED", "Custom acceptance policies are enforced only inside the welcome wizard.");
+      }
       const [old] = await tx.select().from(preference).where(eq(preference.documentId, doc.id)).for("update").limit(1);
       if ((old?.version ?? 0) !== input.expectedVersion) throw conflict("POLICY_ENFORCEMENT_CHANGED", "The policy enforcement settings changed. Refresh and review.");
       const now = deps.clock.now();
@@ -304,7 +308,7 @@ export function createPolicyEnforcement(deps: ModuleDeps) {
       .innerJoin(users, or(eq(policyDocuments.audience, "all"),
         and(eq(policyDocuments.audience, "customer"), eq(users.role, "customer")),
         and(eq(policyDocuments.audience, "staff"), inArray(users.role, ["staff", "admin"]))))
-      .where(and(eq(preference.mode, "required_to_continue"), eq(policyDocuments.active, true),
+      .where(and(eq(preference.mode, "required_to_continue"), eq(policyDocuments.kind, "standard"), eq(policyDocuments.active, true),
         eq(policyDocuments.requiresAcceptance, true), eq(users.status, "active"), liveUserPredicate(), latestEffective(deps.db, now), lte(deadlineSql, now),
         notExists(hasPortalAcceptance(deps.db, policyVersions.id, users.id)), notExists(processed(deps.db, users.id)),
         exists(deps.db.select({ id: userSessions.id }).from(userSessions).where(and(eq(userSessions.userId, users.id),

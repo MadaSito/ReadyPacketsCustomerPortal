@@ -66,10 +66,13 @@ export default function PoliciesAdminPage() {
                     header: "Policy",
                     primary: true,
                     cell: (row) => (
-                      <span className="flex min-w-0 flex-col">
-                        <Link href={`/admin/policies/${row.documentPublicId}`} className="font-semibold break-words text-action underline-offset-2 hover:underline">
-                          {row.title}
-                        </Link>
+                      <span className="flex min-w-0 flex-col gap-0.5">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <Link href={`/admin/policies/${row.documentPublicId}`} className="font-semibold break-words text-action underline-offset-2 hover:underline">
+                            {row.title}
+                          </Link>
+                          {row.kind === "custom_acceptance" ? <Badge tone="info">Custom acceptance</Badge> : null}
+                        </span>
                         <span className="text-sm break-all text-muted">{row.slug}</span>
                       </span>
                     ),
@@ -78,7 +81,14 @@ export default function PoliciesAdminPage() {
                   {
                     key: "required",
                     header: "Acceptance",
-                    cell: (row) => (row.requiresAcceptance ? <Badge tone="info">{row.requiresTypedSignature ? "Required, typed signature" : "Required"}</Badge> : <Badge>Informational</Badge>),
+                    cell: (row) =>
+                      row.kind === "custom_acceptance" ? (
+                        <Badge tone="neutral">{row.requiresTypedSignature ? "Welcome wizard, typed signature" : "Welcome wizard only"}</Badge>
+                      ) : row.requiresAcceptance ? (
+                        <Badge tone="info">{row.requiresTypedSignature ? "Required, typed signature" : "Required"}</Badge>
+                      ) : (
+                        <Badge>Informational</Badge>
+                      ),
                   },
                   {
                     key: "current",

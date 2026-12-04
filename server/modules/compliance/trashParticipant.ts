@@ -36,6 +36,7 @@ import {
   intakeSubmissionRevisions,
   intakeSubmissions,
   policyAcceptances,
+  policyDeclines,
 } from "./schema.js";
 
 function computeSettledByInvoice(
@@ -169,7 +170,7 @@ export function createComplianceTrashParticipant(
         };
       }
 
-      const [[generalAcc], [orderAcc]] = await Promise.all([
+      const [[generalAcc], [orderAcc], [declineRow]] = await Promise.all([
         deps.db
           .select({ total: count() })
           .from(policyAcceptances)
@@ -178,9 +179,17 @@ export function createComplianceTrashParticipant(
           .select({ total: count() })
           .from(orderPolicyAcceptances)
           .where(eq(orderPolicyAcceptances.userId, entity.id)),
+        deps.db
+          .select({ total: count() })
+          .from(policyDeclines)
+          .where(eq(policyDeclines.userId, entity.id)),
       ]);
       const policyAcceptanceCount = (generalAcc?.total ?? 0) + (orderAcc?.total ?? 0);
-      return policyAcceptanceCount > 0 ? { policyAcceptances: policyAcceptanceCount } : {};
+      const policyDeclineCount = declineRow?.total ?? 0;
+      const summary: Record<string, number> = {};
+      if (policyAcceptanceCount > 0) summary.policyAcceptances = policyAcceptanceCount;
+      if (policyDeclineCount > 0) summary.policyDeclines = policyDeclineCount;
+      return summary;
     },
 
     async purge(entity: TrashEntityRef, run: TrashPurgeRun): Promise<TrashPurgeResult> {
@@ -305,8 +314,8 @@ export function createComplianceTrashParticipant(
           // Standalone tests may omit `orders` table rows.
         }
 
-        // 2. Erase non-evidentiary notice recipient & enforcement tracking rows for this customer.
-        const [[noticeCountRow], [enforceCountRow], [generalAccRow], [orderAccRow]] =
+        // 2. Erase non-evidentiary notice recipient, enforcement tracking, and welcome-wizard decline rows for this customer.
+        const [[noticeCountRow], [enforceCountRow], [declineCountRow], [generalAccRow], [orderAccRow]] =
           await Promise.all([
             tx
               .select({ total: count() })
@@ -316,6 +325,10 @@ export function createComplianceTrashParticipant(
               .select({ total: count() })
               .from(policyEnforcementActions)
               .where(eq(policyEnforcementActions.userId, entity.id)),
+            tx
+              .select({ total: count() })
+              .from(policyDeclines)
+              .where(eq(policyDeclines.userId, entity.id)),
             tx
               .select({ total: count() })
               .from(policyAcceptances)
@@ -336,11 +349,17 @@ export function createComplianceTrashParticipant(
             .delete(policyEnforcementActions)
             .where(eq(policyEnforcementActions.userId, entity.id));
         }
+        if ((declineCountRow?.total ?? 0) > 0) {
+          await tx
+            .delete(policyDeclines)
+            .where(eq(policyDeclines.userId, entity.id));
+        }
 
         return {
           deleted: {
             policyNoticeRecipients: noticeCountRow?.total ?? 0,
             policyEnforcementActions: enforceCountRow?.total ?? 0,
+            policyDeclines: declineCountRow?.total ?? 0,
           },
           kept: {
             policyAcceptances: (generalAccRow?.total ?? 0) + (orderAccRow?.total ?? 0),

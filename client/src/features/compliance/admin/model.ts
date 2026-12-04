@@ -12,8 +12,10 @@ export type PolicyDocumentSummary = Out["policies"]["admin"]["listDocuments"][nu
 export type PolicyDocumentDetail = Out["policies"]["admin"]["getDocument"];
 export type PolicyVersion = PolicyDocumentDetail["versions"][number];
 export type PolicyWorkflowPhaseUsage = PolicyDocumentDetail["usedByWorkflowPhases"][number];
+export type PolicyWelcomeWizardUsage = PolicyDocumentDetail["usedByWelcomeWizard"];
 export type PolicyAcceptance = Out["policies"]["admin"]["listAcceptances"]["items"][number];
 export type PolicyAudience = PolicyDocumentSummary["audience"];
+export type PolicyDocumentKind = PolicyDocumentSummary["kind"];
 export type PolicyFormat = PolicyVersion["contentFormat"];
 
 export type QuestionnaireSummary = Out["intake"]["admin"]["listQuestionnaires"][number];
