@@ -1188,6 +1188,14 @@ describe("identity module (MySQL)", () => {
       expect(await identity.sessionResolver.resolve({ token, transport: "cookie" }).then((p) => p?.state ?? null, () => null)).not.toBe("full");
       onboard(() => Promise.reject(new Error("db down")));
       expect(await identity.sessionResolver.resolve({ token, transport: "cookie" }).then((p) => p?.state ?? null, () => null)).not.toBe("full");
+      // A malformed answer (wiring regression returning undefined / a truthy non-boolean) is refused, not read as false.
+      for (const bad of [undefined, "yes", 0]) {
+        onboard(() => bad as never);
+        expect(await identity.sessionResolver.resolve({ token, transport: "cookie" }).then((p) => p?.state ?? null, () => null)).not.toBe("full");
+      }
+      onboard(() => false, () => undefined as never);
+      const pre = await identity.transitions.welcomeHostsMfa({ id: user.id, role: "customer" }, ["enroll_mfa"]).then(() => "ok", () => "refused");
+      expect(pre).toBe("refused");
     });
 
     it("a complete_onboarding session is refused by the raw-route helpers (file downloads/uploads)", async () => {

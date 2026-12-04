@@ -90,11 +90,16 @@ export function createTransitionService(deps: ModuleDeps) {
     }
     return port;
   }
+  /** Fail closed on a malformed port answer (e.g. `undefined` from a wiring regression): only a real boolean counts. */
+  function portBoolean(value: unknown, method: string): boolean {
+    if (typeof value !== "boolean") throw new Error(`identity.transitions: onboarding.port.${method} returned a non-boolean`);
+    return value;
+  }
   async function requiresOnboarding(user: TransitionUser, tx?: DbOrTx): Promise<boolean> {
     if (user.role !== "customer") return false;
     const port = onboardingPort();
     if (!port) return false;
-    return (await port.requiresOnboarding(user.id, user.role, tx, user.createdAt ? { userCreatedAt: user.createdAt } : undefined)) === true;
+    return portBoolean(await port.requiresOnboarding(user.id, user.role, tx, user.createdAt ? { userCreatedAt: user.createdAt } : undefined), "requiresOnboarding");
   }
   return {
     /**
@@ -108,7 +113,7 @@ export function createTransitionService(deps: ModuleDeps) {
       if (!first || !WELCOME_PRE_MFA_STEPS.has(first)) return false;
       const port = onboardingPort();
       if (!port) return false;
-      return (await port.hasPreMfaIntro(user.id, tx)) === true;
+      return portBoolean(await port.hasPreMfaIntro(user.id, tx), "hasPreMfaIntro");
     },
     async facts(
       user: TransitionUser,
