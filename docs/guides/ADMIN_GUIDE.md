@@ -847,10 +847,10 @@ This is where you build the folder list: "Literal folder names created inside ea
 - **Always included.** Connections assigned to order files are marked **Included for every order**.
 - **Connections a workflow phase sends files to** are marked **Included for orders whose workflow phase selects it**.
 - **Extra destinations (up to 5).** Tick **Create default folders for every order on {connection}** to create the order folders there for every order, including on a phase connection. Saving approves that connection exactly as it is set up now.
-  - It must pass the same checks as a connection assigned to order files: enabled, SharePoint or OneDrive, and ready for order files.
+  - It must pass the same checks as a connection assigned to order files: enabled, SharePoint or OneDrive, and ready for order files. Otherwise the save is refused (`ORDER_FOLDER_TEMPLATE_DESTINATION_INVALID`).
   - **Folders only.** A ticked connection only gets folders. No file is ever copied to it because of this.
   - **Approve again after a change.** If someone later points the connection at another site, library or folder, it stops receiving folders. The page then says: "This connection's storage location changed since it was approved. Tick it and save changes to approve the new location." It starts unticked, so saving other changes does not approve it by accident. Folder creation that was already waiting never writes to the old or the new place in the meantime.
-  - **Changed while you were editing.** If the connection changes while you have the page open, saving shows **Storage connection changed**: "This connection changed while you were editing. Check it and tick it again to approve it." Your folder changes are kept.
+  - **Changed while you were editing.** If the connection changes while you have the page open, saving shows **Storage connection changed**: "This connection changed while you were editing. Check it and tick it again to approve it." Your folder changes are kept (`ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED`).
   - **Untick to stop.** Untick it and save to stop folder creation there. Folder creation already waiting for it stops too; nothing more is written there on the strength of the old approval.
   - A connection that is disabled or removed is simply left out.
 - **Nothing selected.** If no connection would receive the folders, you see **No storage connection will receive folders**, with a pointer to **Storage connections**.
