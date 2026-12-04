@@ -149,3 +149,31 @@ describe("WORKFLOW_FOLDER_INVALID route A depth (D1)", () => {
     expect(issues(v2())).toEqual([]);
   });
 });
+
+describe("WORKFLOW_FOLDER_SHARED warning (security ruling)", () => {
+  const MESSAGE = "Orders on this workflow will share folders because the path has no {order_ref}. Add {order_ref} to keep each order in its own folder.";
+  const shared = (definition: WorkflowDefinition) => validateDraft(toDraft(definition)).filter((issue) => issue.code === "WORKFLOW_FOLDER_SHARED");
+
+  it("warns (never errors) for a workflow or slot template without {order_ref}, in every format", () => {
+    for (const base of [v3(), v2()]) {
+      const found = shared(workflowDefinitionSchema.parse({ ...base, storageFolder: "Projects/{order_name}/{phase}" }));
+      expect(found).toEqual([{ severity: "warning", code: "WORKFLOW_FOLDER_SHARED", path: "storageFolder", message: MESSAGE }]);
+    }
+    const withSlot = workflowDefinitionSchema.parse({
+      ...v2(),
+      states: v2().states.map((state) => (state.key === "intake_open"
+        ? { ...state, requirements: { uploads: [{ key: "brief", label: "Brief", kind: "document", minCount: 1, maxCount: 1, allowedTypes: ["pdf"], uploadedBy: ["customer"], storageFolder: "Briefs/{slot}" }], acknowledgements: [] } }
+        : state)),
+    });
+    const slot = shared(withSlot);
+    expect(slot).toHaveLength(1);
+    expect(slot[0]).toMatchObject({ severity: "warning", path: expect.stringMatching(/^states\.\d+\.requirements\.uploads\.0\.storageFolder$/u) });
+    expect(slot[0]!.message.endsWith(MESSAGE)).toBe(true);
+  });
+
+  it("stays quiet for the default folder and any template with {order_ref}", () => {
+    expect(shared(v3())).toEqual([]);
+    expect(shared(workflowDefinitionSchema.parse({ ...v2(), storageFolder: "Projects/{order_ref}-{order_name}/{phase}" }))).toEqual([]);
+  });
+});
+

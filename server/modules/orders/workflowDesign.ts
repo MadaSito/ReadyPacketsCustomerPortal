@@ -295,6 +295,8 @@ function validateRules(definition: WorkflowDraftDefinition, stateIndex: Map<stri
       if (slot.hint !== undefined && /<\s*[a-z!/?]/i.test(slot.hint)) error("UPLOAD_HINT_MARKUP", `${path}.hint`, `${slotName}: use plain text without markup.`);
       if (slot.storageFolder?.trim() && !isOrderFileFolderTemplate(slot.storageFolder.trim()))
         error("UPLOAD_FOLDER_INVALID", `${path}.storageFolder`, `${slotName}: ${FOLDER_RULE}`);
+      else if (slot.storageFolder?.trim() && !slot.storageFolder.includes("{order_ref}"))
+        warn("WORKFLOW_FOLDER_SHARED", `${path}.storageFolder`, `${slotName}: ${FOLDER_SHARED}`);
       if (slot.kind !== "audio" && (slot.capture !== undefined || slot.maxMinutes !== undefined))
         error("RECORD_NOT_AUDIO", `${path}.capture`, `${slotName}: recording options apply to audio tasks only. Change the kind to audio or remove them.`);
       if (slot.maxMinutes !== undefined && (slot.maxMinutes < 1 || slot.maxMinutes > MAX_RECORD_MINUTES))
@@ -349,7 +351,10 @@ function validateRules(definition: WorkflowDraftDefinition, stateIndex: Map<stri
   validateGates(definition, stateIndex, error);
   if (definition.storageFolder?.trim() && !isOrderFileFolderTemplate(definition.storageFolder.trim()))
     error("WORKFLOW_FOLDER_INVALID", "storageFolder", `Default storage folder: ${FOLDER_RULE}`);
-  else validateRouteADepth(definition, error);
+  else {
+    if (definition.storageFolder?.trim() && !definition.storageFolder.includes("{order_ref}")) warn("WORKFLOW_FOLDER_SHARED", "storageFolder", FOLDER_SHARED);
+    validateRouteADepth(definition, error);
+  }
 }
 
 /**
@@ -374,6 +379,8 @@ function validateRouteADepth(definition: WorkflowDraftDefinition, error: Report)
     }
 }
 
+/** Increment 11 (security ruling): a route A template without {order_ref} lets orders share folders. Warning only. */
+const FOLDER_SHARED = "Orders on this workflow will share folders because the path has no {order_ref}. Add {order_ref} to keep each order in its own folder.";
 const FOLDER_RULE =
   "the storage folder must be a relative path of at most 8 parts and 400 characters, without “.” or “..” parts or the characters \\ % # : \" < > ? * |, using only the tokens {customer_ref}, {order_ref}, {order_name}, {phase}, {slot}, {yyyy} and {mm}.";
 const POLICY_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
