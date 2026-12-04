@@ -119,6 +119,16 @@ function probes(): Record<string, Probe> {
   const noticeAudience = () => ({ ...notice(), confirmedCount: policyNoticePending });
   const enforcementTarget = () => ({ userPublicId: o.customerPublicId, versionPublicId: o.enforcementVersionId });
   return {
+    // Increment 13: console-only settings and bulk writes; the extended order view still has its staff guard.
+    "storage.orderFolderTemplate.get": { kind: "query", input: () => undefined, denial: consoleOnly },
+    "storage.orderFolderTemplate.save": {
+      kind: "mutation", input: () => ({ expectedVersion: 0, folders: [], extraConnectionPublicIds: [] }), denial: consoleOnly,
+    },
+    "storage.orderFolderTemplate.workflowFolders": { kind: "query", input: () => undefined, denial: consoleOnly },
+    "storage.orderFolders.bulkStart": { kind: "mutation", input: () => ({ scope: "open" }), denial: consoleOnly },
+    "storage.orderFolders.bulkStatus": { kind: "query", input: () => undefined, denial: consoleOnly },
+    "storage.orderFolders.bulkCancel": { kind: "mutation", input: () => ({ runPublicId: ulid() }), denial: consoleOnly },
+    "storage.orderFolders.forOrder": { kind: "query", input: () => ({ orderPublicId: o.orderId }), denial: consoleOnly },
     ...trashAccessProbes({
       target: { kind: "order", publicId: o.orderId, batchId: ulid() },
       secondTarget: { kind: "order", publicId: o.phaseOrderId, batchId: ulid() },
