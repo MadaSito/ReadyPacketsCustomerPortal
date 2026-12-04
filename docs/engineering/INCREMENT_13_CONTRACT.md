@@ -134,6 +134,14 @@ These replace the earlier text wherever they differ, including A1's third point.
 - Golden tests: with no template row, and with an empty template and no extra destination, the serialised plan and hash are byte-identical to increment 11 for route A, route B and mixed fixtures. The hash covers only the effective paths per destination (never the template version or view fields). The migration stages nothing.
 - Saving a template identical to the current one creates no new version (`save` returns the current `version` and `changed: false`).
 
+### A3 — clarifications to A2 (http_security_engineer; lead decisions)
+
+- **Revoking an extra destination.** The worker's existing re-check (`readCurrent`, also run as `beforeWrite`) calls `resolve()`, which reads the current template. A removed extra destination is therefore no longer a destination (the job stops with `DESTINATION_INACTIVE`), or, if the connection still qualifies through route A or B, its plan hash differs (the job stops with `PLAN_CHANGED`). A queued job never writes on the strength of a revoked approval. A test pins both cases.
+- **Path length.** The 320-character budget is the portal's own conservative limit, not a guarantee of Microsoft's 400-character limit, because the site and library part is not known. When the provider refuses a path as too long, the result is a fixed, non-retryable reason code and no other target is tried. Documents must not promise that every path fits.
+- **`Forms`.** A template-added path, and any path on an extra destination, whose first segment is `Forms` (ignoring case) is dropped and counted. Existing route A paths are not changed (hash stability).
+- **`{order_ref}` untruncated.** If the order reference does not survive sanitising unchanged (it would be truncated or altered), the base is `missing`.
+- **Concurrency bound.** The two-jobs-at-once bound is per worker process. The supported deployments run one worker process (`readypackets-worker.service`, one worker container); UPGRADE.md and the admin guide say so where the run is described. The pending count used for back-pressure includes delayed and retrying work (those rows stay `pending`).
+
 ## Upgrade behaviour
 
 Nothing changes on upgrade: no template row means an empty template, no extra destinations and identical plan hashes, so no folder job is staged because of the upgrade.
