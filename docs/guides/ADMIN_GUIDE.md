@@ -643,7 +643,7 @@ Customers see only published versions.
 **Tabs.**
 - **Canvas.** A blank canvas: **Start** → **+ Add step** ("Choose a step in the panel to begin") → **Enter portal** ("Customer reaches their dashboard"). Pick a step type in the **Add a step** panel, then set it in the inspector on the right. The inspector has **Move up**, **Move down** and **Remove**, so nothing needs dragging. **Arrange steps** tidies the layout.
 - **Steps.** The same steps as an ordered list, with **Move step N up**, **Move step N down** and **Remove step N** for keyboard users.
-- **Versions.** Every published version. The columns are **Version** (marked **Current** or **Ask again**), **Audience**, **Change summary**, **Started**, **Completed**, **Declined** and **Published**. **View steps** shows a version. **Copy to draft** ("Copy version {N} to draft?") replaces the draft with it.
+- **Versions.** Every published version. The columns are **Version** (marked **Current** or **Ask again**), **Audience**, **Change summary**, **Started**, **Completed**, **Declined** and **Published**. **Declined** counts the customers who are stopped at a declined policy of that version right now. A customer who declines and later accepts counts under **Completed**. Every decline is still kept in the acceptance and audit records. **View steps** shows a version. **Copy to draft** ("Copy version {N} to draft?") replaces the draft with it.
 
 ### Step types
 
@@ -651,13 +651,18 @@ A wizard has at most 20 steps.
 
 | Step | What you set | What the customer sees |
 | --- | --- | --- |
-| **Information slide** (tag **Slide**) | **Slide title**, **Body text (safe Markdown)** (up to 8,000 characters), **Highlights (optional, up to 6)**, and **Continue button label** (default "Continue"). **Slide preview** shows the result. | A slide with the text and a button to continue. Links must start with `https:`. Slides shown before two-step verification is set up show links as plain text. Images and video are not supported. |
+| **Information slide** (tag **Slide**) | **Slide title**, **Body text (safe Markdown)** (up to 8,000 characters), **Highlights (optional, up to 6)**, and **Continue button label** (default "Continue"). **Slide preview** shows the result. | A slide with the text and a button to continue. Links must start with `https:`. Images and video are not supported. See **Slides before two-step verification** below. |
 | **Two-step verification** (tag **MFA**, at most one) | **Step title** (default "Set up two-step verification") and **Helper text (optional)** | The usual set-up screen inside the wizard: the QR code, the code check, then the recovery codes to save. A customer who already has MFA, or who signs in with Microsoft Entra, skips this step. |
 | **Policy from Policy Centre** (tag **Policy**) | **Published policy**, **How the customer accepts** (**Checkbox ("I have read and agree")** or **Typed full-name signature**) and **If the customer declines** | The policy text, the acknowledgement, and **Accept** or **Decline** |
 | **Custom acceptance** (tag **Custom**) | **Custom acceptance policy** (or **Create custom acceptance**), **How the customer accepts** and **If the customer declines** | The same as a policy screen |
 | **Automation action** (tag **Action**, at most 10) | **Step label**, **When this step runs** (**After a step completes** with **Run after step**, or **When the customer finishes the wizard**), and 1 to 5 actions from the automation centre | Nothing. It runs in the background. |
 
 **Order rule.** "Only information slides may appear before the two-step verification step." A policy, custom acceptance or automation step placed before it stops you publishing. That way nothing is accepted, declined or sent until the customer has a second factor.
+
+**Slides before two-step verification.** Slides placed before the two-step verification step are the customer's introduction:
+- **A customer who sets up two-step verification now** sees them first, before setting it up. Their links are shown as plain text until verification is complete. They are not shown again after set-up.
+- **A customer who already has two-step verification** (set up earlier, or managed by Microsoft Entra) sees them right after signing in, as ordinary slides with working links. The step count still includes the two-step verification step, so it may jump, for example from "Step 1 of 5" to "Step 3 of 5".
+- Rarely, a customer who set up two-step verification in an earlier sign-in but did not finish the wizard sees a slide twice.
 
 **Policies from the Policy Centre.**
 - **Published policy** lists published policies for customers or for everyone.

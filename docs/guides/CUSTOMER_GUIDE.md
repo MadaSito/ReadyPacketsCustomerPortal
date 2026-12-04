@@ -241,9 +241,9 @@ These flows have not yet been checked in real browsers or on physical devices.
 
 <!-- platform_engineer; customer wording from ui_foundation_engineer (d6b8058, eb80049) and compliance_engineer (2649b64). -->
 
-The first time you sign in, we may show you a few welcome screens before you reach the portal. The top of each screen shows the title, for example "Welcome to ReadyPackets", and "Step n of m".
+The first time you sign in, we may show you a few welcome screens before you reach the portal. If you already use two-step verification, they start right after you sign in. The top of each screen shows the title, for example "Welcome to ReadyPackets", and "Step n of m".
 
-- **Information screens.** Read them and choose **Continue**. **Back** is offered where you can go back.
+- **Information screens.** Read them and choose **Continue**. Shown before you set up two-step verification, their links appear as plain text. **Back** is offered where you can go back.
 - **Set up two-step verification.** If you have not set it up yet, scan the QR code with your authenticator app, enter the code, then save your recovery codes. It takes about two minutes.
 - **Please read and accept.** Read the policy to the "End of policy" marker. Then tick "I have read and agree to <policy> (version <n>)." and choose **Accept and continue**. If the screen asks you to type your full name to sign, enter your name as it is shown on your account.
 - **If you decline a policy,** we ask you to confirm first:

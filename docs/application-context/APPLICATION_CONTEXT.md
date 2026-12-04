@@ -414,7 +414,7 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
   - **Policies.** Steps store policy IDs only, never text.
 - **Transition.** `TRANSITION_STEPS` is `verify_email, mfa_challenge, enroll_mfa, acknowledge_recovery_codes, change_password, complete_onboarding, accept_policy`.
   - **Port.** `OnboardingPort.requiresOnboarding` and `hasPreMfaIntro` are fail-closed once mounted, and false under the host break-glass override `ONBOARDING_DISABLED=1` (`AppConfig.onboardingDisabled`, mirroring `POLICY_ENFORCEMENT_DISABLED`). `complete_onboarding` is in `OPS_WAIVABLE_STEPS`.
-  - **Pre-MFA phase.** It writes nothing. `/welcome` hosts `enroll_mfa` and `acknowledge_recovery_codes` when the wizard has an `mfa` step (`identity.me.welcomeHostsMfa`).
+  - **Pre-MFA phase.** It writes nothing. At `enter`, slides before the `mfa` step are passed over only when the second factor was enrolled in the current session (derived on the server in the `enter` transaction, no client flag). Otherwise (factor already present, Entra-managed, or enrolled in an earlier session) they are ordinary active `info` steps; a slide may be seen twice in the cross-session case Active slides are served with `linksAsText: false` (contract amendment `5efdbb7`, runner `65915ff`). `/welcome` hosts `enroll_mfa` and `acknowledge_recovery_codes` when the wizard has an `mfa` step (`identity.me.welcomeHostsMfa`).
   - **Required when.** The wizard is enabled and published, the user is a customer, the audience matches, and there is no completed progress for a version ≥ `max(last_require_repeat_version, 1)`.
 - **Runner** (`sessionProcedure`, `form_submission` rate limit). The procedures are `state` (read-only), `enter`, `advance`, `goBack` and `decline`.
   - **Writes.** They carry `{ wizardVersionPublicId, stepKey, expectedRowVersion }`, and `assertCurrentStepInTx` re-derives the step in the transaction.
@@ -445,6 +445,7 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
   - `policy.declined`.
 
   They carry IDs, codes and counts, and the correlation ID is carried into action jobs.
+- **Versions counts.** "Declined" is the number of customers whose progress on that version is currently declined, not the number of decline records; decline evidence stays in `policy_declines` and the audit log.
 - **Trash.** Customer purge deletes `onboarding_progress` and `policy_declines`.
 
 ## Deployment profiles

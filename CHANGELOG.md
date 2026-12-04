@@ -18,7 +18,8 @@ Requested by the owner on 2026-12-04 (message 42). See the [session log](docs/se
 
 - **Welcome wizard** (D1–D7). Administrators build it under **Operations → Welcome wizard** (`/admin/onboarding`, capability `onboarding.manage`). They start from a blank canvas, and the wizard goes through draft, publish and immutable versions. Customers go through it at first sign-in, full screen at `/welcome`.
   - **Steps.** Information slides; two-step verification (MFA) set-up inside the wizard; policies from the Policy Centre (tick a box or type a full name); custom acceptances written in the builder; and automation steps with 1–5 actions from the automation centre.
-  - **Order.** Only slides may come before the MFA step, so nothing is accepted, declined or sent on a password-only session.
+  - **Order.** Only slides may come before the MFA step, so nothing is accepted, declined or sent on a password-only session. Customers setting up MFA see those slides first; customers who already have MFA see them right after signing in, with working links (`65915ff`).
+  - **Versions tab.** "Declined" counts customers currently stopped at a declined policy; a customer who later accepts counts as Completed.
   - **Declining.** It records the decline and, by default, ends the session on that device. The customer resumes at the declined policy next time.
   - **Preview** is inert. **Publish** has a change note and **Ask again**, and the **Enabled** switch needs step-up.
   - **Who is asked.** Only customers, never staff or administrators.
