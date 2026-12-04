@@ -1213,7 +1213,16 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(findSiemCatalogueEntry("policy.declined")?.increment).toBe("12");
     expect(policyDeclined.attributes).toEqual({ version_number: 2, wizard_version: 3, content_hash: "c".repeat(64), context: "onboarding", session_ended: true });
     expect(sanitizeProjectedEvent({ ...sampleEvent({ event_name: "policy.declined" }), attributes: { context: "Zeus Greene" } }).attributes).toEqual({});
-    const wire = JSON.stringify([declined, queued, published, policyDeclined]);
+    const failed = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "job", severity_text: "WARN", event_name: "onboarding.action_failed", action: "execute", outcome: "failed", resource_type: "onboarding_wizard" }),
+      attributes: { source_key: "onboarding:3:welcome_mail", run_public_id: "01JERUN0000000000000000002", wizard_version: 3, step_key: "welcome_mail", trigger_key: "onboarding.step_completed", final_state: "partial_unknown" },
+      safe_counts: { completed_steps: 1, skipped_steps: 0, failed_steps: 1 },
+    });
+    for (const name of ["onboarding.action_completed", "onboarding.action_failed"]) expect(findSiemCatalogueEntry(name)).toMatchObject({ category: "job", increment: "12", forwardable: true });
+    expect(failed.attributes).toEqual({ source_key: "onboarding:3:welcome_mail", wizard_version: 3, step_key: "welcome_mail", trigger_key: "onboarding.step_completed", final_state: "partial_unknown" });
+    expect(failed.safe_counts).toEqual({ completed_steps: 1, skipped_steps: 0, failed_steps: 1 });
+    expect(sanitizeProjectedEvent({ ...sampleEvent({ category: "job", event_name: "onboarding.action_failed" }), attributes: { final_state: "exploded" } }).attributes).toEqual({});
+    const wire = JSON.stringify([declined, queued, published, policyDeclined, failed]);
     for (const leak of ["Zeus Greene", "Ice Queen", "01JEWIZARD", "01JEPOLICY", "01JEDECLINE", "01JERUN"]) expect(wire).not.toContain(leak);
   });
 });
