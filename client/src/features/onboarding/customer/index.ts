@@ -1,0 +1,7 @@
+/** Welcome wizard customer runner (increment 12 D7). Owner: ui_foundation_engineer. */
+import { lazy } from "react";
+import type { RouteDef } from "@/lib/routes";
+
+export const onboardingCustomerRoutes: RouteDef[] = [
+  { path: "/signed-out", access: "public", title: "You were signed out", component: lazy(() => import("./SignedOutPage")) },
+];
