@@ -7,12 +7,18 @@
  * (storage.orderFolders.ensureNow) is shown only to users with files.manage; the result is announced in a
  * role="status" region and an error is tied to the button with aria-describedby.
  *
+ * Increment 13 D5 (+ A2): for users with storage.manage each row has a "Show planned folders" disclosure listing the
+ * folders the portal will create there (`paths`, relative to the connection's folder; planned, not confirmed to
+ * exist; shown, never logged, masked for session tools). Other staff get `paths: null` and no disclosure. Also the
+ * `order_folders` route ("Order folders only"), and a plain sentence when the default folders were skipped
+ * because the workflow's storage folder has no folder per order (`templateBase: "missing"`).
+ *
  * The panel is presentational (`OrderFoldersPanel`, tested in every state); `OrderFoldersSection` wires it to tRPC.
- * Nothing here shows folder paths, provider ids or plan details.
+ * Nothing here shows provider ids or plan details.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
-import { AlertTriangle, Ban, CheckCircle2, Clock, FolderPlus, FolderTree } from "lucide-react";
+import { AlertTriangle, Ban, CheckCircle2, ChevronDown, Clock, FolderPlus, FolderTree } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AppRouter } from "@server/trpc/root";
 import { errorMessage, useTRPC } from "@/lib/trpc";
@@ -36,7 +42,18 @@ const STATE_META: Readonly<Record<OrderFolderState, { label: string; tone: Tone;
 export const ROUTE_LABELS: Readonly<Record<OrderFolderRoute, string>> = {
   order_files: "Order files: every file of this order is copied here",
   phase_files: "Phase file sync: files of the phases that send to this destination",
+  order_folders: "Order folders only: the folders are created here, no files are copied",
 };
+
+export const SHOW_FOLDERS_LABEL = "Show planned folders";
+export const HIDE_FOLDERS_LABEL = "Hide planned folders";
+export const PLANNED_FOLDERS_NOTE = "These are the folders the portal will create here, not a confirmation that they exist. Each path starts at this connection's folder.";
+/** `templateBase: "missing"`: the default folders were skipped for this destination. */
+export const TEMPLATE_BASE_MISSING_TEXT =
+  "The default folders were skipped here: the workflow's storage folder setting has no folder for each order (it needs {order_ref} before {phase}). Change the folder setting in the workflow to create them.";
+/** `templateBase: "missing"` on an order-folders-only destination: nothing at all is created there (A2). */
+export const TEMPLATE_BASE_MISSING_ORDER_FOLDERS_TEXT =
+  "No folders are created here: the workflow's storage folder setting has no folder for each order (it needs {order_ref} before {phase}). Change the folder setting in the workflow to create them.";
 
 const KIND_LABELS: Readonly<Record<OrderFolderSetView["kind"], string>> = { sharepoint: "SharePoint", onedrive: "OneDrive for Business" };
 
@@ -47,6 +64,8 @@ export const FOLDER_REASON_TEXT: Readonly<Record<string, string>> = {
   PLAN_CHANGED: "The order or this destination changed while the folders were being created. A new attempt is usually queued; if this stays, choose Create folders now.",
   PROVIDER_RETRY: "Microsoft 365 was busy or could not be reached. The portal tries again automatically.",
   PROVIDER_FAILED: "Microsoft 365 refused, or the retries ran out. Check the storage connection, then choose Create folders now.",
+  PROVIDER_PATH_TOO_LONG:
+    "A folder path is too long for Microsoft 365. Shorten the connection's folder, the workflow's folder setting or the default folder names, then choose Create folders now.",
   INVALID_FOLDER_PLAN: "None of the folders set in the workflow can be used: they are too deep or have names that are not allowed. Fix the folder settings in the workflow and publish a new version.",
 };
 export const FOLDER_REASON_FALLBACK = "The folders could not be created. Choose Create folders now to try again.";
@@ -215,11 +234,12 @@ function FolderRow({ row, canManage }: { row: OrderFolderSetView; canManage: boo
   const meta = fresh ? { ...STATE_META.pending, label: NOT_CREATED_LABEL } : (STATE_META[row.state] ?? STATE_META.pending);
   const reason = fresh ? notCreatedText(canManage) : folderReasonText(row);
   const kind = Object.hasOwn(KIND_LABELS, row.kind) ? KIND_LABELS[row.kind] : null;
+  const displayName = row.name.trim() || "Unnamed destination";
   return (
     <li className="min-w-0 rounded-[var(--radius-control)] border border-line bg-surface-soft p-3 rp-forced-border" data-rp-order-folder-row={row.state}>
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 basis-48">
-          <p className="font-medium break-words text-ink">{row.name.trim() || "Unnamed destination"}</p>
+          <p className="font-medium break-words text-ink">{displayName}</p>
           {kind ? <p className="text-xs text-muted">{kind}</p> : null}
         </div>
         <Badge tone={meta.tone} icon={meta.icon} className="whitespace-normal">
@@ -243,7 +263,56 @@ function FolderRow({ row, canManage }: { row: OrderFolderSetView; canManage: boo
           <span>{reason}</span>
         </p>
       ) : null}
+      {row.templateBase === "missing" ? (
+        <p className="mt-2 flex items-start gap-1.5 text-sm break-words text-body" data-rp-order-folder-template-missing="">
+          <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+          <span>{row.route === "order_folders" ? TEMPLATE_BASE_MISSING_ORDER_FOLDERS_TEXT : TEMPLATE_BASE_MISSING_TEXT}</span>
+        </p>
+      ) : null}
+      {row.paths ? <FolderPaths name={displayName} paths={row.paths} /> : null}
     </li>
+  );
+}
+
+/**
+ * "Show planned folders" disclosure: a real button with aria-expanded/aria-controls; the note and list are rendered
+ * only while open.
+ * Paths wrap anywhere (long names, no horizontal scroll at 320 px). Hidden when the destination has no paths.
+ */
+function FolderPaths({ name, paths }: { name: string; paths: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  if (paths.length === 0) return null;
+  return (
+    <div className="mt-2 min-w-0" data-rp-order-folder-paths="">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="min-h-11 whitespace-normal"
+        aria-expanded={open}
+        aria-controls={listId}
+        trailingIcon={<ChevronDown aria-hidden="true" className={open ? "rotate-180 motion-safe:transition-transform" : "motion-safe:transition-transform"} />}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {open ? HIDE_FOLDERS_LABEL : SHOW_FOLDERS_LABEL} ({paths.length}){" "}
+        <span className="sr-only">for {name}</span>
+      </Button>
+      <div id={listId} hidden={!open} className="mt-1 min-w-0 rounded-[var(--radius-control)] border border-line bg-surface p-2 rp-forced-border">
+        {open ? (
+          <>
+            <p className="text-xs break-words text-muted">{PLANNED_FOLDERS_NOTE}</p>
+            <ul aria-label={`Planned folders for ${name}`} className="ph-no-capture mt-2 flex min-w-0 flex-col gap-1" data-clarity-mask="true">
+              {paths.map((path, index) => (
+                <li key={`${index}-${path}`} className="min-w-0 font-mono text-xs leading-5 break-words text-body [overflow-wrap:anywhere]">
+                  {path}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

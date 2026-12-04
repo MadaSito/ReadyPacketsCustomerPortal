@@ -26,3 +26,19 @@ Owner: `siem_engineer` (Increment 03, Package E)
 ## Increment 07: Microsoft 365 phase file sync
 
 `/admin/storage/file-sync` is the destination approval and health page. The shared phase slot `PhaseFileSyncSlot` reads approved target labels and writes only into the host editor value. The workspace's existing File sync tab shows a separate managed transfer section when records exist. Administrator resync is an explicit dry run followed by a confirmation; unknown outcomes trigger inspection only.
+
+## Folders in Microsoft 365 on the order page (`OrderFoldersSection.tsx`)
+
+Owner: ui_foundation_engineer. Increment 11 D4/D5, extended in increment 13 D5 with amendments A2 and A3.
+
+- `OrderFoldersSection({ orderId, canManage, pollWindowMs? })` is the connected section. It reads `storage.orderFolders.forOrder` and runs `storage.orderFolders.ensureNow`. `OrderFoldersPanel` is presentational.
+- Each destination row shows:
+  - the name and kind;
+  - "Used for" (`ROUTE_LABELS`: `order_files`, `phase_files`, and `order_folders` = "Order folders only: the folders are created here, no files are copied");
+  - a state badge, the folder count, the reason (`FOLDER_REASON_TEXT`, including `PROVIDER_PATH_TOO_LONG`) and when it last changed.
+- `templateBase: "missing"` shows `TEMPLATE_BASE_MISSING_TEXT`. On an `order_folders` row it shows `TEMPLATE_BASE_MISSING_ORDER_FOLDERS_TEXT` instead, because nothing is created there.
+- `paths` (only for `storage.manage`; `null` for other staff, and then nothing is rendered) appear behind a "Show planned folders (n)" / "Hide planned folders" disclosure:
+  - It is a real button with `aria-expanded` and `aria-controls`. Its accessible name ends with "for {destination}".
+  - The open panel holds `PLANNED_FOLDERS_NOTE` and a list labelled "Planned folders for {destination}".
+  - Paths are relative to the connection's folder and wrap anywhere.
+  - The list carries `ph-no-capture` and `data-clarity-mask`. Paths are never logged.
