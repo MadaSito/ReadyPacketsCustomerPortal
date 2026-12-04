@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 on `feat/increment-11`, not yet merged to `main`; increment 12, built on it, in progress on `feat/increment-12`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; `main` is at `b089b5d`; increment 12 (welcome wizard) in progress on `feat/increment-12`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -406,14 +406,14 @@ PENDING-LEAD: to be written by the lead.
 
 ## Increment 11: order folders in Microsoft 365
 
-Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-01.md), [contract](../engineering/INCREMENT_11_CONTRACT.md)). Migration `0011_increment_11` (at `744eb1c`), additive only: one `CREATE TABLE` (the ledger `storage_order_folder_sets`); see [UPGRADE.md](../operations/UPGRADE.md#increment-11-and-migration-0011). Code final at `66fd22e` on `feat/increment-11`. Security review additions are `WORKFLOW_FOLDER_SHARED` (e8a3361) and the missing-root handling (6480e17, 6554ff8).
+Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-01.md), [contract](../engineering/INCREMENT_11_CONTRACT.md)). Migration `0011_increment_11` (at `744eb1c`), additive only: one `CREATE TABLE` (the ledger `storage_order_folder_sets`); see [UPGRADE.md](../operations/UPGRADE.md#increment-11-and-migration-0011). Code final at `4dd0fb0`; merged to `main` as `b089b5d` through PR #35 on 2026-12-04, all four workflows green. Security review additions are `WORKFLOW_FOLDER_SHARED` (e8a3361) and the missing-root handling (6480e17, 6554ff8).
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | One folder plan per order from its pinned workflow version (`shared/orderFolderPlan.ts`, `orders.getOrderFolderPlan`); designer issue `WORKFLOW_FOLDER_INVALID` | orders_engineer | landed on `feat/increment-11` (9bd24b0, 36c24ef); verification pending the lead |
-| D2 | Order-file copies use the phase folder instead of `unphased` when the status has a phase | orders_engineer, portable_ops_engineer | landed (9bd24b0, bcfd4ec); verification pending the lead |
-| D3 | Job `storage.ensure_order_folders`, ledger, alerts, audit, trash hooks | portable_ops_engineer | landed (migration 744eb1c, storage bcfd4ec); verification pending the lead |
-| D4 | "Folders in Microsoft 365" on the order page, **Create folders now**, designer and phase hints | portable_ops_engineer, ui_foundation_engineer | landed (bcfd4ec; UI 0a434d5, fb2a689); verification pending the lead |
+| D1 | One folder plan per order from its pinned workflow version (`shared/orderFolderPlan.ts`, `orders.getOrderFolderPlan`); designer issue `WORKFLOW_FOLDER_INVALID` | orders_engineer | landed on `feat/increment-11` (9bd24b0, 36c24ef); verified by the lead (see the session log) |
+| D2 | Order-file copies use the phase folder instead of `unphased` when the status has a phase | orders_engineer, portable_ops_engineer | landed (9bd24b0, bcfd4ec); verified by the lead (see the session log) |
+| D3 | Job `storage.ensure_order_folders`, ledger, alerts, audit, trash hooks | portable_ops_engineer | landed (migration 744eb1c, storage bcfd4ec); verified by the lead (see the session log) |
+| D4 | "Folders in Microsoft 365" on the order page, **Create folders now**, designer and phase hints | portable_ops_engineer, ui_foundation_engineer | landed (bcfd4ec; UI 0a434d5, fb2a689); verified by the lead (see the session log) |
 | D5 | Not in scope: bulk creation for existing orders, moving files out of `unphased`, Dropbox and Google Drive | — | not planned |
 | Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FLD-*`, session log | platform_engineer | 7a15e3e and corrections through this update; corrected against what landed; session log results left for the lead |
 
