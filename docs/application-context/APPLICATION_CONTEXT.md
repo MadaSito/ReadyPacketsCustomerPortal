@@ -381,7 +381,7 @@ The owner requested this on 2026-12-04 (prompt 41): order folders set in the wor
   - **Phase folder.** In format 3 it is `stage.folders` per kind (`documents`, `audio`), which may have several segments. In formats 1 and 2 it is one segment: the legacy phase label, else the status staff label.
   - **Route A plan.** The template, or the default `customers/{customer_ref}/orders/{order_ref}/{phase}`, with `{phase}` expanded per phase and kind. Slot templates are resolved per slot. The plan stops before the first file-dependent segment (`{slot}`, `{yyyy}`, `{mm}`).
   - **Route B plan.** `[customer, order, ...folder]` for each destination selected in a format-3 phase, using the frozen root in `storage_managed_order_roots` (created if absent).
-  - **Limits.** At most 8 segments and 80 folders per order and destination. Invalid entries are dropped and counted (`skippedInvalid`).
+  - **Limits.** At most 8 segments, and 80 folders per order and destination. The 80 counts all distinct case-insensitive path prefixes of the combined plan below the connection root, not just leaf paths (lead ruling; storage `bcfd4ec`). Invalid entries are dropped and counted (`skippedInvalid`).
   - **Designer issue.** `WORKFLOW_FOLDER_INVALID` (field `storageFolder`) is raised when the template plus the longest phase folder exceeds 8 segments.
 - **D2 Routing.** `getOrderFileFolderRouting` takes `stageKey` and the file kind, and returns `phaseFolder: string[] | null`: by the file's stage, else by the stage that owns its status. `unphased` is left only for files with no status, or a status outside every phase. Recorded copies keep their encrypted target path.
 - **D3 Job and ledger.**

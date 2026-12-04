@@ -648,7 +648,7 @@ The folder names come from the workflow version the order is bound to. Changing 
 
 **Limits.**
 - A path has at most 8 folder levels.
-- At most 80 folders are created per order and destination.
+- At most 80 folders are created per order and destination, counted below the connection's root folder. Every level counts, so `intake/Docs` is two folders. A parent shared by several phases counts once, and names that differ only in upper or lower case count as one.
 - A folder that breaks a limit, or has a name that is not allowed, is skipped and counted on the order page. The other folders are still created.
 - In the workflow designer, a workflow whose **Default storage folder** plus its longest phase folder is deeper than 8 levels shows a problem at **Storage folder**. Fix it before publishing.
 

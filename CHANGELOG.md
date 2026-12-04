@@ -19,7 +19,7 @@ Requested by the owner on 2026-12-04 (prompt 41). See the [session log](docs/ses
   - **Where the names come from.** They come from the order's workflow version: the **Default storage folder** with `{phase}` expanded for every phase, slot folders, and each phase's **Document folder** and **Audio folder** for Microsoft 365 file sync destinations.
   - **What is never done.** Existing folders are reused as they are. Nothing is deleted, renamed or moved.
   - **No needless calls.** An order whose folders have not changed makes no call to Microsoft 365.
-  - **Limits.** At most 8 levels per path and 80 folders per order and destination. Entries that break a limit are skipped and counted.
+  - **Limits.** At most 8 levels per path and 80 folders per order and destination; every level below the connection's root counts once, ignoring case. Entries that break a limit are skipped and counted.
 - **Folders in Microsoft 365 on the order page** (D4). This section of the order's file sync tab shows each destination's state and the reason in plain words.
   - **Create folders now.** The button creates the folders again, which also restores a folder someone deleted. It needs `files.manage` and is rate limited.
 - **Alerts and audit.** A lasting failure raises one alert (source `file_sync`) that clears on success. The audit events `storage.order_folders.attempted`, `completed`, `failed` and `requested` (category `integration`) hold only IDs, counts and reason codes.
