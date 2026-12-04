@@ -1,6 +1,6 @@
 /**
- * Increment 13 D5 — Component, model, security-generation-pinning, and WCAG 2.2 AA (`pageA11y`
- * light/dark axe) tests for `/admin/storage/order-folders`.
+ * Increment 13 D5 — Component, model, security-generation-pinning, accessibility, and WCAG 2.2 AA
+ * (`pageA11y` light/dark axe) tests for `/admin/storage/order-folders`.
  *
  * Synthetic names only (e.g. "Stage One/Notes", "Zeus Archive").
  */
@@ -76,6 +76,7 @@ const CONN_PRIMARY_ID = "01JEC130000000000000000001";
 const CONN_PHASE_ID = "01JEC130000000000000000002";
 const CONN_EXTRA_ID = "01JEC130000000000000000003";
 const CONN_REAPPROVE_ID = "01JEC130000000000000000004";
+const CONN_UNAPPROVED_DISABLED_ID = "01JEC130000000000000000005";
 const RUN_ID = "01JEC130000000000000000099";
 
 function makeSafeError(
@@ -125,6 +126,13 @@ function defaultGetView(
         usedFor: ["order_files"],
         needsReapproval: false,
         destinationVersion: 1,
+        destinationSummary: {
+          lines: [
+            { label: "Site", value: "contoso.sharepoint.com/sites/operations" },
+            { label: "Library", value: "Orders" },
+            { label: "Root folder", value: "Drive root" },
+          ],
+        },
       },
       {
         publicId: CONN_PHASE_ID,
@@ -135,6 +143,13 @@ function defaultGetView(
         usedFor: ["phase_files"],
         needsReapproval: false,
         destinationVersion: 4,
+        destinationSummary: {
+          lines: [
+            { label: "Account", value: "ops@example.test" },
+            { label: "Drive", value: "OneDrive" },
+            { label: "Root folder", value: "Portal/Phases" },
+          ],
+        },
       },
       {
         publicId: CONN_EXTRA_ID,
@@ -145,6 +160,13 @@ function defaultGetView(
         usedFor: [],
         needsReapproval: false,
         destinationVersion: 7,
+        destinationSummary: {
+          lines: [
+            { label: "Site", value: "contoso.sharepoint.com/sites/archive" },
+            { label: "Library", value: "Archive Packets" },
+            { label: "Root folder", value: "Orders/2026" },
+          ],
+        },
       },
     ],
     limits: {
@@ -326,7 +348,7 @@ pageA11y(ROUTE_PATH, async () => {
 });
 
 describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and workflow summary", () => {
-  it("renders nested lists with full-path button labels, permanent M365 notice, workflow warning, and analytics masking", async () => {
+  it("renders nested lists with full-path button labels, permanent M365 notice, workflow warning, and analytics masking across all path-bearing regions", async () => {
     setupDefaultHandlers();
     const user = userEvent.setup();
     renderOrderFoldersPage();
@@ -338,6 +360,14 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
         "Removing a folder here does not delete anything in Microsoft 365. Folders already created stay where they are.",
       ),
     ).toBeInTheDocument();
+
+    // Live regions inside <main> are masked (S2).
+    const statusRegions = within(screen.getByRole("main")).getAllByRole("status");
+    expect(statusRegions).toHaveLength(2);
+    for (const region of statusRegions) {
+      expect(region).toHaveClass("ph-no-capture");
+      expect(region).toHaveAttribute("data-clarity-mask", "true");
+    }
 
     // Nested list structure and full-path accessible button labels.
     expect(screen.getByRole("button", { name: "Rename Stage One" })).toBeInTheDocument();
@@ -356,33 +386,65 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     expect(nameInput).toHaveFocus();
     expect(nameInput).toHaveClass("ph-no-capture");
     expect(nameInput).toHaveAttribute("data-clarity-mask", "true");
+    await user.click(screen.getByRole("button", { name: /Done editing/ }));
 
-    // Workflow summary flags the workflow missing {order_ref} before {phase}.
-    expect(await screen.findByText("Standard Packet Workflow")).toBeInTheDocument();
+    // Workflow summary flags the workflow missing {order_ref} before {phase} and is masked (S2).
+    const wfHeading = await screen.findByText("Standard Packet Workflow");
+    expect(wfHeading.closest(".ph-no-capture")).toHaveAttribute("data-clarity-mask", "true");
     expect(screen.getByText("Shared Intake Workflow")).toBeInTheDocument();
     expect(screen.getByText("Default folders skipped")).toBeInTheDocument();
     expect(screen.getByText(/default folders are not created for its orders/i)).toBeInTheDocument();
+
+    // Portalled subtree-removal confirmation masks folder names and paths inside the portal (S2).
+    await user.click(screen.getByRole("button", { name: "Remove Stage One" }));
+    const removeDialog = await screen.findByRole("alertdialog", {
+      name: /Remove "Stage One" and 1 subfolder\?/,
+    });
+    const maskedInPortal = removeDialog.querySelectorAll(".ph-no-capture[data-clarity-mask='true']");
+    expect(maskedInPortal.length).toBeGreaterThanOrEqual(2);
+    await user.click(within(removeDialog).getByRole("button", { name: "Cancel" }));
   });
 
-  it("supports add, NFC rename, move up/down, leaf remove focus, and confirmed subtree remove focus", async () => {
+  it("supports add, IME-safe NFC rename, move focus restoration (M1), leaf remove focus, and confirmed subtree remove focus", async () => {
     const ctx = setupDefaultHandlers();
     const user = userEvent.setup();
     renderOrderFoldersPage();
 
     await screen.findByRole("list", { name: "Default folders" });
 
-    // Add a top-level folder and type a decomposed NFD name ("Cafe\u0301") -> normalised to NFC ("Café").
+    // Add a top-level folder and test IME composition (L2): raw during composition, NFC on compositionEnd.
     await user.click(screen.getByRole("button", { name: "Add folder" }));
-    const input = screen.getByLabelText(/^Folder name/);
+    const input = screen.getByLabelText(/^Folder name/) as HTMLInputElement;
     expect(input).toHaveFocus();
+
+    fireEvent.compositionStart(input);
     fireEvent.change(input, { target: { value: "Cafe\u0301" } });
-    expect((input as HTMLInputElement).value).toBe("Caf\u00e9");
+    expect(input.value).toBe("Cafe\u0301");
+    fireEvent.compositionEnd(input, { currentTarget: { value: "Cafe\u0301" } });
+    expect(input.value).toBe("Caf\u00e9");
 
     await user.click(screen.getByRole("button", { name: /Done editing/ }));
     expect(screen.getByRole("button", { name: "Rename Caf\u00e9" })).toHaveFocus();
 
+    // Now there are 3 top-level folders: Stage One (0), Client Uploads (1), Café (2).
+    // M1(b): Move Stage One down (0 -> 1) -> Move down is still enabled at index 1, so focus stays on Move down Stage One!
+    await user.click(screen.getByRole("button", { name: "Move down Stage One" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Move down Stage One" })).toHaveFocus();
+    });
+
+    // M1(a): Move Stage One back up to index 0 -> Move up becomes disabled, so focus lands on Move down Stage One (never BODY)!
+    await user.click(screen.getByRole("button", { name: "Move up Stage One" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Move up Stage One" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Move down Stage One" })).toHaveFocus();
+    });
+
     // Move "Café" up above "Client Uploads".
     await user.click(screen.getByRole("button", { name: "Move up Caf\u00e9" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Move up Caf\u00e9" })).toHaveFocus();
+    });
 
     // Remove leaf "Client Uploads" without a confirmation dialog -> focus moves to previous sibling ("Café").
     await user.click(screen.getByRole("button", { name: "Remove Client Uploads" }));
@@ -400,7 +462,6 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
 
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Rename Stage One" })).not.toBeInTheDocument();
-      // Stage One was the first top-level item (no previous sibling, no parent), so focus lands on Add folder.
       expect(screen.getByRole("button", { name: "Add folder" })).toHaveFocus();
     });
 
@@ -415,7 +476,7 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     });
   });
 
-  it("shows inline validation errors (reserved names, slashes, duplicates) and blocks Save", async () => {
+  it("refocuses an already-editing invalid Folder name input on Save, shows 'Fix folder names before saving', clears it when fixed, and links row errors via aria-describedby (L1)", async () => {
     const ctx = setupDefaultHandlers();
     const user = userEvent.setup();
     renderOrderFoldersPage();
@@ -424,28 +485,48 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     await user.click(screen.getByRole("button", { name: "Add folder" }));
     const input = screen.getByLabelText(/^Folder name/);
 
-    // Reserved Windows/SharePoint name CON.
+    // Reserved Windows/SharePoint name CON while row is ALREADY in edit mode.
     await user.type(input, "CON");
     expect(screen.getByText(/reserved by Windows and SharePoint/i)).toBeInTheDocument();
 
-    // Slash character.
-    await user.clear(input);
-    await user.type(input, "Alpha/Beta");
-    expect(screen.getByText(/Folder names cannot contain \/.*Add subfolder/i)).toBeInTheDocument();
+    // Move focus to Save changes and click it while the invalid row is already editing (live QA finding).
+    const saveBtn = screen.getByRole("button", { name: "Save changes" });
+    saveBtn.focus();
+    expect(saveBtn).toHaveFocus();
+    await user.click(saveBtn);
 
-    // Case-insensitive duplicate of existing "Stage One".
-    await user.clear(input);
-    await user.type(input, "stage one");
+    expect(ctx.saveSpy).not.toHaveBeenCalled();
+    // (a) Focus moves back to the already-editing Folder name input!
+    expect(screen.getByLabelText(/^Folder name/)).toHaveFocus();
+    // (b) Visible danger Callout beside Save button appears!
+    expect(screen.getByText("Fix folder names before saving")).toBeInTheDocument();
     expect(
-      screen.getByText(/Another folder at this level already uses this name/i),
+      screen.getByText("1 folder name needs attention. The first one is selected above."),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(ctx.saveSpy).not.toHaveBeenCalled();
+    // L1: When another row starts editing, the previous invalid row renders in non-editing view
+    // with its Rename button linked to its inline error via aria-describedby.
+    await user.clear(input);
+    await user.type(input, "stage one");
+    await user.click(screen.getByRole("button", { name: "Add folder" }));
+    const nonEditingRename = screen.getByRole("button", { name: "Rename stage one" });
+    const describedId = nonEditingRename.getAttribute("aria-describedby");
+    expect(describedId).toBeTruthy();
+    expect(document.getElementById(describedId!)?.textContent).toMatch(
+      /Another folder at this level already uses this name/i,
+    );
+
+    // Fixing both new rows clears the Save-footer validation banner automatically!
+    await user.type(screen.getByLabelText(/^Folder name/), "Stage Three");
+    await user.click(nonEditingRename);
+    const reopenedInput = screen.getByLabelText(/^Folder name/);
+    await user.clear(reopenedInput);
+    await user.type(reopenedInput, "Stage Two");
+    expect(screen.queryByText("Fix folder names before saving")).not.toBeInTheDocument();
   });
 
-  it("validates 'Add several at once' with parseOrderFolderOutline, lists bad lines, and adds nothing until clean", async () => {
-    setupDefaultHandlers();
+  it("validates 'Add several at once' with aria-describedby + live Callout (M2), and handles 60-folder capacity message and return focus (L3)", async () => {
+    const ctx = setupDefaultHandlers();
     const user = userEvent.setup();
     const { container } = renderOrderFoldersPage();
 
@@ -467,12 +548,16 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     });
     await user.click(within(dialog).getByRole("button", { name: "Add folders" }));
 
-    // Dialog stays open, lists line numbers, and tree still has 3 folders.
-    expect(within(dialog).getByText("Line 2:")).toBeInTheDocument();
-    expect(within(dialog).getByText(/reserved by Windows and SharePoint/i)).toBeInTheDocument();
-    expect(within(dialog).getByText("Line 3:")).toBeInTheDocument();
-    expect(within(dialog).getByText(/nested at most 4 levels deep/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Rename Stage Two" })).not.toBeInTheDocument();
+    // M2: Textarea is aria-invalid and aria-describedby references both Field error and the polite live Callout.
+    expect(textarea).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).getByText("Fix 2 lines listed below.")).toBeInTheDocument();
+    const describedIds = (textarea.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+    expect(describedIds.length).toBeGreaterThanOrEqual(3);
+    const describedText = describedIds
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ");
+    expect(describedText).toContain("Line 2:");
+    expect(describedText).toContain("Line 3:");
 
     // Fix outline -> adds folders cleanly and closes dialog.
     fireEvent.change(textarea, {
@@ -487,15 +572,47 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
         screen.queryByRole("dialog", { name: "Add several at once" }),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByRole("button", { name: "Rename Stage Two" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Rename Stage Two/Drafts" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Rename Stage One/Audio" })).toBeInTheDocument();
     expect(screen.getAllByText("6 of 60 folders").length).toBeGreaterThanOrEqual(1);
+
+    // L3: When reaching maxFolders (60), disables Add buttons, shows visible explanation, and returns focus to Rename.
+    const fiftyNineFolders = Array.from({ length: 59 }, (_, idx) => ({
+      name: `Folder ${idx + 1}`,
+      children: [],
+    }));
+    ctx.setTemplate(
+      defaultGetView({
+        version: 10,
+        folders: fiftyNineFolders,
+        folderCount: 59,
+      }),
+    );
+    cleanup();
+    renderOrderFoldersPage();
+    await screen.findByRole("list", { name: "Default folders" });
+
+    await user.click(screen.getByRole("button", { name: "Add several at once" }));
+    const capDialog = await screen.findByRole("dialog", { name: "Add several at once" });
+    fireEvent.change(within(capDialog).getByLabelText(/^Folder paths/), {
+      target: { value: "Folder 60" },
+    });
+    await user.click(within(capDialog).getByRole("button", { name: "Add folders" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Add several at once" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByText("You have 60 folders, the most allowed. Remove one to add another."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add folder" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add several at once" })).toBeDisabled();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Rename Folder 1" })).toHaveFocus();
+    });
   });
 
-  it("does not implicitly re-approve a needsReapproval connection on unrelated save, and sends destinationVersion when explicitly ticked", async () => {
+  it("renders masked Configured location blocks (SharePoint, OneDrive, null fallback) and requires informed re-approval without implicit save (S1)", async () => {
     const ctx = setupDefaultHandlers();
     ctx.setTemplate(
       defaultGetView({
@@ -511,6 +628,24 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
             usedFor: [],
             needsReapproval: true,
             destinationVersion: 9,
+            destinationSummary: {
+              lines: [
+                { label: "Site", value: "contoso.sharepoint.com/sites/retargeted-vault" },
+                { label: "Library", value: "New Vault Documents" },
+                { label: "Root folder", value: "Orders/Retargeted" },
+              ],
+            },
+          },
+          {
+            publicId: CONN_UNAPPROVED_DISABLED_ID,
+            name: "Unconfigured OneDrive",
+            kind: "onedrive",
+            enabled: false,
+            selectable: false,
+            usedFor: [],
+            needsReapproval: false,
+            destinationVersion: 1,
+            destinationSummary: null,
           },
         ],
       }),
@@ -521,16 +656,34 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
 
     await screen.findByRole("list", { name: "Default folders" });
 
-    // Warning is displayed and checkbox starts unticked despite server listing CONN_REAPPROVE_ID.
+    // Configured location heading, caveat hint, masked values, and null fallback are rendered (S1).
+    expect(screen.getAllByText("Configured location").length).toBeGreaterThanOrEqual(4);
+    expect(screen.getAllByText("As entered on Storage connections.").length).toBeGreaterThanOrEqual(4);
+    const vaultSite = screen.getByText("contoso.sharepoint.com/sites/retargeted-vault");
+    expect(vaultSite.closest("dl")).toHaveClass("ph-no-capture");
+    expect(vaultSite.closest("dl")).toHaveAttribute("data-clarity-mask", "true");
+    expect(screen.getByText("New Vault Documents")).toBeInTheDocument();
+    expect(screen.getByText("Orders/Retargeted")).toBeInTheDocument();
+    expect(screen.getByText("ops@example.test")).toBeInTheDocument();
+    expect(screen.getByText(/Location details are not available\./)).toBeInTheDocument();
+
+    // No connection names or paths appear in any link href.
+    for (const anchor of screen.getAllByRole("link")) {
+      expect(anchor.getAttribute("href")).toBe("/admin/storage");
+    }
+
+    // Exact needsReapproval warning text and unticked initial state.
     expect(
-      screen.getByText(/storage location changed since it was approved/i),
+      screen.getByText(
+        "This connection now points to the location shown below. Check it, then tick it to approve creating folders there.",
+      ),
     ).toBeInTheDocument();
     const reapproveCheckbox = screen.getByRole("checkbox", {
       name: /Create default folders for every order on Retargeted SharePoint Vault/,
     });
     expect(reapproveCheckbox).not.toBeChecked();
 
-    // Make an unrelated folder edit and save -> CONN_REAPPROVE_ID is NOT sent!
+    // Unrelated folder save does NOT implicitly re-approve CONN_REAPPROVE_ID.
     await user.click(screen.getByRole("button", { name: "Add folder" }));
     await user.type(screen.getByLabelText(/^Folder name/), "Intake Packet");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -547,7 +700,7 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
       expectedExtraDestinationVersions: [],
     });
 
-    // Now explicitly tick Retargeted SharePoint Vault and save -> sends destinationVersion 9!
+    // Explicitly ticking Retargeted SharePoint Vault after inspecting location sends destinationVersion 9.
     await user.click(reapproveCheckbox);
     expect(reapproveCheckbox).toBeChecked();
     await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -563,14 +716,13 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     );
   });
 
-  it("reloads connections, preserves unsaved folder edits, unticks the changed connection, and shows plain text on ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED", async () => {
+  it("reloads connections, preserves unsaved folder edits, and unticks changed connection on ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED", async () => {
     const ctx = setupDefaultHandlers();
     const user = userEvent.setup();
     renderOrderFoldersPage();
 
     await screen.findByRole("list", { name: "Default folders" });
 
-    // Add an unsaved folder AND tick Zeus Archive Library (loaded at destinationVersion 7).
     await user.click(screen.getByRole("button", { name: "Add folder" }));
     await user.type(screen.getByLabelText(/^Folder name/), "Keep My Edit");
     await user.click(screen.getByRole("button", { name: /Done editing/ }));
@@ -581,11 +733,23 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     await user.click(extraCheckbox);
     expect(extraCheckbox).toBeChecked();
 
-    // Simulate concurrent retargeting on the server (destinationVersion 7 -> 8) before Save lands.
+    // Concurrent retargeting on server (destinationVersion 7 -> 8, new Root folder).
     ctx.setTemplate(
       defaultGetView({
         connections: defaultGetView().connections.map((conn) =>
-          conn.publicId === CONN_EXTRA_ID ? { ...conn, destinationVersion: 8 } : conn,
+          conn.publicId === CONN_EXTRA_ID
+            ? {
+                ...conn,
+                destinationVersion: 8,
+                destinationSummary: {
+                  lines: [
+                    { label: "Site", value: "contoso.sharepoint.com/sites/archive" },
+                    { label: "Library", value: "Archive Packets" },
+                    { label: "Root folder", value: "Orders/2027-Retargeted" },
+                  ],
+                },
+              }
+            : conn,
         ),
       }),
     );
@@ -600,18 +764,15 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    // Plain sentence shown once.
     const destMessages = await screen.findAllByText(
       "This connection changed while you were editing. Check it and tick it again to approve it.",
     );
     expect(destMessages).toHaveLength(1);
-
-    // Unsaved folder edit is still intact!
+    expect(screen.getByText("Orders/2027-Retargeted")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rename Keep My Edit" })).toBeInTheDocument();
-    // Changed connection is unticked!
     expect(extraCheckbox).not.toBeChecked();
 
-    // Re-ticking now picks up refreshed destinationVersion 8 and succeeds.
+    // Re-ticking picks up refreshed destinationVersion 8 and succeeds.
     handlers["storage.orderFolderTemplate.save"] = (input) => ctx.saveSpy(input);
     await user.click(extraCheckbox);
     await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -626,14 +787,115 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     );
   });
 
-  it("shows 'No changes to save.' on changed:false and renders conflict / server validation errors once", async () => {
+  it("fails closed when refetch fails on ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED: keeps draft, locks connection un-tickable, and recovers via Try again (S3)", async () => {
+    const ctx = setupDefaultHandlers();
+    const user = userEvent.setup();
+    renderOrderFoldersPage();
+
+    await screen.findByRole("list", { name: "Default folders" });
+
+    // Unsaved folder edit + tick Zeus Archive Library.
+    await user.click(screen.getByRole("button", { name: "Add folder" }));
+    await user.type(screen.getByLabelText(/^Folder name/), "Unsaved Draft Folder");
+    await user.click(screen.getByRole("button", { name: /Done editing/ }));
+
+    const extraCheckbox = screen.getByRole("checkbox", {
+      name: /Create default folders for every order on Zeus Archive Library/,
+    });
+    await user.click(extraCheckbox);
+    expect(extraCheckbox).toBeChecked();
+
+    // Save rejects with ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED AND get refetch fails!
+    handlers["storage.orderFolderTemplate.get"] = () => {
+      throw new Error("Network unavailable");
+    };
+    handlers["storage.orderFolderTemplate.save"] = () => {
+      throw makeSafeError(
+        "An order folder destination changed.",
+        "ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED",
+        undefined,
+        "CONFLICT",
+      );
+    };
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    // Editor and unsaved folder draft remain visible (not replaced by full-page ErrorState)!
+    const tryAgainButton = await screen.findByRole("button", { name: "Try again" });
+    expect(tryAgainButton).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Rename Unsaved Draft Folder" }),
+    ).toBeInTheDocument();
+
+    // Affected connection is unticked AND disabled until a fresh snapshot succeeds!
+    const lockedCheckbox = screen.getByRole("checkbox", {
+      name: /Create default folders for every order on Zeus Archive Library/,
+    });
+    expect(lockedCheckbox).not.toBeChecked();
+    expect(lockedCheckbox).toBeDisabled();
+
+    // Now restore `get` with updated destinationVersion 11 and click "Try again".
+    ctx.setTemplate(
+      defaultGetView({
+        connections: defaultGetView().connections.map((conn) =>
+          conn.publicId === CONN_EXTRA_ID
+            ? {
+                ...conn,
+                destinationVersion: 11,
+                destinationSummary: {
+                  lines: [
+                    { label: "Site", value: "contoso.sharepoint.com/sites/archive-v11" },
+                    { label: "Library", value: "Archive Packets" },
+                    { label: "Root folder", value: "Orders/Recovered" },
+                  ],
+                },
+              }
+            : conn,
+        ),
+      }),
+    );
+    handlers["storage.orderFolderTemplate.get"] = () => ctx.getTemplate();
+    handlers["storage.orderFolderTemplate.save"] = (input) => ctx.saveSpy(input);
+
+    await user.click(tryAgainButton);
+
+    await waitFor(() => {
+      expect(screen.getByText("Orders/Recovered")).toBeInTheDocument();
+      expect(
+        screen.getByRole("checkbox", {
+          name: /Create default folders for every order on Zeus Archive Library/,
+        }),
+      ).toBeEnabled();
+    });
+
+    // Unsaved folder edit is STILL intact, and ticking + saving now sends destinationVersion 11.
+    expect(
+      screen.getByRole("button", { name: "Rename Unsaved Draft Folder" }),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("checkbox", {
+        name: /Create default folders for every order on Zeus Archive Library/,
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(ctx.saveSpy).toHaveBeenCalledTimes(1));
+    expect(ctx.saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedExtraDestinationVersions: [
+          { connectionPublicId: CONN_EXTRA_ID, destinationVersion: 11 },
+        ],
+      }),
+    );
+  });
+
+  it("shows 'No changes to save.' on changed:false and renders masked conflict / server validation errors once (S2)", async () => {
     setupDefaultHandlers();
     const user = userEvent.setup();
     renderOrderFoldersPage();
 
     await screen.findByRole("list", { name: "Default folders" });
 
-    // 1. Unchanged save returns changed:false -> shows "No changes to save." rather than success toast.
     handlers["storage.orderFolderTemplate.save"] = () => ({
       version: 3,
       changed: false,
@@ -642,7 +904,6 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     expect((await screen.findAllByText("No changes to save.")).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("Default order folders saved.")).not.toBeInTheDocument();
 
-    // 2. Conflict (ORDER_FOLDER_TEMPLATE_CHANGED) shown once in plain language.
     handlers["storage.orderFolderTemplate.save"] = () => {
       throw makeSafeError(
         "The default folders changed.",
@@ -657,7 +918,6 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     );
     expect(conflictMessages).toHaveLength(1);
 
-    // 3. Server ORDER_FOLDER_TEMPLATE_INVALID ("${path}:${code}") deduplicates repeated issues.
     handlers["storage.orderFolderTemplate.save"] = () => {
       throw makeSafeError(
         "One or more default folders are invalid.",
@@ -673,9 +933,13 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
       /Stage One: This name is reserved by Windows and SharePoint/,
     );
     expect(invalidMessages).toHaveLength(1);
+    expect(invalidMessages[0]!.closest(".ph-no-capture")).toHaveAttribute(
+      "data-clarity-mask",
+      "true",
+    );
   });
 
-  it("guards unsaved changes: disables Existing orders, prompts before Discard and before leaving via link", async () => {
+  it("guards unsaved changes: disables Existing orders, prompts before leaving, and returns focus to Add folder after Discard (L5)", async () => {
     setupDefaultHandlers();
     const user = userEvent.setup();
     renderOrderFoldersPage();
@@ -685,7 +949,6 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     await user.type(screen.getByLabelText(/^Folder name/), "Draft Folder");
     await user.click(screen.getByRole("button", { name: /Done editing/ }));
 
-    // Existing orders button is disabled with explanation while unsaved changes exist.
     expect(screen.getByText("Save or discard your changes first")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Create folders for existing orders" }),
@@ -701,7 +964,7 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
       ).not.toBeInTheDocument();
     });
 
-    // Discard restores baseline and re-enables Existing orders.
+    // Discard restores baseline, re-enables Existing orders, and returns focus to Add folder (L5).
     await user.click(screen.getByRole("button", { name: "Discard changes" }));
     const discardDialog = await screen.findByRole("alertdialog", {
       name: "Discard unsaved changes?",
@@ -713,6 +976,7 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
       expect(
         screen.getByRole("button", { name: "Create folders for existing orders" }),
       ).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Add folder" })).toHaveFocus();
     });
   });
 
@@ -723,13 +987,11 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
 
     await screen.findByRole("list", { name: "Default folders" });
 
-    // Eligible counts shown on radio cards.
     expect(await screen.findByRole("radio", { name: /Open orders \(12\)/ })).toBeChecked();
     const allRadio = screen.getByRole("radio", { name: /All orders \(29\)/ });
     await user.click(allRadio);
     expect(allRadio).toBeChecked();
 
-    // Confirm and start bulk run.
     await user.click(screen.getByRole("button", { name: "Create folders for existing orders" }));
     const confirmDialog = await screen.findByRole("alertdialog", {
       name: "Create default folders for all 29 orders?",

@@ -1,23 +1,26 @@
 /**
  * Default order folders administration page (/admin/storage/order-folders).
  *
- * Covers Increment 13 D5 + amendments A1/A2 + security review generation pinning:
+ * Covers Increment 13 D5 + amendments A1/A2 + security and accessibility review fixes:
  *   1. Default folders — accessible nested-list tree editor (ordinary buttons with full folder
- *      paths, deterministic focus after Add and Remove, polite live region, 44 px targets,
- *      capped indentation at 320 px, dark theme and forced-colours support, NFC normalisation,
- *      PostHog + Microsoft Clarity masking, "Add several at once" outline dialog, step-up Save,
- *      Discard, unsaved-changes leave guard, and permanent Microsoft 365 non-deletion notice).
+ *      paths, deterministic focus after Add, Move up/down, Remove, Outline apply, and Discard,
+ *      dual polite live regions, 44 px targets, capped indentation at 320 px, dark theme and
+ *      forced-colours support, IME-safe NFC normalisation, PostHog + Microsoft Clarity masking,
+ *      "Add several at once" outline dialog, step-up Save, Discard, unsaved-changes leave guard,
+ *      and permanent Microsoft 365 non-deletion notice).
  *   2. Where folders are created — Microsoft 365 connections included for every order
  *      (`order_files`), phase-selected connections (`phase_files`), selectable extra destinations
- *      pinned by `destinationVersion`, `needsReapproval` warnings, `ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED`
- *      live reload keeping unsaved folder edits, no-destination warning, and order-folder hint.
+ *      pinned by `destinationVersion` with masked "Configured location" summaries,
+ *      `needsReapproval` warnings, `ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED` live reload
+ *      preserving unsaved folder edits (with fail-closed lock + "Try again" if refetch fails),
+ *      no-destination warning, and order-folder hint.
  *   3. Create folders for existing orders — Open / All scope with eligible counts, confirmation
  *      dialog, step-up start, bounded polling of `bulkStatus`, step-up-free Cancel (`runPublicId`),
  *      disabled-while-unsaved explanation, and plain-language `TEMPLATE_CHANGED` / `BULK_STALLED` notices.
- *   4. Folders your workflows create — read-only summary per published workflow and phase,
+ *   4. Folders your workflows create — masked read-only summary per published workflow and phase,
  *      flagging workflows whose storage folder lacks `{order_ref}` before `{phase}`.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -60,6 +63,7 @@ import {
   useOrderFolderTemplateQueries,
   type BulkOrderFoldersScope,
   type BulkOrderFoldersStatusView,
+  type OrderFolderDestinationSummary,
   type OrderFolderTemplateConnectionView,
   type OrderFolderTemplateGetView,
   type WorkflowPhaseFolderSummary,
@@ -76,6 +80,7 @@ import {
   isDraftEqualToBaseline,
   moveFolder,
   nextBulkPollInterval,
+  normalizeFolderInput,
   ORDER_FOLDER_NAME_MAX,
   ORDER_FOLDER_TEMPLATE_MAX_DEPTH,
   ORDER_FOLDER_TEMPLATE_MAX_FOLDERS,
@@ -93,7 +98,8 @@ import {
 } from "./orderFolderTemplateModel";
 
 type PendingFocusAction =
-  | { kind: "input"; nodeId: string; select?: boolean }
+  | { kind: "input"; nodeId: string; select?: boolean; scroll?: boolean }
+  | { kind: "move"; nodeId: string; direction: "up" | "down" }
   | PostRemoveFocusTarget;
 
 interface PendingRemoveConfirm {
@@ -141,6 +147,43 @@ const PHASE_COLUMNS: readonly Column<WorkflowPhaseFolderSummary>[] = [
 
 function providerKindLabel(kind: "sharepoint" | "onedrive"): string {
   return kind === "sharepoint" ? "SharePoint" : "OneDrive";
+}
+
+function ConfiguredLocationBlock({
+  summary,
+}: {
+  summary: OrderFolderDestinationSummary | null | undefined;
+}) {
+  const hasLines = Boolean(summary && summary.lines.length > 0);
+  return (
+    <div className="rounded-[var(--radius-control)] border border-line/80 bg-surface-sunken/50 px-3 py-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+        <span className="text-xs font-semibold text-ink">Configured location</span>
+        <span className="text-xs text-muted">As entered on Storage connections.</span>
+      </div>
+      {hasLines && summary ? (
+        <dl
+          className="ph-no-capture mt-1.5 grid grid-cols-1 gap-1 text-xs sm:grid-cols-[max-content_1fr] sm:gap-x-3"
+          data-clarity-mask="true"
+        >
+          {summary.lines.map((line) => (
+            <div key={line.label} className="contents">
+              <dt className="font-medium text-muted">{line.label}</dt>
+              <dd className="min-w-0 [overflow-wrap:anywhere] text-ink">{line.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="mt-1 text-xs text-muted">
+          Location details are not available. Open{" "}
+          <Link href="/admin/storage" className="font-medium text-action underline">
+            Storage connections
+          </Link>{" "}
+          to check it.
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -228,10 +271,21 @@ export function OrderFolderTemplatePage() {
   const [pendingLeaveHref, setPendingLeaveHref] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
+  const [retryingDestinations, setRetryingDestinations] = useState(false);
   const [saveError, setSaveError] = useState<ParsedServerSaveError | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [showValidationSaveBanner, setShowValidationSaveBanner] = useState(false);
   const [changedWhileEditingIds, setChangedWhileEditingIds] = useState<string[]>([]);
-  const [announcement, setAnnouncement] = useState("");
+  const [staleUnverifiedIds, setStaleUnverifiedIds] = useState<string[]>([]);
+  const [destinationRefetchFailed, setDestinationRefetchFailed] = useState(false);
+  const [announcementState, setAnnouncementState] = useState<{ seq: number; text: string }>({
+    seq: 0,
+    text: "",
+  });
+
+  function setAnnouncement(text: string) {
+    setAnnouncementState((prev) => ({ seq: prev.seq + 1, text }));
+  }
 
   // Bulk section controls.
   const [bulkScope, setBulkScope] = useState<BulkOrderFoldersScope>("open");
@@ -240,12 +294,18 @@ export function OrderFolderTemplatePage() {
   const [bulkCancelBusy, setBulkCancelBusy] = useState(false);
   const [bulkActionError, setBulkActionError] = useState<string | null>(null);
 
-  // Focus management refs.
+  // Focus and IME management refs.
   const addRootButtonRef = useRef<HTMLButtonElement>(null);
+  const addOutlineButtonRef = useRef<HTMLButtonElement>(null);
   const nameInputRefs = useRef(new Map<string, HTMLInputElement>());
   const renameButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const moveUpButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const moveDownButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const composingNodeIdsRef = useRef(new Set<string>());
   const pendingFocusRef = useRef<PendingFocusAction | null>(null);
   const confirmRemoveReturnFocusRef = useRef<HTMLElement | null>(null);
+  const outlineReturnFocusRef = useRef<HTMLElement | null>(null);
+  const discardReturnFocusRef = useRef<HTMLElement | null>(null);
 
   // Derive the active editor state without setState-in-effect.
   const activeDraft: EditorDraftState | null = useMemo(() => {
@@ -279,12 +339,30 @@ export function OrderFolderTemplatePage() {
 
   function mutateDraft(updater: (current: EditorDraftState) => EditorDraftState) {
     const serverData = templateQuery.data;
+    if (showValidationSaveBanner && activeDraft) {
+      const previewNext = updater(activeDraft);
+      if (!validateDraftFolderTree(previewNext.folders).hasErrors) {
+        setShowValidationSaveBanner(false);
+      }
+    }
     setEditorDraft((prev) => {
       const seed =
         prev ?? (serverData ? buildCleanDraftFromServer(serverData) : null);
       if (!seed) return prev;
       return updater(seed);
     });
+  }
+
+  function firstAvailableTreeControl(): HTMLElement | null {
+    if (addRootButtonRef.current && !addRootButtonRef.current.disabled) {
+      return addRootButtonRef.current;
+    }
+    const firstId = draftFolders[0]?.id;
+    if (firstId) {
+      const btn = renameButtonRefs.current.get(firstId);
+      if (btn && !btn.disabled) return btn;
+    }
+    return addRootButtonRef.current;
   }
 
   // Execute pending focus movements after DOM updates.
@@ -296,9 +374,38 @@ export function OrderFolderTemplatePage() {
     if (action.kind === "input") {
       const input = nameInputRefs.current.get(action.nodeId);
       if (input) {
+        if (action.scroll) {
+          input.scrollIntoView?.({ block: "center" });
+        }
         input.focus();
         if (action.select) input.select();
       }
+      return;
+    }
+
+    if (action.kind === "move") {
+      const preferred =
+        action.direction === "up"
+          ? moveUpButtonRefs.current.get(action.nodeId)
+          : moveDownButtonRefs.current.get(action.nodeId);
+      const fallback =
+        action.direction === "up"
+          ? moveDownButtonRefs.current.get(action.nodeId)
+          : moveUpButtonRefs.current.get(action.nodeId);
+      if (preferred && !preferred.disabled) {
+        preferred.focus();
+        return;
+      }
+      if (fallback && !fallback.disabled) {
+        fallback.focus();
+        return;
+      }
+      const renameBtn = renameButtonRefs.current.get(action.nodeId);
+      if (renameBtn && !renameBtn.disabled) {
+        renameBtn.focus();
+        return;
+      }
+      firstAvailableTreeControl()?.focus();
       return;
     }
 
@@ -306,13 +413,13 @@ export function OrderFolderTemplatePage() {
       const target =
         renameButtonRefs.current.get(action.nodeId) ??
         nameInputRefs.current.get(action.nodeId) ??
-        addRootButtonRef.current;
+        firstAvailableTreeControl();
       target?.focus();
       return;
     }
 
-    addRootButtonRef.current?.focus();
-  }, [draftFolders, editingId]);
+    firstAvailableTreeControl()?.focus();
+  });
 
   // Browser unload warning while unsaved changes exist.
   useEffect(() => {
@@ -372,15 +479,16 @@ export function OrderFolderTemplatePage() {
   };
 
   const folderCount = useMemo(() => countDraftFolders(draftFolders), [draftFolders]);
+  const atFolderCapacity = folderCount >= limits.maxFolders;
   const validation = useMemo(() => validateDraftFolderTree(draftFolders), [draftFolders]);
 
   function clearSaveFeedback() {
-    if (saveError) setSaveError(null);
+    if (saveError && !destinationRefetchFailed) setSaveError(null);
     if (saveNotice) setSaveNotice(null);
   }
 
   function handleAddTopLevelFolder() {
-    if (folderCount >= limits.maxFolders) return;
+    if (atFolderCapacity) return;
     clearSaveFeedback();
     const newId = makeNodeId();
     mutateDraft((cur) => ({
@@ -393,7 +501,7 @@ export function OrderFolderTemplatePage() {
   }
 
   function handleAddSubfolder(parentId: string) {
-    if (folderCount >= limits.maxFolders) return;
+    if (atFolderCapacity) return;
     clearSaveFeedback();
     const newId = makeNodeId();
     const result = addChildFolder(draftFolders, parentId, newId);
@@ -414,15 +522,71 @@ export function OrderFolderTemplatePage() {
     setAnnouncement(`Editing folder name for ${fullPath}.`);
   }
 
-  function handleNameChange(nodeId: string, rawValue: string) {
+  function handleNameInputChange(nodeId: string, event: ChangeEvent<HTMLInputElement>) {
     clearSaveFeedback();
+    const rawValue = event.target.value;
+    const isComposing =
+      composingNodeIdsRef.current.has(nodeId) ||
+      (event.nativeEvent instanceof InputEvent && event.nativeEvent.isComposing);
+
+    if (isComposing) {
+      mutateDraft((cur) => ({
+        ...cur,
+        folders: updateFolderName(cur.folders, nodeId, rawValue, { normalize: false }),
+      }));
+      return;
+    }
+
+    const normalized = normalizeFolderInput(rawValue);
+    if (normalized !== rawValue) {
+      const start = event.target.selectionStart;
+      const end = event.target.selectionEnd;
+      const nextStart =
+        start !== null ? normalizeFolderInput(rawValue.slice(0, start)).length : null;
+      const nextEnd =
+        end !== null ? normalizeFolderInput(rawValue.slice(0, end)).length : null;
+      mutateDraft((cur) => ({
+        ...cur,
+        folders: updateFolderName(cur.folders, nodeId, normalized),
+      }));
+      if (nextStart !== null && nextEnd !== null) {
+        queueMicrotask(() => {
+          nameInputRefs.current.get(nodeId)?.setSelectionRange(nextStart, nextEnd);
+        });
+      }
+      return;
+    }
+
     mutateDraft((cur) => ({
       ...cur,
-      folders: updateFolderName(cur.folders, nodeId, rawValue),
+      folders: updateFolderName(cur.folders, nodeId, rawValue, { normalize: false }),
     }));
   }
 
+  function normalizeNodeAfterComposition(nodeId: string, currentValue: string) {
+    composingNodeIdsRef.current.delete(nodeId);
+    const normalized = normalizeFolderInput(currentValue);
+    if (normalized !== currentValue) {
+      mutateDraft((cur) => ({
+        ...cur,
+        folders: updateFolderName(cur.folders, nodeId, normalized),
+      }));
+    }
+  }
+
   function handleFinishEditing(nodeId: string) {
+    composingNodeIdsRef.current.delete(nodeId);
+    mutateDraft((cur) => {
+      const foundNode = findFolderWithPath(cur.folders, nodeId);
+      if (!foundNode) return cur;
+      const normalized = normalizeFolderInput(foundNode.node.name);
+      if (normalized === foundNode.node.name) return cur;
+      return {
+        ...cur,
+        folders: updateFolderName(cur.folders, nodeId, normalized),
+      };
+    });
+
     const issueMessage = validation.byNodeId.get(nodeId);
     if (issueMessage) {
       setAnnouncement(issueMessage);
@@ -443,6 +607,7 @@ export function OrderFolderTemplatePage() {
       ...cur,
       folders: moveFolder(cur.folders, nodeId, direction).nodes,
     }));
+    pendingFocusRef.current = { kind: "move", nodeId, direction };
     if (preview.movedPath) {
       setAnnouncement(`Moved ${formatFolderPath(preview.movedPath)} ${direction}.`);
     }
@@ -513,6 +678,19 @@ export function OrderFolderTemplatePage() {
       folders: synced,
     }));
     setEditingId(null);
+
+    if (nextCount >= limits.maxFolders) {
+      const firstId = synced[0]?.id;
+      outlineReturnFocusRef.current = firstId
+        ? (renameButtonRefs.current.get(firstId) ?? null)
+        : null;
+      if (firstId) {
+        pendingFocusRef.current = { kind: "node", nodeId: firstId };
+      }
+    } else {
+      outlineReturnFocusRef.current = addOutlineButtonRef.current;
+    }
+
     setAnnouncement(
       addedCount === 1
         ? "Added 1 folder from list."
@@ -521,6 +699,7 @@ export function OrderFolderTemplatePage() {
   }
 
   function handleToggleExtraDestination(conn: OrderFolderTemplateConnectionView, checked: boolean) {
+    if (staleUnverifiedIds.includes(conn.publicId)) return;
     clearSaveFeedback();
     setChangedWhileEditingIds((prev) => prev.filter((id) => id !== conn.publicId));
     mutateDraft((cur) => {
@@ -550,14 +729,18 @@ export function OrderFolderTemplatePage() {
   }
 
   function handleDiscardConfirmed() {
+    const baselineCount = activeDraft ? countDraftFolders(fromTemplateNodesDeterministic(activeDraft.baseFolders, "chk")) : 0;
+    discardReturnFocusRef.current =
+      baselineCount < limits.maxFolders ? addRootButtonRef.current : null;
     mutateDraft((cur) => ({
       ...cur,
       folders: fromTemplateNodesDeterministic(cur.baseFolders, `v${cur.baseVersion}`),
-      extras: cur.baseExtras,
+      extras: cur.baseExtras.filter((entry) => !staleUnverifiedIds.includes(entry.connectionPublicId)),
     }));
     setEditingId(null);
-    setSaveError(null);
+    if (!destinationRefetchFailed) setSaveError(null);
     setSaveNotice(null);
+    setShowValidationSaveBanner(false);
     setChangedWhileEditingIds([]);
     setConfirmDiscardOpen(false);
     pendingFocusRef.current = { kind: "addRoot" };
@@ -566,28 +749,32 @@ export function OrderFolderTemplatePage() {
 
   async function handleReloadLatestFromServer() {
     const refreshed = await templateQuery.refetch();
-    if (refreshed.data) {
+    const ok = !refreshed.isError && !refreshed.error && Boolean(refreshed.data);
+    if (ok && refreshed.data) {
       setEditorDraft(buildCleanDraftFromServer(refreshed.data));
       setEditingId(null);
       setSaveError(null);
       setSaveNotice(null);
+      setShowValidationSaveBanner(false);
       setChangedWhileEditingIds([]);
+      setStaleUnverifiedIds([]);
+      setDestinationRefetchFailed(false);
       setAnnouncement("Reloaded the latest default folders.");
     }
   }
 
-  async function handleDestinationChangedOnSave(parsed: Extract<ParsedServerSaveError, { kind: "destination_changed" }>) {
-    const refreshed = await templateQuery.refetch();
-    const freshData = refreshed.data;
-    const freshMap = new Map(
-      (freshData?.connections ?? []).map((conn) => [conn.publicId, conn]),
-    );
-    const explicitStale = new Set(parsed.connectionPublicIds);
+  function applyVerifiedFreshDestinations(
+    freshData: OrderFolderTemplateGetView,
+    explicitStaleIds: readonly string[],
+    currentExtras: readonly DraftExtraSelection[],
+  ) {
+    const freshMap = new Map(freshData.connections.map((conn) => [conn.publicId, conn]));
+    const explicitStale = new Set(explicitStaleIds);
 
     const untickedIds: string[] = [];
     const keptExtras: DraftExtraSelection[] = [];
 
-    for (const entry of draftExtras) {
+    for (const entry of currentExtras) {
       const freshConn = freshMap.get(entry.connectionPublicId);
       const changed =
         explicitStale.has(entry.connectionPublicId) ||
@@ -602,34 +789,115 @@ export function OrderFolderTemplatePage() {
       }
     }
 
-    // If the server did not name a specific connection and the mock/cache returned the same snapshot,
-    // untick all currently selected extras so none can be re-submitted without explicit re-tick.
     const finalExtras = untickedIds.length > 0 ? keptExtras : [];
     const flaggedIds =
       untickedIds.length > 0
         ? untickedIds
-        : draftExtras.map((entry) => entry.connectionPublicId);
+        : currentExtras.map((entry) => entry.connectionPublicId);
 
-    // Keep the administrator's unsaved folder edits intact while unticking changed connections.
     mutateDraft((cur) => ({
       ...cur,
-      baseExtras: freshData ? activeApprovedExtras(freshData) : cur.baseExtras,
+      baseExtras: activeApprovedExtras(freshData),
       extras: finalExtras,
     }));
+    setStaleUnverifiedIds([]);
+    setDestinationRefetchFailed(false);
     setChangedWhileEditingIds(flaggedIds);
-    setSaveError(parsed);
+    setSaveError({
+      kind: "destination_changed",
+      title: "Storage connection changed",
+      message: "This connection changed while you were editing. Check it and tick it again to approve it.",
+      connectionPublicIds: flaggedIds,
+    });
+  }
+
+  async function handleDestinationChangedOnSave(
+    parsed: Extract<ParsedServerSaveError, { kind: "destination_changed" }>,
+  ) {
+    const fallbackAffectedIds =
+      parsed.connectionPublicIds.length > 0
+        ? parsed.connectionPublicIds
+        : draftExtras.map((entry) => entry.connectionPublicId);
+
+    const refreshed = await templateQuery.refetch();
+    const refetchSucceeded = !refreshed.isError && !refreshed.error && Boolean(refreshed.data);
+
+    if (refetchSucceeded && refreshed.data) {
+      applyVerifiedFreshDestinations(refreshed.data, parsed.connectionPublicIds, draftExtras);
+      return;
+    }
+
+    // Fail closed when the reload fails: keep editor + unsaved folder edits intact,
+    // untick affected connections, and lock them un-tickable until a fresh snapshot succeeds.
+    const lockedSet = new Set(fallbackAffectedIds);
+    mutateDraft((cur) => ({
+      ...cur,
+      extras: cur.extras.filter((entry) => !lockedSet.has(entry.connectionPublicId)),
+    }));
+    setStaleUnverifiedIds(fallbackAffectedIds);
+    setChangedWhileEditingIds(fallbackAffectedIds);
+    setDestinationRefetchFailed(true);
+    setSaveError({
+      kind: "destination_changed",
+      title: "Storage connection changed",
+      message:
+        "This connection changed while you were editing, and its latest location could not be loaded. Your folder changes are still here. Select Try again to load the updated connection before approving it.",
+      connectionPublicIds: fallbackAffectedIds,
+    });
+  }
+
+  async function handleRetryRefreshDestinations() {
+    setRetryingDestinations(true);
+    try {
+      const refreshed = await templateQuery.refetch();
+      const refetchSucceeded = !refreshed.isError && !refreshed.error && Boolean(refreshed.data);
+      if (refetchSucceeded && refreshed.data) {
+        const previouslyLocked = [...staleUnverifiedIds];
+        mutateDraft((cur) => ({
+          ...cur,
+          baseExtras: activeApprovedExtras(refreshed.data),
+          extras: cur.extras.filter(
+            (entry) => !previouslyLocked.includes(entry.connectionPublicId),
+          ),
+        }));
+        setStaleUnverifiedIds([]);
+        setDestinationRefetchFailed(false);
+        setSaveError({
+          kind: "destination_changed",
+          title: "Storage connection changed",
+          message:
+            "This connection changed while you were editing. Check it and tick it again to approve it.",
+          connectionPublicIds: previouslyLocked,
+        });
+        setAnnouncement("Loaded updated storage connection details.");
+      }
+    } finally {
+      setRetryingDestinations(false);
+    }
   }
 
   async function handleSave() {
     if (!activeDraft) return;
-    setSaveError(null);
+    if (!destinationRefetchFailed) setSaveError(null);
     setSaveNotice(null);
 
     if (validation.hasErrors) {
+      setShowValidationSaveBanner(true);
       const firstInvalidId = validation.byNodeId.keys().next().value as string | undefined;
       if (firstInvalidId) {
         setEditingId(firstInvalidId);
-        pendingFocusRef.current = { kind: "input", nodeId: firstInvalidId };
+        pendingFocusRef.current = {
+          kind: "input",
+          nodeId: firstInvalidId,
+          select: true,
+          scroll: true,
+        };
+        const existingInput = nameInputRefs.current.get(firstInvalidId);
+        if (existingInput) {
+          existingInput.scrollIntoView?.({ block: "center" });
+          existingInput.focus();
+          existingInput.select();
+        }
         const msg = validation.byNodeId.get(firstInvalidId) ?? "Fix folder issues before saving.";
         setAnnouncement(msg);
       } else if (validation.globalMessages[0]) {
@@ -637,6 +905,8 @@ export function OrderFolderTemplatePage() {
       }
       return;
     }
+
+    setShowValidationSaveBanner(false);
 
     const nextTemplateNodes = toTemplateNodes(draftFolders);
     const nextExtras = draftExtras.map((entry) => ({
@@ -657,6 +927,8 @@ export function OrderFolderTemplatePage() {
       );
       setEditingId(null);
       setChangedWhileEditingIds([]);
+      setStaleUnverifiedIds([]);
+      setDestinationRefetchFailed(false);
       setEditorDraft({
         baseVersion: output.version,
         baseFolders: nextTemplateNodes,
@@ -746,7 +1018,8 @@ export function OrderFolderTemplatePage() {
       const fullPath = formatFolderPath(pathSegments);
       const isEditing = editingId === node.id;
       const nodeError = validation.byNodeId.get(node.id);
-      const canAddChild = depth < limits.maxDepth && folderCount < limits.maxFolders;
+      const rowErrorId = `folder-error-${node.id}`;
+      const canAddChild = depth < limits.maxDepth && !atFolderCapacity;
       const canMoveUp = index > 0;
       const canMoveDown = index < nodes.length - 1;
       const childListIndent =
@@ -785,9 +1058,19 @@ export function OrderFolderTemplatePage() {
                     spellCheck={false}
                     className="ph-no-capture"
                     data-clarity-mask="true"
-                    onChange={(event) => handleNameChange(node.id, event.target.value)}
+                    onCompositionStart={() => {
+                      composingNodeIdsRef.current.add(node.id);
+                    }}
+                    onCompositionEnd={(event) => {
+                      normalizeNodeAfterComposition(node.id, event.currentTarget.value);
+                    }}
+                    onBlur={(event) => {
+                      if (composingNodeIdsRef.current.has(node.id)) return;
+                      normalizeNodeAfterComposition(node.id, event.currentTarget.value);
+                    }}
+                    onChange={(event) => handleNameInputChange(node.id, event)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter") {
+                      if (event.key === "Enter" && !composingNodeIdsRef.current.has(node.id)) {
                         event.preventDefault();
                         handleFinishEditing(node.id);
                       }
@@ -825,7 +1108,10 @@ export function OrderFolderTemplatePage() {
                   <p className="text-xs [overflow-wrap:anywhere] text-muted">Path: {fullPath}</p>
                 ) : null}
                 {nodeError ? (
-                  <p className="mt-1 flex items-start gap-1.5 text-sm font-medium text-danger">
+                  <p
+                    id={rowErrorId}
+                    className="mt-1 flex items-start gap-1.5 text-sm font-medium text-danger"
+                  >
                     <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
                     <span>{nodeError}</span>
                   </p>
@@ -845,6 +1131,7 @@ export function OrderFolderTemplatePage() {
                   className="min-h-11"
                   leadingIcon={<Pencil aria-hidden="true" />}
                   aria-label={`Rename ${fullPath}`}
+                  aria-describedby={nodeError ? rowErrorId : undefined}
                   onClick={() => handleStartRename(node.id, fullPath)}
                 >
                   Rename
@@ -862,6 +1149,10 @@ export function OrderFolderTemplatePage() {
                 Add subfolder
               </Button>
               <Button
+                ref={(el) => {
+                  if (el) moveUpButtonRefs.current.set(node.id, el);
+                  else moveUpButtonRefs.current.delete(node.id);
+                }}
                 size="sm"
                 variant="ghost"
                 className="min-h-11"
@@ -873,6 +1164,10 @@ export function OrderFolderTemplatePage() {
                 Move up
               </Button>
               <Button
+                ref={(el) => {
+                  if (el) moveDownButtonRefs.current.set(node.id, el);
+                  else moveDownButtonRefs.current.delete(node.id);
+                }}
                 size="sm"
                 variant="ghost"
                 className="min-h-11"
@@ -906,7 +1201,7 @@ export function OrderFolderTemplatePage() {
     });
   }
 
-  if (templateQuery.isLoading) {
+  if (templateQuery.isLoading && !templateQuery.data) {
     return (
       <div className="flex min-w-0 flex-col gap-6">
         <Breadcrumbs
@@ -926,7 +1221,9 @@ export function OrderFolderTemplatePage() {
     );
   }
 
-  if (templateQuery.isError || !templateQuery.data) {
+  // Only replace the page with ErrorState when initial load failed and no snapshot/draft exists.
+  // Background refetch failures keep the editor and unsaved draft intact.
+  if (!templateQuery.data) {
     return (
       <div className="flex min-w-0 flex-col gap-6">
         <Breadcrumbs
@@ -951,6 +1248,7 @@ export function OrderFolderTemplatePage() {
   const data = templateQuery.data;
   const selectedExtraIdSet = new Set(draftExtras.map((entry) => entry.connectionPublicId));
   const changedWhileEditingSet = new Set(changedWhileEditingIds);
+  const staleUnverifiedSet = new Set(staleUnverifiedIds);
 
   const orderFilesConnections = data.connections.filter((conn) =>
     conn.usedFor.includes("order_files"),
@@ -978,8 +1276,24 @@ export function OrderFolderTemplatePage() {
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {announcement}
+      {/* Dual polite live regions ensure repeated identical messages are always announced (L4), masked for privacy (S2). */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="ph-no-capture sr-only"
+        data-clarity-mask="true"
+      >
+        {announcementState.seq % 2 === 1 ? announcementState.text : ""}
+      </div>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="ph-no-capture sr-only"
+        data-clarity-mask="true"
+      >
+        {announcementState.seq % 2 === 0 ? announcementState.text : ""}
       </div>
 
       <Breadcrumbs
@@ -1028,24 +1342,35 @@ export function OrderFolderTemplatePage() {
             created stay where they are.
           </Callout>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Button
-              ref={addRootButtonRef}
-              variant="secondary"
-              leadingIcon={<FolderPlus aria-hidden="true" />}
-              disabled={folderCount >= limits.maxFolders}
-              onClick={handleAddTopLevelFolder}
-            >
-              Add folder
-            </Button>
-            <Button
-              variant="secondary"
-              leadingIcon={<ListPlus aria-hidden="true" />}
-              disabled={folderCount >= limits.maxFolders}
-              onClick={() => setOutlineOpen(true)}
-            >
-              Add several at once
-            </Button>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Button
+                ref={addRootButtonRef}
+                variant="secondary"
+                leadingIcon={<FolderPlus aria-hidden="true" />}
+                disabled={atFolderCapacity}
+                onClick={handleAddTopLevelFolder}
+              >
+                Add folder
+              </Button>
+              <Button
+                ref={addOutlineButtonRef}
+                variant="secondary"
+                leadingIcon={<ListPlus aria-hidden="true" />}
+                disabled={atFolderCapacity}
+                onClick={() => {
+                  outlineReturnFocusRef.current = addOutlineButtonRef.current;
+                  setOutlineOpen(true);
+                }}
+              >
+                Add several at once
+              </Button>
+            </div>
+            {atFolderCapacity ? (
+              <p className="text-xs text-muted">
+                You have {limits.maxFolders} folders, the most allowed. Remove one to add another.
+              </p>
+            ) : null}
           </div>
 
           {validation.globalMessages.length > 0 ? (
@@ -1124,7 +1449,12 @@ export function OrderFolderTemplatePage() {
                         className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-line bg-surface-sunken/50 px-3 py-2.5 rp-forced-border"
                       >
                         <div className="min-w-0">
-                          <span className="font-medium break-words text-ink">{conn.name}</span>{" "}
+                          <span
+                            className="ph-no-capture font-medium break-words text-ink"
+                            data-clarity-mask="true"
+                          >
+                            {conn.name}
+                          </span>{" "}
                           <span className="text-xs text-muted">
                             ({providerKindLabel(conn.kind)})
                           </span>
@@ -1145,9 +1475,9 @@ export function OrderFolderTemplatePage() {
                     Extra destinations (up to {limits.maxExtraDestinations})
                   </h3>
                   <p className="text-xs text-muted">
-                    Ticking a connection and saving approves it at its current storage location for
-                    default folder creation on every order. Extra destinations are used for folder
-                    creation only and never copy files.
+                    Ticking a connection and saving approves it at its configured storage location
+                    for default folder creation on every order. Extra destinations are used for
+                    folder creation only and never copy files.
                   </p>
                   <ul
                     aria-label="Selectable Microsoft 365 destinations"
@@ -1157,7 +1487,8 @@ export function OrderFolderTemplatePage() {
                       const checked = selectedExtraIdSet.has(conn.publicId);
                       const atCap =
                         !checked && draftExtras.length >= limits.maxExtraDestinations;
-                      const disabled = !conn.selectable || atCap;
+                      const staleLocked = staleUnverifiedSet.has(conn.publicId);
+                      const disabled = !conn.selectable || atCap || staleLocked;
                       const isPhaseDestination = conn.usedFor.includes("phase_files");
                       const changedDuringEdit = changedWhileEditingSet.has(conn.publicId);
 
@@ -1165,7 +1496,11 @@ export function OrderFolderTemplatePage() {
                       if (isPhaseDestination) {
                         helperParts.push("Included for orders whose workflow phase selects it");
                       }
-                      if (!conn.enabled) {
+                      if (staleLocked) {
+                        helperParts.push(
+                          "Latest location could not be loaded — select Try again below before approving",
+                        );
+                      } else if (!conn.enabled) {
                         helperParts.push("Disabled in Storage connections");
                       } else if (!conn.selectable) {
                         helperParts.push(
@@ -1180,9 +1515,12 @@ export function OrderFolderTemplatePage() {
                       return (
                         <li
                           key={conn.publicId}
-                          className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface p-3 rp-forced-border"
+                          className="flex min-w-0 flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-3 rp-forced-border"
                         >
-                          <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                          <div
+                            className="ph-no-capture flex min-w-0 flex-wrap items-start justify-between gap-2"
+                            data-clarity-mask="true"
+                          >
                             <Checkbox
                               label={`Create default folders for every order on ${conn.name}`}
                               description={helperParts.join(" · ")}
@@ -1206,12 +1544,26 @@ export function OrderFolderTemplatePage() {
                                 className="mt-0.5 size-4 shrink-0 text-warning"
                               />
                               <span>
-                                {conn.selectable
-                                  ? "This connection's storage location changed since it was approved. Tick it and save changes to approve the new location."
-                                  : "This connection's storage location changed since it was approved, and it is not ready yet. Check Storage connections, then tick and save again."}
+                                {conn.selectable ? (
+                                  "This connection now points to the location shown below. Check it, then tick it to approve creating folders there."
+                                ) : (
+                                  <>
+                                    This connection now points to the location shown below, and it
+                                    is not ready yet. Open{" "}
+                                    <Link
+                                      href="/admin/storage"
+                                      className="font-semibold underline"
+                                    >
+                                      Storage connections
+                                    </Link>
+                                    , then tick it to approve creating folders there.
+                                  </>
+                                )}
                               </span>
                             </div>
                           ) : null}
+
+                          <ConfiguredLocationBlock summary={conn.destinationSummary} />
                         </li>
                       );
                     })}
@@ -1223,40 +1575,63 @@ export function OrderFolderTemplatePage() {
 
           {/* Shared Save / Discard footer for Default folders + Where folders are created */}
           <div className="flex min-w-0 flex-col gap-3 border-t border-line pt-4">
-            {saveError ? (
-              <Callout
-                tone={
-                  saveError.kind === "conflict" || saveError.kind === "destination_changed"
-                    ? "warning"
-                    : "danger"
-                }
-                live="assertive"
-                title={saveError.title}
-              >
-                {saveError.kind === "invalid" ? (
-                  <ul className="list-disc space-y-1 pl-5">
-                    {saveError.items.map((item) => (
-                      <li key={item} className="break-words">
-                        {item}
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="flex min-w-0 flex-col items-start gap-2">
-                    <p>{saveError.message}</p>
-                    {saveError.kind === "conflict" || saveError.kind === "destination" ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="min-h-11"
-                        onClick={() => void handleReloadLatestFromServer()}
-                      >
-                        Reload latest folders
-                      </Button>
-                    ) : null}
-                  </div>
-                )}
+            {showValidationSaveBanner && validation.hasErrors ? (
+              <Callout tone="danger" live="assertive" title="Fix folder names before saving">
+                {validation.byNodeId.size > 0
+                  ? `${validation.byNodeId.size} folder ${
+                      validation.byNodeId.size === 1 ? "name needs" : "names need"
+                    } attention. The first one is selected above.`
+                  : (validation.globalMessages[0] ?? "Resolve the folder limit above before saving.")}
               </Callout>
+            ) : null}
+
+            {saveError ? (
+              <div className="ph-no-capture" data-clarity-mask="true">
+                <Callout
+                  tone={
+                    saveError.kind === "conflict" || saveError.kind === "destination_changed"
+                      ? "warning"
+                      : "danger"
+                  }
+                  live="assertive"
+                  title={saveError.title}
+                >
+                  {saveError.kind === "invalid" ? (
+                    <ul className="list-disc space-y-1 pl-5">
+                      {saveError.items.map((item) => (
+                        <li key={item} className="break-words">
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="flex min-w-0 flex-col items-start gap-2">
+                      <p>{saveError.message}</p>
+                      {saveError.kind === "destination_changed" && destinationRefetchFailed ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="min-h-11"
+                          loading={retryingDestinations}
+                          onClick={() => void handleRetryRefreshDestinations()}
+                        >
+                          Try again
+                        </Button>
+                      ) : null}
+                      {saveError.kind === "conflict" || saveError.kind === "destination" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="min-h-11"
+                          onClick={() => void handleReloadLatestFromServer()}
+                        >
+                          Reload latest folders
+                        </Button>
+                      ) : null}
+                    </div>
+                  )}
+                </Callout>
+              </div>
             ) : null}
 
             {saveNotice ? (
@@ -1273,7 +1648,10 @@ export function OrderFolderTemplatePage() {
                 <Button
                   variant="secondary"
                   disabled={!isDirty || saving}
-                  onClick={() => setConfirmDiscardOpen(true)}
+                  onClick={() => {
+                    discardReturnFocusRef.current = addRootButtonRef.current;
+                    setConfirmDiscardOpen(true);
+                  }}
                 >
                   Discard changes
                 </Button>
@@ -1485,7 +1863,7 @@ export function OrderFolderTemplatePage() {
             description="Published workflows and their phase document and audio folders will appear here."
           />
         ) : (
-          <div className="flex min-w-0 flex-col gap-5">
+          <div className="ph-no-capture flex min-w-0 flex-col gap-5" data-clarity-mask="true">
             {workflowFoldersQuery.data.map((wf) => {
               const hasValidOrderAnchor = wf.hasOrderRef ?? wf.hasOrderToken;
               return (
@@ -1541,9 +1919,10 @@ export function OrderFolderTemplatePage() {
         onOpenChange={setOutlineOpen}
         existingFolders={toTemplateNodes(draftFolders)}
         onApply={handleApplyOutline}
+        returnFocusRef={outlineReturnFocusRef}
       />
 
-      {/* Confirm removing a folder that has subfolders */}
+      {/* Confirm removing a folder that has subfolders (masked inside portal — S2) */}
       <ConfirmDialog
         open={confirmRemove !== null}
         onOpenChange={(open) => {
@@ -1551,18 +1930,24 @@ export function OrderFolderTemplatePage() {
         }}
         destructive
         title={
-          confirmRemove
-            ? `Remove "${confirmRemove.nodeLabel}" and ${confirmRemove.descendants} ${
+          confirmRemove ? (
+            <span className="ph-no-capture" data-clarity-mask="true">
+              {`Remove "${confirmRemove.nodeLabel}" and ${confirmRemove.descendants} ${
                 confirmRemove.descendants === 1 ? "subfolder" : "subfolders"
-              }?`
-            : "Remove folder?"
+              }?`}
+            </span>
+          ) : (
+            "Remove folder?"
+          )
         }
         description={
-          confirmRemove
-            ? `This removes "${confirmRemove.fullPath}" and ${confirmRemove.descendants} ${
+          confirmRemove ? (
+            <span className="ph-no-capture" data-clarity-mask="true">
+              {`This removes "${confirmRemove.fullPath}" and ${confirmRemove.descendants} ${
                 confirmRemove.descendants === 1 ? "subfolder" : "subfolders"
-              } from the default template. Removing a folder here does not delete anything in Microsoft 365.`
-            : undefined
+              } from the default template. Removing a folder here does not delete anything in Microsoft 365.`}
+            </span>
+          ) : undefined
         }
         confirmLabel="Remove folders"
         cancelLabel="Cancel"
@@ -1570,7 +1955,7 @@ export function OrderFolderTemplatePage() {
         onConfirm={handleConfirmRemoveSubtree}
       />
 
-      {/* Confirm discarding unsaved changes */}
+      {/* Confirm discarding unsaved changes (returnFocusRef -> Add folder — L5) */}
       <ConfirmDialog
         open={confirmDiscardOpen}
         onOpenChange={setConfirmDiscardOpen}
@@ -1579,6 +1964,7 @@ export function OrderFolderTemplatePage() {
         description="Your unsaved changes to default folders and extra destinations will be lost."
         confirmLabel="Discard changes"
         cancelLabel="Keep editing"
+        returnFocusRef={discardReturnFocusRef}
         onConfirm={handleDiscardConfirmed}
       />
 
@@ -1600,7 +1986,7 @@ export function OrderFolderTemplatePage() {
         }}
       />
 
-      {/* Confirm starting a bulk existing-orders run */}
+      {/* Confirm starting bulk existing-orders folder creation */}
       <ConfirmDialog
         open={confirmBulkOpen}
         onOpenChange={setConfirmBulkOpen}

@@ -17,6 +17,15 @@ export interface ExpectedExtraDestinationVersion {
   destinationVersion: number;
 }
 
+export interface OrderFolderDestinationSummaryLine {
+  label: string;
+  value: string;
+}
+
+export interface OrderFolderDestinationSummary {
+  lines: OrderFolderDestinationSummaryLine[];
+}
+
 export interface OrderFolderTemplateConnectionView {
   publicId: string;
   name: string;
@@ -26,6 +35,7 @@ export interface OrderFolderTemplateConnectionView {
   selectable: boolean;
   needsReapproval: boolean;
   destinationVersion: number;
+  destinationSummary: OrderFolderDestinationSummary | null;
 }
 
 export interface OrderFolderTemplateLimits {

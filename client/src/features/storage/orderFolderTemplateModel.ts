@@ -70,7 +70,7 @@ export function formatFolderPath(segments: readonly string[]): string {
 
 export function toTemplateNodes(nodes: readonly DraftFolderNode[]): OrderFolderTemplateNode[] {
   return nodes.map((node) => ({
-    name: node.name,
+    name: normalizeFolderInput(node.name),
     children: toTemplateNodes(node.children),
   }));
 }
@@ -176,12 +176,13 @@ export function updateFolderName(
   nodes: readonly DraftFolderNode[],
   targetId: string,
   rawName: string,
+  options?: { normalize?: boolean },
 ): DraftFolderNode[] {
-  const normalized = normalizeFolderInput(rawName);
+  const nextName = options?.normalize === false ? rawName : normalizeFolderInput(rawName);
   const walk = (list: readonly DraftFolderNode[]): DraftFolderNode[] =>
     list.map((node) => {
       if (node.id === targetId) {
-        return { ...node, name: normalized };
+        return { ...node, name: nextName };
       }
       if (node.children.length === 0) return node;
       return { ...node, children: walk(node.children) };
