@@ -35,9 +35,10 @@ function addDrive(name: string) {
 
 type Drive = FakeGraph["libraryDrive"];
 type Connection = { publicId: string; version: number };
+type DestinationExpectation = { connectionPublicId: string; destinationVersion: number };
 type Order = { publicId: string; reference: string };
 type Template = { version: number; folders: OrderFolderTemplateNode[]; folderCount: number; extraConnectionPublicIds: string[];
-  connections: { publicId: string; usedFor: string[]; selectable: boolean; needsReapproval?: boolean }[] };
+  connections: { publicId: string; destinationVersion: number; usedFor: string[]; selectable: boolean; needsReapproval?: boolean }[] };
 type FolderView = { connectionPublicId: string; route: string; state: string; templateBase: "ok" | "missing" | "not_applicable"; paths: string[] | null };
 type BulkStatus = { run: { publicId: string; state: string; scope: string; scanned: number; staged: number; reasonCode: string | null } | null;
   eligibleOrders: { open: number; all: number } };
@@ -71,8 +72,23 @@ let authOrder: Order;
 
 const elevate = async () => { Browser.ok(await stepUp(sys, admin.browser, admin.password, admin.secret)); };
 const readTemplate = () => admin.browser.query<Template>(`${template}.get`).then(Browser.ok);
-const save = (expectedVersion: number, tree: OrderFolderTemplateNode[], extraConnectionPublicIds: string[] = [], browser = admin.browser) =>
-  browser.mutate<{ version: number; changed: boolean }>(`${template}.save`, { expectedVersion, folders: tree, extraConnectionPublicIds });
+function destinationVersions(view: Template, ids: string[]): DestinationExpectation[] {
+  return ids.map((connectionPublicId) => {
+    const destinationVersion = view.connections.find((row) => row.publicId === connectionPublicId)?.destinationVersion;
+    if (!Number.isInteger(destinationVersion)) throw new Error("Missing displayed destination version");
+    return { connectionPublicId, destinationVersion: destinationVersion! };
+  });
+}
+async function save(
+  expectedVersion: number, tree: OrderFolderTemplateNode[], extraConnectionPublicIds: string[] = [], browser = admin.browser,
+  expectedExtraDestinationVersions?: DestinationExpectation[],
+) {
+  const expected = expectedExtraDestinationVersions ??
+    (extraConnectionPublicIds.length ? destinationVersions(await readTemplate(), extraConnectionPublicIds) : []);
+  return browser.mutate<{ version: number; changed: boolean }>(`${template}.save`, {
+    expectedVersion, folders: tree, extraConnectionPublicIds, expectedExtraDestinationVersions: expected,
+  });
+}
 const getFolders = (order: Order, browser = admin.browser) =>
   browser.query<{ items: FolderView[] }>(`${folders}.forOrder`, { orderPublicId: order.publicId });
 const status = () => admin.browser.query<BulkStatus>(`${folders}.bulkStatus`).then(Browser.ok);
@@ -237,9 +253,10 @@ it("preserves staff's order read but hides paths; enforces admin, fresh step-up,
   const { run } = await status();
   if (!run) throw new Error("Missing synthetic bulk run");
   const order = authOrder;
+  const approvals = destinationVersions(view, view.extraConnectionPublicIds);
   const adminOnly = [
     (browser: Browser) => browser.query(`${template}.get`),
-    (browser: Browser) => save(view.version, reducedTree, view.extraConnectionPublicIds, browser),
+    (browser: Browser) => save(view.version, reducedTree, view.extraConnectionPublicIds, browser, approvals),
     (browser: Browser) => browser.query(`${template}.workflowFolders`),
     (browser: Browser) => start("all", browser),
     (browser: Browser) => browser.query(`${folders}.bulkStatus`),
@@ -312,7 +329,9 @@ it("cancels a pinned run after a real template change, and an explicit empty tem
 it("fences queued extra work on retarget until reapproved and does not use a name-only base", async () => {
   await elevate();
   const extras = [extraConnection.publicId];
-  const { version } = await readTemplate();
+  const beforeRetarget = await readTemplate();
+  const { version } = beforeRetarget;
+  const displayedBeforeRetarget = destinationVersions(beforeRetarget, extras);
   expect(Browser.ok(await save(version, reducedTree, extras))).toMatchObject({ changed: true });
   const queued = await createOrder("retarget-queued");
   expect((await receiptRows(queued)).find((row) => row.connectionPublicId === extraConnection.publicId)?.state).toBe("pending");
@@ -324,6 +343,14 @@ it("fences queued extra work on retarget until reapproved and does not use a nam
   extraConnection = await testAndEnable(retargeted);
   const targeted = await readTemplate();
   expect(targeted.connections.find((row) => row.publicId === extraConnection.publicId)).toMatchObject({ needsReapproval: true });
+  const currentApproval = destinationVersions(targeted, extras);
+  expect(currentApproval).not.toEqual(displayedBeforeRetarget);
+  const rowsBeforeRejectedSaves = await savedRows();
+  expect((await save(targeted.version, reducedTree, extras, admin.browser, [])).status).toBe(400);
+  const staleApproval = await save(targeted.version, reducedTree, extras, admin.browser, displayedBeforeRetarget);
+  expect(staleApproval.status).toBe(409);
+  expect(staleApproval.error?.safe.reasonCode).toBe("ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED");
+  expect(await savedRows()).toEqual(rowsBeforeRejectedSaves);
   await sys.drainJobs();
   expect(graph.findByPath(extraDrive, routeARoot(queued))).toBeNull();
   expect(graph.findByPath(newExtraDrive, routeARoot(queued))).toBeNull();
@@ -332,7 +359,9 @@ it("fences queued extra work on retarget until reapproved and does not use a nam
   const later = await createOrder("retarget-unapproved");
   await sys.drainJobs();
   expect((await receiptRows(later)).some((row) => row.connectionPublicId === extraConnection.publicId)).toBe(false);
-  expect(Browser.ok(await save(targeted.version, reducedTree, extras))).toMatchObject({ changed: true });
+  expect(Browser.ok(await save(targeted.version, reducedTree, extras, admin.browser, currentApproval))).toMatchObject({
+    version: targeted.version + 1, changed: true,
+  });
   expect((await readTemplate()).connections.find((row) => row.publicId === extraConnection.publicId)).not.toMatchObject({ needsReapproval: true });
   await transition(queued);
   await sys.drainJobs();
