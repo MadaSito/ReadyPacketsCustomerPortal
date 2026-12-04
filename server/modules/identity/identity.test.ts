@@ -1124,6 +1124,137 @@ describe("identity module (MySQL)", () => {
     });
   });
 
+  describe("complete_onboarding step (increment 12, D2)", () => {
+    type Port = { requiresOnboarding: (userId: number, role: string, tx?: unknown, opts?: { userCreatedAt?: Date }) => Promise<boolean>; hasPreMfaIntro: (userId: number) => Promise<boolean> };
+    const calls: Array<{ userId: number; role: string; userCreatedAt: Date | undefined }> = [];
+    function onboard(requires: (userId: number) => Promise<boolean> | boolean, preMfa: (userId: number) => Promise<boolean> | boolean = () => false) {
+      calls.length = 0;
+      const port: Port = {
+        async requiresOnboarding(userId, role, _tx, opts) {
+          calls.push({ userId, role, userCreatedAt: opts?.userCreatedAt });
+          return requires(userId);
+        },
+        async hasPreMfaIntro(userId) {
+          return preMfa(userId);
+        },
+      };
+      (h.services as unknown as { onboarding: unknown }).onboarding = { port };
+    }
+    const callerFor = (p: SessionPrincipal) =>
+      createCallerFactory(identityRouter)({ services: h.services, session: p, request: newRequestContext("test"), transport: { issue() {}, clear() {} } } as never);
+
+    it("a customer is held at complete_onboarding after every security step and before accept_policy; full once completed", async () => {
+      const user = await makeUser();
+      let done = false;
+      onboard((id) => id === user.id && !done);
+      (h.services as unknown as { compliance: unknown }).compliance = { policyEnforcement: { requiresRemediation: async () => true } };
+      const { principal, token } = await session(user.email);
+      expect(principal.state).toBe("remediation");
+      expect(principal.pendingSteps).toEqual(["complete_onboarding", "accept_policy"]);
+      expect(calls.at(-1)).toMatchObject({ userId: user.id, role: "customer" });
+      expect(calls.at(-1)!.userCreatedAt).toBeInstanceOf(Date);
+      (h.services as unknown as { compliance: unknown }).compliance = { policyEnforcement: { requiresRemediation: async () => false } };
+      // protectedProcedure refuses it (the HTTP pipeline uses the same principal for raw file routes, see below).
+      await expect(callerFor(principal).sessions.list()).rejects.toThrow();
+      await expect(callerFor(principal).profile.update({ firstName: "Blocked", lastName: "Change" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      done = true;
+      const restored = await identity.sessionResolver.resolve({ token, transport: "cookie" });
+      expect(restored?.state).toBe("full");
+    });
+
+    it("comes after enroll_mfa: a password-only session is never at complete_onboarding first", async () => {
+      const user = await makeUser({ mfa: false });
+      onboard(() => true);
+      const signed = await identity.auth.signIn({ email: user.email, password: PW }, {});
+      expect(signed.nextStep).toBe("enroll_mfa");
+      const resolved = await identity.sessionResolver.resolve({ token: signed.issued.token, transport: "cookie" });
+      expect(resolved?.pendingSteps).toEqual(["enroll_mfa", "complete_onboarding"]);
+    });
+
+    it("staff and administrators are never asked (the port is not called)", async () => {
+      onboard(() => true);
+      for (const role of ["staff", "admin"] as const) {
+        const user = await makeUser({ role });
+        const { principal } = await session(user.email);
+        expect(principal.pendingSteps).not.toContain("complete_onboarding");
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("fails closed: mounted without the port, or a throwing port, refuses the session", async () => {
+      const user = await makeUser();
+      const { token } = await session(user.email);
+      (h.services as unknown as { onboarding: unknown }).onboarding = {};
+      expect(await identity.sessionResolver.resolve({ token, transport: "cookie" }).then((p) => p?.state ?? null, () => null)).not.toBe("full");
+      onboard(() => Promise.reject(new Error("db down")));
+      expect(await identity.sessionResolver.resolve({ token, transport: "cookie" }).then((p) => p?.state ?? null, () => null)).not.toBe("full");
+    });
+
+    it("a complete_onboarding session is refused by the raw-route helpers (file downloads/uploads)", async () => {
+      const user = await makeUser();
+      onboard(() => true);
+      const { principal } = await session(user.email);
+      const { setHttpState, requireFullSession, requireHttpCapability } = await import("../../http/requestState.js");
+      const req = {} as never;
+      setHttpState(req, { context: newRequestContext("test"), session: principal, transport: { issue() {}, clear() {} }, cspNonce: "n" } as never);
+      expect(() => requireFullSession(req)).toThrow(expect.objectContaining({ code: "REMEDIATION_REQUIRED" }));
+      expect(() => requireHttpCapability(req, "orders.read" as never, h.clock.now())).toThrow(expect.objectContaining({ code: "REMEDIATION_REQUIRED" }));
+    });
+
+    it("identity.me.welcomeHostsMfa: only for a customer's pre-MFA steps when the wizard has an mfa step", async () => {
+      const user = await makeUser({ mfa: false });
+      onboard(() => true, (id) => id === user.id);
+      const signed = await identity.auth.signIn({ email: user.email, password: PW }, {});
+      const pre = await identity.sessionResolver.resolve({ token: signed.issued.token, transport: "cookie" });
+      expect((await callerFor(pre!).me()).welcomeHostsMfa).toBe(true);
+      onboard(() => true, () => false);
+      expect((await callerFor(pre!).me()).welcomeHostsMfa).toBe(false);
+      const enrolled = await makeUser();
+      onboard(() => true, () => true);
+      const { principal } = await session(enrolled.email);
+      expect(principal.pendingSteps[0]).toBe("complete_onboarding");
+      expect((await callerFor(principal).me()).welcomeHostsMfa).toBe(false);
+    });
+
+    it("assertCurrentStepInTx re-derives inside the transaction and enforces the allowed steps", async () => {
+      const user = await makeUser();
+      let required = true;
+      onboard(() => required);
+      const { principal } = await session(user.email);
+      const ok = await db.db.transaction((tx) => identity.transitions.assertCurrentStepInTx(principal, ["complete_onboarding"], tx as Tx, { lock: "update" }));
+      expect(ok.pendingSteps).toEqual(["complete_onboarding"]);
+      await db.db.transaction((tx) => identity.transitions.assertCurrentStepInTx(principal, ["enroll_mfa", "acknowledge_recovery_codes", "complete_onboarding"], tx as Tx));
+      await rejects(db.db.transaction((tx) => identity.transitions.assertCurrentStepInTx(principal, ["enroll_mfa"], tx as Tx)), "TRANSITION_STEP_NOT_AVAILABLE");
+      required = false; // completed since the request started: the live derivation wins over the request's snapshot
+      await rejects(db.db.transaction((tx) => identity.transitions.assertCurrentStepInTx(principal, ["complete_onboarding"], tx as Tx)), "TRANSITION_STEP_NOT_AVAILABLE");
+      required = true;
+      await identity.sessions.revoke(principal.sessionId, "logout");
+      await rejects(db.db.transaction((tx) => identity.transitions.assertCurrentStepInTx(principal, ["complete_onboarding"], tx as Tx)), "SESSION_NOT_CURRENT");
+    });
+
+    it("endSessionInTx ends only the initiating session, audits with the source and logs forced_end; endSessionsForUser takes a source", async () => {
+      const user = await makeUser();
+      onboard(() => true);
+      const a = await session(user.email);
+      const b = await session(user.email);
+      h.audit.clear();
+      const result = await db.db.transaction((tx) => identity.endSessionInTx(tx as Tx, a.principal.sessionId, "onboarding_declined", { source: "onboarding" }));
+      expect(result).toEqual({ ended: 1 });
+      expect(await identity.sessionResolver.resolve({ token: a.token, transport: "cookie" })).toBeNull();
+      expect(await identity.sessionResolver.resolve({ token: b.token, transport: "cookie" })).not.toBeNull();
+      const [event] = h.audit.named("auth.session.revoked");
+      expect(event).toMatchObject({ reasonCode: "ONBOARDING_DECLINED", resource: { type: "session", publicId: a.principal.sessionId }, attributes: { source: "onboarding" } });
+      const logged = await db.db.select().from(signInEvents).where(eq(signInEvents.userId, user.id));
+      expect(logged.some((row) => (row as { kind?: string }).kind === "forced_end")).toBe(true);
+      expect(await db.db.transaction((tx) => identity.endSessionInTx(tx as Tx, a.principal.sessionId, "onboarding_declined", { source: "onboarding" }))).toEqual({ ended: 0 });
+      await rejects(db.db.transaction((tx) => identity.endSessionInTx(tx as Tx, b.principal.sessionId, "Bad!", { source: "onboarding" })), "REASON_INVALID");
+      await rejects(db.db.transaction((tx) => identity.endSessionInTx(tx as Tx, b.principal.sessionId, "onboarding_declined", { source: "nope" as never })), "SOURCE_INVALID");
+      h.audit.clear();
+      await identity.endSessionsForUser(user.id, "onboarding_declined", { source: "onboarding" });
+      expect(h.audit.named("auth.session.revoked_all")[0]?.attributes?.source).toBe("onboarding");
+    });
+  });
+
   describe("router", () => {
     const createCaller = createCallerFactory(identityRouter);
     const issued: unknown[] = [];

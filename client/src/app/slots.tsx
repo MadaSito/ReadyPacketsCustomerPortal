@@ -96,6 +96,20 @@ export function PolicyRemediationSlot() {
 
 
 /**
+ * Increment 12 (D2): the authenticator-app enrolment panel (auth feature) for the welcome wizard's `/welcome`
+ * screen: QR code, code confirmation and recovery codes through assurance's unchanged procedures. `onComplete`
+ * runs after the codes are acknowledged. A failing slot renders nothing, so the host keeps Sign out and a link to
+ * the standalone `/mfa/enrol` page visible.
+ */
+const MfaEnrolmentImpl = optionalSlot<{ onComplete: () => void | Promise<void>; showHeading?: boolean }>(
+  import.meta.glob<Record<string, unknown>>("../features/auth/components/MfaEnrolmentPanel.tsx"),
+  "MfaEnrolmentPanel",
+);
+export function MfaEnrolmentSlot({ onComplete, showHeading }: { onComplete: () => void | Promise<void>; showHeading?: boolean }) {
+  return MfaEnrolmentImpl ? slot(<MfaEnrolmentImpl onComplete={onComplete} {...(showHeading !== undefined ? { showHeading } : {})} />) : null;
+}
+
+/**
  * Increment 07 package A: feature-owned regions of the shared phase form (see `@/ui/phases/slotTypes`).
  * - Phase actions (siem_engineer, D5): `features/automations/phaseSlots.tsx` → `PhaseActionsSlot`, value = `stageActions`
  *   without `webhookTargetKey` (preserve unknown keys).

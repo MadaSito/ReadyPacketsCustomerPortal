@@ -35,6 +35,11 @@ const publicLoad = (opts?: PublicLoadOptions): LoadOptions | undefined => (opts 
 
 export type { CustomerListItem, IssuedSession, Page, SessionListItem, SessionState, UserStatus, UserView };
 
+/** Increment 12: who asked identity to end sessions (audit attribute `source`). */
+export type SessionEndSource = "policy_enforcement" | "onboarding";
+const SESSION_END_SOURCES: ReadonlySet<string> = new Set<SessionEndSource>(["policy_enforcement", "onboarding"]);
+const END_REASON = /^[a-z][a-z0-9_]{2,39}$/;
+
 export interface IdentityModule extends ModuleLifecycle {
   /** Authoritative session validation; consumed by the HTTP pipeline through `services.sessionResolver`. */
   sessionResolver: SessionResolver;
@@ -53,7 +58,14 @@ export interface IdentityModule extends ModuleLifecycle {
    * `auth.session.revoked_all` in the same transaction. `reason` matches /^[a-z][a-z0-9_]{2,39}$/
    * (e.g. policy_deadline, policy_declined, policy_admin_ended).
    */
-  endSessionsForUser(userId: number, reason: string, opts?: { tx?: Tx }): Promise<{ ended: number }>;
+  endSessionsForUser(userId: number, reason: string, opts?: { tx?: Tx; source?: SessionEndSource }): Promise<{ ended: number }>;
+  /**
+   * Increment 12 (D3) port: ends ONE session (the initiating session of a welcome-wizard decline) inside the
+   * caller's transaction. No capability check (the caller authorises, normally after
+   * `transitions.assertCurrentStepInTx`). Audited `auth.session.revoked` (reasonCode = reason upper-cased,
+   * attribute `source`) in `tx`; the sign-in log records `forced_end`. `{ ended: 0 }` when it was not live.
+   */
+  endSessionInTx(tx: Tx, sessionId: string, reason: string, opts: { source: SessionEndSource }): Promise<{ ended: number }>;
   /** Increment 06 D7: sign-in step signals to the protection module + the hashed account reference. */
   signInSignals: SignInSignals;
   /** Customer ids matching a search (e-mail exact, reference prefix, name prefix); ≤500; caller authorizes + audits. */
@@ -86,6 +98,7 @@ export interface IdentityModule extends ModuleLifecycle {
     assertCurrent(
       principal: SessionPrincipal,
       tx: Tx,
+      opts?: { lock?: "update" | "share" },
     ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null }>;
     getState(sessionId: string, opts?: { tx?: DbOrTx }): Promise<SessionState | null>;
     /** Server-side only (background jobs; never tRPC/HTTP). Full principal of a live session, or throws. See API.md. */
@@ -99,6 +112,20 @@ export interface IdentityModule extends ModuleLifecycle {
   };
   transitions: {
     derive(userId: number, session?: { mfaVerifiedAt: Date | null; authMethod?: AuthMethod; tx?: DbOrTx }): Promise<TransitionStep[]>;
+    /**
+     * Increment 12 (D2): gate for remediation-session procedures (welcome wizard runner). Re-checks the live session
+     * and re-derives the pending steps inside `tx` (users row FOR SHARE, or FOR UPDATE with `lock: "update"`, then
+     * the session row). First pending step not in `allowed` ⇒ FORBIDDEN TRANSITION_STEP_NOT_AVAILABLE; stale
+     * session ⇒ UNAUTHENTICATED SESSION_NOT_CURRENT.
+     */
+    assertCurrentStepInTx(
+      principal: SessionPrincipal,
+      allowed: readonly TransitionStep[],
+      tx: Tx,
+      opts?: { lock?: "update" | "share" },
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; mfaVerifiedAt: Date | null }>;
+    /** Increment 12 (D2): `identity.me.welcomeHostsMfa` — see transitions.ts. Customers only; a throwing port throws. */
+    welcomeHostsMfa(user: { id: number; role: UserRole }, pendingSteps: readonly TransitionStep[], tx?: DbOrTx): Promise<boolean>;
   };
   createPendingCustomer(
     input: {
@@ -243,6 +270,8 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
         if (!row) return [];
         return transitions.derive(row, session ? { mfaVerifiedAt: session.mfaVerifiedAt, authMethod: session.authMethod } : undefined, session?.tx);
       },
+      assertCurrentStepInTx: (principal, allowed, tx, opts) => sessions.assertCurrentStepInTx(principal, allowed, tx, opts),
+      welcomeHostsMfa: (user, pendingSteps, tx) => transitions.welcomeHostsMfa(user, pendingSteps, tx),
     },
     createPendingCustomer: admin.createPendingCustomer,
     users: {
@@ -261,8 +290,25 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
     portableCustomers: admin.portableCustomers,
     searchCustomers: admin.searchCustomers,
     findCustomerIds: admin.findCustomerIds,
+    async endSessionInTx(tx, sessionId, reason, opts) {
+      if (!END_REASON.test(reason)) throw validation("REASON_INVALID", "A valid reason is required.");
+      if (!SESSION_END_SOURCES.has(opts?.source)) throw validation("SOURCE_INVALID", "A valid source is required.");
+      if (typeof sessionId !== "string" || sessionId.length === 0 || sessionId.length > 64) return { ended: 0 };
+      const ended = await sessions.revokeAny(sessionId, reason, tx);
+      if (!ended) return { ended: 0 };
+      await deps.audit.record(
+        {
+          category: "security", eventName: "auth.session.revoked", action: "revoke", outcome: "completed",
+          reasonCode: reason.toUpperCase(), resource: { type: "session", publicId: sessionId }, attributes: { source: opts.source },
+        },
+        tx,
+      );
+      return { ended: 1 };
+    },
     async endSessionsForUser(userId, reason, opts) {
-      if (!/^[a-z][a-z0-9_]{2,39}$/.test(reason)) throw validation("REASON_INVALID", "A valid reason is required.");
+      if (!END_REASON.test(reason)) throw validation("REASON_INVALID", "A valid reason is required.");
+      const source = opts?.source ?? "policy_enforcement";
+      if (!SESSION_END_SOURCES.has(source)) throw validation("SOURCE_INVALID", "A valid source is required.");
       const run = async (tx: Tx) => {
         const user = await repo.byId(userId, { tx });
         if (!user) throw notFound("USER_NOT_FOUND");
@@ -271,7 +317,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
           {
             category: "security", eventName: "auth.session.revoked_all", action: "revoke", outcome: "completed",
             reasonCode: reason.toUpperCase(), resource: { type: "user", publicId: user.publicId }, safeCounts: { sessions_revoked: ended },
-            attributes: { source: "policy_enforcement" },
+            attributes: { source },
           },
           tx,
         );

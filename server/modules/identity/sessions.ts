@@ -10,7 +10,7 @@
  */
 import { and, asc, desc, eq, gt, inArray, isNull, ne, notInArray, or, type SQL } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
-import { DomainError, notFound } from "../../core/errors.js";
+import { DomainError, forbidden, notFound } from "../../core/errors.js";
 import { randomToken, ulid } from "../../core/ids.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, SessionCredentials, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
@@ -80,7 +80,7 @@ const END_BATCH = 1000;
 export const OPS_SESSION_MARKER = "ops:demo_seed";
 const OPS_SESSION_TTL_MS = 10 * 60 * 1000;
 /** Steps an ops session for a not-yet-enrolled demo_seed account may skip (the human enrols at first sign-in). */
-const OPS_WAIVABLE_STEPS: ReadonlySet<TransitionStep> = new Set(["enroll_mfa", "acknowledge_recovery_codes", "change_password", "accept_policy"]);
+const OPS_WAIVABLE_STEPS: ReadonlySet<TransitionStep> = new Set(["enroll_mfa", "acknowledge_recovery_codes", "change_password", "complete_onboarding", "accept_policy"]);
 const csrfAad = (publicId: string) => `user_sessions.csrf:${publicId}`;
 const ipAad = (publicId: string) => `user_sessions.ip:${publicId}`;
 
@@ -202,9 +202,10 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
     return { token, csrfToken: deriveSessionCsrfToken(publicId, csrfSecret), absoluteExpiresAt };
   }
 
-  async function sessionRow(tx: DbOrTx, sessionId: string, forUpdate = false): Promise<UserSessionRow | null> {
+  async function sessionRow(tx: DbOrTx, sessionId: string, forUpdate: boolean | "share" = false): Promise<UserSessionRow | null> {
     const query = tx.select().from(userSessions).where(eq(userSessions.publicId, sessionId)).limit(1);
-    const rows = forUpdate ? await (query as unknown as { for(mode: "update"): Promise<UserSessionRow[]> }).for("update") : await query;
+    const mode = forUpdate === "share" ? "share" : forUpdate ? "update" : null;
+    const rows = mode ? await (query as unknown as { for(mode: "update" | "share"): Promise<UserSessionRow[]> }).for(mode) : await query;
     return rows[0] ?? null;
   }
 
@@ -460,9 +461,11 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
     async assertCurrent(
       principal: SessionPrincipal,
       tx: Tx,
+      opts: { lock?: "update" | "share" } = {},
     ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null }> {
-      const [user] = await tx.select().from(users).where(eq(users.id, principal.userId)).limit(1).for("update");
-      const row = await sessionRow(tx, principal.sessionId, true);
+      const lock = opts.lock ?? "update";
+      const [user] = await tx.select().from(users).where(eq(users.id, principal.userId)).limit(1).for(lock);
+      const row = await sessionRow(tx, principal.sessionId, lock === "share" ? "share" : true);
       if (!user || !row || row.userId !== user.id) throw sessionNotCurrent();
       if (!isLive(row, user, deps.clock.now(), await policy(tx, user.role))) throw sessionNotCurrent();
       if (user.role !== principal.role) throw sessionNotCurrent();
@@ -480,6 +483,26 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         pendingSteps = pendingSteps.filter((step) => !OPS_WAIVABLE_STEPS.has(step));
       }
       return { pendingSteps, role: user.role, stepUpAt: row.stepUpAt, mfaVerifiedAt: row.mfaVerifiedAt };
+    },
+
+    /**
+     * Increment 12 (D2): the narrow gate for procedures a REMEDIATION session may call (the welcome wizard runner).
+     * Inside `tx`: users row (FOR SHARE by default, FOR UPDATE with `lock: "update"`) then the session row, the
+     * same liveness/role/auth-method/CSRF checks as assertCurrent, then the pending steps RE-DERIVED from
+     * authoritative state (so MFA / SSO assurance is the live one, not the request's snapshot). The first pending
+     * step must be one of `allowed`; otherwise FORBIDDEN TRANSITION_STEP_NOT_AVAILABLE. A stale session is
+     * UNAUTHENTICATED SESSION_NOT_CURRENT.
+     */
+    async assertCurrentStepInTx(
+      principal: SessionPrincipal,
+      allowed: readonly TransitionStep[],
+      tx: Tx,
+      opts: { lock?: "update" | "share" } = {},
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; mfaVerifiedAt: Date | null }> {
+      const current = await service.assertCurrent(principal, tx, { lock: opts.lock ?? "share" });
+      const first = current.pendingSteps[0];
+      if (first === undefined || !allowed.includes(first)) throw forbidden("TRANSITION_STEP_NOT_AVAILABLE");
+      return { pendingSteps: current.pendingSteps, role: current.role, mfaVerifiedAt: current.mfaVerifiedAt };
     },
 
     /**

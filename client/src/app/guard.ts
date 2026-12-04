@@ -10,7 +10,7 @@ export type SessionView =
   | { status: "loading" }
   | { status: "anonymous" }
   | { status: "error" }
-  | { status: "remediation"; role: UserRole; nextStep: TransitionStep }
+  | { status: "remediation"; role: UserRole; nextStep: TransitionStep; welcomeHostsMfa?: boolean }
   | { status: "full"; role: UserRole };
 
 /** Canonical screen per transition step (first entry) plus other screens that may legitimately host it. */
@@ -21,12 +21,22 @@ export const STEP_PATHS: Record<TransitionStep, readonly string[]> = {
   // Enrolment shows the freshly issued codes inline; /mfa/recovery-codes handles reissue after a lost response.
   acknowledge_recovery_codes: ["/mfa/recovery-codes", "/mfa/enrol"],
   change_password: ["/change-password"],
+  // Increment 12 (D2): the welcome wizard (customers only; after every security step).
+  complete_onboarding: ["/welcome"],
   // Increment 06 D13: read and accept a required policy (or sign out); nothing else is reachable.
   accept_policy: ["/accept-policy"],
 };
 
-export function stepPath(step: TransitionStep): string {
-  return STEP_PATHS[step][0]!;
+/** Increment 12 (D2): the pre-MFA steps `/welcome` hosts (canonically) when `identity.me.welcomeHostsMfa` is true. */
+export const WELCOME_HOSTED_STEPS: ReadonlySet<TransitionStep> = new Set<TransitionStep>(["enroll_mfa", "acknowledge_recovery_codes"]);
+
+/** Screens that may host `step` for this session; the first is canonical. */
+export function stepPathsFor(step: TransitionStep, welcomeHostsMfa = false): readonly string[] {
+  return welcomeHostsMfa && WELCOME_HOSTED_STEPS.has(step) ? ["/welcome", ...STEP_PATHS[step]] : STEP_PATHS[step];
+}
+
+export function stepPath(step: TransitionStep, welcomeHostsMfa = false): string {
+  return stepPathsFor(step, welcomeHostsMfa)[0]!;
 }
 
 /** Public entry screens a signed-in visitor should not see (they are redirected onward). */
@@ -64,7 +74,7 @@ export function decideRoute(access: RouteAccess, path: string, session: SessionV
   if (access === "public") {
     if (!AUTH_ENTRY_PATHS.has(path)) return { kind: "render" };
     if (session.status === "full") return { kind: "redirect", to: homeFor(session.role) };
-    if (session.status === "remediation") return { kind: "redirect", to: stepPath(session.nextStep) };
+    if (session.status === "remediation") return { kind: "redirect", to: stepPath(session.nextStep, session.welcomeHostsMfa) };
     return { kind: "render" };
   }
   if (session.status === "error") return { kind: "unavailable" };
@@ -73,7 +83,7 @@ export function decideRoute(access: RouteAccess, path: string, session: SessionV
     return { kind: "redirect", to: next && next !== "/" ? `/sign-in?next=${encodeURIComponent(next)}` : "/sign-in" };
   }
   if (session.status === "remediation") {
-    const allowed = STEP_PATHS[session.nextStep];
+    const allowed = stepPathsFor(session.nextStep, session.welcomeHostsMfa);
     if (access === "transition" && allowed.includes(path)) return { kind: "render" };
     return { kind: "redirect", to: allowed[0]! };
   }

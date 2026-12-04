@@ -177,6 +177,8 @@ export const identityRouter = router({
       state: ctx.session.state,
       pendingSteps: [...ctx.session.pendingSteps],
       nextStep: ctx.session.pendingSteps[0] ?? null,
+      // Increment 12 (D2): the client guard hosts enroll_mfa / acknowledge_recovery_codes on /welcome when true.
+      welcomeHostsMfa: await ctx.services.identity.transitions.welcomeHostsMfa({ id: ctx.session.userId, role: ctx.session.role }, ctx.session.pendingSteps),
       session: {
         idleTimeoutSeconds: timing.idleTimeoutSeconds,
         absoluteExpiresAt: timing.absoluteExpiresAt.toISOString(),

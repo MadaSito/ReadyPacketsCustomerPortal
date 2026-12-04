@@ -31,6 +31,8 @@ export interface MeResult {
   state: "full" | "remediation";
   pendingSteps: TransitionStep[];
   nextStep: TransitionStep | null;
+  /** Increment 12 (D2): the welcome wizard hosts enroll_mfa / acknowledge_recovery_codes on /welcome. */
+  welcomeHostsMfa?: boolean;
   /** Server session policy for this session (identity_engineer). Optional until the server ships it. */
   session?: { idleTimeoutSeconds: number; absoluteExpiresAt: string };
 }
