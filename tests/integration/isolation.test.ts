@@ -13,19 +13,22 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ulid } from "../../server/core/ids.js";
 import { carts } from "../../server/modules/cart/schema.js";
 import type { CartView, CheckoutCartResult } from "../../server/modules/cart/types.js";
-import { complianceInvoices } from "../../server/modules/compliance/schema.js";
+import { complianceInvoices, policyAcceptances, policyDeclines } from "../../server/modules/compliance/schema.js";
 import { DEFAULT_COMMUNITY_CONFIG } from "../../server/modules/community/settings.js";
 import { exampleDocx, exampleWav } from "../../server/modules/files/fixtures.test-support.js";
+import { userSessions } from "../../server/modules/identity/schema.js";
 import { integrationProductionDispatches } from "../../server/modules/integrations/schema.js";
 import { knowledgeArticleAttachments, knowledgeArticles, knowledgeCategories } from "../../server/modules/knowledge/schema.js";
+import { onboardingProgress } from "../../server/modules/onboarding/schema.js";
 import { orderNameHistory, orders } from "../../server/modules/orders/schema.js";
 import { paymentAttempts } from "../../server/modules/payments/schema.js";
 import { isPlatformSettingsStore } from "../../server/modules/platform/settingsStore.js";
 import { storageCopyAttempts } from "../../server/modules/storage/schema.js";
 import { appRouter } from "../../server/trpc/root.js";
 import { adminProcedure, protectedProcedure, staffProcedure, STEP_UP_MAX_AGE_MS } from "../../server/trpc/trpc.js";
+import type { OnboardingAdminGetResult, OnboardingDraftStep, OnboardingRunnerDeclineResult, OnboardingRunnerState } from "../../shared/onboardingWizard.js";
 import {
-  Browser, bootstrapAdmin, createSystem, registerCustomer, seedProduct, stepUp, STRONG_PASSWORD,
+  Browser, bootstrapAdmin, createSystem, enrolTotp, nextTotpStep, registerCustomer, seedProduct, stepUp, STRONG_PASSWORD, totpCode,
   type ReadyAdmin, type ReadyCustomer, type System, type TrpcResult,
 } from "./harness.js";
 import { trashAccessProbes } from "./trash-probes.js";
@@ -329,6 +332,45 @@ function probes(): Record<string, Probe> {
       kind: "query", input: () => ({ orderId: o.orderId }), denial: { code: "FORBIDDEN", reason: "ROLE_NOT_PERMITTED" },
     },
   };
+}
+
+type RunnerLocator = { wizardVersionPublicId: string; stepKey: string; expectedRowVersion: number };
+type RunnerProof = { policyVersionPublicId: string; contentHash: string };
+const runnerLocator = ({ wizardVersionPublicId, stepKey, expectedRowVersion }: RunnerLocator): RunnerLocator =>
+  ({ wizardVersionPublicId, stepKey, expectedRowVersion });
+const runnerProof = (position: RunnerLocator & Partial<RunnerProof>) => ({
+  ...runnerLocator(position), policyVersionPublicId: position.policyVersionPublicId, contentHash: position.contentHash,
+});
+// These ids name shared published versions, not another customer's resource. The live probes below
+// run with onboarding enabled, separately from the generic NOT_FOUND probes that need portal access.
+const runnerProbes = {
+  "onboarding.runner.enter": runnerLocator,
+  "onboarding.runner.advance": runnerProof,
+  "onboarding.runner.goBack": runnerLocator,
+  "onboarding.runner.decline": runnerProof,
+};
+type RunnerPath = keyof typeof runnerProbes;
+
+function runnerPosition(value: OnboardingRunnerState, stepKey: string): RunnerLocator & Partial<RunnerProof> {
+  if (value.phase !== "active" || value.currentScreen?.stepKey !== stepKey) {
+    throw new Error(`Expected active wizard at ${stepKey}; got ${value.phase}`);
+  }
+  const { currentScreen, wizardVersionPublicId, rowVersion } = value;
+  const locator = { wizardVersionPublicId, stepKey, expectedRowVersion: rowVersion };
+  return currentScreen.type === "info" ? locator : {
+    ...locator, policyVersionPublicId: currentScreen.policyVersionPublicId, contentHash: currentScreen.contentHash,
+  };
+}
+
+async function wizardSnapshot(userId: number) {
+  const db = sys.t.db;
+  const [progress, acceptances, declines, sessions] = await Promise.all([
+    db.select().from(onboardingProgress).where(eq(onboardingProgress.userId, userId)).orderBy(onboardingProgress.id),
+    db.select().from(policyAcceptances).where(eq(policyAcceptances.userId, userId)).orderBy(policyAcceptances.id),
+    db.select().from(policyDeclines).where(eq(policyDeclines.userId, userId)).orderBy(policyDeclines.id),
+    db.select().from(userSessions).where(eq(userSessions.userId, userId)).orderBy(userSessions.id),
+  ]);
+  return { progress, acceptances, declines, sessions };
 }
 
 async function call(browser: Browser, kind: "query" | "mutation", path: string, input: unknown): Promise<TrpcResult> {
@@ -1017,10 +1059,157 @@ describe("cross-customer isolation (assembled system)", () => {
       .toMatchObject({ version: phaseOrderVersion, currentStageKey: intake });
   });
 
+  it("shared wizard locators only address the caller's progress, evidence and sessions", async () => {
+    const builder = "onboarding.admin";
+    const enter = "onboarding.runner.enter";
+    const advance = "onboarding.runner.advance";
+    const goBack = "onboarding.runner.goBack";
+    const decline = "onboarding.runner.decline";
+    Browser.ok(await stepUp(sys, admin.browser, admin.password, admin.secret));
+    const first = await publishPolicy("isolation-wizard-first", "Synthetic first wizard policy", "customer", false);
+    const second = await publishPolicy("isolation-wizard-second", "Synthetic second wizard policy", "customer", false);
+    const info = (key: string): OnboardingDraftStep => ({
+      key, type: "info", title: "Synthetic introduction", body: "Synthetic wizard slide.", highlights: [], buttonLabel: "Continue",
+    });
+    const steps: OnboardingDraftStep[] = [
+      { key: "account_security", type: "mfa", intro: "Enable multi-factor authentication." },
+      info("intro"),
+      { key: "first_policy", type: "policy", policyPublicId: first.documentPublicId, signatureMode: "checkbox", onDecline: "stay" },
+      info("checkpoint"),
+      { key: "second_policy", type: "policy", policyPublicId: second.documentPublicId, signatureMode: "checkbox", onDecline: "end_session" },
+    ];
+    const wizard = () => admin.browser.query<OnboardingAdminGetResult>(`${builder}.get`).then(Browser.ok);
+    const draft = Browser.ok(await admin.browser.mutate<{ rowVersion: number; publishable: boolean }>(`${builder}.saveDraft`, {
+      expectedVersion: (await wizard()).draft.rowVersion,
+      definition: { welcomeTitle: "Synthetic isolation wizard", audience: "all_customers", steps }, layout: null,
+    }));
+    expect(draft.publishable).toBe(true);
+    Browser.ok(await admin.browser.mutate(`${builder}.publish`, {
+      expectedDraftVersion: draft.rowVersion, requireRepeat: false, changeSummary: "Synthetic isolation fixture",
+    }));
+    Browser.ok(await admin.browser.mutate(`${builder}.setEnabled`, {
+      enabled: true, expectedHeadVersion: (await wizard()).head.rowVersion,
+    }));
+
+    const signIn = async (account: ReadyCustomer) => {
+      const browser = sys.browser();
+      Browser.ok(await browser.mutate("identity.signIn", { email: account.email, password: STRONG_PASSWORD }));
+      nextTotpStep(sys.clock);
+      Browser.ok(await browser.mutate("assurance.challenge", { method: "totp", code: totpCode(account.secret, sys.clock) }));
+      return browser;
+    };
+    const aBrowser = await signIn(a);
+    const bBrowser = await signIn(b);
+    const identity = sys.container.services.identity;
+    const aUser = await identity.findUserIdByEmail(a.email);
+    const bUser = await identity.findUserIdByEmail(b.email);
+    const adminUser = await identity.findUserIdByEmail(admin.email);
+    if (!aUser || !bUser || !adminUser) throw new Error("Missing synthetic isolation accounts");
+    const staffEmail = "wizard-isolation-staff@example.test";
+    const staffUser = await sys.t.db.transaction((tx) => identity.provisionLocalAccount({
+      email: staffEmail, name: "Synthetic Staff", role: "staff", password: STRONG_PASSWORD, mustChangePassword: false,
+    }, { tx, reason: "demo_seed" }));
+    const staff = sys.browser();
+    Browser.ok(await staff.mutate("identity.signIn", { email: staffEmail, password: STRONG_PASSWORD }));
+    await enrolTotp(sys, staff);
+
+    const invoke = <T>(browser: Browser, path: RunnerPath, position: RunnerLocator & Partial<RunnerProof>) =>
+      browser.mutate<T>(path, runnerProbes[path](position));
+    const state = (browser: Browser) => browser.query<OnboardingRunnerState>("onboarding.runner.state").then(Browser.ok);
+    const position = async (browser: Browser, key: string) => runnerPosition(await state(browser), key);
+    const move = async (browser: Browser, key: string, path: typeof advance | typeof goBack = advance) =>
+      Browser.ok(await invoke<OnboardingRunnerState>(browser, path, await position(browser, key)));
+    const stay = (result: TrpcResult<OnboardingRunnerDeclineResult>) => {
+      const data = Browser.ok(result);
+      expect(data.outcome).toBe("stay");
+    };
+
+    const start = Browser.ok(await aBrowser.mutate<OnboardingRunnerState>(enter));
+    runnerPosition(start, "intro");
+    await move(aBrowser, "intro");
+    stay(await invoke(aBrowser, decline, await position(aBrowser, "first_policy")));
+    const aFirst = await position(aBrowser, "first_policy");
+    const initialA = await wizardSnapshot(aUser.userId);
+    expect(initialA.progress).toHaveLength(1);
+    expect(initialA.declines).toHaveLength(1);
+    expect(initialA.sessions.some((row) => row.revokedAt === null)).toBe(true);
+    expect((await wizardSnapshot(bUser.userId)).progress).toHaveLength(0);
+
+    const checked = new Set<RunnerPath>();
+    async function probe<T>(browser: Browser, path: RunnerPath, locator: RunnerLocator & Partial<RunnerProof>, label: string) {
+      const before = await wizardSnapshot(aUser!.userId);
+      const result = await invoke<T>(browser, path, locator);
+      const after = await wizardSnapshot(aUser!.userId);
+      // Compare all columns, but never render full evidence or session records in a failing assertion.
+      for (const table of ["progress", "acceptances", "declines", "sessions"] as const) {
+        expect(JSON.stringify(after[table]) === JSON.stringify(before[table]), `${label} ${path}: A's ${table} changed`).toBe(true);
+      }
+      const aResources = new Set([
+        owned.customerPublicId, ...Object.values(before).flatMap((rows) => rows.map((row) => row.publicId)),
+      ]);
+      const events = await sys.audit({ requestId: result.requestId });
+      expect(events.some((event) => event.actorUserId === aUser!.userId
+        || (event.resourcePublicId !== null && aResources.has(event.resourcePublicId))),
+      `${label} ${path}: audited A as the actor or resource`).toBe(false);
+      if (browser === bBrowser) checked.add(path);
+      return result;
+    }
+
+    // B supplies A's live locator but enters at B's own first slide, not at A's declined policy.
+    runnerPosition(Browser.ok(await probe<OnboardingRunnerState>(bBrowser, enter, aFirst, "B")), "intro");
+    for (const path of [advance, goBack, decline] as const) {
+      const result = await probe(bBrowser, path, aFirst, "B with nonmatching progress");
+      expect(result.status).toBe(409);
+      expect(result.error?.safe).toMatchObject({ domainCode: "CONFLICT", reasonCode: "ONBOARDING_STEP_CHANGED" });
+    }
+
+    // Match both step key and row version so the successful probes cannot pass on a stale-write guard.
+    await move(bBrowser, "intro");
+    stay(await invoke(bBrowser, decline, await position(bBrowser, "first_policy")));
+    expect(await position(bBrowser, "first_policy")).toEqual(aFirst);
+    runnerPosition(Browser.ok(await probe<OnboardingRunnerState>(bBrowser, advance, aFirst, "B with matching progress")), "checkpoint");
+    expect((await wizardSnapshot(bUser.userId)).acceptances.some((row) => row.context === "onboarding")).toBe(true);
+    await move(aBrowser, "first_policy");
+    expect((await wizardSnapshot(aUser.userId)).acceptances.some((row) => row.context === "onboarding")).toBe(true);
+    await move(aBrowser, "checkpoint");
+    await move(bBrowser, "checkpoint");
+    const aSecond = await position(aBrowser, "second_policy");
+    expect(await position(bBrowser, "second_policy")).toEqual(aSecond);
+
+    for (const [label, browser, userId] of [["staff", staff, staffUser.userId], ["admin", admin.browser, adminUser.userId]] as const) {
+      const { pendingSteps } = Browser.ok(await browser.query<{ pendingSteps: string[] }>("identity.me"));
+      expect(pendingSteps).not.toContain("complete_onboarding");
+      const runnerState = await browser.query("onboarding.runner.state");
+      expect(runnerState.status).toBe(403);
+      expect(runnerState.error?.safe).toMatchObject({ domainCode: "FORBIDDEN", reasonCode: "ROLE_NOT_PERMITTED" });
+      for (const path of Object.keys(runnerProbes) as RunnerPath[]) {
+        const result = await probe(browser, path, aSecond, label);
+        expect(result.status).toBe(403);
+        expect(result.error?.safe).toMatchObject({ domainCode: "FORBIDDEN", reasonCode: "TRANSITION_STEP_NOT_AVAILABLE" });
+      }
+      expect((await wizardSnapshot(userId)).progress).toHaveLength(0);
+    }
+
+    runnerPosition(Browser.ok(await probe<OnboardingRunnerState>(bBrowser, goBack, aSecond, "B with matching progress")), "checkpoint");
+    await move(aBrowser, "second_policy", goBack);
+    await move(aBrowser, "checkpoint");
+    await move(bBrowser, "checkpoint");
+    const aFinal = await position(aBrowser, "second_policy");
+    expect(await position(bBrowser, "second_policy")).toEqual(aFinal);
+    expect(Browser.ok(await probe<OnboardingRunnerDeclineResult>(bBrowser, decline, aFinal, "B with matching progress")))
+      .toEqual({ outcome: "session_ended", signedOutReason: "onboarding_declined" });
+    const bFinal = await wizardSnapshot(bUser.userId);
+    expect(bFinal.declines.map((row) => row.sessionEnded)).toEqual([false, true]);
+    expect(bFinal.sessions.filter((row) => row.revokedAt !== null && row.revokeReason === "onboarding_declined")).toHaveLength(1);
+    expect((await bBrowser.query("onboarding.runner.state")).status).toBe(401);
+    await position(aBrowser, "second_policy");
+    expect([...checked].sort()).toEqual(Object.keys(runnerProbes).sort());
+  }, 60_000);
+
   it("every customer-reachable procedure that takes a resource id is probed here", () => {
-    const covered = probes();
+    const covered = new Set([...Object.keys(probes()), ...Object.keys(runnerProbes)]);
     const missing = customerProcedures()
-      .filter(([path, procedure]) => inputKeys(procedure).some((k) => RESOURCE_KEY.test(k) && !NOT_A_FOREIGN_RESOURCE.has(k)) && !covered[path])
+      .filter(([path, procedure]) => inputKeys(procedure).some((k) => RESOURCE_KEY.test(k) && !NOT_A_FOREIGN_RESOURCE.has(k)) && !covered.has(path))
       .map(([path, procedure]) => `${path} (${inputKeys(procedure).join(", ")})`);
     expect(missing).toEqual([]);
   });
