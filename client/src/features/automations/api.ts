@@ -21,6 +21,8 @@ import type {
   OrderStageActionsView,
   OrderStageBundlePreviewView,
   OrderStageRunView,
+  PreviewEmbeddedActionsInput,
+  PreviewEmbeddedActionsResult,
   RunOrderStageBundleResult,
 } from "@server/modules/automations/contracts";
 import type { Catalogue, toSaveInput } from "./model";
@@ -132,6 +134,9 @@ export interface AutomationsApi {
   runs: {
     list: Query<RunsInput, { items: AutomationRunView[]; nextCursor: string | null }>;
     get: Query<{ runPublicId: string }, AutomationRunView>;
+  };
+  embedded: {
+    preview: Mutation<PreviewEmbeddedActionsInput, PreviewEmbeddedActionsResult>;
   };
   orderStageActions: OrderStageActionsApi;
 }

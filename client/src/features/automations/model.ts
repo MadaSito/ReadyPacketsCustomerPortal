@@ -410,7 +410,12 @@ export function validateConditions(draft: Draft, catalogue: Catalogue | undefine
   return errors;
 }
 
-function validateSpecialActionConfig(step: DraftAction, at: (key: string) => string, errors: Errors): boolean {
+function validateSpecialActionConfig(
+  step: DraftAction,
+  at: (key: string) => string,
+  errors: Errors,
+  hasOrderContext = true,
+): boolean {
   if (step.actionKey === "order.set_completion") {
     const kind = step.config.kind;
     if (kind !== "fixed" && kind !== "range") {
@@ -459,6 +464,9 @@ function validateSpecialActionConfig(step: DraftAction, at: (key: string) => str
       errors[at("targetKey")] = "Choose a managed webhook subscription.";
     } else if (/^https?:\/\//i.test(targetKey) || !MANAGED_WEBHOOK_TARGET_RE.test(targetKey)) {
       errors[at("targetKey")] = "Choose a managed webhook subscription instead of a raw URL.";
+    } else if (!hasOrderContext && targetKey.startsWith("production:")) {
+      errors[at("targetKey")] =
+        "Production webhook targets (P101–P401) require an order trigger; choose a saved webhook subscription.";
     }
     const eventKey = step.config.eventKey;
     if (eventKey !== undefined && eventKey !== "" && (typeof eventKey !== "string" || eventKey.length > 80)) {
@@ -498,14 +506,15 @@ export function validateActions(draft: Draft, catalogue: Catalogue | undefined):
   if (draft.actions.length === 0) errors.actions = "Add at least one action.";
   if (draft.actions.length > max) errors.actions = `Use at most ${max} actions.`;
   const entry = triggerEntry(draft.trigger, catalogue);
+  const hasOrderContext = orderContextAvailable(draft.trigger, catalogue);
   for (const step of draft.actions) {
     const def = catalogue?.actions.find((a) => a.key === step.actionKey);
     const at = (key: string) => `${step.stepKey}.${key}`;
     if (!def) { errors[at("action")] = "This action is not available."; continue; }
     if (draft.trigger && !def.supportedTriggerModes.includes(draft.trigger.kind)) errors[at("action")] = `“${def.label}” cannot run from this kind of trigger.`;
-    if (def.requiresOrderContext && !orderContextAvailable(draft.trigger, catalogue)) errors[at("action")] = `“${def.label}” needs a trigger about an order.`;
+    if (def.requiresOrderContext && !hasOrderContext) errors[at("action")] = `“${def.label}” needs a trigger about an order.`;
     if (entry?.staffOnly && def.forbidOnStaffOnlyTrigger) errors[at("action")] = `“${def.label}” cannot be used with a staff-only trigger.`;
-    if (validateSpecialActionConfig(step, at, errors)) continue;
+    if (validateSpecialActionConfig(step, at, errors, hasOrderContext)) continue;
     for (const field of def.configFields) {
       const value = step.config[field.key];
       if (field.type === "secret" || field.secret) {
