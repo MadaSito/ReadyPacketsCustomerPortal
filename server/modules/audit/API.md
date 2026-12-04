@@ -323,3 +323,19 @@ Welcome-wizard acceptances are `policy.accepted` with `context` = `onboarding`. 
 **Correlation.** Each customer-step event carries the request's `correlation_id`. The onboarding runner passes that id as `parentCorrelationId` to `automations.enqueueEmbeddedActions`. The worker's run and its `onboarding.action_completed|failed` events have their own `automation:<run>` correlation, `parent_correlation_id` = the customer's request and the `job_id`. To follow one step end to end, search Correlation ID = the request's id, then Parent correlation ID = the same id (module.test.ts covers both).
 
 **Automations.** The trigger owner type includes `onboarding`. The onboarding module registers `onboarding.started|step_completed|completed|declined` through `registerAutomationTrigger`.
+
+## Increment 13 — default order folders (D3/D4)
+
+Emitter: storage (`portable_ops_engineer`). All events are `integration`. They carry counts, the bulk scope and reason codes only. They never carry folder names, paths or the template tree.
+
+| Event | Action, outcome, severity, resource | Attributes · safe counts |
+| --- | --- | --- |
+| `storage.order_folder_template.updated` | update, completed, INFO, `storage_order_folder_template` (admin, request correlation) | · `version`, `folders`, `added`, `removed`, `extra_destinations` |
+| `storage.order_folders.bulk_requested` | ensure_folders, completed, INFO, `storage_order_folder_run` (admin, request correlation, first job id) | `scope` = `open` or `all` · `eligible` |
+| `storage.order_folders.bulk_completed` | ensure_folders, completed, INFO, run (system, job correlation and job id) | · `scanned`, `staged` |
+| `storage.order_folders.bulk_canceled` | ensure_folders, canceled, INFO, run. Either `ORDER_FOLDERS_BULK_CANCELED` (admin, request correlation, the run's current job id) or `TEMPLATE_CHANGED` (system, job correlation) | · `scanned`, `staged` |
+| `storage.order_folders.bulk_failed` | ensure_folders, failed, ERROR, run (system, job correlation and job id), `ORDER_FOLDERS_BULK_FAILED` or `BULK_STALLED` | · `scanned`, `staged` |
+
+The existing per-order events (`storage.order_folders.requested|attempted|completed|failed`) are now also in the SIEM catalogue. `.failed` may carry the terminal reason `PROVIDER_PATH_TOO_LONG`.
+
+**Audit centre.** **Area → Order folders** matches Event name starts with `storage.order_folder_template.` or `storage.order_folders.`. **SIEM / syslog.** Each event has an exact entry in `server/modules/siem/catalogue.ts`. `rfc5424.test.ts` reads `server/modules/storage` and fails if any literal `storage.order_folder*` event name has no exact entry, or if such a name is built with a template string.
