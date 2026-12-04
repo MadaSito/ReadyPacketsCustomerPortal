@@ -380,6 +380,15 @@ describe("OnboardingAdminPage", () => {
     await userEvent.click(screen.getByTestId("add-step-info"));
     await userEvent.click(screen.getByTestId("add-step-mfa"));
 
+    // Select the pre-MFA information slide and verify the updated plain-words hint.
+    await userEvent.click(screen.getByRole("tab", { name: /Steps/i }));
+    expect(
+      screen.getByText(
+        "This slide is shown before two-step verification is set up, so links appear as plain text. Customers who already have two-step verification see it right after they sign in.",
+      ),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "Canvas" }));
+
     // Open the multi-tick Policy picker and tick both published policies at once.
     await userEvent.click(screen.getByTestId("add-step-policy"));
     const dialog = await screen.findByRole("dialog", { name: "Add Policy Centre steps" });
@@ -445,6 +454,21 @@ describe("OnboardingAdminPage", () => {
     // With zero existing custom_acceptance choices, adding Custom acceptance opens the dialog immediately.
     await userEvent.click(screen.getByTestId("add-step-custom_acceptance"));
     const dialog = await screen.findByRole("dialog", { name: "Create custom acceptance" });
+
+    // Import button places its format/size hint on its own muted block line under the button.
+    const importButton = within(dialog).getByRole("button", { name: "Import from file" });
+    const importHintId = importButton.getAttribute("aria-describedby");
+    expect(importHintId).toBeTruthy();
+    const importHint = dialog.querySelector(`#${CSS.escape(importHintId ?? "")}`);
+    expect(importHint).toHaveTextContent(
+      /Supports \.docx, \.md, and \.pdf \(up to 10 MB; PDF imports text only\)\./i,
+    );
+    expect(importHint?.parentElement?.parentElement?.className).toContain(
+      "[&>div:first-child]:flex-col",
+    );
+    expect(importHint?.parentElement?.parentElement?.className).toContain(
+      "[&>div:first-child>span]:block",
+    );
 
     const fileInput = within(dialog).getByTestId("document-import-file-input");
     const mdFile = new File(
@@ -639,10 +663,11 @@ describe("OnboardingAdminPage", () => {
     let enabledInput: unknown = null;
     handlers["onboarding.admin.setEnabled"] = (input) => {
       enabledInput = input;
+      const typed = input as { enabled: boolean; expectedHeadVersion: number };
       return {
-        enabled: true,
+        enabled: typed.enabled,
         firstEnabledAt: SYNTH_DATE,
-        rowVersion: 5,
+        rowVersion: typed.expectedHeadVersion + 1,
         automationsGloballyEnabled: true,
       };
     };
@@ -712,12 +737,34 @@ describe("OnboardingAdminPage", () => {
     ).toHaveTextContent(/Version 2/i);
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
 
-    // Toggle Enabled switch on.
+    // Toggle Enabled switch ON: opens confirmation dialog with Cancel focused first.
     await userEvent.click(screen.getByRole("switch", { name: "Enabled" }));
+    const confirmEnable = await screen.findByRole("alertdialog", {
+      name: "Turn on the welcome wizard?",
+    });
+    expect(
+      within(confirmEnable).getByText(
+        "Customers in the chosen audience will be asked to go through version 2 at their next sign-in.",
+      ),
+    ).toBeVisible();
+    expect(within(confirmEnable).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.click(within(confirmEnable).getByRole("button", { name: "Turn on" }));
     await waitFor(() => expect(enabledInput).not.toBeNull());
     expect(enabledInput).toEqual({
       enabled: true,
       expectedHeadVersion: 4,
+    });
+
+    // Turning Enabled OFF needs no confirmation dialog.
+    enabledInput = null;
+    await userEvent.click(screen.getByRole("switch", { name: "Enabled" }));
+    expect(
+      screen.queryByRole("alertdialog", { name: "Turn on the welcome wizard?" }),
+    ).toBeNull();
+    await waitFor(() => expect(enabledInput).not.toBeNull());
+    expect(enabledInput).toEqual({
+      enabled: false,
+      expectedHeadVersion: 5,
     });
 
     // Switch to Versions tab and copy Version 1 back to draft.
@@ -737,6 +784,53 @@ describe("OnboardingAdminPage", () => {
     expect(resetInput).toMatchObject({
       fromVersionPublicId: VERSION_1_ID,
     });
+  });
+
+  it("shows empty automation step error once via OnboardingStepActionsSlot (not duplicated in inspector)", async () => {
+    handlers["automations.catalogue"] = () => ({
+      globallyEnabled: true,
+      limits: {
+        globalRunsPerMinute: 60,
+        defaultPerAutomationRunsPerHour: 30,
+        maxPerAutomationRunsPerHour: 600,
+        maxActionsPerAutomation: 10,
+        maxConditionGroups: 10,
+        maxConditionsPerGroup: 20,
+        minScheduleMinutes: 15,
+        maxScheduleMinutes: 10080,
+        maxActiveSchedules: 50,
+      },
+      triggers: [],
+      actions: [
+        {
+          key: "notification.send_in_app",
+          label: "Send in-app notification",
+          description: "Sends a portal notification.",
+          category: "Messaging",
+          owner: "engagement",
+          configFields: [],
+          requiresOrderContext: false,
+        },
+      ],
+    });
+
+    renderUi(
+      <main id="main">
+        <OnboardingAdminPage />
+      </main>,
+    );
+    await screen.findByLabelText(/Welcome title/i);
+
+    await userEvent.click(screen.getByTestId("add-step-automation"));
+    const slot = await screen.findByTestId("onb-step-automation_1-slot");
+    expect(
+      within(slot).getAllByText("Add at least one action to this automation step."),
+    ).toHaveLength(1);
+
+    // Inspector section + page summary together have 2 occurrences total (1 in page summary list, 1 in slot — never 2 stacked in inspector).
+    expect(
+      screen.getAllByText("Add at least one action to this automation step."),
+    ).toHaveLength(2);
   });
 
   pageA11y("welcome wizard admin builder", async () => {

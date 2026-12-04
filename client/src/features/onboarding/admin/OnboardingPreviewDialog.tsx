@@ -226,8 +226,9 @@ export function OnboardingPreviewDialog({
                     <div className="space-y-4">
                       {currentScreen.linksAsText ? (
                         <p className="text-xs text-muted">
-                          Pre-MFA slide: links are rendered as plain text until two-step
-                          verification is complete.
+                          Shown before two-step verification is set up: links appear as plain text
+                          during setup, while customers who already have two-step verification see
+                          this slide right after they sign in.
                         </p>
                       ) : null}
                       <WelcomeSlideContent

@@ -38,7 +38,7 @@ export const ORDER_BEFORE_MFA_RULE_MESSAGE =
   "Only information slides may appear before the two-step verification step.";
 
 export const PRE_MFA_PLAIN_LINKS_HINT =
-  "This slide appears before two-step verification, so links are shown as plain text until verification is complete.";
+  "This slide is shown before two-step verification is set up, so links appear as plain text. Customers who already have two-step verification see it right after they sign in.";
 
 export interface StepTypeMeta {
   type: OnboardingStepType;

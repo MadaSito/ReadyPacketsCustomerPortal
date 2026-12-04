@@ -27,7 +27,7 @@ Note: `"onboarding.manage"` is administrator-only and intentionally omitted from
   - Rule hints & validation helpers: `stepPaletteAvailability`, `isStepBeforeMfa`, `moveOrderRuleHint`, `mergeOnboardingIssues`, `extractServerOnboardingIssues`, `onboardingPublishBlockers`, `automationSlotErrorsForStep`, `isDraftDirty`.
 - **`./api.ts`**: `useOnboardingAdminApi()` typed bridge for `trpc.onboarding.admin.*` and `trpc.compliance.policies.admin.createCustomAcceptance`.
 - **UI modules**:
-  - `OnboardingAdminPage.tsx`: Header (`Enabled` switch, `Preview`, `Reset draft`, `Save draft`, `Publish`), host break-glass and automation-off banners, wizard settings (`Welcome title`, `Who is asked`), and `Canvas` / `Steps` / `Versions` tabs.
+  - `OnboardingAdminPage.tsx`: Header (`Enabled` `ConfirmSwitch` requiring consequence confirmation with `Cancel` focused first when turning on, `Preview`, `Reset draft`, `Save draft`, `Publish`), host break-glass and automation-off banners, wizard settings (`Welcome title`, `Who is asked`), and `Canvas` / `Steps` / `Versions` tabs.
   - `StepInspector.tsx`: `AddStepPalette` and `StepInspector` for `info` (with `WelcomeSlideContent`), `mfa`, `policy`, `custom_acceptance`, and `automation` (`OnboardingStepActionsSlot` from `@/app/slots`), with keyboard `Add`, `Move up`, `Move down`, and `Remove` buttons.
   - `PolicyPickerDialog.tsx`: Multi-tick Policy Centre picker + `Open the Policy Centre` link (`/admin/policies`).
   - `CreateCustomAcceptanceDialog.tsx`: `DocumentImportButton` (`.docx`, `.md`, `.pdf` via `@/lib/docconvert`), `SafePolicyText` preview, and `compliance.policies.admin.createCustomAcceptance` (`useStepUp`).

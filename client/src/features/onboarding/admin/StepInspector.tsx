@@ -562,12 +562,6 @@ export function StepInspector({
               />
             </Field>
 
-            {fieldErrorForPath(issues, `steps.${stepIndex}.actions`) ? (
-              <Callout tone="danger" live="polite">
-                {fieldErrorForPath(issues, `steps.${stepIndex}.actions`)}
-              </Callout>
-            ) : null}
-
             {hasOnboardingStepActionsSlot() ? (
               <OnboardingStepActionsSlot
                 value={step.actions}
@@ -581,12 +575,19 @@ export function StepInspector({
                 }
               />
             ) : (
-              <Callout tone="info">
-                Automation action editor is loading from the Automation Centre module.
-                {step.actions.length > 0
-                  ? ` (${step.actions.length} configured action${step.actions.length === 1 ? "" : "s"})`
-                  : ""}
-              </Callout>
+              <>
+                {fieldErrorForPath(issues, `steps.${stepIndex}.actions`) ? (
+                  <Callout tone="danger" live="polite">
+                    {fieldErrorForPath(issues, `steps.${stepIndex}.actions`)}
+                  </Callout>
+                ) : null}
+                <Callout tone="info">
+                  Automation action editor is loading from the Automation Centre module.
+                  {step.actions.length > 0
+                    ? ` (${step.actions.length} configured action${step.actions.length === 1 ? "" : "s"})`
+                    : ""}
+                </Callout>
+              </>
             )}
           </div>
         ) : null}

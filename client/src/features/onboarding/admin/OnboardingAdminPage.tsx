@@ -29,6 +29,7 @@ import {
   Callout,
   Card,
   ConfirmDialog,
+  ConfirmSwitch,
   EmptyState,
   ErrorState,
   Field,
@@ -38,7 +39,6 @@ import {
   RadioGroup,
   Skeleton,
   StepUpCancelledError,
-  Switch,
   Tabs,
   useStepUp,
   useToast,
@@ -528,7 +528,7 @@ function OnboardingBuilder({ initial }: { initial: OnboardingAdminGetResult }) {
           <div className="flex max-w-full flex-col items-stretch gap-2 sm:items-end">
             <div className="flex flex-wrap items-center gap-3 sm:justify-end">
               <div className="rounded-[var(--radius-control)] border border-line bg-surface px-3 py-1">
-                <Switch
+                <ConfirmSwitch
                   label="Enabled"
                   description={
                     publishedVersionNumber === null && !wizardEnabled
@@ -540,7 +540,15 @@ function OnboardingBuilder({ initial }: { initial: OnboardingAdminGetResult }) {
                     setEnabledMutation.isPending ||
                     (publishedVersionNumber === null && !wizardEnabled)
                   }
-                  onCheckedChange={(next) => void handleToggleEnabled(next)}
+                  confirmOn={{
+                    title: "Turn on the welcome wizard?",
+                    description:
+                      publishedVersionNumber !== null
+                        ? `Customers in the chosen audience will be asked to go through version ${publishedVersionNumber} at their next sign-in.`
+                        : "Customers in the chosen audience will be asked to go through the published version at their next sign-in.",
+                    confirmLabel: "Turn on",
+                  }}
+                  onConfirmedChange={handleToggleEnabled}
                 />
               </div>
               <Button

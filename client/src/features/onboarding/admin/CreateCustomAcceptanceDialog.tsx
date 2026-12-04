@@ -202,6 +202,7 @@ export function CreateCustomAcceptanceDialog({
           label="Import from file"
           disabled={createMutation.isPending}
           onImport={handleDocumentImport}
+          className="flex flex-col gap-2 [&>div:first-child]:flex [&>div:first-child]:flex-col [&>div:first-child]:items-start [&>div:first-child]:gap-1.5 [&>div:first-child>span]:block [&>div:first-child>span]:text-xs [&>div:first-child>span]:break-words [&>div:first-child>span]:text-muted"
         />
 
         <div className="grid gap-4 sm:grid-cols-3">

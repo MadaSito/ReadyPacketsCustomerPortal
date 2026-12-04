@@ -129,6 +129,7 @@ export const EXPECTED_CONTAINER_PARTICIPANTS = [
   "automations",
   "referrals",
   "promotions",
+  "onboarding",
 ] as const;
 
 /**
