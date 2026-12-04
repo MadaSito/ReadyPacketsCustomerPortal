@@ -611,7 +611,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Order folders in Microsoft 365
 
-<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md (increment 11). Job, audit, alert and reason codes from portable_ops_engineer. PENDING-OWNER: orders_engineer (designer message, {phase} rules), ui_foundation_engineer (screen labels). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
+<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md (increment 11). Job, audit, alert and reason codes from portable_ops_engineer. PENDING-OWNER: orders_engineer (designer message, {phase} rules), screen labels from ui_foundation_engineer (0a434d5, fb2a689); orders rules from orders_engineer (9bd24b0, 36c24ef). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
 
 When an order is synced to SharePoint or OneDrive, ReadyPackets now creates that order's folders ahead of its files. The folders are the ones set in the order's workflow, and any that are missing are created. Before increment 11, a folder appeared only when the first file was copied into it. So an order could show a single sub-folder, `unphased`, and nothing for its phases.
 
@@ -652,6 +652,8 @@ The folder names come from the workflow version the order is bound to. Changing 
 - A folder that breaks a limit, or has a name that is not allowed, is skipped and counted on the order page. The other folders are still created.
 - In the workflow designer, a workflow with phases whose **Default storage folder** plus its longest phase folder is deeper than 8 levels shows a problem at **Storage folder**. Fix it before publishing. For example: "Default storage folder: with the Document folder of phase “Intake” in place of {phase}, the path has 9 parts; use at most 8. Shorten the default storage folder or that phase folder."
 
+**Hints in the designer.** The phase editor says "The Document and Audio folders are created for each order as soon as the order is saved, if they do not exist yet. They are never deleted." The workflow's **Storage folder** says "{phase} becomes the phase's folder: for workflows whose phases have their own folders, the phase's Document or Audio folder; otherwise the phase name. Missing folders are created when an order is saved." In both cases this applies only when the order has a Microsoft 365 destination, and the folders appear a few moments later.
+
 ### What "unphased" means now
 
 Files are now copied into their phase's folder:
@@ -680,14 +682,14 @@ Existing orders are not processed all at once. An existing order gets its folder
 ### On the order page
 
 Open the order in the console. On its **SharePoint sync** tab (called **File sync** when no SharePoint or OneDrive connection is assigned to order files), **Folders in Microsoft 365** shows:
-- each destination and its route (order files or phase files);
-- the state, with the reason in plain words if something failed;
+- each destination and its route: "Order files: every file of this order is copied here", or "Phase file sync: files of the phases that send to this destination";
+- the state, **Waiting to create**, **Folders ready**, **Could not create** or **Blocked**, with the reason in plain words when it is not ready. An unknown code shows "The folders could not be created. Choose Create folders now to try again.";
 - the number of folders, and how many were skipped;
 - when it last changed.
 
 You need `orders.read_all` to see the section.
 
-**Create folders now** asks for the folders to be created again. It also restores a folder that someone deleted in SharePoint. It needs `files.manage`, and is rate limited. Each use is recorded in the audit log.
+**Create folders now** asks for the folders to be created again. It answers "Folder creation started for N destination(s). This list updates when it finishes.", or "Nothing to create: no Microsoft 365 destination applies to this order." It also restores a folder that someone deleted in SharePoint. It needs `files.manage`, and is rate limited. Each use is recorded in the audit log.
 
 ### Troubleshooting
 
