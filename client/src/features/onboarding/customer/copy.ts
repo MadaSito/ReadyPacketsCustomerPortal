@@ -19,6 +19,7 @@ export const WELCOME_COPY = {
   mfaTitle: "Set up two-step verification",
   mfaIntroFallback: "To keep your account safe, set up two-step verification. It takes about two minutes.",
   mfaContinue: "Set up two-step verification",
+  policyHeading: "Please read and accept",
   blockedTitle: "We can't finish your setup right now",
   blockedBody:
     "Something your account setup needs is not available at the moment. Please sign out and try again later. If this keeps happening, contact support.",
