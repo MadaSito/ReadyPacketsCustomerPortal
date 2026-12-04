@@ -611,7 +611,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Order folders in Microsoft 365
 
-<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md (increment 11). Job, audit, alert and reason codes from portable_ops_engineer. PENDING-OWNER: orders_engineer (designer message, {phase} rules), screen labels from ui_foundation_engineer (0a434d5, fb2a689); orders rules from orders_engineer (9bd24b0, 36c24ef). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
+<!-- platform_engineer, increment 11. Job, audit, alert and reason codes from portable_ops_engineer (744eb1c, bcfd4ec); screen labels from ui_foundation_engineer (0a434d5, fb2a689); orders rules from orders_engineer (9bd24b0, 36c24ef). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
 
 When an order is synced to SharePoint or OneDrive, ReadyPackets now creates that order's folders ahead of its files. The folders are the ones set in the order's workflow, and any that are missing are created. Before increment 11, a folder appeared only when the first file was copied into it. So an order could show a single sub-folder, `unphased`, and nothing for its phases.
 

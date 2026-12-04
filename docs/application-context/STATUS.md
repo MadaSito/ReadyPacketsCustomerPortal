@@ -388,12 +388,12 @@ Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessio
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | One folder plan per order from its pinned workflow version (`shared/orderFolderPlan.ts`, `orders.getOrderFolderPlan`); designer issue `WORKFLOW_FOLDER_INVALID` | orders_engineer | in progress |
-| D2 | Order-file copies use the phase folder instead of `unphased` when the status has a phase | orders_engineer, portable_ops_engineer | in progress |
-| D3 | Job `storage.ensure_order_folders`, ledger, alerts, audit, trash hooks | portable_ops_engineer | in progress |
-| D4 | "Folders in Microsoft 365" on the order page, **Create folders now**, designer and phase hints | portable_ops_engineer, ui_foundation_engineer | in progress |
+| D1 | One folder plan per order from its pinned workflow version (`shared/orderFolderPlan.ts`, `orders.getOrderFolderPlan`); designer issue `WORKFLOW_FOLDER_INVALID` | orders_engineer | landed on `feat/increment-11` (9bd24b0, 36c24ef); verification pending the lead |
+| D2 | Order-file copies use the phase folder instead of `unphased` when the status has a phase | orders_engineer, portable_ops_engineer | landed (9bd24b0, bcfd4ec); verification pending the lead |
+| D3 | Job `storage.ensure_order_folders`, ledger, alerts, audit, trash hooks | portable_ops_engineer | landed (migration 744eb1c, storage bcfd4ec); verification pending the lead |
+| D4 | "Folders in Microsoft 365" on the order page, **Create folders now**, designer and phase hints | portable_ops_engineer, ui_foundation_engineer | landed (bcfd4ec; UI 0a434d5, fb2a689); verification pending the lead |
 | D5 | Not in scope: bulk creation for existing orders, moving files out of `unphased`, Dropbox and Google Drive | — | not planned |
-| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FLD-*`, session log | platform_engineer | drafted from the contract |
+| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FLD-*`, session log | platform_engineer | 7a15e3e and corrections through this update; corrected against what landed; session log results left for the lead |
 
 Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
 
