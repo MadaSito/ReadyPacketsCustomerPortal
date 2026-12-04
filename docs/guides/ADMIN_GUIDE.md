@@ -890,9 +890,10 @@ This read-only list shows each published workflow with its **Order folder base**
 ### On the order page
 
 The order's **Folders in Microsoft 365** section (on the **SharePoint sync** or **File sync** tab) gains:
-- **Planned folders** for each destination, for administrators with `storage.manage`. It lists the folders the portal plans for that order there, inside the connection's root folder. It shows what is planned, not a check that each folder exists. Other staff do not see this list.
-- the route "Order folders only" for a connection ticked under **Where folders are created**;
-- a plain sentence when the workflow's storage folder has no `{order_ref}` and the default folders were skipped.
+- **Show planned folders (n)** for each destination (it becomes **Hide planned folders (n)** when open). Only administrators with `storage.manage` see it. Inside, a note says: "These are the folders the portal will create here, not a confirmation that they exist. Each path starts at this connection's folder." Other staff do not see this list.
+- the route "Order folders only: the folders are created here, no files are copied" for a connection ticked under **Where folders are created**;
+- when the workflow's storage folder setting has no folder for each order, the sentence "The default folders were skipped here: the workflow's storage folder setting has no folder for each order (it needs {order_ref} before {phase}). Change the folder setting in the workflow to create them." On a connection ticked only for order folders, it says instead: "No folders are created here: the workflow's storage folder setting has no folder for each order (it needs {order_ref} before {phase}). Change the folder setting in the workflow to create them."
+- the reason `PROVIDER_PATH_TOO_LONG`, shown as "A folder path is too long for Microsoft 365. Shorten the connection's folder, the workflow's folder setting or the default folder names, then choose Create folders now."
 
 ### What is never done
 
@@ -1014,6 +1015,7 @@ You need `orders.read_all` to see the section.
 | `PLAN_CHANGED` | The order or its destination changed while the folders were being created. | Usually nothing: a new attempt is queued for the new folders. If it stays, choose **Create folders now**. |
 | `INVALID_FOLDER_PLAN` | No folder in the plan could be used, because they are too deep or have names that are not allowed. | Fix **Default storage folder** or the phase's **Document folder** and **Audio folder** in the workflow designer, and publish a new version. Existing orders keep their version. |
 | `PROVIDER_RETRY` | Microsoft 365 was busy or could not be reached, and another try is waiting. | Wait. Retries are automatic. |
+| `PROVIDER_PATH_TOO_LONG` | A folder path is too long for Microsoft 365 (increment 13). Failed, not retried by itself. | Shorten the connection's folder, the workflow's folder setting or the default folder names, then choose **Create folders now**. |
 | `PROVIDER_FAILED` | Microsoft 365 refused, the retries ran out, or the connection's root folder no longer exists. | Check that the root folder exists, run the connection's read test and write check, and check the **Graph** egress presets. Then choose **Create folders now**. It is not retried by itself. |
 
 This feature was tested against a local stand-in for Microsoft Graph only. It has not been verified against a real Microsoft 365 tenant.
