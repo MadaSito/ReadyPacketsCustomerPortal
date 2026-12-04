@@ -12,7 +12,6 @@
  */
 import { and, eq, gte, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
-import { DomainError } from "../../core/errors.js";
 import type { DbOrTx, ModuleHealth, ModuleLifecycle, SessionPrincipal, Tx } from "../../core/types.js";
 import type { UserRole } from "../../../shared/domain.js";
 import {
@@ -34,6 +33,7 @@ import { users } from "../identity/schema.js";
 import type { OnboardingPort } from "../identity/transitions.js";
 import { createOnboardingAdminService } from "./admin.js";
 import { registerOnboardingAutomationTriggers } from "./automationTriggers.js";
+import { createOnboardingRunnerService } from "./runner.js";
 import {
   onboardingProgress,
   onboardingWizard,
@@ -150,14 +150,6 @@ export interface OnboardingModule extends ModuleLifecycle {
   readonly admin: OnboardingAdminService;
   readonly runner: OnboardingRunnerService;
 }
-
-const notImplementedYet = (name: string): never => {
-  throw new DomainError(
-    "UNAVAILABLE",
-    "ONBOARDING_NOT_READY",
-    `Welcome wizard operation (${name}) is not available yet.`,
-  );
-};
 
 export function createOnboardingModule(deps: ModuleDeps): OnboardingModule {
   async function loadActiveRequirement(
@@ -329,16 +321,9 @@ export function createOnboardingModule(deps: ModuleDeps): OnboardingModule {
   }
 
   const admin: OnboardingAdminService = createOnboardingAdminService(deps);
+  const runner: OnboardingRunnerService = createOnboardingRunnerService(deps);
   const trashParticipant = createOnboardingTrashParticipant(deps);
   let trashRegistered = false;
-
-  const runner: OnboardingRunnerService = {
-    state: async () => notImplementedYet("runner.state"),
-    enter: async () => notImplementedYet("runner.enter"),
-    advance: async () => notImplementedYet("runner.advance"),
-    goBack: async () => notImplementedYet("runner.goBack"),
-    decline: async () => notImplementedYet("runner.decline"),
-  };
 
   return {
     port,
