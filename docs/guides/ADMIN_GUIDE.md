@@ -855,6 +855,7 @@ Saving the folder list does not touch existing orders by itself. They get the ne
 - **Save first.** The button is unavailable while you have unsaved changes.
 - **Steady pace.** Orders whose folders are already up to date are passed over without contacting Microsoft 365. The others are sent at most 60 a minute, so a large run can take a while. Only one run can happen at a time.
 - **Orders in the trash** are left out.
+- **Changing the list during a run.** You can save the folder list while a run is in progress. Orders the run had already checked may then need another run to get the change; the page tells you so.
 
 ### Folders your workflows create
 
