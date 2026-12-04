@@ -83,6 +83,16 @@ Orders port `orders.listWorkflowFolderSummaries(tx)` (owner orders_engineer): fo
 
 Per-workflow templates; tokens in template names; moving files into template folders (files still go where the workflow's phase settings send them); deleting or renaming folders in Microsoft 365; Dropbox and Google Drive; restoring an earlier template version from the page (versions are kept in the table).
 
+## Amendments
+
+### A1 — rulings on storage questions (lead, 2026-12-04)
+
+- Return shapes: `save` → `{ version }`; `bulkStart` → the same shape as `bulkStatus`; `bulkCancel()` → `{ canceled }` for the latest active run.
+- Pacing may use an additive nullable `next_order_run_at` column on `storage_order_folder_runs`.
+- A template saved while a run is in progress does not stop the run. Every resolve reads the current template. `template_version` on the run is the starting version; `bulkStatus` adds `templateChangedSinceStart`, and the page then says to run it again. Saving the template is never blocked by a run.
+- `usedFor: "phase_files"` means an active, approved phase-mode destination; it does not mean every order uses it. Such a connection stays selectable as an extra destination. `selectable` = enabled, Microsoft kind, supports the `order_files` purpose, and not currently assigned to `order_files`. In section 2 of the page only `order_files` connections are described as "included for every order"; phase destinations are described as "included for orders whose workflow phase selects it".
+- Orders port `countOrderIdsForFolders(tx)` → `{ open, all }` for the eligible counts.
+
 ## Upgrade behaviour
 
 Nothing changes on upgrade: no template row means an empty template, no extra destinations and identical plan hashes, so no folder job is staged because of the upgrade.
