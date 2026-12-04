@@ -542,3 +542,26 @@ See [D4 phase work API](./questions/API.md) for the `orders.questions` and `orde
 | `orders.list`, admin list | items add `group: { rootPublicId, rootReference } \| null`. |
 | Ports (`OrdersModule`) | `addOnTargetInTx(tx, ownerUserId, publicId)`, `lockAddOnRootInTx(tx, ownerUserId, publicId) → { rootPublicId } \| null` (cart checkout locks the root before its actor check). `createOrderFromCheckoutInTx` accepts `addToOrderPublicId`. |
 | Portable | order records carry `groupRootOrderId` (and `groupRootPublicId` on export). On import the root must already be imported and be its own root, with the same owner and currency (`VALIDATION:IMPORT_GROUP_ROOT_INVALID`). A kept reference records its stem and bumps the counter. |
+
+## Increment 11 — order folders in Microsoft 365 (D1 plan source, D2 phase folders)
+
+Shared, pure (no I/O): `shared/orderFolderPlan.ts`. Storage (portable_ops) owns the job, ledger and resolution values.
+
+### Ports (`services.orders.*`, trusted, PINNED workflow version only)
+
+- `getOrderFolderPlanSource({ orderPublicId }, tx)` → `OrderFolderPlanSource | null` (null for an unknown order). Built with `folderPlanSourceOf(definition)` from the compiled runtime definition of `workflows.byVersionId`:
+  - `format` 1 | 2 | 3; `template` = `definition.storageFolder ?? DEFAULT_ORDER_FILE_FOLDER_TEMPLATE`;
+  - `phases[]` = `stageModelOf` phases: `{ key, label, statusKeys, literal, folders: { documents, audio }, fileSync: string[] }`. Format 3: `literal: false`, the stage's Document / Audio folder templates (stage tokens, may be several segments), `fileSync` = selected connection public ids (any role, de-duplicated; `[]` = "Do not transfer"). Formats 1/2: `literal: true`, one segment = the phase label (legacy phase label, else the status staff label), `fileSync: []`;
+  - `slots[]` = `{ statusKey, slotKey, kind, template }` for every upload slot with its own storage folder.
+- `getOrderFileFolderRouting({ orderPublicId, statusKey, slotKey, stageKey?, kind? }, tx)` now also returns `phaseKey` (the file's `stageKey` when it names a phase, else the phase owning `statusKey`), `phaseFolder: string[] | null` (that phase's UNRESOLVED folder for `kind`, default `documents`) and `source`. `phaseLabel` falls back to the derived phase label for formats 1/2 with loose statuses. `slotTemplate` / `workflowTemplate` are unchanged.
+
+### Resolution (`shared/orderFolderPlan.ts`)
+
+- `resolveOrderFolderPlan(source, values)` → `{ orderFiles, orderFilesSkippedInvalid, managed: { connectionPublicId, paths, skippedInvalid }[], skippedInvalid }`. `values` = `{ customer_ref, order_ref, order_name, customer_folder, order_number }` (`phase_key` comes from each phase). Route A: the template with `{phase}` replaced by every phase-folder segment, one entry per phase and kind; slot templates with `{slot}` = slot key. Route B (format 3): phase folders relative to the frozen `[customer_folder, order_number]` root for each selected destination. A segment needing `{slot}` (outside slot templates), `{yyyy}` or `{mm}`, and everything after it, is not pre-created. ≤8 segments per path (route B counts the 2 root segments), ≤80 entries per destination, exact de-duplication; invalid or over-limit entries are dropped and counted, never thrown.
+- `phaseFolderFor(source, { stageKey?, statusKey?, kind }, values)` → resolved segments or null (null ⇒ the copy worker keeps `unphased`: a file without status, or a status outside every phase, e.g. `canceled` in format 1). Give `slot` / `yyyy` / `mm` at copy time.
+- `resolveOrderFileFolderWithPhase(template, values, phaseSegments)` in `shared/orderFileFolder.ts`: like `resolveOrderFileFolder`, but `{phase}` expands to several segments (an exact `{phase}` segment becomes all of them; text around an embedded `{phase}` joins the first / last one).
+- Designer helpers: `phaseFolderTemplateOf(source, stageKey, kind)`, `phaseOf`, `folderKindOf(contentType)` (audio/video → audio), `routeASegmentCount(source)`.
+
+### Workflow save rule
+
+- Format 3: when the default storage folder contains `{phase}` and, with the longest phase Document or Audio folder in its place, has more than 8 parts, `validateDraft` reports the error `WORKFLOW_FOLDER_INVALID` on `storageFolder`: "Default storage folder: with the Document folder of phase “Review” in place of {phase}, the path has 9 parts; use at most 8. Shorten the default storage folder or that phase folder." (`Audio` for the audio folder; the phase staff label, else its key). One issue per workflow.
