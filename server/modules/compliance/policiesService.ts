@@ -304,6 +304,18 @@ function deriveCustomAcceptanceBaseSlug(title: string): string {
   return base.length >= 2 ? base : "custom-acceptance";
 }
 
+function isDuplicateKeyError(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth += 1) {
+    const rec = current as { code?: unknown; errno?: unknown; cause?: unknown };
+    if (rec.code === "ER_DUP_ENTRY" || rec.errno === 1062) {
+      return true;
+    }
+    current = rec.cause;
+  }
+  return false;
+}
+
 async function assertAdminPoliciesReadCapability(
   deps: ModuleDeps,
   principal: SessionPrincipal,
@@ -679,39 +691,6 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       signerNameMatch = verified.matchResult;
     }
 
-    const [existing] = await tx
-      .select()
-      .from(policyAcceptances)
-      .where(
-        and(
-          eq(policyAcceptances.userId, input.userId),
-          eq(policyAcceptances.policyVersionId, ver.id),
-          eq(policyAcceptances.origin, "portal"),
-        ),
-      )
-      .for("update")
-      .limit(1);
-
-    if (existing) {
-      if (requiresTyped && existing.method !== "typed_signature" && cleanedSignerName) {
-        const upgradedEnc = deps.crypto.encrypt(
-          cleanedSignerName,
-          `policy_acceptances.signer_name:${existing.publicId}`,
-        );
-        await tx
-          .update(policyAcceptances)
-          .set({
-            method: "typed_signature",
-            signerNameEnc: upgradedEnc,
-            signerNameMatch,
-            acceptedAt: now,
-          })
-          .where(eq(policyAcceptances.id, existing.id));
-        return { acceptancePublicId: existing.publicId, duplicate: false };
-      }
-      return { acceptancePublicId: existing.publicId, duplicate: true };
-    }
-
     const reqCtx = getRequestContext();
     const requestId = reqCtx?.requestId ?? ulid(now.getTime());
     const sourceAddressPseudonym = reqCtx?.ipAddress
@@ -730,24 +709,65 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         ? deps.crypto.encrypt(cleanedSignerName, `policy_acceptances.signer_name:${acceptancePublicId}`)
         : null;
 
-    await tx.insert(policyAcceptances).values({
-      publicId: acceptancePublicId,
-      userId: input.userId,
-      documentId: doc.id,
-      policyVersionId: ver.id,
-      versionContentHash: ver.contentHash,
-      acceptedAt: now,
-      requestId,
-      sourceAddressPseudonym,
-      method: effectiveMethod,
-      context: input.flow,
-      signerNameEnc,
-      signerNameMatch,
-      orderId: input.resolvedOrderId,
-      orderPublicId: input.resolvedOrderPublicId,
-      origin: "portal",
-      createdAt: now,
-    });
+    // Insert-first on `cmp_pol_acc_usr_ver_orig_uq` so concurrent distinct customers never take
+    // overlapping InnoDB gap locks on absent keys under REPEATABLE READ.
+    try {
+      await tx.insert(policyAcceptances).values({
+        publicId: acceptancePublicId,
+        userId: input.userId,
+        documentId: doc.id,
+        policyVersionId: ver.id,
+        versionContentHash: ver.contentHash,
+        acceptedAt: now,
+        requestId,
+        sourceAddressPseudonym,
+        method: effectiveMethod,
+        context: input.flow,
+        signerNameEnc,
+        signerNameMatch,
+        orderId: input.resolvedOrderId,
+        orderPublicId: input.resolvedOrderPublicId,
+        origin: "portal",
+        createdAt: now,
+      });
+    } catch (err) {
+      if (!isDuplicateKeyError(err)) {
+        throw err;
+      }
+      // Row now exists on the unique key; a current read on the full unique index uses LOCK_REC_NOT_GAP.
+      const [existing] = await tx
+        .select()
+        .from(policyAcceptances)
+        .where(
+          and(
+            eq(policyAcceptances.userId, input.userId),
+            eq(policyAcceptances.policyVersionId, ver.id),
+            eq(policyAcceptances.origin, "portal"),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!existing) {
+        throw err;
+      }
+      if (requiresTyped && existing.method !== "typed_signature" && cleanedSignerName) {
+        const upgradedEnc = deps.crypto.encrypt(
+          cleanedSignerName,
+          `policy_acceptances.signer_name:${existing.publicId}`,
+        );
+        await tx
+          .update(policyAcceptances)
+          .set({
+            method: "typed_signature",
+            signerNameEnc: upgradedEnc,
+            signerNameMatch,
+            acceptedAt: now,
+          })
+          .where(eq(policyAcceptances.id, existing.id));
+        return { acceptancePublicId: existing.publicId, duplicate: false };
+      }
+      return { acceptancePublicId: existing.publicId, duplicate: true };
+    }
 
     await deps.audit.record(
       {
@@ -1291,20 +1311,63 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       signerNameMatch = verified.matchResult;
     }
 
-    const [existing] = await tx
-      .select()
-      .from(policyAcceptances)
-      .where(
-        and(
-          eq(policyAcceptances.userId, input.userId),
-          eq(policyAcceptances.policyVersionId, ver.id),
-          eq(policyAcceptances.origin, "portal"),
-        ),
-      )
-      .for("update")
-      .limit(1);
+    const reqCtx = getRequestContext();
+    const requestId = reqCtx?.requestId ?? ulid(now.getTime());
+    const sourceAddressPseudonym = reqCtx?.ipAddress
+      ? deps.crypto.pseudonym(reqCtx.ipAddress, "compliance.policy_acceptance.ip")
+      : null;
 
-    if (existing) {
+    const acceptancePublicId = ulid(now.getTime());
+    const effectiveMethod: PolicyAcceptanceMethod = requiresTyped
+      ? "typed_signature"
+      : "portal_checkbox";
+    const signerNameEnc =
+      requiresTyped && cleanedSignerName
+        ? deps.crypto.encrypt(cleanedSignerName, `policy_acceptances.signer_name:${acceptancePublicId}`)
+        : null;
+
+    // Insert-first on `cmp_pol_acc_usr_ver_orig_uq` so concurrent distinct customers accepting
+    // the same policy version never take overlapping InnoDB gap locks on absent keys.
+    try {
+      await tx.insert(policyAcceptances).values({
+        publicId: acceptancePublicId,
+        userId: input.userId,
+        documentId: doc.id,
+        policyVersionId: ver.id,
+        versionContentHash: ver.contentHash,
+        acceptedAt: now,
+        requestId,
+        sourceAddressPseudonym,
+        method: effectiveMethod,
+        context: "onboarding",
+        signerNameEnc,
+        signerNameMatch,
+        orderId: null,
+        orderPublicId: null,
+        origin: "portal",
+        createdAt: now,
+      });
+    } catch (err) {
+      if (!isDuplicateKeyError(err)) {
+        throw err;
+      }
+      const [existing] = await tx
+        .select()
+        .from(policyAcceptances)
+        .where(
+          and(
+            eq(policyAcceptances.userId, input.userId),
+            eq(policyAcceptances.policyVersionId, ver.id),
+            eq(policyAcceptances.origin, "portal"),
+          ),
+        )
+        .for("update")
+        .limit(1);
+
+      if (!existing) {
+        throw err;
+      }
+
       if (
         requiresTyped &&
         (existing.method !== "typed_signature" || existing.signerNameEnc === null) &&
@@ -1365,40 +1428,6 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       };
     }
 
-    const reqCtx = getRequestContext();
-    const requestId = reqCtx?.requestId ?? ulid(now.getTime());
-    const sourceAddressPseudonym = reqCtx?.ipAddress
-      ? deps.crypto.pseudonym(reqCtx.ipAddress, "compliance.policy_acceptance.ip")
-      : null;
-
-    const acceptancePublicId = ulid(now.getTime());
-    const effectiveMethod: PolicyAcceptanceMethod = requiresTyped
-      ? "typed_signature"
-      : "portal_checkbox";
-    const signerNameEnc =
-      requiresTyped && cleanedSignerName
-        ? deps.crypto.encrypt(cleanedSignerName, `policy_acceptances.signer_name:${acceptancePublicId}`)
-        : null;
-
-    await tx.insert(policyAcceptances).values({
-      publicId: acceptancePublicId,
-      userId: input.userId,
-      documentId: doc.id,
-      policyVersionId: ver.id,
-      versionContentHash: ver.contentHash,
-      acceptedAt: now,
-      requestId,
-      sourceAddressPseudonym,
-      method: effectiveMethod,
-      context: "onboarding",
-      signerNameEnc,
-      signerNameMatch,
-      orderId: null,
-      orderPublicId: null,
-      origin: "portal",
-      createdAt: now,
-    });
-
     await deps.audit.record(
       {
         category: "business",
@@ -1410,7 +1439,6 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         attributes: {
           document_public_id: doc.publicId,
           version_public_id: ver.publicId,
-          version_number: ver.versionNumber,
           content_hash: ver.contentHash,
           method: effectiveMethod,
           context: "onboarding",
@@ -1515,28 +1543,8 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
 
     // Security Ruling 7: one `policy_declines` row per `(userId, policyVersionId, wizardVersion)`;
     // repeat declines are de-duplicated and do not emit a second `policy.declined` event.
-    const [existing] = await tx
-      .select()
-      .from(policyDeclines)
-      .where(
-        and(
-          eq(policyDeclines.userId, input.userId),
-          eq(policyDeclines.policyVersionId, ver.id),
-          eq(policyDeclines.wizardVersion, wizardVersion),
-        ),
-      )
-      .for("update")
-      .limit(1);
-
-    if (existing) {
-      return {
-        declinePublicId: existing.publicId,
-        documentPublicId: doc.publicId,
-        versionNumber: ver.versionNumber,
-        duplicate: true,
-      };
-    }
-
+    // Insert-first on `cmp_pol_dec_usr_ver_wiz_uq` so concurrent distinct customers declining
+    // the same policy version never take overlapping InnoDB gap locks on absent keys.
     const reqCtx = getRequestContext();
     const requestId = reqCtx?.requestId ?? ulid(now.getTime());
     const sourceAddressPseudonym = reqCtx?.ipAddress
@@ -1544,20 +1552,49 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       : null;
 
     const declinePublicId = ulid(now.getTime());
-    await tx.insert(policyDeclines).values({
-      publicId: declinePublicId,
-      userId: input.userId,
-      documentId: doc.id,
-      policyVersionId: ver.id,
-      wizardVersion,
-      versionContentHash: ver.contentHash,
-      context: "onboarding",
-      sessionEnded: input.sessionEnded,
-      requestId,
-      sourceAddressPseudonym,
-      declinedAt: now,
-      createdAt: now,
-    });
+    try {
+      await tx.insert(policyDeclines).values({
+        publicId: declinePublicId,
+        userId: input.userId,
+        documentId: doc.id,
+        policyVersionId: ver.id,
+        wizardVersion,
+        versionContentHash: ver.contentHash,
+        context: "onboarding",
+        sessionEnded: input.sessionEnded,
+        requestId,
+        sourceAddressPseudonym,
+        declinedAt: now,
+        createdAt: now,
+      });
+    } catch (err) {
+      if (!isDuplicateKeyError(err)) {
+        throw err;
+      }
+      const [existing] = await tx
+        .select()
+        .from(policyDeclines)
+        .where(
+          and(
+            eq(policyDeclines.userId, input.userId),
+            eq(policyDeclines.policyVersionId, ver.id),
+            eq(policyDeclines.wizardVersion, wizardVersion),
+          ),
+        )
+        .for("share")
+        .limit(1);
+
+      if (!existing) {
+        throw err;
+      }
+
+      return {
+        declinePublicId: existing.publicId,
+        documentPublicId: doc.publicId,
+        versionNumber: ver.versionNumber,
+        duplicate: true,
+      };
+    }
 
     await deps.audit.record(
       {

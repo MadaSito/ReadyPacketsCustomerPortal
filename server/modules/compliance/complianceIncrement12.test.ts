@@ -1077,4 +1077,140 @@ describe("Increment 12 (D3/D5) — compliance welcome wizard ports, custom accep
       .where(eq(complianceSchema.policyDeclines.userId, zeusPrincipal.userId));
     expect(remainingZeusDeclines.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("allows distinct customers to accept or decline the same policy version concurrently under REPEATABLE READ without gap-lock deadlocks, and deduplicates same-customer races", async () => {
+    const { h, compliance } = makeHarness();
+    await compliance.init?.();
+
+    const makeBarrier = (parties: number) => {
+      let arrived = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return async () => {
+        arrived += 1;
+        if (arrived >= parties) {
+          release();
+        }
+        await gate;
+      };
+    };
+
+    const customPolicy = await compliance.policies.admin.createCustomAcceptance(adminPrincipal, {
+      title: "Ice Queen Concurrent Acceptance Policy",
+      versionLabel: "1.0",
+      contentFormat: "plain_text",
+      bodyText: "Synthetic concurrent welcome acceptance text for project Ice Queen.",
+      requiresTypedSignature: false,
+    });
+
+    const stdPolicyCreated = await compliance.policies.admin.createDocument(adminPrincipal, {
+      slug: "inc12-concurrent-std",
+      title: "Ice Queen Concurrent Standard Policy",
+      audience: "customer",
+      requiresAcceptance: true,
+      requiresTypedSignature: false,
+      versionLabel: "1.0",
+      contentFormat: "plain_text",
+      bodyText: "Synthetic concurrent standard policy text for project Ice Queen.",
+    });
+    await compliance.policies.admin.publishVersion(adminPrincipal, {
+      versionPublicId: stdPolicyCreated.draftVersionPublicId,
+      effectiveAt: baseNow,
+    });
+
+    // 1. Two distinct customers accept the same policy version concurrently inside overlapping REPEATABLE READ transactions
+    const acceptStartBarrier = makeBarrier(2);
+    const acceptCommitBarrier = makeBarrier(2);
+    const runConcurrentAccept = (customer: SessionPrincipal) =>
+      tdb.db.transaction(async (tx) => {
+        await acceptStartBarrier();
+        const res = await compliance.policies.acceptOnboardingInTx(tx, {
+          userId: customer.userId,
+          actorRole: "customer",
+          versionPublicId: customPolicy.versionPublicId,
+          contentHash: customPolicy.contentHash,
+          signatureMode: "checkbox",
+          expectedKind: "custom_acceptance",
+        });
+        await acceptCommitBarrier();
+        return res;
+      });
+    const [zeusAcc, otherAcc] = await Promise.all([
+      runConcurrentAccept(zeusPrincipal),
+      runConcurrentAccept(otherCustomerPrincipal),
+    ]);
+    expect(zeusAcc.duplicate).toBe(false);
+    expect(otherAcc.duplicate).toBe(false);
+    expect(zeusAcc.acceptancePublicId).not.toBe(otherAcc.acceptancePublicId);
+
+    // 2. Two distinct customers decline the same policy version concurrently inside overlapping REPEATABLE READ transactions
+    const declineStartBarrier = makeBarrier(2);
+    const declineCommitBarrier = makeBarrier(2);
+    const runConcurrentDecline = (customer: SessionPrincipal) =>
+      tdb.db.transaction(async (tx) => {
+        await declineStartBarrier();
+        const res = await compliance.policies.recordOnboardingDeclineInTx(tx, {
+          userId: customer.userId,
+          actorRole: "customer",
+          versionPublicId: stdPolicyCreated.draftVersionPublicId,
+          contentHash: stdPolicyCreated.contentHash,
+          wizardVersion: 7,
+          sessionEnded: true,
+        });
+        await declineCommitBarrier();
+        return res;
+      });
+    const [zeusDec, otherDec] = await Promise.all([
+      runConcurrentDecline(zeusPrincipal),
+      runConcurrentDecline(otherCustomerPrincipal),
+    ]);
+    expect(zeusDec.duplicate).toBe(false);
+    expect(otherDec.duplicate).toBe(false);
+    expect(zeusDec.declinePublicId).not.toBe(otherDec.declinePublicId);
+
+    // 3. Same customer racing two concurrent declines on the same (user, policyVersion, wizardVersion) deduplicates cleanly
+    const sameUserDeclineStart = makeBarrier(2);
+    const runSameUserDecline = () =>
+      tdb.db.transaction(async (tx) => {
+        await sameUserDeclineStart();
+        return compliance.policies.recordOnboardingDeclineInTx(tx, {
+          userId: zeusPrincipal.userId,
+          actorRole: "customer",
+          versionPublicId: stdPolicyCreated.draftVersionPublicId,
+          contentHash: stdPolicyCreated.contentHash,
+          wizardVersion: 8,
+          sessionEnded: false,
+        });
+      });
+    const [sameDec1, sameDec2] = await Promise.all([
+      runSameUserDecline(),
+      runSameUserDecline(),
+    ]);
+    expect([sameDec1.duplicate, sameDec2.duplicate].sort()).toEqual([false, true]);
+    expect(sameDec1.declinePublicId).toBe(sameDec2.declinePublicId);
+    expect(
+      h.audit.events.filter(
+        (e) =>
+          e.eventName === "policy.declined" &&
+          e.attributes?.version_public_id === stdPolicyCreated.draftVersionPublicId &&
+          e.attributes?.wizard_version === 8,
+      ),
+    ).toHaveLength(1);
+
+    // 4. Non-wizard `policies.accept` also allows two distinct customers to accept the same version concurrently without deadlocking
+    const [nonWizZeus, nonWizOther] = await Promise.all([
+      compliance.policies.accept(zeusPrincipal, {
+        versionPublicId: stdPolicyCreated.draftVersionPublicId,
+        contentHash: stdPolicyCreated.contentHash,
+      }),
+      compliance.policies.accept(otherCustomerPrincipal, {
+        versionPublicId: stdPolicyCreated.draftVersionPublicId,
+        contentHash: stdPolicyCreated.contentHash,
+      }),
+    ]);
+    expect(nonWizZeus.duplicate).toBe(false);
+    expect(nonWizOther.duplicate).toBe(false);
+  });
 });
