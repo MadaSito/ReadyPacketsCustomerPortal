@@ -198,9 +198,9 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 13 and migration `0013`
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (with A1–A3). Statement count from portable_ops_engineer. PENDING-OWNER portable_ops_engineer: migration commit hash. -->
+<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (with A1–A3). Migration details from portable_ops_engineer (d7c9de9). -->
 
-`0013_increment_13` is additive only: three statements, two `CREATE TABLE` and one `CREATE INDEX` on the existing folder ledger `storage_order_folder_sets` (used to check how much folder work is waiting). There is no backfill. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**; the database allows only one run in progress at a time). No default folder list is created. Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
+`0013_increment_13` (at `d7c9de9`) is additive only: three statements, two `CREATE TABLE` and one `CREATE INDEX` on the existing folder ledger `storage_order_folder_sets` (used to check how much folder work is waiting). There is no backfill. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**; the database allows only one run in progress at a time). No default folder list is created. Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
 
 - **No manual step.** Upgrade as for increment 12: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand.
 - **Nothing changes on upgrade.** The default folder list starts empty and no extra connection is ticked, so every order's folder plan stays exactly the same. No folder job is queued because of the upgrade.

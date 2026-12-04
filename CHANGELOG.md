@@ -9,7 +9,7 @@ procedure.
 
 Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/session-logs/2026-12-04-session-03.md) and the [contract](docs/engineering/INCREMENT_13_CONTRACT.md), with amendments A1 and A2 (security design review).
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final labels, codes and commits; verification wording is left for the lead. -->
-- **Database migration** `0013_increment_13`, additive only. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-13-and-migration-0013).
+- **Database migration** `0013_increment_13` (at `d7c9de9`, 3 statements), additive only. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-13-and-migration-0013).
 - **Nothing changes on upgrade.** The default folder list starts empty, so no folder is created because of the upgrade.
 - **PR and merge commit:** (filled at merge).
 - **Verification:** PENDING-LEAD, to be written by the lead.

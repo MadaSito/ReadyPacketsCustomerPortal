@@ -390,7 +390,7 @@ Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessi
 | --- | --- | --- | --- |
 | D1 | Folder template rules and outline parser (`shared/orderFolderTemplate.ts`) | orders_engineer | in progress |
 | D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders_engineer | in progress |
-| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | in progress |
+| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | in progress (migration `d7c9de9`) |
 | D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | in progress |
 | D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | in progress |
 | D6 | Read-only list of the folders workflows create | orders_engineer | in progress |
@@ -404,6 +404,8 @@ Tested against a local fake Microsoft Graph only; not verified against a real Mi
 ### Verification for increment 13
 
 PENDING-LEAD: to be written by the lead.
+
+Follow-ups, not blocking: the bulk order-folder run should replace `listOrderIdsForFolders`' per-batch DISTINCT over the whole (cursor, watermark] window with a bounded raw page port (`listOrderFolderPage` → `{ rows, scannedThroughId, done }`), so Storage advances its cursor through skipped closed orders. This is a scaling note; the per-order lock-held check is already fixed in `af5eb57`.
 
 ## Increment 12: welcome wizard
 
