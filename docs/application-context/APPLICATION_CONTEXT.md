@@ -413,7 +413,7 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
   - **Order.** Only `info` may precede `mfa`.
   - **Policies.** Steps store policy IDs only, never text.
 - **Transition.** `TRANSITION_STEPS` is `verify_email, mfa_challenge, enroll_mfa, acknowledge_recovery_codes, change_password, complete_onboarding, accept_policy`.
-  - **Port.** `OnboardingPort.requiresOnboarding` and `hasPreMfaIntro` are fail-closed once mounted, and false under the host break-glass override. `complete_onboarding` is in `OPS_WAIVABLE_STEPS`.
+  - **Port.** `OnboardingPort.requiresOnboarding` and `hasPreMfaIntro` are fail-closed once mounted, and false under the host break-glass override `ONBOARDING_DISABLED=1` (`AppConfig.onboardingDisabled`, mirroring `POLICY_ENFORCEMENT_DISABLED`). `complete_onboarding` is in `OPS_WAIVABLE_STEPS`.
   - **Pre-MFA phase.** It writes nothing. `/welcome` hosts `enroll_mfa` and `acknowledge_recovery_codes` when the wizard has an `mfa` step (`identity.me.welcomeHostsMfa`).
   - **Required when.** The wizard is enabled and published, the user is a customer, the audience matches, and there is no completed progress for a version ≥ `max(last_require_repeat_version, 1)`.
 - **Runner** (`sessionProcedure`, `form_submission` rate limit). The procedures are `state` (read-only), `enter`, `advance`, `goBack` and `decline`.

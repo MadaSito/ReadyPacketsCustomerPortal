@@ -742,7 +742,7 @@ A customer who closes the browser without choosing stays held at the wizard. The
 - **No acceptance is ever skipped.** If a policy the wizard uses becomes unavailable while the wizard is on, customers who reach that step see "We can't finish your setup right now", with **Sign out**. One alert is raised on `/admin/alerts` (source `onboarding`). Fix the policy, or switch the wizard off.
 - **A policy in use cannot be retired.** The Policy Centre refuses to retire, or make staff-only, a policy that the enabled, published wizard uses (`POLICY_IN_USE_BY_WELCOME_WIZARD`). First publish a wizard version without it, or switch the wizard off. A policy used only by the draft, or by a wizard that is off, can be retired. Its page then shows "Used by the welcome wizard".
 - **Check before you turn it on.** Use **Preview**, and walk through the wizard yourself with a synthetic customer account.
-- **Server operators.** The host break-glass override lets customers past the wizard step; see [BREAK_GLASS.md](../operations/BREAK_GLASS.md).
+- **Server operators.** If no administrator can fix the wizard in the portal, the host setting `ONBOARDING_DISABLED=1` lets customers past the wizard step. Every other sign-in step still applies, and nothing is recorded or lost. Remove the setting once the wizard is fixed. See [BREAK_GLASS.md](../operations/BREAK_GLASS.md#temporarily-let-customers-past-the-welcome-wizard).
 
 ### Records
 
