@@ -9,7 +9,7 @@ procedure.
 
 Requested by the owner on 2026-12-04 (prompt 41). See the [session log](docs/session-logs/2026-12-04-session-01.md) and the [contract](docs/engineering/INCREMENT_11_CONTRACT.md).
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final names, reason codes and commits; verification wording is left for the lead. -->
-- **Database migration** `0011_increment_11`, additive only. It adds the ledger table `storage_order_folder_sets`. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-11-and-migration-0011).
+- **Database migration** `0011_increment_11`, (at `744eb1c`), additive only: one `CREATE TABLE`, adding the ledger `storage_order_folder_sets` with a unique key on order and connection. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-11-and-migration-0011).
 - **PR and merge commit:** (filled at merge).
 - **Verification:** PENDING-LEAD, to be written by the lead. Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
 

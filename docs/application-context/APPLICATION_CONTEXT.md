@@ -369,7 +369,7 @@ The owner requested this on 2026-11-29 (prompt 40). It changes only the install 
 
 ## Increment 11: order folders in Microsoft 365
 
-The owner requested this on 2026-12-04 (prompt 41): order folders set in the workflow should be created in SharePoint when the order syncs. The contract is [INCREMENT_11_CONTRACT.md](../engineering/INCREMENT_11_CONTRACT.md). Migration `0011_increment_11` is additive only. In progress on `feat/increment-11`.
+The owner requested this on 2026-12-04 (prompt 41): order folders set in the workflow should be created in SharePoint when the order syncs. The contract is [INCREMENT_11_CONTRACT.md](../engineering/INCREMENT_11_CONTRACT.md). Migration `0011_increment_11` (at `744eb1c`) is additive only: one `CREATE TABLE`. In progress on `feat/increment-11`.
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
 
 - **Before.** Folders were created only as a side effect of `adapter.put`. A file whose status had no phase went to the literal `{phase}` value `unphased`, and route A ignored the per-phase **Document folder** and **Audio folder**.
@@ -386,9 +386,9 @@ The owner requested this on 2026-12-04 (prompt 41): order folders set in the wor
 - **D2 Routing.** `getOrderFileFolderRouting` takes `stageKey` and the file kind, and returns `phaseFolder: string[] | null`: by the file's stage, else by the stage that owns its status. `unphased` is left only for files with no status, or a status outside every phase. Recorded copies keep their encrypted target path.
 - **D3 Job and ledger.**
   - **Job.** `storage.ensure_order_folders { orderPublicId }` is staged in the order transaction by `orders.registerChangeListener` and by restore-from-trash. That happens when a SharePoint or OneDrive `order_files` assignment, or an approved `phase_files` target of the pinned workflow, applies.
-  - **Ledger.** `storage_order_folder_sets` has one row per order and connection, holding `plan_hash`, `destination_version`, `state` (`pending`, `created`, `failed`, `blocked`), `reason_code`, counts, the job and attempts. It stores no paths, names or provider IDs. An unchanged hash costs one indexed read.
+  - **Ledger.** `storage_order_folder_sets` has one row per order and connection, holding `plan_hash`, `destination_version`, `state` (`pending`, `created`, `failed`, `blocked`), `reason_code` (`ORDER_NOT_LIVE`, `DESTINATION_INACTIVE`, `PLAN_CHANGED`, `INVALID_FOLDER_PLAN`, `PROVIDER_RETRY`, `PROVIDER_FAILED`), counts, the job and attempts, under a unique key on `(order_public_id, connection_public_id)`. It stores no paths, names or provider IDs. An unchanged hash costs one indexed read.
   - **Worker.** It rechecks under the job fence, then calls `adapter.ensureFolder` shallowest first. The Graph adapter creates one segment at a time with `conflictBehavior: fail` and reuses existing folders. Nothing is ever deleted, renamed or moved.
-  - **Failure.** Retries use backoff, up to 5 tries and honouring Retry-After up to 24 h. A terminal state raises an operational alert (source `file_sync`), and success resolves it.
+  - **Failure.** Retries use backoff, up to 5 tries and honouring Retry-After up to 24 h. A terminal state raises an operational alert (source `file_sync`, titled "Microsoft 365 order folders could not be created"), and success resolves it.
   - **Audit.** `storage.order_folders.attempted|completed|failed` (category `integration`).
   - **Trash.** A trashed order stages nothing. Permanent deletion removes the ledger rows and leaves the remote folders.
 - **D4 Console.** `storage.orderFolders.forOrder` needs `orders.read_all`. `storage.orderFolders.ensureNow` ("Create folders now") needs `files.manage`, has the `expensive` rate limit and is audited as `storage.order_folders.requested`. The order's file sync tab has the "Folders in Microsoft 365" section.

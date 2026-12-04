@@ -611,7 +611,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Order folders in Microsoft 365
 
-<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md (increment 11). PENDING-OWNER: portable_ops_engineer (reason codes, job and audit names), orders_engineer (designer message, {phase} rules), ui_foundation_engineer (screen labels). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
+<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md (increment 11). Job, audit, alert and reason codes from portable_ops_engineer. PENDING-OWNER: orders_engineer (designer message, {phase} rules), ui_foundation_engineer (screen labels). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
 
 When an order is synced to SharePoint or OneDrive, ReadyPackets now creates that order's folders ahead of its files. The folders are the ones set in the order's workflow, and any that are missing are created. Before increment 11, a folder appeared only when the first file was copied into it. So an order could show a single sub-folder, `unphased`, and nothing for its phases.
 
@@ -690,14 +690,19 @@ You need `orders.read_all` to see the section.
 
 - **Folder creation never blocks a file.** A file copy still creates its own folders when it runs.
 - **Temporary errors** are retried automatically, up to 5 times, waiting as long as Microsoft asks (up to 24 hours).
-- **Lasting errors** set the state to failed or blocked with a reason code, and raise one alert on `/admin/alerts` (source `file_sync`). The alert clears when the folders are created.
+- **Lasting errors** set the state to failed or blocked with a reason code, and raise one alert on `/admin/alerts` (source `file_sync`): "Microsoft 365 order folders could not be created". The alert clears when the folders are created.
 - **Audit centre.** Each attempt is recorded under the category **integration** as `storage.order_folders.attempted`, `completed` or `failed`. A request from the button is recorded as `storage.order_folders.requested`. These entries hold only IDs, counts and reason codes.
 
-<!-- PENDING-OWNER portable_ops_engineer: final reason codes. -->
+<!-- Reason codes from portable_ops_engineer (744eb1c and the storage commits); PENDING-OWNER: which codes are failed and which are blocked. -->
 
 | Reason code | What it means | What to do |
 | --- | --- | --- |
-| (to be filled in from the landed code) | | |
+| `ORDER_NOT_LIVE` | The order is in the trash or was permanently deleted, so nothing is created. | Nothing, if that is intended. After a restore, the folders are created again. |
+| `DESTINATION_INACTIVE` | The SharePoint or OneDrive connection is disabled, or no longer assigned to order files, or no longer approved or selected for the phase. | Re-enable or re-approve the destination on **Storage connections** or **File sync**, then choose **Create folders now**. |
+| `PLAN_CHANGED` | The order or its destination changed while the folders were being created. | Usually nothing: a new attempt is queued for the new folders. If it stays, choose **Create folders now**. |
+| `INVALID_FOLDER_PLAN` | No folder in the plan could be used, because they are too deep or have names that are not allowed. | Fix **Default storage folder** or the phase's **Document folder** and **Audio folder** in the workflow designer, and publish a new version. Existing orders keep their version. |
+| `PROVIDER_RETRY` | Microsoft 365 was busy or could not be reached, and another try is waiting. | Wait. Retries are automatic. |
+| `PROVIDER_FAILED` | Microsoft 365 refused, or the retries ran out. | Check the connection's read test and write check, and the **Graph** egress presets, then choose **Create folders now**. |
 
 This feature was tested against a local stand-in for Microsoft Graph only. It has not been verified against a real Microsoft 365 tenant.
 

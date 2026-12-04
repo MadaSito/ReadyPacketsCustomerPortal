@@ -384,7 +384,7 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 11: order folders in Microsoft 365
 
-Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-01.md), [contract](../engineering/INCREMENT_11_CONTRACT.md)). Migration `0011_increment_11`, additive only (the ledger `storage_order_folder_sets`); see [UPGRADE.md](../operations/UPGRADE.md#increment-11-and-migration-0011). Work is in progress on `feat/increment-11`.
+Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-01.md), [contract](../engineering/INCREMENT_11_CONTRACT.md)). Migration `0011_increment_11` (at `744eb1c`), additive only: one `CREATE TABLE` (the ledger `storage_order_folder_sets`); see [UPGRADE.md](../operations/UPGRADE.md#increment-11-and-migration-0011). Work is in progress on `feat/increment-11`.
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |

@@ -198,9 +198,7 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 11 and migration `0011`
 
-<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md. PENDING-OWNER portable_ops_engineer: final statement count, columns and indexes of migrations/0011_increment_11.sql. -->
-
-`0011_increment_11` is additive only. It adds the table `storage_order_folder_sets`: one row per order and Microsoft 365 destination, recording whether the order's folders were created. It stores no paths or names. Nothing is dropped or renamed, and there is no backfill.
+`0011_increment_11` (at `744eb1c`) is additive only: one `CREATE TABLE` statement. It adds the table `storage_order_folder_sets`, with a unique key on order and connection: one row per order and Microsoft 365 destination, recording whether the order's folders were created. It stores no paths or names. Nothing is dropped or renamed, and there is no backfill.
 
 - **No manual step.** Upgrade as for increment 10: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand.
 - **After the upgrade.**
