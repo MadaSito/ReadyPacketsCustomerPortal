@@ -1144,8 +1144,84 @@ describe("Increment 12 (D3/D5) — compliance welcome wizard ports, custom accep
     expect(zeusAcc.duplicate).toBe(false);
     expect(otherAcc.duplicate).toBe(false);
     expect(zeusAcc.acceptancePublicId).not.toBe(otherAcc.acceptancePublicId);
+    const freshZeusAcceptAudit = h.audit.events.find(
+      (e) =>
+        e.eventName === "policy.accepted" &&
+        e.resource?.publicId === zeusAcc.acceptancePublicId,
+    );
+    expect(freshZeusAcceptAudit?.attributes).toMatchObject({
+      document_public_id: customPolicy.documentPublicId,
+      version_public_id: customPolicy.versionPublicId,
+      version_number: 1,
+      content_hash: customPolicy.contentHash,
+      method: "portal_checkbox",
+      context: "onboarding",
+      has_order_binding: false,
+    });
 
-    // 2. Two distinct customers decline the same policy version concurrently inside overlapping REPEATABLE READ transactions
+    // 2. Existing acceptance row + 3 concurrent same-customer accepts (onboarding port) -> all resolve duplicate, no S->X deadlock, zero new audit events
+    const auditCountBeforeExistingOnboardingDup = h.audit.events.length;
+    const existingAccBarrier = makeBarrier(3);
+    const runExistingOnboardingDup = () =>
+      tdb.db.transaction(async (tx) => {
+        await existingAccBarrier();
+        return compliance.policies.acceptOnboardingInTx(tx, {
+          userId: zeusPrincipal.userId,
+          actorRole: "customer",
+          versionPublicId: customPolicy.versionPublicId,
+          contentHash: customPolicy.contentHash,
+          signatureMode: "checkbox",
+          expectedKind: "custom_acceptance",
+        });
+      });
+    const [exAcc1, exAcc2, exAcc3] = await Promise.all([
+      runExistingOnboardingDup(),
+      runExistingOnboardingDup(),
+      runExistingOnboardingDup(),
+    ]);
+    expect([exAcc1.duplicate, exAcc2.duplicate, exAcc3.duplicate]).toEqual([true, true, true]);
+    expect(new Set([exAcc1.acceptancePublicId, exAcc2.acceptancePublicId, exAcc3.acceptancePublicId])).toEqual(
+      new Set([zeusAcc.acceptancePublicId]),
+    );
+    expect(h.audit.events).toHaveLength(auditCountBeforeExistingOnboardingDup);
+
+    // 3. No row + 3 concurrent same-customer accepts (onboarding port) -> exactly one inserted, one audit event (with version_number)
+    const customRacePolicy = await compliance.policies.admin.createCustomAcceptance(adminPrincipal, {
+      title: "Ice Queen Same Customer Race Policy",
+      versionLabel: "1.0",
+      contentFormat: "plain_text",
+      bodyText: "Synthetic same-customer 3-way race text for project Ice Queen.",
+      requiresTypedSignature: false,
+    });
+    const noRowAccBarrier = makeBarrier(3);
+    const runNoRowSameCustomerAcc = () =>
+      tdb.db.transaction(async (tx) => {
+        await noRowAccBarrier();
+        return compliance.policies.acceptOnboardingInTx(tx, {
+          userId: zeusPrincipal.userId,
+          actorRole: "customer",
+          versionPublicId: customRacePolicy.versionPublicId,
+          contentHash: customRacePolicy.contentHash,
+          signatureMode: "checkbox",
+          expectedKind: "custom_acceptance",
+        });
+      });
+    const [nrAcc1, nrAcc2, nrAcc3] = await Promise.all([
+      runNoRowSameCustomerAcc(),
+      runNoRowSameCustomerAcc(),
+      runNoRowSameCustomerAcc(),
+    ]);
+    expect([nrAcc1.duplicate, nrAcc2.duplicate, nrAcc3.duplicate].sort()).toEqual([false, true, true]);
+    expect(new Set([nrAcc1.acceptancePublicId, nrAcc2.acceptancePublicId, nrAcc3.acceptancePublicId]).size).toBe(1);
+    const nrAccAudits = h.audit.events.filter(
+      (e) =>
+        e.eventName === "policy.accepted" &&
+        e.attributes?.version_public_id === customRacePolicy.versionPublicId,
+    );
+    expect(nrAccAudits).toHaveLength(1);
+    expect(nrAccAudits[0]?.attributes?.version_number).toBe(1);
+
+    // 4. Two distinct customers decline the same policy version concurrently inside overlapping REPEATABLE READ transactions
     const declineStartBarrier = makeBarrier(2);
     const declineCommitBarrier = makeBarrier(2);
     const runConcurrentDecline = (customer: SessionPrincipal) =>
@@ -1170,8 +1246,8 @@ describe("Increment 12 (D3/D5) — compliance welcome wizard ports, custom accep
     expect(otherDec.duplicate).toBe(false);
     expect(zeusDec.declinePublicId).not.toBe(otherDec.declinePublicId);
 
-    // 3. Same customer racing two concurrent declines on the same (user, policyVersion, wizardVersion) deduplicates cleanly
-    const sameUserDeclineStart = makeBarrier(2);
+    // 5a. No row + 3 concurrent same-customer declines -> exactly one inserted, one policy.declined audit event
+    const sameUserDeclineStart = makeBarrier(3);
     const runSameUserDecline = () =>
       tdb.db.transaction(async (tx) => {
         await sameUserDeclineStart();
@@ -1184,12 +1260,17 @@ describe("Increment 12 (D3/D5) — compliance welcome wizard ports, custom accep
           sessionEnded: false,
         });
       });
-    const [sameDec1, sameDec2] = await Promise.all([
+    const [sameDec1, sameDec2, sameDec3] = await Promise.all([
+      runSameUserDecline(),
       runSameUserDecline(),
       runSameUserDecline(),
     ]);
-    expect([sameDec1.duplicate, sameDec2.duplicate].sort()).toEqual([false, true]);
-    expect(sameDec1.declinePublicId).toBe(sameDec2.declinePublicId);
+    expect([sameDec1.duplicate, sameDec2.duplicate, sameDec3.duplicate].sort()).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(new Set([sameDec1.declinePublicId, sameDec2.declinePublicId, sameDec3.declinePublicId]).size).toBe(1);
     expect(
       h.audit.events.filter(
         (e) =>
@@ -1199,7 +1280,33 @@ describe("Increment 12 (D3/D5) — compliance welcome wizard ports, custom accep
       ),
     ).toHaveLength(1);
 
-    // 4. Non-wizard `policies.accept` also allows two distinct customers to accept the same version concurrently without deadlocking
+    // 5b. Existing decline row + 3 concurrent same-customer declines -> all resolve duplicate, no deadlock, zero new audit events
+    const auditCountBeforeExistingDeclineDup = h.audit.events.length;
+    const existingDecBarrier = makeBarrier(3);
+    const runExistingSameUserDecline = () =>
+      tdb.db.transaction(async (tx) => {
+        await existingDecBarrier();
+        return compliance.policies.recordOnboardingDeclineInTx(tx, {
+          userId: zeusPrincipal.userId,
+          actorRole: "customer",
+          versionPublicId: stdPolicyCreated.draftVersionPublicId,
+          contentHash: stdPolicyCreated.contentHash,
+          wizardVersion: 8,
+          sessionEnded: false,
+        });
+      });
+    const [exDec1, exDec2, exDec3] = await Promise.all([
+      runExistingSameUserDecline(),
+      runExistingSameUserDecline(),
+      runExistingSameUserDecline(),
+    ]);
+    expect([exDec1.duplicate, exDec2.duplicate, exDec3.duplicate]).toEqual([true, true, true]);
+    expect(new Set([exDec1.declinePublicId, exDec2.declinePublicId, exDec3.declinePublicId])).toEqual(
+      new Set([sameDec1.declinePublicId]),
+    );
+    expect(h.audit.events).toHaveLength(auditCountBeforeExistingDeclineDup);
+
+    // 6. Non-wizard `policies.accept`: two distinct customers concurrently, then 3 concurrent same-customer accepts against the existing row
     const [nonWizZeus, nonWizOther] = await Promise.all([
       compliance.policies.accept(zeusPrincipal, {
         versionPublicId: stdPolicyCreated.draftVersionPublicId,
@@ -1212,5 +1319,71 @@ describe("Increment 12 (D3/D5) — compliance welcome wizard ports, custom accep
     ]);
     expect(nonWizZeus.duplicate).toBe(false);
     expect(nonWizOther.duplicate).toBe(false);
+
+    const auditCountBeforePortalExistingDup = h.audit.events.length;
+    const [nwDup1, nwDup2, nwDup3] = await Promise.all([
+      compliance.policies.accept(zeusPrincipal, {
+        versionPublicId: stdPolicyCreated.draftVersionPublicId,
+        contentHash: stdPolicyCreated.contentHash,
+      }),
+      compliance.policies.accept(zeusPrincipal, {
+        versionPublicId: stdPolicyCreated.draftVersionPublicId,
+        contentHash: stdPolicyCreated.contentHash,
+      }),
+      compliance.policies.accept(zeusPrincipal, {
+        versionPublicId: stdPolicyCreated.draftVersionPublicId,
+        contentHash: stdPolicyCreated.contentHash,
+      }),
+    ]);
+    expect([nwDup1.duplicate, nwDup2.duplicate, nwDup3.duplicate]).toEqual([true, true, true]);
+    expect(new Set([nwDup1.acceptancePublicId, nwDup2.acceptancePublicId, nwDup3.acceptancePublicId])).toEqual(
+      new Set([nonWizZeus.acceptancePublicId]),
+    );
+    expect(h.audit.events).toHaveLength(auditCountBeforePortalExistingDup);
+
+    // 7. Non-wizard `policies.accept`: no row + 3 concurrent same-customer accepts -> exactly one inserted, one audit event
+    const stdRacePolicyCreated = await compliance.policies.admin.createDocument(adminPrincipal, {
+      slug: "inc12-concurrent-std-race",
+      title: "Ice Queen Concurrent Portal Race Policy",
+      audience: "customer",
+      requiresAcceptance: true,
+      requiresTypedSignature: false,
+      versionLabel: "1.0",
+      contentFormat: "plain_text",
+      bodyText: "Synthetic concurrent portal race policy text for project Ice Queen.",
+    });
+    await compliance.policies.admin.publishVersion(adminPrincipal, {
+      versionPublicId: stdRacePolicyCreated.draftVersionPublicId,
+      effectiveAt: baseNow,
+    });
+    const [nwNoRow1, nwNoRow2, nwNoRow3] = await Promise.all([
+      compliance.policies.accept(zeusPrincipal, {
+        versionPublicId: stdRacePolicyCreated.draftVersionPublicId,
+        contentHash: stdRacePolicyCreated.contentHash,
+      }),
+      compliance.policies.accept(zeusPrincipal, {
+        versionPublicId: stdRacePolicyCreated.draftVersionPublicId,
+        contentHash: stdRacePolicyCreated.contentHash,
+      }),
+      compliance.policies.accept(zeusPrincipal, {
+        versionPublicId: stdRacePolicyCreated.draftVersionPublicId,
+        contentHash: stdRacePolicyCreated.contentHash,
+      }),
+    ]);
+    expect([nwNoRow1.duplicate, nwNoRow2.duplicate, nwNoRow3.duplicate].sort()).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(
+      new Set([nwNoRow1.acceptancePublicId, nwNoRow2.acceptancePublicId, nwNoRow3.acceptancePublicId]).size,
+    ).toBe(1);
+    expect(
+      h.audit.events.filter(
+        (e) =>
+          e.eventName === "policy.accepted" &&
+          e.attributes?.version_public_id === stdRacePolicyCreated.draftVersionPublicId,
+      ),
+    ).toHaveLength(1);
   });
 });
