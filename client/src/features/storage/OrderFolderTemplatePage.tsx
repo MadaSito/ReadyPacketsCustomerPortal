@@ -310,6 +310,7 @@ export function OrderFolderTemplatePage() {
   const preFailureDestinationStateRef = useRef<{
     selections: DraftExtraSelection[];
     explicitStaleIds: string[];
+    discardAllOnRetry: boolean;
   } | null>(null);
 
   // Derive the active editor state without setState-in-effect.
@@ -737,6 +738,13 @@ export function OrderFolderTemplatePage() {
     const baselineCount = activeDraft ? countDraftFolders(fromTemplateNodesDeterministic(activeDraft.baseFolders, "chk")) : 0;
     discardReturnFocusRef.current =
       baselineCount < limits.maxFolders ? addRootButtonRef.current : null;
+    if (destinationRefetchFailed || staleUnverifiedIds.length > 0) {
+      preFailureDestinationStateRef.current = {
+        selections: [],
+        explicitStaleIds: preFailureDestinationStateRef.current?.explicitStaleIds ?? [],
+        discardAllOnRetry: true,
+      };
+    }
     mutateDraft((cur) => ({
       ...cur,
       folders: fromTemplateNodesDeterministic(cur.baseFolders, `v${cur.baseVersion}`),
@@ -865,6 +873,7 @@ export function OrderFolderTemplatePage() {
     preFailureDestinationStateRef.current = {
       selections: preFailureSelections,
       explicitStaleIds: [...parsed.connectionPublicIds],
+      discardAllOnRetry: false,
     };
     const lockedSet = new Set(fallbackAffectedIds);
     mutateDraft((cur) => ({
@@ -887,12 +896,25 @@ export function OrderFolderTemplatePage() {
       const refetchSucceeded = !refreshed.isError && !refreshed.error && Boolean(refreshed.data);
       if (refetchSucceeded && refreshed.data) {
         const snapshotBeforeFailure = preFailureDestinationStateRef.current;
-        applyVerifiedFreshDestinations(
-          refreshed.data,
-          snapshotBeforeFailure?.explicitStaleIds ?? [],
-          snapshotBeforeFailure?.selections ?? draftExtras,
-        );
-        setAnnouncement("Loaded updated storage connection details.");
+        if (snapshotBeforeFailure?.discardAllOnRetry) {
+          preFailureDestinationStateRef.current = null;
+          setEditorDraft(buildCleanDraftFromServer(refreshed.data));
+          setEditingId(null);
+          setSaveError(null);
+          setSaveNotice(null);
+          setShowValidationSaveBanner(false);
+          setChangedWhileEditingIds([]);
+          setStaleUnverifiedIds([]);
+          setDestinationRefetchFailed(false);
+          setAnnouncement("Loaded updated storage connection details.");
+        } else {
+          applyVerifiedFreshDestinations(
+            refreshed.data,
+            snapshotBeforeFailure?.explicitStaleIds ?? [],
+            snapshotBeforeFailure?.selections ?? draftExtras,
+          );
+          setAnnouncement("Loaded updated storage connection details.");
+        }
       }
     } finally {
       setRetryingDestinations(false);

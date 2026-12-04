@@ -907,6 +907,87 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     );
   });
 
+  it("does not restore discarded unsaved extra ticks when Discard changes is confirmed during failed refresh", async () => {
+    const ctx = setupDefaultHandlers();
+    // Saved server baseline has Phase Review Drive approved, Zeus Archive Library NOT selected.
+    ctx.setTemplate(
+      defaultGetView({
+        extraConnectionPublicIds: [CONN_PHASE_ID],
+      }),
+    );
+    const user = userEvent.setup();
+    renderOrderFoldersPage();
+
+    await screen.findByRole("list", { name: "Default folders" });
+
+    const phaseCheckbox = screen.getByRole("checkbox", {
+      name: /Create default folders for every order on Phase Review Drive/,
+    });
+    const extraCheckbox = screen.getByRole("checkbox", {
+      name: /Create default folders for every order on Zeus Archive Library/,
+    });
+    expect(phaseCheckbox).toBeChecked();
+    expect(extraCheckbox).not.toBeChecked();
+
+    // Admin adds an unsaved folder AND ticks Zeus Archive Library (unsaved extra selection).
+    await user.click(screen.getByRole("button", { name: "Add folder" }));
+    await user.type(screen.getByLabelText(/^Folder name/), "Discard Me");
+    await user.click(screen.getByRole("button", { name: /Done editing/ }));
+    await user.click(extraCheckbox);
+    expect(extraCheckbox).toBeChecked();
+
+    // Save rejects with ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED and get refetch fails.
+    handlers["storage.orderFolderTemplate.get"] = () => {
+      throw new Error("Network unavailable");
+    };
+    handlers["storage.orderFolderTemplate.save"] = () => {
+      throw makeSafeError(
+        "An order folder destination changed.",
+        "ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED",
+        undefined,
+        "CONFLICT",
+      );
+    };
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+
+    // Admin confirms Discard changes while failed-refresh block is active.
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    const discardDialog = await screen.findByRole("alertdialog", {
+      name: "Discard unsaved changes?",
+    });
+    await user.click(within(discardDialog).getByRole("button", { name: "Discard changes" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Rename Discard Me" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+
+    // Restore get: Zeus Archive Library still has unchanged destinationVersion 7,
+    // while saved baseline still has only Phase Review Drive.
+    handlers["storage.orderFolderTemplate.get"] = () => ctx.getTemplate();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(phaseCheckbox).toBeEnabled();
+      expect(extraCheckbox).toBeEnabled();
+    });
+
+    // Only the saved baseline (Phase Review Drive) survives; discarded unsaved Zeus Archive Library stays unticked!
+    expect(phaseCheckbox).toBeChecked();
+    expect(extraCheckbox).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Rename Discard Me" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save changes" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
+    expect(screen.getByRole("button", { name: "Discard changes" })).toBeDisabled();
+  });
+
   it("shows 'No changes to save.' on changed:false and renders masked conflict / server validation errors once (S2)", async () => {
     setupDefaultHandlers();
     const user = userEvent.setup();
