@@ -447,6 +447,12 @@ export interface OnboardingIssue {
   message: string;
 }
 
+export function countCustomerVisibleSteps(
+  definition: Pick<OnboardingDraftDefinition, "steps"> | Pick<OnboardingDefinition, "steps">,
+): number {
+  return definition.steps.filter((step) => isCustomerVisibleStep(step)).length;
+}
+
 /** Pure structural + rule validation over a draft definition (cross-module policy/action checks are appended by the server). */
 export function validateOnboardingDraft(definition: OnboardingDraftDefinition): OnboardingIssue[] {
   const issues: OnboardingIssue[] = [];

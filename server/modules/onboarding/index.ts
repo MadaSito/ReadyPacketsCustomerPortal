@@ -32,12 +32,15 @@ import {
 } from "../../../shared/onboardingWizard.js";
 import { users } from "../identity/schema.js";
 import type { OnboardingPort } from "../identity/transitions.js";
+import { createOnboardingAdminService } from "./admin.js";
+import { registerOnboardingAutomationTriggers } from "./automationTriggers.js";
 import {
   onboardingProgress,
   onboardingWizard,
   onboardingWizardDraft,
   onboardingWizardVersions,
 } from "./schema.js";
+import { createOnboardingTrashParticipant } from "./trash.js";
 
 export interface OnboardingAdminService {
   get(principal: SessionPrincipal): Promise<OnboardingAdminGetResult>;
@@ -325,17 +328,9 @@ export function createOnboardingModule(deps: ModuleDeps): OnboardingModule {
     };
   }
 
-  const admin: OnboardingAdminService = {
-    get: async () => notImplementedYet("admin.get"),
-    saveDraft: async () => notImplementedYet("admin.saveDraft"),
-    resetDraft: async () => notImplementedYet("admin.resetDraft"),
-    publish: async () => notImplementedYet("admin.publish"),
-    setEnabled: async () => notImplementedYet("admin.setEnabled"),
-    listVersions: async () => notImplementedYet("admin.listVersions"),
-    getVersion: async () => notImplementedYet("admin.getVersion"),
-    preview: async () => notImplementedYet("admin.preview"),
-    policyOptions: async () => notImplementedYet("admin.policyOptions"),
-  };
+  const admin: OnboardingAdminService = createOnboardingAdminService(deps);
+  const trashParticipant = createOnboardingTrashParticipant(deps);
+  let trashRegistered = false;
 
   const runner: OnboardingRunnerService = {
     state: async () => notImplementedYet("runner.state"),
@@ -352,6 +347,11 @@ export function createOnboardingModule(deps: ModuleDeps): OnboardingModule {
     admin,
     runner,
     init() {
+      registerOnboardingAutomationTriggers();
+      if (!trashRegistered && deps.services.trash?.register) {
+        deps.services.trash.register(trashParticipant);
+        trashRegistered = true;
+      }
       if (deps.config.onboardingDisabled) {
         deps.logger.warn("onboarding: ONBOARDING_DISABLED=1 break-glass active; welcome wizard gate bypassed");
       }
