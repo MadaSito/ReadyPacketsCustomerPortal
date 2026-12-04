@@ -63,7 +63,10 @@ describe("increment 12 D7: runner screens", () => {
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
     expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Please try again.");
-    expect(screen.queryAllByRole("link").filter((a) => a.getAttribute("href")?.startsWith("https://example.test"))).toHaveLength(0);
+    const linkHosts = screen
+      .queryAllByRole("link")
+      .map((a) => new URL(a.getAttribute("href") ?? "/", "https://portal.invalid").hostname);
+    expect(linkHosts).not.toContain("example.test");
   });
 
   it("blocked screen: plain words and Sign out", async () => {

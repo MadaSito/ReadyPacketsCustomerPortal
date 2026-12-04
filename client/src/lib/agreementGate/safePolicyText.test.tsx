@@ -66,4 +66,26 @@ describe("link allow-list", () => {
       "/policies",
     ]);
   });
+
+  it("needs the scheme spelled out in lower case as well as a parsed allowed scheme", () => {
+    render(
+      <SafePolicyText
+        format="safe_markdown"
+        bodyText={[
+          "[mail](mailto:support@example.com)",
+          "[plain](http://example.com/a)",
+          "[upper](HTTPS://example.com/a)",
+          "[one-slash](https:/example.com/a)",
+          "[no-slash](https:example.com/a)",
+          "[upper-script](JAVASCRIPT:alert(1))",
+          "[vb](vbscript:msgbox(1))",
+        ].join("\n\n")}
+      />,
+    );
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "mailto:support@example.com",
+      "http://example.com/a",
+    ]);
+    expect(screen.getByText("upper")).toBeInTheDocument();
+  });
 });

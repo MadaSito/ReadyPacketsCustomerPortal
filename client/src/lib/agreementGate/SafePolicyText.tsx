@@ -10,17 +10,29 @@ import { splitPipeRow } from "../pipeTable";
 
 export type SafePolicyContentFormat = "plain_text" | "safe_markdown";
 
-function isSafeLinkHref(href: string): boolean {
+/**
+ * Returns the link target when it is safe to put in an `href`, otherwise `null`.
+ *
+ * Two independent checks must both pass for absolute links: the URL parser must report an allowed
+ * scheme, and the text itself must begin with that scheme written in lower case. The second check
+ * refuses spellings a browser would still accept (`HTTPS:`, `https:/host`) and keeps the decision
+ * next to the value that is rendered.
+ */
+function safeLinkHref(href: string): string | null {
   const trimmed = href.trim();
-  if (!trimmed) return false;
+  if (!trimmed) return null;
   // Same-origin paths only. Browsers read "/\\" like "//", so both forms are refused.
-  if (trimmed.startsWith("/")) return !/^\/[/\\]/u.test(trimmed);
+  if (trimmed.startsWith("/")) return /^\/[/\\]/u.test(trimmed) ? null : trimmed;
+  let protocol: string;
   try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:";
+    protocol = new URL(trimmed).protocol;
   } catch {
-    return false;
+    return null;
   }
+  if (protocol === "https:" && trimmed.startsWith("https://")) return trimmed;
+  if (protocol === "http:" && trimmed.startsWith("http://")) return trimmed;
+  if (protocol === "mailto:" && trimmed.startsWith("mailto:")) return trimmed;
+  return null;
 }
 
 function renderInlineSafe(text: string): ReactNode[] {
@@ -51,12 +63,13 @@ function renderInlineSafe(text: string): ReactNode[] {
       const closeBracket = token.indexOf("](");
       const label = closeBracket > 1 ? token.slice(1, closeBracket) : token;
       const href = closeBracket > 1 ? token.slice(closeBracket + 2, -1) : "";
-      if (isSafeLinkHref(href)) {
-        const external = !href.startsWith("/");
+      const safeHref = safeLinkHref(href);
+      if (safeHref !== null) {
+        const external = !safeHref.startsWith("/");
         nodes.push(
           <a
             key={`a-${key++}`}
-            href={href}
+            href={safeHref}
             {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
             className="font-medium text-action underline underline-offset-2"
           >
