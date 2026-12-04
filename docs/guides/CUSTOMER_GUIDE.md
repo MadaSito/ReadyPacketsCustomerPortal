@@ -239,18 +239,21 @@ These flows have not yet been checked in real browsers or on physical devices.
 
 ## What's new (increment 12): the welcome screens
 
-<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md; PENDING-OWNER ui_foundation_engineer: final customer wording. -->
+<!-- platform_engineer; customer wording from ui_foundation_engineer (d6b8058, eb80049) and compliance_engineer (2649b64). -->
 
-The first time you sign in, we may show you a few welcome screens before you reach the portal.
+The first time you sign in, we may show you a few welcome screens before you reach the portal. The top of each screen shows the title, for example "Welcome to ReadyPackets", and "Step n of m".
 
-- **What they can include:**
-  - short information screens;
-  - setting up two-step verification, if you have not done it yet: scan the QR code, enter the code, then save your recovery codes;
-  - our policies to read and accept, such as the terms of service or the refund policy.
-- **Moving through them.** The top of each screen shows "Step n of m". Use **Back** to return to an information screen. You can **Sign out** at any time, and you will continue where you stopped next time.
-- **Accepting a policy.** Read the text, then tick the box or type your full name, as the screen asks, and choose **Accept**.
-- **If you decline a policy,** we ask you to confirm first and tell you what happens next. Usually you are signed out on that device. Sign in again whenever you are ready to accept, and you will continue from that policy.
-- **If a screen says "We can't finish your setup right now",** our team has been told. Sign out and try again later, or contact support.
+- **Information screens.** Read them and choose **Continue**. **Back** is offered where you can go back.
+- **Set up two-step verification.** If you have not set it up yet, scan the QR code with your authenticator app, enter the code, then save your recovery codes. It takes about two minutes.
+- **Please read and accept.** Read the policy to the "End of policy" marker. Then tick "I have read and agree to <policy> (version <n>)." and choose **Accept and continue**. If the screen asks you to type your full name to sign, enter your name as it is shown on your account.
+- **If you decline a policy,** we ask you to confirm first:
+  - **"Decline and sign out?"** If you choose **Decline and sign out**, you are signed out, and the page explains how to come back. Sign in again whenever you are ready and accept the policy to finish.
+  - **"Decline this policy?"** You stay on the policy, but you can't continue until you accept it. You can accept at any time.
+  - In both cases, **Go back to the policy** closes the question without declining.
+- **If something changed while you were reading,** we tell you. For example: "This policy was just updated. Please read the new version."
+- **"We can't finish your setup right now".** Something your setup needs is not available at the moment. Sign out and try again later. If this keeps happening, contact support.
+- **When you finish,** you see "You're all set". Choose **Go to the portal**.
+- **Sign out** is always available. Next time, you continue where you stopped.
 
 ## What's new (increment 10)
 

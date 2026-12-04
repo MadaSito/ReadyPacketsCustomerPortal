@@ -612,7 +612,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Welcome wizard
 
-<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md (increment 12). PENDING-OWNER: recovery_ops_engineer (builder labels), ui_foundation_engineer (customer screens), compliance_engineer (policy labels), engagement_engineer (automation labels), identity_engineer (break-glass), integrations_engineer (issue codes, alert title). -->
+<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md (increment 12). PENDING-OWNER: recovery_ops_engineer (builder labels), compliance_engineer (policy labels), engagement_engineer (automation labels), identity_engineer (break-glass), integrations_engineer (issue codes, alert title). -->
 
 The welcome wizard is a short series of screens that customers go through the first time they sign in, before they reach the portal. You build it yourself, starting from a blank canvas. It can show information slides, set up two-step verification (MFA), ask customers to accept your policies, such as the terms of service or refund policy, or an acceptance you write yourself, and run actions from the automation centre in the background. You can also choose to end the customer's session if they decline a policy.
 
@@ -722,8 +722,8 @@ Progress also survives signing out, so a customer resumes where they stopped.
 
 Before declining, the customer is asked to confirm, and told the consequence in plain words. Each policy step chooses what happens next:
 
-- **End the session** (the default). The decline is recorded, and the customer is signed out on that device and sees a short page saying how to come back. Their other devices are not signed out, but they are still held at the wizard. At the next sign-in, the wizard resumes at the declined policy, and they can accept it then.
-- **Stay.** The decline is recorded, and the customer stays on the policy screen and cannot continue until they accept.
+- **End the session** (the default). The customer confirms in "Decline and sign out?". The decline is recorded, and the customer is signed out on that device. They then see **You were signed out**: "You declined a policy that is needed to use the portal, so we signed you out. To come back, sign in again and accept the policy to finish setting up your account." Their other devices are not signed out, but they are still held at the wizard. At the next sign-in, the wizard resumes at the declined policy, and they can accept it then.
+- **Stay.** The customer confirms in "Decline this policy?". The decline is recorded, and the customer stays on the policy screen with "You declined this policy. You can't continue until you accept it. You can accept at any time."
 
 Each decline is recorded once per customer, policy version and wizard version. You can see declines in the audit centre under `policy.declined` and `onboarding.declined`.
 
@@ -731,7 +731,13 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 ### What customers see
 
-- **Layout.** Each screen fills the page, shows the wizard title and "Step n of m", and offers **Sign out** at all times.
+- **Layout.** Each screen fills the page, shows the wizard title (default "Welcome to ReadyPackets") and "Step n of m", and offers **Sign out** at all times.
+- **Screens.**
+  - Slides have **Continue**.
+  - The MFA step is "Set up two-step verification".
+  - Policy and custom acceptance screens are "Please read and accept", with "I have read and agree to <title> (version <n>)." and **Accept and continue** or **Decline**. A typed name is asked as "Type your full name to sign".
+  - The last screen is "You're all set", with **Go to the portal**.
+- **Changes while the customer is in the wizard.** If you publish while a customer is in the wizard, or a policy changes, they see a short note such as "Your setup was updated. You are now on the latest version." or "This policy was just updated. Please read the new version."
 - **Back.** It is offered only onto an information slide.
 - **Accessibility.** The screens work from 320 px wide, in light and dark themes, and with reduced motion, and they are designed and tested against WCAG 2.2 AA.
 - **No analytics.** PostHog and Microsoft Clarity never load on the wizard pages.
@@ -739,7 +745,7 @@ A customer who closes the browser without choosing stays held at the wizard. The
 ### Avoiding lock-outs
 
 - **Staff and administrators** are never asked. You can always sign in and switch the wizard off.
-- **No acceptance is ever skipped.** If a policy the wizard uses becomes unavailable while the wizard is on, customers who reach that step see "We can't finish your setup right now", with **Sign out**. One alert is raised on `/admin/alerts` (source `onboarding`). Fix the policy, or switch the wizard off.
+- **No acceptance is ever skipped.** If a policy the wizard uses becomes unavailable while the wizard is on, customers who reach that step see "We can't finish your setup right now", told to sign out and try again later, with **Sign out**. One alert is raised on `/admin/alerts` (source `onboarding`). Fix the policy, or switch the wizard off.
 - **A policy in use cannot be retired.** The Policy Centre refuses to retire, or make staff-only, a policy that the enabled, published wizard uses (`POLICY_IN_USE_BY_WELCOME_WIZARD`). First publish a wizard version without it, or switch the wizard off. A policy used only by the draft, or by a wizard that is off, can be retired. Its page then shows "Used by the welcome wizard".
 - **Check before you turn it on.** Use **Preview**, and walk through the wizard yourself with a synthetic customer account.
 - **Server operators.** If no administrator can fix the wizard in the portal, the host setting `ONBOARDING_DISABLED=1` lets customers past the wizard step. Every other sign-in step still applies, and nothing is recorded or lost. Remove the setting once the wizard is fixed. See [BREAK_GLASS.md](../operations/BREAK_GLASS.md#temporarily-let-customers-past-the-welcome-wizard).
