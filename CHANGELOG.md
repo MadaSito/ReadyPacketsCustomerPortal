@@ -7,7 +7,7 @@ procedure.
 
 ## Increment 13
 
-Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/session-logs/2026-12-04-session-03.md) and the [contract](docs/engineering/INCREMENT_13_CONTRACT.md).
+Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/session-logs/2026-12-04-session-03.md) and the [contract](docs/engineering/INCREMENT_13_CONTRACT.md), with amendments A1 and A2 (security design review).
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final labels, codes and commits; verification wording is left for the lead. -->
 - **Database migration** `0013_increment_13`, additive only. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-13-and-migration-0013).
 - **Nothing changes on upgrade.** The default folder list starts empty, so no folder is created because of the upgrade.
@@ -17,12 +17,13 @@ Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/se
 ### Added
 
 - **Default order folders** under **Integrations → Order folders** (`/admin/storage/order-folders`, `storage.manage`). Administrators build a list of folders and subfolders (up to 4 levels and 60 folders) that is created in SharePoint or OneDrive for every order, next to the workflow's phase folders.
-  - **Tree editor** with **Add folder**, **Add subfolder**, **Rename**, **Move up**, **Move down** and **Remove**, plus **Add several at once** (one path per line, such as `Stage One/Notes`). Saving needs step-up, and each save is kept as a version.
-  - **Where folders are created.** Connections that receive order files or phase files are always included. Up to 5 other SharePoint or OneDrive connections can be ticked to receive the folders only.
-  - **Existing orders.** **Create folders for existing orders** (open or all orders, step-up) queues folder creation in the background, at most 60 orders a minute, with progress and **Cancel**.
+  - **Tree editor** with **Add folder**, **Add subfolder**, **Rename**, **Move up**, **Move down** and **Remove**, plus **Add several at once** (one path per line, such as `Stage One/Notes`). Saving needs step-up, and each changed save is kept as a version.
+  - **Where folders are created.** Connections assigned to order files are included for every order; phase connections for the orders whose phase selects them. Up to 5 SharePoint or OneDrive connections can be ticked to receive the folders only (never files). Ticking is an approval of the connection as it is set up; after it is moved to another location it must be approved again.
+  - **`{order_ref}` required.** Default folders are created only when the workflow's storage folder has `{order_ref}` before `{phase}`; ticked connections get nothing for workflows without it.
+  - **Existing orders.** **Create folders for existing orders** (open or all orders, step-up) queues folder creation in the background for the orders that exist at the start, at most 12 a minute, pausing by itself while Microsoft 365 is busy. Saving the folder list during a run ends it (start again). **Cancel** needs no step-up; folders already queued are still created.
   - **Folders your workflows create.** A read-only list of each published workflow's phase Document and Audio folders, to keep names consistent.
-- **Order page.** **Show folders** lists every folder the portal creates for the order at each destination; the route "Order folders only"; a plain sentence when a workflow's storage folder has no order folder and the default folders were skipped.
-- **Audit.** `storage.order_folder_template.updated` and `storage.order_folders.bulk_requested|bulk_completed|bulk_canceled|bulk_failed`, with counts only and no folder names.
+- **Order page.** **Planned folders** (administrators with `storage.manage` only) lists the folders the portal plans for the order at each destination; the route "Order folders only"; a plain sentence when a workflow's storage folder has no order folder and the default folders were skipped.
+- **Audit.** `storage.order_folder_template.updated` and `storage.order_folders.bulk_requested|bulk_completed|bulk_canceled|bulk_failed`, with counts only. No folder names in audit, logs, alerts or jobs; name fields are masked for PostHog and Clarity.
 
 ### Unchanged
 

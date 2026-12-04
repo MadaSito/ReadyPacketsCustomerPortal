@@ -390,12 +390,14 @@ Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessi
 | --- | --- | --- | --- |
 | D1 | Folder template rules and outline parser (`shared/orderFolderTemplate.ts`) | orders_engineer | in progress |
 | D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders_engineer | in progress |
-| D3 | Template store, extra destinations, folder list per destination, audit; migration 0013 | portable_ops_engineer | in progress |
+| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | in progress |
 | D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | in progress |
-| D5 | Admin page `/admin/storage/order-folders`; order page **Show folders** | recovery_ops_engineer, ui_foundation_engineer | in progress |
+| D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | in progress |
 | D6 | Read-only list of the folders workflows create | orders_engineer | in progress |
 | D7 | Not in scope: per-workflow templates, tokens in names, moving files, deleting or renaming in Microsoft 365, Dropbox and Google Drive, restoring an earlier template from the page | — | not planned |
 | Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform_engineer | drafted from the contract |
+
+Contract amended: A1 (`5893999`, storage rulings), A2 (`e43cb6e`, security design review) and A3 (`a432c17`, clarifications): `{order_ref}` is required for default folders; extra destinations are approvals that need re-approval after a connection is moved; a run ends when the default folders are saved during it; **Cancel** leaves queued folders to finish and needs no step-up; runs pause while Microsoft 365 is busy (at most 12 orders a minute); **Planned folders** is shown to `storage.manage` only; a top-level `Forms` folder is skipped. Go-live rows `FTP-01` to `FTP-16`.
 
 Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
 

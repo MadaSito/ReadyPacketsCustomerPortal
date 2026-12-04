@@ -792,12 +792,12 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 ## Default order folders
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (030f233). PENDING-OWNER: recovery_ops_engineer (page labels and messages), portable_ops_engineer (reason codes, audit names, commits), ui_foundation_engineer (order page labels), orders_engineer (name rules). -->
+<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (030f233, amendments A1 5893999, A2 e43cb6e, A3 a432c17; codes from portable_ops_engineer). PENDING-OWNER: recovery_ops_engineer (page labels and messages), portable_ops_engineer (reason codes, audit names, commits), ui_foundation_engineer (order page labels), orders_engineer (name rules). -->
 
 You can choose a set of folders, with subfolders, that ReadyPackets creates in SharePoint or OneDrive for every order. For example, you can give each order a `Stage One` folder with `Notes`, `Drafts`, `Final` and `Review` inside it. These default folders are created alongside the folders your workflows already create for each phase.
 
 - **Where.** **Integrations → Order folders** (`/admin/storage/order-folders`), just below **Storage connections**.
-- **Who.** Administrators with `storage.manage`. Saving the folders and creating folders for existing orders each ask you to verify it's you.
+- **Who.** Administrators with `storage.manage`. Saving the folders and starting folder creation for existing orders each ask you to verify it's you.
 - **After the upgrade** the list is empty, so nothing changes until you add folders and save.
 
 ### Default folders
@@ -820,15 +820,20 @@ This is where you build the folder list. It starts with "No default folders yet"
   ```
 
   This creates `Stage One` and `Stage Two`, each with its subfolders. If a line has a problem, the box lists it with its line number, and nothing is added until every line is fixed. You can enter up to 200 lines.
-- **Save** keeps your changes (it asks you to verify it's you). **Discard changes** puts the list back as it was saved. If you leave the page with unsaved changes, you are warned first.
+- **Save** keeps your changes (it asks you to verify it's you). If someone else saved in the meantime, you are asked to reload (`ORDER_FOLDER_TEMPLATE_CHANGED`); a list with problems is refused (`ORDER_FOLDER_TEMPLATE_INVALID`), and so is a ticked connection that no longer qualifies (`ORDER_FOLDER_TEMPLATE_DESTINATION_INVALID`). Each save is kept as a new version; saving a list that has not changed creates no new version. **Discard changes** puts the list back as it was saved. If you leave the page with unsaved changes, you are warned first.
 - The page shows how many folders you have, as "n of 60 folders".
 
 **Rules for folder names.** Problems are shown next to the folder as you type.
 - **Size.** Up to 80 characters.
-- **Not allowed:** a name that is empty, starts or ends with a space, or ends with a full stop; any of the characters `/ \ % # : " < > ? * | { }`; and names that Windows or SharePoint reserve, such as `CON` or `desktop.ini`.
+- **Not allowed:**
+  - a name that is empty, `.` or `..`, starts or ends with a space, or ends with a full stop;
+  - any of the characters `/ \ % # : " < > ? * | { }`, and invisible or control characters;
+  - names that Windows or SharePoint reserve, in any case: device names such as `CON` or `LPT1` (also with an extension, such as `con.txt`), `.lock`, `desktop.ini`, a name starting with `~$`, and any name containing `_vti_`.
 - **No repeats.** Two folders in the same place cannot have the same name, even with different upper or lower case, because SharePoint treats `Notes` and `notes` as the same folder.
 - **Depth and number.** At most 4 levels (a folder, its subfolder, and two more levels), and at most 60 folders in total.
 - **Plain names only.** Order details such as `{order_ref}` cannot be used in these names.
+- **Long paths.** Keep names short. If the connection's root folder plus a folder's full path inside the order would be longer than 320 characters, that folder is skipped and counted on the order page. This is the portal's own cautious limit: Microsoft 365 also counts the site and library name, which the portal does not know, so a shorter path can still be refused. When Microsoft 365 refuses a path as too long, the destination shows **Could not create** with `PROVIDER_PATH_TOO_LONG`, and it is not retried by itself. Shorten the names or the connection's root folder, then choose **Create folders now**.
+- **`Forms` at the top.** A default folder named `Forms` (in any case) at the top level is skipped, because SharePoint libraries use that name for themselves.
 
 **Removing a folder.** The page always says: "Removing a folder here does not delete anything in Microsoft 365. Folders already created stay where they are." Removing a folder only stops it being created for orders from then on. To get rid of a folder that already exists, delete it in SharePoint yourself.
 
@@ -836,13 +841,22 @@ This is where you build the folder list. It starts with "No default folders yet"
 
 This lists your SharePoint and OneDrive connections.
 
-- **Always included.** Connections that already receive order files, or that a phase of a workflow sends files to. They are marked as always included.
-- **Optional.** Any other SharePoint or OneDrive connection has a checkbox. Tick it to create the order folders there as well, even though no files are copied to it. You can tick up to 5. A connection that is later disabled or removed is simply left out.
+- **Connections assigned to order files** are included for every order.
+- **Connections a workflow phase sends files to** are included for the orders whose workflow phase selects them.
+- **Other connections.** You can tick up to 5 SharePoint or OneDrive connections, including phase connections, to create the order folders there for every order. Ticking and saving approves that connection exactly as it is set up now.
+  - It must pass the same checks as a connection assigned to order files: enabled, SharePoint or OneDrive, and ready for order files.
+  - **Folders only.** A ticked connection only gets folders. No file is ever copied to it because of this.
+  - **Approve again after a change.** If someone later points the connection at another site, library or folder, it stops receiving folders and the page marks it as needing approval again. Tick it and save to approve it at its new place. Folder creation that was already waiting never writes to the old or the new place in the meantime.
+  - **Untick to stop.** Untick it and save to stop folder creation there. Folder creation already waiting for it stops too; nothing more is written there on the strength of the old approval.
+  - A connection that is disabled or removed is simply left out.
 - **Nothing selected.** If no connection would receive the folders, a warning says so, with a link to **Storage connections**.
 
-**Inside each order's folder.** The default folders are created inside each order's own folder, for example `customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes`. For phase file sync destinations they go inside the order's folder there, next to the phase folders.
+**Inside each order's folder.** The default folders are created inside each order's own folder, for example `customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes`. On phase file sync connections they go inside the order's folder there, next to the phase folders.
 
-If a workflow's **Default storage folder** has no `{order_ref}` before `{phase}`, ReadyPackets cannot tell which folder belongs to the order. The default folders are then skipped for orders on that workflow, on connections that receive order files, and the order page says so. Use the safe pattern `customers/{customer_ref}/orders/{order_ref}/{phase}`.
+**Keep `{order_ref}` in the workflow's storage folder.** The order's own folder is found from the workflow's **Default storage folder**: the part before `{phase}`, which must contain `{order_ref}`. `{order_name}` is not enough, because names can repeat. Use the safe pattern `customers/{customer_ref}/orders/{order_ref}/{phase}`. The order reference must also fit in a folder name unchanged; if it would be shortened or altered, it counts as missing. If a workflow's storage folder has no `{order_ref}` there:
+- **Connections assigned to order files** get no default folders for orders on that workflow. Their phase folders are created as before.
+- **Ticked connections** get nothing at all for those orders, so a newly approved library never receives folders that several orders would share.
+- The order page says so in a plain sentence.
 
 ### Existing orders
 
@@ -850,16 +864,20 @@ Saving the folder list does not touch existing orders by itself. They get the ne
 
 1. Choose **Open orders** (orders not yet finished) or **All orders**. The page shows how many orders each choice includes.
 2. Confirm, and verify it's you.
-3. The page shows the progress: how many orders were checked and how many were queued. You can **Cancel** at any time; orders already queued still get their folders.
+3. The page shows the progress: how many orders were checked and how many were queued for folder creation.
 
+- **Which orders.** The orders that exist when you start. Orders created afterwards get their folders the usual way. Orders in the trash are left out. Each order is queued at most once per run.
 - **Save first.** The button is unavailable while you have unsaved changes.
-- **Steady pace.** Orders whose folders are already up to date are passed over without contacting Microsoft 365. The others are sent at most 60 a minute, so a large run can take a while. Only one run can happen at a time.
-- **Orders in the trash** are left out.
-- **Changing the list during a run.** You can save the folder list while a run is in progress. Orders the run had already checked may then need another run to get the change; the page tells you so.
+- **Changing the list during a run.** You can always save the folder list, even during a run. The run then stops, and the page says the default folders changed and asks you to start again.
+- **Cancel** stops the run from queuing more orders. It does not ask you to verify it's you. Orders already queued still get their folders.
+- **Steady pace.** Orders whose folders are already up to date are passed over without contacting Microsoft 365. The others are queued at most 12 a minute. When Microsoft 365 is busy and many orders are still waiting, the run pauses by itself and carries on a minute later. A large run can take hours.
+- **If it stops.** A run that makes no progress for 6 hours ends as failed (`BULK_STALLED`). An unexpected error ends it as failed (`ORDER_FOLDERS_BULK_FAILED`). Check the connection and the alerts, then start again.
+- **One run at a time.** Starting a second run while one is in progress is refused (`ORDER_FOLDERS_BULK_RUNNING`). A run ended by **Cancel** shows `ORDER_FOLDERS_BULK_CANCELED`; one ended by saving the list shows `TEMPLATE_CHANGED`.
+- **Pace on a standard install.** The portal runs one background worker, which handles at most two jobs at once. That keeps the load on Microsoft 365 low; it is also why a large run takes time.
 
 ### Folders your workflows create
 
-This read-only list shows, for each published workflow and phase, the phase's **Document folder** and **Audio folder**. Use it to keep names consistent.
+This read-only list shows, for each published workflow and phase, the phase's **Document folder** and **Audio folder**. Use it to keep names consistent. It needs `storage.manage` and access to the workflow designer.
 
 - **Matching names.** If a default folder has the same name and place as a phase folder, for example `intake/Docs`, it is the same folder. It is created once, and files copied for that phase land in it.
 - **Different names.** A default folder with a different name is a separate, empty folder. Files never go into default folders by themselves: they still go where the phase's folder settings send them.
@@ -867,18 +885,23 @@ This read-only list shows, for each published workflow and phase, the phase's **
 
 ### On the order page
 
-The order's **Folders in Microsoft 365** section (on the **SharePoint sync** or **File sync** tab) now has **Show folders** for each destination. It lists every folder the portal creates for that order there. A connection ticked under **Where folders are created** shows the route "Order folders only". If the default folders were skipped because the workflow's storage folder has no order folder, the section says so in a plain sentence.
+The order's **Folders in Microsoft 365** section (on the **SharePoint sync** or **File sync** tab) gains:
+- **Planned folders** for each destination, for administrators with `storage.manage`. It lists the folders the portal plans for that order there, inside the connection's root folder. It shows what is planned, not a check that each folder exists. Other staff do not see this list.
+- the route "Order folders only" for a connection ticked under **Where folders are created**;
+- a plain sentence when the workflow's storage folder has no `{order_ref}` and the default folders were skipped.
 
 ### What is never done
 
 - **Nothing is deleted, renamed or moved in Microsoft 365.** Removing or renaming a folder in the list does not change folders that already exist. A renamed folder is created with its new name next time, and the old one stays.
+- **Something else in the way.** If a file or a shortcut already has a folder's name in SharePoint, that folder is not created, and the destination shows a reason. Nothing is renamed or followed.
 - **Files are not moved** into the default folders.
 - **Dropbox and Google Drive** are not covered.
 - **Earlier versions of the list** are kept, but cannot yet be restored from the page.
 
 ### Records
 
-- **Audit centre** (category **integration**): `storage.order_folder_template.updated` when the list is saved, with counts only (version, folders, added, removed, extra destinations); `storage.order_folders.bulk_requested`, then `bulk_completed`, `bulk_canceled` or `bulk_failed`, with how many orders were checked and queued. Folder names are never written to the audit log, logs or alerts.
+- **Audit centre** (category **integration**): `storage.order_folder_template.updated` when the list is saved, with counts only (version, folders, added, removed, extra destinations); `storage.order_folders.bulk_requested`, with the scope and how many orders were eligible, then `bulk_completed`, `bulk_canceled` or `bulk_failed`, with how many orders were checked and queued.
+- **No folder names** are written to the audit log, the logs, alerts or background jobs; only fixed codes and counts. Folder name fields on the page are hidden from PostHog and Microsoft Clarity recordings.
 - Each order's folder creation is recorded as before (`storage.order_folders.attempted`, `completed`, `failed`).
 
 This feature was tested against a local stand-in for Microsoft Graph only. It has not been verified against a real Microsoft 365 tenant.
@@ -1511,7 +1534,7 @@ These features are off until you configure them, because they can lock people ou
 | Microsoft 365 file sync and receipts to Microsoft 365 (increment 07) | approve a destination; the phase selectors default to "Do not transfer" | File sync (`/admin/storage/file-sync`) and the phase editor |
 | Welcome wizard (increment 12) | off after the upgrade; `onboarding.manage`; publish and **Enabled** need step-up; automation steps need **Enable automations engine** | Operations → Welcome wizard (`/admin/onboarding`); see [Welcome wizard](#welcome-wizard) |
 | Order folders in Microsoft 365 (increment 11) | none needed; applies when an order has a SharePoint or OneDrive destination; **Create folders now** needs `files.manage` | Order page → **SharePoint sync** (or **File sync**) tab; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365) |
-| Default order folders (increment 13) | none needed; the list is empty until you save folders; saving and **Create folders for existing orders** need `storage.manage` and step-up | **Integrations → Order folders** (`/admin/storage/order-folders`); see [Default order folders](#default-order-folders) |
+| Default order folders (increment 13) | none needed; the list is empty until you save folders; saving and starting **Create folders for existing orders** need `storage.manage` and step-up | **Integrations → Order folders** (`/admin/storage/order-folders`); see [Default order folders](#default-order-folders) |
 | SAML single sign-on (increment 07) | protocol `saml`; an upgraded configuration starts in `portal` MFA mode | Single sign-on (`/admin/sso`) |
 | Waiting-order reminders (increment 07) | `orders.attention_alerts_enabled` (`orders.attention_alert_hours` 48) | Alerts (`/admin/alerts`) |
 

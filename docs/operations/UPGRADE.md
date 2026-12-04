@@ -198,9 +198,9 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 13 and migration `0013`
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md. PENDING-OWNER portable_ops_engineer: commit and statement count of migrations/0013_increment_13.sql. -->
+<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (with A1–A3). Statement count from portable_ops_engineer. PENDING-OWNER portable_ops_engineer: migration commit hash. -->
 
-`0013_increment_13` is additive only: two `CREATE TABLE` statements, with no change to existing tables and no backfill. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**; the database allows only one run in progress at a time). No default folder list is created. Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
+`0013_increment_13` is additive only: three statements, two `CREATE TABLE` and one `CREATE INDEX` on the existing folder ledger `storage_order_folder_sets` (used to check how much folder work is waiting). There is no backfill. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**; the database allows only one run in progress at a time). No default folder list is created. Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
 
 - **No manual step.** Upgrade as for increment 12: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand.
 - **Nothing changes on upgrade.** The default folder list starts empty and no extra connection is ticked, so every order's folder plan stays exactly the same. No folder job is queued because of the upgrade.
@@ -211,6 +211,7 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   4. Run the `FTP` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md).
 
   See [Default order folders](../guides/ADMIN_GUIDE.md#default-order-folders).
+- **One background worker.** The pace of **Create folders for existing orders** assumes the standard single worker (`readypackets-worker.service`, or one worker container). Do not run extra worker processes.
 - **Rollback.** If a **Create folders for existing orders** run is in progress, choose **Cancel** first. Folders already created in Microsoft 365 stay where they are after a rollback.
 
 ## Increment 12 and migration `0012`
