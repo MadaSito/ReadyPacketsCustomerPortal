@@ -612,7 +612,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Welcome wizard
 
-<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md (increment 12). Labels confirmed by compliance (2649b64, cc94238), identity (1f2e539), ui_foundation (d6b8058, eb80049), recovery_ops (a954756). PENDING-OWNER: engagement_engineer (automation labels), integrations_engineer (issue codes, alert title). -->
+<!-- platform_engineer, increment 12. Labels confirmed by compliance (2649b64, cc94238), identity (1f2e539), ui_foundation (d6b8058, eb80049), recovery_ops (a954756), engagement (7db6081, 8c67be0, d3aec7f), integrations (7f5eb3f, 2acbdc1). -->
 
 The welcome wizard is a short series of screens that customers go through the first time they sign in, before they reach the portal. You build it yourself, starting from a blank canvas. It can show information slides, set up two-step verification (MFA), ask customers to accept your policies, such as the terms of service or refund policy, or an acceptance you write yourself, and run actions from the automation centre in the background. You can also choose to end the customer's session if they decline a policy.
 
@@ -679,13 +679,14 @@ A wizard has at most 20 steps.
 
 An automation step runs actions from the automation centre for the customer, in the background. Nothing is sent while the customer waits.
 
-- **Actions you can use.** Those that work without an order and hold no secret:
-  - send an e-mail template;
-  - send an in-app notification;
-  - create a dashboard alert;
-  - create a support ticket;
-  - send to a saved webhook subscription.
-- **The customer as recipient.** The recipient "The customer" is the person going through the wizard.
+- **Actions you can use.** Choose them in **Add an action** ("Choose an action…"). They are the actions that work without an order and hold no secret:
+  - **Messaging: Send e-mail** (shown as **Messaging: Send e-mail template** when e-mail templates are set up);
+  - **Messaging: Send in-app notification**;
+  - **Operations: Create operational dashboard alert**;
+  - **Support: Create support ticket**;
+  - **Integrations: Enqueue workflow webhook**, to a saved webhook subscription only.
+- **The customer as recipient.** The recipient **The customer** is the person going through the wizard. **Administrators** and **All staff** are also offered.
+- **Preview actions** shows a dry run, "Dry-run preview (nothing is sent)", of what each action would do.
 - **Actions not offered:**
   - direct webhook calls, whose signing secret cannot be stored in a wizard;
   - the production pipeline webhooks, which need an order;
@@ -694,10 +695,10 @@ An automation step runs actions from the automation centre for the customer, in 
 - **Runs like other automations.** Each run appears in the automation centre's run history, with the usual rate limits. A rate limit never stops the customer.
 
 **The main switch.** Wizard actions run only while the automation centre's main switch, **Enable automations engine** (Settings → Automations), is on.
-- **When it is off,** the builder shows the banner **Automations are turned off for the portal**: "Wizard automation actions run only while the Automation Centre engine is switched on. Customers can still complete the wizard, and automation steps are recorded as skipped until you turn on Enable automations engine in Settings → Automations." It links to `/admin/automations`.
-- **The wizard still works.** Customers can still go through it. Their actions are skipped, and recorded as skipped because automations are off.
+- **When it is off,** the builder shows the banner **Automations are turned off for the portal**: "Wizard automation actions run only while the Automation Centre engine is switched on. Customers can still complete the wizard, and automation steps are recorded as skipped until you turn on Enable automations engine in Settings → Automations." It links to `/admin/automations`. Each automation step also shows **Automations are turned off**, saying the step "will be recorded as skipped (automations_disabled) until automations are turned back on", with **Open Automation Centre**.
+- **The wizard still works.** Customers can still go through it. Their actions are skipped, and recorded as skipped with the reason `automations_disabled`.
 
-**Rules that react to the wizard.** Ordinary automation-centre rules can use four new triggers: wizard started, step completed, wizard completed, and wizard declined. For example, a rule on the declined trigger can open a support ticket or alert staff. The triggers carry the wizard version, the step, the policy and version, and whether the session was ended. They never carry the policy text, MFA material or the typed name.
+**Rules that react to the wizard.** Ordinary automation-centre rules can use four new triggers: `onboarding.started`, `onboarding.step_completed`, `onboarding.completed` and `onboarding.declined`. For example, a rule on the declined trigger can open a support ticket or alert staff. The triggers carry the wizard version, the step, the policy and version, and whether the session was ended. They never carry the policy text, MFA material or the typed name.
 
 Ending a session is never an automation action. It happens as part of the decline itself.
 
@@ -707,11 +708,17 @@ Ending a session is never an automation action. It happens as part of the declin
 
 ### Publishing and "Ask again"
 
-**Publish** checks the draft. The problems are listed at each step, and you cannot publish until they are fixed:
-- at least one step the customer sees;
-- every policy still available;
-- every action valid;
-- the order rule above.
+**Save draft** and **Publish** check the draft. Problems are listed at each step, and you cannot publish until they are fixed. The messages include:
+- "Enter a welcome title." and "Enter a slide title.";
+- "Add at least one customer-visible step.";
+- "At most 20 steps may be added." and "At most 10 automation steps may be added.";
+- "Only one MFA setup step may be included." and "Only informational slides may appear before the MFA setup step.";
+- "Raw HTML is not allowed in welcome slides.", "Images and external embeds are not allowed in welcome slides." and "Slide links must use https:// URLs.";
+- "Remove empty highlight items or enter text.";
+- "Select a policy for this step." and "Selected policy is missing, retired, unpublished, or restricted to staff.";
+- "Add at least one action to this automation step."
+
+Two warnings do not stop you publishing: "This policy already appears in an earlier step." and "Automation Centre is currently turned off. Wizard automation steps will be skipped until it is turned on."
 
 **Publish** opens **Publish welcome wizard version**. Enter a **Change summary** (required, up to 280 characters), choose whether to tick **Ask customers who already finished to go through it again**, then **Publish version** and verify it's you. You then see **Welcome wizard published**: "Version {N} of "{title}" is published.", with **View versions** and **Done**. The Versions tab marks such a version **Ask again**.
 - **Unticked.** Customers who already completed an earlier version are not asked again. Only customers who have not completed the wizard see the new version.
@@ -754,7 +761,7 @@ A customer who closes the browser without choosing stays held at the wizard. The
 ### Avoiding lock-outs
 
 - **Staff and administrators** are never asked. You can always sign in and switch the wizard off.
-- **No acceptance is ever skipped.** If a policy the wizard uses becomes unavailable while the wizard is on, customers who reach that step see "We can't finish your setup right now", told to sign out and try again later, with **Sign out**. One alert is raised on `/admin/alerts` (source `onboarding`). Fix the policy, or switch the wizard off.
+- **No acceptance is ever skipped.** If a policy the wizard uses becomes unavailable while the wizard is on, customers who reach that step see "We can't finish your setup right now", told to sign out and try again later, with **Sign out**. One alert, "Welcome wizard blocked by unavailable policy", is raised on `/admin/alerts` (source `onboarding`, code `ONBOARDING_POLICY_UNAVAILABLE`) for each wizard version and policy. Fix the policy, or switch the wizard off.
 - **A policy in use cannot be retired.** A policy's page shows a **Used by the welcome wizard** box when the wizard uses it. It links to the welcome wizard page and lists the steps ("Steps: <labels>").
   - While the wizard is enabled and its published version uses the policy, **Retire policy**, clearing **Active**, or setting **Audience** to **Staff and admins** is refused (`POLICY_IN_USE_BY_WELCOME_WIZARD`): "This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff."
   - First publish a wizard version without it, or switch the wizard off.

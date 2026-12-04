@@ -198,9 +198,9 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 12 and migration `0012`
 
-<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md. PENDING-OWNER integrations_engineer: commit and tables of migrations/0012_increment_12.sql. -->
+<!-- platform_engineer, increment 12. Migration details from integrations_engineer (7f5eb3f). -->
 
-`0012_increment_12` is additive only. It adds the welcome wizard tables (`onboarding_wizard`, `onboarding_wizard_draft`, `onboarding_wizard_versions`, `onboarding_progress`) and the decline record `policy_declines`. It also adds `policy_documents.kind`, with the default `standard`, and widens `policy_acceptances.context` to include `onboarding`. Nothing is dropped or renamed. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`).
+`0012_increment_12` (at `7f5eb3f`, 18 SQL statements) is additive only. It adds the welcome wizard tables (`onboarding_wizard`, `onboarding_wizard_draft`, `onboarding_wizard_versions`, `onboarding_progress`) and the decline record `policy_declines`. It also adds `policy_documents.kind`, with the default `standard`, and widens `policy_acceptances.context` to include `onboarding`. Nothing is dropped or renamed. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`).
 
 - **No manual step.** Upgrade as for increment 11: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand.
 - **Nothing is enabled by the upgrade.**

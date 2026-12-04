@@ -400,8 +400,8 @@ The owner requested this on 2026-12-04 (prompt 41): order folders set in the wor
 
 ## Increment 12: welcome wizard
 
-The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_12_CONTRACT.md](../engineering/INCREMENT_12_CONTRACT.md), with D1–D8, the security design review rulings and the screen-owner rulings. Migration `0012_increment_12` is additive only. In progress on `feat/increment-12`.
-<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
+The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_12_CONTRACT.md](../engineering/INCREMENT_12_CONTRACT.md), with D1–D8, the security design review rulings and the screen-owner rulings. Migration `0012_increment_12` (`7f5eb3f`, 18 statements) is additive only. Built on `feat/increment-12`; not yet merged.
+<!-- platform_engineer; names confirmed by the owners' commits listed in STATUS.md. -->
 
 - **Module.** `server/modules/onboarding` (integrations_engineer), `services.onboarding`, `appRouter.onboarding`.
   - **Capability.** `onboarding.manage`, for admins only. Step-up is checked inside `admin.publish` and `admin.setEnabled`.
@@ -419,7 +419,8 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
 - **Runner** (`sessionProcedure`, `form_submission` rate limit). The procedures are `state` (read-only), `enter`, `advance`, `goBack` and `decline`.
   - **Writes.** They carry `{ wizardVersionPublicId, stepKey, expectedRowVersion }`, and `assertCurrentStepInTx` re-derives the step in the transaction.
   - **Lock order.** user row → wizard head → progress → policy rows.
-  - **Errors.** `ONBOARDING_VERSION_CHANGED`, `POLICY_VERSION_CHANGED` and `TRANSITION_STEP_NOT_AVAILABLE`.
+  - **Errors** (`server/modules/onboarding/API.md` §6). `STEP_UP_REQUIRED`, `TRANSITION_STEP_NOT_AVAILABLE` (FORBIDDEN); `ONBOARDING_DRAFT_INVALID`, `ONBOARDING_BACK_NOT_ALLOWED`, `POLICY_PROOF_REQUIRED` (VALIDATION); `ONBOARDING_NOT_PUBLISHED`, `ONBOARDING_PUBLISHED_VERSION_BROKEN`, `ONBOARDING_DRAFT_CONFLICT`, `ONBOARDING_HEAD_CONFLICT`, `ONBOARDING_VERSION_CHANGED`, `ONBOARDING_STEP_CHANGED`, `POLICY_VERSION_CHANGED`, `ONBOARDING_POLICY_UNAVAILABLE` (CONFLICT); `ONBOARDING_VERSION_NOT_FOUND` (NOT_FOUND).
+  - **Draft issues.** `ONBOARDING_ISSUE_CODES` in `shared/onboardingWizard.ts`: 18 errors (for example `STEP_BEFORE_MFA_FORBIDDEN`, `SLIDE_NON_HTTPS_LINK`, `POLICY_UNAVAILABLE`, `POLICY_KIND_MISMATCH`, `AUTOMATION_ACTION_INVALID`) and 2 warnings (`DUPLICATE_POLICY_STEP`, `AUTOMATIONS_ENGINE_DISABLED`).
 - **Accept and decline.**
   - **Accept.** `compliance.policies.acceptOnboardingInTx` (context `onboarding`, log source "Welcome wizard"). A typed-name step is satisfied only by typed evidence.
   - **Decline.** `recordOnboardingDeclineInTx`, with one row per user, policy version and wizard version. With `end_session`, `identity.endSessionInTx` revokes only the initiating session, and the cookie is cleared, all in the same transaction. The public page is `/signed-out`, with fixed text per reason.
@@ -432,7 +433,7 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
   - **Client slots.** `OnboardingStepActionsSlot` and `MfaEnrolmentSlot` are in `client/src/app/slots.tsx`.
 - **Lock-out protections.**
   - **Retire guard.** `getPolicyWizardUsage` backs it with `POLICY_IN_USE_BY_WELCOME_WIZARD`.
-  - **Unavailable policy at run time.** The state becomes `blocked` with `ONBOARDING_POLICY_UNAVAILABLE`, plus one alert per policy. Transient errors are retryable and raise no alert.
+  - **Unavailable policy at run time.** The state becomes `blocked` with `ONBOARDING_POLICY_UNAVAILABLE`, plus one alert (source `onboarding`, severity `error`, "Welcome wizard blocked by unavailable policy", dedup key `onboarding:policy_unavailable:<wizardVersionNumber>:<policyPublicId>`). Transient errors are retryable and raise no alert.
   - **Enabling.** `setEnabled(true)` re-validates the published version.
   - **Preview.** It is inert.
 - **Client.** The feature lives in `client/src/features/onboarding/`: `admin/` (recovery_ops_engineer) and `customer/` (ui_foundation_engineer). The shared form `PolicyStepReviewForm` is in `client/src/lib/agreementGate/` (compliance_engineer). No PostHog or Clarity loads on `/welcome`.

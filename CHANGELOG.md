@@ -8,8 +8,8 @@ procedure.
 ## Increment 12
 
 Requested by the owner on 2026-12-04 (message 42). See the [session log](docs/session-logs/2026-12-04-session-02.md) and the [contract](docs/engineering/INCREMENT_12_CONTRACT.md).
-<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final labels, codes and commits; verification wording is left for the lead. -->
-- **Database migration** `0012_increment_12`, additive only. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-12-and-migration-0012).
+<!-- platform_engineer. Labels and codes confirmed by the owners; verification wording is left for the lead. -->
+- **Database migration** `0012_increment_12` (at `7f5eb3f`, 18 statements), additive only. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-12-and-migration-0012).
 - **Nothing is enabled by the upgrade.** The welcome wizard starts blank and off.
 - **PR and merge commit:** (filled at merge).
 - **Verification:** PENDING-LEAD, to be written by the lead.
@@ -26,7 +26,7 @@ Requested by the owner on 2026-12-04 (message 42). See the [session log](docs/se
 - **Acceptance log source** "Welcome wizard" (CSV `source` value `onboarding`), and a decline record (`policy.declined`).
 - **"Used by the welcome wizard"** box on a policy's page, listing the wizard steps that use it.
 - **Automation centre.** There are four triggers: `onboarding.started`, `step_completed`, `completed` and `declined`. Wizard actions run once per customer, wizard version and step, and are skipped while the automations engine is off.
-- **Audit and SIEM.** `onboarding.*` events, with IDs, codes and counts only, plus an operations alert source `onboarding`.
+- **Audit and SIEM.** `onboarding.*` events, with IDs, codes and counts only, plus an operations alert source `onboarding` ("Welcome wizard blocked by unavailable policy").
 
 ### Changed
 
