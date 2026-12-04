@@ -294,3 +294,32 @@ Emitters: orders (`order.stage.submitted`, `order.status_catalog.*` via recovery
 **Order history** (`orderActivity.ts`, unchanged names): "Phase submitted and locked" (phases) and "Policy accepted" (acceptance) are both customer-visible. Staff see the new attributes as details. Customers see only the existing safe detail keys. Status history items gain `fromTone`, `fromColor`, `toTone` and `toColor`, rendered with `OrderStatusBadge`.
 
 **Audit centre.** No new categories. Filter them with Event name *starts with* `order.stage.`, `order.acceptance.` or `order.status_catalog.`. Attribute conditions (`stage_key`, `ack_source`, `acceptance_public_id`, `color`) use the existing attribute term. **Automations**: the `order.stage_submitted` trigger adds the four acknowledgement fields.
+
+## Increment 12 — welcome wizard events (D8)
+
+Emitters: integrations (`server/modules/onboarding`: `onboarding.*` except the action results), compliance (`policy.declined`), and the automations worker, engagement (`onboarding.action_completed|action_failed`). The events carry ids, versions, codes and counts. They never carry policy text, slide text, signer names, typed names or MFA material.
+
+| Event | Category, action, outcome | Attributes · safe counts |
+| --- | --- | --- |
+| `onboarding.wizard.draft_saved` | admin, update, completed | `draft_row_version`, `publishable` · `steps`, `issues` |
+| `onboarding.wizard.published` | admin, publish, completed | `version_public_id`, `version_number`, `definition_sha256`, `require_repeat`, `audience`, `automations_globally_enabled` · `steps`, `visible_steps`, `automation_steps` |
+| `onboarding.wizard.enabled`, `.disabled` | admin, update, completed | `enabled`, `version_public_id`, `version_number`, `head_row_version` |
+| `onboarding.started` | business, start, completed | `wizard_version`, `wizard_version_public_id`, `step_key` · `total_visible_steps` |
+| `onboarding.step_completed` | business, complete_step, completed | `wizard_version`, `wizard_version_public_id`, `step_key`, `step_type`, `policy_public_id`, `policy_version`, `acceptance_public_id`, `signature_mode` |
+| `onboarding.completed` | business, complete, completed | `wizard_version`, `wizard_version_public_id` · `completed_steps` |
+| `onboarding.declined` | business, refuse, refused | `wizard_version`, `wizard_version_public_id`, `step_key`, `step_type`, `policy_public_id`, `policy_version`, `decline_public_id`, `on_decline`, `session_ended`, `duplicate` |
+| `onboarding.session_ended` | security, revoke, completed, `ONBOARDING_DECLINED` | `wizard_version`, `step_key`, `policy_public_id`, `policy_version` (resource: the initiating session) |
+| `onboarding.step_blocked_unavailable` | system, block, refused, WARN, `ONBOARDING_POLICY_UNAVAILABLE` | `wizard_version`, `step_key`, `step_type`, `policy_public_id` |
+| `onboarding.action_queued`, `.action_skipped` | business, enqueue, completed / canceled (`AUTOMATIONS_DISABLED`, `SUBJECT_TRASHED`, `DEDUPLICATED`) | `wizard_version`, `step_key`, `source_key`, `enqueue_status`, `run_public_id` · `actions` |
+| `onboarding.action_completed`, `.action_failed` | job (automations worker) | see automations API.md |
+| `policy.declined` | security, refuse, completed (resource `policy_version`; first decline per user, policy version and wizard version only) | `decline_public_id`, `document_public_id`, `version_public_id`, `version_number`, `wizard_version`, `content_hash`, `context` = `onboarding`, `session_ended` |
+
+**Audit centre.** The quick filter **Area → Welcome wizard** (`client/src/features/audit/model.ts` `AREAS`) adds the condition (Event name starts with `onboarding.`) OR (Event name is `policy.declined`). It is ANDed with Category, Outcome and severity, so Category = Security narrows the results to session ends and declines. There are no new categories, so retention policies and legal holds work by category as before.
+
+Welcome-wizard acceptances are `policy.accepted` with `context` = `onboarding`. The Area filter does not include them on purpose: an attribute condition would limit every Area search to 31 days and use one of the 3 attribute conditions. Each acceptance is already shown by its `onboarding.step_completed` event (`acceptance_public_id`). To list the acceptances, use Advanced: Event name is `policy.accepted` AND attribute `context` is `onboarding`.
+
+**SIEM / syslog.** Every event above has an entry in `server/modules/siem/catalogue.ts` (increment `12`). Versions, step keys and types, codes, booleans, digests and counts are forwarded. All `*_public_id` values, user ids, policy and slide text and names are withheld. `on_decline`, `enqueue_status` and `context` accept only closed value lists (see `rfc5424.test.ts`).
+
+**Correlation.** Each customer-step event carries the request's `correlation_id`. The onboarding runner passes that id as `parentCorrelationId` to `automations.enqueueEmbeddedActions`. The worker's run and its `onboarding.action_completed|failed` events have their own `automation:<run>` correlation, `parent_correlation_id` = the customer's request and the `job_id`. To follow one step end to end, search Correlation ID = the request's id, then Parent correlation ID = the same id (module.test.ts covers both).
+
+**Automations.** The trigger owner type includes `onboarding`. The onboarding module registers `onboarding.started|step_completed|completed|declined` through `registerAutomationTrigger`.

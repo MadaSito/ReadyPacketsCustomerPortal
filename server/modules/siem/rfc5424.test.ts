@@ -1151,4 +1151,69 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(wireFormats).not.toContain("01JEORDER00000000000000001");
     expect(wireFormats).not.toContain("203.0.113.42");
   });
+
+  it("maps every Increment 12 D8 welcome wizard event and withholds public ids, policy text and signer names", () => {
+    const d8: [string, string, string][] = [
+      ["onboarding.wizard.draft_saved", "admin", "onboarding_wizard"], ["onboarding.wizard.published", "admin", "onboarding_wizard"],
+      ["onboarding.wizard.enabled", "admin", "onboarding_wizard"], ["onboarding.wizard.disabled", "admin", "onboarding_wizard"],
+      ["onboarding.started", "business", "user"], ["onboarding.step_completed", "business", "user"], ["onboarding.completed", "business", "user"],
+      ["onboarding.declined", "business", "user"], ["onboarding.session_ended", "security", "session"], ["onboarding.step_blocked_unavailable", "system", "user"],
+      ["onboarding.action_queued", "business", "user"], ["onboarding.action_skipped", "business", "user"],
+    ];
+    for (const [name, category, resourceType] of d8) {
+      const entry = findSiemCatalogueEntry(name);
+      expect(entry, name).not.toBeNull();
+      expect(entry!.eventName).toBe(name);
+      expect(entry!.category).toBe(category);
+      expect(entry!.resourceType).toBe(resourceType);
+      expect(entry!.forwardable).toBe(true);
+      expect(entry!.increment).toBe("12");
+      expect(entry!.withheldLocalKeys).toEqual(expect.arrayContaining(["wizard_version_public_id", "policy_public_id", "acceptance_public_id", "decline_public_id", "run_public_id", "policy_text", "signer_name", "typed_name"]));
+    }
+
+    const declined = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "business", severity_text: "WARN", event_name: "onboarding.declined", action: "refuse", outcome: "refused", resource_type: "user" }),
+      attributes: {
+        wizard_version: 3, wizard_version_public_id: "01JEWIZARD0000000000000001", step_key: "terms", step_type: "policy",
+        policy_public_id: "01JEPOLICY0000000000000001", policy_version: 2, decline_public_id: "01JEDECLINE000000000000001",
+        on_decline: "end_session", session_ended: true, duplicate: false, signer_name: "Zeus Greene", policy_text: "Ice Queen terms",
+      },
+    });
+    expect(declined.attributes).toEqual({ wizard_version: 3, step_key: "terms", step_type: "policy", policy_version: 2, on_decline: "end_session", session_ended: true, duplicate: false });
+    expect(declined.dropped_attributes).toBe(5);
+
+    const queued = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "business", event_name: "onboarding.action_skipped", action: "enqueue", outcome: "canceled", resource_type: "user" }),
+      attributes: { wizard_version: 3, step_key: "welcome_mail", source_key: "onboarding:3:welcome_mail", enqueue_status: "skipped_disabled", run_public_id: "01JERUN0000000000000000001" },
+      safe_counts: { actions: 2 },
+    });
+    expect(queued.attributes).toEqual({ wizard_version: 3, step_key: "welcome_mail", source_key: "onboarding:3:welcome_mail", enqueue_status: "skipped_disabled" });
+    expect(queued.safe_counts).toEqual({ actions: 2 });
+
+    const bad = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "business", event_name: "onboarding.declined", resource_type: "user" }),
+      attributes: { on_decline: "sign_out_everyone", enqueue_status: "sent", step_key: "Terms For Zeus Greene" },
+    });
+    expect(bad.attributes).toEqual({});
+
+    const published = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "admin", event_name: "onboarding.wizard.published", action: "publish", resource_type: "onboarding_wizard" }),
+      attributes: { version_number: 4, version_public_id: "01JEWIZARD0000000000000002", definition_sha256: "b".repeat(64), require_repeat: false, automations_globally_enabled: true, change_summary: "Adds Zeus Greene" },
+      safe_counts: { steps: 5, visible_steps: 4, automation_steps: 1 },
+    });
+    expect(published.attributes).toEqual({ version_number: 4, definition_sha256: "b".repeat(64), require_repeat: false, automations_globally_enabled: true });
+    expect(published.safe_counts).toEqual({ steps: 5, visible_steps: 4, automation_steps: 1 });
+    const policyDeclined = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "security", event_name: "policy.declined", action: "refuse", outcome: "completed", resource_type: "policy_version" }),
+      attributes: {
+        decline_public_id: "01JEDECLINE000000000000002", document_public_id: "01JEPOLICY0000000000000002", version_public_id: "01JEPOLICY0000000000000003",
+        version_number: 2, wizard_version: 3, content_hash: "c".repeat(64), context: "onboarding", session_ended: true,
+      },
+    });
+    expect(findSiemCatalogueEntry("policy.declined")?.increment).toBe("12");
+    expect(policyDeclined.attributes).toEqual({ version_number: 2, wizard_version: 3, content_hash: "c".repeat(64), context: "onboarding", session_ended: true });
+    expect(sanitizeProjectedEvent({ ...sampleEvent({ event_name: "policy.declined" }), attributes: { context: "Zeus Greene" } }).attributes).toEqual({});
+    const wire = JSON.stringify([declined, queued, published, policyDeclined]);
+    for (const leak of ["Zeus Greene", "Ice Queen", "01JEWIZARD", "01JEPOLICY", "01JEDECLINE", "01JERUN"]) expect(wire).not.toContain(leak);
+  });
 });
