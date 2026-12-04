@@ -792,7 +792,7 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 ## Default order folders
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (030f233, amendments A1 5893999, A2 e43cb6e, A3 a432c17). Codes and migration from portable_ops_engineer (d7c9de9); page labels from recovery_ops_engineer (72bdc34). PENDING-OWNER: ui_foundation_engineer (order page labels), orders_engineer (name rules), portable_ops_engineer (feature commits). -->
+<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (030f233, amendments A1 5893999, A2 e43cb6e, A3 a432c17). Codes and commits from portable_ops_engineer (d7c9de9, cafd7ed, 3eefbc9, 16c45c1, 257f3e7); page labels from recovery_ops_engineer (72bdc34, 42e95ae); order page labels from ui_foundation_engineer (6d82ba0). PENDING-OWNER: orders_engineer (name rules). -->
 
 You can choose a set of folders, with subfolders, that ReadyPackets creates in SharePoint or OneDrive for every order. For example, you can give each order a `Stage One` folder with `Notes`, `Drafts`, `Final` and `Review` inside it. These default folders are created alongside the folders your workflows already create for each phase.
 
@@ -802,7 +802,7 @@ You can choose a set of folders, with subfolders, that ReadyPackets creates in S
 
 ### Default folders
 
-This is where you build the folder list: "Literal folder names created inside each order's folder, up to 4 levels deep and 60 folders in total." It starts with **No default folders yet**.
+This is where you build the folder list: "Literal folder names created inside each order's folder, up to 4 levels deep and 60 folders in total." It starts with **No default folders yet**. At 60 folders, **Add folder** and **Add several at once** are turned off, with "You have 60 folders, the most allowed. Remove one to add another."
 
 - **Add folder** adds a folder at the top level.
 - Next to each folder:
@@ -823,7 +823,7 @@ This is where you build the folder list: "Literal folder names created inside ea
 - **Save changes** (at the bottom of the page) keeps your changes and asks you to verify it's you. It shows "Default order folders saved." Each save is kept as a new version.
   - **Nothing changed.** You see "No changes to save." and no new version is made.
   - **Someone else saved first.** You see **Default folders changed elsewhere**. Choose **Reload latest folders** and make your changes again.
-  - **Problems in the list** stop the save until they are fixed.
+  - **Problems in the list** stop the save until they are fixed: **Fix folder names before saving**, "{n} folder name(s) need attention. The first one is selected above."
 - **Discard changes** asks "Discard unsaved changes?" and puts the list back as it was saved. If you leave the page with unsaved changes, you are asked "Leave without saving?" first.
 
 **Rules for folder names.** Problems are shown next to the folder as you type.
@@ -849,10 +849,12 @@ This is where you build the folder list: "Literal folder names created inside ea
 - **Extra destinations (up to 5).** Tick **Create default folders for every order on {connection}** to create the order folders there for every order, including on a phase connection. Saving approves that connection exactly as it is set up now.
   - It must pass the same checks as a connection assigned to order files: enabled, SharePoint or OneDrive, and ready for order files. Otherwise the save is refused (`ORDER_FOLDER_TEMPLATE_DESTINATION_INVALID`).
   - **Folders only.** A ticked connection only gets folders. No file is ever copied to it because of this.
-  - **Configured location.** Each connection shows a **Configured location** block, "As entered on Storage connections.", so you can see where it points before you approve it. These are the names typed on **Storage connections**; the portal does not yet show the site and library as Microsoft 365 reports them.
-  <!-- PENDING-OWNER recovery_ops_engineer: UI wiring for the Configured location block (server 257f3e7); confirm field labels. -->
-  - **Approve again after a change.** If someone later points the connection at another site, library or folder, it stops receiving folders. The page then says: "This connection's storage location changed since it was approved. Tick it and save changes to approve the new location." It starts unticked, so saving other changes does not approve it by accident. Folder creation that was already waiting never writes to the old or the new place in the meantime.
-  - **Changed while you were editing.** If the connection changes while you have the page open, saving shows **Storage connection changed**: "This connection changed while you were editing. Check it and tick it again to approve it." Your folder changes are kept (`ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED`).
+  - **Configured location.** Under each connection, a **Configured location** block, "As entered on Storage connections.", shows where it points before you approve it:
+    - SharePoint: **Site**, **Library** and **Root folder**;
+    - OneDrive: **Account**, **Drive** and **Root folder**.
+    **Root folder** shows "Drive root" when no folder is set, and a field shows "Not recorded" when that detail was not saved with the connection. When nothing can be shown, it says "Location details are not available. Open Storage connections to check it." These are the names typed on **Storage connections**; the portal does not yet show the site and library as Microsoft 365 reports them.
+  - **Approve again after a change.** If someone later points the connection at another site, library or folder, it stops receiving folders. The page then says: "This connection now points to the location shown below. Check it, then tick it to approve creating folders there." If the connection is not ready for order files, it says instead: "This connection now points to the location shown below, and it is not ready yet. Open Storage connections, then tick it to approve creating folders there." It starts unticked, so saving other changes does not approve it by accident. Folder creation that was already waiting never writes to the old or the new place in the meantime.
+  - **Changed while you were editing.** If the connection changes while you have the page open, saving shows **Storage connection changed**: "This connection changed while you were editing. Check it and tick it again to approve it." Your folder changes are kept (`ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED`). If the new location cannot be loaded, the message adds "Select Try again to load the updated connection before approving it." with a **Try again** button.
   - **Untick to stop.** Untick it and save to stop folder creation there. Folder creation already waiting for it stops too; nothing more is written there on the strength of the old approval.
   - A connection that is disabled or removed is simply left out.
 - **Nothing selected.** If no connection would receive the folders, you see **No storage connection will receive folders**, with a pointer to **Storage connections**.
