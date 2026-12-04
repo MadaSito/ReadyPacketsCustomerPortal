@@ -48,7 +48,7 @@ Exit `0` means success, `64` means incorrect usage, and `1` means the requested 
 
 ## Temporarily let customers past the welcome wizard
 
-<!-- DRAFT by platform_engineer (increment 12). Name from integrations_engineer; PENDING: the env.ts/env.example/compose.yaml wiring (ownership asked of the lead). -->
+<!-- platform_engineer (increment 12). Config in server/config/env.ts, env.example and deploy/docker/compose.yaml; read by the onboarding module. -->
 
 Use this only if the welcome wizard holds customers at sign-in and no administrator can fix it in the portal, for example because the wizard is misconfigured and the policy it needs cannot be published. An administrator can normally just switch the wizard off on **Operations → Welcome wizard**, and that is the preferred fix. Staff and administrators are never held by the wizard.
 
