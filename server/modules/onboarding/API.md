@@ -164,13 +164,15 @@ Discriminated union on `phase` (`shared/onboardingWizard.ts`):
 ### Domain reason codes
 - `TRANSITION_STEP_NOT_AVAILABLE` (`FORBIDDEN`): runner called outside allowed transition step.
 - `STEP_UP_REQUIRED` (`STEP_UP_REQUIRED`): `admin.publish` or `admin.setEnabled` called without fresh step-up.
-- `ONBOARDING_DRAFT_INVALID` (`VALIDATION`): `admin.publish` rejected due to error-severity `issues` (`details.issues`, `details.issuePaths`, `details.issueCodes`).
+- `ONBOARDING_DRAFT_INVALID` (`VALIDATION`): `admin.publish` rejected due to error-severity issues (`details.issuePaths`, `details.issueCodes`, `details.issueMessages`).
 - `ONBOARDING_NOT_PUBLISHED` (`CONFLICT`): `admin.setEnabled({ enabled: true })` called before any version is published.
-- `ONBOARDING_PUBLISHED_VERSION_BROKEN` (`CONFLICT`): `admin.setEnabled({ enabled: true })` refused because a referenced policy or embedded action in the current published version is unavailable/invalid.
+- `ONBOARDING_PUBLISHED_VERSION_BROKEN` (`CONFLICT`): `admin.setEnabled({ enabled: true })` refused because a referenced policy or embedded action in the current published version is unavailable/invalid (`details.issuePaths`, `details.issueCodes`).
 - `ONBOARDING_DRAFT_CONFLICT` (`CONFLICT`): stale `expectedVersion` / `expectedDraftVersion` on draft save/reset/publish.
 - `ONBOARDING_HEAD_CONFLICT` (`CONFLICT`): stale `expectedHeadVersion` on `setEnabled`.
+- `ONBOARDING_VERSION_NOT_FOUND` (`NOT_FOUND`): `admin.getVersion` / `admin.resetDraft` called with an unknown `versionPublicId`.
 - `ONBOARDING_VERSION_CHANGED` (`CONFLICT`): published head moved to another version mid-run; client calls `runner.enter` to reconcile.
 - `ONBOARDING_STEP_CHANGED` (`CONFLICT`): stale `expectedRowVersion` or `stepKey` on runner mutation; client reloads `runner.state`.
+- `POLICY_PROOF_REQUIRED` (`VALIDATION`): `runner.advance` on a policy/custom_acceptance step called without `policyVersionPublicId` or `contentHash`.
 - `POLICY_VERSION_CHANGED` (`CONFLICT`): echoed `policyVersionPublicId` or `contentHash` does not match the live published policy version.
 - `ONBOARDING_POLICY_UNAVAILABLE` (`CONFLICT` / blocked state): referenced policy is missing, retired, staff-only, kind-mismatched, or unpublished at run time.
 - `ONBOARDING_BACK_NOT_ALLOWED` (`VALIDATION`): `runner.goBack` called when the preceding post-MFA visible screen is not an `info` slide.
@@ -182,4 +184,11 @@ Discriminated union on `phase` (`shared/onboardingWizard.ts`):
 - Code: `ONBOARDING_POLICY_UNAVAILABLE`
 - Severity: `"error"`
 - Title: `"Welcome wizard blocked by unavailable policy"`
-- Dedup key: SHA-256 of `onboarding:policy_unavailable:<wizardVersionNumber>:<policyPublicId>` (one open alert per broken policy reference).
+- Dedup key: `onboarding:policy_unavailable:<wizardVersionNumber>:<policyPublicId>` (hashed inside `opsAlerts.emit`; one open alert per broken policy reference).
+
+---
+
+## 7. Lifecycle Integrations (`init()`)
+
+- **Automation Centre triggers** (`automationTriggers.ts`): registers `onboarding.started`, `onboarding.step_completed`, `onboarding.completed`, and `onboarding.declined` (`group: "Accounts"`, `owner: "onboarding"`), marking `recipient_name` as `personal: true` and deriving `portal_link` from `services.config.canonicalOrigin`.
+- **Trash participant** (`trash.ts`): registers `module: "onboarding"` with `services.trash.register`. `summarize` counts customer `onboarding_progress` rows; `purge` executes `await run.assertCurrentInTx(tx)` as the first statement of its transaction and deletes customer `onboarding_progress` rows while retaining immutable `onboarding_wizard_versions`, `policy_acceptances`, and `audit_events`.
