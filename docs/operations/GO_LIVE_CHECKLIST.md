@@ -262,6 +262,30 @@ Use a synthetic policy and a disposable workflow draft. Run the unavailable-poli
 | PAK-14 | Important | Try to accept the phase policy signed in as staff, then as a second synthetic customer the order is shared with. | Both refused; only the order's owner can accept. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | PAK-15 | Important | Repeat the customer steps at 240 px and 390 px, in light and dark, keyboard only. | No sideways scrolling; the policy region scrolls with the keyboard; every control has a visible label and focus. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
+## Welcome wizard
+
+Run on an isolated copy first, then on the portal with synthetic customers only. Rows after `WEL-01` apply if you plan to use the wizard; otherwise mark them `Excluded` and confirm the wizard is off. Have an approved test mailbox for `WEL-10`. See [Welcome wizard](../guides/ADMIN_GUIDE.md#welcome-wizard).
+
+| ID | Priority | Where and what to do | Expected | Result / evidence / tester |
+| --- | --- | --- | --- | --- |
+| WEL-01 | Blocker | After the upgrade, sign in as a synthetic customer before building anything. Open `/admin/onboarding` as an administrator. | The customer reaches the portal as before; the builder is blank (**Start → + Add step → Enter portal**) and the wizard is off. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-02 | Optional-if-enabled | Build a draft: an information slide, a two-step verification step, a policy step (a published customer policy, **Type their full name**, decline ends the session), a custom acceptance created with **Create custom acceptance**, and an automation step with **Send an e-mail template** to "The customer". Try moving the policy step above the two-step verification step. | **Publish** is refused with a reason at the step; moving it back clears the problem. Every move also works with the keyboard buttons. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-03 | Optional-if-enabled | Choose **Preview**, at desktop and phone widths. | The screens show the live policy text; no acceptance appears in the acceptance log and no e-mail is sent. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-04 | Optional-if-enabled | **Publish** with a change note (fresh MFA), then switch **Enabled** on (fresh MFA). | Version 1 is active and the wizard is on; audit shows `onboarding.wizard.published` and `onboarding.wizard.enabled`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-05 | Optional-if-enabled | On a phone, register a new synthetic customer (Zeus Greene) and sign in. | The welcome screens open full screen at `/welcome` with "Step 1 of …"; no portal page is reachable by typing its address. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-06 | Optional-if-enabled | On the phone, continue to two-step verification: scan the QR code with the authenticator, enter the code, save the recovery codes. | Enrolment completes inside the wizard and the next step is shown; no policy screen appeared before this point. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-07 | Optional-if-enabled | Reach the policy step; choose **Decline** and read the confirmation; confirm. | The customer is signed out on that device and sees the signed-out page explaining how to come back; audit shows `policy.declined`, `onboarding.declined` and `onboarding.session_ended`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-08 | Optional-if-enabled | Sign in again as the same customer. | The wizard resumes at the declined policy. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-09 | Optional-if-enabled | Accept the policy by typing the full name, accept the custom acceptance, finish. | The portal opens; the acceptance log lists both with source **Welcome wizard**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-10 | Optional-if-enabled | With **Enable automations engine** on, check the test mailbox and the automation centre's run history. | The wizard's e-mail arrives once; the run is listed with source **Welcome wizard**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-11 | Optional-if-enabled | Sign out and in again as that customer; publish a new version without **Ask again**; sign in again. | The wizard is not shown again. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-12 | Optional-if-enabled | Publish again with **Ask again**; sign in again as that customer. | The wizard is shown; already accepted policies of the current version are passed over. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-13 | Optional-if-enabled | Turn **Enable automations engine** off and open the builder; let a second synthetic customer complete the wizard. | The builder shows the automations-off banner; the customer completes the wizard; the run is recorded as skipped and no e-mail arrives. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-14 | Optional-if-enabled | In the Policy Centre, try to retire the policy used by the enabled wizard. | Refused, saying the welcome wizard uses it. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-15 | Blocker | Sign in as staff and as an administrator while the wizard is on. | Neither is shown the wizard. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-16 | Optional-if-enabled | Switch **Enabled** off (fresh MFA); sign in as a customer who had not finished. | The customer reaches the portal; their progress is kept. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| WEL-17 | Optional-if-enabled | Run the customer screens at 320 px, keyboard only, with a screen reader on one device, in light and dark. | No sideways scrolling; focus moves to each step heading; "Step n of m" is announced; every control is reachable and labelled. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+
 ## Files and audio
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
@@ -467,6 +491,7 @@ To verify that the MFA prompt actually appears, start each purge and retention c
 | Order workflow wizard and publishing | ___ | ___ | ___ | ___ |
 | Status colours | ___ | ___ | ___ | ___ |
 | Policy acknowledgement on a phase | ___ | ___ | ___ | ___ |
+| Welcome wizard | ___ | ___ | ___ | ___ |
 | Files and audio | ___ | ___ | ___ | ___ |
 | Order folders in Microsoft 365 | ___ | ___ | ___ | ___ |
 | Mail | ___ | ___ | ___ | ___ |

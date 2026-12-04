@@ -237,6 +237,21 @@ or files offline.
 
 These flows have not yet been checked in real browsers or on physical devices.
 
+## What's new (increment 12): the welcome screens
+
+<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md; PENDING-OWNER ui_foundation_engineer: final customer wording. -->
+
+The first time you sign in, we may show you a few welcome screens before you reach the portal.
+
+- **What they can include:**
+  - short information screens;
+  - setting up two-step verification, if you have not done it yet: scan the QR code, enter the code, then save your recovery codes;
+  - our policies to read and accept, such as the terms of service or the refund policy.
+- **Moving through them.** The top of each screen shows "Step n of m". Use **Back** to return to an information screen. You can **Sign out** at any time, and you will continue where you stopped next time.
+- **Accepting a policy.** Read the text, then tick the box or type your full name, as the screen asks, and choose **Accept**.
+- **If you decline a policy,** we ask you to confirm first and tell you what happens next. Usually you are signed out on that device. Sign in again whenever you are ready to accept, and you will continue from that policy.
+- **If a screen says "We can't finish your setup right now",** our team has been told. Sign out and try again later, or contact support.
+
 ## What's new (increment 10)
 
 <!-- platform_engineer; customer wording confirmed by engagement_engineer (4496e6a). -->

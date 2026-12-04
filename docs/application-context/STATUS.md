@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 in progress on `feat/increment-11`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 on `feat/increment-11`, not yet merged to `main`; increment 12, built on it, in progress on `feat/increment-12`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,26 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 12: welcome wizard
+
+Owner's message 42 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-02.md), [contract](../engineering/INCREMENT_12_CONTRACT.md)). Migration `0012_increment_12`, additive only; 13 migrations applied after the upgrade. Nothing is enabled by the upgrade. Work is in progress on `feat/increment-12`.
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | Wizard definition, draft, publish, versions; module `onboarding`; migration 0012 | integrations_engineer, compliance_engineer | in progress |
+| D2 | Transition step `complete_onboarding`, `/welcome` hosting MFA, fail-closed port | identity_engineer, integrations_engineer | in progress |
+| D3 | Accept and decline (one decline ends the initiating session), custom acceptance | compliance_engineer, integrations_engineer | in progress |
+| D4 | Embedded automation actions, four triggers, main switch | engagement_engineer, integrations_engineer | in progress |
+| D5 | Lock-out protections: retire guard, blocked screen and alert, inert preview | compliance_engineer, integrations_engineer | in progress |
+| D6 | Admin builder `/admin/onboarding` | recovery_ops_engineer | in progress |
+| D7 | Customer runner `/welcome` and `/signed-out` | ui_foundation_engineer | in progress |
+| D8 | Audit and SIEM mapping | audit_engineer | in progress |
+| Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `WEL-*`, session log | platform_engineer | drafted from the contract |
+
+### Verification for increment 12
+
+PENDING-LEAD: to be written by the lead.
 
 ## Increment 11: order folders in Microsoft 365
 
