@@ -1,8 +1,9 @@
-import { HardDrive, HardDriveDownload, RefreshCw } from "lucide-react";
+import { FolderTree, HardDrive, HardDriveDownload, RefreshCw } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";
 import { CopyLogPage } from "./CopyLogPage";
 import { ManagedFileSyncPage } from "./ManagedFileSyncPage";
 import { OrderFileSyncTab, OrderFileSyncTabLabel } from "./OrderFileSyncTab";
+import { OrderFolderTemplatePage } from "./OrderFolderTemplatePage";
 import { SharePointOrderSyncPage } from "./SharePointOrderSyncPage";
 import { StorageConnectionWizardPage } from "./StorageConnectionWizardPage";
 import { StorageConnectionsPage } from "./StorageConnectionsPage";
@@ -17,6 +18,12 @@ export const storageFeature: FeatureRoutes = {
       path: "/admin/storage/copies",
       title: "Copy log",
       component: CopyLogPage,
+    },
+    {
+      ...guard,
+      path: "/admin/storage/order-folders",
+      title: "Order folders",
+      component: OrderFolderTemplatePage,
     },
     {
       ...guard,
@@ -58,6 +65,15 @@ export const storageFeature: FeatureRoutes = {
       area: "console",
       group: "Integrations",
       order: 63,
+    },
+    {
+      ...guard,
+      label: "Order folders",
+      href: "/admin/storage/order-folders",
+      icon: FolderTree,
+      area: "console",
+      group: "Integrations",
+      order: 63.5,
     },
     {
       ...guard,
