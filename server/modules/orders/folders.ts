@@ -3,12 +3,16 @@
  * Trusted read from the order's PINNED workflow version; the caller validates and resolves the template with
  * shared/orderFileFolder.ts at copy time and applies the precedence slot → workflow → assignment default.
  */
-import { eq } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, lte, not, or, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../core/types.js";
-import { orders } from "./schema.js";
+import { orders, orderWorkflows } from "./schema.js";
+import { liveOrderPredicate } from "./trashGate.js";
 import type { WorkflowService } from "./workflows.js";
 import { findState } from "./workflowTypes.js";
-import { folderPlanSourceOf, phaseOf, phaseFolderTemplateOf, type OrderFolderKind, type OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
+import {
+  folderPlanSourceOf, phaseOf, phaseFolderTemplateOf, workflowFolderSummaryOf,
+  type OrderFolderKind, type OrderFolderPlanSource, type WorkflowFolderSummary,
+} from "../../../shared/orderFolderPlan.js";
 
 export interface OrderFileFolderRouting {
   slotTemplate: string | null;
@@ -56,4 +60,71 @@ export function createFolderPlanSource(deps: { workflows: WorkflowService }) {
     const { definition } = await deps.workflows.byVersionId(tx, row.workflowVersionId);
     return folderPlanSourceOf(definition);
   };
+}
+
+export type OrderFolderScope = "open" | "all";
+const LIST_MAX = 200;
+const SUMMARY_MAX = 100;
+
+/**
+ * Increment 13 (D4/D6): read-only ports for the bulk folder run and the admin page. No PII: ids only, and
+ * workflow names / folder templates (configuration, not customer data).
+ */
+export function createFolderBulkPorts(deps: { workflows: WorkflowService }) {
+  /** "Open" = the status is not terminal in the order's PINNED version. One predicate per pinned version in use. */
+  async function openPredicate(db: DbOrTx): Promise<SQL | undefined> {
+    const versions = await db.selectDistinct({ id: orders.workflowVersionId }).from(orders).where(liveOrderPredicate());
+    const closed: SQL[] = [];
+    for (const { id } of versions) {
+      const { definition } = await deps.workflows.byVersionId(db, id);
+      const terminal = definition.states.filter((state) => state.kind === "terminal").map((state) => state.key);
+      if (terminal.length) closed.push(and(eq(orders.workflowVersionId, id), inArray(orders.statusKey, terminal))!);
+    }
+    return closed.length ? not(or(...closed)!) : undefined;
+  }
+
+  /** Live orders with afterId < id ≤ throughId (inclusive, optional), ascending, at most `limit` (1–200). */
+  async function listOrderIdsForFolders(
+    input: { afterId: number; throughId?: number; limit: number; scope: OrderFolderScope },
+    tx: DbOrTx,
+  ): Promise<{ id: number; publicId: string }[]> {
+    const limit = Math.min(LIST_MAX, Math.max(1, Math.trunc(input.limit) || 1));
+    const afterId = Math.max(0, Math.trunc(input.afterId) || 0);
+    const conditions: (SQL | undefined)[] = [liveOrderPredicate(), gt(orders.id, afterId)];
+    if (input.throughId !== undefined) conditions.push(lte(orders.id, Math.trunc(input.throughId)));
+    if (input.scope === "open") conditions.push(await openPredicate(tx));
+    return tx.select({ id: orders.id, publicId: orders.publicId }).from(orders).where(and(...conditions)).orderBy(asc(orders.id)).limit(limit);
+  }
+
+  /** Eligible counts and the upper id watermark (0 when none), from one aggregate SELECT. */
+  async function countOrderIdsForFolders(tx: DbOrTx): Promise<{ open: number; all: number; upperOrderId: number }> {
+    const open = await openPredicate(tx);
+    const [row] = await tx
+      .select({
+        all: sql<string | number>`count(*)`,
+        open: open ? sql<string | number | null>`sum(case when ${open} then 1 else 0 end)` : sql<string | number>`count(*)`,
+        upperOrderId: sql<string | number | null>`max(${orders.id})`,
+      })
+      .from(orders)
+      .where(liveOrderPredicate());
+    return { all: Number(row?.all ?? 0), open: Number(row?.open ?? 0), upperOrderId: Number(row?.upperOrderId ?? 0) };
+  }
+
+  /** D6: workflows with a current (published) version, by name, at most 100. */
+  async function listWorkflowFolderSummaries(tx: DbOrTx): Promise<WorkflowFolderSummary[]> {
+    const rows = await tx
+      .select({ publicId: orderWorkflows.publicId, name: orderWorkflows.name, currentVersionId: orderWorkflows.currentVersionId })
+      .from(orderWorkflows)
+      .where(isNotNull(orderWorkflows.currentVersionId))
+      .orderBy(asc(orderWorkflows.name), asc(orderWorkflows.id))
+      .limit(SUMMARY_MAX);
+    const out: WorkflowFolderSummary[] = [];
+    for (const row of rows) {
+      const { definition } = await deps.workflows.byVersionId(tx, row.currentVersionId!);
+      out.push(workflowFolderSummaryOf(row, folderPlanSourceOf(definition)));
+    }
+    return out;
+  }
+
+  return { listOrderIdsForFolders, countOrderIdsForFolders, listWorkflowFolderSummaries };
 }

@@ -19,6 +19,7 @@ import {
   isResolvedOrderFileFolder,
   safeOrderFileFolderValue,
 } from "./orderFileFolder.js";
+import { ORDER_FOLDER_TEMPLATE_MAX_DEPTH, orderFolderNameIssue, orderFolderNameKey } from "./orderFolderTemplate.js";
 import { DEFAULT_STAGE_FOLDERS, STAGE_FILE_SYNC_ROLES } from "./orderStageFileSync.js";
 import { deriveStages } from "./workflowStages.js";
 
@@ -86,6 +87,12 @@ export interface OrderFolderPlan {
   managed: { connectionPublicId: string; paths: string[][]; skippedInvalid: number }[];
   /** Total entries dropped (route A + every managed destination). */
   skippedInvalid: number;
+  /**
+   * Increment 13 (D2): whether default (template) folders could be placed on route A. `not_applicable` = no or
+   * empty template; `missing` = the route A order folder has no usable `{order_ref}` (see `routeAOrderAnchorOk`).
+   * A view field: never part of the plan hash.
+   */
+  templateBase: "ok" | "missing" | "not_applicable";
 }
 
 /** The definition shape the plan reads (stored or compiled runtime definitions, and designer drafts). */
@@ -289,11 +296,12 @@ export function phaseFolderFor(
 }
 
 /** D1: resolves the whole plan. Never throws for one bad entry. */
-export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: OrderFolderPlanValues): OrderFolderPlan {
+export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: OrderFolderPlanValues, folderTemplate?: readonly (readonly string[])[]): OrderFolderPlan {
   // Plan values never include file values: those segments are not pre-created.
   const base: OrderFolderPlanValues = { customer_ref: values.customer_ref, order_ref: values.order_ref, order_name: values.order_name, customer_folder: values.customer_folder, order_number: values.order_number };
   type Bucket = { paths: string[][]; keys: Set<string>; skipped: number };
-  const routeA: Bucket = { paths: [], keys: new Set(), skipped: 0 };
+  const bucket = (): Bucket => ({ paths: [], keys: new Set(), skipped: 0 });
+  const routeA: Bucket = bucket();
   const orderFiles = routeA.paths;
   const add = (bucket: Bucket, resolved: Resolved, check: (segments: string[]) => boolean) => {
     if (!resolved) return void (bucket.skipped += 1);
@@ -323,6 +331,33 @@ export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: Or
     add(routeA, resolved ?? null, validFull);
   }
 
+  // Increment 13 (D2): default folders after the workflow folders, in template order.
+  const extra = [...(folderTemplate ?? [])];
+  const templateBase: OrderFolderPlan["templateBase"] = extra.length === 0 ? "not_applicable" : routeAOrderAnchorOk(source, base) ? "ok" : "missing";
+  /** Re-validates a template path (names, depth, no `Forms` first segment) and adds it below `prefix`, caseless de-dup. */
+  const addTemplate = (entry: Bucket, path: readonly string[], prefix: readonly string[], keepPrefix = false) => {
+    const ok = Array.isArray(path) && path.length > 0 && path.length <= ORDER_FOLDER_TEMPLATE_MAX_DEPTH &&
+      path.every((name) => typeof name === "string" && orderFolderNameIssue(name) === null) && orderFolderNameKey(path[0]!) !== "forms";
+    if (!ok) return void (entry.skipped += 1);
+    const full = [...prefix, ...path];
+    if (!validFull(full)) return void (entry.skipped += 1);
+    const segments = keepPrefix ? full : [...path];
+    const caseless = JSON.stringify(segments.map(orderFolderNameKey));
+    if (entry.paths.some((existing) => JSON.stringify(existing.map(orderFolderNameKey)) === caseless)) return;
+    if (entry.paths.length >= ORDER_FOLDER_PLAN_MAX) return void (entry.skipped += 1);
+    entry.keys.add(JSON.stringify(segments));
+    entry.paths.push(segments);
+  };
+  if (extra.length > 0) {
+    if (templateBase === "ok") {
+      const anchor = expandSegments(orderFolderBaseOf(source.template).segments, base, null, ORDER_TOKENS);
+      for (const path of extra) {
+        if (!anchor || anchor.truncated) routeA.skipped += 1;
+        else addTemplate(routeA, path, anchor.segments, true);
+      }
+    } else routeA.skipped += extra.length;
+  }
+
   const managed: OrderFolderPlan["managed"] = [];
   if (source.format === 3) {
     const byConnection = new Map<string, Bucket>();
@@ -333,15 +368,41 @@ export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: Or
         const folder = safely(() => phaseFolder(phase, kind, base));
         for (const connectionPublicId of phase.fileSync) {
           let entry = byConnection.get(connectionPublicId);
-          if (!entry) byConnection.set(connectionPublicId, (entry = { paths: [], keys: new Set(), skipped: 0 }));
+          if (!entry) byConnection.set(connectionPublicId, (entry = bucket()));
           add(entry, folder ?? null, (segments) => validFull([...root, ...segments]));
         }
       }
     }
+    if (extra.length > 0)
+      for (const entry of byConnection.values()) for (const path of extra) addTemplate(entry, path, root);
     for (const [connectionPublicId, entry] of byConnection) managed.push({ connectionPublicId, paths: entry.paths, skippedInvalid: entry.skipped });
   }
   const skippedInvalid = routeA.skipped + managed.reduce((sum, entry) => sum + entry.skippedInvalid, 0);
-  return { orderFiles, orderFilesSkippedInvalid: routeA.skipped, managed, skippedInvalid };
+  return { orderFiles, orderFilesSkippedInvalid: routeA.skipped, managed, skippedInvalid, templateBase };
+}
+
+/**
+ * Increment 13 (D2, A2/A3): the route A order folder = the template segments before the first one holding
+ * `{phase}` or a file token (`{slot}`, `{yyyy}`, `{mm}`), unresolved. `hasOrderRef` = one of them holds
+ * `{order_ref}` (the only accepted anchor); `hasOrderToken` also counts `{order_name}` (hint only).
+ */
+export function orderFolderBaseOf(template: string): { segments: string[]; hasOrderRef: boolean; hasOrderToken: boolean } {
+  const parts = template.split("/");
+  const stop = parts.findIndex((part) => part.includes("{phase}") || FILE_TOKENS.test(part));
+  const segments = stop === -1 ? parts : parts.slice(0, stop);
+  return {
+    segments,
+    hasOrderRef: segments.some((part) => part.includes("{order_ref}")),
+    hasOrderToken: segments.some((part) => part.includes("{order_ref}") || part.includes("{order_name}")),
+  };
+}
+
+/**
+ * True when route A has a usable order folder: its base holds `{order_ref}` and the order reference survives
+ * sanitising unchanged (A3). Storage uses the same check to qualify extra destinations.
+ */
+export function routeAOrderAnchorOk(source: Pick<OrderFolderPlanSource, "template">, values: Pick<OrderFolderPlanValues, "order_ref">): boolean {
+  return orderFolderBaseOf(source.template).hasOrderRef && values.order_ref.length > 0 && safeOrderFileFolderValue(values.order_ref) === values.order_ref;
 }
 
 function safely<T>(run: () => T): T | undefined {
@@ -355,4 +416,35 @@ function safely<T>(run: () => T): T | undefined {
 /** True when a template segment depends on the file (not pre-created). Exported for hints and tests. */
 export function isFileDependentSegment(segment: string, inSlotTemplate = false): boolean {
   return inSlotTemplate ? DATE_TOKENS.test(segment) : FILE_TOKENS.test(segment);
+}
+
+/** Increment 13 (D6): what one published workflow creates (read-only list on the admin page). */
+export interface WorkflowFolderSummary {
+  workflowPublicId: string;
+  name: string;
+  format: 1 | 2 | 3;
+  /** Route A order folder, unresolved, segments joined with "/" ("" when the template starts with {phase}). */
+  storageFolderBase: string;
+  /** The base holds {order_ref} (the only accepted anchor for default folders). */
+  hasOrderRef: boolean;
+  /** The base holds {order_ref} or {order_name} (hint only). */
+  hasOrderToken: boolean;
+  /** Phase Document / Audio folders with {phase_key} replaced; other tokens as written. Formats 1/2: the label. */
+  phases: { key: string; label: string; documents: string; audio: string }[];
+}
+
+/** Pure D6 summary of one definition's plan source. */
+export function workflowFolderSummaryOf(workflow: { publicId: string; name: string }, source: OrderFolderPlanSource): WorkflowFolderSummary {
+  const base = orderFolderBaseOf(source.template);
+  const expand = (phase: OrderFolderPlanPhase, kind: OrderFolderKind) =>
+    phase.literal ? phase.label : phase.folders[kind].replaceAll("{phase_key}", phase.key);
+  return {
+    workflowPublicId: workflow.publicId,
+    name: workflow.name,
+    format: source.format,
+    storageFolderBase: base.segments.join("/"),
+    hasOrderRef: base.hasOrderRef,
+    hasOrderToken: base.hasOrderToken,
+    phases: source.phases.map((phase) => ({ key: phase.key, label: phase.label, documents: expand(phase, "documents"), audio: expand(phase, "audio") })),
+  };
 }

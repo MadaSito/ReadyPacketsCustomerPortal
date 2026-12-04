@@ -177,3 +177,62 @@ describe("WORKFLOW_FOLDER_SHARED warning (security ruling)", () => {
   });
 });
 
+describe("increment 13 ports (D4, D6)", () => {
+  it("listOrderIdsForFolders / countOrderIdsForFolders: live only, open = not terminal in the pinned version, watermark", async () => {
+    const before = await mod.countOrderIdsForFolders(t.db);
+    const open = await pinned(v3(), "intake_open");
+    const done = await pinned(v3(), "completed");
+    const canceled = await pinned(v2(), "canceled");
+    const trashed = await pinned(v3(), "intake_open");
+    const purged = await pinned(v3(), "in_review");
+    await t.db.update(orders).set({ trashedAt: h.clock.now() }).where(eq(orders.publicId, trashed.orderId));
+    await t.db.update(orders).set({ purgedAt: h.clock.now() }).where(eq(orders.publicId, purged.orderId));
+    const ids = new Map<string, number>();
+    for (const row of await t.db.select({ id: orders.id, publicId: orders.publicId }).from(orders)) ids.set(row.publicId, row.id);
+
+    const after = await mod.countOrderIdsForFolders(t.db);
+    expect(after.all - before.all).toBe(3);
+    expect(after.open - before.open).toBe(1);
+    expect(after.upperOrderId).toBe(ids.get(canceled.orderId));
+
+    const all = await mod.listOrderIdsForFolders({ afterId: 0, limit: 200, scope: "all" }, t.db);
+    const mine = (rows: { publicId: string }[]) => rows.map((row) => row.publicId).filter((id) => [open, done, canceled, trashed, purged].some((o) => o.orderId === id));
+    expect(mine(all)).toEqual([open.orderId, done.orderId, canceled.orderId]);
+    expect(all.map((row) => row.id)).toEqual([...all.map((row) => row.id)].sort((a, b) => a - b));
+    expect(mine(await mod.listOrderIdsForFolders({ afterId: 0, limit: 200, scope: "open" }, t.db))).toEqual([open.orderId]);
+    // Re-check one order in scope after locking it (storage pattern): afterId = id − 1, throughId = id.
+    const id = ids.get(done.orderId)!;
+    expect(await mod.listOrderIdsForFolders({ afterId: id - 1, throughId: id, limit: 1, scope: "all" }, t.db)).toEqual([{ id, publicId: done.orderId }]);
+    expect(await mod.listOrderIdsForFolders({ afterId: id - 1, throughId: id, limit: 1, scope: "open" }, t.db)).toEqual([]);
+    // Watermark and paging: never past throughId; limit clamps to 1..200.
+    const first = ids.get(open.orderId)!;
+    expect(await mod.listOrderIdsForFolders({ afterId: first, throughId: first, limit: 50, scope: "all" }, t.db)).toEqual([]);
+    expect(await mod.listOrderIdsForFolders({ afterId: 0, limit: 0, scope: "all" }, t.db)).toHaveLength(1);
+  });
+
+  it("listWorkflowFolderSummaries: published workflows with base, anchor flags and phase folders", async () => {
+    const [draftOnly] = await t.db.insert(orderWorkflows).values({ publicId: ulid(), workflowKey: `wf_${ulid().toLowerCase().slice(-10)}`, name: "Ice Queen draft only" }).$returningId();
+    const make = async (name: string, definition: WorkflowDefinition) => {
+      const [workflow] = await t.db.insert(orderWorkflows).values({ publicId: ulid(), workflowKey: `wf_${ulid().toLowerCase().slice(-10)}`, name }).$returningId();
+      const [version] = await t.db.insert(orderWorkflowVersions).values({ publicId: ulid(), workflowId: workflow!.id, versionNumber: 1, createdByUserId: admin.id, definition }).$returningId();
+      await t.db.update(orderWorkflows).set({ currentVersionId: version!.id }).where(eq(orderWorkflows.id, workflow!.id));
+      return (await t.db.select({ publicId: orderWorkflows.publicId }).from(orderWorkflows).where(eq(orderWorkflows.id, workflow!.id)))[0]!.publicId;
+    };
+    const v3Id = await make("Ice Queen phases", v3());
+    const v2Id = await make("Ice Queen classic", workflowDefinitionSchema.parse({ ...v2(), storageFolder: "Projects/{order_name}/{phase}" }));
+    const list = await mod.listWorkflowFolderSummaries(t.db);
+    expect(list.some((row) => row.name === "Ice Queen draft only")).toBe(false);
+    expect(draftOnly).toBeDefined();
+    const three = list.find((row) => row.workflowPublicId === v3Id)!;
+    expect(three).toMatchObject({ name: "Ice Queen phases", format: 3, storageFolderBase: "customers/{customer_ref}/orders/{order_ref}", hasOrderRef: true, hasOrderToken: true });
+    expect(three.phases.find((phase) => phase.key === "phase_1_intake")).toMatchObject({ documents: "Intake/{order_number}/Docs", audio: "Intake/Audio/{yyyy}" });
+    expect(three.phases.find((phase) => phase.key === "phase_2_synthesis")).toMatchObject({ documents: "phase_2_synthesis/Docs", audio: "phase_2_synthesis/Audio" });
+    const two = list.find((row) => row.workflowPublicId === v2Id)!;
+    expect(two).toMatchObject({ format: 2, storageFolderBase: "Projects/{order_name}", hasOrderRef: false, hasOrderToken: true });
+    expect(two.phases.find((phase) => phase.key === "prep")).toEqual({ key: "prep", label: "Preparation", documents: "Preparation", audio: "Preparation" });
+    // Ordered by name (MySQL collation), so the classic workflow comes before the phases one.
+    expect(list.findIndex((row) => row.workflowPublicId === v2Id)).toBeLessThan(list.findIndex((row) => row.workflowPublicId === v3Id));
+    expect(list.length).toBeLessThanOrEqual(100);
+  });
+});
+

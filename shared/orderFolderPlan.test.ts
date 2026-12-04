@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { resolveOrderFileFolderWithPhase } from "./orderFileFolder.js";
 import {
-  folderKindOf, folderPlanSourceOf, phaseFolderFor, phaseFolderTemplateOf, resolveOrderFolderPlan, routeASegmentCount,
+  folderKindOf, folderPlanSourceOf, orderFolderBaseOf, routeAOrderAnchorOk, phaseFolderFor, phaseFolderTemplateOf, resolveOrderFolderPlan, routeASegmentCount,
   type FolderPlanDefinition,
 } from "./orderFolderPlan.js";
 
@@ -36,7 +37,7 @@ describe("folder plan source", () => {
     expect(source.phases.map((p) => [p.key, p.label, p.literal])).toEqual([["new", "Intake", true], ["work", "In progress", true], ["completed", "Completed", true]]);
     expect(resolveOrderFolderPlan(source, values)).toEqual({
       orderFiles: [[...root, "Intake"], [...root, "In progress"], [...root, "Completed"]],
-      orderFilesSkippedInvalid: 0, managed: [], skippedInvalid: 0,
+      orderFilesSkippedInvalid: 0, managed: [], skippedInvalid: 0, templateBase: "not_applicable",
     });
     expect(phaseFolderFor(source, { statusKey: "canceled", kind: "documents" }, values)).toBeNull();
     expect(phaseFolderFor(source, { statusKey: null, kind: "documents" }, values)).toBeNull();
@@ -135,3 +136,98 @@ describe("folder plan source", () => {
     expect(resolveOrderFolderPlan(unknownToken, values).managed[0]!.skippedInvalid).toBe(1);
   });
 });
+
+describe("increment 13 D2: default (template) folders", () => {
+  const routeAOnly: FolderPlanDefinition = { ...format2, states: [format2.states[0]!, state("loose", "Loose status")] };
+  const mixed = format3({}, [
+    stage("intake", ["new"], { fileSync: { originals: "conn-A", intakeDelivery: "conn-B" } }),
+    stage("work", ["work"], { folders: { documents: "{phase_key}/Docs/{order_number}", audio: "Audio/{yyyy}/{mm}" }, fileSync: { originals: "conn-A" } }),
+    stage("done", ["completed"]),
+  ]);
+  const routeBOnly = { ...mixed, storageFolder: "{yyyy}/{phase}" };
+  // Captured from the increment 11 resolver (9bd24b0 behaviour) before this change: never edit these strings.
+  const GOLDEN = {
+    routeA: "{\"orderFiles\":[[\"RPCUS-A1B2CJJG5\",\"RP-ICE-0001\",\"Preparation\"],[\"RPCUS-A1B2CJJG5\",\"RP-ICE-0001\",\"Loose status\"],[\"RPCUS-A1B2CJJG5\",\"RP-ICE-0001\",\"Preparation\",\"ID\"]],\"orderFilesSkippedInvalid\":0,\"managed\":[],\"skippedInvalid\":0}",
+    routeB: "{\"orderFiles\":[],\"orderFilesSkippedInvalid\":0,\"managed\":[{\"connectionPublicId\":\"conn-A\",\"paths\":[[\"intake\",\"Docs\"],[\"intake\",\"Audio\"],[\"work\",\"Docs\",\"RP-ICE-0001\"],[\"Audio\"]],\"skippedInvalid\":0},{\"connectionPublicId\":\"conn-B\",\"paths\":[[\"intake\",\"Docs\"],[\"intake\",\"Audio\"]],\"skippedInvalid\":0}],\"skippedInvalid\":0}",
+    mixed: "{\"orderFiles\":[[\"customers\",\"RPCUS-A1B2CJJG5\",\"orders\",\"RP-ICE-0001\",\"intake\",\"Docs\"],[\"customers\",\"RPCUS-A1B2CJJG5\",\"orders\",\"RP-ICE-0001\",\"intake\",\"Audio\"],[\"customers\",\"RPCUS-A1B2CJJG5\",\"orders\",\"RP-ICE-0001\",\"work\",\"Docs\",\"RP-ICE-0001\"],[\"customers\",\"RPCUS-A1B2CJJG5\",\"orders\",\"RP-ICE-0001\",\"Audio\"],[\"customers\",\"RPCUS-A1B2CJJG5\",\"orders\",\"RP-ICE-0001\",\"done\",\"Docs\"],[\"customers\",\"RPCUS-A1B2CJJG5\",\"orders\",\"RP-ICE-0001\",\"done\",\"Audio\"]],\"orderFilesSkippedInvalid\":0,\"managed\":[{\"connectionPublicId\":\"conn-A\",\"paths\":[[\"intake\",\"Docs\"],[\"intake\",\"Audio\"],[\"work\",\"Docs\",\"RP-ICE-0001\"],[\"Audio\"]],\"skippedInvalid\":0},{\"connectionPublicId\":\"conn-B\",\"paths\":[[\"intake\",\"Docs\"],[\"intake\",\"Audio\"]],\"skippedInvalid\":0}],\"skippedInvalid\":0}",
+  };
+  // Storage hash (server/modules/storage/orderFolders.ts): sha256 over the sorted JSON of each path.
+  const hash = (paths: string[][]) => createHash("sha256").update(JSON.stringify(paths.map((path) => JSON.stringify(path)).sort())).digest("hex");
+  const legacy = (plan: ReturnType<typeof resolveOrderFolderPlan>) =>
+    JSON.stringify({ orderFiles: plan.orderFiles, orderFilesSkippedInvalid: plan.orderFilesSkippedInvalid, managed: plan.managed, skippedInvalid: plan.skippedInvalid });
+
+  it.each([["routeA", routeAOnly], ["routeB", routeBOnly], ["mixed", mixed]] as const)("golden %s: no template and an empty template are byte-identical to increment 11", (name, definition) => {
+    const source = folderPlanSourceOf(definition);
+    for (const template of [undefined, []]) {
+      const plan = resolveOrderFolderPlan(source, values, template);
+      expect(legacy(plan)).toBe(GOLDEN[name]);
+      expect(plan.templateBase).toBe("not_applicable");
+      const golden = JSON.parse(GOLDEN[name]) as { orderFiles: string[][]; managed: { paths: string[][] }[] };
+      expect(hash(plan.orderFiles)).toBe(hash(golden.orderFiles));
+      plan.managed.forEach((entry, i) => expect(hash(entry.paths)).toBe(hash(golden.managed[i]!.paths)));
+    }
+  });
+
+  it("orderFolderBaseOf: before {phase} or a file token; {order_ref} is the only anchor", () => {
+    expect(orderFolderBaseOf("customers/{customer_ref}/orders/{order_ref}/{phase}")).toEqual({ segments: ["customers", "{customer_ref}", "orders", "{order_ref}"], hasOrderRef: true, hasOrderToken: true });
+    expect(orderFolderBaseOf("Orders/{order_ref}")).toEqual({ segments: ["Orders", "{order_ref}"], hasOrderRef: true, hasOrderToken: true });
+    expect(orderFolderBaseOf("{phase}/{order_ref}")).toEqual({ segments: [], hasOrderRef: false, hasOrderToken: false });
+    expect(orderFolderBaseOf("Projects/{order_name}/{phase}")).toEqual({ segments: ["Projects", "{order_name}"], hasOrderRef: false, hasOrderToken: true });
+    expect(orderFolderBaseOf("Uploads/{yyyy}/{order_ref}")).toEqual({ segments: ["Uploads"], hasOrderRef: false, hasOrderToken: false });
+    expect(orderFolderBaseOf("A/{order_ref}-{slot}/{phase}")).toEqual({ segments: ["A"], hasOrderRef: false, hasOrderToken: false });
+  });
+
+  const template = [["Stage One"], ["Stage One", "Notes"], ["Stage Two"]];
+
+  it("route A: template folders under the order folder, after the workflow folders; route B: under the frozen root", () => {
+    const plan = resolveOrderFolderPlan(folderPlanSourceOf(mixed), values, template);
+    expect(plan.templateBase).toBe("ok");
+    expect(plan.orderFiles.slice(-3)).toEqual([[...root, "Stage One"], [...root, "Stage One", "Notes"], [...root, "Stage Two"]]);
+    expect(plan.orderFiles.slice(0, -3)).toEqual((JSON.parse(GOLDEN.mixed) as { orderFiles: string[][] }).orderFiles);
+    expect(plan.managed.map((entry) => entry.paths.slice(-3))).toEqual([template, template]);
+    expect(plan.skippedInvalid).toBe(0);
+    // Route B only: the frozen root is the anchor even when route A has none.
+    const b = resolveOrderFolderPlan(folderPlanSourceOf(routeBOnly), values, template);
+    expect(b.templateBase).toBe("missing");
+    expect(b.orderFilesSkippedInvalid).toBe(3);
+    expect(b.managed[0]!.paths.slice(-3)).toEqual(template);
+  });
+
+  it("missing base: {phase} first, no {order_ref}, {order_name} only, or a reference that does not survive sanitising", () => {
+    for (const storageFolder of ["{phase}/{order_ref}", "Projects/{order_name}/{phase}", "Shared/{phase}"]) {
+      const plan = resolveOrderFolderPlan(folderPlanSourceOf({ ...format1, storageFolder }), values, template);
+      expect(plan).toMatchObject({ templateBase: "missing", orderFilesSkippedInvalid: 3 });
+      expect(plan.orderFiles.some((path) => path.includes("Stage One"))).toBe(false);
+    }
+    const source = folderPlanSourceOf(format1);
+    for (const order_ref of ["RP/ICE", "RP-" + "1".repeat(60), " RP-1", "CON"]) {
+      expect(routeAOrderAnchorOk(source, { order_ref })).toBe(false);
+      expect(resolveOrderFolderPlan(source, { ...values, order_ref }, template).templateBase).toBe("missing");
+    }
+    expect(routeAOrderAnchorOk(source, values)).toBe(true);
+  });
+
+  it("re-validates template paths, drops Forms, de-duplicates caselessly against workflow folders", () => {
+    const source = folderPlanSourceOf(format1);
+    const plan = resolveOrderFolderPlan(source, values, [["intake"], ["forms"], ["FORMS", "x"], ["Notes", "Forms"], ["CON"], ["a/b"], [], ["1", "2", "3", "4", "5"], ["Notes"], ["NOTES"]]);
+    expect(plan.orderFiles).toEqual([[...root, "Intake"], [...root, "In progress"], [...root, "Completed"], [...root, "Notes", "Forms"], [...root, "Notes"]]);
+    expect(plan.orderFilesSkippedInvalid).toBe(6);
+  });
+
+  it("8-segment and 80-folder limits apply to template folders", () => {
+    // Base has 4 segments, so a 4-level template path makes 8 (kept) and the default base + 5 would be 9.
+    const deep = resolveOrderFolderPlan(folderPlanSourceOf(format1), values, [["a", "b", "c", "d"]]);
+    expect(deep.orderFiles.at(-1)).toEqual([...root, "a", "b", "c", "d"]);
+    const longer = resolveOrderFolderPlan(folderPlanSourceOf({ ...format1, storageFolder: "x/customers/{customer_ref}/orders/{order_ref}/{phase}" }), values, [["a", "b", "c", "d"], ["a", "b", "c"]]);
+    expect(longer.orderFiles.some((path) => path.length > 8)).toBe(false);
+    expect(longer.orderFilesSkippedInvalid).toBe(1);
+    // Route B: 2 root segments + 6-level phase folders are fine, root + 4-level template too; the cap is 80 entries.
+    const many = Array.from({ length: 79 }, (_, i) => [`Folder ${i}`]);
+    const capped = resolveOrderFolderPlan(folderPlanSourceOf(mixed), values, many);
+    expect(capped.orderFiles).toHaveLength(80);
+    expect(capped.orderFilesSkippedInvalid).toBe(6 + 79 - 80);
+    expect(capped.managed[0]!.paths).toHaveLength(80);
+    expect(capped.managed[0]!.skippedInvalid).toBe(4 + 79 - 80);
+  });
+});
+

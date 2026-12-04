@@ -40,8 +40,8 @@ import { createAgreementGateService, type AgreementGateService } from "./agreeme
 export type { AgreementRequirement } from "./gates.js";
 export { AGREEMENT_GATE_KEY } from "./gates.js";
 export type { AcceptanceGate, OrderGateAction, OrderGateContext, OrderGatePhase, OrderGatePoint, OrderGateProvider, OrderGatesService, PhaseAcceptanceInput, PhaseAcceptanceReceipt, PhaseAcceptanceResult, PhasePolicyInfo } from "./gates.js";
-import { createFolderPlanSource, createFolderRouting, type OrderFileFolderRouting } from "./folders.js";
-import type { OrderFolderKind, OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
+import { createFolderBulkPorts, createFolderPlanSource, createFolderRouting, type OrderFileFolderRouting, type OrderFolderScope } from "./folders.js";
+import type { OrderFolderKind, OrderFolderPlanSource, WorkflowFolderSummary } from "../../../shared/orderFolderPlan.js";
 export type { OrderFileFolderRouting } from "./folders.js";
 import type { OrderPaymentSummaryProvider } from "./orderService.js";
 export type { OrderPaymentState, OrderPaymentSummaryProvider } from "./orderService.js";
@@ -126,6 +126,12 @@ export interface OrdersModule extends ModuleLifecycle {
   getOrderFileFolderRouting(input: { orderPublicId: string; statusKey: string; slotKey: string | null; stageKey?: string | null; kind?: OrderFolderKind }, tx: Tx): Promise<OrderFileFolderRouting | null>;
   /** Increment 11 (D1): unresolved folder plan source of the order's pinned workflow version; null for an unknown order. */
   getOrderFolderPlanSource(input: { orderPublicId: string }, tx: DbOrTx): Promise<OrderFolderPlanSource | null>;
+  /** Increment 13 (D4): live order ids for the bulk folder run, afterId < id ≤ throughId, ascending, limit 1–200. */
+  listOrderIdsForFolders(input: { afterId: number; throughId?: number; limit: number; scope: OrderFolderScope }, tx: DbOrTx): Promise<{ id: number; publicId: string }[]>;
+  /** Increment 13 (D4): eligible counts and the upper id watermark (0 when none), one SELECT. */
+  countOrderIdsForFolders(tx: DbOrTx): Promise<{ open: number; all: number; upperOrderId: number }>;
+  /** Increment 13 (D6): published workflows' folders (at most 100). Authorization is the caller's (storage.manage + workflow list). */
+  listWorkflowFolderSummaries(tx: DbOrTx): Promise<WorkflowFolderSummary[]>;
   /** Part B (S2, trusted — caller authorised first): status transitions newest first. */
   listStatusTransitions: OrderService["listStatusTransitions"];
   /** Part B (B2): renames for the Order history tab (trusted; caller authorizes; customerView hides staff ids). */
@@ -233,6 +239,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
   deps.jobs.registerSchedule({ name: STAGE_STARTUP_JOB, type: STAGE_STARTUP_JOB, everyMs: 10 * 60_000 });
   const getOrderFileFolderRouting = createFolderRouting({ workflows });
   const getOrderFolderPlanSource = createFolderPlanSource({ workflows });
+  const folderBulk = createFolderBulkPorts({ workflows });
   const sharing = createSharingService({ ...deps, policy });
   const portable = createPortableHooks({ ...deps, workflows });
 
@@ -307,6 +314,9 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     gates,
     getOrderFileFolderRouting,
     getOrderFolderPlanSource,
+    listOrderIdsForFolders: folderBulk.listOrderIdsForFolders,
+    countOrderIdsForFolders: folderBulk.countOrderIdsForFolders,
+    listWorkflowFolderSummaries: folderBulk.listWorkflowFolderSummaries,
     listStatusTransitions: orders.listStatusTransitions,
     listNameHistory: orders.listNameHistory,
     registerPaymentSummaryProvider(provider) {
