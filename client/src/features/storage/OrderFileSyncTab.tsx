@@ -39,6 +39,7 @@ import {
 } from "@/ui";
 import type { StorageProviderKind } from "./model";
 import { ManagedOrderFileSync } from "./ManagedFileSyncPage";
+import { OrderFoldersSection } from "./OrderFoldersSection";
 
 export type OrderFileSyncPage = inferRouterOutputs<AppRouter>["storage"]["copies"]["forOrder"];
 export type OrderFileSyncItem = OrderFileSyncPage["items"][number];
@@ -270,6 +271,7 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
       }
     >
       <div className="flex flex-col gap-4">
+        <OrderFoldersSection orderId={orderId} canManage={canManageFiles} />
         {firstPage?.managedCount ? <ManagedOrderFileSync orderId={orderId} canManage={canManageStorage} /> : null}
         {retryError ? (
           <Callout tone="danger" title="Could not queue retry" live="assertive">

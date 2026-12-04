@@ -18,3 +18,4 @@ values redacted. Newest last.
 | 2026-11-27 | [2026-11-27-session-01.md](2026-11-27-session-01.md) | Upgrade recovery after a mistyped confirmation; increment 09: clickable e-mail links, trash centre with restore and permanent deletion, new square logo |
 | 2026-11-28 | [2026-11-28-session-01.md](2026-11-28-session-01.md) | Increment 10: status colours across every workflow, policy acknowledgement on a phase with tracked acceptance |
 | 2026-11-29 | [2026-11-29-session-01.md](2026-11-29-session-01.md) | Increment 10.1: upgrade, install and uninstall confirmations ask again after a wrong answer; `EXIT` stops on purpose |
+| 2026-12-04 | [2026-12-04-session-01.md](2026-12-04-session-01.md) | Increment 11: order folders set in the workflow are created in SharePoint and OneDrive when the order syncs; files go to their phase folder instead of `unphased` |

@@ -6,6 +6,10 @@ import { useTRPC } from "@/lib/trpc";
 import { Field, Input, Select } from "@/ui";
 import type { PhaseFileSyncSlotValue, PhaseSlotProps } from "@/ui/phases/slotTypes";
 
+/** Increment 11 D4: folders are created up front, never deleted. */
+export const PHASE_FOLDERS_CREATED_HINT =
+  "The Document and Audio folders are created for each order as soon as the order is saved, if they do not exist yet. They are never deleted.";
+
 const labels = { originals: "Originals", conversionStaging: "Conversion staging", intakeDelivery: "Intake delivery" };
 
 export function PhaseFileSyncSlot({ value, onChange, stageKey, idPrefix, disabled, errors }: PhaseSlotProps<PhaseFileSyncSlotValue>) {
@@ -19,6 +23,7 @@ export function PhaseFileSyncSlot({ value, onChange, stageKey, idPrefix, disable
         Intake delivery receives only customer-visible files that passed portal upload checks and verified audio conversions.
         Staff-only files and audio awaiting conversion go only to Originals.
       </p>
+      <p className="text-sm text-muted" data-rp-phase-folder-hint="">{PHASE_FOLDERS_CREATED_HINT}</p>
       {errors[""] ? <p role="alert" className="text-sm text-danger">{errors[""]}</p> : null}
       <div className="grid min-w-0 gap-3 sm:grid-cols-2">
         {(["documents", "audio"] as const).map((key) => {

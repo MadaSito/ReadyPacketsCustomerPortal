@@ -40,7 +40,8 @@ import { createAgreementGateService, type AgreementGateService } from "./agreeme
 export type { AgreementRequirement } from "./gates.js";
 export { AGREEMENT_GATE_KEY } from "./gates.js";
 export type { AcceptanceGate, OrderGateAction, OrderGateContext, OrderGatePhase, OrderGatePoint, OrderGateProvider, OrderGatesService, PhaseAcceptanceInput, PhaseAcceptanceReceipt, PhaseAcceptanceResult, PhasePolicyInfo } from "./gates.js";
-import { createFolderRouting, type OrderFileFolderRouting } from "./folders.js";
+import { createFolderPlanSource, createFolderRouting, type OrderFileFolderRouting } from "./folders.js";
+import type { OrderFolderKind, OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
 export type { OrderFileFolderRouting } from "./folders.js";
 import type { OrderPaymentSummaryProvider } from "./orderService.js";
 export type { OrderPaymentState, OrderPaymentSummaryProvider } from "./orderService.js";
@@ -122,7 +123,9 @@ export interface OrdersModule extends ModuleLifecycle {
   /** Part B (B6): acceptance gate port — call `gates.assertCustomerMayWork` inside the protected write's tx. */
   gates: OrderGatesService;
   /** Part B (B7, trusted): storage folder templates from the pinned version; null for an unknown order. */
-  getOrderFileFolderRouting(input: { orderPublicId: string; statusKey: string; slotKey: string | null }, tx: Tx): Promise<OrderFileFolderRouting | null>;
+  getOrderFileFolderRouting(input: { orderPublicId: string; statusKey: string; slotKey: string | null; stageKey?: string | null; kind?: OrderFolderKind }, tx: Tx): Promise<OrderFileFolderRouting | null>;
+  /** Increment 11 (D1): unresolved folder plan source of the order's pinned workflow version; null for an unknown order. */
+  getOrderFolderPlanSource(input: { orderPublicId: string }, tx: DbOrTx): Promise<OrderFolderPlanSource | null>;
   /** Part B (S2, trusted — caller authorised first): status transitions newest first. */
   listStatusTransitions: OrderService["listStatusTransitions"];
   /** Part B (B2): renames for the Order history tab (trusted; caller authorizes; customerView hides staff ids). */
@@ -229,6 +232,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
   });
   deps.jobs.registerSchedule({ name: STAGE_STARTUP_JOB, type: STAGE_STARTUP_JOB, everyMs: 10 * 60_000 });
   const getOrderFileFolderRouting = createFolderRouting({ workflows });
+  const getOrderFolderPlanSource = createFolderPlanSource({ workflows });
   const sharing = createSharingService({ ...deps, policy });
   const portable = createPortableHooks({ ...deps, workflows });
 
@@ -302,6 +306,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     lockAddOnRootInTx: orders.lockAddOnRootInTx,
     gates,
     getOrderFileFolderRouting,
+    getOrderFolderPlanSource,
     listStatusTransitions: orders.listStatusTransitions,
     listNameHistory: orders.listNameHistory,
     registerPaymentSummaryProvider(provider) {

@@ -183,7 +183,9 @@ describe("acceptance gates and storage folders (part B, pure validation)", () =>
       return draft;
     };
     expect(codes({ ...base(), storageFolder: "customers/{customer_ref}/orders/{order_ref}/{phase}" })).toEqual([]);
-    expect(codes(withSlot("uploads/{slot}/{yyyy}-{mm}")).filter((c) => c.includes("FOLDER"))).toEqual([]);
+    // Increment 11: no {order_ref} ⇒ orders share folders, a warning only (never blocks publishing).
+    expect(codes(withSlot("uploads/{slot}/{yyyy}-{mm}")).filter((c) => c.includes("FOLDER"))).toEqual(["warning:WORKFLOW_FOLDER_SHARED@states.0.requirements.uploads.0.storageFolder"]);
+    expect(codes(withSlot("uploads/{order_ref}/{slot}")).filter((c) => c.includes("FOLDER"))).toEqual([]);
     for (const bad of ["../secrets", "a/../../b", "/etc/passwd", "a\\b", "orders/{unknown}", "a//b", "tab\there", "x:y", "con"]) {
       expect(codes({ ...base(), storageFolder: bad }), bad).toContain("error:WORKFLOW_FOLDER_INVALID@storageFolder");
       expect(codes(withSlot(bad)).some((c) => c.startsWith("error:UPLOAD_FOLDER_INVALID@states.0.requirements.uploads.0.storageFolder")), bad).toBe(true);

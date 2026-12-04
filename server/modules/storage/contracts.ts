@@ -65,7 +65,8 @@ export interface StorageAdapter {
   test(signal?: AbortSignal): Promise<StorageTestResult>;
   testWrite?(beforeWrite: () => Promise<void>, signal: AbortSignal): Promise<StorageTestResult>;
   inspectExact?(path: readonly string[], name: string, signal: AbortSignal): Promise<"missing" | "present">;
-  ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>): Promise<void>;
+  ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>,
+    options?: { requireExistingRoot?: boolean }): Promise<void>;
   put(input: StoragePutInput): Promise<StoragePutResult>;
   /**
    * Explicit removal only, including a permanent Trash purge. Availability errors may be raised only
@@ -145,6 +146,18 @@ export interface StorageCopyInput extends StoragePutInput {
   assertSourceCurrent?: (tx: Tx) => Promise<void>;
 }
 
+export interface OrderFolderStateView {
+  connectionPublicId: string;
+  name: string;
+  kind: "sharepoint" | "onedrive";
+  route: "order_files" | "phase_files";
+  state: "pending" | "created" | "failed" | "blocked";
+  reasonCode: string | null;
+  folderCount: number;
+  skippedInvalid: number;
+  updatedAt: string | null;
+}
+
 export interface StorageModule extends ModuleLifecycle {
   trashOrderCopiesInTx(tx: Tx, orderId: number, orderPublicId: string): Promise<void>;
   purgeOrderCopies(orderId: number, orderPublicId: string, run: TrashPurgeRun): Promise<{
@@ -154,6 +167,10 @@ export interface StorageModule extends ModuleLifecycle {
   copies: CopyLogService;
   orderCopies: OrderCopiesService;
   fileSync: ManagedFileSync;
+  orderFolders: {
+    forOrder(principal: SessionPrincipal, input: { orderPublicId: string }): Promise<{ items: OrderFolderStateView[] }>;
+    ensureNow(principal: SessionPrincipal, input: { orderPublicId: string }, correlationId: string): Promise<{ queued: boolean; destinations: number }>;
+  };
   validateStageFileSyncTargets: ManagedFileSync["validateStageFileSyncTargets"];
   stageReceiptPdf: ManagedFileSync["stageReceiptPdf"];
   registerAdapter<C extends StorageConfig, S extends StorageCredentials>(

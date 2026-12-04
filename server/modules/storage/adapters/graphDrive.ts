@@ -408,9 +408,10 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
       }
     },
 
-    async ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>): Promise<void> {
+    async ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>,
+      options?: { requireExistingRoot?: boolean }): Promise<void> {
       const { folders } = await prepare(path, undefined, signal);
-      await ensureFolderId(folders, signal, beforeWrite);
+      await ensureFolderId(folders, signal, beforeWrite, options?.requireExistingRoot);
     },
 
     async put(input: StoragePutInput): Promise<StoragePutResult> {

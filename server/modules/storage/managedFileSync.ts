@@ -39,7 +39,7 @@ const rootAad = (id: string) => `storage_managed_order_roots.root_enc:${id}`;
 const targetAad = (id: string) => `storage_managed_file_copies.target_enc:${id}`;
 const previewAad = (userId: number, sessionId: string) => `storage_managed_file_copies.resync_preview:${userId}:${sessionId}`;
 const previewProof = z.strictObject({ expiresAt: z.number().int(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/u) });
-const enabled = (r: Connection | undefined, mode: "phase_files" | "receipts") =>
+export const isManagedFileSyncTargetEnabled = (r: Connection | undefined, mode: "phase_files" | "receipts") =>
   !!r && r.enabled && !!r.credentialsEnc && (r.kind === "sharepoint" || r.kind === "onedrive") &&
   r.fileSyncMode === mode && r.fileSyncWriteTestVersion === r.destinationVersion;
 const modeFor = (role: ManagedFileSyncRole) => role === "receipt" ? "receipts" : "phase_files";
@@ -47,6 +47,12 @@ const inactive = () => notFound("STORAGE_COPY_SOURCE_INACTIVE");
 const targetInactive = () => notFound("STORAGE_FILE_SYNC_TARGET_INACTIVE");
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const liveCopyOrder = () => sql`exists (select 1 from ${orders} where ${orders.publicId} = ${copies.orderPublicId} and ${liveOrderPredicate()})`;
+const enabled = isManagedFileSyncTargetEnabled;
+
+export function managedOrderRootNames(input: { orderReference: string; customerName: string; customerPublicId: string }) {
+  return { customer: `${safeOrderFileFolderValue(input.customerName, 42)}-${input.customerPublicId}`,
+    order: safeOrderFileFolderValue(input.orderReference, 75) };
+}
 
 export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connection) => StorageAdapter) {
   const { clock, audit, db, crypto, services, jobs, storage } = deps;
@@ -66,13 +72,18 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     if (!r || !enabled(r, modeFor(row.role)) || r.destinationVersion !== row.destinationVersion) throw targetInactive();
     return r;
   }
-  async function getRoot(input: { orderPublicId: string; orderReference: string; customerName: string; customerPublicId: string; ownerUserId: number }, tx: Tx) {
-    const customer = `${safeOrderFileFolderValue(input.customerName, 42)}-${input.customerPublicId}`;
-    const order = safeOrderFileFolderValue(input.orderReference, 75);
-    await tx.insert(roots).values({ orderPublicId: input.orderPublicId, createdAt: clock.now(),
-      rootEnc: crypto.encrypt(JSON.stringify({ customer, order, ownerUserId: input.ownerUserId }), rootAad(input.orderPublicId)),
-    }).onDuplicateKeyUpdate({ set: { id: sql`${roots.id}` } });
-    const [r] = await tx.select({ rootEnc: roots.rootEnc }).from(roots).where(eq(roots.orderPublicId, input.orderPublicId));
+  async function getRoot(input: { orderPublicId: string; orderReference: string; customerName: string; customerPublicId: string; ownerUserId: number },
+    tx: Tx, create = true) {
+    const { customer, order } = managedOrderRootNames(input);
+    const read = () => tx.select({ rootEnc: roots.rootEnc }).from(roots).where(eq(roots.orderPublicId, input.orderPublicId));
+    let [r] = await read();
+    if (!r && !create) return { customer, order, ownerUserId: input.ownerUserId };
+    if (!r) {
+      await tx.insert(roots).values({ orderPublicId: input.orderPublicId, createdAt: clock.now(),
+        rootEnc: crypto.encrypt(JSON.stringify({ customer, order, ownerUserId: input.ownerUserId }), rootAad(input.orderPublicId)),
+      }).onDuplicateKeyUpdate({ set: { id: sql`${roots.id}` } });
+      [r] = await read().for("update");
+    }
     if (!r) throw new Error("STORAGE_ORDER_ROOT_UNAVAILABLE");
     const frozen = z.strictObject({ customer: copySegment, order: copySegment, ownerUserId: z.number().int().positive() })
       .parse(JSON.parse(crypto.decrypt(r.rootEnc, rootAad(input.orderPublicId))));
@@ -253,6 +264,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
   }
 
   return {
+    getRoot,
     async stageFile(filePublicId: string, orderPublicId: string, tx: Tx): Promise<boolean> {
       const file = await services.files.getOrderFileCopySource(filePublicId, tx).catch((error: unknown) => {
         if (error instanceof DomainError && error.reasonCode === "STORAGE_COPY_SOURCE_INACTIVE") return null;

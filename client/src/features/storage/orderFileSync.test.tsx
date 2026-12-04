@@ -168,6 +168,10 @@ function renderOrderSync({
                 const outcome = onRetry(input as { orderPublicId: string; publicId: string });
                 return { result: { data: superjson.serialize(outcome) } };
               }
+              if (route === "storage.orderFolders.forOrder") {
+                // Increment 11 D4: the folder section (own tests in orderFolders.test.tsx).
+                return { result: { data: superjson.serialize({ items: [] }) } };
+              }
               throw new Error(`Unexpected synthetic tRPC request: ${route}`);
             }),
           );

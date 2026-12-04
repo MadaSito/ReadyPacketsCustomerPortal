@@ -1,5 +1,7 @@
-import { and, asc, count, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
+import { isResolvedOrderFileFolder } from "../../../shared/orderFileFolder.js";
+import { ORDER_FOLDER_PLAN_MAX, resolveOrderFolderPlan } from "../../../shared/orderFolderPlan.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -15,8 +17,9 @@ import type {
 import { StorageAdapterError } from "./contracts.js";
 import { copyLogHealth, createCopyLogService } from "./copyLog.js";
 import { registerFileCopies } from "./fileCopies.js";
-import { createManagedFileSync } from "./managedFileSync.js";
+import { createManagedFileSync, isManagedFileSyncTargetEnabled, managedOrderRootNames } from "./managedFileSync.js";
 import { createOrderCopies } from "./orderCopies.js";
+import { createOrderFolders, type OrderFolderDestination } from "./orderFolders.js";
 import { storageAssignments, storageConnections } from "./schema.js";
 import { createTrashCopies } from "./trashCopies.js";
 import { copyMetadata, storageAssignment, storageCreate, storageGet, storageList, storagePublicId, storageTest, storageUpdate } from "./validation.js";
@@ -175,11 +178,83 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     return provider(row.kind).instantiate(row, credentials);
   };
   const fileSync = createManagedFileSync(deps, configuredAdapter);
+  const isMicrosoft = (row: Row): row is Row & { kind: "sharepoint" | "onedrive" } =>
+    row.kind === "sharepoint" || row.kind === "onedrive";
+  const orderFolders = createOrderFolders(deps, configuredAdapter, async (orderPublicId, tx, freeze) => {
+    const orders = deps.services.orders;
+    const order = await orders.getOrderRefByPublicId(orderPublicId, tx);
+    if (!order) return null;
+    const source = await orders.getOrderFolderPlanSource({ orderPublicId }, tx);
+    if (!source) return null;
+    const managedIds = source.format === 3 ? [...new Set(source.phases.flatMap((phase) => phase.fileSync))] : [];
+    // Take one current snapshot of assignment membership, enabled state, and destination version.
+    // Separate READ COMMITTED statements can otherwise combine a removed assignment with a newly enabled connection.
+    const candidates = await tx.select({ connection: storageConnections, assignment: storageAssignments.purpose })
+      .from(storageConnections)
+      .leftJoin(storageAssignments, and(eq(storageAssignments.purpose, "order_files"),
+        sql`JSON_CONTAINS(${storageAssignments.connectionPublicIds}, JSON_QUOTE(${storageConnections.publicId}))`))
+      .where(and(eq(storageConnections.enabled, true), inArray(storageConnections.kind, ["sharepoint", "onedrive"]),
+        or(isNotNull(storageAssignments.purpose), managedIds.length ? inArray(storageConnections.publicId, managedIds) : undefined)));
+    const routeA = candidates.filter(({ assignment }) => assignment === "order_files").map(({ connection }) => connection)
+      .filter(isMicrosoft).filter((row) => providers.get(row.kind)?.purposes.includes("order_files"));
+    const selected = new Set(managedIds);
+    const routeB = candidates.map(({ connection }) => connection).filter(isMicrosoft)
+      .filter((row) => selected.has(row.publicId) && providers.has(row.kind) && isManagedFileSyncTargetEnabled(row, "phase_files"));
+    if (!routeA.length && !routeB.length) return [];
+    const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
+    if (!owner || owner.status !== "active") return null;
+    const rootInput = { orderPublicId, orderReference: order.reference, customerName: owner.name,
+      customerPublicId: owner.publicId, ownerUserId: owner.id };
+    const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0) : null;
+    const root = frozen ?? managedOrderRootNames(rootInput);
+    const plan = resolveOrderFolderPlan(source, { customer_ref: owner.customerRef ?? owner.publicId, order_ref: order.reference,
+      order_name: order.name, customer_folder: root.customer, order_number: root.order });
+    const destinations = new Map<string, OrderFolderDestination>();
+    const add = (connection: OrderFolderDestination["connection"], route: OrderFolderDestination["route"], paths: string[][], skipped: number) => {
+      const current = destinations.get(connection.publicId) ?? { connection, route, paths: [], skippedInvalid: 0 };
+      const known = new Set(current.paths.map((path) => path.join("/").toLowerCase()));
+      current.skippedInvalid += skipped;
+      for (const path of paths) {
+        const key = path.join("/").toLowerCase();
+        if (known.has(key)) continue;
+        if (!isResolvedOrderFileFolder(path)) {
+          current.skippedInvalid += 1;
+          continue;
+        }
+        known.add(key);
+        current.paths.push(path);
+      }
+      destinations.set(connection.publicId, current);
+    };
+    for (const connection of routeA) add(connection, "order_files", plan.orderFiles, plan.orderFilesSkippedInvalid);
+    for (const connection of routeB) {
+      const managed = plan.managed.find((entry) => entry.connectionPublicId === connection.publicId);
+      if (managed) add(connection, "phase_files", frozen ? managed.paths.map((path) => [root.customer, root.order, ...path]) : [],
+        managed.skippedInvalid + (frozen ? 0 : managed.paths.length));
+    }
+    return [...destinations.values()].sort((a, b) => a.connection.publicId.localeCompare(b.connection.publicId)).map((item) => {
+      // Graph creates every missing ancestor. Bound the total number of unique possible creates below
+      // the provider's configured root, not merely the number of leaf paths in either route.
+      const prefixes = new Set<string>();
+      const paths = item.paths.sort((a, b) => a.length - b.length || a.join("/").localeCompare(b.join("/"))).filter((path) => {
+        const fresh = path.map((_, i) => path.slice(0, i + 1).join("/").toLowerCase()).filter((prefix) => !prefixes.has(prefix));
+        if (prefixes.size + fresh.length > ORDER_FOLDER_PLAN_MAX) {
+          item.skippedInvalid += 1;
+          return false;
+        }
+        for (const prefix of fresh) prefixes.add(prefix);
+        return true;
+      });
+      return { ...item, paths };
+    });
+  });
   const service: StorageModule = {
+    init: orderFolders.init,
     ...createTrashCopies(deps, configuredAdapter),
     copies: createCopyLogService(deps),
     orderCopies: createOrderCopies(deps, (publicId, tx, version) => assigned("order_files", publicId, tx, version)),
     fileSync,
+    orderFolders,
     stageReceiptPdf: fileSync.stageReceiptPdf,
     validateStageFileSyncTargets: fileSync.validateStageFileSyncTargets,
     registerAdapter<C extends StorageConfig, S extends StorageCredentials>(
@@ -393,7 +468,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       }, { isolationLevel: "read committed" });
     },
   };
-  const copies = registerFileCopies(deps, service);
+  const copies = registerFileCopies(deps, service, (file, tx) => fileSync.getRoot(file, tx, false));
   const egress = () => deps.services.integrations.egress;
   service.registerAdapter("s3", s3Adapter(egress, clock));
   service.registerAdapter("azure_blob", azureBlobAdapter(egress, clock));
