@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) in progress on `feat/increment-13`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,33 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 13: default order folders
+
+Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-03.md), [contract](../engineering/INCREMENT_13_CONTRACT.md)). Migration `0013_increment_13`, additive only; 14 migrations applied after the upgrade. Nothing changes on upgrade. Work is on `feat/increment-13`.
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | Folder template rules and outline parser (`shared/orderFolderTemplate.ts`) | orders_engineer | landed (`03564a1`); see verification below |
+| D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders_engineer | landed (`38201dc`, with the order ports; scope check `af5eb57`); see verification below |
+| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | landed (`d7c9de9` migration, `cafd7ed`, `3eefbc9` security, `16c45c1` fence, `257f3e7` destination preview for re-approval; 58 targeted tests, no real tenant); see verification below |
+| D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | landed (`cafd7ed`, `3eefbc9`, `16c45c1`; order ports `38201dc`); see verification below |
+| D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | admin page landed (`72bdc34`, configured location `42e95ae`, reload recovery `05f6845` and `bc9263b`); order page landed (`6d82ba0`); see verification below |
+| D6 | Read-only list of the folders workflows create | orders_engineer, recovery_ops_engineer | landed (`38201dc`; page `72bdc34`); see verification below |
+| D7 | Not in scope: per-workflow templates, tokens in names, moving files, deleting or renaming in Microsoft 365, Dropbox and Google Drive, restoring an earlier template from the page | — | not planned |
+| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform_engineer | updated to the owners' labels and codes |
+
+Contract amended: A1 (`5893999`, storage rulings), A2 (`e43cb6e`, security design review) and A3 (`a432c17`, clarifications): `{order_ref}` is required for default folders; extra destinations are approvals that need re-approval after a connection is moved; a run ends when the default folders are saved during it; **Cancel** leaves queued folders to finish and needs no step-up; runs pause while Microsoft 365 is busy (at most 12 orders a minute); **Planned folders** is shown to `storage.manage` only; a top-level `Forms` folder is skipped. Go-live rows `FTP-01` to `FTP-16`.
+
+Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
+
+### Verification for increment 13
+
+Lead-verified: typecheck clean and `pnpm build` exit 0 at `bc9263b`; full `vitest run` at `05f6845`: 281 files, 3857 tests passed, 4 todo, with `client/src/features/storage` run again at `bc9263b` (7 files, 76 tests passed); migration `0013` on the QA database ("14 applied"); live Chromium check of the Order folders page, the order page and an existing-orders run on the QA server with synthetic data at 320 to 1440 px, light, dark and forced colours. Security review CLEAR by source at `bc9263b`; accessibility review of the tree editor CLEAR by source at `42e95ae`. Not verified: a real Microsoft 365 tenant (in-process fake Microsoft Graph only), the owner's server, a screen reader, "Cancel run" in the browser. Details: [session log](../session-logs/2026-12-04-session-03.md#verification).
+
+Follow-ups, not blocking: the bulk order-folder run should replace `listOrderIdsForFolders`' per-batch DISTINCT over the whole (cursor, watermark] window with a bounded raw page port (`listOrderFolderPage` → `{ rows, scannedThroughId, done }`), so Storage advances its cursor through skipped closed orders. This is a scaling note; the per-order lock-held check is already fixed in `af5eb57`.
+
+Show the Microsoft 365–verified site/library identity (derived from the drive id during the connection test) next to the configured location on the Order folders page; increment 13 shows the configured names only.
 
 ## Increment 12: welcome wizard
 

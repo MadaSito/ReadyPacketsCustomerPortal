@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ORDER_STATUS_COLORS } from "../../../shared/orderStatusCatalog.js";
 import {
@@ -1224,5 +1226,52 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(sanitizeProjectedEvent({ ...sampleEvent({ category: "job", event_name: "onboarding.action_failed" }), attributes: { final_state: "exploded" } }).attributes).toEqual({});
     const wire = JSON.stringify([declined, queued, published, policyDeclined, failed]);
     for (const leak of ["Zeus Greene", "Ice Queen", "01JEWIZARD", "01JEPOLICY", "01JEDECLINE", "01JERUN"]) expect(wire).not.toContain(leak);
+  });
+
+  it("maps every Increment 13 order folder event the storage module emits, with counts only and never folder names", () => {
+    const contracted = ["storage.order_folder_template.updated", "storage.order_folders.bulk_requested", "storage.order_folders.bulk_completed",
+      "storage.order_folders.bulk_canceled", "storage.order_folders.bulk_failed"];
+    // Reads the emitter source so a new or renamed storage.order_folder* event fails here until it is catalogued.
+    const dir = join(process.cwd(), "server/modules/storage");
+    const sources = readdirSync(dir, { recursive: true, encoding: "utf8" })
+      .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+      .map((f) => readFileSync(join(dir, f), "utf8"));
+    const emitted = new Set<string>();
+    for (const src of sources) {
+      for (const m of src.matchAll(/["'`](storage\.order_folder(?:_template|s)\.[a-z_]+)["'`]/g)) emitted.add(m[1]!);
+      // Event names must be literal so this check can see them.
+      expect(src).not.toMatch(/`storage\.order_folder(?:_template|s)?\.?\$\{/);
+    }
+    expect(emitted.size).toBeGreaterThanOrEqual(4);
+    for (const name of new Set([...contracted, ...emitted])) {
+      const entry = findSiemCatalogueEntry(name);
+      expect(entry?.eventName, name).toBe(name);
+      expect(entry!.category).toBe("integration");
+      expect(entry!.forwardable).toBe(true);
+      expect(entry!.withheldLocalKeys).toEqual(expect.arrayContaining(["folder_name", "folder_path", "paths", "remote_path", "order_public_id", "run_public_id"]));
+      for (const key of entry!.forwardedAttributes) expect(key.includes("name") || key.includes("path") || key.endsWith("template"), key).toBe(false);
+    }
+    for (const name of contracted) expect(findSiemCatalogueEntry(name)!.increment).toBe("13");
+
+    const updated = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "integration", event_name: "storage.order_folder_template.updated", action: "update", outcome: "completed", resource_type: "storage_order_folder_template" }),
+      attributes: { folder_names: "Zeus Greene Notes", folder_path: "customers/Zeus Greene/Notes" },
+      safe_counts: { version: 4, folders: 12, added: 2, removed: 1, extra_destinations: 1 },
+    });
+    expect(updated.attributes).toEqual({});
+    expect(updated.safe_counts).toEqual({ version: 4, folders: 12, added: 2, removed: 1, extra_destinations: 1 });
+    const requested = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "integration", event_name: "storage.order_folders.bulk_requested", action: "ensure_folders", outcome: "completed", resource_type: "storage_order_folder_run" }),
+      attributes: { scope: "open" }, safe_counts: { eligible: 40 },
+    });
+    expect(requested.attributes).toEqual({ scope: "open" });
+    expect(requested.safe_counts).toEqual({ eligible: 40 });
+    expect(sanitizeProjectedEvent({ ...sampleEvent({ event_name: "storage.order_folders.bulk_requested" }), attributes: { scope: "Zeus Greene" } }).attributes).toEqual({});
+    const failed = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "integration", severity_text: "ERROR", event_name: "storage.order_folders.bulk_failed", action: "ensure_folders", outcome: "failed", resource_type: "storage_order_folder_run" }),
+      safe_counts: { scanned: 120, staged: 7 },
+    });
+    expect(failed.safe_counts).toEqual({ scanned: 120, staged: 7 });
+    expect(JSON.stringify([updated, requested, failed])).not.toContain("Zeus Greene");
   });
 });

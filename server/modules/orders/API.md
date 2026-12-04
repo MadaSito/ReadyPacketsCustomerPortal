@@ -566,3 +566,25 @@ Shared, pure (no I/O): `shared/orderFolderPlan.ts`. Storage (portable_ops) owns 
 
 - Format 3: when the default storage folder contains `{phase}` and, with the longest phase Document or Audio folder in its place, has more than 8 parts, `validateDraft` reports the error `WORKFLOW_FOLDER_INVALID` on `storageFolder`: "Default storage folder: with the Document folder of phase “Review” in place of {phase}, the path has 9 parts; use at most 8. Shorten the default storage folder or that phase folder." (`Audio` for the audio folder; the phase staff label, else its key). One issue per workflow.
 - Every format (security ruling): a workflow default storage folder or an upload slot storage folder without `{order_ref}` gets the WARNING `WORKFLOW_FOLDER_SHARED` (on `storageFolder`, or the slot's `states.N.requirements.uploads.M.storageFolder` with the slot name prefixed): "Orders on this workflow will share folders because the path has no {order_ref}. Add {order_ref} to keep each order in its own folder." A warning never blocks publishing; routing is unchanged. The default template contains `{order_ref}`, so it never warns.
+
+## Increment 13 — default order folders (D2 plan, D4/D6 ports)
+
+Template rules and helpers: `shared/orderFolderTemplate.ts` (D1; `orderFolderNameIssue`, `orderFolderNameKey`, `validateOrderFolderTemplate`, `flattenOrderFolderTemplate`, `parseOrderFolderOutline`, `countOrderFolders`, `orderFolderTemplateSchema`). The reserved-name rule is exported from `shared/orderFileFolder.ts` (`ORDER_FOLDER_RESERVED_NAME`, `isReservedOrderFolderName`).
+
+### Plan (`shared/orderFolderPlan.ts`)
+
+- `resolveOrderFolderPlan(source, values, template?: string[][])` — `template` = flattened template paths. Every path is validated again (names, ≤4 levels, first segment not `Forms` ignoring case); bad ones are dropped and counted. Workflow folders come first, unchanged; template folders follow in template order:
+  - route A: below the order folder `orderFolderBaseOf(source.template)` (expanded with the order tokens), only when `routeAOrderAnchorOk` (the base holds `{order_ref}` and the order reference survives `safeOrderFileFolderValue` unchanged); otherwise every template path is counted in `orderFilesSkippedInvalid` and `templateBase` is `missing`;
+  - route B: relative to the frozen `[customer_folder, order_number]` root for every managed destination of the order (the root is always a valid anchor).
+  - de-duplication against everything already in the destination uses `orderFolderNameKey` (caseless) for template paths; workflow paths keep their exact de-duplication. Same 8-segment and 80-entry limits.
+- New field `templateBase: "ok" | "missing" | "not_applicable"` (`not_applicable` = no or empty template). A view field, never hashed. With no template or an empty one, `orderFiles`, `orderFilesSkippedInvalid`, `managed` and `skippedInvalid` are byte-identical to increment 11 (golden tests in `shared/orderFolderPlan.test.ts`).
+- `orderFolderBaseOf(template)` → `{ segments (unresolved), hasOrderRef, hasOrderToken }`: the segments before the first one holding `{phase}`, `{slot}`, `{yyyy}` or `{mm}`. `routeAOrderAnchorOk(source, { order_ref })` is the check storage also uses for extra destinations.
+
+### Ports (`services.orders.*`, trusted, read-only; authorization is the caller's)
+
+- `listOrderIdsForFolders({ afterId, throughId?, limit, scope: "open" | "all" }, tx)` → `{ id, publicId }[]`: live orders (not trashed, not purged) with `afterId < id ≤ throughId`, ascending, `limit` clamped to 1–200. `open` = the status is not terminal in the order's pinned version.
+- `countOrderIdsForFolders(tx)` → `{ open, all, upperOrderId }` from one aggregate SELECT (`upperOrderId` = highest live order id, 0 when none).
+- `listWorkflowFolderSummaries(tx)` → `WorkflowFolderSummary[]` (type in `shared/orderFolderPlan.ts`): workflows with a current version, by name, at most 100: `{ workflowPublicId, name, format, storageFolderBase, hasOrderRef, hasOrderToken, phases: [{ key, label, documents, audio }] }` with `{phase_key}` replaced and other tokens as written (formats 1/2: the phase label). Exposed by storage behind `storage.manage` plus the workflow-list capability.
+- `orderMatchesFolderScope({ workflowVersionId, statusKey }, scope, tx)` → boolean: the same scope check for a row the caller already holds locked (live-ness is the caller's); reads only that pinned version (cached).
+- `countOrderIdsForFolders` is one aggregate SELECT grouped by pinned version and status; terminal keys are read once per distinct version within the call (cheap enough to poll).
+- `isOrderInFolderScope({ orderId, scope }, tx)` → boolean: the per-order re-check the bulk run does under its lock of that order row (security review): live and, for `open`, not terminal in that row's pinned version. Reads one row and one (cached) version; no scan. `listOrderIdsForFolders` builds its `open` predicate only from the pinned versions inside the requested id window.

@@ -46,6 +46,11 @@ export const AREAS = {
       { field: "event_name", op: "eq", value: "policy.declined" },
     ],
   },
+  order_folders: {
+    label: "Order folders",
+    // Increment 13: storage.order_folder_template.* and storage.order_folders.* (template saves, bulk runs, per-order folder jobs).
+    terms: [{ field: "event_name", op: "prefix", value: "storage.order_folder_template." }, { field: "event_name", op: "prefix", value: "storage.order_folders." }],
+  },
 } as const satisfies Record<string, { label: string; terms: readonly AuditQueryTerm[] }>;
 export type Area = keyof typeof AREAS;
 export const isArea = (value: string): value is Area => Object.hasOwn(AREAS, value);

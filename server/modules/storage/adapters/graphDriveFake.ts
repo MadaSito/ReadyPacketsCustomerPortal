@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { GraphCredentials, GraphHttpPort, GraphRequest, GraphResponse } from "./graphDrivePort.js";
 import { GraphTransportError } from "./graphDrivePort.js";
 import { QuickXorHash } from "./graphDriveQuickXor.js";
+import { encodeDrivePath } from "./graphDriveUrls.js";
 
 interface FakeItem {
   id: string;
@@ -136,10 +137,21 @@ export class FakeGraph implements GraphHttpPort {
     return current;
   }
 
-  private itemJson(item: FakeItem, withHashes = true) {
+  private itemJson(item: FakeItem, withHashes = true, drive?: FakeDrive) {
     const base: Record<string, unknown> = { id: item.id, name: item.name, size: item.content?.length ?? 0 };
     if (item.folder) base.folder = { childCount: 0 };
     else base.file = withHashes ? { hashes: { quickXorHash: new QuickXorHash().update(item.content ?? Buffer.alloc(0)).digestBase64() } } : {};
+    if (drive && item.parentId) {
+      const names: string[] = [];
+      let node = drive.items.get(item.parentId);
+      while (node?.parentId) {
+        names.unshift(node.name);
+        node = drive.items.get(node.parentId);
+      }
+      if (node?.id === drive.rootId) {
+        base.parentReference = { driveId: drive.id, id: item.parentId, path: `/drive/root:/${encodeDrivePath(names)}` };
+      }
+    }
     return base;
   }
 
@@ -246,7 +258,7 @@ export class FakeGraph implements GraphHttpPort {
     if (method === "GET" && rest === "/root") return ok(200, this.itemJson(drive.items.get(drive.rootId)!));
     if (method === "GET" && (m = /^\/root:\/(.+):$/.exec(rest))) {
       const item = this.findByPath(drive, m[1]!.split("/").map(decodeURIComponent));
-      return item ? ok(200, this.itemJson(item)) : err(404);
+      return item ? ok(200, this.itemJson(item, true, drive)) : err(404);
     }
     if (method === "GET" && (m = /^\/(?:root|items\/([^/]+))\/children$/.exec(rest))) {
       const parentId = m[1] ? decodeURIComponent(m[1]) : drive.rootId;
@@ -263,7 +275,7 @@ export class FakeGraph implements GraphHttpPort {
       if (!drive.items.get(parentId)?.folder) return err(404);
       if (body["@microsoft.graph.conflictBehavior"] !== "fail") return err(400);
       const item = this.addChild(drive, parentId, String(body.name), true);
-      return item === "conflict" ? err(409, "nameAlreadyExists") : ok(201, this.itemJson(item));
+      return item === "conflict" ? err(409, "nameAlreadyExists") : ok(201, this.itemJson(item, true, drive));
     }
     if (method === "PUT" && (m = /^\/items\/([^/:]+):\/([^/:]+):\/content$/.exec(rest))) {
       if (req.query?.["@microsoft.graph.conflictBehavior"] !== "fail") return err(400);

@@ -5,6 +5,35 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 13
+
+Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/session-logs/2026-12-04-session-03.md) and the [contract](docs/engineering/INCREMENT_13_CONTRACT.md), with amendments A1 (storage rulings), A2 (security design review) and A3 (clarifications).
+<!-- platform_engineer: Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). Verification wording is left for the lead. -->
+- **Database migration** `0013_increment_13` (at `d7c9de9`, 3 statements), additive only. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-13-and-migration-0013).
+- **Nothing changes on upgrade.** The default folder list starts empty, so no folder is created because of the upgrade.
+- **PR and merge commit:** (filled at merge).
+- **Verification:** Lead-verified: typecheck clean and `pnpm build` exit 0 at `bc9263b`; full `vitest run` at `05f6845`: 281 files, 3857 tests passed, 4 todo, with `client/src/features/storage` run again at `bc9263b` (7 files, 76 tests passed); migration `0013` on the QA database ("14 applied"); live Chromium check of the Order folders page, the order page and an existing-orders run on the QA server with synthetic data at 320 to 1440 px, light, dark and forced colours. Security review CLEAR by source at `bc9263b`; accessibility review of the tree editor CLEAR by source at `42e95ae`. Not verified: a real Microsoft 365 tenant (in-process fake Microsoft Graph only), the owner's server, a screen reader, "Cancel run" in the browser. Details: [session log](docs/session-logs/2026-12-04-session-03.md#verification).
+
+### Added
+
+- **Default order folders** under **Integrations → Order folders** (`/admin/storage/order-folders`, `storage.manage`). Administrators build a list of folders and subfolders (up to 4 levels and 60 folders) that is created in SharePoint or OneDrive for every order, next to the workflow's phase folders.
+  - **Tree editor** with **Add folder**, **Add subfolder**, **Rename**, **Move up**, **Move down** and **Remove**, plus **Add several at once** (one path per line, such as `Stage One/Notes`). Saving needs step-up, and each changed save is kept as a version.
+  - **Where folders are created.** Connections assigned to order files are included for every order; phase connections for the orders whose phase selects them. Up to 5 SharePoint or OneDrive connections can be ticked to receive the folders only (never files). Ticking is an approval of the connection as it is set up; after it is moved to another location it must be approved again.
+  - **`{order_ref}` required.** Default folders are created only when the workflow's storage folder has `{order_ref}` before `{phase}`; ticked connections get nothing for workflows without it.
+  - **Existing orders.** **Create folders for existing orders** (open or all orders, step-up) queues folder creation in the background for the orders that exist at the start, at most 12 a minute, pausing by itself while Microsoft 365 is busy. Saving the folder list during a run ends it (start again). **Cancel** needs no step-up; folders already queued are still created.
+  - **Folders your workflows create.** A read-only list of each published workflow's phase Document and Audio folders, to keep names consistent.
+- **Order page.** **Show planned folders (n)** (administrators with `storage.manage` only) lists the folders the portal plans for the order at each destination; the route "Order folders only: the folders are created here, no files are copied"; a plain sentence when a workflow's storage folder setting has no folder for each order and the default folders were skipped; the new reason `PROVIDER_PATH_TOO_LONG` in plain words.
+- **Audit.** `storage.order_folder_template.updated` and `storage.order_folders.bulk_requested|bulk_completed|bulk_canceled|bulk_failed`, with counts only. No folder names in audit, logs, alerts or jobs; name fields are masked for PostHog and Clarity.
+
+### Unchanged
+
+- Nothing is ever deleted, renamed or moved in Microsoft 365. Removing a folder from the list only stops it being created later.
+- Files still go where the workflow's phase folder settings send them.
+
+### Accessibility
+
+- The tree editor uses nested lists and ordinary buttons, with **Move up** and **Move down** instead of dragging, the folder's full path in each button's name, announced changes, and no sideways scrolling at 320 px. Designed and tested against WCAG 2.2 AA.
+
 ## Increment 12
 
 Requested by the owner on 2026-12-04 (message 42). See the [session log](docs/session-logs/2026-12-04-session-02.md) and the [contract](docs/engineering/INCREMENT_12_CONTRACT.md).

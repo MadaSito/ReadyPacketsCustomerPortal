@@ -7,7 +7,7 @@ import { forbidden, notFound } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEventInput, ClaimedJob, JobResult, SessionPrincipal, Tx } from "../../core/types.js";
 import { type OrderFolderStateView, type StorageAdapter, StorageAdapterError } from "./contracts.js";
-import { type storageConnections, storageOrderFolderSets as folderSets } from "./schema.js";
+import { type storageConnections, type storageOrderFolderTemplates, storageOrderFolderSets as folderSets } from "./schema.js";
 import { storagePublicId } from "./validation.js";
 
 type Connection = typeof storageConnections.$inferSelect & { kind: "sharepoint" | "onedrive" };
@@ -15,6 +15,7 @@ type FolderSet = typeof folderSets.$inferSelect;
 export interface OrderFolderDestination {
   connection: Connection;
   route: OrderFolderStateView["route"];
+  templateBase: OrderFolderStateView["templateBase"];
   paths: string[][];
   skippedInvalid: number;
 }
@@ -25,6 +26,7 @@ const MAX_TRIES = 5;
 const reason = {
   order: "ORDER_NOT_LIVE", destination: "DESTINATION_INACTIVE", plan: "PLAN_CHANGED", invalid: "INVALID_FOLDER_PLAN",
   retry: "PROVIDER_RETRY", failed: "PROVIDER_FAILED",
+  pathTooLong: "PROVIDER_PATH_TOO_LONG",
 } as const;
 type StopCode = typeof reason.order | typeof reason.destination | typeof reason.plan | typeof reason.invalid;
 class Stop extends Error {
@@ -39,7 +41,7 @@ const mysqlError = (error: unknown) => error instanceof DrizzleQueryError ||
 export function createOrderFolders(
   deps: ModuleDeps,
   adapterFor: (row: Connection) => StorageAdapter,
-  resolve: (orderPublicId: string, tx: Tx, freeze: boolean) => Promise<OrderFolderDestination[] | null>,
+  resolve: (orderPublicId: string, tx: Tx, freeze: boolean, template?: FolderTemplateSnapshot) => Promise<OrderFolderDestination[] | null>,
 ) {
   const { audit, clock, db, jobs, services } = deps;
   const transaction = <T>(fn: (tx: Tx) => Promise<T>) => db.transaction(fn, { isolationLevel: "read committed" });
@@ -54,14 +56,16 @@ export function createOrderFolders(
     const live = await services.identity.sessions.assertCurrent(principal, tx);
     if (live.role !== principal.role || live.pendingSteps.length || !roleHasCapability(live.role, capability)) throw forbidden("CAPABILITY_NOT_GRANTED");
     if (!write) await services.orders.assertCanReadOrder(principal, orderPublicId, { tx });
+    return live.role;
   }
 
-  async function stage(orderPublicId: string, tx: Tx, mode: "auto" | "restored" | "manual", correlationId?: string) {
-    const destinations = await resolve(orderPublicId, tx, true);
-    if (!destinations) {
+  async function stage(orderPublicId: string, tx: Tx, mode: "auto" | "restored" | "manual", options: StageFolderOptions = {}) {
+    const candidates = await resolve(orderPublicId, tx, true, options.template);
+    if (!candidates) {
       if (mode === "manual") throw notFound("ORDER_NOT_FOUND");
       return 0;
     }
+    const destinations = candidates.filter((item) => item.route !== "order_folders" || item.templateBase !== "missing" || item.paths.length > 0);
     if (!destinations.length) return 0;
     const now = clock.now();
     const reservation = ulid(now.getTime());
@@ -82,7 +86,9 @@ export function createOrderFolders(
     const reservedScope = and(scope(orderPublicId), eq(folderSets.jobPublicId, reservation));
     const next = await tx.select({ id: folderSets.id, connectionPublicId: folderSets.connectionPublicId }).from(folderSets).where(reservedScope);
     if (!next.length) return 0;
-    const { jobId } = await jobs.enqueue(ENSURE_ORDER_FOLDERS_JOB, { orderPublicId }, { correlationId, maxAttempts: MAX_TRIES }, tx);
+    const { jobId } = await jobs.enqueue(ENSURE_ORDER_FOLDERS_JOB, { orderPublicId }, {
+      correlationId: options.correlationId, runAt: options.runAt, maxAttempts: MAX_TRIES,
+    }, tx);
     for (const entry of next) {
       await tx.update(folderSets).set({ ...valuesByConnection.get(entry.connectionPublicId)!, jobPublicId: jobId })
         .where(eq(folderSets.id, entry.id));
@@ -156,9 +162,10 @@ export function createOrderFolders(
         let adapter: StorageAdapter;
         try { adapter = adapterFor(connection); }
         catch { throw new StorageAdapterError("NOT_CONFIGURED"); }
-        for (const path of paths) {
+        const sorted = [...paths].sort((a, b) => a.length - b.length || a.join("/").localeCompare(b.join("/")));
+        for (const path of sorted) {
           await beforeWrite();
-          await adapter.ensureFolder(path, job.signal, beforeWrite, { requireExistingRoot: true });
+          await adapter.ensureFolder(path, job.signal, beforeWrite, { requireExistingRoot: true, cacheLookups: true });
         }
       }
       await transaction(async (tx) => {
@@ -189,7 +196,7 @@ export function createOrderFolders(
           await auditWorker(row, job, "failed", tx, reason.retry);
           return "retry";
         }
-        const code = error instanceof Stop ? error.code : reason.failed;
+        const code = error instanceof Stop ? error.code : error.code === "PATH_TOO_LONG" ? reason.pathTooLong : reason.failed;
         const state = error instanceof Stop ? "blocked" : "failed";
         await tx.update(folderSets).set({ state, reasonCode: code, updatedAt: now, finishedAt: now }).where(ownerScope(row, job));
         await auditWorker(row, job, "failed", tx, code);
@@ -210,6 +217,7 @@ export function createOrderFolders(
   }, { retrySafe: true }); // Graph's conflict-fail create and case-insensitive lookup make folder provisioning idempotent.
 
   return {
+    stageForBulk: (orderPublicId: string, tx: Tx, options: StageFolderOptions) => stage(orderPublicId, tx, "auto", options),
     init() {
       if (attached) return;
       attached = true;
@@ -238,15 +246,16 @@ export function createOrderFolders(
     },
     forOrder(principal: SessionPrincipal, { orderPublicId }: z.infer<typeof orderFolderInput>): Promise<{ items: OrderFolderStateView[] }> {
       return transaction(async (tx) => {
-        await authorize(principal, orderPublicId, tx, false);
+        const role = await authorize(principal, orderPublicId, tx, false);
         const destinations = await resolve(orderPublicId, tx, false);
         if (!destinations) throw notFound("ORDER_NOT_FOUND");
         const rows = await tx.select().from(folderSets).where(scope(orderPublicId));
         const byDestination = new Map(rows.map((row) => [row.connectionPublicId, row]));
-        return { items: destinations.map(({ connection, paths, route, skippedInvalid }) => {
+        return { items: destinations.map(({ connection, paths, route, templateBase, skippedInvalid }) => {
           const current = byDestination.get(connection.publicId);
           const row = current?.destinationVersion === connection.destinationVersion && current.planHash === hash(paths) ? current : undefined;
           return { connectionPublicId: connection.publicId, name: connection.name, kind: connection.kind, route,
+            paths: roleHasCapability(role, "storage.manage") ? paths.map((path) => path.join("/")) : null, templateBase,
             state: row?.state ?? "pending", reasonCode: row?.reasonCode ?? null, folderCount: paths.length, skippedInvalid,
             updatedAt: row?.updatedAt.toISOString() ?? null };
         }) };
@@ -255,7 +264,7 @@ export function createOrderFolders(
     ensureNow(principal: SessionPrincipal, { orderPublicId }: z.infer<typeof orderFolderInput>, correlationId: string) {
       return transaction(async (tx) => {
         await authorize(principal, orderPublicId, tx, true);
-        const destinations = await stage(orderPublicId, tx, "manual", correlationId);
+        const destinations = await stage(orderPublicId, tx, "manual", { correlationId });
         const event: AuditEventInput = { eventName: "storage.order_folders.requested", category: "integration", action: "ensure_folders",
           outcome: "completed", correlationId, resource: { type: "order", publicId: orderPublicId },
           actor: { role: principal.role, userId: principal.userId }, safeCounts: { destinations } };
@@ -264,4 +273,11 @@ export function createOrderFolders(
       });
     },
   };
+}
+
+export type FolderTemplateSnapshot = typeof storageOrderFolderTemplates.$inferSelect | null;
+export interface StageFolderOptions {
+  correlationId?: string;
+  runAt?: Date;
+  template?: FolderTemplateSnapshot;
 }

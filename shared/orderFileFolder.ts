@@ -10,6 +10,12 @@ const stageTokenNames = new Set<string>([...ORDER_FILE_FOLDER_TOKENS, ...STAGE_F
 const unsafe = /[\\%#:"<>?*|{}\p{C}]/u;
 const unsafeValue = /[/\\%#:"<>?*|{}\p{C}]/gu;
 const reserved = /^(?:\.{1,2}|\.lock|(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|desktop\.ini)(?:\.|$)|~\$)|_vti_/iu;
+/** Increment 13: the reserved-name rule (Windows device names, `.lock`, `desktop.ini`, `~$`, `_vti_`), shared with folder templates. */
+export const ORDER_FOLDER_RESERVED_NAME = reserved;
+/** Increment 13: true when a folder name is reserved in SharePoint / OneDrive. */
+export function isReservedOrderFolderName(name: string): boolean {
+  return reserved.test(name);
+}
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
 const segmentLimit = 180;
 

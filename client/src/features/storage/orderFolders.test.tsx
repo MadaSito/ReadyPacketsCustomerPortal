@@ -9,6 +9,12 @@ import { createTestQueryClient, expectNoAxeViolations, renderUi } from "@/ui/tes
 import type { AppRouter } from "@server/trpc/root";
 import {
   CREATE_FOLDERS_LABEL,
+  HIDE_FOLDERS_LABEL,
+  PLANNED_FOLDERS_NOTE,
+  TEMPLATE_BASE_MISSING_ORDER_FOLDERS_TEXT,
+  ROUTE_LABELS,
+  SHOW_FOLDERS_LABEL,
+  TEMPLATE_BASE_MISSING_TEXT,
   FOLDER_REASON_FALLBACK,
   FOLDER_REASON_TEXT,
   FOLDER_POLL_INTERVAL_MS,
@@ -39,6 +45,8 @@ const row = (overrides: Partial<OrderFolderSetView>): OrderFolderSetView => ({
   folderCount: 6,
   skippedInvalid: 0,
   updatedAt: at,
+  paths: ["customers/RPCUS-A1B2CJJG5/orders/RP-000123", "customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One", "customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes"] as string[] | null,
+  templateBase: "ok",
   ...overrides,
 });
 
@@ -200,13 +208,103 @@ describe("increment 11 D4: Folders in Microsoft 365 (panel)", () => {
   it("wraps from 320 px: no fixed widths, long names break, rows stack below the xs breakpoint", () => {
     renderPanel({ items: [row({ name: "Ice-Queen-SharePoint-library-with-a-very-long-unbroken-destination-name-0001" })] });
     const item = within(section()).getAllByRole("listitem")[0]!;
-    expect(within(item).getByText(/very-long-unbroken/).className).toContain("break-words");
+    expect(within(item).getByText(/very-long-unbroken/, { selector: "p" }).className).toContain("break-words");
     expect(item.querySelector("dl")?.className).toContain("grid-cols-1");
     expect(section().className).toContain("min-w-0");
     expect(section().innerHTML).not.toMatch(/w-\[\d|min-w-\[\d|overflow-x-auto/);
   });
 
+  it("increment 13: Show folders is a real disclosure per destination; paths are listed in order and wrap", async () => {
+    const user = userEvent.setup();
+    const longPath = `customers/RPCUS-A1B2CJJG5/orders/RP-000123/${"Ice-Queen-unbroken-folder-name-".repeat(3)}end`;
+    renderPanel({
+      items: [
+        row({}),
+        row({ connectionPublicId: "01JD0000000000000000000026", name: "Zeus Greene OneDrive", kind: "onedrive", route: "order_folders", paths: [longPath] }),
+        row({ connectionPublicId: "01JD0000000000000000000027", name: "No folders yet", paths: [] }),
+      ],
+    });
+    const [first, second, third] = within(within(section()).getByRole("list", { name: "Microsoft 365 destinations" })).getAllByRole("listitem") as [HTMLElement, HTMLElement, HTMLElement];
+    const toggle = within(first).getByRole("button", { name: `${SHOW_FOLDERS_LABEL} (3) for Ice Queen SharePoint library` });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.className).toContain("min-h-11");
+    expect(within(first).queryByRole("list")).toBeNull();
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAccessibleName(`${HIDE_FOLDERS_LABEL} (3) for Ice Queen SharePoint library`);
+    const list = within(first).getByRole("list", { name: "Planned folders for Ice Queen SharePoint library" });
+    expect(toggle).toHaveAttribute("aria-controls", list.parentElement?.id);
+    expect(list.parentElement?.id).toBeTruthy();
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "customers/RPCUS-A1B2CJJG5/orders/RP-000123",
+      "customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One",
+      "customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes",
+    ]);
+    await user.keyboard(" ");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(first).queryByRole("list")).toBeNull();
+    // Each disclosure is independent; long paths wrap anywhere.
+    await user.click(within(second).getByRole("button", { name: /Show planned folders \(1\) for Zeus Greene OneDrive/ }));
+    const item = within(within(second).getByRole("list", { name: "Planned folders for Zeus Greene OneDrive" })).getByRole("listitem");
+    expect(item.className).toMatch(/overflow-wrap:anywhere/);
+    expect(item.className).toContain("break-words");
+    expect(within(first).getByRole("button", { name: /^Show planned folders/ })).toHaveAttribute("aria-expanded", "false");
+    // Planned, not confirmed; masked for session tools.
+    expect(within(second).getByText(PLANNED_FOLDERS_NOTE)).toBeInTheDocument();
+    const masked = within(second).getByRole("list", { name: "Planned folders for Zeus Greene OneDrive" });
+    expect(masked).toHaveAttribute("data-clarity-mask", "true");
+    expect(masked.className).toContain("ph-no-capture");
+    // No paths: no disclosure.
+    expect(within(third).queryByRole("button", { name: /folders/ })).toBeNull();
+    expect(section().innerHTML).not.toMatch(/w-\[\d|min-w-\[\d|overflow-x-auto/);
+    expect(item.className).not.toContain("nowrap");
+    await expectNoAxeViolations();
+  });
+
+  it("increment 13 A3: a path that is too long has a plain reason", () => {
+    expect(folderReasonText({ state: "failed", reasonCode: "PROVIDER_PATH_TOO_LONG" })).toBe(FOLDER_REASON_TEXT.PROVIDER_PATH_TOO_LONG);
+    expect(FOLDER_REASON_TEXT.PROVIDER_PATH_TOO_LONG).toMatch(/too long/);
+  });
+
+  it("increment 13 A2: paths null (no storage.manage) renders no disclosure at all", () => {
+    renderPanel({ items: [row({ paths: null }), row({ connectionPublicId: "01JD0000000000000000000031", name: "Zeus Greene OneDrive", route: "order_folders", paths: null })] });
+    expect(within(section()).queryByRole("button", { name: /planned folders/i })).toBeNull();
+    expect(section().querySelector("[data-rp-order-folder-paths]")).toBeNull();
+    expect(section().textContent).not.toMatch(/RPCUS-A1B2CJJG5/);
+  });
+
+  it("increment 13 A2: on an order-folders-only destination a missing order folder means nothing is created there", () => {
+    renderPanel({ items: [row({ route: "order_folders", templateBase: "missing" })] });
+    expect(screen.getByText(TEMPLATE_BASE_MISSING_ORDER_FOLDERS_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(TEMPLATE_BASE_MISSING_TEXT)).toBeNull();
+  });
+
+  it("increment 13: order_folders route label and the skipped-defaults sentence when templateBase is missing", () => {
+    renderPanel({
+      items: [
+        row({ route: "order_folders" }),
+        row({ connectionPublicId: "01JD0000000000000000000028", name: "Ice Queen archive", templateBase: "missing" }),
+        row({ connectionPublicId: "01JD0000000000000000000029", name: "Phase library", route: "phase_files", templateBase: "not_applicable" }),
+      ],
+    });
+    const [extra, missing, notApplicable] = within(within(section()).getByRole("list", { name: "Microsoft 365 destinations" })).getAllByRole("listitem") as [HTMLElement, HTMLElement, HTMLElement];
+    expect(ROUTE_LABELS.order_folders).toMatch(/^Order folders only/);
+    expect(within(extra).getByText(ROUTE_LABELS.order_folders)).toBeInTheDocument();
+    expect(extra.querySelector("[data-rp-order-folder-template-missing]")).toBeNull();
+    expect(within(missing).getByText(TEMPLATE_BASE_MISSING_TEXT)).toBeInTheDocument();
+    expect(TEMPLATE_BASE_MISSING_TEXT).toMatch(/default folders were skipped/);
+    expect(notApplicable.querySelector("[data-rp-order-folder-template-missing]")).toBeNull();
+  });
+
   for (const theme of ["light", "dark"] as const) {
+    it(`axe: increment 13 rows with the folder list open, order folders only and skipped defaults (${theme})`, async () => {
+      const user = userEvent.setup();
+      renderPanel({ items: [row({ route: "order_folders" }), row({ connectionPublicId: "01JD0000000000000000000030", name: "Ice Queen archive", templateBase: "missing" })] }, theme);
+      for (const button of screen.getAllByRole("button", { name: /^Show planned folders/ })) await user.click(button);
+      expect(screen.getAllByRole("list", { name: /^Planned folders for/ })).toHaveLength(2);
+      await expectNoAxeViolations();
+    });
     for (const [name, props] of [
       ["all states with the button", {}],
       ["empty", { items: [] }],

@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import { bigint, boolean, char, index, int, json, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
-import { createdAtColumn, idColumn, publicIdColumn, updatedAtColumn, utcDateTime, versionColumn } from "../../db/columns.js";
+import { createdAtColumn, idColumn, publicIdColumn, refColumn, updatedAtColumn, utcDateTime, versionColumn } from "../../db/columns.js";
+import type { OrderFolderTemplate } from "../../../shared/orderFolderTemplate.js";
 import { STORAGE_PROVIDER_KINDS, STORAGE_PURPOSES, type StorageConfig, type StorageTestCode } from "./contracts.js";
 import { COPY_KINDS, COPY_STATES, COPY_VERIFICATIONS } from "./copyLogTypes.js";
 import { MANAGED_FILE_SYNC_ROLES } from "../../../shared/orderStageFileSync.js";
@@ -74,7 +76,39 @@ export const storageOrderFolderSets = mysqlTable("storage_order_folder_sets", {
   createdAt: createdAtColumn(),
   updatedAt: updatedAtColumn(),
   finishedAt: utcDateTime("finished_at"),
-}, (t) => [uniqueIndex("storage_order_folder_sets_order_conn_uq").on(t.orderPublicId, t.connectionPublicId)]);
+}, (t) => [uniqueIndex("storage_order_folder_sets_order_conn_uq").on(t.orderPublicId, t.connectionPublicId),
+  index("storage_order_folder_sets_state_idx").on(t.state, t.id)]);
+
+/** Append-only, installation-local template versions. No row represents the unchanged default behavior. */
+export const storageOrderFolderTemplates = mysqlTable("storage_order_folder_templates", {
+  id: idColumn(),
+  version: versionColumn(),
+  template: json("template").$type<OrderFolderTemplate>().notNull(),
+  extraDestinations: json("extra_destinations").$type<{ connectionPublicId: string; destinationVersion: number }[]>().notNull(),
+  folderCount: int("folder_count", { unsigned: true }).notNull(),
+  createdByUserId: refColumn("created_by_user_id").notNull(),
+  createdAt: createdAtColumn(),
+}, (t) => [uniqueIndex("storage_order_folder_templates_ver_uq").on(t.version)]);
+
+export const storageOrderFolderRuns = mysqlTable("storage_order_folder_runs", {
+  id: idColumn(),
+  publicId: publicIdColumn(),
+  state: mysqlEnum("state", ["running", "completed", "failed", "canceled"]).notNull().default("running"),
+  scope: mysqlEnum("scope", ["open", "all"]).notNull(),
+  cursorOrderId: refColumn("cursor_order_id").notNull().default(0),
+  upperOrderId: refColumn("upper_order_id").notNull(),
+  scanned: int("scanned", { unsigned: true }).notNull().default(0),
+  staged: int("staged", { unsigned: true }).notNull().default(0),
+  templateVersion: int("template_version", { unsigned: true }).notNull(),
+  requestedByUserId: refColumn("requested_by_user_id").notNull(),
+  jobPublicId: varchar("job_public_id", { length: 64 }),
+  reasonCode: varchar("reason_code", { length: 64 }),
+  nextOrderRunAt: utcDateTime("next_order_run_at"),
+  createdAt: createdAtColumn(),
+  updatedAt: updatedAtColumn(),
+  finishedAt: utcDateTime("finished_at"),
+  runningSlot: int("running_slot", { unsigned: true }).generatedAlwaysAs(sql`CASE WHEN state = 'running' THEN 1 ELSE NULL END`, { mode: "stored" }),
+}, (t) => [uniqueIndex("storage_order_folder_runs_single_active_uq").on(t.runningSlot)]);
 
 /** Role-scoped immutable intent. The earlier file+connection uniqueness remains unchanged. */
 export const storageManagedFileCopies = mysqlTable("storage_managed_file_copies", {

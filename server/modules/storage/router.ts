@@ -2,6 +2,8 @@ import { adminProcedure, requireCapability, router, staffProcedure } from "../..
 import { copyLogConnections, copyLogDetail, copyLogFilters, copyLogList } from "./copyLog.js";
 import { orderCopyList, orderCopyRetry } from "./orderCopies.js";
 import { orderFolderInput } from "./orderFolders.js";
+import { saveOrderFolderTemplateInput } from "./orderFolderTemplate.js";
+import { bulkRunInput, bulkStartInput } from "./orderFoldersBulk.js";
 import { managedOrderInput, managedResyncInput, managedResyncScope, managedTargetUpdate } from "./managedFileSync.js";
 import { storageAssignment, storageCreate, storageGet, storageList, storageTest, storageUpdate } from "./validation.js";
 
@@ -9,11 +11,23 @@ const admin = adminProcedure.use(requireCapability("storage.manage"));
 const copyReader = adminProcedure.use(requireCapability("storage.copies.read"));
 
 export const storageRouter = router({
+  orderFolderTemplate: router({
+    get: adminProcedure.query(({ ctx }) => ctx.services.storageConnections.orderFolderTemplate.get(ctx.session)),
+    save: admin.meta({ rateLimit: "api" }).input(saveOrderFolderTemplateInput)
+      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolderTemplate.save(ctx.session, input, ctx.request.requestId)),
+    workflowFolders: adminProcedure.use(requireCapability("workflows.manage"))
+      .query(({ ctx }) => ctx.services.storageConnections.orderFolderTemplate.workflowFolders(ctx.session)),
+  }),
   orderFolders: router({
     forOrder: staffProcedure.use(requireCapability("orders.read_all")).input(orderFolderInput)
       .query(({ ctx, input }) => ctx.services.storageConnections.orderFolders.forOrder(ctx.session, input)),
     ensureNow: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderFolderInput)
       .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolders.ensureNow(ctx.session, input, ctx.request.requestId)),
+    bulkStart: admin.meta({ rateLimit: "expensive" }).input(bulkStartInput)
+      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolders.bulkStart(ctx.session, input, ctx.request.requestId)),
+    bulkStatus: adminProcedure.query(({ ctx }) => ctx.services.storageConnections.orderFolders.bulkStatus(ctx.session)),
+    bulkCancel: adminProcedure.meta({ rateLimit: "api" }).input(bulkRunInput)
+      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolders.bulkCancel(ctx.session, input, ctx.request.requestId)),
   }),
   fileSync: router({
     listTargets: adminProcedure.use(requireCapability("workflows.manage"))

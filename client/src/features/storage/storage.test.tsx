@@ -452,13 +452,20 @@ describe("Storage connections & SharePoint order sync UI", () => {
     cleanup();
   });
 
-  it("registers storage, the nested Copy log, and sibling SharePoint sync without prefix collision", () => {
+  it("registers storage, Order folders, the nested Copy log, and sibling SharePoint sync without prefix collision", () => {
     expect(storageFeature.nav).toEqual([
       expect.objectContaining({
         label: "Storage connections",
         href: "/admin/storage",
         group: "Integrations",
         order: 63,
+        capability: "storage.manage",
+      }),
+      expect.objectContaining({
+        label: "Order folders",
+        href: "/admin/storage/order-folders",
+        group: "Integrations",
+        order: 63.5,
         capability: "storage.manage",
       }),
       expect.objectContaining({
@@ -476,7 +483,7 @@ describe("Storage connections & SharePoint order sync UI", () => {
       }),
     ]);
     expect(storageFeature.routes.map((route) => route.path)).toEqual(expect.arrayContaining([
-      "/admin/storage", "/admin/storage/copies", "/admin/sharepoint-sync",
+      "/admin/storage", "/admin/storage/order-folders", "/admin/storage/copies", "/admin/sharepoint-sync",
     ]));
 
     const session = adminSession();
@@ -487,6 +494,7 @@ describe("Storage connections & SharePoint order sync UI", () => {
     const nav = within(screen.getByRole("navigation", { name: "Console" }));
     expect(nav.getAllByRole("link", { current: "page" })).toEqual([nav.getByRole("link", { name: "Copy log" })]);
     expect(nav.getByRole("link", { name: "Storage connections" })).not.toHaveAttribute("aria-current");
+    expect(nav.getByRole("link", { name: "Order folders" })).not.toHaveAttribute("aria-current");
     expect(nav.getByRole("link", { name: "SharePoint order sync" })).not.toHaveAttribute("aria-current");
   });
 

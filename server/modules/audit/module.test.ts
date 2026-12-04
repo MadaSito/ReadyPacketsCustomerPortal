@@ -192,6 +192,20 @@ describe("audit center (real MySQL, real emitter)", () => {
     });
   });
 
+  describe("order folder events (increment 13, D3/D4)", () => {
+    it("the Order folders area finds the template, bulk run and per-order folder events and nothing else", async () => {
+      const AREA = { kind: "group" as const, op: "or" as const, terms: [{ field: "event_name" as const, op: "prefix" as const, value: "storage.order_folder_template." }, { field: "event_name" as const, op: "prefix" as const, value: "storage.order_folders." }] };
+      const folderEvents = ["storage.order_folder_template.updated", "storage.order_folders.bulk_requested", "storage.order_folders.bulk_completed", "storage.order_folders.bulk_canceled",
+        "storage.order_folders.bulk_failed", "storage.order_folders.requested", "storage.order_folders.attempted", "storage.order_folders.completed", "storage.order_folders.failed"];
+      const record = (eventName: string) => emitter.record({ category: "integration", eventName, action: "ensure_folders", outcome: "completed", actor: { role: "system" },
+        resource: { type: "storage_order_folder_run", publicId: "01JD0000000000000000000098" }, safeCounts: { scanned: 3, staged: 1 } }).then(() => h.clock.advance(1000));
+      for (const name of folderEvents) await record(name);
+      for (const name of ["storage.file_sync.completed", "storage.connection.updated", "storage.order_foldersx.started", "storage.order_folder_templates.updated"]) await record(name);
+      const page = await mod.search(admin, { query: { ...window(), where: { kind: "group", op: "and", terms: [{ field: "category", op: "eq", value: "integration" }, AREA] } }, limit: 50 });
+      expect(page.items.map((e) => e.event_name).sort()).toEqual([...folderEvents].sort());
+    });
+  });
+
   describe("authorization (zero trust, re-checked in the service)", () => {
     it("denies customers, staff, remediation sessions and stale step-up", async () => {
       const q = { query: window() };

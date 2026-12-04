@@ -9,7 +9,7 @@ import { CaseDetailView, CasesTable } from "./CasesPage";
 import { EventDetailPanel, EventsTable } from "./EventParts";
 import ExportsPage, { ExportsTable } from "./ExportsPage";
 import { IntegritySummary } from "./IntegrityPage";
-import { buildQuery, countActive, DEFAULT_FILTERS, invalidIdentifier, readParam, type AuditEnvelope, type EventDetail, type ExportView, type IntegrityStatus } from "./model";
+import { AREAS, buildQuery, countActive, DEFAULT_FILTERS, invalidIdentifier, readParam, type AuditEnvelope, type EventDetail, type ExportView, type IntegrityStatus } from "./model";
 import RetentionPage, { RetentionView } from "./RetentionPage";
 import { SavedQueriesTable } from "./SavedQueriesPage";
 import { auditFeature } from "./routes";
@@ -117,6 +117,13 @@ describe("audit query model", () => {
     // An unknown area (old link, tampered state) adds no condition rather than an unbounded one.
     expect(buildQuery({ ...DEFAULT_FILTERS, area: "constructor" }, now).where).toBeUndefined();
     expect(buildQuery({ ...DEFAULT_FILTERS, area: undefined }, now).where).toBeUndefined();
+  });
+  it("the Order folders area matches the template, bulk run and per-order folder events (increment 13)", () => {
+    expect(AREAS.order_folders.label).toBe("Order folders");
+    expect(buildQuery({ ...DEFAULT_FILTERS, area: "order_folders", outcome: "failed" }, now).where).toEqual({ kind: "group", op: "and", terms: [
+      { kind: "group", op: "or", terms: [{ field: "event_name", op: "prefix", value: "storage.order_folder_template." }, { field: "event_name", op: "prefix", value: "storage.order_folders." }] },
+      { field: "outcome", op: "eq", value: "failed" },
+    ] });
   });
   it("reads deep-link parameters from the query string or from a hash route", () => {
     expect(readParam("?correlationId=wf_a", "correlationId")).toBe("wf_a");

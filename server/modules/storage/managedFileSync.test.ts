@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_STAGE_FILE_SYNC, DEFAULT_STAGE_FOLDERS } from "../../../shared/orderStageFileSync.js";
 import type { OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
+import type { OrderFolderTemplateNode } from "../../../shared/orderFolderTemplate.js";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
@@ -17,9 +19,10 @@ import { graphDriveDefinitions } from "./adapters/graphDrive.js";
 import { FakeGraph } from "./adapters/graphDriveFake.js";
 import { createStorageModule, type StorageModule } from "./index.js";
 import { ENSURE_ORDER_FOLDERS_JOB } from "./orderFolders.js";
+import { ENSURE_ORDER_FOLDERS_BULK_JOB } from "./orderFoldersBulk.js";
 import { storageRouter } from "./router.js";
 import { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies,
-  storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderSets } from "./schema.js";
+  storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderRuns, storageOrderFolderSets, storageOrderFolderTemplates } from "./schema.js";
 
 let testDb: TestDb;
 let h: TestHarness;
@@ -34,7 +37,8 @@ const copyJob = "storage.copy_managed_order_file";
 const emit = vi.fn();
 const resolve = vi.fn();
 const tables = { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies,
-  storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderSets, jobAttempts, jobRuns, orders, users };
+  storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderRuns, storageOrderFolderSets, storageOrderFolderTemplates,
+  jobAttempts, jobRuns, orders, users };
 let files: Map<string, Awaited<ReturnType<TestHarness["services"]["files"]["getOrderFileCopySource"]>>>;
 
 beforeAll(async () => { testDb = await createTestDb({ schema: tables }); });
@@ -92,8 +96,10 @@ describe("order folder provisioning with fake Graph", () => {
   let source: OrderFolderPlanSource;
   let change: OrderChangeListener;
   let customerRoot: string;
+  let liveOrders: { id: number; publicId: string; ref: string; live: boolean; open: boolean }[];
   beforeEach(async () => {
     live = true;
+    liveOrders = [{ id: 1, publicId: orderId, ref: "SYN-ICE-QUEEN", live: true, open: true }];
     customerRoot = `Zeus Greene-${customerId}`;
     source = { format: 3, template: "{customer_ref}/{order_name}/{phase}", slots: [],
       phases: [{ key: "intake", label: "Intake", literal: false, statusKeys: ["intake"],
@@ -104,7 +110,20 @@ describe("order folder provisioning with fake Graph", () => {
     });
     Object.assign(h.services.orders, {
       registerChangeListener: (listener: OrderChangeListener) => { change = listener; },
-      getOrderRefByPublicId: async () => live ? { ownerUserId: 42, reference: "SYN-ICE-QUEEN", name: "Ice Queen" } : null,
+      getOrderRefByPublicId: async (publicId: string) => {
+        const order = liveOrders.find((row) => row.publicId === publicId && row.live);
+        return live && order ? { id: order.id, publicId, ownerUserId: 42, reference: order.ref, name: "Ice Queen",
+          workflowVersionId: 1, statusKey: order.open ? "open" : "closed" } : null;
+      },
+      orderMatchesFolderScope: async (order: { statusKey: string }, scope: "open" | "all") => scope === "all" || order.statusKey === "open",
+      listOrderIdsForFolders: async ({ afterId, throughId = Infinity, limit, scope }: {
+        afterId: number; throughId?: number; limit: number; scope: "open" | "all";
+      }) => liveOrders.filter((row) => row.live && row.id > afterId && row.id <= throughId && (scope === "all" || row.open)).slice(0, limit),
+      countOrderIdsForFolders: async () => ({
+        all: liveOrders.filter((row) => row.live).length, open: liveOrders.filter((row) => row.live && row.open).length,
+        upperOrderId: liveOrders.at(-1)?.id ?? 0,
+      }),
+      listWorkflowFolderSummaries: async () => [],
       getOrderFolderPlanSource: async () => source,
     });
     await storage.init?.();
@@ -119,6 +138,427 @@ describe("order folder provisioning with fake Graph", () => {
     await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [r.publicId] });
     return r;
   };
+  const anchor = () => { source.template = "customers/{customer_ref}/orders/{order_ref}/{phase}"; };
+  const folders = (label: string) => [{ name: label, children: [{ name: "Notes", children: [] }] }];
+  const save = async (expectedVersion: number, names: OrderFolderTemplateNode[] = folders("Stage One"), extraConnectionPublicIds: string[] = []) => {
+    const api = caller(admin).orderFolderTemplate;
+    const connections = extraConnectionPublicIds.length ? (await api.get()).connections : [];
+    return api.save({ expectedVersion, folders: names, extraConnectionPublicIds,
+      expectedExtraDestinationVersions: extraConnectionPublicIds.map((connectionPublicId) => ({
+        connectionPublicId, destinationVersion: connections.find(({ publicId }) => publicId === connectionPublicId)!.destinationVersion,
+      })),
+    });
+  };
+  const newOrder = (open = true) => {
+    const id = liveOrders.length + 1;
+    const row = { id, publicId: ulid(), ref: `SYN-ORDER-${id}`, live: true, open };
+    liveOrders.push(row);
+    return row;
+  };
+  const anotherDrive = (label: string) => {
+    const drive = graph.addDrive(label, "documentLibrary", `${graph.site.webUrl}/${encodeURIComponent(label)}`);
+    graph.site.drives.push(drive.id);
+    return drive;
+  };
+
+  it("preserves the legacy hash with no template row or an empty template", async () => {
+    await routeA();
+    await trigger();
+    await run();
+    const original = await ledger();
+    // Hash of the Increment 11 serialized paths for this route-A fixture.
+    expect(original?.planHash).toBe("c1176eb8f75cfdce9e3375c2718e92408dce042a189d483e9f0876e2408ee96d");
+    await testDb.db.insert(storageOrderFolderTemplates).values({
+      version: 1, template: { folders: [] }, extraDestinations: [], folderCount: 0, createdByUserId: admin.userId,
+    });
+    await trigger("updated");
+    expect(await run()).toEqual([]);
+    expect(await ledger()).toEqual(original);
+  });
+
+  it("preserves the Increment 11 Straße/STRASSE paths and drops the caseless template duplicate", async () => {
+    anchor();
+    source.phases[0]!.folders = { documents: "Straße", audio: "STRASSE" };
+    const r = await routeA();
+    const mixed = { publicId: r.publicId, expectedVersion: r.version };
+    expect(await storage.fileSync.testTarget(admin, mixed, "test-mixed")).toEqual({ ok: true, code: "OK" });
+    await storage.fileSync.setTarget(admin, { ...mixed, mode: "phase_files", confirm: true }, "approve-mixed");
+    source.phases[0]!.fileSync = [(await approve("phase_files", graph.libraryDrive.id)).publicId, r.publicId];
+    const aRoot = ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN"];
+    const bRoot = [customerRoot, "SYN-ICE-QUEEN"];
+    const expected = new Map([
+      [r.publicId, [aRoot, bRoot]],
+      [source.phases[0]!.fileSync[0]!, [bRoot]],
+    ]);
+    await trigger();
+    await run();
+    const before = await testDb.db.select().from(storageOrderFolderSets);
+    for (const [publicId, roots] of expected) {
+      const paths = roots.flatMap((root) => ["Straße", "STRASSE"].map((leaf) => JSON.stringify([...root, leaf]))).sort();
+      expect(before.find((row) => row.connectionPublicId === publicId)).toMatchObject({
+        folderCount: paths.length, state: "created",
+        planHash: createHash("sha256").update(JSON.stringify(paths)).digest("hex"),
+      });
+    }
+    for (const root of [aRoot, bRoot]) {
+      expect(graph.findByPath(graph.libraryDrive, [...root, "Straße"])?.folder).toBe(true);
+      expect(graph.findByPath(graph.libraryDrive, [...root, "STRASSE"])?.folder).toBe(true);
+    }
+    const calls = graph.calls.length;
+    await save(0, [{ name: "Strasse", children: [] }]);
+    await trigger("updated");
+    expect(await run()).toEqual([]);
+    expect(graph.calls).toHaveLength(calls);
+    expect(await testDb.db.select().from(storageOrderFolderSets)).toEqual(before);
+  });
+
+  it("merges the template under route A, route B and an approved extra, caches each segment, and never deletes", async () => {
+    anchor();
+    await routeA();
+    const b = anotherDrive("Phase Library");
+    const extra = anotherDrive("Default Library");
+    source.phases[0]!.fileSync = [(await approve("phase_files", b.id)).publicId];
+    const r = await createEnabled("Default Library", extra.id);
+    const aRoot = ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN"];
+    expect(await save(0, folders("Stage One"), [r.publicId])).toEqual({ version: 1, changed: true });
+    expect(h.jobs.enqueued).toHaveLength(0);
+    expect(await save(1, folders("Stage One"), [r.publicId])).toEqual({ version: 1, changed: false });
+    await trigger();
+    const calls = graph.calls.length;
+    await run();
+    for (const [drive, root] of [[graph.libraryDrive, aRoot], [b, [customerRoot, "SYN-ICE-QUEEN"]], [extra, aRoot]] as const) {
+      expect(graph.findByPath(drive, [...root, "Stage One", "Notes"])?.folder).toBe(true);
+      const byDrive = graph.calls.slice(calls).filter(({ path }) => path.includes(encodeURIComponent(drive.id)));
+      const lookups = byDrive.filter(({ method, path }) => method === "GET" && path.includes("/root"));
+      const creates = root.length + 5;
+      expect(new Set(lookups.map(({ path }) => path)).size).toBe(creates + 1);
+      expect(lookups).toHaveLength(2 * creates + 1); // a cached target lookup plus a live parent check for each write
+      expect(byDrive.filter(({ method }) => method === "POST")).toHaveLength(creates);
+    }
+    const views = await caller(admin).orderFolders.forOrder(request());
+    expect(views.items.map((row) => row.route).sort()).toEqual(["order_files", "order_folders", "phase_files"]);
+    expect(views.items.every((row) => row.templateBase === "ok" && row.paths?.some((path) => path.endsWith("Stage One/Notes")))).toBe(true);
+    expect((await caller(fakePrincipal({ role: "staff" })).orderFolders.forOrder(request())).items.every((row) => row.paths === null)).toBe(true);
+    expect(await save(1, [], [r.publicId])).toEqual({ version: 2, changed: true });
+    expect(h.jobs.enqueued).toHaveLength(0);
+    await trigger("updated");
+    expect(h.jobs.enqueued.filter((job) => job.type === ENSURE_ORDER_FOLDERS_JOB)).toHaveLength(1);
+    await run();
+    expect(graph.findByPath(extra, [...aRoot, "Stage One", "Notes"])?.folder).toBe(true);
+    expect(graph.calls.slice(calls).some(({ method }) => method === "DELETE")).toBe(false);
+    expect(JSON.stringify([...h.audit.events, ...h.jobs.enqueued, ...(await testDb.db.select().from(storageOrderFolderSets))]))
+      .not.toContain("Stage One");
+  });
+
+  it("validates templates, rejects stale saves and enforces step-up on save/start but not reads/cancel", async () => {
+    const stale = caller(fakePrincipal({ role: "admin", stepUpAt: null }));
+    await expect(stale.orderFolderTemplate.get()).resolves.toMatchObject({ version: 0 });
+    await expect(stale.orderFolderTemplate.workflowFolders()).resolves.toEqual([]);
+    await expect(stale.orderFolderTemplate.save({ expectedVersion: 0, folders: [], extraConnectionPublicIds: [] }))
+      .rejects.toMatchObject({ code: "FORBIDDEN", cause: { reasonCode: "STEP_UP_REQUIRED" } });
+    await expect(stale.orderFolders.bulkStart({ scope: "open" })).rejects.toMatchObject({ code: "FORBIDDEN", cause: { reasonCode: "STEP_UP_REQUIRED" } });
+    await expect(save(0, folders("desktop.ini"))).rejects.toMatchObject({ cause: { reasonCode: "ORDER_FOLDER_TEMPLATE_INVALID", details: { issues: ["0:NAME_RESERVED"] } } });
+    const saves = await Promise.allSettled([save(0, folders("Stage One")), save(0, folders("Stage Two"))]);
+    expect(saves.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(saves.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "CONFLICT", cause: { reasonCode: "ORDER_FOLDER_TEMPLATE_CHANGED" } } });
+    const started = await caller(admin).orderFolders.bulkStart({ scope: "open" });
+    await expect(stale.orderFolders.bulkStatus()).resolves.toEqual(started);
+    await expect(stale.orderFolders.bulkCancel({ runPublicId: started.run!.publicId })).resolves.toEqual({ canceled: true });
+  });
+
+  it("shows a destination and generation together, and reapproves only the reviewed generation", async () => {
+    const r = await createEnabled("Extra Library");
+    const api = caller(admin).orderFolderTemplate;
+    const old = (await api.get()).connections.find(({ publicId }) => publicId === r.publicId)!;
+    expect(old.destinationSummary).toEqual({ lines: [
+      { label: "Site", value: graph.site.webUrl },
+      { label: "Library", value: "Extra Library" },
+      { label: "Root folder", value: "Drive root" },
+    ] });
+    const input = {
+      expectedVersion: 0, folders: folders("Stage One"), extraConnectionPublicIds: [r.publicId],
+      expectedExtraDestinationVersions: [{ connectionPublicId: r.publicId, destinationVersion: old.destinationVersion }],
+    };
+    expect(await api.save(input)).toEqual({ version: 1, changed: true });
+    const drive = graph.libraryDrive;
+    drive.items.set("moved-root", { id: "moved-root", name: "New Root", parentId: drive.rootId, folder: true });
+    const retargeted = await storage.connections.update(admin, {
+      publicId: r.publicId, expectedVersion: r.version, config: {
+        ...r.config, siteUrl: `${graph.site.webUrl}/Shared%20Documents/Forms/AllItems.aspx?token=synthetic-value#item`,
+        driveName: "Retargeted Library", rootFolderPath: "New Root",
+      },
+      credentials: { clientSecret: graph.validSecret },
+    });
+    const changed = (await api.get()).connections.find(({ publicId }) => publicId === r.publicId)!;
+    expect(changed).toMatchObject({
+      enabled: false, selectable: false, needsReapproval: true, destinationVersion: old.destinationVersion + 1,
+      destinationSummary: { lines: [
+        { label: "Site", value: graph.site.webUrl },
+        { label: "Library", value: "Retargeted Library" },
+        { label: "Root folder", value: "New Root" },
+      ] },
+    });
+    const tested = await storage.connections.test(admin, { publicId: r.publicId, expectedVersion: retargeted.version });
+    await storage.connections.update(admin, { publicId: r.publicId, expectedVersion: tested.version, enabled: true });
+    await expect(api.save({ ...input, expectedVersion: 1 })).rejects.toMatchObject({
+      code: "CONFLICT", cause: { reasonCode: "ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED" },
+    });
+    const current = await api.get();
+    expect(current).toMatchObject({ version: 1, connections: [{ publicId: r.publicId, needsReapproval: true }] });
+    expect(current.connections[0]).toMatchObject({
+      destinationVersion: changed.destinationVersion,
+      destinationSummary: changed.destinationSummary,
+    });
+    expect(await save(1, folders("Stage One"), [r.publicId])).toEqual({ version: 2, changed: true });
+    expect(await save(2, folders("Stage One"), [r.publicId])).toEqual({ version: 2, changed: false });
+  });
+
+  it("shows only the existing OneDrive display fields while omitting unselectable, unapproved destinations", async () => {
+    const assigned = await routeA();
+    storage.registerAdapter("onedrive", graphDriveDefinitions(graph).onedrive);
+    const userPrincipalName = "ops@contoso.example.test";
+    const driveId = graph.users.get(userPrincipalName)!;
+    const one = await storage.connections.create(admin, { kind: "onedrive", name: "Synthetic OneDrive",
+      config: { tenantId: "33333333-3333-4333-8333-333333333333", clientId: "44444444-4444-4444-8444-444444444444",
+        userPrincipalName, driveId, driveName: "Synthetic Drive", rootFolderPath: "" },
+      credentials: { clientSecret: graph.validSecret },
+    });
+    const tested = await storage.connections.test(admin, { publicId: one.publicId, expectedVersion: one.version });
+    await storage.connections.update(admin, { publicId: one.publicId, expectedVersion: tested.version, enabled: true });
+    const { connections } = await caller(admin).orderFolderTemplate.get();
+    expect(connections.find(({ publicId }) => publicId === assigned.publicId)?.destinationSummary).toBeNull();
+    expect(connections.find(({ publicId }) => publicId === one.publicId)?.destinationSummary).toEqual({ lines: [
+      { label: "Account", value: userPrincipalName },
+      { label: "Drive", value: "Synthetic Drive" },
+      { label: "Root folder", value: "Drive root" },
+    ] });
+  });
+
+  it.each([false, true])("rechecks a revoked extra approval before Graph (overlapping route B: %s)", async (overlap) => {
+    anchor();
+    const r = overlap ? await approve() : await createEnabled("Extra Library");
+    if (overlap) source.phases[0]!.fileSync = [r.publicId];
+    await save(0, folders("Stage One"), [r.publicId]);
+    await trigger();
+    await save(1);
+    const calls = graph.calls.length;
+    await run();
+    expect(graph.calls).toHaveLength(calls);
+    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: overlap ? "PLAN_CHANGED" : "DESTINATION_INACTIVE" });
+  });
+
+  it.each(["remote", "file", "too long"])("fails closed with an occupied or rejected location (%s)", async (kind) => {
+    anchor();
+    await routeA();
+    await save(0);
+    await trigger();
+    graph.intercept(({ method, path }) => method === "GET" && path.endsWith("/root:/customers:")
+      ? kind === "too long" ? { status: 400, headers: {}, body: { error: { code: "nameTooLong", message: "Stage One" } } }
+        : { status: 200, headers: {}, body: kind === "remote" ? { id: "fake-shortcut", folder: {}, remoteItem: {} } : { id: "fake-file", file: {} } }
+      : undefined);
+    const calls = graph.calls.length;
+    await run();
+    expect(graph.calls.slice(calls).every(({ method }) => method === "GET")).toBe(true);
+    expect(await ledger()).toMatchObject({ state: "failed", reasonCode: kind === "too long" ? "PROVIDER_PATH_TOO_LONG" : "PROVIDER_FAILED" });
+    expect(JSON.stringify([await ledger(), h.audit.events, emit.mock.calls.map(([event]) => event)])).not.toContain("Stage One");
+  });
+
+  it("does not create under a cached parent moved outside the configured root", async () => {
+    source.template = "{order_ref}/{phase}";
+    const drive = graph.libraryDrive;
+    drive.items.set("configured", { id: "configured", name: "Configured", parentId: drive.rootId, folder: true });
+    drive.items.set("outside", { id: "outside", name: "Outside", parentId: drive.rootId, folder: true });
+    const r = await createEnabled("Existing root", drive.id, "Configured");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [r.publicId] });
+    await trigger();
+    const request = graph.request.bind(graph);
+    const move = vi.spyOn(graph, "request").mockImplementation(async (creds, req) => {
+      const result = await request(creds, req);
+      if (req.method === "GET" && req.path.endsWith("/root:/Configured/SYN-ICE-QUEEN/intake/Docs:")) {
+        expect(result.status).toBe(404);
+        const intake = graph.findByPath(drive, ["Configured", "SYN-ICE-QUEEN", "intake"])!;
+        intake.parentId = "outside";
+      }
+      return result;
+    });
+    await run();
+    move.mockRestore();
+    expect(graph.findByPath(drive, ["Outside", "intake", "Audio"])?.folder).toBe(true);
+    expect(graph.findByPath(drive, ["Outside", "intake", "Docs"])).toBeNull();
+    expect(await ledger()).toMatchObject({ state: "failed", reasonCode: "PROVIDER_FAILED" });
+  });
+
+  it("does not send a folder create after approval is revoked during the live parent lookup", async () => {
+    anchor();
+    const r = await createEnabled("Retired extra library");
+    await save(0, folders("Stage One"), [r.publicId]);
+    await trigger();
+    const sent: string[] = [];
+    graph.intercept(({ method, path }) => { if (method === "POST") sent.push(path); return undefined; });
+    const request = graph.request.bind(graph);
+    let rootReads = 0;
+    const interleave = vi.spyOn(graph, "request").mockImplementation(async (creds, req) => {
+      const result = await request(creds, req);
+      if (req.method === "GET" && req.path.endsWith("/root") && ++rootReads === 2) await save(1);
+      return result;
+    });
+    await run();
+    interleave.mockRestore();
+    expect(rootReads).toBe(2);
+    expect(sent).toEqual([]);
+    expect(graph.libraryDrive.items.size).toBe(1);
+    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: "DESTINATION_INACTIVE" });
+  });
+
+  it("stages only out-of-date live orders within the starting scope and watermark, with a durable pace", async () => {
+    anchor();
+    await routeA();
+    await trigger();
+    await run();
+    const two = newOrder();
+    const three = newOrder();
+    const trashed = newOrder();
+    newOrder(false);
+    const starts = await Promise.allSettled([
+      caller(admin).orderFolders.bulkStart({ scope: "open" }), caller(admin).orderFolders.bulkStart({ scope: "open" }),
+    ]);
+    expect(starts.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(starts.find((result) => result.status === "rejected")).toMatchObject({ reason: { cause: { reasonCode: "ORDER_FOLDERS_BULK_RUNNING" } } });
+    trashed.live = false;
+    newOrder();
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_BULK_JOB);
+    expect((await caller(admin).orderFolders.bulkStatus()).run).toMatchObject({ state: "completed", scanned: 3, staged: 2 });
+    const queued = h.jobs.enqueued.filter((job) => job.type === ENSURE_ORDER_FOLDERS_JOB);
+    expect(queued.map((job) => job.payload)).toEqual([two, three].map(({ publicId }) => ({ orderPublicId: publicId })));
+    expect(queued.map((job) => job.options?.runAt?.getTime())).toEqual([h.clock.now().getTime(), h.clock.now().getTime() + 5_000]);
+  });
+
+  it("stops a run on save or cancel without touching a later run's identity", async () => {
+    const a = caller(admin).orderFolders;
+    const first = (await a.bulkStart({ scope: "all" })).run!;
+    await save(0);
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_BULK_JOB);
+    expect((await a.bulkStatus()).run).toMatchObject({ state: "canceled", reasonCode: "TEMPLATE_CHANGED", staged: 0 });
+    const second = (await a.bulkStart({ scope: "all" })).run!;
+    await expect(a.bulkCancel({ runPublicId: first.publicId })).resolves.toEqual({ canceled: false });
+    await expect(a.bulkCancel({ runPublicId: second.publicId })).resolves.toEqual({ canceled: true });
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_BULK_JOB);
+    expect((await a.bulkStatus()).run).toMatchObject({ state: "canceled", reasonCode: "ORDER_FOLDERS_BULK_CANCELED", staged: 0 });
+  });
+
+  it("pauses behind 31 pending destination rows and fails after six hours without progress", async () => {
+    const a = caller(admin).orderFolders;
+    const r = await routeA();
+    await testDb.db.insert(storageOrderFolderSets).values(Array.from({ length: 31 }, () => ({
+      orderPublicId: ulid(), connectionPublicId: r.publicId, destinationVersion: 1, planHash: "0".repeat(64),
+      folderCount: 1, skippedInvalid: 0, state: "pending" as const,
+    })));
+    const initial = (await a.bulkStart({ scope: "all" })).run!;
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_BULK_JOB);
+    expect((await a.bulkStatus()).run).toEqual(initial);
+    expect(h.jobs.enqueued.map((entry) => [entry.type, entry.options?.runAt?.getTime()]))
+      .toEqual([[ENSURE_ORDER_FOLDERS_BULK_JOB, h.clock.now().getTime() + 60_000]]);
+    h.clock.advance(6 * 60 * 60_000);
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_BULK_JOB);
+    expect((await a.bulkStatus()).run).toMatchObject({ state: "failed", reasonCode: "BULK_STALLED", scanned: 0, staged: 0 });
+    expect(h.audit.events.find((event) => event.eventName === "storage.order_folders.bulk_failed"))
+      .toMatchObject({ severity: "ERROR", reasonCode: "BULK_STALLED", safeCounts: { scanned: 0, staged: 0 } });
+  });
+
+  it("reconciles an exhausted bulk claim without interfering with queued retries", async () => {
+    const a = caller(admin).orderFolders;
+    await a.bulkStart({ scope: "all" });
+    const { jobId } = h.jobs.enqueued[0]!;
+    const watchdog = h.jobs.schedules.find((schedule) => schedule.type === "storage.check_order_folder_bulk")!;
+    expect(watchdog.everyMs).toBe(60_000);
+    await testDb.db.insert(jobRuns).values({
+      publicId: jobId, type: ENSURE_ORDER_FOLDERS_BULK_JOB, state: "queued", maxAttempts: 3, attempt: 2,
+      runAt: h.clock.now(), correlationId: "synthetic-bulk-correlation",
+    });
+    await h.jobs.enqueue(watchdog.type, {});
+    await h.jobs.runAll(watchdog.type);
+    expect((await a.bulkStatus()).run).toMatchObject({ state: "running" });
+    await testDb.db.update(jobRuns).set({ state: "unknown", attempt: 3 }).where(eq(jobRuns.publicId, jobId));
+    await h.jobs.enqueue(watchdog.type, {});
+    await h.jobs.runAll(watchdog.type);
+    expect((await a.bulkStatus()).run).toMatchObject({ state: "failed", reasonCode: "ORDER_FOLDERS_BULK_FAILED", scanned: 0, staged: 0 });
+    expect(h.audit.events.find((event) => event.eventName === "storage.order_folders.bulk_failed"))
+      .toMatchObject({ jobId, correlationId: "synthetic-bulk-correlation", reasonCode: "ORDER_FOLDERS_BULK_FAILED" });
+  });
+
+  it("does not grant an unanchored or truncated-reference order access to an extra library", async () => {
+    const r = await createEnabled("Extra Library");
+    await save(0, folders("Stage One"), [r.publicId]);
+    await trigger();
+    expect(h.jobs.enqueued).toHaveLength(0);
+    expect((await caller(admin).orderFolders.forOrder(request())).items).toMatchObject([
+      { route: "order_folders", paths: [], templateBase: "missing" },
+    ]);
+    anchor();
+    liveOrders[0]!.ref = "R".repeat(49);
+    await trigger("updated");
+    expect(h.jobs.enqueued).toHaveLength(0);
+    expect((await caller(admin).orderFolders.forOrder(request())).items[0]).toMatchObject({ paths: [], templateBase: "missing" });
+  });
+
+  it("drops order-less slot paths only on the extra library and excludes Forms there", async () => {
+    anchor();
+    await routeA();
+    const extra = anotherDrive("Extra Library");
+    const r = await createEnabled("Extra Library", extra.id);
+    source.slots = [{ statusKey: "intake", slotKey: "photo", kind: "documents", template: "Shared/{phase}" }];
+    await save(0, folders("Stage One"), [r.publicId]);
+    await trigger();
+    await run();
+    expect(graph.findByPath(graph.libraryDrive, ["Shared", "intake", "Docs"])?.folder).toBe(true);
+    expect(graph.findByPath(extra, ["Shared"])).toBeNull();
+    expect(graph.findByPath(extra, ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN", "Stage One"])?.folder).toBe(true);
+    const extraView = async () => (await caller(admin).orderFolders.forOrder(request())).items.find((row) => row.route === "order_folders");
+    expect(await extraView()).toMatchObject({ skippedInvalid: 1 });
+    source.template = "Forms/{order_ref}/{phase}";
+    expect(await extraView()).toMatchObject({ paths: [], skippedInvalid: 5 });
+  });
+
+  it("applies the 320-character template budget including the configured destination root", async () => {
+    anchor();
+    const configuredRoot = "R".repeat(90);
+    const drive = graph.libraryDrive;
+    drive.items.set("configured", { id: "configured", name: configuredRoot, parentId: drive.rootId, folder: true });
+    const r = await createEnabled("Configured", drive.id, configuredRoot);
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [r.publicId] });
+    const a = "A".repeat(75), b = "B".repeat(75), c = "C".repeat(75);
+    await save(0, [{ name: a, children: [{ name: b, children: [{ name: c, children: [] }] }] }]);
+    await trigger();
+    await run();
+    expect(await ledger()).toMatchObject({ state: "created", folderCount: 4, skippedInvalid: 1 });
+    const root = [configuredRoot, "customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN", a, b];
+    expect(graph.findByPath(drive, root)?.folder).toBe(true);
+    expect(graph.findByPath(drive, [...root, c])).toBeNull();
+  });
+
+  it("drops long workflow paths on an extra library without changing the existing order-file plan", async () => {
+    anchor();
+    const configuredRoot = "R".repeat(90);
+    const extra = anotherDrive("Extra Library");
+    extra.items.set("configured", { id: "configured", name: configuredRoot, parentId: extra.rootId, folder: true });
+    const r = await createEnabled("Extra Library", extra.id, configuredRoot);
+    const documentPath = ["A".repeat(78), "B".repeat(78), "C".repeat(78)];
+    source.phases[0]!.folders = { documents: documentPath.join("/"), audio: "Audio" };
+    await routeA();
+    await trigger();
+    await run();
+    const original = await ledger();
+    await save(0, [], [r.publicId]);
+    await trigger("updated");
+    await run();
+    const aRoot = ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN"];
+    expect(await ledger()).toEqual(original);
+    expect(graph.findByPath(graph.libraryDrive, [...aRoot, ...documentPath])?.folder).toBe(true);
+    expect(graph.findByPath(extra, [configuredRoot, ...aRoot, "Audio"])?.folder).toBe(true);
+    expect(graph.findByPath(extra, [configuredRoot, ...aRoot, ...documentPath])).toBeNull();
+    expect((await caller(admin).orderFolders.forOrder(request())).items.find((row) => row.route === "order_folders"))
+      .toMatchObject({ skippedInvalid: 1 });
+  });
 
   it("provisions initial folders, reuses casing, and skips the same plan until the version changes", async () => {
     const r = await routeA();
@@ -301,7 +741,7 @@ describe("order folder provisioning with fake Graph", () => {
       await both;
       return source;
     };
-    const other = ulid();
+    const other = newOrder().publicId;
     await Promise.all([trigger(), testDb.db.transaction((tx) => change({ kind: "created", orderId: 2, orderPublicId: other }, tx))]);
     expect(h.jobs.enqueued.map(({ payload }) => payload)).toEqual(expect.arrayContaining([{ orderPublicId: orderId }, { orderPublicId: other }]));
     expect(await testDb.db.select().from(storageOrderFolderSets)).toHaveLength(2);
