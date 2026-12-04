@@ -22,7 +22,7 @@ Increment 12 D7. Owner: ui_foundation_engineer. Server contract: `server/modules
 
 ## Phases handled by `/welcome` (`trpc.onboarding.runner.state`)
 
-- `pre_mfa`: The slides page on the client and write nothing to the server, and links show as plain text. The MFA screen comes next (`MfaEnrolmentSlot`) and keeps Sign out plus a link to `/mfa/enrol` (or `/mfa/recovery-codes`). When recovery codes are still to be acknowledged, the runner opens on the MFA screen.
+- `pre_mfa`: The slides page on the client and write nothing to the server, and links show as plain text. The MFA screen comes next (`MfaEnrolmentSlot`) and keeps Sign out plus a link to `/mfa/enrol` (or `/mfa/recovery-codes`). When recovery codes are still to be acknowledged, the runner opens on the MFA screen. Once the codes appear (identity's `useMfaEnrolmentStage() === "codes"`), the step is retitled "Save your recovery codes" and focus moves to that heading.
 - `needs_enter`: The runner calls `runner.enter({ wizardVersionPublicId })` once for each version, then shows the state that comes back.
 - `active`:
   - info screen → `advance`.
@@ -38,7 +38,7 @@ Every write carries `{ wizardVersionPublicId, stepKey, expectedRowVersion }`.
 ## Declines and conflicts
 
 - `decline` → `session_ended`: the runner clears the query cache and client caches, as sign-out does, then goes to `/signed-out?reason=onboarding_declined`. The server has already cleared the cookie.
-- `decline` → `stay`: the runner shows the returned state with a notice, both in the status line and on the screen.
+- `decline` → `stay`: the runner shows the returned state with the on-screen notice. The status line announces the same text but is visually hidden (`statusVisuallyHidden`), so the sentence is shown once and announced once.
 - `CONFLICT` with reason `ONBOARDING_VERSION_CHANGED`, `POLICY_VERSION_CHANGED` or any other reason: the runner shows a polite message in `p[role=status][data-rp-welcome-status]` and reloads the state. A version change runs `enter` again.
 
 ## Accessibility

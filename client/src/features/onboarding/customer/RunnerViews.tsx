@@ -16,12 +16,14 @@ export interface WelcomeFrameProps {
   totalSteps?: number | null;
   /** Polite announcement (version changed, policy updated, declined and staying…). */
   status?: string | null;
+  /** The screen already shows the status text (e.g. the declined-policy callout): announce it, but don't show it twice. */
+  statusVisuallyHidden?: boolean;
   onSignOut: () => void;
   signingOut?: boolean;
   children: ReactNode;
 }
 
-export function WelcomeFrame({ title, stepNumber, totalSteps, status, onSignOut, signingOut = false, children }: WelcomeFrameProps) {
+export function WelcomeFrame({ title, stepNumber, totalSteps, status, statusVisuallyHidden = false, onSignOut, signingOut = false, children }: WelcomeFrameProps) {
   const showProgress = !!stepNumber && !!totalSteps && totalSteps > 0;
   const percent = showProgress ? Math.min(100, Math.max(0, Math.round((stepNumber / totalSteps) * 100))) : 0;
   return (
@@ -45,7 +47,7 @@ export function WelcomeFrame({ title, stepNumber, totalSteps, status, onSignOut,
         </Button>
       }
     >
-      <p role="status" className="mb-4 text-sm break-words text-body empty:hidden" data-rp-welcome-status="">
+      <p role="status" className={statusVisuallyHidden ? "sr-only" : "mb-4 text-sm break-words text-body empty:hidden"} data-rp-welcome-status="">
         {status ?? ""}
       </p>
       {children}

@@ -1,10 +1,12 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createTRPCClient, httpBatchLink } from "@trpc/client";
 import superjson from "superjson";
 import { describe, expect, it } from "vitest";
 import type { OnboardingRunnerState } from "@shared/onboardingWizard";
 import type { AppRouter } from "@server/trpc/root";
+import { MFA_CODES_TITLE } from "@/features/auth/components/MfaEnrolmentPanel";
+import { clearRecoveryBatch, stageRecoveryBatch } from "@/lib/recoveryBatch";
 import { TRPCProvider } from "@/lib/trpc";
 import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import { WELCOME_COPY } from "./copy";
@@ -148,6 +150,29 @@ describe("increment 12 D7: /welcome runner", () => {
     expect(calls.filter((c) => c.route !== "onboarding.runner.state")).toHaveLength(0);
   });
 
+  it("pre_mfa: when the recovery codes appear inside /welcome, the step is retitled and focus moves to its heading", async () => {
+    const state: OnboardingRunnerState = {
+      phase: "pre_mfa",
+      ...base,
+      mfaPendingStep: "enroll_mfa",
+      preMfaSlides: [],
+      mfaStep: { stepKey: "mfa", intro: "" },
+      mfaStepNumber: 1,
+      totalSteps: 2,
+    };
+    renderWelcome({ "onboarding.runner.state": () => state });
+    expect(await screen.findByRole("heading", { level: 2, name: WELCOME_COPY.mfaTitle })).toHaveFocus();
+    try {
+      act(() => stageRecoveryBatch({ recoveryCodes: ["ZEUS-0001", "ZEUS-0002"], recoverySetId: "01JD0000000000000000000309" }));
+      const heading = await screen.findByRole("heading", { level: 2, name: MFA_CODES_TITLE });
+      await waitFor(() => expect(heading).toHaveFocus());
+      expect(screen.getByRole("link", { name: /open two-step verification setup/ })).toHaveAttribute("href", "/mfa/recovery-codes");
+      await expectNoAxeViolations();
+    } finally {
+      act(() => clearRecoveryBatch());
+    }
+  });
+
   it("needs_enter: enters once with the version, then shows the active screen; Continue advances with the CAS fields", async () => {
     const user = userEvent.setup();
     const { calls } = renderWelcome({
@@ -212,7 +237,11 @@ describe("increment 12 D7: /welcome runner", () => {
     await user.click(await screen.findByRole("button", { name: "Decline" }));
     await user.click(await screen.findByRole("button", { name: WELCOME_COPY.decline.stay.confirm }));
     await waitFor(() => expect(status()).toHaveTextContent(WELCOME_COPY.declinedStay));
-    expect(screen.getAllByText(WELCOME_COPY.declinedStay).length).toBeGreaterThanOrEqual(2);
+    // One visible copy (the callout) and one announcement (the status line, visually hidden).
+    expect(status()).toHaveClass("sr-only");
+    const copies = screen.getAllByText(WELCOME_COPY.declinedStay);
+    expect(copies).toHaveLength(2);
+    expect(copies.filter((el) => !el.closest(".sr-only"))).toHaveLength(1);
     expect(screen.getByRole("checkbox", { name: /I have read and agree/ })).toBeInTheDocument();
   });
 
@@ -243,6 +272,14 @@ describe("increment 12 D7: /welcome runner", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Slide fresh" })).toBeInTheDocument();
     expect(status()).toHaveTextContent(WELCOME_COPY.versionChanged);
     expect(calls.filter((c) => c.route === "onboarding.runner.enter")).toHaveLength(1);
+  });
+
+  it("active info steps that came before MFA (customers who already had it) render as ordinary steps", async () => {
+    renderWelcome({ "onboarding.runner.state": () => active({ stepNumber: 1, currentScreen: infoScreen("hello") }) });
+    expect(await screen.findByRole("heading", { level: 2, name: "Slide hello" })).toHaveFocus();
+    expect(screen.getByText("Step 1 of 4")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
   });
 
   it("Back only where the server says so, through goBack", async () => {

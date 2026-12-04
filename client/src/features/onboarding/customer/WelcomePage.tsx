@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import type { OnboardingRunnerState } from "@shared/onboardingWizard";
 import { MfaEnrolmentSlot } from "@/app/slots";
+import { MFA_CODES_DESCRIPTION, MFA_CODES_TITLE, useMfaEnrolmentStage } from "@/features/auth/components/MfaEnrolmentPanel";
 import { PolicyStepReviewForm } from "@/lib/agreementGate";
 import { ME_QUERY_KEY } from "@/lib/authApi";
 import { clearClientCaches, useSignOut } from "@/lib/signOut";
@@ -99,7 +100,7 @@ export default function WelcomePage() {
   }, [needsEnterVersion, enter, queryClient, stateKey]);
 
   const frame = (children: React.ReactNode, progress?: { step: number | null; total: number | null }) => (
-    <WelcomeFrame title={title} stepNumber={progress?.step ?? null} totalSteps={progress?.total ?? null} status={status} onSignOut={handleSignOut} signingOut={signingOut}>
+    <WelcomeFrame title={title} stepNumber={progress?.step ?? null} totalSteps={progress?.total ?? null} status={status} statusVisuallyHidden={status === WELCOME_COPY.declinedStay} onSignOut={handleSignOut} signingOut={signingOut}>
       {children}
     </WelcomeFrame>
   );
@@ -199,7 +200,9 @@ function PreMfa({ state, frame, onMfaDone }: { state: PreMfaState; frame: Frame;
   // Recovery codes still to acknowledge: the slides were already seen; go straight to the MFA screen.
   const [index, setIndex] = useState(state.mfaPendingStep === "acknowledge_recovery_codes" ? state.preMfaSlides.length : 0);
   const slide = state.preMfaSlides[index];
-  const ref = useFocusOnChange(slide ? `slide-${slide.stepKey}` : "mfa");
+  // After "Verify and continue" the panel switches to the recovery codes: retitle the step and move focus to it.
+  const codes = useMfaEnrolmentStage() === "codes";
+  const ref = useFocusOnChange(slide ? `slide-${slide.stepKey}` : codes ? "mfa-codes" : "mfa");
   if (slide) {
     return frame(
       <InfoStepView
@@ -216,11 +219,13 @@ function PreMfa({ state, frame, onMfaDone }: { state: PreMfaState; frame: Frame;
       { step: index + 1, total: state.totalSteps },
     );
   }
-  const fallbackPath = state.mfaPendingStep === "acknowledge_recovery_codes" ? "/mfa/recovery-codes" : "/mfa/enrol";
+  const fallbackPath = codes || state.mfaPendingStep === "acknowledge_recovery_codes" ? "/mfa/recovery-codes" : "/mfa/enrol";
   return frame(
     <div className="min-w-0" data-rp-welcome-step="mfa">
-      <StepHeading headingRef={ref}>{WELCOME_COPY.mfaTitle}</StepHeading>
-      <p className="mt-3 mb-5 text-[0.9375rem] break-words text-body">{state.mfaStep.intro.trim() || WELCOME_COPY.mfaIntroFallback}</p>
+      <StepHeading headingRef={ref}>{codes ? MFA_CODES_TITLE : WELCOME_COPY.mfaTitle}</StepHeading>
+      <p className="mt-3 mb-5 text-[0.9375rem] break-words text-body">
+        {codes ? MFA_CODES_DESCRIPTION : state.mfaStep.intro.trim() || WELCOME_COPY.mfaIntroFallback}
+      </p>
       <MfaEnrolmentSlot onComplete={onMfaDone} />
       <p className="mt-5 text-sm text-muted">
         If the setup does not load, <Link href={fallbackPath} className="font-medium text-action underline underline-offset-2">open two-step verification setup</Link>.
