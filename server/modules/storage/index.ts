@@ -1,12 +1,14 @@
-import { and, asc, count, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNotNull, or } from "drizzle-orm";
 import type { z } from "zod";
-import { isResolvedOrderFileFolder } from "../../../shared/orderFileFolder.js";
-import { ORDER_FOLDER_PLAN_MAX, resolveOrderFolderPlan } from "../../../shared/orderFolderPlan.js";
+import { isResolvedOrderFileFolder, resolveOrderFileFolder } from "../../../shared/orderFileFolder.js";
+import { ORDER_FOLDER_PLAN_MAX, orderFolderBaseOf, resolveOrderFolderPlan, routeAOrderAnchorOk, type OrderFolderPlan } from "../../../shared/orderFolderPlan.js";
+import { flattenOrderFolderTemplate, orderFolderNameKey } from "../../../shared/orderFolderTemplate.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEventInput, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { azureBlobAdapter } from "./adapters/azureBlob.js";
+import { splitRootFolderPath } from "./adapters/graphDriveUrls.js";
 import { s3Adapter } from "./adapters/s3.js";
 import { assertCurrentStorageAdmin, assertStorageAdmin } from "./authz.js";
 import "./automation.js";
@@ -19,7 +21,9 @@ import { copyLogHealth, createCopyLogService } from "./copyLog.js";
 import { registerFileCopies } from "./fileCopies.js";
 import { createManagedFileSync, isManagedFileSyncTargetEnabled, managedOrderRootNames } from "./managedFileSync.js";
 import { createOrderCopies } from "./orderCopies.js";
+import { createOrderFolderTemplate, currentOrderFolderTemplate, isMicrosoft, orderFilesAssignmentJoin, receiptDriveConflict } from "./orderFolderTemplate.js";
 import { createOrderFolders, type OrderFolderDestination } from "./orderFolders.js";
+import { createBulkOrderFolders } from "./orderFoldersBulk.js";
 import { storageAssignments, storageConnections } from "./schema.js";
 import { createTrashCopies } from "./trashCopies.js";
 import { copyMetadata, storageAssignment, storageCreate, storageGet, storageList, storagePublicId, storageTest, storageUpdate } from "./validation.js";
@@ -115,15 +119,20 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     if (!assignment?.connectionPublicIds.length) return [];
     const rows = await handle.select().from(storageConnections).where(and(eq(storageConnections.enabled, true),
       inArray(storageConnections.publicId, assignment.connectionPublicIds))).orderBy(asc(storageConnections.publicId));
-    return rows.filter((row) => providers.get(row.kind)?.purposes.includes(purpose));
+    return rows.filter((row) => activeForPurpose(row, purpose));
   }
+
+  const canAssignPurpose = (row: Row, purpose: StoragePurpose, receiptConflict = false) =>
+    row.fileSyncMode !== "receipts" && !receiptConflict && providers.get(row.kind)?.purposes.includes(purpose) === true;
+  const activeForPurpose = (row: Row, purpose: StoragePurpose, receiptConflict = false) =>
+    row.enabled && canAssignPurpose(row, purpose, receiptConflict);
 
   async function assigned(purpose: StoragePurpose, publicId: string, tx: Tx, generation?: number): Promise<Row> {
     // Lock assignment before connection; assignment updates use the same order.
     const [assignment] = await tx.select().from(storageAssignments).where(eq(storageAssignments.purpose, purpose)).for("update");
     if (!assignment?.connectionPublicIds.includes(publicId)) throw notFound("STORAGE_ASSIGNMENT_INACTIVE");
     const row = await find(publicId, tx, true);
-    if (!row.enabled || !providers.get(row.kind)?.purposes.includes(purpose) ||
+    if (!activeForPurpose(row, purpose) ||
         (generation !== undefined && row.destinationVersion !== generation)) {
       throw notFound("STORAGE_ASSIGNMENT_INACTIVE");
     }
@@ -178,73 +187,133 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     return provider(row.kind).instantiate(row, credentials);
   };
   const fileSync = createManagedFileSync(deps, configuredAdapter);
-  const isMicrosoft = (row: Row): row is Row & { kind: "sharepoint" | "onedrive" } =>
-    row.kind === "sharepoint" || row.kind === "onedrive";
-  const orderFolders = createOrderFolders(deps, configuredAdapter, async (orderPublicId, tx, freeze) => {
+  const orderFolderTemplate = createOrderFolderTemplate(deps, (row, receiptConflict) => activeForPurpose(row, "order_files", receiptConflict));
+  const orderFolders = createOrderFolders(deps, configuredAdapter, async (orderPublicId, tx, freeze, pinnedTemplate) => {
     const orders = deps.services.orders;
     const order = await orders.getOrderRefByPublicId(orderPublicId, tx);
     if (!order) return null;
     const source = await orders.getOrderFolderPlanSource({ orderPublicId }, tx);
     if (!source) return null;
+    const template = pinnedTemplate === undefined ? await currentOrderFolderTemplate(tx) : pinnedTemplate;
+    const templatePaths = template ? flattenOrderFolderTemplate(template.template) : [];
+    const approvals = new Map(template?.extraDestinations.map((x) => [x.connectionPublicId, x.destinationVersion]));
     const managedIds = source.format === 3 ? [...new Set(source.phases.flatMap((phase) => phase.fileSync))] : [];
+    const additionalIds = [...new Set([...managedIds, ...approvals.keys()])];
     // Take one current snapshot of assignment membership, enabled state, and destination version.
     // Separate READ COMMITTED statements can otherwise combine a removed assignment with a newly enabled connection.
-    const candidates = await tx.select({ connection: storageConnections, assignment: storageAssignments.purpose })
+    const candidates = await tx.select({ connection: storageConnections, assignment: storageAssignments.purpose, receiptConflict: receiptDriveConflict() })
       .from(storageConnections)
-      .leftJoin(storageAssignments, and(eq(storageAssignments.purpose, "order_files"),
-        sql`JSON_CONTAINS(${storageAssignments.connectionPublicIds}, JSON_QUOTE(${storageConnections.publicId}))`))
+      .leftJoin(storageAssignments, orderFilesAssignmentJoin())
       .where(and(eq(storageConnections.enabled, true), inArray(storageConnections.kind, ["sharepoint", "onedrive"]),
-        or(isNotNull(storageAssignments.purpose), managedIds.length ? inArray(storageConnections.publicId, managedIds) : undefined)));
-    const routeA = candidates.filter(({ assignment }) => assignment === "order_files").map(({ connection }) => connection)
-      .filter(isMicrosoft).filter((row) => providers.get(row.kind)?.purposes.includes("order_files"));
+        or(isNotNull(storageAssignments.purpose), additionalIds.length ? inArray(storageConnections.publicId, additionalIds) : undefined)));
+    const routeA = candidates.filter(({ assignment }) => assignment === "order_files")
+      .map(({ connection }) => connection).filter(isMicrosoft).filter((row) => providers.get(row.kind)?.purposes.includes("order_files"));
+    const extra = candidates.filter(({ assignment, connection, receiptConflict }) => !assignment &&
+      approvals.get(connection.publicId) === connection.destinationVersion && activeForPurpose(connection, "order_files", receiptConflict))
+      .map(({ connection }) => connection).filter(isMicrosoft);
     const selected = new Set(managedIds);
     const routeB = candidates.map(({ connection }) => connection).filter(isMicrosoft)
       .filter((row) => selected.has(row.publicId) && providers.has(row.kind) && isManagedFileSyncTargetEnabled(row, "phase_files"));
-    if (!routeA.length && !routeB.length) return [];
+    if (!routeA.length && !routeB.length && !extra.length) return [];
     const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
     if (!owner || owner.status !== "active") return null;
     const rootInput = { orderPublicId, orderReference: order.reference, customerName: owner.name,
       customerPublicId: owner.publicId, ownerUserId: owner.id };
     const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0) : null;
     const root = frozen ?? managedOrderRootNames(rootInput);
-    const plan = resolveOrderFolderPlan(source, { customer_ref: owner.customerRef ?? owner.publicId, order_ref: order.reference,
-      order_name: order.name, customer_folder: root.customer, order_number: root.order });
-    const destinations = new Map<string, OrderFolderDestination>();
-    const add = (connection: OrderFolderDestination["connection"], route: OrderFolderDestination["route"], paths: string[][], skipped: number) => {
-      const current = destinations.get(connection.publicId) ?? { connection, route, paths: [], skippedInvalid: 0 };
-      const known = new Set(current.paths.map((path) => path.join("/").toLowerCase()));
-      current.skippedInvalid += skipped;
-      for (const path of paths) {
-        const key = path.join("/").toLowerCase();
-        if (known.has(key)) continue;
-        if (!isResolvedOrderFileFolder(path)) {
-          current.skippedInvalid += 1;
-          continue;
-        }
-        known.add(key);
-        current.paths.push(path);
+    const values = { customer_ref: owner.customerRef ?? owner.publicId, order_ref: order.reference,
+      order_name: order.name, customer_folder: root.customer, order_number: root.order };
+    let extraRoot: string[] | null = null;
+    if (extra.length && routeAOrderAnchorOk(source, values)) {
+      try {
+        extraRoot = resolveOrderFileFolder(orderFolderBaseOf(source.template).segments.join("/"),
+          { ...values, phase: "", slot: "", yyyy: "", mm: "" });
+      } catch {
+        // An invalid workflow base never authorizes a path on an extra library.
       }
-      destinations.set(connection.publicId, current);
-    };
-    for (const connection of routeA) add(connection, "order_files", plan.orderFiles, plan.orderFilesSkippedInvalid);
-    for (const connection of routeB) {
-      const managed = plan.managed.find((entry) => entry.connectionPublicId === connection.publicId);
-      if (managed) add(connection, "phase_files", frozen ? managed.paths.map((path) => [root.customer, root.order, ...path]) : [],
-        managed.skippedInvalid + (frozen ? 0 : managed.paths.length));
     }
+    const keyOf = (path: readonly string[]) => path.map(orderFolderNameKey).join("/");
+    const legacyKeyOf = (path: readonly string[]) => path.join("/").toLowerCase();
+    const shallowFirst = (a: string[], b: string[]) => a.length - b.length || a.join("/").localeCompare(b.join("/"));
+    function collect(plan: OrderFolderPlan, withTemplate: boolean) {
+      const destinations = new Map<string, OrderFolderDestination>();
+      const add = (connection: OrderFolderDestination["connection"], route: OrderFolderDestination["route"],
+        templateBase: OrderFolderDestination["templateBase"], paths: string[][], skipped: number) => {
+        const current = destinations.get(connection.publicId) ?? { connection, route, templateBase, paths: [], skippedInvalid: 0 };
+        const pathKey = current.route === "order_folders" ? keyOf : legacyKeyOf;
+        const known = new Set(current.paths.map(pathKey));
+        current.skippedInvalid += skipped;
+        for (const path of paths) {
+          if (!isResolvedOrderFileFolder(path) || (route === "order_folders" &&
+            (!extraRoot || extraRoot.length > path.length || orderFolderNameKey(path[0]!) === "forms" ||
+              extraRoot.some((segment, i) => segment !== path[i])))) {
+            current.skippedInvalid += 1;
+            continue;
+          }
+          const key = pathKey(path);
+          if (known.has(key)) continue;
+          known.add(key);
+          current.paths.push(path);
+        }
+        destinations.set(connection.publicId, current);
+      };
+      for (const connection of routeA) add(connection, "order_files", plan.templateBase, plan.orderFiles, plan.orderFilesSkippedInvalid);
+      for (const connection of extra) add(connection, "order_folders", extraRoot ? plan.templateBase : "missing",
+        plan.orderFiles, plan.orderFilesSkippedInvalid);
+      for (const connection of routeB) {
+        const managed = plan.managed.find((entry) => entry.connectionPublicId === connection.publicId);
+        if (managed) add(connection, "phase_files", withTemplate ? "ok" : "not_applicable",
+          frozen ? managed.paths.map((path) => [root.customer, root.order, ...path]) : [],
+          managed.skippedInvalid + (frozen ? 0 : managed.paths.length));
+      }
+      return destinations;
+    }
+    // Keep legacy folders and their priority in the existing budget. Add new template paths afterward in tree order.
+    const legacy = collect(resolveOrderFolderPlan(source, values), false);
+    const destinations = templatePaths.length ? collect(resolveOrderFolderPlan(source, values, templatePaths), true) : legacy;
     return [...destinations.values()].sort((a, b) => a.connection.publicId.localeCompare(b.connection.publicId)).map((item) => {
       // Graph creates every missing ancestor. Bound the total number of unique possible creates below
       // the provider's configured root, not merely the number of leaf paths in either route.
-      const prefixes = new Set<string>();
-      const paths = item.paths.sort((a, b) => a.length - b.length || a.join("/").localeCompare(b.join("/"))).filter((path) => {
-        const fresh = path.map((_, i) => path.slice(0, i + 1).join("/").toLowerCase()).filter((prefix) => !prefixes.has(prefix));
-        if (prefixes.size + fresh.length > ORDER_FOLDER_PLAN_MAX) {
+      const oldPrefixKey = item.route === "order_folders" ? keyOf : legacyKeyOf;
+      const oldPrefixes = new Set<string>();
+      const modernPrefixes = new Set<string>();
+      const lookupPrefixes = new Set<string>();
+      const old = [...(legacy.get(item.connection.publicId)?.paths ?? [])].sort(shallowFirst);
+      const seen = new Set(old.map(keyOf));
+      const configured = item.connection.config.rootFolderPath;
+      const configRoot = typeof configured === "string" ? splitRootFolderPath(configured) ?? [] : [];
+      const prefixesOf = (path: string[], key: (parts: string[]) => string) => path.map((_, i) => key(path.slice(0, i + 1)));
+      const paths = old.filter((path) => {
+        const fresh = prefixesOf(path, oldPrefixKey).filter((prefix) => !oldPrefixes.has(prefix));
+        const lookups = prefixesOf(path, legacyKeyOf).filter((prefix) => !lookupPrefixes.has(prefix));
+        if (oldPrefixes.size + fresh.length > ORDER_FOLDER_PLAN_MAX || lookupPrefixes.size + lookups.length > ORDER_FOLDER_PLAN_MAX) {
           item.skippedInvalid += 1;
           return false;
         }
-        for (const prefix of fresh) prefixes.add(prefix);
+        for (const prefix of fresh) oldPrefixes.add(prefix);
+        for (const prefix of lookups) lookupPrefixes.add(prefix);
+        for (const prefix of prefixesOf(path, keyOf)) modernPrefixes.add(prefix);
         return true;
       });
+      let levels = oldPrefixes.size;
+      for (const path of item.paths) {
+        const key = keyOf(path);
+        if (seen.has(key)) continue;
+        const fresh = prefixesOf(path, keyOf).filter((prefix) => !modernPrefixes.has(prefix));
+        // Providers can distinguish spellings our broader caseless key folds together (e.g. ß/SS).
+        // Keep the hard cap on actual lookup/create requests as well as caseless plan entries.
+        const lookups = prefixesOf(path, legacyKeyOf).filter((prefix) => !lookupPrefixes.has(prefix));
+        if (levels + fresh.length > ORDER_FOLDER_PLAN_MAX || lookupPrefixes.size + lookups.length > ORDER_FOLDER_PLAN_MAX ||
+            orderFolderNameKey(path[0]!) === "forms" || [...configRoot, ...path].join("/").length > 320) {
+          item.skippedInvalid += 1;
+          continue;
+        }
+        levels += fresh.length;
+        for (const prefix of fresh) modernPrefixes.add(prefix);
+        for (const prefix of lookups) lookupPrefixes.add(prefix);
+        seen.add(key);
+        paths.push(path);
+      }
       return { ...item, paths };
     });
   });
@@ -254,7 +323,8 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     copies: createCopyLogService(deps),
     orderCopies: createOrderCopies(deps, (publicId, tx, version) => assigned("order_files", publicId, tx, version)),
     fileSync,
-    orderFolders,
+    orderFolders: { ...orderFolders, ...createBulkOrderFolders(deps, orderFolders.stageForBulk) },
+    orderFolderTemplate,
     stageReceiptPdf: fileSync.stageReceiptPdf,
     validateStageFileSyncTargets: fileSync.validateStageFileSyncTargets,
     registerAdapter<C extends StorageConfig, S extends StorageCredentials>(
@@ -353,8 +423,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
             .from(storageConnections).where(eq(storageConnections.fileSyncMode, "receipts")) : [];
           for (const publicId of [...connectionPublicIds].sort()) {
             const row = await find(publicId, tx, true);
-            if (row.fileSyncMode === "receipts" || receipts.some((receipt) => receipt.config.driveId === row.config.driveId) ||
-                !provider(row.kind).purposes.includes(purpose)) {
+            if (!canAssignPurpose(row, purpose, receipts.some((receipt) => receipt.config.driveId === row.config.driveId))) {
               throw validation("STORAGE_PURPOSE_UNSUPPORTED", "This provider does not support the selected purpose.");
             }
           }

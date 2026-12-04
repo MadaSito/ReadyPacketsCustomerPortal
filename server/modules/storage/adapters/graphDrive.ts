@@ -22,6 +22,7 @@
  */
 import type { Readable } from "node:stream";
 import { z } from "zod";
+import { orderFolderNameKey } from "../../../../shared/orderFolderTemplate.js";
 import { verifyRemoval, type StorageAdapter, type StorageAdapterDefinition, type StoragePutInput, type StoragePutResult, type StorageTestResult } from "../contracts.js";
 import { StorageAdapterError, fromStatus, toAdapterError } from "./graphDriveErrors.js";
 import type { GraphCredentials, GraphHttpPort, GraphResponse } from "./graphDrivePort.js";
@@ -87,9 +88,19 @@ type DriveConfig = { tenantId: string; clientId: string; driveId: string; rootFo
 
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 && v.length <= 2048 ? v : null);
+const ordinaryFolder = (item: Record<string, unknown> | null) =>
+  item?.folder !== null && typeof item?.folder === "object" && !Array.isArray(item.folder) && !item.remoteItem && !item.file && !item.package;
+const PATH_ERROR_CODES = new Set(["nametoolong", "pathtoolong", "maxpathlengthexceeded", "invalidpathlength"]);
 
 function expectOk(res: GraphResponse, ...ok: number[]): Record<string, unknown> {
-  if (!ok.includes(res.status)) throw fromStatus(res.status, res.headers["retry-after"]);
+  if (!ok.includes(res.status)) {
+    const error = asRecord(asRecord(res.body).error);
+    if (res.status === 414 || (res.status === 400 && [error.code, asRecord(error.innerError).code]
+      .some((value) => typeof value === "string" && PATH_ERROR_CODES.has(value.toLowerCase())))) {
+      throw new StorageAdapterError("PATH_TOO_LONG");
+    }
+    throw fromStatus(res.status, res.headers["retry-after"]);
+  }
   return asRecord(res.body);
 }
 
@@ -151,27 +162,42 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
 
   const itemByPath = async (segments: readonly string[], signal?: AbortSignal): Promise<Record<string, unknown> | null> => {
     const path = segments.length === 0 ? `${drive}/root` : `${drive}/root:/${encodeDrivePath(segments)}:`;
-    const res = await call({ method: "GET", path, query: { $select: "id,name,size,folder,file" }, signal });
+    const res = await call({ method: "GET", path, query: { $select: "id,name,size,folder,file,remoteItem,package" }, signal });
     if (res.status === 404) return null;
     return expectOk(res, 200);
   };
 
   /** Returns the folder item id at root + segments (creating missing folders) and the REAL segment names. */
+  const cachedFolders = new Map<string, { id: string; name: string }>();
   const ensureFolderId = async (segments: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>,
-    requireExistingRoot = false): Promise<{ id: string; names: string[] }> => {
+    requireExistingRoot = false, cacheLookups = false): Promise<{ id: string; names: string[] }> => {
     const full = [...root, ...segments];
-    const rootItem = await itemByPath([], signal);
-    let parentId = str(rootItem?.id);
-    if (!parentId) throw new StorageAdapterError("DESTINATION_NOT_FOUND", false);
+    let parentId = cacheLookups ? cachedFolders.get("")?.id : undefined;
+    if (!parentId) {
+      const rootItem = await itemByPath([], signal);
+      const rootId = str(rootItem?.id);
+      if (!rootId || !ordinaryFolder(rootItem)) throw new StorageAdapterError("DESTINATION_NOT_FOUND", false);
+      parentId = rootId;
+      if (cacheLookups) cachedFolders.set("", { id: rootId, name: "" });
+    }
     // Real names (drive casing wins: "Customers" is reused for "customers"), so later lookups and the
     // recorded target path match what exists remotely.
     const real: string[] = [];
     for (let i = 0; i < full.length; i++) {
+      // Cache actual case-insensitive provider lookups, not the broader template comparison key:
+      // legacy plans can contain distinct requests such as Straße and STRASSE.
+      const key = cacheLookups ? full.slice(0, i + 1).join("/").toLowerCase() : "";
+      const cached = cacheLookups ? cachedFolders.get(key) : undefined;
+      if (cached) {
+        parentId = cached.id;
+        real.push(cached.name);
+        continue;
+      }
       const lookup = [...real, full[i]!];
       const existing = await itemByPath(lookup, signal);
       let folder: Record<string, unknown>;
       if (existing) {
-        if (!existing.folder) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
+        if (!ordinaryFolder(existing)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
         folder = existing;
       } else {
         if (requireExistingRoot && i < root.length) throw new StorageAdapterError("DESTINATION_NOT_FOUND");
@@ -184,19 +210,24 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
           ...(beforeWrite ? { beforeSend: beforeWrite } : {}),
         });
         if (res.status === 409) {
+          if (cacheLookups) throw new StorageAdapterError("PROVIDER_UNAVAILABLE", true);
           // A concurrent worker created it first: reuse it. Not visible yet → retry later, never duplicate.
           const raced = await itemByPath(lookup, signal);
           if (!raced) throw new StorageAdapterError("PROVIDER_UNAVAILABLE", true);
-          if (!raced.folder) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
+          if (!ordinaryFolder(raced)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
           folder = raced;
         } else {
           folder = expectOk(res, 200, 201);
+          if (!ordinaryFolder(folder)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
         }
       }
-      parentId = str(folder.id);
-      if (!parentId) throw new StorageAdapterError("PROVIDER_UNAVAILABLE", true);
+      const id = str(folder.id);
+      if (!id) throw new StorageAdapterError("PROVIDER_UNAVAILABLE", true);
+      parentId = id;
       const name = str(folder.name);
-      real.push(name && name.toLowerCase() === full[i]!.toLowerCase() ? name : full[i]!);
+      const observed = name && orderFolderNameKey(name) === orderFolderNameKey(full[i]!) ? name : full[i]!;
+      real.push(observed);
+      if (cacheLookups) cachedFolders.set(key, { id, name: observed });
     }
     return { id: parentId, names: real.slice(root.length) };
   };
@@ -238,7 +269,7 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
     const { prefix } = await describeDrive(signal);
     const prefixSegs = [...(prefix ? [prefix] : []), ...root, ...folders];
     const folderLength = decodedLength(prefixSegs);
-    if (folderLength > MAX_DECODED_PATH) throw new StorageAdapterError("INVALID_INPUT", false);
+    if (folderLength > MAX_DECODED_PATH) throw new StorageAdapterError(rawName === undefined ? "PATH_TOO_LONG" : "INVALID_INPUT", false);
     if (rawName === undefined) return { folders, name: null };
     const name = fitFileName(folderLength, safeDriveName(rawName, { file: true }), rawName);
     if (!name) throw new StorageAdapterError("INVALID_INPUT", false);
@@ -365,7 +396,7 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
     async testWrite(beforeWrite, signal): Promise<StorageTestResult> {
       try {
         const folder = await itemByPath(root, signal);
-        const parentId = folder?.folder ? str(folder.id) : null;
+        const parentId = ordinaryFolder(folder) ? str(folder?.id) : null;
         const { tenant } = await describeDrive(signal);
         if (!parentId || !tenant) return { ok: false, code: "DESTINATION_NOT_FOUND" };
         const name = `readypackets-write-check-${crypto.randomUUID()}.tmp`;
@@ -395,13 +426,13 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
         if (!creds || !config.driveId || splitRootFolderPath(config.rootFolderPath) === null) return { ok: false, code: "NOT_CONFIGURED" };
         expectOk(await call({ method: "GET", path: drive, query: { $select: "id,driveType" }, signal }), 200);
         const folder = await itemByPath(root, signal);
-        if (!folder) return { ok: false, code: "DESTINATION_NOT_FOUND" };
-        if (!folder.folder) return { ok: false, code: "DESTINATION_NOT_FOUND" };
+        if (!ordinaryFolder(folder)) return { ok: false, code: "DESTINATION_NOT_FOUND" };
         return { ok: true, code: "OK" };
       } catch (error) {
         const e = toAdapterError(error);
         const code =
-          e.code === "DESTINATION_CONFLICT" || e.code === "INTEGRITY_MISMATCH" || e.code === "INVALID_INPUT" || e.code === "TOO_LARGE" || e.code === "OUTCOME_UNKNOWN"
+          e.code === "DESTINATION_CONFLICT" || e.code === "INTEGRITY_MISMATCH" || e.code === "INVALID_INPUT" || e.code === "TOO_LARGE" ||
+          e.code === "OUTCOME_UNKNOWN" || e.code === "PATH_TOO_LONG"
             ? "PROVIDER_UNAVAILABLE"
             : e.code;
         return { ok: false, code };
@@ -409,9 +440,9 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
     },
 
     async ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>,
-      options?: { requireExistingRoot?: boolean }): Promise<void> {
+      options?: { requireExistingRoot?: boolean; cacheLookups?: boolean }): Promise<void> {
       const { folders } = await prepare(path, undefined, signal);
-      await ensureFolderId(folders, signal, beforeWrite, options?.requireExistingRoot);
+      await ensureFolderId(folders, signal, beforeWrite, options?.requireExistingRoot, options?.cacheLookups);
     },
 
     async put(input: StoragePutInput): Promise<StoragePutResult> {

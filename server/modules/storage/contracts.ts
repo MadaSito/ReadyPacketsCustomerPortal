@@ -5,6 +5,8 @@ import type { TrashPurgeRun } from "../trash/ports.js";
 import type { CopyLogService } from "./copyLog.js";
 import type { OrderCopiesService } from "./orderCopies.js";
 import type { ManagedFileSync } from "./managedFileSync.js";
+import type { createOrderFolderTemplate } from "./orderFolderTemplate.js";
+import type { createBulkOrderFolders } from "./orderFoldersBulk.js";
 
 export const STORAGE_PROVIDER_KINDS = ["s3", "azure_blob", "dropbox", "google_drive", "sharepoint", "onedrive"] as const;
 export type StorageProviderKind = (typeof STORAGE_PROVIDER_KINDS)[number];
@@ -50,7 +52,7 @@ export interface StorageTestResult {
 }
 
 export type StorageAdapterErrorCode = Exclude<StorageTestCode, "OK"> | "DESTINATION_CONFLICT" |
-  "INTEGRITY_MISMATCH" | "INVALID_INPUT" | "TOO_LARGE" | "OUTCOME_UNKNOWN";
+  "INTEGRITY_MISMATCH" | "INVALID_INPUT" | "TOO_LARGE" | "OUTCOME_UNKNOWN" | "PATH_TOO_LONG";
 /** Use fixed codes only. Retryable means a retry cannot duplicate the prior external effect. */
 export class StorageAdapterError extends Error {
   constructor(readonly code: StorageAdapterErrorCode, readonly retryable = false, readonly retryAfterSeconds?: number) {
@@ -66,7 +68,7 @@ export interface StorageAdapter {
   testWrite?(beforeWrite: () => Promise<void>, signal: AbortSignal): Promise<StorageTestResult>;
   inspectExact?(path: readonly string[], name: string, signal: AbortSignal): Promise<"missing" | "present">;
   ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>,
-    options?: { requireExistingRoot?: boolean }): Promise<void>;
+    options?: { requireExistingRoot?: boolean; cacheLookups?: boolean }): Promise<void>;
   put(input: StoragePutInput): Promise<StoragePutResult>;
   /**
    * Explicit removal only, including a permanent Trash purge. Availability errors may be raised only
@@ -150,7 +152,9 @@ export interface OrderFolderStateView {
   connectionPublicId: string;
   name: string;
   kind: "sharepoint" | "onedrive";
-  route: "order_files" | "phase_files";
+  route: "order_files" | "phase_files" | "order_folders";
+  paths: string[] | null;
+  templateBase: "ok" | "missing" | "not_applicable";
   state: "pending" | "created" | "failed" | "blocked";
   reasonCode: string | null;
   folderCount: number;
@@ -170,7 +174,8 @@ export interface StorageModule extends ModuleLifecycle {
   orderFolders: {
     forOrder(principal: SessionPrincipal, input: { orderPublicId: string }): Promise<{ items: OrderFolderStateView[] }>;
     ensureNow(principal: SessionPrincipal, input: { orderPublicId: string }, correlationId: string): Promise<{ queued: boolean; destinations: number }>;
-  };
+  } & ReturnType<typeof createBulkOrderFolders>;
+  orderFolderTemplate: ReturnType<typeof createOrderFolderTemplate>;
   validateStageFileSyncTargets: ManagedFileSync["validateStageFileSyncTargets"];
   stageReceiptPdf: ManagedFileSync["stageReceiptPdf"];
   registerAdapter<C extends StorageConfig, S extends StorageCredentials>(
