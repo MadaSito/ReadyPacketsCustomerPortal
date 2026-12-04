@@ -58,6 +58,24 @@ export const storageManagedOrderRoots = mysqlTable("storage_managed_order_roots"
   createdAt: createdAtColumn(),
 }, (t) => [uniqueIndex("storage_managed_order_roots_order_uq").on(t.orderPublicId)]);
 
+/** Folder provisioning receipts; the resolved path is recomputed, never persisted here. */
+export const storageOrderFolderSets = mysqlTable("storage_order_folder_sets", {
+  id: idColumn(),
+  orderPublicId: char("order_public_id", { length: 26 }).notNull(),
+  connectionPublicId: char("connection_public_id", { length: 26 }).notNull(),
+  planHash: char("plan_hash", { length: 64 }).notNull(),
+  destinationVersion: int("destination_version", { unsigned: true }).notNull(),
+  state: mysqlEnum("state", ["pending", "created", "failed", "blocked"]).notNull().default("pending"),
+  reasonCode: varchar("reason_code", { length: 64 }),
+  folderCount: int("folder_count", { unsigned: true }).notNull(),
+  skippedInvalid: int("skipped_invalid", { unsigned: true }).notNull(),
+  jobPublicId: varchar("job_public_id", { length: 64 }),
+  attempts: int("attempts", { unsigned: true }).notNull().default(0),
+  createdAt: createdAtColumn(),
+  updatedAt: updatedAtColumn(),
+  finishedAt: utcDateTime("finished_at"),
+}, (t) => [uniqueIndex("storage_order_folder_sets_order_conn_uq").on(t.orderPublicId, t.connectionPublicId)]);
+
 /** Role-scoped immutable intent. The earlier file+connection uniqueness remains unchanged. */
 export const storageManagedFileCopies = mysqlTable("storage_managed_file_copies", {
   id: idColumn(),
