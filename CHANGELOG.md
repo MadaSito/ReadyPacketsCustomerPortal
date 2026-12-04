@@ -12,7 +12,7 @@ Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/se
 - **Database migration** `0013_increment_13` (at `d7c9de9`, 3 statements), additive only. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-13-and-migration-0013).
 - **Nothing changes on upgrade.** The default folder list starts empty, so no folder is created because of the upgrade.
 - **PR and merge commit:** (filled at merge).
-- **Verification:** PENDING-LEAD, to be written by the lead.
+- **Verification:** Lead-verified: typecheck clean and `pnpm build` exit 0 at `bc9263b`; full `vitest run` at `05f6845`: 281 files, 3857 tests passed, 4 todo, with `client/src/features/storage` run again at `bc9263b` (7 files, 76 tests passed); migration `0013` on the QA database ("14 applied"); live Chromium check of the Order folders page, the order page and an existing-orders run on the QA server with synthetic data at 320 to 1440 px, light, dark and forced colours. Security review CLEAR by source at `bc9263b`; accessibility review of the tree editor CLEAR by source at `42e95ae`. Not verified: a real Microsoft 365 tenant (in-process fake Microsoft Graph only), the owner's server, a screen reader, "Cancel run" in the browser. Details: [session log](docs/session-logs/2026-12-04-session-03.md#verification).
 
 ### Added
 
