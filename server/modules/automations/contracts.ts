@@ -34,10 +34,77 @@ import type {
   TriggerRecipient,
 } from "../audit/triggerCatalogue.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
+import {
+  EMBEDDED_ACTION_STEP_KEY_PATTERN,
+  EMBEDDED_ALLOWED_ACTION_KEYS,
+  EMBEDDED_ALLOWED_RECIPIENT_KEYS,
+  EMBEDDED_AUTOMATION_MAX_ACTIONS,
+  EMBEDDED_AUTOMATION_MIN_ACTIONS,
+  EMBEDDED_DEFAULT_ONBOARDING_FIELDS,
+  EMBEDDED_SUBSCRIPTION_TARGET_PATTERN,
+  ONBOARDING_EMBEDDED_ACTION_KEYS,
+  ONBOARDING_MAX_AUTOMATION_STEPS,
+  embeddedActionListSchema,
+  embeddedActionStepKeySchema,
+  embeddedActionStepSchema,
+  formatOnboardingSourceKey,
+  onboardingEmbeddedActionDraftListSchema,
+  onboardingEmbeddedActionListSchema,
+  onboardingEmbeddedActionSchema,
+  type EmbeddedActionIssue,
+  type EmbeddedActionPlannedStep,
+  type EmbeddedActionStep,
+  type EmbeddedAllowedActionKey,
+  type EmbeddedAllowedRecipientKey,
+  type EmbeddedScalarValue,
+  type EnqueueEmbeddedActionsInput,
+  type EnqueueEmbeddedActionsResult,
+  type OnboardingEmbeddedAction,
+  type OnboardingEmbeddedActionKey,
+  type OnboardingStepActionsSlotProps,
+  type PreviewEmbeddedActionsInput,
+  type PreviewEmbeddedActionsResult,
+  type ValidateEmbeddedActionsOptions,
+  type ValidateEmbeddedActionsResult,
+} from "../../../shared/onboardingActions.js";
 import type { StageActions, StageCompletion } from "../../../shared/workflowStages.js";
+
+export {
+  EMBEDDED_ACTION_STEP_KEY_PATTERN,
+  EMBEDDED_ALLOWED_ACTION_KEYS,
+  EMBEDDED_ALLOWED_RECIPIENT_KEYS,
+  EMBEDDED_AUTOMATION_MAX_ACTIONS,
+  EMBEDDED_AUTOMATION_MIN_ACTIONS,
+  EMBEDDED_DEFAULT_ONBOARDING_FIELDS,
+  EMBEDDED_SUBSCRIPTION_TARGET_PATTERN,
+  ONBOARDING_EMBEDDED_ACTION_KEYS,
+  ONBOARDING_MAX_AUTOMATION_STEPS,
+  embeddedActionListSchema,
+  embeddedActionStepKeySchema,
+  embeddedActionStepSchema,
+  formatOnboardingSourceKey,
+  onboardingEmbeddedActionDraftListSchema,
+  onboardingEmbeddedActionListSchema,
+  onboardingEmbeddedActionSchema,
+};
 
 export type {
   AuditTapEvent,
+  EmbeddedActionIssue,
+  EmbeddedActionPlannedStep,
+  EmbeddedActionStep,
+  EmbeddedAllowedActionKey,
+  EmbeddedAllowedRecipientKey,
+  EmbeddedScalarValue,
+  EnqueueEmbeddedActionsInput,
+  EnqueueEmbeddedActionsResult,
+  OnboardingEmbeddedAction,
+  OnboardingEmbeddedActionKey,
+  OnboardingStepActionsSlotProps,
+  PreviewEmbeddedActionsInput,
+  PreviewEmbeddedActionsResult,
+  ValidateEmbeddedActionsOptions,
+  ValidateEmbeddedActionsResult,
   StageActions,
   StageCompletion,
   TriggerCatalogueEntry,
@@ -549,6 +616,8 @@ export interface AutomationRunView {
   triggerEventId: string | null;
   orderPublicId: string | null;
   stageStepKey: string | null;
+  /** Logical embedded source key (e.g. `"onboarding:<versionNumber>:<stepKey>"`) when queued via `enqueueEmbeddedActions`. */
+  embeddedSourceKey?: string | null;
   triggeredBy: OrderStageRunActorView | null;
   correlationId: string;
   isTest: boolean;
@@ -1114,6 +1183,36 @@ export interface AutomationsModule extends ModuleLifecycle {
     principal: SessionPrincipal,
     input: { completionJobPublicId: string; reason?: string | null },
   ): Promise<OrderCompletionJobView>;
+
+  /**
+   * Increment 12 (D4): Non-throwing validation of 1–5 embedded Automation Centre actions
+   * for an onboarding wizard step (used on draft save and publish).
+   */
+  validateEmbeddedActions(
+    steps: readonly OnboardingEmbeddedAction[],
+    opts?: ValidateEmbeddedActionsOptions,
+    tx?: DbOrTx,
+  ): Promise<ValidateEmbeddedActionsResult>;
+
+  /**
+   * Increment 12 (D4): Side-effect-free dry-run preview of embedded Automation Centre actions
+   * for the admin builder's Preview (`automations.read` or `onboarding.manage`).
+   */
+  previewEmbeddedActions(
+    principal: SessionPrincipal,
+    input: PreviewEmbeddedActionsInput,
+  ): Promise<PreviewEmbeddedActionsResult>;
+
+  /**
+   * Increment 12 (D4): Enqueues an embedded onboarding `automation` step run (`automationId = 0`)
+   * and its `automations.execute_run` job inside the caller's transaction.
+   * Returns `skipped_disabled` when the Automation Centre main switch is off and `skipped_trashed`
+   * when the customer account is trashed/purged — never throwing to block the customer's step.
+   */
+  enqueueEmbeddedActions(
+    input: EnqueueEmbeddedActionsInput,
+    tx: Tx,
+  ): Promise<EnqueueEmbeddedActionsResult>;
 }
 
 /* ------------------------------------------------------------------ shared static registry backing */

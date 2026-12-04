@@ -13,6 +13,7 @@ import {
   AUTOMATION_RUN_STATES,
   AUTOMATION_TRIGGER_MODES,
   COMPLETION_JOB_STATES,
+  onboardingEmbeddedActionDraftListSchema,
   type AutomationActionStepInput,
   type AutomationCanvasLayout,
   type AutomationTriggerConfig,
@@ -20,6 +21,7 @@ import {
 
 const readProc = adminProcedure.use(requireCapability("automations.read"));
 const manageProc = adminProcedure.use(requireCapability("automations.manage"));
+const embeddedPreviewProc = adminProcedure.use(requireCapability("onboarding.manage"));
 const stageActionsProc = staffProcedure.use(requireCapability("orders.automations.run"));
 const stageBundleRunProc = staffProcedure.use(requireCapability("orders.stage.run"));
 
@@ -431,6 +433,29 @@ export const automationsRouter = router({
         return ctx.services.automations.cancelOrderCompletionJob(ctx.session, {
           completionJobPublicId: input.completionJobPublicId,
           ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        });
+      }),
+  }),
+
+  embedded: router({
+    preview: embeddedPreviewProc
+      .input(
+        z.strictObject({
+          triggerKey: z.string().trim().min(1).max(80).optional(),
+          steps: onboardingEmbeddedActionDraftListSchema,
+          sampleFields: z
+            .record(
+              z.string().max(64),
+              z.union([z.string().max(500), z.number(), z.boolean(), z.null()]),
+            )
+            .optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        return ctx.services.automations.previewEmbeddedActions(ctx.session, {
+          ...(input.triggerKey !== undefined ? { triggerKey: input.triggerKey } : {}),
+          steps: input.steps,
+          ...(input.sampleFields !== undefined ? { sampleFields: input.sampleFields } : {}),
         });
       }),
   }),

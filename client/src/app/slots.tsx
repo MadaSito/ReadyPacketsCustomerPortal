@@ -3,6 +3,7 @@
  * slot never breaks navigation). Features never import each other; only the app composes them.
  */
 import { Component, Suspense, lazy, type ReactNode } from "react";
+import type { OnboardingStepActionsSlotProps } from "@shared/onboardingActions";
 import type { PhaseSlotName, PhaseSlotRenderer } from "@/ui/phases";
 
 class SlotBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -139,3 +140,19 @@ export const PHASE_FORM_SLOTS: PhaseSlotRenderer = {
   has: hasPhaseSlot,
   render: (name, props) => <PhaseFormSlot name={name} {...(props as unknown as Record<string, unknown>)} />,
 };
+
+/**
+ * Increment 12 (D4): Automation Centre action picker/editor embedded in the Welcome Wizard builder
+ * (`features/automations/onboardingSlots.tsx` → `OnboardingStepActionsSlot`).
+ */
+const OnboardingStepActionsImpl = optionalSlot<OnboardingStepActionsSlotProps>(
+  import.meta.glob<Record<string, unknown>>("../features/automations/onboardingSlots.tsx"),
+  "OnboardingStepActionsSlot",
+);
+export function hasOnboardingStepActionsSlot(): boolean {
+  return OnboardingStepActionsImpl !== null;
+}
+export function OnboardingStepActionsSlot(props: OnboardingStepActionsSlotProps) {
+  return OnboardingStepActionsImpl ? slot(<OnboardingStepActionsImpl {...props} />) : null;
+}
+
