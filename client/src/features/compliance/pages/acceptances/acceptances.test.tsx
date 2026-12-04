@@ -994,6 +994,118 @@ describe("Package D2 — Policy Acceptance Log Centre & Customer Policies Tab", 
       anchorClickSpy.mockRestore();
     }
   });
+
+  it("filters, renders, opens evidence detail, and exports CSV for Welcome wizard (onboarding) acceptances", async () => {
+    const listCalls: AcceptanceLogListInput[] = [];
+    const exportCalls: AcceptanceLogFilterInput[] = [];
+    const onboardingItem = logItemCurrent({
+      publicId: "01JTESTACCONBOARDING000001",
+      evidenceKind: "account",
+      source: "onboarding",
+      orderPublicId: null,
+      orderReference: null,
+      gateKey: null,
+      stageKey: null,
+      phaseName: null,
+    });
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:onboarding-export");
+    const revokeObjectUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      renderRoutes("/admin/policy-acceptances", "admin", {
+        "compliance.policies.admin.acceptanceLog.list": (raw) => {
+          const input = (raw ?? {}) as AcceptanceLogListInput;
+          listCalls.push(input);
+          const items =
+            !input.source || input.source === "onboarding" ? [onboardingItem] : [];
+          return { items, nextCursor: null };
+        },
+        "compliance.policies.admin.acceptanceLog.detail": () => ({
+          ...onboardingItem,
+          contentFormat: "safe_markdown",
+          bodyText: "## Production terms\n\nSynthetic welcome wizard text.",
+          effectiveAt: "2026-11-15T00:00:00.000Z",
+          publishedAt: "2026-11-14T18:00:00.000Z",
+          typedSignerName: "Zeus Greene",
+          signerNameRedacted: false,
+        }),
+        "compliance.policies.admin.acceptanceLog.export": (raw) => {
+          exportCalls.push((raw ?? {}) as AcceptanceLogFilterInput);
+          return {
+            filename: "policy-acceptances-onboarding.csv",
+            contentType: "text/csv; charset=utf-8" as const,
+            csv: "acceptance_public_id,source\n01JTESTACCONBOARDING000001,onboarding\n",
+            rowCount: 1,
+            truncated: false,
+            maxRows: 5000,
+          };
+        },
+      });
+
+      expect((await screen.findAllByText("Welcome wizard")).length).toBeGreaterThan(0);
+
+      await userEvent.selectOptions(screen.getByLabelText("Source"), "onboarding");
+      await waitFor(() =>
+        expect(listCalls.some((call) => call.source === "onboarding")).toBe(true),
+      );
+
+      const viewBtn = screen.getAllByRole("button", {
+        name: /View evidence for Cara Customer on Production terms v2\.0/,
+      })[0]!;
+      await userEvent.click(viewBtn);
+      const dialog = await screen.findByRole("dialog", { name: "Acceptance evidence record" });
+      expect(await within(dialog).findByText("Welcome wizard (Portal)")).toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
+
+      await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+      await waitFor(() => expect(exportCalls).toEqual([{ source: "onboarding" }]));
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+});
+
+pageA11y("/admin/policy-acceptances (Welcome wizard row + Evidence dialog) ready", async () => {
+  const onboardingItem = logItemCurrent({
+    publicId: "01JTESTACCONBOARDING000002",
+    evidenceKind: "account",
+    source: "onboarding",
+    orderPublicId: null,
+    orderReference: null,
+    gateKey: null,
+    stageKey: null,
+    phaseName: null,
+  });
+  renderRoutes("/admin/policy-acceptances", "admin", {
+    "compliance.policies.admin.acceptanceLog.list": () => ({
+      items: [onboardingItem],
+      nextCursor: null,
+    }),
+    "compliance.policies.admin.acceptanceLog.detail": () => ({
+      ...onboardingItem,
+      contentFormat: "safe_markdown",
+      bodyText: "## Production terms\n\nSynthetic welcome wizard text.",
+      effectiveAt: "2026-11-15T00:00:00.000Z",
+      publishedAt: "2026-11-14T18:00:00.000Z",
+      typedSignerName: "Zeus Greene",
+      signerNameRedacted: false,
+    }),
+  });
+  const btn = (
+    await screen.findAllByRole("button", {
+      name: /View evidence for Cara Customer on Production terms v2\.0/,
+    })
+  )[0]!;
+  await userEvent.click(btn);
+  await screen.findByText("Zeus Greene");
 });
 
 pageA11y("/admin/policy-acceptances (Order phase row + Evidence dialog) ready", async () => {
