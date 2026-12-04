@@ -93,6 +93,47 @@ Per-workflow templates; tokens in template names; moving files into template fol
 - `usedFor: "phase_files"` means an active, approved phase-mode destination; it does not mean every order uses it. Such a connection stays selectable as an extra destination. `selectable` = enabled, Microsoft kind, supports the `order_files` purpose, and not currently assigned to `order_files`. In section 2 of the page only `order_files` connections are described as "included for every order"; phase destinations are described as "included for orders whose workflow phase selects it".
 - Orders port `countOrderIdsForFolders(tx)` → `{ open, all }` for the eligible counts.
 
+### A2 — security design review rulings (http_security_engineer on 030f233; lead decisions)
+
+These replace the earlier text wherever they differ, including A1's third point.
+
+**Order folder anchor (D2, blocker).**
+- The route A order folder must contain `{order_ref}` before `{phase}` or any file token. `{order_name}` alone is not enough: names repeat and collide after sanitising. No fallback. Without it `templateBase` is `missing` and no template folder is created on route A for that workflow.
+- On an **extra destination** (`order_folders`) with `templateBase: "missing"` nothing at all is created, not even the workflow's own route A folders, so a newly approved library never receives shared, order-less paths. Existing route A destinations keep today's workflow-folder behaviour unchanged.
+- Route B: the frozen root's order segment comes from the order reference (`managedOrderRootNames`), so it is a valid anchor. A test pins that.
+
+**Extra destinations are an explicit approval (D3, blocker).**
+- Stored as `extra_destinations: [{ connectionPublicId, destinationVersion }]` (replaces `extra_connection_public_ids`). Saving is the step-up approval of that exact connection at that exact destination version.
+- A connection is accepted at save time only if it passes the same checks an `order_files` assignment requires (enabled, Microsoft kind, provider supports `order_files`, and whatever test/authorisation state the assignment guard demands). Use the existing shared guard; do not write a second one.
+- `resolve()` includes an extra destination only when the live connection still passes that guard and its `destinationVersion` equals the approved one. A retargeted connection is not a destination until an administrator approves it again; `get` reports it as `needsReapproval`. The existing worker fences (ledger row destination version, enabled state, `beforeWrite`) apply unchanged, so a queued job never writes to the old or the new location after a retarget.
+- An extra destination is used for folder creation only. It never becomes a file-copy destination.
+- Folder creation stays under the connection's configured root, one segment at a time, create-or-reuse with `conflictBehavior: fail`; an existing item that is not an ordinary folder (a file, a shortcut or remote item) is a refusal with a fixed reason code, never a rename or a follow. portable_ops_engineer confirms this in the Graph adapter and adds the missing test if there is none.
+- When one connection is a destination through more than one route, its paths are merged, de-duplicated and capped at 80 together (as today).
+
+**Bulk run (D4, blocker and medium).**
+- Start pins the template version and an upper order-id watermark; the scan never goes past the watermark. Eligible counts are as of the start transaction.
+- Per order, one transaction in this order: lock the order row → re-check live, not tombstoned, in scope → lock the run row and check `state = running` and the job claim → stage and advance cursor and counters. Nothing waits for an order row while holding the run row. An order is staged at most once per run.
+- If the current template version differs from the pinned one, the run ends `canceled` with reason `TEMPLATE_CHANGED` (the page says: the default folders changed, start again). Saving the template is never blocked by a run. `templateChangedSinceStart` from A1 is dropped.
+- Start, cancel and finish are compare-and-set on the concrete run id and state. `bulkCancel({ runPublicId })`: a stale cancel cannot cancel a later run. Cancel needs a full live admin session with `storage.manage` and the `mutation` rate limit, **no step-up**: it only stops further scheduling, which is the safe direction. Folder jobs already queued still run; the page says so.
+- One running run enforced in the database (covering start and enqueue). A worker that fails permanently leaves the run `failed` with a reason code and its counters.
+- **Back-pressure instead of a fixed rate alone.** Per-order jobs from a run are spaced at most 12 per minute (durable: `next_order_run_at`). Before each batch the bulk job counts `pending` rows in `storage_order_folder_sets`; when more than 30 are pending it stages nothing and re-enqueues itself in 60 seconds, so throttled or failing provider work pauses the run. No progress for 6 hours ends the run `failed` / `BULK_STALLED`. The jobs worker runs at most two jobs at once, which bounds provider concurrency. Within one per-order job, each distinct folder level costs at most one lookup and one create per destination (cache parent ids for the duration of the job). No database lock is held across a provider call (as today).
+- Normal staging and bulk staging of the same order keep the existing hash and reservation rules; a bulk run never moves an already queued job earlier.
+
+**Names and paths (D1 to D3, medium).**
+- One validator, used on what is stored and again on the resolved segment arrays. Names must already be NFC (the server refuses non-NFC; the page normalises as the administrator types). Refused: empty, `.`, `..`, the listed delimiters, any `\p{C}` character (controls, bidi and invisible format characters, lone surrogates, private use), reserved names matched case-insensitively (device names with or without an extension, `.lock`, `desktop.ini`, a `~$` prefix, `_vti_` anywhere).
+- One caseless key (`orderFolderNameKey`, locale-independent, exported from the shared file) is used for sibling uniqueness, de-duplication and the 80-level budget. It is a comparison key only; the path sent to the provider is the NFC name as typed.
+- Path budget: a template path is dropped and counted when the connection's configured root folder plus the resolved path is longer than 320 characters (Microsoft's 400-character limit also counts the site and library part, which the portal does not know).
+- Segments are encoded once by the adapter; no raw Graph URL concatenation (confirm, no change expected).
+
+**What is shown and logged (D3, D5, D6, medium).**
+- `forOrder` returns `paths` only to a caller with `storage.manage` (plus order read); for other staff `paths` is `null` and the disclosure is not rendered. Paths are relative to the connection's configured root and are labelled "Planned folders" (planned, not confirmed to exist). No provider URL, site, drive or item id.
+- `workflowFolders` needs `storage.manage` and the capability the workflow designer list requires.
+- No folder name in audit rows, logs (including request logs and provider error bodies), alerts, job payloads or job failure text: fixed codes and counts only. Tests cover a provider error that echoes a folder name. On the admin page, name fields carry the project's existing masking attributes for PostHog and Microsoft Clarity.
+
+**Upgrade and churn (low).**
+- Golden tests: with no template row, and with an empty template and no extra destination, the serialised plan and hash are byte-identical to increment 11 for route A, route B and mixed fixtures. The hash covers only the effective paths per destination (never the template version or view fields). The migration stages nothing.
+- Saving a template identical to the current one creates no new version (`save` returns the current `version` and `changed: false`).
+
 ## Upgrade behaviour
 
 Nothing changes on upgrade: no template row means an empty template, no extra destinations and identical plan hashes, so no folder job is staged because of the upgrade.
