@@ -638,7 +638,7 @@ The folder names come from the workflow version the order is bound to. Changing 
 - **Order files (a SharePoint or OneDrive connection assigned to order files).**
   - The path is the workflow's **Default storage folder**. If it is not set, the path is `customers/{customer_ref}/orders/{order_ref}/{phase}`.
   - One folder is created for each phase of the workflow, with `{phase}` replaced by that phase's folder:
-    - **Workflows with phases:** the phase's **Document folder** and **Audio folder** (defaults `{phase_key}/Docs` and `{phase_key}/Audio`). A folder setting such as `intake/Docs` creates both levels.
+    - **Workflows with phases:** the phase's **Document folder** for documents, and its **Audio folder** for audio and video. The defaults are `{phase_key}/Docs` and `{phase_key}/Audio`, where `{phase_key}` is the phase's permanent key. A folder setting such as `intake/Docs` creates both levels.
     - **Older workflows without phases:** each status counts as a phase. The folder is the status's phase label, or its staff label when it has none. These orders keep the paths they already use.
   - **Upload and recording slots.** If a slot has its own **Storage folder**, its folder is created too.
   - **Folders that depend on the file.** A part that depends on the file itself, such as `{slot}`, `{yyyy}` or `{mm}`, is not created in advance, and neither is anything after it. Those folders are made when the file is copied.
@@ -650,7 +650,7 @@ The folder names come from the workflow version the order is bound to. Changing 
 - A path has at most 8 folder levels.
 - At most 80 folders are created per order and destination, counted below the connection's root folder. Every level counts, so `intake/Docs` is two folders. A parent shared by several phases counts once, and names that differ only in upper or lower case count as one.
 - A folder that breaks a limit, or has a name that is not allowed, is skipped and counted on the order page. The other folders are still created.
-- In the workflow designer, a workflow whose **Default storage folder** plus its longest phase folder is deeper than 8 levels shows a problem at **Storage folder**. Fix it before publishing.
+- In the workflow designer, a workflow with phases whose **Default storage folder** plus its longest phase folder is deeper than 8 levels shows a problem at **Storage folder**. Fix it before publishing. For example: "Default storage folder: with the Document folder of phase “Intake” in place of {phase}, the path has 9 parts; use at most 8. Shorten the default storage folder or that phase folder."
 
 ### What "unphased" means now
 
@@ -658,7 +658,10 @@ Files are now copied into their phase's folder:
 - by the phase the file was uploaded in;
 - else by the phase that owns the order's status.
 
-`unphased` is used only for a file with no status, or a status that belongs to no phase, for example a canceled status.
+`unphased` is used only for a file with no status, or a status that belongs to no phase:
+- **Workflows with phases:** a status not placed in any phase.
+- **Older workflows with a fixed status sequence:** canceled and other end statuses that are not the normal completion.
+- **Older workflows with free transitions:** every status counts as its own phase, so `unphased` is not used.
 
 An `unphased` folder created before increment 11 stays where it is, with its files.
 
