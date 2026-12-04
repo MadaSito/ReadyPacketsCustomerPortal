@@ -662,7 +662,7 @@ A wizard has at most 20 steps.
 **Slides before two-step verification.** Slides placed before the two-step verification step are the customer's introduction:
 - **A customer who sets up two-step verification now** sees them first, before setting it up. Their links are shown as plain text until verification is complete. They are not shown again after set-up.
 - **A customer who already has two-step verification** (set up earlier, or managed by Microsoft Entra) sees them right after signing in, as ordinary slides with working links. The step count still includes the two-step verification step, so it may jump, for example from "Step 1 of 5" to "Step 3 of 5".
-- Rarely, a customer who set up two-step verification in an earlier sign-in but did not finish the wizard sees a slide twice.
+- **Slides are for information only.** In rare cases a customer may not see a slide, or may see it twice, for example if they set up two-step verification from the **Security** page instead of the welcome screens. Anything a customer must confirm belongs in a policy or custom acceptance step, not in a slide.
 
 **Policies from the Policy Centre.**
 - **Published policy** lists published policies for customers or for everyone.
