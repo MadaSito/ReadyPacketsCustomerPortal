@@ -273,6 +273,24 @@ Use a synthetic policy and a disposable workflow draft. Run the unavailable-poli
 | FIL-05 | Blocker | Open the synthetic order’s file or phase ZIP as its owner, then try with customer B. | Customer B cannot download it. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-06 | Optional-if-enabled | `/admin/sharepoint-sync` → check the synthetic order’s run and matching SharePoint destination. | One matching item in the authorized destination. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
+## Order folders in Microsoft 365
+
+Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Excluded`. Use a disposable synthetic order and a dedicated test library, never a customer's folder. See [Order folders in Microsoft 365](../guides/ADMIN_GUIDE.md#order-folders-in-microsoft-365). These steps have not yet been run against a real Microsoft 365 tenant.
+
+| ID | Priority | Where and what to do | Expected | Result / evidence / tester |
+| --- | --- | --- | --- | --- |
+| FLD-01 | Optional-if-enabled | Confirm a SharePoint or OneDrive connection is assigned to order files on **Storage connections** (`/admin/storage`), or approved on **File sync** (`/admin/storage/file-sync`) and selected in a phase of the workflow. Note the workflow's **Default storage folder** and each phase's **Document folder** and **Audio folder**. | The destination is active; the folder settings are recorded in Evidence. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-02 | Blocker | Create a synthetic order for Zeus Greene, project `Ice Queen`, on that workflow. Wait a minute, then open the order in the console → **SharePoint sync** tab → **Folders in Microsoft 365**. | The destination shows as created, with a folder count; no failure reason. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-03 | Blocker | Open the SharePoint library (or OneDrive folder) in Microsoft 365 and find the synthetic order's folder. | One folder exists for each phase named in the workflow, under the configured path, before any file was uploaded. No `unphased` folder was created by this step. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-04 | Blocker | In SharePoint, delete one of the empty phase folders. In the console, on the order's **Folders in Microsoft 365**, choose **Create folders now**. | The deleted folder is back; the other folders and anything in them are unchanged; the audit centre shows `storage.order_folders.requested`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-05 | Blocker | As Zeus Greene, upload the synthetic PDF in the order's current phase. Wait for the copy, then open the Copy log and SharePoint. | The file is in that phase's folder, not in `unphased`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-06 | Important | Put a harmless synthetic file in one phase folder in SharePoint, then change the order (for example move it to the next status). | The file is untouched; no folder is renamed, moved or deleted. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-07 | Important | Choose **Create folders now** again on the same order without changing anything. | State stays created; no folder is duplicated (no `Name (1)` folders). | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-08 | Important | On an isolated copy: move the synthetic order to the trash, then restore it. | While trashed, nothing new is created; after restore the folders section shows created again. Folders in SharePoint were never deleted. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-09 | Important | On an isolated copy: disable the destination connection (or remove its Graph egress preset), then choose **Create folders now**. | The section shows failed or blocked with a plain-language reason; one alert appears on `/admin/alerts` (source `file_sync`). After you re-enable it and choose **Create folders now**, the state is created and the alert clears. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-10 | Important | Signed in as staff without `files.manage`, open the order's **Folders in Microsoft 365**. | The section is visible; **Create folders now** is not offered or is refused. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-11 | Important | Keyboard only, and at 390 px: reach **Folders in Microsoft 365** and **Create folders now**. | The state is given in words, not colour alone; the result is announced; no sideways scrolling. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+
 ## Mail
 
 For MAIL-09A through MAIL-09P, use two different mail clients (for example, desktop webmail and a phone mail app). Use a fresh message in each client for verification, reset and invitation links: they are single-use. Click the actual link in the received message, not a URL you copied into the browser. Use the approved test mailbox and aliases only; never record full token URLs.
@@ -449,6 +467,7 @@ To verify that the MFA prompt actually appears, start each purge and retention c
 | Status colours | ___ | ___ | ___ | ___ |
 | Policy acknowledgement on a phase | ___ | ___ | ___ | ___ |
 | Files and audio | ___ | ___ | ___ | ___ |
+| Order folders in Microsoft 365 | ___ | ___ | ___ | ___ |
 | Mail | ___ | ___ | ___ | ___ |
 | Trash, restore, and retention | ___ | ___ | ___ | ___ |
 | Staff console | ___ | ___ | ___ | ___ |

@@ -5,6 +5,38 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 11
+
+Requested by the owner on 2026-12-04 (prompt 41). See the [session log](docs/session-logs/2026-12-04-session-01.md) and the [contract](docs/engineering/INCREMENT_11_CONTRACT.md).
+<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final names, reason codes and commits; verification wording is left for the lead. -->
+- **Database migration** `0011_increment_11`, additive only. It adds the ledger table `storage_order_folder_sets`. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-11-and-migration-0011).
+- **PR and merge commit:** (filled at merge).
+- **Verification:** PENDING-LEAD, to be written by the lead. Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
+
+### Added
+
+- **Order folders are created in SharePoint and OneDrive ahead of files** (D1, D3). When an order with a Microsoft 365 destination is created, changed or restored from the trash, a background job (`storage.ensure_order_folders`) creates the order's folders that do not exist yet.
+  - **Where the names come from.** They come from the order's workflow version: the **Default storage folder** with `{phase}` expanded for every phase, slot folders, and each phase's **Document folder** and **Audio folder** for Microsoft 365 file sync destinations.
+  - **What is never done.** Existing folders are reused as they are. Nothing is deleted, renamed or moved.
+  - **No needless calls.** An order whose folders have not changed makes no call to Microsoft 365.
+  - **Limits.** At most 8 levels per path and 80 folders per order and destination. Entries that break a limit are skipped and counted.
+- **Folders in Microsoft 365 on the order page** (D4). This section of the order's file sync tab shows each destination's state and the reason in plain words.
+  - **Create folders now.** The button creates the folders again, which also restores a folder someone deleted. It needs `files.manage` and is rate limited.
+- **Alerts and audit.** A lasting failure raises one alert (source `file_sync`) that clears on success. The audit events `storage.order_folders.attempted`, `completed`, `failed` and `requested` (category `integration`) hold only IDs, counts and reason codes.
+- **Designer check.** A workflow whose storage folder plus its longest phase folder is deeper than 8 levels shows `WORKFLOW_FOLDER_INVALID` at **Storage folder**.
+
+### Changed
+
+- **Files go to their phase folder, not `unphased`** (D2). An order file copied to an order files connection now goes to the folder of the phase it was uploaded in, or else of the phase that owns its status. For workflows with phases, that is the phase's **Document folder** or **Audio folder**.
+  - **When `unphased` remains.** It is used only for a file with no status, or a status outside every phase, such as canceled.
+  - **What is not changed.** Copies already recorded keep their path. Files already in Microsoft 365, including those in `unphased`, are not moved.
+
+### Not in this increment
+
+- Creating folders for all existing orders at once. Existing orders get folders on their next change, or with **Create folders now**.
+- Moving files out of `unphased`.
+- Dropbox and Google Drive folders.
+
 ## Increment 10.1
 
 Requested by the owner on 2026-11-29 (prompt 40). PR #29, merged on 2026-11-29 with merge commit `143fb0a` on `main`. No database migration and no change to the application itself: only the install kit in `deploy/`.

@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-11-28 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 in progress on `feat/increment-10`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 in progress on `feat/increment-11`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,25 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 11: order folders in Microsoft 365
+
+Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-01.md), [contract](../engineering/INCREMENT_11_CONTRACT.md)). Migration `0011_increment_11`, additive only (the ledger `storage_order_folder_sets`); see [UPGRADE.md](../operations/UPGRADE.md#increment-11-and-migration-0011). Work is in progress on `feat/increment-11`.
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | One folder plan per order from its pinned workflow version (`shared/orderFolderPlan.ts`, `orders.getOrderFolderPlan`); designer issue `WORKFLOW_FOLDER_INVALID` | orders_engineer | in progress |
+| D2 | Order-file copies use the phase folder instead of `unphased` when the status has a phase | orders_engineer, portable_ops_engineer | in progress |
+| D3 | Job `storage.ensure_order_folders`, ledger, alerts, audit, trash hooks | portable_ops_engineer | in progress |
+| D4 | "Folders in Microsoft 365" on the order page, **Create folders now**, designer and phase hints | portable_ops_engineer, ui_foundation_engineer | in progress |
+| D5 | Not in scope: bulk creation for existing orders, moving files out of `unphased`, Dropbox and Google Drive | — | not planned |
+| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FLD-*`, session log | platform_engineer | drafted from the contract |
+
+Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
+
+### Verification for increment 11
+
+PENDING-LEAD: to be written by the lead.
 
 ## Increment 10.1: typed confirmations ask again
 

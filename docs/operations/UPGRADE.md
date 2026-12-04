@@ -196,6 +196,22 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 11 and migration `0011`
+
+<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md. PENDING-OWNER portable_ops_engineer: final statement count, columns and indexes of migrations/0011_increment_11.sql. -->
+
+`0011_increment_11` is additive only. It adds the table `storage_order_folder_sets`: one row per order and Microsoft 365 destination, recording whether the order's folders were created. It stores no paths or names. Nothing is dropped or renamed, and there is no backfill.
+
+- **No manual step.** Upgrade as for increment 10: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand.
+- **After the upgrade.**
+  - **Folders appear gradually.** For orders with a SharePoint or OneDrive destination, folders start to appear as each order changes: when it is created, edited, moved to another status, reassigned, locked or restored from the trash.
+  - **Existing orders.** They are not processed all at once. Use **Create folders now** on an order to create its folders sooner. See [Order folders in Microsoft 365](../guides/ADMIN_GUIDE.md#order-folders-in-microsoft-365).
+  - **Phase folders.** New copies of order files go to their phase folder instead of `unphased` when the status belongs to a phase. Files already copied stay where they are. Nothing in Microsoft 365 is moved, renamed or deleted.
+  - **Workflow designer.** A workflow whose storage folder plus phase folder is deeper than 8 levels now shows a problem at **Storage folder**. Orders already bound to such a version still sync, and folders over the limit are skipped and counted.
+- **Go-live checklist.** If you use SharePoint or OneDrive, run the `FLD` rows in [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md).
+
+Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
+
 ## Increment 10 and migration `0010`
 
 `0010_increment_10` (final at `c638093`) is additive only: 3 `ALTER TABLE` statements adding 5 nullable columns. It adds no tables or indexes, drops and renames nothing, and does no backfill.

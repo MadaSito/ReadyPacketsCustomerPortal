@@ -36,6 +36,7 @@ TLS, upgrades, and go-live checks are in the [deployment profiles](../../deploy/
 - [Installing as an app (PWA)](#installing-as-an-app-pwa)
 - [Search engines](#search-engines)
 - [Feature status summary](#feature-status-summary)
+- [Order folders in Microsoft 365](#order-folders-in-microsoft-365)
 - [Increment 04 operating guides](#increment-04-operating-guides)
 - [Working on an order](#working-on-an-order)
 - [Cart suggestions](#cart-suggestions)
@@ -178,6 +179,8 @@ SharePoint and OneDrive have their own naming rules, so ReadyPackets adjusts fil
 - **Existing files:** these are never overwritten. An identical file is reused, and a different file with the same name is saved as "name (1).ext", "name (2).ext" and so on.
 
 The Copy log shows the final path.
+
+From increment 11, the order's folders are created ahead of its files. See [Order folders in Microsoft 365](#order-folders-in-microsoft-365).
 
 ### Refunds
 
@@ -521,7 +524,7 @@ File sync copies order files from the portal to SharePoint, one way, phase by ph
   Admitted means the file passed the portal's byte and file-type checks, and the configured scanner if one is set up. The default production setup does not configure an external antivirus scanner.
 - **Originals** receives staff-only files and originals that are still pending or not yet converted. These never go to intake delivery.
 
-Files land under `CustomerName-CustomerID/OrderNumber/<phase folder>`. The first two segments are fixed when an order is first exported.
+Files land under `CustomerName-CustomerID/OrderNumber/<phase folder>`. The first two segments are fixed when an order is first exported. From increment 11 the phase folders are created before any file arrives; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365).
 
 ### Running and repairing
 
@@ -605,6 +608,98 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
   - the account is not suspended;
   - the feature in use is on at `/admin/settings/features`.
   Then look up the request's correlation ID in the audit centre.
+
+## Order folders in Microsoft 365
+
+<!-- DRAFT by platform_engineer from INCREMENT_11_CONTRACT.md (increment 11). PENDING-OWNER: portable_ops_engineer (reason codes, job and audit names), orders_engineer (designer message, {phase} rules), ui_foundation_engineer (screen labels). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
+
+When an order is synced to SharePoint or OneDrive, ReadyPackets now creates that order's folders ahead of its files. The folders are the ones set in the order's workflow, and any that are missing are created. Before increment 11, a folder appeared only when the first file was copied into it. So an order could show a single sub-folder, `unphased`, and nothing for its phases.
+
+### When folders are created
+
+Folders are created in the background, a few moments after:
+- an order is created;
+- an order changes: it is edited, moves to another status, gets a new reference, is reassigned to another customer, or is locked;
+- an order is restored from the trash;
+- someone chooses **Create folders now** on the order page.
+
+This happens only when the order has a Microsoft 365 destination:
+- a **SharePoint** or **OneDrive** connection assigned to order files on **Storage connections**;
+- or a file sync destination selected in one of the phases of the order's workflow version.
+
+Other storage kinds are not covered. Object stores have no folders, and Dropbox and Google Drive have not been tested.
+
+If nothing about the order's folders has changed since the last time, nothing is sent to Microsoft 365.
+
+### Which folders are created
+
+The folder names come from the workflow version the order is bound to. Changing the workflow later does not change the folders of orders already on an older version.
+
+- **Order files (a SharePoint or OneDrive connection assigned to order files).**
+  - The path is the workflow's **Default storage folder**. If it is not set, the path is `customers/{customer_ref}/orders/{order_ref}/{phase}`.
+  - One folder is created for each phase of the workflow, with `{phase}` replaced by that phase's folder:
+    - **Workflows with phases:** the phase's **Document folder** and **Audio folder** (defaults `{phase_key}/Docs` and `{phase_key}/Audio`). A folder setting such as `intake/Docs` creates both levels.
+    - **Older workflows without phases:** each status counts as a phase. The folder is the status's phase label, or its staff label when it has none. These orders keep the paths they already use.
+  - **Upload and recording slots.** If a slot has its own **Storage folder**, its folder is created too.
+  - **Folders that depend on the file.** A part that depends on the file itself, such as `{slot}`, `{yyyy}` or `{mm}`, is not created in advance, and neither is anything after it. Those folders are made when the file is copied.
+- **Microsoft 365 file sync (phases chosen per destination).**
+  - For each phase that sends files to a destination (Originals, Conversion staging or Intake delivery), the phase's **Document folder** and **Audio folder** are created under `CustomerName-CustomerID/OrderNumber/`.
+  - A phase left on **Do not transfer** gets no folders.
+
+**Limits.**
+- A path has at most 8 folder levels.
+- At most 80 folders are created per order and destination.
+- A folder that breaks a limit, or has a name that is not allowed, is skipped and counted on the order page. The other folders are still created.
+- In the workflow designer, a workflow whose **Default storage folder** plus its longest phase folder is deeper than 8 levels shows a problem at **Storage folder**. Fix it before publishing.
+
+### What "unphased" means now
+
+Files are now copied into their phase's folder:
+- by the phase the file was uploaded in;
+- else by the phase that owns the order's status.
+
+`unphased` is used only for a file with no status, or a status that belongs to no phase, for example a canceled status.
+
+An `unphased` folder created before increment 11 stays where it is, with its files.
+
+### What is never done
+
+- **Files stay where they are.** Existing files are not moved, including files already in an `unphased` folder.
+- **Nothing is deleted or renamed in Microsoft 365, ever.** An existing folder is reused and left as it is.
+- **Earlier copies keep their path.** A copy that was already recorded keeps its target path, so a retry goes where it first went.
+- **Do not transfer** still means no automatic copy of that phase's files.
+- **Permanently deleting an order** removes the portal's record of its folders. The folders in Microsoft 365 are left in place.
+
+### Existing orders
+
+Existing orders are not processed all at once. An existing order gets its folders the next time it changes. To create them sooner, open the order and choose **Create folders now**.
+
+### On the order page
+
+Open the order in the console. On its **SharePoint sync** tab (called **File sync** when no SharePoint or OneDrive connection is assigned to order files), **Folders in Microsoft 365** shows:
+- each destination and its route (order files or phase files);
+- the state, with the reason in plain words if something failed;
+- the number of folders, and how many were skipped;
+- when it last changed.
+
+You need `orders.read_all` to see the section.
+
+**Create folders now** asks for the folders to be created again. It also restores a folder that someone deleted in SharePoint. It needs `files.manage`, and is rate limited. Each use is recorded in the audit log.
+
+### Troubleshooting
+
+- **Folder creation never blocks a file.** A file copy still creates its own folders when it runs.
+- **Temporary errors** are retried automatically, up to 5 times, waiting as long as Microsoft asks (up to 24 hours).
+- **Lasting errors** set the state to failed or blocked with a reason code, and raise one alert on `/admin/alerts` (source `file_sync`). The alert clears when the folders are created.
+- **Audit centre.** Each attempt is recorded under the category **integration** as `storage.order_folders.attempted`, `completed` or `failed`. A request from the button is recorded as `storage.order_folders.requested`. These entries hold only IDs, counts and reason codes.
+
+<!-- PENDING-OWNER portable_ops_engineer: final reason codes. -->
+
+| Reason code | What it means | What to do |
+| --- | --- | --- |
+| (to be filled in from the landed code) | | |
+
+This feature was tested against a local stand-in for Microsoft Graph only. It has not been verified against a real Microsoft 365 tenant.
 
 ## Increment 10: status colours and policy acknowledgement on a phase (draft)
 
@@ -1124,6 +1219,7 @@ These features are off until you configure them, because they can lock people ou
 | Production pipeline payload signing (increment 07) | generate a signing secret first | Production pipeline (`/admin/integrations/production`) |
 | Egress presets for Stripe and Microsoft Graph (increment 07) | one-click presets | Integrations → Egress (`/admin/integrations/egress`) |
 | Microsoft 365 file sync and receipts to Microsoft 365 (increment 07) | approve a destination; the phase selectors default to "Do not transfer" | File sync (`/admin/storage/file-sync`) and the phase editor |
+| Order folders in Microsoft 365 (increment 11) | none needed; applies when an order has a SharePoint or OneDrive destination; **Create folders now** needs `files.manage` | Order page → **SharePoint sync** (or **File sync**) tab; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365) |
 | SAML single sign-on (increment 07) | protocol `saml`; an upgraded configuration starts in `portal` MFA mode | Single sign-on (`/admin/sso`) |
 | Waiting-order reminders (increment 07) | `orders.attention_alerts_enabled` (`orders.attention_alert_hours` 48) | Alerts (`/admin/alerts`) |
 

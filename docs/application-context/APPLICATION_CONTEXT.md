@@ -367,6 +367,34 @@ The owner requested this on 2026-11-29 (prompt 40). It changes only the install 
 - **Tests.** `scripts/ci/deploy-confirm.test.ts` drives the real function on a pseudo-terminal with `scripts/ci/pty-dialogue.py` (test and CI use only). The native-install workflow upgrades from baseline `f251a10` on a terminal with wrong answers first, and from `89c5cb8` with `--yes`.
 - **Unchanged.** `--yes`; the `/dev/tty` check at the start of `upgrade.sh`; the Docker `rp-docker.sh destroy` confirmation, which still stops on a mismatch.
 
+## Increment 11: order folders in Microsoft 365
+
+The owner requested this on 2026-12-04 (prompt 41): order folders set in the workflow should be created in SharePoint when the order syncs. The contract is [INCREMENT_11_CONTRACT.md](../engineering/INCREMENT_11_CONTRACT.md). Migration `0011_increment_11` is additive only. In progress on `feat/increment-11`.
+<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
+
+- **Before.** Folders were created only as a side effect of `adapter.put`. A file whose status had no phase went to the literal `{phase}` value `unphased`, and route A ignored the per-phase **Document folder** and **Audio folder**.
+- **Two routes.**
+  - **Route A.** Storage assignment `order_files`, through `storage/fileCopies.ts` and the job `storage.copy_order_file`.
+  - **Route B.** Managed Microsoft 365 file sync, through `storage/managedFileSync.ts` and the job `storage.copy_managed_order_file`, for format 3 only.
+- **D1 Plan.** `shared/orderFolderPlan.ts` is pure, and the Orders port is `orders.getOrderFolderPlan({ orderPublicId }, tx)`. It reads the pinned workflow version only.
+  - **Phases.** They come from `stageModelOf(definition).stages`, explicit in format 3 and derived in formats 1 and 2.
+  - **Phase folder.** In format 3 it is `stage.folders` per kind (`documents`, `audio`), which may have several segments. In formats 1 and 2 it is one segment: the legacy phase label, else the status staff label.
+  - **Route A plan.** The template, or the default `customers/{customer_ref}/orders/{order_ref}/{phase}`, with `{phase}` expanded per phase and kind. Slot templates are resolved per slot. The plan stops before the first file-dependent segment (`{slot}`, `{yyyy}`, `{mm}`).
+  - **Route B plan.** `[customer, order, ...folder]` for each destination selected in a format-3 phase, using the frozen root in `storage_managed_order_roots` (created if absent).
+  - **Limits.** At most 8 segments and 80 folders per order and destination. Invalid entries are dropped and counted (`skippedInvalid`).
+  - **Designer issue.** `WORKFLOW_FOLDER_INVALID` (field `storageFolder`) is raised when the template plus the longest phase folder exceeds 8 segments.
+- **D2 Routing.** `getOrderFileFolderRouting` takes `stageKey` and the file kind, and returns `phaseFolder: string[] | null`: by the file's stage, else by the stage that owns its status. `unphased` is left only for files with no status, or a status outside every phase. Recorded copies keep their encrypted target path.
+- **D3 Job and ledger.**
+  - **Job.** `storage.ensure_order_folders { orderPublicId }` is staged in the order transaction by `orders.registerChangeListener` and by restore-from-trash. That happens when a SharePoint or OneDrive `order_files` assignment, or an approved `phase_files` target of the pinned workflow, applies.
+  - **Ledger.** `storage_order_folder_sets` has one row per order and connection, holding `plan_hash`, `destination_version`, `state` (`pending`, `created`, `failed`, `blocked`), `reason_code`, counts, the job and attempts. It stores no paths, names or provider IDs. An unchanged hash costs one indexed read.
+  - **Worker.** It rechecks under the job fence, then calls `adapter.ensureFolder` shallowest first. The Graph adapter creates one segment at a time with `conflictBehavior: fail` and reuses existing folders. Nothing is ever deleted, renamed or moved.
+  - **Failure.** Retries use backoff, up to 5 tries and honouring Retry-After up to 24 h. A terminal state raises an operational alert (source `file_sync`), and success resolves it.
+  - **Audit.** `storage.order_folders.attempted|completed|failed` (category `integration`).
+  - **Trash.** A trashed order stages nothing. Permanent deletion removes the ledger rows and leaves the remote folders.
+- **D4 Console.** `storage.orderFolders.forOrder` needs `orders.read_all`. `storage.orderFolders.ensureNow` ("Create folders now") needs `files.manage`, has the `expensive` rate limit and is audited as `storage.order_folders.requested`. The order's file sync tab has the "Folders in Microsoft 365" section.
+- **D5 Out of scope.** Bulk creation for existing orders, moving files out of `unphased`, changes to "Do not transfer", and Dropbox or Google Drive.
+- **Tests** use `server/modules/storage/adapters/graphDriveFake.ts`. Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
+
 ## Deployment profiles
 
 | Profile | Purpose | Session transport | Routing |
