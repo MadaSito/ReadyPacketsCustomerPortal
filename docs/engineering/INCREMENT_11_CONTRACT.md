@@ -20,7 +20,7 @@ Evidence: a SharePoint library where an order folder holds a single sub-folder, 
 ## Decisions
 
 ### D1 — one folder plan per order (pure, shared, tested)
-`shared/orderFolderPlan.ts` (pure, no I/O) + Orders port `orders.getOrderFolderPlan({ orderPublicId }, tx)` reading the order's **pinned** workflow version only.
+`shared/orderFolderPlan.ts` (pure, no I/O) + Orders port `orders.getOrderFolderPlanSource({ orderPublicId }, tx)` (the unresolved source; the pure resolver is in the shared file) reading the order's **pinned** workflow version only.
 
 - **Phases** = `stageModelOf(definition).stages` (explicit for format 3; derived for formats 1 and 2, so every workflow has phases).
 - **Phase folder of a phase**, per kind (`documents`, `audio`):
@@ -59,10 +59,10 @@ Bulk creation for all existing orders (existing orders get folders on their next
 
 | Part | Owner |
 | --- | --- |
-| D1 plan (shared + Orders port), D2 Orders side, workflow save issue, tests | orders_engineer |
-| D2 copy worker, D3 migration/ledger/job/listener/alerts/audit, D4 tRPC, trash hooks, tests against `graphDriveFake` | portable_ops_engineer |
+| D1 plan (shared + Orders port), D2 Orders side, workflow save issue, tests, `orders/API.md` | orders_engineer |
+| D2 copy worker, D3 migration/ledger/job/listener/alerts/audit, D4 tRPC, trash hooks, tests against `graphDriveFake`, `storage/API.md` | portable_ops_engineer |
 | D4 UI + hints + component and a11y tests | ui_foundation_engineer |
-| Docs: ADMIN_GUIDE, storage + orders API.md, CHANGELOG, STATUS, APPLICATION_CONTEXT, UPGRADE.md (migration 0011), go-live rows, session log 2026-12-04 | platform_engineer |
+| Docs: ADMIN_GUIDE, CHANGELOG, STATUS, APPLICATION_CONTEXT, UPGRADE.md (migration 0011), go-live rows, session log 2026-12-04 | platform_engineer |
 | Independent tests of the whole path (order created → folders exist on the fake drive; idempotence; trash; failure/alert) | assurance_engineer |
 | Security review (authz, fences, path safety, no secrets/PII in logs, rate limits) | http_security_engineer |
 | Contract, integration, lint/typecheck/tests/build, live QA, PR, merge, preview | lead |
