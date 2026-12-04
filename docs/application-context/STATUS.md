@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; `main` is at `b089b5d`; increment 12 (welcome wizard) in progress on `feat/increment-12`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -384,25 +384,34 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 12: welcome wizard
 
-Owner's message 42 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-02.md), [contract](../engineering/INCREMENT_12_CONTRACT.md)). Migration `0012_increment_12`, additive only; 13 migrations applied after the upgrade. Nothing is enabled by the upgrade. Built on `feat/increment-12`; not yet merged.
+Owner's message 42 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-02.md), [contract](../engineering/INCREMENT_12_CONTRACT.md)). Migration `0012_increment_12`, additive only; 13 migrations applied after the upgrade. Nothing is enabled by the upgrade. Code final at `273e70c`; merged to `main` as `ca204e7` through PR #37 on 2026-12-04.
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | Wizard definition, draft, publish, versions; module `onboarding`; migration 0012 | integrations_engineer, compliance_engineer | landed; verification pending the lead (`0b006d5`, `7f5eb3f`, `2c0fbc4`, `a89791f`) |
-| D2 | Transition step `complete_onboarding`, `/welcome` hosting MFA, fail-closed port | identity_engineer, integrations_engineer | landed; verification pending the lead (`1f2e539`, `582cfa5`, `0239d9f`, `2acbdc1`; amendment for slides before MFA `65915ff`) |
-| D3 | Accept and decline (one decline ends the initiating session), custom acceptance | compliance_engineer, integrations_engineer | landed; verification pending the lead (`2649b64`, `cc94238`, `72f5ed7`, `2acbdc1`) |
-| D4 | Embedded automation actions, four triggers, main switch | engagement_engineer, integrations_engineer | landed; verification pending the lead (`7db6081`, `8c67be0`, `d3aec7f`, `2c0fbc4`) |
-| D5 | Lock-out protections: retire guard, blocked screen and alert, inert preview | compliance_engineer, integrations_engineer | landed; verification pending the lead (`cc94238`, `fc9068f`, `2acbdc1`) |
-| D6 | Admin builder `/admin/onboarding` | recovery_ops_engineer | landed; verification pending the lead (`a954756`, `29e1a4b`) |
-| D7 | Customer runner `/welcome` and `/signed-out` | ui_foundation_engineer | landed; verification pending the lead (`db4b4a8`, `d6b8058`, `eb80049`, `73b1458`, `e14b395`) |
-| D8 | Audit and SIEM mapping | audit_engineer | landed; verification pending the lead (`89be19d`, `d3aa369`, `a699376`) |
+| D1 | Wizard definition, draft, publish, versions; module `onboarding`; migration 0012 | integrations_engineer, compliance_engineer | landed; checked by the lead as recorded in the session log (`0b006d5`, `7f5eb3f`, `2c0fbc4`, `a89791f`) |
+| D2 | Transition step `complete_onboarding`, `/welcome` hosting MFA, fail-closed port | identity_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`1f2e539`, `582cfa5`, `0239d9f`, `2acbdc1`; amendment for slides before MFA `65915ff`) |
+| D3 | Accept and decline (one decline ends the initiating session), custom acceptance | compliance_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`2649b64`, `cc94238`, `72f5ed7`, `2acbdc1`) |
+| D4 | Embedded automation actions, four triggers, main switch | engagement_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`7db6081`, `8c67be0`, `d3aec7f`, `2c0fbc4`) |
+| D5 | Lock-out protections: retire guard, blocked screen and alert, inert preview | compliance_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`cc94238`, `fc9068f`, `2acbdc1`) |
+| D6 | Admin builder `/admin/onboarding` | recovery_ops_engineer | landed; checked by the lead as recorded in the session log (`a954756`, `29e1a4b`) |
+| D7 | Customer runner `/welcome` and `/signed-out` | ui_foundation_engineer | landed; checked by the lead as recorded in the session log (`db4b4a8`, `d6b8058`, `eb80049`, `73b1458`, `e14b395`) |
+| D8 | Audit and SIEM mapping | audit_engineer | landed; checked by the lead as recorded in the session log (`89be19d`, `d3aa369`, `a699376`) |
 | Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `WEL-*`, session log | platform_engineer | updated to the owners' labels and codes; end-to-end tests by assurance_engineer (`cfd8a73`) |
 
 Contract amended after the lead's live walkthrough (`5efdbb7`): slides before the MFA step are shown after sign-in to customers who already have MFA; the Versions "Declined" count is customers currently declined. Go-live row `WEL-18` covers the first.
 
 ### Verification for increment 12
 
-PENDING-LEAD: to be written by the lead.
+Run by the lead (details in the [session log](../session-logs/2026-12-04-session-02.md)):
+- **Type check and lint:** clean.
+- **Tests:** full suite locally at `89555a0` (3,740 passed, 1 failed: the isolation coverage sweep lacked probes for the four new runner mutations; added in `8e72a20`). CI ran the full suite on the pull request and passed at `273e70c`.
+- **Code scanning:** CodeQL flagged the shared safe-Markdown link renderer once the builder preview fed it typed text. Link targets are now encoded and re-checked (`e2ca0d8`, `176d04c`); CodeQL passes without a baseline entry.
+- **Live walkthrough** in a QA environment (Chromium, synthetic data): builder, customer flows with and without existing MFA, both decline behaviours, resume, 320 px and dark theme.
+- **Security review** by source: clear at `273e70c`.
+
+Not verified: the owner's server and upgrade, go-live rows `WEL-01` to `WEL-18`, a real phone authenticator on the owner's portal, real mail, the e-mail, ticket and webhook wizard actions, the "new customers only" audience and the break-glass switch in a browser, screen readers, forced colours, browsers other than Chromium, Entra-managed MFA.
+
+Follow-ups, not blocking: a table of its own (with an index on run start time) for the automation budget lock rows, which today are reserved rows in `automation_versions`.
 
 ## Increment 11: order folders in Microsoft 365
 
@@ -421,7 +430,7 @@ Tested against a local fake Microsoft Graph only; not verified against a real Mi
 
 ### Verification for increment 11
 
-PENDING-LEAD: to be written by the lead.
+Run by the lead (details in the [session log](../session-logs/2026-12-04-session-01.md)): type check and lint clean; the nine changed or new test files, 124 of 124 passed at `4dd0fb0`; a full test run at `32798dc` passed 3,632 tests with one file failing because it was still being edited (it passes in the 124); CI passed on PR #35; a live walkthrough in a QA environment with a SharePoint connection that cannot be reached. Peer-reported: storage tests against a fake Microsoft Graph. Not verified: a real Microsoft 365 tenant, the owner's server, go-live rows `FLD-*`.
 
 ## Increment 10.1: typed confirmations ask again
 

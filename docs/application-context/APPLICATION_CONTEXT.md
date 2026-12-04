@@ -400,7 +400,7 @@ The owner requested this on 2026-12-04 (prompt 41): order folders set in the wor
 
 ## Increment 12: welcome wizard
 
-The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_12_CONTRACT.md](../engineering/INCREMENT_12_CONTRACT.md), with D1–D8, the security design review rulings and the screen-owner rulings. Migration `0012_increment_12` (`7f5eb3f`, 18 statements) is additive only. Built on `feat/increment-12`; not yet merged.
+The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_12_CONTRACT.md](../engineering/INCREMENT_12_CONTRACT.md), with D1–D8, the security design review rulings and the screen-owner rulings. Migration `0012_increment_12` (`7f5eb3f`, 18 statements) is additive only. Code final at `273e70c`; merged to `main` as `ca204e7` through PR #37 on 2026-12-04.
 <!-- platform_engineer; names confirmed by the owners' commits listed in STATUS.md. -->
 
 - **Module.** `server/modules/onboarding` (integrations_engineer), `services.onboarding`, `appRouter.onboarding`.
