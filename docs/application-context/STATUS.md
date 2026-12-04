@@ -407,6 +407,8 @@ PENDING-LEAD: to be written by the lead.
 
 Follow-ups, not blocking: the bulk order-folder run should replace `listOrderIdsForFolders`' per-batch DISTINCT over the whole (cursor, watermark] window with a bounded raw page port (`listOrderFolderPage` → `{ rows, scannedThroughId, done }`), so Storage advances its cursor through skipped closed orders. This is a scaling note; the per-order lock-held check is already fixed in `af5eb57`.
 
+Show the Microsoft 365–verified site/library identity (derived from the drive id during the connection test) next to the configured location on the Order folders page; increment 13 shows the configured names only.
+
 ## Increment 12: welcome wizard
 
 Owner's message 42 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-02.md), [contract](../engineering/INCREMENT_12_CONTRACT.md)). Migration `0012_increment_12`, additive only; 13 migrations applied after the upgrade. Nothing is enabled by the upgrade. Code final at `273e70c`; merged to `main` as `ca204e7` through PR #37 on 2026-12-04.
