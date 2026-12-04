@@ -8,7 +8,9 @@ import {
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal } from "../../core/types.js";
+import { encodeDrivePath, parseSiteUrl } from "./adapters/graphDriveUrls.js";
 import { assertCurrentStorageAdmin, assertLiveStorageCapability } from "./authz.js";
+import type { StorageConnectionView } from "./contracts.js";
 import { isManagedFileSyncTargetEnabled } from "./managedFileSync.js";
 import { storageAssignments, storageConnections, storageOrderFolderTemplates as templates } from "./schema.js";
 import { storagePublicId } from "./validation.js";
@@ -79,7 +81,28 @@ function checkedTemplate(folders: unknown) {
   return template.data;
 }
 
-export function createOrderFolderTemplate(deps: ModuleDeps, eligibleOrderFiles: (row: Connection, receiptConflict: boolean) => boolean) {
+/** Allowlisted display fields from the existing admin connection view, never provider IDs or credentials. */
+function destinationSummary({ kind, config }: StorageConnectionView) {
+  const display = (value: unknown, fallback = "Not recorded") => typeof value === "string" && value.trim() ? value : fallback;
+  const drive = display(config.driveName);
+  const root = { label: "Root folder", value: display(config.rootFolderPath, "Drive root") };
+  if (kind === "sharepoint") {
+    // Drop page paths, query strings and fragments; a pasted URL could contain a signed sharing parameter.
+    const site = typeof config.siteUrl === "string" ? parseSiteUrl(config.siteUrl) : null;
+    const path = site?.serverRelativePath ? `/${encodeDrivePath(site.serverRelativePath.split("/"))}` : "";
+    return { lines: [
+      { label: "Site", value: site ? `https://${site.hostname}${path}` : "Not recorded" },
+      { label: "Library", value: drive }, root,
+    ] };
+  }
+  return { lines: [{ label: "Account", value: display(config.userPrincipalName) }, { label: "Drive", value: drive }, root] };
+}
+
+export function createOrderFolderTemplate(
+  deps: ModuleDeps,
+  eligibleOrderFiles: (row: Connection, receiptConflict: boolean) => boolean,
+  viewConnection: (row: Connection) => StorageConnectionView,
+) {
   const { audit, clock, db, services } = deps;
   return {
     get(principal: SessionPrincipal) {
@@ -99,9 +122,11 @@ export function createOrderFolderTemplate(deps: ModuleDeps, eligibleOrderFiles: 
           if (isManagedFileSyncTargetEnabled(connection, "phase_files")) usedFor.push("phase_files");
           const eligible = eligibleOrderFiles(connection, receiptConflict);
           const approvedVersion = approved.get(connection.publicId);
+          const selectable = eligible && !assignment;
           return [{ publicId: connection.publicId, name: connection.name, kind: connection.kind,
             destinationVersion: connection.destinationVersion,
-            enabled: connection.enabled, usedFor, selectable: eligible && !assignment,
+            destinationSummary: selectable || approvedVersion !== undefined ? destinationSummary(viewConnection(connection)) : null,
+            enabled: connection.enabled, usedFor, selectable,
             needsReapproval: approvedVersion !== undefined && (!eligible || approvedVersion !== connection.destinationVersion) }];
         });
         return { version: row?.version ?? 0, folders: row?.template.folders ?? [], extraConnectionPublicIds: [...approved.keys()],

@@ -266,10 +266,15 @@ describe("order folder provisioning with fake Graph", () => {
     await expect(stale.orderFolders.bulkCancel({ runPublicId: started.run!.publicId })).resolves.toEqual({ canceled: true });
   });
 
-  it("refuses a stale destination generation after a retarget, and reapproves only the reviewed generation", async () => {
+  it("shows a destination and generation together, and reapproves only the reviewed generation", async () => {
     const r = await createEnabled("Extra Library");
     const api = caller(admin).orderFolderTemplate;
     const old = (await api.get()).connections.find(({ publicId }) => publicId === r.publicId)!;
+    expect(old.destinationSummary).toEqual({ lines: [
+      { label: "Site", value: graph.site.webUrl },
+      { label: "Library", value: "Extra Library" },
+      { label: "Root folder", value: "Drive root" },
+    ] });
     const input = {
       expectedVersion: 0, folders: folders("Stage One"), extraConnectionPublicIds: [r.publicId],
       expectedExtraDestinationVersions: [{ connectionPublicId: r.publicId, destinationVersion: old.destinationVersion }],
@@ -278,8 +283,20 @@ describe("order folder provisioning with fake Graph", () => {
     const drive = graph.libraryDrive;
     drive.items.set("moved-root", { id: "moved-root", name: "New Root", parentId: drive.rootId, folder: true });
     const retargeted = await storage.connections.update(admin, {
-      publicId: r.publicId, expectedVersion: r.version, config: { ...r.config, rootFolderPath: "New Root" },
+      publicId: r.publicId, expectedVersion: r.version, config: {
+        ...r.config, siteUrl: `${graph.site.webUrl}/Shared%20Documents/Forms/AllItems.aspx?token=synthetic-value#item`,
+        driveName: "Retargeted Library", rootFolderPath: "New Root",
+      },
       credentials: { clientSecret: graph.validSecret },
+    });
+    const changed = (await api.get()).connections.find(({ publicId }) => publicId === r.publicId)!;
+    expect(changed).toMatchObject({
+      enabled: false, selectable: false, needsReapproval: true, destinationVersion: old.destinationVersion + 1,
+      destinationSummary: { lines: [
+        { label: "Site", value: graph.site.webUrl },
+        { label: "Library", value: "Retargeted Library" },
+        { label: "Root folder", value: "New Root" },
+      ] },
     });
     const tested = await storage.connections.test(admin, { publicId: r.publicId, expectedVersion: retargeted.version });
     await storage.connections.update(admin, { publicId: r.publicId, expectedVersion: tested.version, enabled: true });
@@ -288,9 +305,33 @@ describe("order folder provisioning with fake Graph", () => {
     });
     const current = await api.get();
     expect(current).toMatchObject({ version: 1, connections: [{ publicId: r.publicId, needsReapproval: true }] });
-    expect(current.connections[0]!.destinationVersion).toBeGreaterThan(old.destinationVersion);
+    expect(current.connections[0]).toMatchObject({
+      destinationVersion: changed.destinationVersion,
+      destinationSummary: changed.destinationSummary,
+    });
     expect(await save(1, folders("Stage One"), [r.publicId])).toEqual({ version: 2, changed: true });
     expect(await save(2, folders("Stage One"), [r.publicId])).toEqual({ version: 2, changed: false });
+  });
+
+  it("shows only the existing OneDrive display fields while omitting unselectable, unapproved destinations", async () => {
+    const assigned = await routeA();
+    storage.registerAdapter("onedrive", graphDriveDefinitions(graph).onedrive);
+    const userPrincipalName = "ops@contoso.example.test";
+    const driveId = graph.users.get(userPrincipalName)!;
+    const one = await storage.connections.create(admin, { kind: "onedrive", name: "Synthetic OneDrive",
+      config: { tenantId: "33333333-3333-4333-8333-333333333333", clientId: "44444444-4444-4444-8444-444444444444",
+        userPrincipalName, driveId, driveName: "Synthetic Drive", rootFolderPath: "" },
+      credentials: { clientSecret: graph.validSecret },
+    });
+    const tested = await storage.connections.test(admin, { publicId: one.publicId, expectedVersion: one.version });
+    await storage.connections.update(admin, { publicId: one.publicId, expectedVersion: tested.version, enabled: true });
+    const { connections } = await caller(admin).orderFolderTemplate.get();
+    expect(connections.find(({ publicId }) => publicId === assigned.publicId)?.destinationSummary).toBeNull();
+    expect(connections.find(({ publicId }) => publicId === one.publicId)?.destinationSummary).toEqual({ lines: [
+      { label: "Account", value: userPrincipalName },
+      { label: "Drive", value: "Synthetic Drive" },
+      { label: "Root folder", value: "Drive root" },
+    ] });
   });
 
   it.each([false, true])("rechecks a revoked extra approval before Graph (overlapping route B: %s)", async (overlap) => {

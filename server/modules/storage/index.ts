@@ -187,7 +187,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     return provider(row.kind).instantiate(row, credentials);
   };
   const fileSync = createManagedFileSync(deps, configuredAdapter);
-  const orderFolderTemplate = createOrderFolderTemplate(deps, (row, receiptConflict) => activeForPurpose(row, "order_files", receiptConflict));
+  const orderFolderTemplate = createOrderFolderTemplate(deps, (row, receiptConflict) => activeForPurpose(row, "order_files", receiptConflict), view);
   const orderFolders = createOrderFolders(deps, configuredAdapter, async (orderPublicId, tx, freeze, pinnedTemplate) => {
     const orders = deps.services.orders;
     const order = await orders.getOrderRefByPublicId(orderPublicId, tx);
