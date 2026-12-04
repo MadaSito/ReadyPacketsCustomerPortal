@@ -57,9 +57,14 @@ export function createTestIdpKey(opts: { cn?: string; notBefore?: Date; notAfter
   const notBefore = opts.notBefore ?? new Date(Date.UTC(2026, 0, 1));
   const notAfter = opts.notAfter ?? new Date(Date.UTC(2036, 0, 1));
   const subject = name(opts.cn ?? "ReadyPackets Test IdP (test only)");
+  // DER wants the shortest form of a positive number: a serial that starts with a zero byte followed by
+  // a byte below 0x80 is refused by the certificate parser (about one random serial in 500), so the
+  // first byte is kept between 0x01 and 0x7f.
+  const serial = randomBytes(12);
+  serial[0] = (serial[0]! & 0x7f) | 0x01;
   const tbs = seq(
     tlv(0xa0, integer(Buffer.from([2]))),
-    integer(randomBytes(12)),
+    integer(serial),
     SHA256_RSA,
     subject,
     seq(utcTime(notBefore), utcTime(notAfter)),
