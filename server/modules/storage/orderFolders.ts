@@ -77,7 +77,7 @@ export function createOrderFolders(
         mode === "restored" ? eq(folderSets.reasonCode, reason.order) : undefined);
       const jobPublicId = mode === "manual" ? reservation : sql`IF(${changed}, ${reservation}, ${folderSets.jobPublicId})`;
       await tx.insert(folderSets).values({ ...values, orderPublicId, createdAt: now, jobPublicId: reservation })
-        .onDuplicateKeyUpdate({ set: { jobPublicId } });
+        .onDuplicateKeyUpdate({ set: { jobPublicId, updatedAt: sql`${folderSets.updatedAt}` } });
     }
     const reservedScope = and(scope(orderPublicId), eq(folderSets.jobPublicId, reservation));
     const next = await tx.select({ id: folderSets.id, connectionPublicId: folderSets.connectionPublicId }).from(folderSets).where(reservedScope);

@@ -130,11 +130,13 @@ describe("order folder provisioning with fake Graph", () => {
     expect(graph.findByPath(drive, ["RPCUS-A1B2CJJG5"])?.id).toBe("existing");
     expect(graph.findByPath(drive, ["RPCUS-A1B2CJJG5", "Ice Queen", "intake", "Docs"])?.folder).toBe(true);
     expect(graph.findByPath(drive, ["RPCUS-A1B2CJJG5", "Ice Queen", "intake", "Audio"])?.folder).toBe(true);
-    expect(await ledger()).toMatchObject({ state: "created", attempts: 1 });
+    const first = await ledger();
+    expect(first).toMatchObject({ state: "created", attempts: 1 });
     const calls = graph.calls.length;
     await trigger("updated");
     expect(await run()).toEqual([]);
     expect(graph.calls).toHaveLength(calls);
+    expect(await ledger()).toEqual(first);
     await testDb.db.update(storageConnections).set({ destinationVersion: 9 }).where(eq(storageConnections.publicId, r.publicId));
     await trigger("updated");
     await run();
@@ -336,7 +338,7 @@ describe("order folder provisioning with fake Graph", () => {
     expect(steps).toEqual(["order", "session"]);
   });
 
-  it("does not recreate a removed configured destination root", async () => {
+  it("does not recreate a removed configured destination root for provisioning, but leaves ordinary copies unchanged", async () => {
     const drive = graph.libraryDrive;
     drive.items.set("configured-root", { id: "configured-root", parentId: drive.rootId, name: "Configured Root", folder: true });
     const r = await createEnabled("Synthetic configured root", drive.id, "Configured Root");
@@ -348,6 +350,11 @@ describe("order folder provisioning with fake Graph", () => {
     expect(graph.calls.slice(calls).every(({ method }) => method === "GET")).toBe(true);
     expect(graph.findByPath(drive, ["Configured Root"])).toBeNull();
     expect(await ledger()).toMatchObject({ state: "failed", reasonCode: "PROVIDER_FAILED" });
+    expect(emit).toHaveBeenCalledOnce();
+    const file = await stage({ stageKey: null, statusKey: null });
+    await h.jobs.runAll("storage.copy_order_file");
+    expect(graph.findByPath(drive, ["Configured Root", "customers", "CUS-1", "orders", "ORDER-101", "unphased", `Synthetic - ${file}.pdf`]))
+      .toMatchObject({ folder: false });
   });
 });
 

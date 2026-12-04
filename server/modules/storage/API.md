@@ -23,6 +23,8 @@ The local private store remains authoritative. Storage connections are optional,
 - Provisioning requires the connection's configured root to exist and never creates that root or its parents. If the root was removed, restore it at the destination or update the connection before retrying. This restriction does not change file-copy behavior.
 - `PROVIDER_RETRY` is pending (at most five attempts with backoff, honoring Retry-After up to 24 h). `PROVIDER_FAILED` is terminal; `ORDER_NOT_LIVE`, `DESTINATION_INACTIVE`, `PLAN_CHANGED`, and `INVALID_FOLDER_PLAN` are blocked. Terminal failures needing attention open a deduplicated `file_sync` alert; a successful re-run resolves it. This worker does not block file copies. Integration audit events `storage.order_folders.requested|attempted|completed|failed` and job results use IDs, counts and fixed reason codes, never paths or provider messages.
 
+Admins who choose an `order_files` template without `{order_ref}` can route multiple orders into the same Microsoft 365 folder, including when a configured phase path uses a customer-supplied project name. This is retained for existing custom workflows. Order-file names include the immutable file ID, and writes never overwrite existing files; use a distinct `{order_ref}` folder when orders must be separated.
+
 ## Copy log (Increment 04, package R)
 
 Owner modules keep their authoritative ledgers and policy. Call `recordCopyAttempt(deps, input, tx)` from `storage/copyLogWriter.ts` in the owner transaction, after checking existing fences. It returns `Promise<void>`.
