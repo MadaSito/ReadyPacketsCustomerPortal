@@ -144,6 +144,17 @@ function hasStepOutcome(
 export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunnerService {
   const { db, clock, audit } = deps;
 
+  /**
+   * All runner mutations run at `READ COMMITTED` with `users.id FOR UPDATE`
+   * acquired first via `identity.transitions.assertCurrentStepInTx(..., { lock: "update" })`.
+   * Same-user concurrent calls serialize on the `users` row lock, while
+   * InnoDB `READ COMMITTED` avoids gap/next-key locks on absent unique index
+   * keys in `onboarding_progress`, `policy_acceptances`, and `policy_declines`
+   * across distinct customers entering, accepting, or declining concurrently.
+   */
+  const writeTx = <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
+    db.transaction(fn, { isolationLevel: "read committed" });
+
   async function loadActiveWizard(
     tx: DbOrTx,
     opts?: { lockHeadShared?: boolean },
@@ -152,37 +163,51 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
       return null;
     }
     const baseQuery = tx
-      .select()
+      .select({
+        head: onboardingWizard,
+        version: onboardingWizardVersions,
+      })
       .from(onboardingWizard)
+      .leftJoin(
+        onboardingWizardVersions,
+        eq(onboardingWizardVersions.id, onboardingWizard.currentVersionId),
+      )
       .where(eq(onboardingWizard.wizardKey, ONBOARDING_WIZARD_KEY))
       .limit(1);
-    const [head] = opts?.lockHeadShared && "for" in baseQuery
-      ? await (tx as Tx)
-          .select()
-          .from(onboardingWizard)
-          .where(eq(onboardingWizard.wizardKey, ONBOARDING_WIZARD_KEY))
-          .limit(1)
-          .for("share")
-      : await baseQuery;
 
+    const [joined] =
+      opts?.lockHeadShared && "for" in baseQuery
+        ? await (tx as Tx)
+            .select({
+              head: onboardingWizard,
+              version: onboardingWizardVersions,
+            })
+            .from(onboardingWizard)
+            .leftJoin(
+              onboardingWizardVersions,
+              eq(onboardingWizardVersions.id, onboardingWizard.currentVersionId),
+            )
+            .where(eq(onboardingWizard.wizardKey, ONBOARDING_WIZARD_KEY))
+            .limit(1)
+            .for("share")
+        : await baseQuery;
+
+    const head = joined?.head;
     if (!head || !head.enabled || !head.currentVersionId) {
       return null;
     }
 
-    const [version] = await tx
-      .select()
-      .from(onboardingWizardVersions)
-      .where(eq(onboardingWizardVersions.id, head.currentVersionId))
-      .limit(1);
-
-    if (!version) {
-      return null;
+    if (!joined?.version) {
+      throw conflict(
+        "ONBOARDING_VERSION_CHANGED",
+        "A newer version of the welcome wizard was published. Reloading the updated steps.",
+      );
     }
 
     return {
       head,
-      version,
-      definition: version.definition,
+      version: joined.version,
+      definition: joined.version.definition,
     };
   }
 
@@ -725,7 +750,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
           throw forbidden("TRANSITION_STEP_NOT_AVAILABLE");
         }
 
-        const snapshot = await loadActiveWizard(tx);
+        const snapshot = await loadActiveWizard(tx, { lockHeadShared: true });
         if (!snapshot || !(await audienceApplies(tx, principal.userId, snapshot))) {
           if (firstPending && WELCOME_PRE_MFA_STEPS.has(firstPending)) {
             throw forbidden("TRANSITION_STEP_NOT_AVAILABLE");
@@ -804,7 +829,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     },
 
     async enter(principal, input): Promise<OnboardingRunnerState> {
-      return db.transaction(async (tx) => {
+      return writeTx(async (tx) => {
         const gate = await deps.services.identity.transitions.assertCurrentStepInTx(
           principal,
           ["complete_onboarding"],
@@ -1028,7 +1053,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     async advance(principal, input): Promise<OnboardingRunnerState> {
       let mismatchVersionPublicId: string | undefined;
       try {
-        return await db.transaction(async (tx) => {
+        return await writeTx(async (tx) => {
           const gate = await deps.services.identity.transitions.assertCurrentStepInTx(
             principal,
             ["complete_onboarding"],
@@ -1321,7 +1346,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     },
 
     async goBack(principal, input): Promise<OnboardingRunnerState> {
-      return db.transaction(async (tx) => {
+      return writeTx(async (tx) => {
         const gate = await deps.services.identity.transitions.assertCurrentStepInTx(
           principal,
           ["complete_onboarding"],
@@ -1412,7 +1437,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     },
 
     async decline(principal, input): Promise<OnboardingRunnerDeclineResult> {
-      return db.transaction(async (tx) => {
+      return writeTx(async (tx) => {
         const gate = await deps.services.identity.transitions.assertCurrentStepInTx(
           principal,
           ["complete_onboarding"],

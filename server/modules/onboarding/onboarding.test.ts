@@ -5,7 +5,7 @@
  * Uses synthetic data only (`Zeus Greene`, `@example.test`). Never logs or prints secrets,
  * policy body text, or signer names.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
   OnboardingAdminGetResult,
@@ -28,12 +28,13 @@ import {
   type System,
   type TrpcResult,
 } from "../../../tests/integration/harness.js";
+import { auditEvents } from "../audit/schema.js";
 import { getStaticAutomationRegistrations } from "../automations/contracts.js";
 import { automationRuns } from "../automations/schema.js";
 import { policyAcceptances, policyDeclines, policyDocuments } from "../compliance/schema.js";
 import { users } from "../identity/schema.js";
 import { operationalAlerts } from "../opsAlerts/schema.js";
-import { onboardingProgress, onboardingWizardVersions } from "./schema.js";
+import { onboardingProgress, onboardingWizard, onboardingWizardVersions } from "./schema.js";
 
 const BUILDER = "onboarding.admin";
 const RUNNER = "onboarding.runner";
@@ -1101,5 +1102,274 @@ describe("server/modules/onboarding (container, admin, runner, triggers, trash)"
     expect(progressB?.stepResults.filter((r) => r.stepKey === "slide_1")).toMatchObject([
       { stepKey: "slide_1", outcome: "passed_over" },
     ]);
+  });
+
+  it("concurrent runner enter, advance (policy acceptance), and decline across distinct customers succeed without InnoDB gap-lock deadlocks", async () => {
+    const toggleWizard = async (enabled: boolean): Promise<void> => {
+      const view = ok(await admin.browser.query<OnboardingAdminGetResult>(`${BUILDER}.get`));
+      if (view.head.enabled === enabled) return;
+      await elevateAdmin();
+      ok(
+        await admin.browser.mutate(`${BUILDER}.setEnabled`, {
+          enabled,
+          expectedHeadVersion: view.head.rowVersion,
+        }),
+      );
+    };
+
+    await toggleWizard(false);
+
+    const polConc1 = await createPublishedStandardPolicy("conc-pol-1");
+    const polConc2 = await createPublishedStandardPolicy("conc-pol-2");
+
+    // Register & MFA-enroll 6 distinct customers while wizard is disabled
+    const customerCount = 6;
+    const customers: { id: number; publicId: string; email: string; browser: Browser }[] = [];
+    for (let idx = 0; idx < customerCount; idx += 1) {
+      const cust = await registerVerifiedCustomer(`conc-cust-${idx}`);
+      await enrollCustomerMfa(cust.browser);
+      customers.push(cust);
+    }
+
+    const published = await saveAndPublishWizard(
+      {
+        welcomeTitle: "Concurrent Welcome",
+        audience: "all_customers",
+        steps: [
+          {
+            key: "conc_pol_1",
+            type: "policy",
+            policyPublicId: polConc1,
+            signatureMode: "checkbox",
+            onDecline: "stay",
+          },
+          {
+            key: "conc_pol_2",
+            type: "policy",
+            policyPublicId: polConc2,
+            signatureMode: "checkbox",
+            onDecline: "end_session",
+          },
+        ],
+      },
+      { enable: true, summary: "Concurrent multi-customer test version", requireRepeat: true },
+    );
+
+    const [versionRow] = await sys.t.db
+      .select()
+      .from(onboardingWizardVersions)
+      .where(eq(onboardingWizardVersions.publicId, published.versionPublicId));
+    if (!versionRow) throw new Error("Expected published version row");
+
+    // Confirm progress ledger for this version is completely empty prior to concurrent enter
+    const preRows = await sys.t.db
+      .select()
+      .from(onboardingProgress)
+      .where(eq(onboardingProgress.versionId, versionRow.id));
+    expect(preRows).toHaveLength(0);
+
+    // 1. All 6 distinct customers call runner.enter concurrently on an empty version ledger
+    const enterResults = await Promise.all(
+      customers.map((c) => c.browser.mutate<OnboardingRunnerState>(`${RUNNER}.enter`, {})),
+    );
+    const enteredStates = enterResults.map((res) => ok(res));
+    for (const st of enteredStates) {
+      if (st.phase !== "active" || st.currentScreen?.type !== "policy") {
+        throw new Error("Expected active conc_pol_1 after concurrent enter");
+      }
+      expect(st.currentScreen.stepKey).toBe("conc_pol_1");
+    }
+
+    const customerIds = customers.map((c) => c.id);
+    const postEnterProgress = await sys.t.db
+      .select()
+      .from(onboardingProgress)
+      .where(
+        and(
+          eq(onboardingProgress.versionId, versionRow.id),
+          inArray(onboardingProgress.userId, customerIds),
+        ),
+      );
+    expect(postEnterProgress).toHaveLength(customerCount);
+
+    const startedAudits = await sys.t.db
+      .select()
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.eventName, "onboarding.started"),
+          inArray(auditEvents.actorUserId, customerIds),
+        ),
+      );
+    // Each of the 6 fresh customers has exactly 1 onboarding.started event
+    expect(startedAudits).toHaveLength(customerCount);
+
+    // 2. Concurrent policy acceptance (c0..c2) AND concurrent policy decline (c3..c5) on the same policy version
+    const acceptSlice = customers.slice(0, 3);
+    const declineSlice = customers.slice(3, 6);
+
+    const [advanceResults, declineResults] = await Promise.all([
+      Promise.all(
+        acceptSlice.map((cust, i) => {
+          const st = enteredStates[i]!;
+          if (st.phase !== "active" || st.currentScreen?.type !== "policy") {
+            throw new Error("Expected active policy state");
+          }
+          return cust.browser.mutate<OnboardingRunnerState>(`${RUNNER}.advance`, {
+            wizardVersionPublicId: st.wizardVersionPublicId,
+            stepKey: "conc_pol_1",
+            expectedRowVersion: st.rowVersion,
+            policyVersionPublicId: st.currentScreen.policyVersionPublicId,
+            contentHash: st.currentScreen.contentHash,
+          });
+        }),
+      ),
+      Promise.all(
+        declineSlice.map((cust, i) => {
+          const st = enteredStates[i + 3]!;
+          if (st.phase !== "active" || st.currentScreen?.type !== "policy") {
+            throw new Error("Expected active policy state");
+          }
+          return cust.browser.mutate<OnboardingRunnerDeclineResult>(`${RUNNER}.decline`, {
+            wizardVersionPublicId: st.wizardVersionPublicId,
+            stepKey: "conc_pol_1",
+            expectedRowVersion: st.rowVersion,
+            policyVersionPublicId: st.currentScreen.policyVersionPublicId,
+            contentHash: st.currentScreen.contentHash,
+          });
+        }),
+      ),
+    ]);
+
+    for (const res of advanceResults) {
+      const next = ok(res);
+      if (next.phase !== "active" || next.currentScreen?.type !== "policy") {
+        throw new Error("Expected advance onto conc_pol_2");
+      }
+      expect(next.currentScreen.stepKey).toBe("conc_pol_2");
+    }
+    for (const res of declineResults) {
+      const dec = ok(res);
+      expect(dec.outcome).toBe("stay");
+    }
+
+    const acceptRows = await sys.t.db
+      .select()
+      .from(policyAcceptances)
+      .where(inArray(policyAcceptances.userId, acceptSlice.map((c) => c.id)));
+    expect(acceptRows).toHaveLength(3);
+
+    const declineRows = await sys.t.db
+      .select()
+      .from(policyDeclines)
+      .where(inArray(policyDeclines.userId, declineSlice.map((c) => c.id)));
+    expect(declineRows).toHaveLength(3);
+  });
+
+  it("fails closed with ONBOARDING_VERSION_CHANGED (never not_required) when enabled head references an unresolvable version", async () => {
+    const [headBefore] = await sys.t.db
+      .select()
+      .from(onboardingWizard)
+      .where(eq(onboardingWizard.wizardKey, "customer_welcome"));
+    if (!headBefore || !headBefore.enabled || !headBefore.currentVersionId) {
+      throw new Error("Expected enabled wizard head with currentVersionId");
+    }
+
+    const probeCustomer = await registerVerifiedCustomer("fail-closed-version");
+    await enrollCustomerMfa(probeCustomer.browser);
+
+    await sys.t.db
+      .update(onboardingWizard)
+      .set({ currentVersionId: 999_999_999 })
+      .where(eq(onboardingWizard.id, headBefore.id));
+    try {
+      expectReason(
+        await probeCustomer.browser.query(`${RUNNER}.state`),
+        "CONFLICT",
+        "ONBOARDING_VERSION_CHANGED",
+      );
+      expectReason(
+        await probeCustomer.browser.mutate(`${RUNNER}.enter`, {}),
+        "CONFLICT",
+        "ONBOARDING_VERSION_CHANGED",
+      );
+      await expect(
+        sys.container.services.onboarding.port.requiresOnboarding(probeCustomer.id, "customer"),
+      ).resolves.toBe(true);
+    } finally {
+      await sys.t.db
+        .update(onboardingWizard)
+        .set({ currentVersionId: headBefore.currentVersionId })
+        .where(eq(onboardingWizard.id, headBefore.id));
+    }
+  });
+
+  it("setEnabled(false) skips automations validation so disabling succeeds and is audited even when validation throws", async () => {
+    const ensureEnabled = async (): Promise<void> => {
+      const view = ok(await admin.browser.query<OnboardingAdminGetResult>(`${BUILDER}.get`));
+      if (view.head.enabled) return;
+      await elevateAdmin();
+      ok(
+        await admin.browser.mutate(`${BUILDER}.setEnabled`, {
+          enabled: true,
+          expectedHeadVersion: view.head.rowVersion,
+        }),
+      );
+    };
+    await ensureEnabled();
+
+    const beforeDisableAudits = await sys.t.db
+      .select({ id: auditEvents.id })
+      .from(auditEvents)
+      .where(eq(auditEvents.eventName, "onboarding.wizard.disabled"));
+
+    const automationsSvc = sys.container.services.automations;
+    const origValidate = automationsSvc.validateEmbeddedActions.bind(automationsSvc);
+    automationsSvc.validateEmbeddedActions = () => {
+      throw new Error("Synthetic automations validator outage");
+    };
+
+    try {
+      const headView = ok(await admin.browser.query<OnboardingAdminGetResult>(`${BUILDER}.get`));
+      expect(headView.head.enabled).toBe(true);
+
+      await elevateAdmin();
+      const disabled = ok(
+        await admin.browser.mutate<{ enabled: boolean; rowVersion: number }>(
+          `${BUILDER}.setEnabled`,
+          {
+            enabled: false,
+            expectedHeadVersion: headView.head.rowVersion,
+          },
+        ),
+      );
+      expect(disabled.enabled).toBe(false);
+
+      const [dbHead] = await sys.t.db
+        .select()
+        .from(onboardingWizard)
+        .where(eq(onboardingWizard.wizardKey, "customer_welcome"));
+      expect(dbHead?.enabled).toBe(false);
+
+      const afterDisableAudits = await sys.t.db
+        .select()
+        .from(auditEvents)
+        .where(eq(auditEvents.eventName, "onboarding.wizard.disabled"));
+      expect(afterDisableAudits.length).toBe(beforeDisableAudits.length + 1);
+      expect(afterDisableAudits.at(-1)?.outcome).toBe("completed");
+
+      // Turning the wizard ON still runs live validation and refuses when the validator fails
+      await elevateAdmin();
+      const enableWhileBroken = await admin.browser.mutate(`${BUILDER}.setEnabled`, {
+        enabled: true,
+        expectedHeadVersion: disabled.rowVersion,
+      });
+      expect(enableWhileBroken.status).toBe(500);
+    } finally {
+      automationsSvc.validateEmbeddedActions = origValidate;
+    }
+
+    // Once validator is healthy again, re-enabling succeeds cleanly
+    await ensureEnabled();
   });
 });

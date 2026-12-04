@@ -179,8 +179,14 @@ export function createOnboardingModule(deps: ModuleDeps): OnboardingModule {
       .where(eq(onboardingWizard.wizardKey, ONBOARDING_WIZARD_KEY))
       .limit(1);
 
-    if (!headRow || headRow.enabled !== true || !headRow.currentVersionId || !headRow.versionId || !headRow.definition) {
+    if (!headRow || headRow.enabled !== true || !headRow.currentVersionId) {
       return { required: false, hasMfaStep: false };
+    }
+    if (!headRow.versionId || !headRow.definition) {
+      // Fail closed: keep the customer gated on `complete_onboarding` so they
+      // cannot reach protected routes, and let `onboarding.runner.*` surface
+      // `ONBOARDING_VERSION_CHANGED` (`CONFLICT`).
+      return { required: true, hasMfaStep: false };
     }
 
     const definition = headRow.definition;

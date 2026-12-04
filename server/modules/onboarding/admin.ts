@@ -224,7 +224,12 @@ export function createOnboardingAdminService(deps: ModuleDeps): OnboardingAdminS
 
   async function evaluateDefinitionIssues(
     definition: OnboardingDraftDefinition,
-    opts?: { tx?: DbOrTx; lockPoliciesShared?: boolean; checkLiveDependencies?: boolean },
+    opts?: {
+      tx?: DbOrTx;
+      lockPoliciesShared?: boolean;
+      checkLiveDependencies?: boolean;
+      tolerateValidatorFailure?: boolean;
+    },
   ): Promise<{
     issues: OnboardingIssue[];
     publishable: boolean;
@@ -276,42 +281,63 @@ export function createOnboardingAdminService(deps: ModuleDeps): OnboardingAdminS
           }
         }
       } else if (step.type === "automation" && step.actions.length > 0) {
-        const checkResult = await automationsPort.validateEmbeddedActions(
-          step.actions,
-          {
-            triggerKey: DEFAULT_EMBEDDED_TRIGGER_KEY,
-            checkLiveDependencies: opts?.checkLiveDependencies ?? true,
-          },
-          opts?.tx,
-        );
-        automationsGloballyEnabled = checkResult.engineEnabled;
-        probedEngineSwitch = true;
+        try {
+          const checkResult = await automationsPort.validateEmbeddedActions(
+            step.actions,
+            {
+              triggerKey: DEFAULT_EMBEDDED_TRIGGER_KEY,
+              checkLiveDependencies: opts?.checkLiveDependencies ?? true,
+            },
+            opts?.tx,
+          );
+          automationsGloballyEnabled = checkResult.engineEnabled;
+          probedEngineSwitch = true;
 
-        for (const actionIssue of checkResult.issues) {
-          const fieldSuffix = actionIssue.field ? `.${actionIssue.field}` : "";
+          for (const actionIssue of checkResult.issues) {
+            const fieldSuffix = actionIssue.field ? `.${actionIssue.field}` : "";
+            issues.push({
+              severity: "error",
+              code: "AUTOMATION_ACTION_INVALID",
+              path: `${basePath}.actions.${actionIssue.actionIndex}${fieldSuffix}`,
+              message: actionIssue.message,
+            });
+          }
+          if (checkResult.valid && checkResult.normalizedSteps.length > 0) {
+            normalizedSteps[idx] = {
+              ...step,
+              actions: [...checkResult.normalizedSteps],
+            };
+          }
+        } catch (err) {
+          if (!opts?.tolerateValidatorFailure) {
+            throw err;
+          }
+          automationsGloballyEnabled = false;
+          probedEngineSwitch = true;
           issues.push({
             severity: "error",
             code: "AUTOMATION_ACTION_INVALID",
-            path: `${basePath}.actions.${actionIssue.actionIndex}${fieldSuffix}`,
-            message: actionIssue.message,
+            path: `${basePath}.actions`,
+            message: "Automation validation is temporarily unavailable.",
           });
-        }
-        if (checkResult.valid && checkResult.normalizedSteps.length > 0) {
-          normalizedSteps[idx] = {
-            ...step,
-            actions: [...checkResult.normalizedSteps],
-          };
         }
       }
     }
 
     if (!probedEngineSwitch) {
-      const probe = await automationsPort.validateEmbeddedActions(
-        [],
-        { triggerKey: DEFAULT_EMBEDDED_TRIGGER_KEY, checkLiveDependencies: false },
-        opts?.tx,
-      );
-      automationsGloballyEnabled = probe.engineEnabled;
+      try {
+        const probe = await automationsPort.validateEmbeddedActions(
+          [],
+          { triggerKey: DEFAULT_EMBEDDED_TRIGGER_KEY, checkLiveDependencies: false },
+          opts?.tx,
+        );
+        automationsGloballyEnabled = probe.engineEnabled;
+      } catch (err) {
+        if (!opts?.tolerateValidatorFailure) {
+          throw err;
+        }
+        automationsGloballyEnabled = false;
+      }
     }
 
     const hasAutomationSteps = definition.steps.some((s) => s.type === "automation");
@@ -421,6 +447,7 @@ export function createOnboardingAdminService(deps: ModuleDeps): OnboardingAdminS
         const evalRes = await evaluateDefinitionIssues(draft.definition, {
           tx,
           checkLiveDependencies: true,
+          tolerateValidatorFailure: true,
         });
 
         return {
@@ -768,7 +795,10 @@ export function createOnboardingAdminService(deps: ModuleDeps): OnboardingAdminS
           publishedRow = ver;
         }
 
-        let automationsGloballyEnabled: boolean;
+        // Turning the wizard OFF is a recovery path and must never depend on
+        // the automations port or settings being healthy; only `enabled: true`
+        // runs live dependency and embedded-action validation.
+        let automationsGloballyEnabled = true;
         if (input.enabled) {
           if (!publishedRow) {
             throw conflict(
@@ -798,13 +828,6 @@ export function createOnboardingAdminService(deps: ModuleDeps): OnboardingAdminS
               },
             );
           }
-        } else {
-          const probe = await resolveAutomationsPort(deps).validateEmbeddedActions(
-            [],
-            { triggerKey: DEFAULT_EMBEDDED_TRIGGER_KEY, checkLiveDependencies: false },
-            tx,
-          );
-          automationsGloballyEnabled = probe.engineEnabled;
         }
 
         const now = clock.now();
