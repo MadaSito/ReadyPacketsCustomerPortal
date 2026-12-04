@@ -392,7 +392,7 @@ Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessi
 | D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders_engineer | in progress |
 | D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | in progress (migration `d7c9de9`) |
 | D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | in progress |
-| D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | in progress |
+| D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | admin page landed (`72bdc34`); order page in progress |
 | D6 | Read-only list of the folders workflows create | orders_engineer | in progress |
 | D7 | Not in scope: per-workflow templates, tokens in names, moving files, deleting or renaming in Microsoft 365, Dropbox and Google Drive, restoring an earlier template from the page | — | not planned |
 | Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform_engineer | drafted from the contract |

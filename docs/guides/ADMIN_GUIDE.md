@@ -792,25 +792,25 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 ## Default order folders
 
-<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (030f233, amendments A1 5893999, A2 e43cb6e, A3 a432c17; codes from portable_ops_engineer). PENDING-OWNER: recovery_ops_engineer (page labels and messages), portable_ops_engineer (reason codes, audit names, commits), ui_foundation_engineer (order page labels), orders_engineer (name rules). -->
+<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md (030f233, amendments A1 5893999, A2 e43cb6e, A3 a432c17). Codes and migration from portable_ops_engineer (d7c9de9); page labels from recovery_ops_engineer (72bdc34). PENDING-OWNER: ui_foundation_engineer (order page labels), orders_engineer (name rules), portable_ops_engineer (feature commits). -->
 
 You can choose a set of folders, with subfolders, that ReadyPackets creates in SharePoint or OneDrive for every order. For example, you can give each order a `Stage One` folder with `Notes`, `Drafts`, `Final` and `Review` inside it. These default folders are created alongside the folders your workflows already create for each phase.
 
-- **Where.** **Integrations → Order folders** (`/admin/storage/order-folders`), just below **Storage connections**.
+- **Where.** **Integrations → Order folders** (`/admin/storage/order-folders`), just below **Storage connections**. The page reads: "Choose the default folders and subfolders created in Microsoft 365 inside each order's folder." A badge shows "{n} of 60 folders", and **Unsaved changes** while you have some.
 - **Who.** Administrators with `storage.manage`. Saving the folders and starting folder creation for existing orders each ask you to verify it's you.
 - **After the upgrade** the list is empty, so nothing changes until you add folders and save.
 
 ### Default folders
 
-This is where you build the folder list. It starts with "No default folders yet".
+This is where you build the folder list: "Literal folder names created inside each order's folder, up to 4 levels deep and 60 folders in total." It starts with **No default folders yet**.
 
 - **Add folder** adds a folder at the top level.
 - Next to each folder:
+  - **Rename** changes its name; choose **Done** when you have typed it;
   - **Add subfolder** adds a folder inside it;
-  - **Rename** changes its name;
   - **Move up** and **Move down** change its place in the list;
-  - **Remove** takes it out of the list. If it has subfolders, you are asked to confirm, and told how many folders go with it.
-- **Add several at once** opens a box where you type one folder per line, with `/` between a folder and its subfolder. For example:
+  - **Remove** takes it out of the list. If it has subfolders, you are asked "Remove "{name}" and {n} subfolder(s)?" and confirm with **Remove folders**.
+- **Add several at once** opens a box, **Folder paths**, where you type one folder per line, with `/` between a folder and its subfolder. Blank lines are ignored. For example:
 
   ```text
   Stage One/Notes
@@ -819,9 +819,12 @@ This is where you build the folder list. It starts with "No default folders yet"
   Stage Two/Final
   ```
 
-  This creates `Stage One` and `Stage Two`, each with its subfolders. If a line has a problem, the box lists it with its line number, and nothing is added until every line is fixed. You can enter up to 200 lines.
-- **Save** keeps your changes (it asks you to verify it's you). If someone else saved in the meantime, you are asked to reload (`ORDER_FOLDER_TEMPLATE_CHANGED`); a list with problems is refused (`ORDER_FOLDER_TEMPLATE_INVALID`), and so is a ticked connection that no longer qualifies (`ORDER_FOLDER_TEMPLATE_DESTINATION_INVALID`). Each save is kept as a new version; saving a list that has not changed creates no new version. **Discard changes** puts the list back as it was saved. If you leave the page with unsaved changes, you are warned first.
-- The page shows how many folders you have, as "n of 60 folders".
+  **Add folders** creates `Stage One` and `Stage Two`, each with its subfolders. A folder that is already in the list at the same level is reused, not repeated. If a line has a problem, you see **Fix these lines before adding folders**, "Nothing was added", and each bad line as "Line {n}: …". Nothing is added until every line is fixed. You can enter up to 200 lines.
+- **Save changes** (at the bottom of the page) keeps your changes and asks you to verify it's you. It shows "Default order folders saved." Each save is kept as a new version.
+  - **Nothing changed.** You see "No changes to save." and no new version is made.
+  - **Someone else saved first.** You see **Default folders changed elsewhere**. Choose **Reload latest folders** and make your changes again.
+  - **Problems in the list** stop the save until they are fixed.
+- **Discard changes** asks "Discard unsaved changes?" and puts the list back as it was saved. If you leave the page with unsaved changes, you are asked "Leave without saving?" first.
 
 **Rules for folder names.** Problems are shown next to the folder as you type.
 - **Size.** Up to 80 characters.
@@ -835,49 +838,50 @@ This is where you build the folder list. It starts with "No default folders yet"
 - **Long paths.** Keep names short. If the connection's root folder plus a folder's full path inside the order would be longer than 320 characters, that folder is skipped and counted on the order page. This is the portal's own cautious limit: Microsoft 365 also counts the site and library name, which the portal does not know, so a shorter path can still be refused. When Microsoft 365 refuses a path as too long, the destination shows **Could not create** with `PROVIDER_PATH_TOO_LONG`, and it is not retried by itself. Shorten the names or the connection's root folder, then choose **Create folders now**.
 - **`Forms` at the top.** A default folder named `Forms` (in any case) at the top level is skipped, because SharePoint libraries use that name for themselves.
 
-**Removing a folder.** The page always says: "Removing a folder here does not delete anything in Microsoft 365. Folders already created stay where they are." Removing a folder only stops it being created for orders from then on. To get rid of a folder that already exists, delete it in SharePoint yourself.
+**Removing a folder.** The page always shows **Existing Microsoft 365 folders are never deleted**: "Removing a folder here does not delete anything in Microsoft 365. Folders already created stay where they are." Removing a folder only stops it being created for orders from then on. To get rid of a folder that already exists, delete it in SharePoint yourself.
 
 ### Where folders are created
 
-This lists your SharePoint and OneDrive connections.
+"Choose which Microsoft 365 connections receive the default order folders."
 
-- **Connections assigned to order files** are included for every order.
-- **Connections a workflow phase sends files to** are included for the orders whose workflow phase selects them.
-- **Other connections.** You can tick up to 5 SharePoint or OneDrive connections, including phase connections, to create the order folders there for every order. Ticking and saving approves that connection exactly as it is set up now.
+- **Always included.** Connections assigned to order files are marked **Included for every order**.
+- **Connections a workflow phase sends files to** are marked **Included for orders whose workflow phase selects it**.
+- **Extra destinations (up to 5).** Tick **Create default folders for every order on {connection}** to create the order folders there for every order, including on a phase connection. Saving approves that connection exactly as it is set up now.
   - It must pass the same checks as a connection assigned to order files: enabled, SharePoint or OneDrive, and ready for order files.
   - **Folders only.** A ticked connection only gets folders. No file is ever copied to it because of this.
-  - **Approve again after a change.** If someone later points the connection at another site, library or folder, it stops receiving folders and the page marks it as needing approval again. Tick it and save to approve it at its new place. Folder creation that was already waiting never writes to the old or the new place in the meantime.
+  - **Approve again after a change.** If someone later points the connection at another site, library or folder, it stops receiving folders. The page then says: "This connection's storage location changed since it was approved. Tick it and save changes to approve the new location." It starts unticked, so saving other changes does not approve it by accident. Folder creation that was already waiting never writes to the old or the new place in the meantime.
+  - **Changed while you were editing.** If the connection changes while you have the page open, saving shows **Storage connection changed**: "This connection changed while you were editing. Check it and tick it again to approve it." Your folder changes are kept.
   - **Untick to stop.** Untick it and save to stop folder creation there. Folder creation already waiting for it stops too; nothing more is written there on the strength of the old approval.
   - A connection that is disabled or removed is simply left out.
-- **Nothing selected.** If no connection would receive the folders, a warning says so, with a link to **Storage connections**.
+- **Nothing selected.** If no connection would receive the folders, you see **No storage connection will receive folders**, with a pointer to **Storage connections**.
 
-**Inside each order's folder.** The default folders are created inside each order's own folder, for example `customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes`. On phase file sync connections they go inside the order's folder there, next to the phase folders.
+**Inside each order's folder.** The page says: "Inside each order's folder, for example customers/RPCUS-A1B2CJJG5/orders/RP-000123 — a workflow's own storage folder setting changes this." So `Stage One/Notes` becomes `customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes`. On phase file sync connections they go inside the order's folder there, next to the phase folders.
 
 **Keep `{order_ref}` in the workflow's storage folder.** The order's own folder is found from the workflow's **Default storage folder**: the part before `{phase}`, which must contain `{order_ref}`. `{order_name}` is not enough, because names can repeat. Use the safe pattern `customers/{customer_ref}/orders/{order_ref}/{phase}`. The order reference must also fit in a folder name unchanged; if it would be shortened or altered, it counts as missing. If a workflow's storage folder has no `{order_ref}` there:
 - **Connections assigned to order files** get no default folders for orders on that workflow. Their phase folders are created as before.
 - **Ticked connections** get nothing at all for those orders, so a newly approved library never receives folders that several orders would share.
-- The order page says so in a plain sentence.
+- The order page says so in a plain sentence, and **Folders your workflows create** marks the workflow **Default folders skipped**.
 
 ### Existing orders
 
-Saving the folder list does not touch existing orders by itself. They get the new folders the next time they change, or when someone chooses **Create folders now** on the order page. To create them for all of them now, use **Create folders for existing orders**:
+Saving the folder list does not touch existing orders by itself. They get the new folders the next time they change, or when someone chooses **Create folders now** on the order page. To bring them all in line now, use the section **Create folders for existing orders**:
 
-1. Choose **Open orders** (orders not yet finished) or **All orders**. The page shows how many orders each choice includes.
-2. Confirm, and verify it's you.
-3. The page shows the progress: how many orders were checked and how many were queued for folder creation.
+1. Under **Orders to include**, choose **Open orders** (orders that have not reached a completed or cancelled status) or **All orders** (every live order, including completed ones). Each choice shows how many orders it includes.
+2. Choose **Create folders for existing orders**, then **Start folder run** in "Create default folders for {n} … order(s)?", and verify it's you.
+3. The page shows **Running** and "Scanned {scanned} order(s) · queued folder updates for {staged} order(s)." When it ends you see **Folder run completed**.
 
-- **Which orders.** The orders that exist when you start. Orders created afterwards get their folders the usual way. Orders in the trash are left out. Each order is queued at most once per run.
-- **Save first.** The button is unavailable while you have unsaved changes.
-- **Changing the list during a run.** You can always save the folder list, even during a run. The run then stops, and the page says the default folders changed and asks you to start again.
-- **Cancel** stops the run from queuing more orders. It does not ask you to verify it's you. Orders already queued still get their folders.
-- **Steady pace.** Orders whose folders are already up to date are passed over without contacting Microsoft 365. The others are queued at most 12 a minute. When Microsoft 365 is busy and many orders are still waiting, the run pauses by itself and carries on a minute later. A large run can take hours.
-- **If it stops.** A run that makes no progress for 6 hours ends as failed (`BULK_STALLED`). An unexpected error ends it as failed (`ORDER_FOLDERS_BULK_FAILED`). Check the connection and the alerts, then start again.
-- **One run at a time.** Starting a second run while one is in progress is refused (`ORDER_FOLDERS_BULK_RUNNING`). A run ended by **Cancel** shows `ORDER_FOLDERS_BULK_CANCELED`; one ended by saving the list shows `TEMPLATE_CHANGED`.
+- **Which orders.** The orders that exist when you start. Orders created afterwards get their folders the usual way. Orders in the trash are left out. Each order is queued at most once per run, and orders already up to date are passed over without contacting Microsoft 365.
+- **Save first.** While you have unsaved changes the section shows **Save or discard your changes first** and cannot be started.
+- **Changing the list during a run.** You can always save the folder list, even during a run. The run then stops with **Stopped because default folders changed**: start again to apply the new folders (`TEMPLATE_CHANGED`).
+- **Cancel run** stops the run from queuing more orders. It does not ask you to verify it's you. You see **Folder run cancelled**; folders already queued are still created (`ORDER_FOLDERS_BULK_CANCELED`).
+- **Steady pace.** The run works in small batches, at most 12 orders a minute, and pauses by itself while Microsoft 365 is busy. A large run can take hours.
+- **If it stops.** A run that makes no progress for 6 hours shows **Folder run stalled** (`BULK_STALLED`): check **Storage connections** and start again when ready. An unexpected error ends the run as failed (`ORDER_FOLDERS_BULK_FAILED`).
+- **One run at a time.** Starting a second run while one is in progress is refused (`ORDER_FOLDERS_BULK_RUNNING`).
 - **Pace on a standard install.** The portal runs one background worker, which handles at most two jobs at once. That keeps the load on Microsoft 365 low; it is also why a large run takes time.
 
 ### Folders your workflows create
 
-This read-only list shows, for each published workflow and phase, the phase's **Document folder** and **Audio folder**. Use it to keep names consistent. It needs `storage.manage` and access to the workflow designer.
+This read-only list shows each published workflow with its **Order folder base**, and a table of **Phase**, **Documents folder** and **Audio folder** ("Not configured" when empty). Use it to keep names consistent. It needs `storage.manage` and access to the workflow designer. A workflow whose storage folder has no `{order_ref}` before `{phase}` is marked **Default folders skipped**, with **No per-order folder in workflow path**.
 
 - **Matching names.** If a default folder has the same name and place as a phase folder, for example `intake/Docs`, it is the same folder. It is created once, and files copied for that phase land in it.
 - **Different names.** A default folder with a different name is a separate, empty folder. Files never go into default folders by themselves: they still go where the phase's folder settings send them.
