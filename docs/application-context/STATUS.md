@@ -390,7 +390,7 @@ Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessi
 | --- | --- | --- | --- |
 | D1 | Folder template rules and outline parser (`shared/orderFolderTemplate.ts`) | orders_engineer | in progress |
 | D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders_engineer | in progress |
-| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | landed (`d7c9de9` migration, `cafd7ed`, `3eefbc9` security, `16c45c1` fence); verification pending the lead |
+| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | landed (`d7c9de9` migration, `cafd7ed`, `3eefbc9` security, `16c45c1` fence, `257f3e7` destination preview for re-approval; 58 targeted tests, no real tenant); verification pending the lead |
 | D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | run landed (`cafd7ed`, `3eefbc9`, `16c45c1`); order page port in progress; verification pending the lead |
 | D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | admin page landed (`72bdc34`); order page landed (`6d82ba0`); verification pending the lead |
 | D6 | Read-only list of the folders workflows create | orders_engineer | in progress |
