@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "302c0b0d-1af8-4aa7-9138-fb3497069de7",
+  "id": "ddddd996-008c-4ce3-a8ad-e0f52f8074a8",
   "prevId": "280358ce-ee76-4257-87b4-624460e206f7",
   "tables": {
     "customer_ref_history": {
@@ -11022,7 +11022,7 @@
         },
         "context": {
           "name": "context",
-          "type": "enum('registration','portal','checkout')",
+          "type": "enum('registration','portal','checkout','onboarding')",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
@@ -11194,6 +11194,183 @@
       },
       "checkConstraint": {}
     },
+    "policy_declines": {
+      "name": "policy_declines",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint unsigned",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "public_id": {
+          "name": "public_id",
+          "type": "char(26)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "bigint unsigned",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "document_id": {
+          "name": "document_id",
+          "type": "bigint unsigned",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "policy_version_id": {
+          "name": "policy_version_id",
+          "type": "bigint unsigned",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "wizard_version": {
+          "name": "wizard_version",
+          "type": "int unsigned",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "version_content_hash": {
+          "name": "version_content_hash",
+          "type": "char(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "context": {
+          "name": "context",
+          "type": "enum('onboarding','portal_enforcement')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'onboarding'"
+        },
+        "session_ended": {
+          "name": "session_ended",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "request_id": {
+          "name": "request_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "source_address_pseudonym": {
+          "name": "source_address_pseudonym",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "declined_at": {
+          "name": "declined_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "CURRENT_TIMESTAMP(3)"
+        }
+      },
+      "indexes": {
+        "cmp_pol_dec_usr_ver_wiz_uq": {
+          "name": "cmp_pol_dec_usr_ver_wiz_uq",
+          "columns": [
+            "user_id",
+            "policy_version_id",
+            "wizard_version"
+          ],
+          "isUnique": true
+        },
+        "cmp_pol_dec_time_pub_idx": {
+          "name": "cmp_pol_dec_time_pub_idx",
+          "columns": [
+            "declined_at",
+            "public_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "cmp_pol_dec_user_fk": {
+          "name": "cmp_pol_dec_user_fk",
+          "tableFrom": "policy_declines",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "cmp_pol_dec_doc_fk": {
+          "name": "cmp_pol_dec_doc_fk",
+          "tableFrom": "policy_declines",
+          "tableTo": "policy_documents",
+          "columnsFrom": [
+            "document_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "cmp_pol_dec_ver_fk": {
+          "name": "cmp_pol_dec_ver_fk",
+          "tableFrom": "policy_declines",
+          "tableTo": "policy_versions",
+          "columnsFrom": [
+            "policy_version_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "policy_declines_id": {
+          "name": "policy_declines_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "policy_declines_public_id_unique": {
+          "name": "policy_declines_public_id_unique",
+          "columns": [
+            "public_id"
+          ]
+        }
+      },
+      "checkConstraint": {}
+    },
     "policy_documents": {
       "name": "policy_documents",
       "columns": {
@@ -11232,6 +11409,14 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'customer'"
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('standard','custom_acceptance')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'standard'"
         },
         "requires_acceptance": {
           "name": "requires_acceptance",

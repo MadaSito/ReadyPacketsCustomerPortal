@@ -13,6 +13,23 @@
  *  - Slide `body` enforces safe-Markdown rules: no raw HTML, no images/embedded resources, `https:` links only.
  */
 import { z } from "zod";
+import {
+  ONBOARDING_EMBEDDED_ACTION_KEYS,
+  onboardingEmbeddedActionDraftListSchema,
+  onboardingEmbeddedActionListSchema,
+  onboardingEmbeddedActionSchema,
+  type OnboardingEmbeddedAction,
+  type OnboardingEmbeddedActionKey,
+} from "./onboardingActions.js";
+
+export {
+  ONBOARDING_EMBEDDED_ACTION_KEYS,
+  onboardingEmbeddedActionDraftListSchema,
+  onboardingEmbeddedActionListSchema,
+  onboardingEmbeddedActionSchema,
+  type OnboardingEmbeddedAction,
+  type OnboardingEmbeddedActionKey,
+};
 
 export const ONBOARDING_WIZARD_KEY = "customer_welcome" as const;
 export const ONBOARDING_MAX_STEPS = 20;
@@ -50,18 +67,8 @@ export type OnboardingDeclineAction = (typeof ONBOARDING_DECLINE_ACTIONS)[number
 export const ONBOARDING_PROGRESS_STATES = ["in_progress", "completed", "declined"] as const;
 export type OnboardingProgressState = (typeof ONBOARDING_PROGRESS_STATES)[number];
 
-export const ONBOARDING_EMBEDDED_ACTION_KEYS = [
-  "email.send_template",
-  "notification.send_in_app",
-  "dashboard.create_alert",
-  "support.create_ticket",
-  "webhook.enqueue_subscription",
-] as const;
-export type OnboardingEmbeddedActionKey = (typeof ONBOARDING_EMBEDDED_ACTION_KEYS)[number];
-
 export const ONBOARDING_STEP_KEY_PATTERN = /^[a-z][a-z0-9_-]{1,47}$/;
 export const PUBLIC_ID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const EMBEDDED_ACTION_STEP_KEY_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
 const normalizeText = (value: string): string => value.normalize("NFC").replace(/\r\n?/g, "\n");
 const draftText = (max: number) => z.string().max(max).transform(normalizeText);
@@ -139,50 +146,6 @@ export function inspectSlideBodySafety(body: string): SlideSafetyViolation[] {
   }
   return violations;
 }
-
-/* ----------------------------------------------------- embedded action shapes */
-
-export interface OnboardingEmbeddedAction {
-  stepKey: string;
-  actionKey: OnboardingEmbeddedActionKey;
-  label?: string | undefined;
-  config: Record<string, unknown>;
-}
-
-export const onboardingEmbeddedActionSchema: z.ZodType<OnboardingEmbeddedAction> = z.strictObject({
-  stepKey: z
-    .string()
-    .trim()
-    .regex(
-      EMBEDDED_ACTION_STEP_KEY_PATTERN,
-      "Action step key must be 1–32 ASCII letters, digits, underscores, or hyphens.",
-    ),
-  actionKey: z.enum(ONBOARDING_EMBEDDED_ACTION_KEYS),
-  label: z.string().trim().max(80).optional(),
-  config: z.record(z.string(), z.unknown()),
-});
-
-export const onboardingEmbeddedActionListSchema: z.ZodType<OnboardingEmbeddedAction[]> = z
-  .array(onboardingEmbeddedActionSchema)
-  .min(ONBOARDING_MIN_ACTIONS_PER_STEP, "Choose at least 1 action.")
-  .max(ONBOARDING_MAX_ACTIONS_PER_STEP, `Choose at most ${ONBOARDING_MAX_ACTIONS_PER_STEP} actions per step.`)
-  .superRefine((items, ctx) => {
-    const seen = new Set<string>();
-    items.forEach((item, index) => {
-      if (seen.has(item.stepKey)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [index, "stepKey"],
-          message: `Duplicate action step key '${item.stepKey}'.`,
-        });
-      }
-      seen.add(item.stepKey);
-    });
-  });
-
-export const onboardingEmbeddedActionDraftListSchema: z.ZodType<OnboardingEmbeddedAction[]> = z
-  .array(onboardingEmbeddedActionSchema)
-  .max(ONBOARDING_MAX_ACTIONS_PER_STEP);
 
 /* ------------------------------------------------------- strict publish steps */
 
