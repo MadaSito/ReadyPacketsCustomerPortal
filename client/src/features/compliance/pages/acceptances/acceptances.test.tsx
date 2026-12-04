@@ -19,6 +19,7 @@ import type {
   AcceptanceLogDetailView,
   AcceptanceLogFilterInput,
   AcceptanceLogItem,
+  AcceptanceLogListInput,
   CustomerPolicyAcceptanceProfileView,
   PolicyCoverageView,
   PolicyUpdateHistoryItem,
