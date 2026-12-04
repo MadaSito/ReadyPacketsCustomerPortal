@@ -147,9 +147,16 @@ describe("order folder provisioning with fake Graph", () => {
     source.phases[0]!.fileSync = [r.publicId];
     await trigger();
     const drive = graph.libraryDrive;
-    graph.intercept(({ method, path }) => {
-      if (method === "GET" && path.includes("Zeus")) live = false;
-      return undefined;
+    const participant = h.services.trash.participants().find((p) => p.module === "storage-order-folders")!;
+    const entity = { kind: "order" as const, id: 1, publicId: orderId, batchId: ulid() };
+    const actor = { kind: "system", job: "test" } as const;
+    const request = graph.request.bind(graph);
+    const hook = vi.spyOn(graph, "request").mockImplementation(async (creds, req) => {
+      if (req.method === "GET" && req.path.includes("Zeus")) {
+        live = false;
+        await testDb.db.transaction((tx) => participant.onTrashedInTx!(tx, entity, actor));
+      }
+      return request(creds, req);
     });
     const calls = graph.calls.length;
     await run();
@@ -159,10 +166,8 @@ describe("order folder provisioning with fake Graph", () => {
     await trigger("updated");
     expect(await run()).toEqual([]);
     live = true;
-    graph.clearInterceptors();
-    const participant = h.services.trash.participants().find((p) => p.module === "storage-order-folders")!;
-    const entity = { kind: "order" as const, id: 1, publicId: orderId, batchId: ulid() };
-    await testDb.db.transaction((tx) => participant.onRestoredInTx!(tx, entity, { kind: "system", job: "test" }));
+    hook.mockRestore();
+    await testDb.db.transaction((tx) => participant.onRestoredInTx!(tx, entity, actor));
     await run();
     expect(graph.findByPath(drive, [customerRoot, "SYN-ICE-QUEEN", "intake", "Docs"])?.folder).toBe(true);
     expect(await participant.purge!(entity, unfencedPurgeRunForTests(ulid()))).toEqual({ deleted: { storageOrderFolderSets: 1 } });
@@ -283,12 +288,73 @@ describe("order folder provisioning with fake Graph", () => {
     expect((await testDb.db.select().from(orders))[0]?.projectName).toBe("Ice Queen");
     expect(await ledger()).toBeUndefined();
   });
+
+  it("stages two new orders concurrently under default MySQL isolation on an empty folder ledger", async () => {
+    await routeA();
+    let planning = 0;
+    let unblock!: () => void;
+    const both = new Promise<void>((ready) => { unblock = ready; });
+    h.services.orders.getOrderFolderPlanSource = async () => {
+      if (++planning === 2) unblock();
+      await both;
+      return source;
+    };
+    const other = ulid();
+    await Promise.all([trigger(), testDb.db.transaction((tx) => change({ kind: "created", orderId: 2, orderPublicId: other }, tx))]);
+    expect(h.jobs.enqueued.map(({ payload }) => payload)).toEqual(expect.arrayContaining([{ orderPublicId: orderId }, { orderPublicId: other }]));
+    expect(await testDb.db.select().from(storageOrderFolderSets)).toHaveLength(2);
+  });
+
+  it("reconciles from the current ledger rather than a repeatable-read snapshot", async () => {
+    await routeA();
+    await trigger();
+    await run();
+    const original = (await ledger())!;
+    await testDb.db.transaction(async (tx) => {
+      expect((await tx.select().from(storageOrderFolderSets))[0]?.planHash).toBe(original.planHash);
+      await testDb.db.update(storageOrderFolderSets).set({ planHash: "0".repeat(64) });
+      await change({ kind: "updated", orderId: 1, orderPublicId: orderId }, tx);
+    });
+    expect(await ledger()).toMatchObject({ state: "pending", planHash: original.planHash });
+    expect(h.jobs.enqueued.map(({ payload }) => payload)).toEqual([{ orderPublicId: orderId }]);
+  });
+
+  it("locks order access before session revalidation during manual provisioning", async () => {
+    const steps: string[] = [];
+    const authorize = h.services.orders.assertCanReadOrder.bind(h.services.orders);
+    const current = h.services.identity.sessions.assertCurrent.bind(h.services.identity.sessions);
+    h.services.orders.assertCanReadOrder = async (principal, publicId, options) => {
+      expect(options?.forUpdate).toBe(true);
+      steps.push("order");
+      return authorize(principal, publicId, options);
+    };
+    h.services.identity.sessions.assertCurrent = async (principal, tx) => {
+      steps.push("session");
+      return current(principal, tx);
+    };
+    await expect(caller(admin).orderFolders.ensureNow(request())).resolves.toEqual({ queued: false, destinations: 0 });
+    expect(steps).toEqual(["order", "session"]);
+  });
+
+  it("does not recreate a removed configured destination root", async () => {
+    const drive = graph.libraryDrive;
+    drive.items.set("configured-root", { id: "configured-root", parentId: drive.rootId, name: "Configured Root", folder: true });
+    const r = await createEnabled("Synthetic configured root", drive.id, "Configured Root");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [r.publicId] });
+    await trigger();
+    drive.items.delete("configured-root");
+    const calls = graph.calls.length;
+    await run();
+    expect(graph.calls.slice(calls).every(({ method }) => method === "GET")).toBe(true);
+    expect(graph.findByPath(drive, ["Configured Root"])).toBeNull();
+    expect(await ledger()).toMatchObject({ state: "failed", reasonCode: "PROVIDER_FAILED" });
+  });
 });
 
-async function createEnabled(label: string, driveId = graph.libraryDrive.id) {
+async function createEnabled(label: string, driveId = graph.libraryDrive.id, rootFolderPath = "") {
   const r = await storage.connections.create(admin, { kind: "sharepoint", name: label, config: {
     tenantId: "33333333-3333-4333-8333-333333333333", clientId: "44444444-4444-4444-8444-444444444444",
-    siteUrl: graph.site.webUrl, siteId: graph.site.id, driveId, driveName: label, rootFolderPath: "",
+    siteUrl: graph.site.webUrl, siteId: graph.site.id, driveId, driveName: label, rootFolderPath,
   }, credentials: { clientSecret: graph.validSecret } });
   const tested = await storage.connections.test(admin, { publicId: r.publicId, expectedVersion: r.version });
   return storage.connections.update(admin, { publicId: r.publicId, expectedVersion: tested.version, enabled: true });

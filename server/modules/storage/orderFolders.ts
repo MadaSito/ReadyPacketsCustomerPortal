@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { and, asc, DrizzleQueryError, eq } from "drizzle-orm";
+import { and, asc, DrizzleQueryError, eq, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { roleHasCapability } from "../../../shared/capabilities.js";
 import type { ModuleDeps } from "../../container.js";
 import { forbidden, notFound } from "../../core/errors.js";
+import { ulid } from "../../core/ids.js";
 import type { AuditEventInput, ClaimedJob, JobResult, SessionPrincipal, Tx } from "../../core/types.js";
 import { type OrderFolderStateView, type StorageAdapter, StorageAdapterError } from "./contracts.js";
 import { type storageConnections, storageOrderFolderSets as folderSets } from "./schema.js";
@@ -48,9 +49,11 @@ export function createOrderFolders(
     const capability = write ? "files.manage" : "orders.read_all";
     if (principal.state !== "full" || (principal.role !== "admin" && principal.role !== "staff") ||
       !roleHasCapability(principal.role, capability)) throw forbidden("CAPABILITY_NOT_GRANTED");
+    // Order mutations take the order row before locking the actor/session. Match their lock order.
+    if (write) await services.orders.assertCanReadOrder(principal, orderPublicId, { tx, forUpdate: true });
     const live = await services.identity.sessions.assertCurrent(principal, tx);
     if (live.role !== principal.role || live.pendingSteps.length || !roleHasCapability(live.role, capability)) throw forbidden("CAPABILITY_NOT_GRANTED");
-    await services.orders.assertCanReadOrder(principal, orderPublicId, { tx });
+    if (!write) await services.orders.assertCanReadOrder(principal, orderPublicId, { tx });
   }
 
   async function stage(orderPublicId: string, tx: Tx, mode: "auto" | "restored" | "manual", correlationId?: string) {
@@ -60,22 +63,29 @@ export function createOrderFolders(
       return 0;
     }
     if (!destinations.length) return 0;
-    const entries = await tx.select().from(folderSets).where(scope(orderPublicId)).for("update");
-    const previous = new Map(entries.map((row) => [row.connectionPublicId, row]));
-    const next = destinations.flatMap(({ connection, paths, skippedInvalid }) => {
-      const current = previous.get(connection.publicId);
-      const planHash = hash(paths);
-      if (mode !== "manual" && current?.destinationVersion === connection.destinationVersion && current.planHash === planHash &&
-        !(mode === "restored" && current.reasonCode === reason.order)) return [];
-      return [{ connectionPublicId: connection.publicId, destinationVersion: connection.destinationVersion, planHash,
-        folderCount: paths.length, skippedInvalid }];
-    });
+    const now = clock.now();
+    const reservation = ulid(now.getTime());
+    const valuesByConnection = new Map(destinations.map(({ connection, paths, skippedInvalid }) => [connection.publicId, {
+      connectionPublicId: connection.publicId, destinationVersion: connection.destinationVersion, planHash: hash(paths),
+      folderCount: paths.length, skippedInvalid, state: "pending" as const, attempts: 0, reasonCode: null, finishedAt: null, updatedAt: now,
+    }]));
+    // Insert or mark using the complete unique key. A partial-key FOR UPDATE range (especially on an empty
+    // ledger) gap-locks other concurrent order creates under the caller's default REPEATABLE READ transaction.
+    // A changed row's marker is visible to this transaction even if it already established an older snapshot.
+    for (const values of valuesByConnection.values()) {
+      const changed = or(ne(folderSets.destinationVersion, values.destinationVersion), ne(folderSets.planHash, values.planHash),
+        mode === "restored" ? eq(folderSets.reasonCode, reason.order) : undefined);
+      const jobPublicId = mode === "manual" ? reservation : sql`IF(${changed}, ${reservation}, ${folderSets.jobPublicId})`;
+      await tx.insert(folderSets).values({ ...values, orderPublicId, createdAt: now, jobPublicId: reservation })
+        .onDuplicateKeyUpdate({ set: { jobPublicId } });
+    }
+    const reservedScope = and(scope(orderPublicId), eq(folderSets.jobPublicId, reservation));
+    const next = await tx.select({ id: folderSets.id, connectionPublicId: folderSets.connectionPublicId }).from(folderSets).where(reservedScope);
     if (!next.length) return 0;
     const { jobId } = await jobs.enqueue(ENSURE_ORDER_FOLDERS_JOB, { orderPublicId }, { correlationId, maxAttempts: MAX_TRIES }, tx);
-    const now = clock.now();
     for (const entry of next) {
-      const values = { ...entry, state: "pending" as const, attempts: 0, reasonCode: null, finishedAt: null, updatedAt: now, jobPublicId: jobId };
-      await tx.insert(folderSets).values({ ...values, orderPublicId, createdAt: now }).onDuplicateKeyUpdate({ set: values });
+      await tx.update(folderSets).set({ ...valuesByConnection.get(entry.connectionPublicId)!, jobPublicId: jobId })
+        .where(eq(folderSets.id, entry.id));
     }
     return next.length;
   }
@@ -148,7 +158,7 @@ export function createOrderFolders(
         catch { throw new StorageAdapterError("NOT_CONFIGURED"); }
         for (const path of paths) {
           await beforeWrite();
-          await adapter.ensureFolder(path, job.signal, beforeWrite);
+          await adapter.ensureFolder(path, job.signal, beforeWrite, { requireExistingRoot: true });
         }
       }
       await transaction(async (tx) => {
@@ -164,6 +174,8 @@ export function createOrderFolders(
       if (!(error instanceof Stop) && !(error instanceof StorageAdapterError)) throw error;
       return transaction(async (tx) => {
         await job.assertStillOwned(tx);
+        // Match the order-row → ledger lock order used by order changes, Trash and successful workers.
+        if (!await services.orders.getOrderRefByPublicId(row.orderPublicId, tx, { forUpdate: true })) return "superseded";
         const [current] = await tx.select().from(folderSets).where(ownerScope(row, job)).for("update");
         if (!current || current.state !== "pending") return "superseded";
         const now = clock.now();
@@ -243,7 +255,6 @@ export function createOrderFolders(
     ensureNow(principal: SessionPrincipal, { orderPublicId }: z.infer<typeof orderFolderInput>, correlationId: string) {
       return transaction(async (tx) => {
         await authorize(principal, orderPublicId, tx, true);
-        if (!await services.orders.getOrderRefByPublicId(orderPublicId, tx, { forUpdate: true })) throw notFound("ORDER_NOT_FOUND");
         const destinations = await stage(orderPublicId, tx, "manual", correlationId);
         const event: AuditEventInput = { eventName: "storage.order_folders.requested", category: "integration", action: "ensure_folders",
           outcome: "completed", correlationId, resource: { type: "order", publicId: orderPublicId },

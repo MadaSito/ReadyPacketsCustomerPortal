@@ -65,7 +65,8 @@ export interface StorageAdapter {
   test(signal?: AbortSignal): Promise<StorageTestResult>;
   testWrite?(beforeWrite: () => Promise<void>, signal: AbortSignal): Promise<StorageTestResult>;
   inspectExact?(path: readonly string[], name: string, signal: AbortSignal): Promise<"missing" | "present">;
-  ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>): Promise<void>;
+  ensureFolder(path: readonly string[], signal?: AbortSignal, beforeWrite?: () => Promise<void>,
+    options?: { requireExistingRoot?: boolean }): Promise<void>;
   put(input: StoragePutInput): Promise<StoragePutResult>;
   /**
    * Explicit removal only, including a permanent Trash purge. Availability errors may be raised only
