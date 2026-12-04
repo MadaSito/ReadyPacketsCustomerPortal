@@ -206,6 +206,8 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Existing orders.** They are not processed all at once. Use **Create folders now** on an order to create its folders sooner. See [Order folders in Microsoft 365](../guides/ADMIN_GUIDE.md#order-folders-in-microsoft-365).
   - **Phase folders.** New copies of order files go to their phase folder instead of `unphased` when the status belongs to a phase. Files already copied stay where they are. Nothing in Microsoft 365 is moved, renamed or deleted.
   - **Workflow designer.** A workflow whose storage folder plus phase folder is deeper than 8 levels now shows a problem at **Storage folder**. Orders already bound to such a version still sync, and folders over the limit are skipped and counted.
+- **Check your storage folders.** If a workflow's **Default storage folder** or a slot's **Storage folder** has no `{order_ref}` segment, its orders share folders. The designer now warns about this (`WORKFLOW_FOLDER_SHARED`). Keep `{order_ref}` as its own folder level, for example `customers/{customer_ref}/orders/{order_ref}/{phase}`, and publish a new version.
+- **Root folder.** Each SharePoint or OneDrive connection's root folder must exist. It is never created for you. If it is missing, folder creation shows `PROVIDER_FAILED`, while ordinary file copies are not affected.
 - **Go-live checklist.** If you use SharePoint or OneDrive, run the `FLD` rows in [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md).
 
 Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.

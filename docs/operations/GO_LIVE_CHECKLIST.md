@@ -290,6 +290,7 @@ Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Exclu
 | FLD-09 | Important | On an isolated copy: disable the destination connection (or remove its Graph egress preset), then choose **Create folders now**. | The section shows **Blocked** or **Could not create** with a plain-language reason; one alert appears on `/admin/alerts` (source `file_sync`). After you re-enable it and choose **Create folders now**, the state is **Folders ready** and the alert clears. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FLD-10 | Important | Signed in as staff without `files.manage`, open the order's **Folders in Microsoft 365**. | The section is visible; **Create folders now** is not offered or is refused. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FLD-11 | Important | Keyboard only, and at 390 px: reach **Folders in Microsoft 365** and **Create folders now**. | The state is given in words, not colour alone; the result is announced; no sideways scrolling. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FLD-12 | Important | In a workflow draft, set **Default storage folder** to `customers/{customer_ref}/{phase}` (no `{order_ref}`), then restore `customers/{customer_ref}/orders/{order_ref}/{phase}` before leaving the draft. | With the first value the designer warns "Orders on this workflow will share folders because the path has no {order_ref}…"; with `{order_ref}` the warning is gone. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
 ## Mail
 

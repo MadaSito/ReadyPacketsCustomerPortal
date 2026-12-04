@@ -10,7 +10,7 @@ procedure.
 Requested by the owner on 2026-12-04 (prompt 41). See the [session log](docs/session-logs/2026-12-04-session-01.md) and the [contract](docs/engineering/INCREMENT_11_CONTRACT.md).
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final names, reason codes and commits; verification wording is left for the lead. -->
 - **Database migration** `0011_increment_11`, (at `744eb1c`), additive only: one `CREATE TABLE`, adding the ledger `storage_order_folder_sets` with a unique key on order and connection. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-11-and-migration-0011).
-- **PR and merge commit:** (filled at merge).
+- **PR and merge commit:** (filled at merge). Code final at `66fd22e`.
 - **Verification:** PENDING-LEAD, to be written by the lead. Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
 
 ### Added
@@ -23,6 +23,9 @@ Requested by the owner on 2026-12-04 (prompt 41). See the [session log](docs/ses
 - **Folders in Microsoft 365 on the order page** (D4). This section of the order's file sync tab shows each destination's state and the reason in plain words.
   - **Create folders now.** The button creates the folders again, which also restores a folder someone deleted. It needs `files.manage` and is rate limited.
 - **Alerts and audit.** A lasting failure raises one alert (source `file_sync`) that clears on success. The audit events `storage.order_folders.attempted`, `completed`, `failed` and `requested` (category `integration`) hold only IDs, counts and reason codes.
+- **Shared folder warning.** A storage folder or slot folder without `{order_ref}` shows `WORKFLOW_FOLDER_SHARED`: "Orders on this workflow will share folders because the path has no {order_ref}. Add {order_ref} to keep each order in its own folder." (e8a3361).
+- **Missing root folder.** The connection's root folder is never created. If it is missing, the destination shows failed (`PROVIDER_FAILED`) with an alert, and file copies are unaffected (6480e17, 6554ff8).
+- **No automatic retry after a lasting failure.** An unchanged order waits for **Create folders now**.
 - **Designer check.** A workflow whose storage folder plus its longest phase folder is deeper than 8 levels shows `WORKFLOW_FOLDER_INVALID` at **Storage folder**.
 
 ### Changed

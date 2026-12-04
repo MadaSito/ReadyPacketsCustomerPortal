@@ -650,6 +650,7 @@ The folder names come from the workflow version the order is bound to. Changing 
 - A path has at most 8 folder levels.
 - At most 80 folders are created per order and destination, counted below the connection's root folder. Every level counts, so `intake/Docs` is two folders. A parent shared by several phases counts once, and names that differ only in upper or lower case count as one.
 - A folder that breaks a limit, or has a name that is not allowed, is skipped and counted on the order page. The other folders are still created.
+- **Keep `{order_ref}` in the path.** If a workflow's **Default storage folder**, or a slot's **Storage folder**, has no `{order_ref}` segment, every order on that workflow shares the same folders. The designer warns: "Orders on this workflow will share folders because the path has no {order_ref}. Add {order_ref} to keep each order in its own folder." (`WORKFLOW_FOLDER_SHARED`). A safe pattern is `customers/{customer_ref}/orders/{order_ref}/{phase}`, with `{order_ref}` as its own folder level.
 - In the workflow designer, a workflow with phases whose **Default storage folder** plus its longest phase folder is deeper than 8 levels shows a problem at **Storage folder**. Fix it before publishing. For example: "Default storage folder: with the Document folder of phase “Intake” in place of {phase}, the path has 9 parts; use at most 8. Shorten the default storage folder or that phase folder."
 
 **Hints in the designer.** The phase editor says "The Document and Audio folders are created for each order as soon as the order is saved, if they do not exist yet. They are never deleted." The workflow's **Storage folder** says "{phase} becomes the phase's folder: for workflows whose phases have their own folders, the phase's Document or Audio folder; otherwise the phase name. Missing folders are created when an order is saved." In both cases this applies only when the order has a Microsoft 365 destination, and the folders appear a few moments later.
@@ -695,6 +696,8 @@ You need `orders.read_all` to see the section.
 
 - **Folder creation never blocks a file.** A file copy still creates its own folders when it runs.
 - **Temporary errors** are retried automatically, up to 5 times, waiting as long as Microsoft asks (up to 24 hours).
+- **After a lasting failure, nothing retries by itself** while the order stays the same. Fix the cause, then choose **Create folders now**. A later change to the order also queues a new attempt.
+- **The connection's root folder must exist.** Folders are created only inside the root folder configured on the connection, and the root itself is never created. If someone deleted it in SharePoint, the destination shows **Could not create** (`PROVIDER_FAILED`) and an alert is raised. Ordinary file copies are not affected. Recreate the root folder, or correct it on **Storage connections**, then choose **Create folders now**.
 - **Lasting errors** set the state to failed or blocked with a reason code, and raise one alert on `/admin/alerts` (source `file_sync`): "Microsoft 365 order folders could not be created". The alert clears when the folders are created.
 - **Audit centre.** Each attempt is recorded under the category **integration** as `storage.order_folders.attempted`, `completed` or `failed`. A request from the button is recorded as `storage.order_folders.requested`. These entries hold only IDs, counts and reason codes.
 
@@ -709,7 +712,7 @@ You need `orders.read_all` to see the section.
 | `PLAN_CHANGED` | The order or its destination changed while the folders were being created. | Usually nothing: a new attempt is queued for the new folders. If it stays, choose **Create folders now**. |
 | `INVALID_FOLDER_PLAN` | No folder in the plan could be used, because they are too deep or have names that are not allowed. | Fix **Default storage folder** or the phase's **Document folder** and **Audio folder** in the workflow designer, and publish a new version. Existing orders keep their version. |
 | `PROVIDER_RETRY` | Microsoft 365 was busy or could not be reached, and another try is waiting. | Wait. Retries are automatic. |
-| `PROVIDER_FAILED` | Microsoft 365 refused, or the retries ran out. | Check the connection's read test and write check, and the **Graph** egress presets, then choose **Create folders now**. |
+| `PROVIDER_FAILED` | Microsoft 365 refused, the retries ran out, or the connection's root folder no longer exists. | Check that the root folder exists, run the connection's read test and write check, and check the **Graph** egress presets. Then choose **Create folders now**. It is not retried by itself. |
 
 This feature was tested against a local stand-in for Microsoft Graph only. It has not been verified against a real Microsoft 365 tenant.
 
