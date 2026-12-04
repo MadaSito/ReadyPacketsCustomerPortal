@@ -16,7 +16,7 @@
  *  - Fencing (G-02): the caller's `beforeSend` is passed to the client, which runs it after token acquisition and
  *    egress resolution, directly before each send; its error propagates unchanged.
  */
-import { type GraphCredentials, type GraphHttpPort, type GraphRequest, type GraphResponse, GraphTransportError } from "./graphDrivePort.js";
+import { type GraphCredentials, type GraphHttpPort, type GraphRequest, type GraphResponse, GraphTransportError, isGraphPathLengthCode } from "./graphDrivePort.js";
 
 /** Structural view of the published GraphClient (integrations API.md §1.2). */
 export interface PublishedGraphClient {
@@ -102,6 +102,7 @@ interface GraphApiErrorLike {
   requestSent?: unknown;
   reason?: unknown;
   code?: unknown;
+  graphCode?: unknown;
 }
 
 /**
@@ -120,7 +121,8 @@ export function mapGraphError(error: unknown): GraphResponse {
   if (tag.includes("TIMEOUT")) throw new GraphTransportError("TIMEOUT", true);
   if (typeof e.status === "number" && Number.isInteger(e.status) && e.status >= 100 && e.status <= 599) {
     return { status: e.status, headers: typeof e.retryAfterSeconds === "number" ?
-      { "retry-after": String(e.retryAfterSeconds) } : {}, body: null };
+      { "retry-after": String(e.retryAfterSeconds) } : {}, body: null,
+    ...(e.status === 414 || (e.status === 400 && isGraphPathLengthCode(e.graphCode)) ? { classification: "PATH_TOO_LONG" as const } : {}) };
   }
   if (tag.includes("TOKEN") || tag.includes("AUTH")) throw new GraphTransportError("AUTH_FAILED", false);
   throw new GraphTransportError("NETWORK", e.retryable !== false);

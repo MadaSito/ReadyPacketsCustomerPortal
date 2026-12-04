@@ -29,6 +29,10 @@ export const saveOrderFolderTemplateInput = z.strictObject({
   expectedVersion: z.number().int().min(0).max(0xffffffff),
   folders: z.unknown(),
   extraConnectionPublicIds: z.array(storagePublicId).max(MAX_EXTRAS),
+  expectedExtraDestinationVersions: z.array(z.strictObject({
+    connectionPublicId: storagePublicId,
+    destinationVersion: z.number().int().min(1).max(0xffffffff),
+  })).max(MAX_EXTRAS).default([]),
 });
 
 export async function currentOrderFolderTemplate(tx: DbOrTx) {
@@ -58,6 +62,7 @@ export function isFolderDuplicateKey(error: unknown) {
 
 const changed = () => conflict("ORDER_FOLDER_TEMPLATE_CHANGED", "The default folders changed. Reload them and try again.");
 const invalidDestination = () => validation("ORDER_FOLDER_TEMPLATE_DESTINATION_INVALID", "Select an enabled Microsoft 365 connection for order folders.");
+const destinationChanged = () => conflict("ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED", "An order folder destination changed. Reload and review it before approving.");
 const issueCodes = new Set<string>(ORDER_FOLDER_TEMPLATE_ISSUES);
 function checkedTemplate(folders: unknown) {
   const template = orderFolderTemplateSchema.safeParse({ folders });
@@ -95,6 +100,7 @@ export function createOrderFolderTemplate(deps: ModuleDeps, eligibleOrderFiles: 
           const eligible = eligibleOrderFiles(connection, receiptConflict);
           const approvedVersion = approved.get(connection.publicId);
           return [{ publicId: connection.publicId, name: connection.name, kind: connection.kind,
+            destinationVersion: connection.destinationVersion,
             enabled: connection.enabled, usedFor, selectable: eligible && !assignment,
             needsReapproval: approvedVersion !== undefined && (!eligible || approvedVersion !== connection.destinationVersion) }];
         });
@@ -106,7 +112,12 @@ export function createOrderFolderTemplate(deps: ModuleDeps, eligibleOrderFiles: 
       return db.transaction(async (tx) => {
         await assertCurrentStorageAdmin(deps, principal, tx);
         const template = checkedTemplate(input.folders);
-        if (new Set(input.extraConnectionPublicIds).size !== input.extraConnectionPublicIds.length) throw invalidDestination();
+        const expected = new Map(input.expectedExtraDestinationVersions.map((row) => [row.connectionPublicId, row.destinationVersion]));
+        if (new Set(input.extraConnectionPublicIds).size !== input.extraConnectionPublicIds.length ||
+            expected.size !== input.expectedExtraDestinationVersions.length || expected.size !== input.extraConnectionPublicIds.length ||
+            input.extraConnectionPublicIds.some((id) => !expected.has(id))) {
+          throw invalidDestination();
+        }
         const current = await currentOrderFolderTemplate(tx);
         if ((current?.version ?? 0) !== input.expectedVersion) throw changed();
         const rows = input.extraConnectionPublicIds.length
@@ -114,8 +125,9 @@ export function createOrderFolderTemplate(deps: ModuleDeps, eligibleOrderFiles: 
             .from(storageConnections).where(inArray(storageConnections.publicId, input.extraConnectionPublicIds))
             .orderBy(asc(storageConnections.publicId)).for("share")
           : [];
-        if (rows.length !== input.extraConnectionPublicIds.length ||
-            rows.some(({ connection, receiptConflict }) => !isMicrosoft(connection) || !eligibleOrderFiles(connection, receiptConflict))) {
+        if (rows.length !== input.extraConnectionPublicIds.length) throw invalidDestination();
+        if (rows.some(({ connection }) => expected.get(connection.publicId) !== connection.destinationVersion)) throw destinationChanged();
+        if (rows.some(({ connection, receiptConflict }) => !isMicrosoft(connection) || !eligibleOrderFiles(connection, receiptConflict))) {
           throw invalidDestination();
         }
         const extraDestinations = rows.map(({ connection }) =>

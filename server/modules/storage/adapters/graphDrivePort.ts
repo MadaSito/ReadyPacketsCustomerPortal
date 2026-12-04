@@ -45,7 +45,13 @@ export interface GraphResponse {
   headers: Record<string, string>;
   /** Parsed JSON (bounded) or null for empty bodies. */
   body: unknown;
+  /** Fixed classification of an allowlisted provider error; never carries provider content. */
+  classification?: "PATH_TOO_LONG";
 }
+
+const PATH_ERROR_CODES = new Set(["nametoolong", "pathtoolong", "maxpathlengthexceeded", "invalidpathlength"]);
+export const isGraphPathLengthCode = (code: unknown) =>
+  typeof code === "string" && PATH_ERROR_CODES.has(code.toLowerCase());
 
 export type GraphTransportCode = "EGRESS_DENIED" | "AUTH_FAILED" | "TIMEOUT" | "NETWORK" | "RESPONSE_TOO_LARGE" | "ABORTED";
 

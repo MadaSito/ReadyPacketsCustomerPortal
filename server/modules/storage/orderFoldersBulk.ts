@@ -116,9 +116,7 @@ export function createBulkOrderFolders(deps: ModuleDeps,
         const result = await transaction(async (tx) => {
           // All order work takes the order row first, including re-checking its pinned scope. No run lock waits on it.
           const order = await services.orders.getOrderRefByPublicId(candidate.publicId, tx, { forUpdate: true });
-          const eligible = order?.id === candidate.id && (await services.orders.listOrderIdsForFolders({
-            afterId: candidate.id - 1, throughId: candidate.id, limit: 1, scope: snapshot.scope,
-          }, tx)).some((row) => row.id === candidate.id && row.publicId === candidate.publicId);
+          const eligible = order?.id === candidate.id && await services.orders.orderMatchesFolderScope(order, snapshot.scope, tx);
           const run = await owned(tx, runPublicId, job);
           if (!run) return noOwner;
           if (candidate.id <= run.cursorOrderId || candidate.id > run.upperOrderId) return undefined;

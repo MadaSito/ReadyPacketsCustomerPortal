@@ -25,7 +25,7 @@ import { z } from "zod";
 import { orderFolderNameKey } from "../../../../shared/orderFolderTemplate.js";
 import { verifyRemoval, type StorageAdapter, type StorageAdapterDefinition, type StoragePutInput, type StoragePutResult, type StorageTestResult } from "../contracts.js";
 import { StorageAdapterError, fromStatus, toAdapterError } from "./graphDriveErrors.js";
-import type { GraphCredentials, GraphHttpPort, GraphResponse } from "./graphDrivePort.js";
+import { type GraphCredentials, type GraphHttpPort, type GraphResponse, isGraphPathLengthCode } from "./graphDrivePort.js";
 import { QuickXorHash } from "./graphDriveQuickXor.js";
 import {
   checkUploadUrl,
@@ -90,13 +90,12 @@ const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "ob
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 && v.length <= 2048 ? v : null);
 const ordinaryFolder = (item: Record<string, unknown> | null) =>
   item?.folder !== null && typeof item?.folder === "object" && !Array.isArray(item.folder) && !item.remoteItem && !item.file && !item.package;
-const PATH_ERROR_CODES = new Set(["nametoolong", "pathtoolong", "maxpathlengthexceeded", "invalidpathlength"]);
 
 function expectOk(res: GraphResponse, ...ok: number[]): Record<string, unknown> {
   if (!ok.includes(res.status)) {
     const error = asRecord(asRecord(res.body).error);
-    if (res.status === 414 || (res.status === 400 && [error.code, asRecord(error.innerError).code]
-      .some((value) => typeof value === "string" && PATH_ERROR_CODES.has(value.toLowerCase())))) {
+    if (res.classification === "PATH_TOO_LONG" || res.status === 414 ||
+        (res.status === 400 && [error.code, asRecord(error.innerError).code].some(isGraphPathLengthCode))) {
       throw new StorageAdapterError("PATH_TOO_LONG");
     }
     throw fromStatus(res.status, res.headers["retry-after"]);
@@ -160,11 +159,35 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
     }
   };
 
-  const itemByPath = async (segments: readonly string[], signal?: AbortSignal): Promise<Record<string, unknown> | null> => {
+  const itemByPath = async (segments: readonly string[], signal?: AbortSignal, includeParent = false): Promise<Record<string, unknown> | null> => {
     const path = segments.length === 0 ? `${drive}/root` : `${drive}/root:/${encodeDrivePath(segments)}:`;
-    const res = await call({ method: "GET", path, query: { $select: "id,name,size,folder,file,remoteItem,package" }, signal });
+    const res = await call({ method: "GET", path, query: { $select: `id,name,size,folder,file,remoteItem,package${includeParent ? ",parentReference" : ""}` }, signal });
     if (res.status === 404) return null;
     return expectOk(res, 200);
+  };
+
+  /** Graph returns the item's parent's drive-root-relative path (percent-encoded). */
+  const parentIs = (item: Record<string, unknown>, expectedPath: readonly string[], expectedId?: string) => {
+    const parent = asRecord(item.parentReference);
+    if (parent.driveId !== config.driveId || (expectedId !== undefined && parent.id !== expectedId)) return false;
+    const path = str(parent.path);
+    const match = path && /^\/(?:drive|drives\/([^/]+))\/root:(?:\/(.*))?$/u.exec(path);
+    if (!match) return false;
+    try {
+      if (match[1] && decodeURIComponent(match[1]) !== config.driveId) return false;
+      const actual = match[2] ? match[2].split("/").map(decodeURIComponent) : [];
+      return actual.length === expectedPath.length && actual.every((segment, i) =>
+        orderFolderNameKey(segment) === orderFolderNameKey(expectedPath[i]!));
+    } catch {
+      return false;
+    }
+  };
+  const checkedFolderAt = (item: Record<string, unknown>, path: readonly string[], parentId?: string) => {
+    if (!ordinaryFolder(item)) return false;
+    if (path.length === 0) return true;
+    const name = str(item.name);
+    return name !== null && orderFolderNameKey(name) === orderFolderNameKey(path.at(-1)!) &&
+      parentIs(item, path.slice(0, -1), parentId);
   };
 
   /** Returns the folder item id at root + segments (creating missing folders) and the REAL segment names. */
@@ -194,31 +217,43 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
         continue;
       }
       const lookup = [...real, full[i]!];
-      const existing = await itemByPath(lookup, signal);
+      const guarded = requireExistingRoot && cacheLookups;
+      const existing = await itemByPath(lookup, signal, guarded);
       let folder: Record<string, unknown>;
+      const expectedParentId = parentId;
+      const atExpectedLocation = (item: Record<string, unknown>) =>
+        guarded ? checkedFolderAt(item, lookup, expectedParentId) : ordinaryFolder(item);
       if (existing) {
-        if (!ordinaryFolder(existing)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
+        if (!atExpectedLocation(existing)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
         folder = existing;
       } else {
         if (requireExistingRoot && i < root.length) throw new StorageAdapterError("DESTINATION_NOT_FOUND");
         await beforeWrite?.();
+        const verifyBeforeSend = guarded ? async () => {
+          await beforeWrite?.();
+          // A stable DriveItem id survives moves. Re-resolve the parent at the exact approved path at send
+          // time, rather than trusting a parent id observed earlier in this attempt.
+          const currentParent = await itemByPath(real, signal, true);
+          if (!currentParent || str(currentParent.id) !== expectedParentId || !checkedFolderAt(currentParent, real)) {
+            throw new StorageAdapterError("DESTINATION_CONFLICT", false);
+          }
+        } : beforeWrite;
         const res = await call({
           method: "POST",
           path: `${drive}/items/${encodeURIComponent(parentId)}/children`,
           body: { name: full[i], folder: {}, "@microsoft.graph.conflictBehavior": "fail" },
           signal,
-          ...(beforeWrite ? { beforeSend: beforeWrite } : {}),
+          ...(verifyBeforeSend ? { beforeSend: verifyBeforeSend } : {}),
         });
         if (res.status === 409) {
-          if (cacheLookups) throw new StorageAdapterError("PROVIDER_UNAVAILABLE", true);
           // A concurrent worker created it first: reuse it. Not visible yet → retry later, never duplicate.
-          const raced = await itemByPath(lookup, signal);
+          const raced = await itemByPath(lookup, signal, guarded);
           if (!raced) throw new StorageAdapterError("PROVIDER_UNAVAILABLE", true);
-          if (!ordinaryFolder(raced)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
+          if (!atExpectedLocation(raced)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
           folder = raced;
         } else {
           folder = expectOk(res, 200, 201);
-          if (!ordinaryFolder(folder)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
+          if (!atExpectedLocation(folder)) throw new StorageAdapterError("DESTINATION_CONFLICT", false);
         }
       }
       const id = str(folder.id);

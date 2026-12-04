@@ -235,6 +235,10 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     const keyOf = (path: readonly string[]) => path.map(orderFolderNameKey).join("/");
     const legacyKeyOf = (path: readonly string[]) => path.join("/").toLowerCase();
     const shallowFirst = (a: string[], b: string[]) => a.length - b.length || a.join("/").localeCompare(b.join("/"));
+    const configRootOf = (connection: OrderFolderDestination["connection"]) => {
+      const path = connection.config.rootFolderPath;
+      return typeof path === "string" ? splitRootFolderPath(path) ?? [] : [];
+    };
     function collect(plan: OrderFolderPlan, withTemplate: boolean) {
       const destinations = new Map<string, OrderFolderDestination>();
       const add = (connection: OrderFolderDestination["connection"], route: OrderFolderDestination["route"],
@@ -242,10 +246,12 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
         const current = destinations.get(connection.publicId) ?? { connection, route, templateBase, paths: [], skippedInvalid: 0 };
         const pathKey = current.route === "order_folders" ? keyOf : legacyKeyOf;
         const known = new Set(current.paths.map(pathKey));
+        const configRoot = route === "order_folders" ? configRootOf(connection) : [];
         current.skippedInvalid += skipped;
         for (const path of paths) {
           if (!isResolvedOrderFileFolder(path) || (route === "order_folders" &&
             (!extraRoot || extraRoot.length > path.length || orderFolderNameKey(path[0]!) === "forms" ||
+              [...configRoot, ...path].join("/").length > 320 ||
               extraRoot.some((segment, i) => segment !== path[i])))) {
             current.skippedInvalid += 1;
             continue;
@@ -280,8 +286,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       const lookupPrefixes = new Set<string>();
       const old = [...(legacy.get(item.connection.publicId)?.paths ?? [])].sort(shallowFirst);
       const seen = new Set(old.map(keyOf));
-      const configured = item.connection.config.rootFolderPath;
-      const configRoot = typeof configured === "string" ? splitRootFolderPath(configured) ?? [] : [];
+      const configRoot = configRootOf(item.connection);
       const prefixesOf = (path: string[], key: (parts: string[]) => string) => path.map((_, i) => key(path.slice(0, i + 1)));
       const paths = old.filter((path) => {
         const fresh = prefixesOf(path, oldPrefixKey).filter((prefix) => !oldPrefixes.has(prefix));

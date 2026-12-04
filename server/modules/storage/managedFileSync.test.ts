@@ -112,8 +112,10 @@ describe("order folder provisioning with fake Graph", () => {
       registerChangeListener: (listener: OrderChangeListener) => { change = listener; },
       getOrderRefByPublicId: async (publicId: string) => {
         const order = liveOrders.find((row) => row.publicId === publicId && row.live);
-        return live && order ? { id: order.id, publicId, ownerUserId: 42, reference: order.ref, name: "Ice Queen" } : null;
+        return live && order ? { id: order.id, publicId, ownerUserId: 42, reference: order.ref, name: "Ice Queen",
+          workflowVersionId: 1, statusKey: order.open ? "open" : "closed" } : null;
       },
+      orderMatchesFolderScope: async (order: { statusKey: string }, scope: "open" | "all") => scope === "all" || order.statusKey === "open",
       listOrderIdsForFolders: async ({ afterId, throughId = Infinity, limit, scope }: {
         afterId: number; throughId?: number; limit: number; scope: "open" | "all";
       }) => liveOrders.filter((row) => row.live && row.id > afterId && row.id <= throughId && (scope === "all" || row.open)).slice(0, limit),
@@ -138,8 +140,15 @@ describe("order folder provisioning with fake Graph", () => {
   };
   const anchor = () => { source.template = "customers/{customer_ref}/orders/{order_ref}/{phase}"; };
   const folders = (label: string) => [{ name: label, children: [{ name: "Notes", children: [] }] }];
-  const save = (expectedVersion: number, names: OrderFolderTemplateNode[] = folders("Stage One"), extraConnectionPublicIds: string[] = []) =>
-    caller(admin).orderFolderTemplate.save({ expectedVersion, folders: names, extraConnectionPublicIds });
+  const save = async (expectedVersion: number, names: OrderFolderTemplateNode[] = folders("Stage One"), extraConnectionPublicIds: string[] = []) => {
+    const api = caller(admin).orderFolderTemplate;
+    const connections = extraConnectionPublicIds.length ? (await api.get()).connections : [];
+    return api.save({ expectedVersion, folders: names, extraConnectionPublicIds,
+      expectedExtraDestinationVersions: extraConnectionPublicIds.map((connectionPublicId) => ({
+        connectionPublicId, destinationVersion: connections.find(({ publicId }) => publicId === connectionPublicId)!.destinationVersion,
+      })),
+    });
+  };
   const newOrder = (open = true) => {
     const id = liveOrders.length + 1;
     const row = { id, publicId: ulid(), ref: `SYN-ORDER-${id}`, live: true, open };
@@ -221,8 +230,10 @@ describe("order folder provisioning with fake Graph", () => {
       expect(graph.findByPath(drive, [...root, "Stage One", "Notes"])?.folder).toBe(true);
       const byDrive = graph.calls.slice(calls).filter(({ path }) => path.includes(encodeURIComponent(drive.id)));
       const lookups = byDrive.filter(({ method, path }) => method === "GET" && path.includes("/root"));
-      expect(new Set(lookups.map(({ path }) => path)).size).toBe(lookups.length);
-      expect(byDrive.filter(({ method }) => method === "POST")).toHaveLength(root.length + 5);
+      const creates = root.length + 5;
+      expect(new Set(lookups.map(({ path }) => path)).size).toBe(creates + 1);
+      expect(lookups).toHaveLength(2 * creates + 1); // a cached target lookup plus a live parent check for each write
+      expect(byDrive.filter(({ method }) => method === "POST")).toHaveLength(creates);
     }
     const views = await caller(admin).orderFolders.forOrder(request());
     expect(views.items.map((row) => row.route).sort()).toEqual(["order_files", "order_folders", "phase_files"]);
@@ -255,6 +266,33 @@ describe("order folder provisioning with fake Graph", () => {
     await expect(stale.orderFolders.bulkCancel({ runPublicId: started.run!.publicId })).resolves.toEqual({ canceled: true });
   });
 
+  it("refuses a stale destination generation after a retarget, and reapproves only the reviewed generation", async () => {
+    const r = await createEnabled("Extra Library");
+    const api = caller(admin).orderFolderTemplate;
+    const old = (await api.get()).connections.find(({ publicId }) => publicId === r.publicId)!;
+    const input = {
+      expectedVersion: 0, folders: folders("Stage One"), extraConnectionPublicIds: [r.publicId],
+      expectedExtraDestinationVersions: [{ connectionPublicId: r.publicId, destinationVersion: old.destinationVersion }],
+    };
+    expect(await api.save(input)).toEqual({ version: 1, changed: true });
+    const drive = graph.libraryDrive;
+    drive.items.set("moved-root", { id: "moved-root", name: "New Root", parentId: drive.rootId, folder: true });
+    const retargeted = await storage.connections.update(admin, {
+      publicId: r.publicId, expectedVersion: r.version, config: { ...r.config, rootFolderPath: "New Root" },
+      credentials: { clientSecret: graph.validSecret },
+    });
+    const tested = await storage.connections.test(admin, { publicId: r.publicId, expectedVersion: retargeted.version });
+    await storage.connections.update(admin, { publicId: r.publicId, expectedVersion: tested.version, enabled: true });
+    await expect(api.save({ ...input, expectedVersion: 1 })).rejects.toMatchObject({
+      code: "CONFLICT", cause: { reasonCode: "ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED" },
+    });
+    const current = await api.get();
+    expect(current).toMatchObject({ version: 1, connections: [{ publicId: r.publicId, needsReapproval: true }] });
+    expect(current.connections[0]!.destinationVersion).toBeGreaterThan(old.destinationVersion);
+    expect(await save(1, folders("Stage One"), [r.publicId])).toEqual({ version: 2, changed: true });
+    expect(await save(2, folders("Stage One"), [r.publicId])).toEqual({ version: 2, changed: false });
+  });
+
   it.each([false, true])("rechecks a revoked extra approval before Graph (overlapping route B: %s)", async (overlap) => {
     anchor();
     const r = overlap ? await approve() : await createEnabled("Extra Library");
@@ -282,6 +320,31 @@ describe("order folder provisioning with fake Graph", () => {
     expect(graph.calls.slice(calls).every(({ method }) => method === "GET")).toBe(true);
     expect(await ledger()).toMatchObject({ state: "failed", reasonCode: kind === "too long" ? "PROVIDER_PATH_TOO_LONG" : "PROVIDER_FAILED" });
     expect(JSON.stringify([await ledger(), h.audit.events, emit.mock.calls.map(([event]) => event)])).not.toContain("Stage One");
+  });
+
+  it("does not create under a cached parent moved outside the configured root", async () => {
+    source.template = "{order_ref}/{phase}";
+    const drive = graph.libraryDrive;
+    drive.items.set("configured", { id: "configured", name: "Configured", parentId: drive.rootId, folder: true });
+    drive.items.set("outside", { id: "outside", name: "Outside", parentId: drive.rootId, folder: true });
+    const r = await createEnabled("Existing root", drive.id, "Configured");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [r.publicId] });
+    await trigger();
+    const request = graph.request.bind(graph);
+    const move = vi.spyOn(graph, "request").mockImplementation(async (creds, req) => {
+      const result = await request(creds, req);
+      if (req.method === "GET" && req.path.endsWith("/root:/Configured/SYN-ICE-QUEEN/intake/Docs:")) {
+        expect(result.status).toBe(404);
+        const intake = graph.findByPath(drive, ["Configured", "SYN-ICE-QUEEN", "intake"])!;
+        intake.parentId = "outside";
+      }
+      return result;
+    });
+    await run();
+    move.mockRestore();
+    expect(graph.findByPath(drive, ["Outside", "intake", "Audio"])?.folder).toBe(true);
+    expect(graph.findByPath(drive, ["Outside", "intake", "Docs"])).toBeNull();
+    expect(await ledger()).toMatchObject({ state: "failed", reasonCode: "PROVIDER_FAILED" });
   });
 
   it("stages only out-of-date live orders within the starting scope and watermark, with a durable pace", async () => {
@@ -408,6 +471,30 @@ describe("order folder provisioning with fake Graph", () => {
     const root = [configuredRoot, "customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN", a, b];
     expect(graph.findByPath(drive, root)?.folder).toBe(true);
     expect(graph.findByPath(drive, [...root, c])).toBeNull();
+  });
+
+  it("drops long workflow paths on an extra library without changing the existing order-file plan", async () => {
+    anchor();
+    const configuredRoot = "R".repeat(90);
+    const extra = anotherDrive("Extra Library");
+    extra.items.set("configured", { id: "configured", name: configuredRoot, parentId: extra.rootId, folder: true });
+    const r = await createEnabled("Extra Library", extra.id, configuredRoot);
+    const documentPath = ["A".repeat(78), "B".repeat(78), "C".repeat(78)];
+    source.phases[0]!.folders = { documents: documentPath.join("/"), audio: "Audio" };
+    await routeA();
+    await trigger();
+    await run();
+    const original = await ledger();
+    await save(0, [], [r.publicId]);
+    await trigger("updated");
+    await run();
+    const aRoot = ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN"];
+    expect(await ledger()).toEqual(original);
+    expect(graph.findByPath(graph.libraryDrive, [...aRoot, ...documentPath])?.folder).toBe(true);
+    expect(graph.findByPath(extra, [configuredRoot, ...aRoot, "Audio"])?.folder).toBe(true);
+    expect(graph.findByPath(extra, [configuredRoot, ...aRoot, ...documentPath])).toBeNull();
+    expect((await caller(admin).orderFolders.forOrder(request())).items.find((row) => row.route === "order_folders"))
+      .toMatchObject({ skippedInvalid: 1 });
   });
 
   it("provisions initial folders, reuses casing, and skips the same plan until the version changes", async () => {

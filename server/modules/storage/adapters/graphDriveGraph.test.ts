@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { type PublishedGraphClient, createGraphDrivePort, mapGraphError } from "./graphDriveGraph.js";
 import { createGraphClientFromResolver } from "../../integrations/graph/client.js";
 import { GraphApiError } from "../../integrations/graph/types.js";
+import { createGraphDriveAdapter } from "./graphDrive.js";
 
 // Structural stub tests first; then the real integrations client (7668b53) over a LOCAL fake egress + token cache.
 function stub(onRequest: (i: unknown) => unknown, onChunk: (i: unknown) => unknown = () => ({ status: 202, headers: {}, rawBody: Buffer.alloc(0) })) {
@@ -143,6 +144,20 @@ describe("graph drive port bound to the real integrations GraphClient (local fak
     await expect(port.request(creds, { method: "POST", path: "/x", body: {}, beforeSend: async () => { throw lost; } })).rejects.toBe(lost);
     expect(wire.length).toBe(before);
   });
+
+  it.each([["nameTooLong", "PATH_TOO_LONG"], ["invalidRequest", "INVALID_INPUT"]])(
+    "carries only the allowed classification for HTTP 400 %s through the production port",
+    async (graphCode, resultCode) => {
+      const { port } = real((url) => new URL(url).pathname === "/v1.0/drives/d"
+        ? { status: 200, body: '{"id":"d","webUrl":"https://contoso.sharepoint.com/Docs"}' }
+        : { status: 400, body: JSON.stringify({ error: { code: graphCode, message: "Synthetic confidential folder" } }) });
+      const result = await port.request(creds, { method: "GET", path: "/drives/d/root" });
+      expect(result).toEqual({ status: 400, headers: {}, body: null,
+        ...(resultCode === "PATH_TOO_LONG" ? { classification: "PATH_TOO_LONG" } : {}) });
+      const adapter = createGraphDriveAdapter(port, { ...creds, driveId: "d", rootFolderPath: "" }, creds);
+      await expect(adapter.ensureFolder(["Synthetic confidential folder"])).rejects.toMatchObject({ code: resultCode, retryable: false });
+    },
+  );
 
   it("controls upload sessions on graph_upload without credentials, narrowed to the checked host", async () => {
     const { port, wire } = real(() => ({ status: 200, body: '{"nextExpectedRanges":["5-"]}' }));
