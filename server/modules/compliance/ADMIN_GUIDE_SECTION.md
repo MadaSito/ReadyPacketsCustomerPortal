@@ -85,3 +85,23 @@ If a promotion reduces your invoice total to `$0.00`, your issued invoice is aut
 - Opening **Billing & compliance -> Policies -> `<Policy>`** (`/admin/policies/:documentId`) displays a **Used by workflow phases** card listing every published workflow version (`Published v<N>`, linked to `/admin/workflows/:workflowId/versions`) and open draft (`Draft`, linked to `/admin/workflows/drafts/:draftId`) whose phase references the policy, along with phase name and `Required` or `Optional` mode.
 - Clicking **Retire policy** opens a `Retire <Policy>?` confirmation dialog. When one or more published workflow phases reference the policy, both **Retire policy** and restricting an active customer-facing policy inside **Edit settings** (`Policy settings` — unchecking **Active** or switching **Audience** to **Staff and admins**) display a **Used by published workflow phases** warning callout naming the affected published workflows and phases before confirmation.
 
+---
+
+## 5. Increment 12 (D3/D5) — Welcome Wizard Acceptances, Custom Acceptances & Retire Protection
+
+### Custom Acceptance Policies (`Custom acceptance` Badge)
+
+- Administrators can create a welcome-wizard **Custom acceptance** directly from **Operations -> Welcome wizard** (`Create custom acceptance`, requiring `policies.manage` and step-up verification), which creates and publishes `v1` in one step with `Audience: Customers` and `Acceptance: Welcome wizard only`.
+- Custom acceptance documents appear in **Billing & compliance -> Policies** (`/admin/policies`) with the **Custom acceptance** badge so administrators can draft and publish subsequent versions (`v2`, `v3`, ...) using the standard version workflow.
+- Custom acceptance documents are isolated to the welcome wizard: they do not appear on `/legal`, `/register`, the customer **Policies** page (`/policies`), global required-policy enforcement, policy update notice emails, order gates, or workflow phase pickers. Customers only see a custom acceptance when they reach its step in `/welcome`.
+
+### `Used by the welcome wizard` & Retire / Staff-Only Guard
+
+- On **Billing & compliance -> Policies -> `<Policy>`** (`/admin/policies/:documentId`), policies referenced by the welcome wizard display a **Used by the welcome wizard** callout linking to `/admin/onboarding` and listing the referencing wizard state (enabled published version, disabled published version, and/or draft) and step labels.
+- While the welcome wizard is **enabled** and its published version uses a policy, retiring that policy (**Retire policy** or unchecking **Active**) or switching its **Audience** to **Staff and admins** is refused (`POLICY_IN_USE_BY_WELCOME_WIZARD`) with the message: `"This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff."` When used only by a draft or a disabled welcome wizard, the change is allowed with a warning.
+
+### `Welcome wizard` Source in Policy Acceptances
+
+- Acceptances recorded during `/welcome` appear in **Billing & compliance -> Policy acceptances** (`/admin/policy-acceptances`) and on a customer profile's **Policies** history tab with source **Welcome wizard** (wire/CSV value `onboarding`), filterable via **Source -> Welcome wizard** and exportable via **Export CSV** (`source = onboarding`).
+
+

@@ -32,6 +32,14 @@ const SAFE_ATTR_KEY = /^[a-z][a-z0-9_]{0,39}$/;
  * Arbitrary free-form text keys (`note`, `comment`, `summary`, `customer_label`, etc.) are NEVER exported.
  */
 export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "step_key",
+  "step_type",
+  "on_decline",
+  "source_key",
+  "enqueue_status",
+  "context",
+  "trigger_key",
+  "final_state",
   "access",
   "ack_key",
   "ack_policy",
@@ -145,6 +153,8 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
 
 /** Integrity custody SHA-256 hex digest keys permitted on external audit checkpoint/export/spec/template events (never personal data). */
 export const EXTERNAL_HEX_DIGEST_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "definition_sha256",
+  "content_hash",
   "ack_text_hash",
   "digest",
   "export_sha256",
@@ -157,6 +167,9 @@ export const EXTERNAL_HEX_DIGEST_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
  * Strict typed allowlist of numeric attribute keys permitted to leave the installation.
  */
 export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "draft_row_version",
+  "head_row_version",
+  "wizard_version",
   "account_count",
   "address_count",
   "answer_version",
@@ -222,6 +235,11 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
 
 /** Explicit allowlist of boolean/null flag keys permitted in external audit projections. */
 export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "publishable",
+  "require_repeat",
+  "automations_globally_enabled",
+  "session_ended",
+  "duplicate",
   "acknowledged",
   "active",
   "affects_current_audience",
@@ -279,6 +297,15 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
 export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
+  "steps",
+  "issues",
+  "visible_steps",
+  "automation_steps",
+  "total_visible_steps",
+  "completed_steps",
+  "skipped_steps",
+  "failed_steps",
+  "actions",
   "active_spool",
   "alerts",
   "api_keys",
@@ -369,6 +396,10 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   ack_source: new Set(["message", "policy", "both", "none"]),
   policy_version: new Set(["none"]),
   signature_mode: new Set(["checkbox", "typed_name"]),
+  on_decline: new Set(["end_session", "stay"]),
+  enqueue_status: new Set(["queued", "deduplicated", "skipped_disabled", "skipped_trashed"]),
+  context: new Set(["registration", "portal", "checkout", "onboarding"]),
+  final_state: new Set(["completed", "failed", "partial_unknown", "rate_limited", "canceled"]),
   signature_match: new Set(["exact", "first_last", "mismatch_warn", "skipped_off"]),
   completion_kind: new Set(["fixed", "range"]),
   attention: new Set(["none", "staff_review", "customer_response", "true", "false"]),

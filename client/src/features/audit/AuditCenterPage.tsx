@@ -14,7 +14,7 @@ import { BanDialog } from "./BanDialog";
 import { EventDetailPanel, EventsTable } from "./EventParts";
 import { QueryBuilder } from "./QueryBuilder";
 import {
-  buildQuery, CATEGORIES, countActive, DEFAULT_FILTERS, invalidIdentifier, label, OUTCOMES, RANGES, readParam, SEVERITIES,
+  AREAS, buildQuery, CATEGORIES, countActive, DEFAULT_FILTERS, invalidIdentifier, label, OUTCOMES, RANGES, readParam, SEVERITIES,
   type AuditQuery, type Filters,
 } from "./model";
 
@@ -135,6 +135,9 @@ export default function AuditCenterPage() {
           </Field>
           <Field label="Category">
             <Select value={draft.category} placeholder="All categories" options={CATEGORIES.map((c) => ({ value: c, label: label(c) }))} onChange={(e) => setDraft({ ...draft, category: e.target.value })} />
+          </Field>
+          <Field label="Area">
+            <Select value={draft.area ?? ""} placeholder="All areas" options={Object.entries(AREAS).map(([value, a]) => ({ value, label: a.label }))} onChange={(e) => setDraft({ ...draft, area: e.target.value })} />
           </Field>
           <Field label="Outcome">
             <Select value={draft.outcome} placeholder="All outcomes" options={OUTCOMES.map((o) => ({ value: o, label: label(o) }))} onChange={(e) => setDraft({ ...draft, outcome: e.target.value })} />

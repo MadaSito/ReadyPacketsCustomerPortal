@@ -128,6 +128,20 @@ export const createPolicyDocumentSchema = z.strictObject({
   effectiveAt: z.coerce.date().optional(),
 });
 
+/**
+ * Increment 12 (D3): One-step creation + publication of a welcome-wizard custom acceptance policy
+ * (`kind = "custom_acceptance"`, `requiresAcceptance = false`, `audience = "customer"`).
+ */
+export const createCustomAcceptanceSchema = z.strictObject({
+  title: nfcTrimmedString(2, 160),
+  slug: slugSchema.optional(),
+  versionLabel: nfcTrimmedString(1, 32).default("1.0"),
+  contentFormat: z.enum(POLICY_CONTENT_FORMATS).default("safe_markdown"),
+  bodyText: policyBodySchema,
+  requiresTypedSignature: z.boolean().default(false),
+  changeSummary: nfcTrimmedString(0, 500).optional(),
+});
+
 export const updatePolicyDocumentSchema = z.strictObject({
   documentPublicId: publicIdSchema,
   expectedVersion: z.number().int().min(1),
@@ -744,6 +758,7 @@ export const acceptanceLogSourceSchema = z.enum([
   "registration",
   "portal_acceptance",
   "portal_reacceptance",
+  "onboarding",
   "checkout",
   "order_gate",
   "order_phase",

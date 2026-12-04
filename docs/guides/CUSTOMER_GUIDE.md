@@ -237,6 +237,24 @@ or files offline.
 
 These flows have not yet been checked in real browsers or on physical devices.
 
+## What's new (increment 12): the welcome screens
+
+<!-- platform_engineer; customer wording from ui_foundation_engineer (d6b8058, eb80049) and compliance_engineer (2649b64). -->
+
+The first time you sign in, we may show you a few welcome screens before you reach the portal. If you already use two-step verification, they start right after you sign in. The top of each screen shows the title, for example "Welcome to ReadyPackets", and "Step n of m".
+
+- **Information screens.** Read them and choose **Continue**. Shown before you set up two-step verification, their links appear as plain text. **Back** is offered where you can go back.
+- **Set up two-step verification.** If you have not set it up yet, scan the QR code with your authenticator app, enter the code, then save your recovery codes. It takes about two minutes.
+- **Please read and accept.** Read the policy to the "End of policy" marker. Then tick "I have read and agree to <policy> (version <n>)." and choose **Accept and continue**. If the screen asks you to type your full name to sign, enter your name as it is shown on your account.
+- **If you decline a policy,** we ask you to confirm first:
+  - **"Decline and sign out?"** If you choose **Decline and sign out**, you are signed out, and the page explains how to come back. Sign in again whenever you are ready and accept the policy to finish.
+  - **"Decline this policy?"** You stay on the policy, but you can't continue until you accept it. You can accept at any time.
+  - In both cases, **Go back to the policy** closes the question without declining.
+- **If something changed while you were reading,** we tell you. For example: "This policy was just updated. Please read the new version."
+- **"We can't finish your setup right now".** Something your setup needs is not available at the moment. Sign out and try again later. If this keeps happening, contact support.
+- **When you finish,** you see "You're all set". Choose **Go to the portal**.
+- **Sign out** is always available. Next time, you continue where you stopped.
+
 ## What's new (increment 10)
 
 <!-- platform_engineer; customer wording confirmed by engagement_engineer (4496e6a). -->

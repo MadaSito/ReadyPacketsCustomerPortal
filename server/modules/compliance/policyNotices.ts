@@ -68,9 +68,9 @@ export function createPolicyNotices(deps: ModuleDeps, ports: PolicyNoticesPorts)
   }
 
   async function onPublished(tx: Tx, input: {
-    documentId: number; versionId: number; publishedAt: Date; requiresAcceptance: boolean; active: boolean; actor: Actor;
+    documentId: number; versionId: number; publishedAt: Date; requiresAcceptance: boolean; active: boolean; kind?: "standard" | "custom_acceptance"; actor: Actor;
   }): Promise<void> {
-    if (!input.requiresAcceptance || !input.active) return;
+    if ((input.kind ?? "standard") !== "standard" || !input.requiresAcceptance || !input.active) return;
     const [prefs] = await tx.select().from(policyNoticePreferences).where(eq(policyNoticePreferences.documentId, input.documentId));
     const noticePublicId = ulid();
     const scheduledAt = policyNoticeSchedule(input.publishedAt, prefs?.delayHours ?? POLICY_NOTICE_DEFAULT_DELAY);
@@ -87,7 +87,7 @@ export function createPolicyNotices(deps: ModuleDeps, ports: PolicyNoticesPorts)
         origin: policyVersions.origin, changeSummary: policyVersions.changeSummary,
       },
       doc: {
-        active: policyDocuments.active, requiresAcceptance: policyDocuments.requiresAcceptance,
+        active: policyDocuments.active, kind: policyDocuments.kind, requiresAcceptance: policyDocuments.requiresAcceptance,
         currentPublishedVersionId: policyDocuments.currentPublishedVersionId, audience: policyDocuments.audience,
         title: policyDocuments.title,
       },
@@ -100,7 +100,7 @@ export function createPolicyNotices(deps: ModuleDeps, ports: PolicyNoticesPorts)
   }
 
   function isCurrent(row: NonNullable<Awaited<ReturnType<typeof getNotice>>>) {
-    return row.doc.active && row.doc.requiresAcceptance && row.doc.currentPublishedVersionId === row.version.id
+    return row.doc.kind === "standard" && row.doc.active && row.doc.requiresAcceptance && row.doc.currentPublishedVersionId === row.version.id
       && row.version.status === "published" && row.version.origin === "portal";
   }
 
@@ -154,9 +154,12 @@ export function createPolicyNotices(deps: ModuleDeps, ports: PolicyNoticesPorts)
     const resource = { type: "policy_document", publicId: input.documentPublicId };
     return runComplianceTx(deps, principal, resource, async (tx) => {
       const actor = await assertLiveActorInTx(deps, principal, tx, "policies.manage");
-      const [doc] = await tx.select({ id: policyDocuments.id }).from(policyDocuments)
+      const [doc] = await tx.select({ id: policyDocuments.id, kind: policyDocuments.kind }).from(policyDocuments)
         .where(eq(policyDocuments.publicId, input.documentPublicId)).for("update").limit(1);
       if (!doc) throw notFound("POLICY_DOCUMENT_NOT_FOUND");
+      if (doc.kind !== "standard") {
+        throw conflict("CUSTOM_ACCEPTANCE_NOTICES_UNSUPPORTED", "Custom acceptance policies do not send global policy update notices.");
+      }
       await tx.insert(policyNoticePreferences).values({ documentId: doc.id, delayHours: input.delayHours })
         .onDuplicateKeyUpdate({ set: { delayHours: input.delayHours, updatedAt: deps.clock.now() } });
       await deps.audit.record({

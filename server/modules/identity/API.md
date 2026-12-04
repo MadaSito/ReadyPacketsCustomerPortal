@@ -526,3 +526,44 @@ Identity owns the `users` trash columns (`trashed_at`, `trashed_by_user_id`, `tr
 - The button reads "Move to trash" (`MOVE_TO_TRASH_LABEL`). It is disabled unless the account is suspended, and then shows the visible reason "Suspend this account first" (`TRASH_BLOCKED_REASON`) through `aria-describedby="customer-trash-help"`.
 - The button opens `MoveToTrashDialog` from `@/features/trash/TrashDialogs` (cross-feature import allowed by D2.7). It passes `itemLabel = customerRef ?? publicId` and never the e-mail.
 - D1: e-mail addresses use `EmailLink` from `@/ui` in CustomerDetail, Customers, Staff and AdminSessions.
+
+## Increment 12 — welcome wizard (D2 identity part)
+
+**Transition step.** `TRANSITION_STEPS` = `verify_email`, `mfa_challenge`, `enroll_mfa`, `acknowledge_recovery_codes`, `change_password`, `complete_onboarding`, `accept_policy`. `complete_onboarding` comes after every security step, so a password-only session can never accept or decline a policy, queue an automation or end a session through the wizard.
+
+**Port consumed** (`transitions.ts` `OnboardingPort`, owner integrations_engineer, at `deps.services.onboarding.port`):
+- `requiresOnboarding(userId, role, tx?, { userCreatedAt })` and `hasPreMfaIntro(userId, tx?)`.
+- They are called for customers only. Staff and administrators are never asked, so an administrator can always sign in and switch the wizard off.
+- No onboarding module in the container means no step. If the module is mounted without the port, or the port throws, the session is refused (fail closed, as with `accept_policy`).
+- Host break-glass: `ONBOARDING_DISABLED=1` (`config.onboardingDisabled`) makes the port return false; this is implemented in the port, not here.
+- Operations demo sessions waive the step (`OPS_WAIVABLE_STEPS`).
+- `TransitionFacts.onboardingRequired` feeds `deriveSteps`.
+
+**`identity.me.welcomeHostsMfa: boolean`.** It is true only when all of these hold:
+- the caller is a customer;
+- the first pending step is `enroll_mfa` or `acknowledge_recovery_codes`;
+- `hasPreMfaIntro` is true.
+
+The client guard then hosts those two steps on `/welcome`, which is also canonical for `complete_onboarding`. The standalone `/mfa/enrol` page stays reachable.
+
+**`transitions.assertCurrentStepInTx(principal, allowed, tx, { lock?: "share" | "update" })`** is the gate for remediation-session procedures (the welcome wizard runner).
+- It locks the users row (FOR SHARE by default, FOR UPDATE with `lock: "update"`) and then the session row.
+- It runs the same liveness, role, auth-method and CSRF checks as `sessions.assertCurrent`, then re-derives the pending steps inside the transaction.
+- Returns `{ pendingSteps, role, mfaVerifiedAt }`.
+- Errors:
+  - the first step is not in `allowed`: `FORBIDDEN TRANSITION_STEP_NOT_AVAILABLE`;
+  - the session is stale: `UNAUTHENTICATED SESSION_NOT_CURRENT`.
+
+**`endSessionInTx(tx, sessionId, reason, { source })`** ends ONE session (the one that started a decline) in the caller's transaction.
+- `reason` must match `^[a-z][a-z0-9_]{2,39}$`, e.g. `onboarding_declined`. `source` is `"policy_enforcement" | "onboarding"`.
+- It writes the audit event `auth.session.revoked` (reasonCode = upper-cased reason, attribute `source`) in `tx`, and the sign-in log records `forced_end`.
+- Returns `{ ended: 0 | 1 }`.
+- It does not clear the cookie: the router calls `ctx.transport.clear()`.
+
+**`endSessionsForUser(userId, reason, { tx?, source? })`**: `source` defaults to `"policy_enforcement"` (audit attribute `source`).
+
+**Client.**
+- `MfaEnrolmentSlot({ onComplete, showHeading? })` in `client/src/app/slots.tsx` is the authenticator enrolment body extracted to `features/auth/components/MfaEnrolmentPanel.tsx`. It shows the QR code, code confirmation and then the recovery codes, using assurance's unchanged procedures and unchanged text.
+  - `/mfa/enrol` uses the same panel.
+  - A failing slot renders nothing, so the host keeps Sign out and a link to `/mfa/enrol` visible.
+- Guard helpers: `stepPathsFor(step, welcomeHostsMfa)` and `stepPath(step, welcomeHostsMfa)`.

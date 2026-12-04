@@ -398,6 +398,56 @@ The owner requested this on 2026-12-04 (prompt 41): order folders set in the wor
 - **D5 Out of scope.** Bulk creation for existing orders, moving files out of `unphased`, changes to "Do not transfer", and Dropbox or Google Drive.
 - **Tests** use `server/modules/storage/adapters/graphDriveFake.ts`. Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
 
+## Increment 12: welcome wizard
+
+The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_12_CONTRACT.md](../engineering/INCREMENT_12_CONTRACT.md), with D1–D8, the security design review rulings and the screen-owner rulings. Migration `0012_increment_12` (`7f5eb3f`, 18 statements) is additive only. Built on `feat/increment-12`; not yet merged.
+<!-- platform_engineer; names confirmed by the owners' commits listed in STATUS.md. -->
+
+- **Module.** `server/modules/onboarding` (integrations_engineer), `services.onboarding`, `appRouter.onboarding`.
+  - **Capability.** `onboarding.manage`, for admins only. Step-up is checked inside `admin.publish` and `admin.setEnabled`.
+  - **Tables.** `onboarding_wizard` (a singleton, `customer_welcome`), `onboarding_wizard_draft`, `onboarding_wizard_versions` (immutable, with `definition_sha256` and `require_repeat`) and `onboarding_progress` (unique per user and version).
+  - **Compliance changes.** `policy_documents.kind` (`standard` | `custom_acceptance`), the `policy_acceptances.context` value `onboarding`, and the append-only table `policy_declines`.
+  - **Alerts.** `OPS_ALERT_SOURCES` gains `onboarding`.
+- **Definition.** `shared/onboardingWizard.ts`: `{ welcomeTitle, audience: all_customers | new_customers, steps }`, with at most 20 steps.
+  - **Step types.** `info`, `mfa` (at most one), `policy`, `custom_acceptance`, and `automation` (at most 10, with 1–5 actions each).
+  - **Order.** Only `info` may precede `mfa`.
+  - **Policies.** Steps store policy IDs only, never text.
+- **Transition.** `TRANSITION_STEPS` is `verify_email, mfa_challenge, enroll_mfa, acknowledge_recovery_codes, change_password, complete_onboarding, accept_policy`.
+  - **Port.** `OnboardingPort.requiresOnboarding` and `hasPreMfaIntro` are fail-closed once mounted, and false under the host break-glass override `ONBOARDING_DISABLED=1` (`AppConfig.onboardingDisabled`, mirroring `POLICY_ENFORCEMENT_DISABLED`). `complete_onboarding` is in `OPS_WAIVABLE_STEPS`.
+  - **Pre-MFA phase.** It writes nothing. At `enter`, slides before the `mfa` step are passed over only when the second factor was enrolled in the current session (derived on the server in the `enter` transaction, no client flag). Otherwise (factor already present, Entra-managed, or enrolled in an earlier session) they are ordinary active `info` steps; a slide may be seen twice in the cross-session case Active slides are served with `linksAsText: false` (contract amendment `5efdbb7`, runner `65915ff`). Slides are informational only and may rarely be missed or seen twice (for example after MFA enrolment from the Security page); anything a customer must confirm belongs in a `policy` or `custom_acceptance` step (security review, `02af3cc`). `/welcome` hosts `enroll_mfa` and `acknowledge_recovery_codes` when the wizard has an `mfa` step (`identity.me.welcomeHostsMfa`).
+  - **Required when.** The wizard is enabled and published, the user is a customer, the audience matches, and there is no completed progress for a version ≥ `max(last_require_repeat_version, 1)`.
+- **Runner** (`sessionProcedure`, `form_submission` rate limit). The procedures are `state` (read-only), `enter`, `advance`, `goBack` and `decline`.
+  - **Writes.** They carry `{ wizardVersionPublicId, stepKey, expectedRowVersion }`, and `assertCurrentStepInTx` re-derives the step in the transaction.
+  - **Lock order.** user row → wizard head → progress → policy rows.
+  - **Errors** (`server/modules/onboarding/API.md` §6). `STEP_UP_REQUIRED`, `TRANSITION_STEP_NOT_AVAILABLE` (FORBIDDEN); `ONBOARDING_DRAFT_INVALID`, `ONBOARDING_BACK_NOT_ALLOWED`, `POLICY_PROOF_REQUIRED` (VALIDATION); `ONBOARDING_NOT_PUBLISHED`, `ONBOARDING_PUBLISHED_VERSION_BROKEN`, `ONBOARDING_DRAFT_CONFLICT`, `ONBOARDING_HEAD_CONFLICT`, `ONBOARDING_VERSION_CHANGED`, `ONBOARDING_STEP_CHANGED`, `POLICY_VERSION_CHANGED`, `ONBOARDING_POLICY_UNAVAILABLE` (CONFLICT); `ONBOARDING_VERSION_NOT_FOUND` (NOT_FOUND).
+  - **Draft issues.** `ONBOARDING_ISSUE_CODES` in `shared/onboardingWizard.ts`: 18 errors (for example `STEP_BEFORE_MFA_FORBIDDEN`, `SLIDE_NON_HTTPS_LINK`, `POLICY_UNAVAILABLE`, `POLICY_KIND_MISMATCH`, `AUTOMATION_ACTION_INVALID`) and 2 warnings (`DUPLICATE_POLICY_STEP`, `AUTOMATIONS_ENGINE_DISABLED`).
+- **Accept and decline.**
+  - **Accept.** `compliance.policies.acceptOnboardingInTx` (context `onboarding`, log source "Welcome wizard"). A typed-name step is satisfied only by typed evidence.
+  - **Decline.** `recordOnboardingDeclineInTx`, with one row per user, policy version and wizard version. With `end_session`, `identity.endSessionInTx` revokes only the initiating session, and the cookie is cleared, all in the same transaction. The public page is `/signed-out`, with fixed text per reason.
+  - **Custom acceptances.** `kind = custom_acceptance` implies `requires_acceptance = false` and audience customer. They are hidden from every public, customer and gate path.
+- **Automation.** The ports `validateEmbeddedActions`, `previewEmbeddedActions` and `enqueueEmbeddedActions` (engagement_engineer) are in `shared/onboardingActions.ts`.
+  - **Actions offered.** `email.send_template`, `notification.send_in_app`, `dashboard.create_alert`, `support.create_ticket` and `webhook.enqueue_subscription`.
+  - **Idempotency.** The key is `onb:v<version>:u<userId>:s:<stepKey>`.
+  - **Main switch.** Runs are skipped with `automations_disabled` while `automations.enabled` is off.
+  - **Triggers.** `onboarding.started|step_completed|completed|declined` (resourceType `user`).
+  - **Client slots.** `OnboardingStepActionsSlot` and `MfaEnrolmentSlot` are in `client/src/app/slots.tsx`.
+- **Lock-out protections.**
+  - **Retire guard.** `getPolicyWizardUsage` backs it with `POLICY_IN_USE_BY_WELCOME_WIZARD`.
+  - **Unavailable policy at run time.** The state becomes `blocked` with `ONBOARDING_POLICY_UNAVAILABLE`, plus one alert (source `onboarding`, severity `error`, "Welcome wizard blocked by unavailable policy", dedup key `onboarding:policy_unavailable:<wizardVersionNumber>:<policyPublicId>`). Transient errors are retryable and raise no alert.
+  - **Enabling.** `setEnabled(true)` re-validates the published version.
+  - **Preview.** It is inert.
+- **Client.** The feature lives in `client/src/features/onboarding/`: `admin/` (recovery_ops_engineer) and `customer/` (ui_foundation_engineer). The shared form `PolicyStepReviewForm` is in `client/src/lib/agreementGate/` (compliance_engineer). No PostHog or Clarity loads on `/welcome`.
+- **Audit.**
+  - `onboarding.wizard.draft_saved|published|enabled|disabled`;
+  - `onboarding.started|step_completed|completed|declined`;
+  - `onboarding.session_ended`, `onboarding.step_blocked_unavailable`;
+  - `onboarding.action_queued|action_skipped|action_completed|action_failed`;
+  - `policy.declined`.
+
+  They carry IDs, codes and counts, and the correlation ID is carried into action jobs.
+- **Versions counts.** "Declined" is the number of customers whose progress on that version is currently declined, not the number of decline records; decline evidence stays in `policy_declines` and the audit log.
+- **Trash.** Customer purge deletes `onboarding_progress` and `policy_declines`.
+
 ## Deployment profiles
 
 | Profile | Purpose | Session transport | Routing |

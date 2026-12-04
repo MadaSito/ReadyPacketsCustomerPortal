@@ -109,8 +109,17 @@ Hard guardrail (`assertAllowedActionKey`): **no action may mutate order status, 
 - **Deduplication**:
   - `automation_runs` enforces `UNIQUE (automation_id, trigger_event_id)` so duplicate tap deliveries never create two runs for the same `(automation, event)`.
   - `automation_run_steps` enforces `UNIQUE (run_id, step_index)` and supplies deterministic `idempotencyKey = "auto:" + runPublicId + ":step:" + stepKey`.
-- **Rate Limits & Quotas**:
-  - Global run ceiling (`automations.limits` setting: default `120` runs/min) and per-automation ceiling (`maxRunsPerHour`, default `60`, max `600`) enforced across event, schedule, manual, and live test runs. Exceeding either records `state = "rate_limited"` (`reasonCode = "AUTOMATION_RATE_LIMITED"` / `"GLOBAL_RATE_LIMITED"`) and durable audit event `automation.run.rate_limited`.
+- **Rate Limits, Quotas & Canonical Run-Start Lock Order**:
+  - Global run ceiling (`automations.config.globalRunsPerMinute`: default `120` runs/min) and per-scope hourly ceiling (`maxRunsPerHour` for standalone rules; `defaultPerAutomationRunsPerHour` capped by `maxPerAutomationRunsPerHour` per `(wizardPublicId, wizardVersion, stepKey)` for embedded onboarding runs, default `60`, max `600`) are enforced atomically inside the `JOB_EXECUTE_RUN` run-start transaction (`{ isolationLevel: "read committed" }`). Exceeding either ceiling records `state = "rate_limited"` (`reasonCode = "AUTOMATION_GLOBAL_RATE_LIMITED"` / `"AUTOMATION_RATE_LIMITED"`), durable audit event `automation.run.rate_limited`, and (for embedded onboarding runs) `onboarding.action_failed` (`outcome = "refused"`), without ever failing the customer's wizard step.
+  - **Canonical lock order** (deadlock-free across concurrent run starts, standalone rule updates/deletes, and `trash.onTrashedInTx` cancellation):
+    1. `job_runs` (`job.assertStillOwned(tx)`)
+    2. Shared global per-minute bucket: `automation_versions` sentinel row `(automation_id = 0, version = 1)` `SELECT ... FOR UPDATE`
+    3. Shared per-scope hourly bucket:
+       - Standalone automation rule: `automations (id = autoRow.id)` `SELECT ... FOR UPDATE`
+       - Embedded wizard-version+step: `automation_versions` sentinel row `(automation_id = 0, version = slot)` (`slot >= 2`, SHA-256 derived from `(sourcePublicId, sourceVersion, stepKey)`) `SELECT ... FOR UPDATE`
+    4. Individual run row: `automation_runs (id = runRow.id)` `SELECT ... FOR UPDATE` (re-verifies live `state` and `started_at` so retried jobs are idempotent and never consume a second budget slot or resurrect a canceled run)
+    5. Step rows: `automation_run_steps (run_id = runRow.id)`
+    6. Audit chain head: `audit_chain_head` (`audit.record(..., tx)`)
 
 ---
 
@@ -146,6 +155,15 @@ Mounted at `appRouter.automations` (`server/modules/automations/router.ts`).
 | `automations.orderStageActions.listBundleRuns` | `query` | `orders.automations.run` (`staff` / `admin`) | `{ orderPublicId, stageKey?, cursor?, limit? }` → `{ items: OrderStageRunView[], nextCursor }` |
 | `automations.orderStageActions.listCompletionJobs` | `query` | `orders.automations.run` (`staff` / `admin`) | `{ orderPublicId, stageKey?, state?, cursor?, limit? }` → `{ items: OrderCompletionJobView[], nextCursor }` |
 | `automations.orderStageActions.cancelCompletionJob` | `mutation` | `automations.manage` (`admin`, step-up) | `{ completionJobPublicId, reason? }` → `OrderCompletionJobView` (cancels a `scheduled` completion job idempotently) |
+| `automations.embedded.preview` | `mutation` | `automations.read` (`admin`) | `{ triggerKey?, actions, sampleFields?, userPublicId? }` → `EmbeddedActionsPreviewResult` (dry-run preview only; never dispatches mail, notifications, alerts, tickets, or webhooks) |
+
+### 3.0.1 Onboarding Embedded Actions Ports (Increment 12 — D4)
+
+Shared schema lives in `shared/onboardingActions.ts` (`ONBOARDING_EMBEDDED_ACTION_KEYS`, `onboardingEmbeddedActionSchema`, `onboardingEmbeddedActionListSchema`, `onboardingEmbeddedActionDraftListSchema`, `EMBEDDED_AUTOMATION_MAX_ACTIONS = 5`). Cross-module service ports on `services.automations`:
+- `validateEmbeddedActions(steps, opts?, tx?)` — non-throwing validation returning `Promise<{ valid, normalizedSteps, issues, engineEnabled }>`. Enforces 1..5 actions, unique `stepKey`s, the non-order allowlist (`email.send_template`, `notification.send_in_app`, `dashboard.create_alert`, `support.create_ticket`, `webhook.enqueue_subscription` with `subscription:<ULID>` only — `production:*` targets and raw URLs/secrets are rejected), and rejects personal placeholder `{{recipient_name}}` on `dashboard.create_alert` and `support.create_ticket`.
+- `previewEmbeddedActions(principal, input)` — dry-run preview against `onboarding.step_completed` (or an explicit `onboarding.*` trigger key) with zero external side effects. Strips undeclared and personal (`recipient_name`) sample fields before validation and rendering.
+- `enqueueEmbeddedActions(input, tx)` — enqueues an embedded `automation_runs` row (`automationId = 0`, `embeddedSourceKey = "onboarding:<versionNumber>:<stepKey>"`, deduplicated on `(automation_id = 0, dedup_key)`). Returns `{ status: "queued" | "deduplicated" | "skipped_disabled" | "skipped_trashed", runPublicId, jobId, reasonCode, sourceKey }` and never throws rate-limit or engine-off errors into the customer's onboarding step completion.
+- Worker execution (`JOB_EXECUTE_RUN`) re-checks the portal main switch (`automations.config.enabled`), user erasure/trash fence (`CUSTOMER_TRASHED`), hourly and global rate ceilings, and live webhook subscription state before dispatching, and records durable audit `onboarding.action_completed` or `onboarding.action_failed` (`actor.role: "system"`, `resource.type: "onboarding_wizard"`, safe attributes `{ source_key, run_public_id, wizard_version, step_key, trigger_key, final_state }`) when an embedded onboarding run finalizes.
 
 ### 3.1 Workflow Stage Actions Binding & Safety Rules (Increment 04 Part B — Package T2)
 
@@ -174,6 +192,6 @@ Mounted at `appRouter.automations` (`server/modules/automations/router.ts`).
   - **Triggers**: `order.stage_submitted` (resolved in `builtinActions.ts`), `payment.succeeded` / `payment.failed` (`staffOnly: true`) / `payment.refunded` (resolved in `payments`), and `intake.submitted` / `intake.reviewed` (resolved in `compliance`, never exposing intake answers).
   - **Picker Options (`catalogue.pickerOptions`)**: returns structured option lists (`statuses`, `stages`, `workflows`, `paymentMethods`, `paymentProviders`, `intakeQuestionnaires`, `intakeDecisions`, `emailTemplates`, `phaseEmailTemplates`, `webhookSubscriptions`, `webhookTargets`, and `fieldOptionSources`) so rule and phase editors never ask administrators to type raw keys.
 - **Durable Audit Events**:
-  - `automation.settings.updated`, `automation.created`, `automation.updated`, `automation.enabled`, `automation.disabled`, `automation.duplicated`, `automation.deleted`, `automation.rules.reordered`, `automation.manual.triggered`, `automation.test.executed`, `automation.run.completed`, `automation.run.failed`, `automation.run.unknown`, `automation.run.rate_limited`, `order.stage_actions.run`, `order.stage_run.completed`, `order.stage_run.partial_failed`, `order.stage_run.failed`, `order.completion.scheduled`, `order.completion.updated`, `order.completion.superseded`, `order.completion.canceled`, `order.completion.failed`, `authz.automations.denied`.
+  - `automation.settings.updated`, `automation.created`, `automation.updated`, `automation.enabled`, `automation.disabled`, `automation.duplicated`, `automation.deleted`, `automation.rules.reordered`, `automation.manual.triggered`, `automation.test.executed`, `automation.run.completed`, `automation.run.failed`, `automation.run.unknown`, `automation.run.rate_limited`, `onboarding.action_completed`, `onboarding.action_failed`, `order.stage_actions.run`, `order.stage_run.completed`, `order.stage_run.partial_failed`, `order.stage_run.failed`, `order.completion.scheduled`, `order.completion.updated`, `order.completion.superseded`, `order.completion.canceled`, `order.completion.failed`, `authz.automations.denied`.
 - **Health Component**:
   - `automations.engine` (`disabled` when `automations.config.enabled === false`, otherwise `ok` / `degraded` based on recent failed/unknown runs).

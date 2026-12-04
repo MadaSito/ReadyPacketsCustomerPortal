@@ -124,6 +124,8 @@ export const CAPABILITIES = [
   "backup.verify",
   "backup.restore",
   "backup.retention.manage",
+  // increment 12: configurable customer welcome wizard (fresh step-up checked in publish / setEnabled)
+  "onboarding.manage",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 

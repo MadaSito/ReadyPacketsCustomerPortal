@@ -1,4 +1,5 @@
-import { and, asc, count, desc, eq, inArray, lt, lte } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lt, lte, sql } from "drizzle-orm";
+import type { UserRole } from "../../../shared/domain.js";
 import { roleHasCapability } from "../../../shared/capabilities.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, notFound } from "../../core/errors.js";
@@ -39,11 +40,13 @@ import {
 } from "./settings.js";
 import {
   policyAcceptances,
+  policyDeclines,
   policyDocuments,
   policyVersions,
   type PolicyAcceptanceMethod,
   type PolicyAudience,
   type PolicyContentFormat,
+  type PolicyDocumentKind,
   type PolicyVersionStatus,
 } from "./schema.js";
 
@@ -119,6 +122,7 @@ export interface PolicyDocumentAdminSummary {
   documentPublicId: string;
   slug: string;
   title: string;
+  kind: PolicyDocumentKind;
   audience: PolicyAudience;
   requiresAcceptance: boolean;
   requiresTypedSignature: boolean;
@@ -171,6 +175,135 @@ export interface PolicyWorkflowPhaseUsageView {
   policyMode: "optional" | "required";
 }
 
+export type OnboardingSignatureMode = "checkbox" | "typed_name";
+
+export interface PolicyWelcomeWizardUsageView {
+  usedByEnabledPublished: boolean;
+  usedByDisabledPublished: boolean;
+  publishedVersionNumber: number | null;
+  usedByDraft: boolean;
+  stepLabels: string[];
+}
+
+export interface OnboardingPolicyChoice {
+  documentPublicId: string;
+  /** Alias matching `OnboardingPolicyOption.policyPublicId` for welcome-wizard callers. */
+  policyPublicId: string;
+  slug: string;
+  title: string;
+  kind: PolicyDocumentKind;
+  audience: "all" | "customer";
+  active: boolean;
+  requiresAcceptance: boolean;
+  requiresTypedSignature: boolean;
+  versionPublicId: string;
+  versionNumber: number;
+  versionLabel: string;
+  contentFormat: PolicyContentFormat;
+  bodyText: string;
+  contentHash: string;
+  effectiveAt: Date;
+  publishedAt: Date;
+}
+
+export interface EvaluateUserPolicyItemInput {
+  policyPublicId: string;
+  signatureMode: OnboardingSignatureMode;
+  expectedKind?: PolicyDocumentKind | undefined;
+}
+
+export interface EvaluatedUserPolicyItem {
+  policyPublicId: string;
+  available: boolean;
+  met: boolean;
+  effectiveSignatureMode: OnboardingSignatureMode;
+  policy: {
+    documentPublicId: string;
+    slug: string;
+    title: string;
+    kind: PolicyDocumentKind;
+    requiresTypedSignature: boolean;
+    versionPublicId: string;
+    versionNumber: number;
+    versionLabel: string;
+    contentFormat: PolicyContentFormat;
+    bodyText: string;
+    contentHash: string;
+    effectiveAt: Date;
+    publishedAt: Date;
+  } | null;
+}
+
+export interface AcceptOnboardingInput {
+  userId: number;
+  actorRole: "customer";
+  versionPublicId: string;
+  contentHash: string;
+  signatureMode: OnboardingSignatureMode;
+  signerName?: string | undefined;
+  expectedKind?: PolicyDocumentKind | undefined;
+}
+
+export interface AcceptOnboardingResult {
+  acceptancePublicId: string;
+  documentPublicId: string;
+  versionNumber: number;
+  effectiveMethod: PolicyAcceptanceMethod;
+  duplicate: boolean;
+}
+
+export interface RecordOnboardingDeclineInput {
+  userId: number;
+  actorRole: "customer";
+  versionPublicId: string;
+  contentHash: string;
+  /** Wizard version number for `(userId, policyVersionId, wizardVersion)` deduplication; defaults to `0` if omitted. */
+  wizardVersion?: number | undefined;
+  sessionEnded: boolean;
+}
+
+export interface RecordOnboardingDeclineResult {
+  declinePublicId: string;
+  documentPublicId: string;
+  versionNumber: number;
+  duplicate: boolean;
+}
+
+export interface CreateCustomAcceptanceResult {
+  documentPublicId: string;
+  slug: string;
+  title: string;
+  kind: "custom_acceptance";
+  requiresTypedSignature: boolean;
+  versionPublicId: string;
+  versionNumber: 1;
+  versionLabel: string;
+  contentFormat: PolicyContentFormat;
+  contentHash: string;
+  effectiveAt: Date;
+  publishedAt: Date;
+}
+
+const EMPTY_WELCOME_WIZARD_USAGE: PolicyWelcomeWizardUsageView = {
+  usedByEnabledPublished: false,
+  usedByDisabledPublished: false,
+  publishedVersionNumber: null,
+  usedByDraft: false,
+  stepLabels: [],
+};
+
+function deriveCustomAcceptanceBaseSlug(title: string): string {
+  const cleaned = title
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-");
+  const base = cleaned.length >= 2 ? cleaned.slice(0, 52).replace(/-+$/g, "") : "custom-acceptance";
+  return base.length >= 2 ? base : "custom-acceptance";
+}
+
 async function assertAdminPoliciesReadCapability(
   deps: ModuleDeps,
   principal: SessionPrincipal,
@@ -199,6 +332,7 @@ export interface PoliciesServiceHooks {
       publishedAt: Date;
       requiresAcceptance: boolean;
       active: boolean;
+      kind?: PolicyDocumentKind;
       actor: { userId: number; role: "customer" | "staff" | "admin" };
     },
   ) => Promise<void>;
@@ -221,7 +355,9 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       ver: typeof policyVersions.$inferSelect;
     }>
   > {
-    const docConds = [eq(policyDocuments.active, true)];
+    // Increment 12 (D3/Ruling 6): Global policy discovery, `/legal`, `/register`, customer `/policies`,
+    // and global required-acceptance gating strictly isolate `kind = "standard"`.
+    const docConds = [eq(policyDocuments.active, true), eq(policyDocuments.kind, "standard")];
     if (allowedAudiences && allowedAudiences.length > 0) {
       docConds.push(inArray(policyDocuments.audience, [...allowedAudiences]));
     }
@@ -411,7 +547,12 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         .from(policyAcceptances)
         .innerJoin(policyDocuments, eq(policyAcceptances.documentId, policyDocuments.id))
         .innerJoin(policyVersions, eq(policyAcceptances.policyVersionId, policyVersions.id))
-        .where(eq(policyAcceptances.userId, principal.userId))
+        .where(
+          and(
+            eq(policyAcceptances.userId, principal.userId),
+            eq(policyDocuments.kind, "standard"),
+          ),
+        )
         .orderBy(desc(policyAcceptances.acceptedAt), desc(policyAcceptances.id))
         .limit(100),
       loadAccountDisplayName(deps, principal.userId, deps.db),
@@ -477,7 +618,12 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       .for("share")
       .limit(1);
 
-    if (!doc || !doc.active || !audienceAppliesToRole(doc.audience, input.actorRole)) {
+    if (
+      !doc ||
+      !doc.active ||
+      doc.kind !== "standard" ||
+      !audienceAppliesToRole(doc.audience, input.actorRole)
+    ) {
       throw notFound("POLICY_VERSION_NOT_FOUND");
     }
 
@@ -533,39 +679,6 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       signerNameMatch = verified.matchResult;
     }
 
-    const [existing] = await tx
-      .select()
-      .from(policyAcceptances)
-      .where(
-        and(
-          eq(policyAcceptances.userId, input.userId),
-          eq(policyAcceptances.policyVersionId, ver.id),
-          eq(policyAcceptances.origin, "portal"),
-        ),
-      )
-      .for("update")
-      .limit(1);
-
-    if (existing) {
-      if (requiresTyped && existing.method !== "typed_signature" && cleanedSignerName) {
-        const upgradedEnc = deps.crypto.encrypt(
-          cleanedSignerName,
-          `policy_acceptances.signer_name:${existing.publicId}`,
-        );
-        await tx
-          .update(policyAcceptances)
-          .set({
-            method: "typed_signature",
-            signerNameEnc: upgradedEnc,
-            signerNameMatch,
-            acceptedAt: now,
-          })
-          .where(eq(policyAcceptances.id, existing.id));
-        return { acceptancePublicId: existing.publicId, duplicate: false };
-      }
-      return { acceptancePublicId: existing.publicId, duplicate: true };
-    }
-
     const reqCtx = getRequestContext();
     const requestId = reqCtx?.requestId ?? ulid(now.getTime());
     const sourceAddressPseudonym = reqCtx?.ipAddress
@@ -584,24 +697,66 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         ? deps.crypto.encrypt(cleanedSignerName, `policy_acceptances.signer_name:${acceptancePublicId}`)
         : null;
 
-    await tx.insert(policyAcceptances).values({
-      publicId: acceptancePublicId,
-      userId: input.userId,
-      documentId: doc.id,
-      policyVersionId: ver.id,
-      versionContentHash: ver.contentHash,
-      acceptedAt: now,
-      requestId,
-      sourceAddressPseudonym,
-      method: effectiveMethod,
-      context: input.flow,
-      signerNameEnc,
-      signerNameMatch,
-      orderId: input.resolvedOrderId,
-      orderPublicId: input.resolvedOrderPublicId,
-      origin: "portal",
-      createdAt: now,
-    });
+    // Exclusive no-op upsert on `cmp_pol_acc_usr_ver_orig_uq`: avoids absent-key gap locks across
+    // distinct customers while acquiring X directly on an existing duplicate row (no S->X upgrade deadlock).
+    await tx
+      .insert(policyAcceptances)
+      .values({
+        publicId: acceptancePublicId,
+        userId: input.userId,
+        documentId: doc.id,
+        policyVersionId: ver.id,
+        versionContentHash: ver.contentHash,
+        acceptedAt: now,
+        requestId,
+        sourceAddressPseudonym,
+        method: effectiveMethod,
+        context: input.flow,
+        signerNameEnc,
+        signerNameMatch,
+        orderId: input.resolvedOrderId,
+        orderPublicId: input.resolvedOrderPublicId,
+        origin: "portal",
+        createdAt: now,
+      })
+      .onDuplicateKeyUpdate({ set: { id: sql`${policyAcceptances.id}` } });
+
+    const [persisted] = await tx
+      .select()
+      .from(policyAcceptances)
+      .where(
+        and(
+          eq(policyAcceptances.userId, input.userId),
+          eq(policyAcceptances.policyVersionId, ver.id),
+          eq(policyAcceptances.origin, "portal"),
+        ),
+      )
+      .for("update")
+      .limit(1);
+
+    if (!persisted) {
+      throw conflict("ACCEPTANCE_WRITE_CONFLICT", "Could not record policy acceptance. Please try again.");
+    }
+
+    if (persisted.publicId !== acceptancePublicId) {
+      if (requiresTyped && persisted.method !== "typed_signature" && cleanedSignerName) {
+        const upgradedEnc = deps.crypto.encrypt(
+          cleanedSignerName,
+          `policy_acceptances.signer_name:${persisted.publicId}`,
+        );
+        await tx
+          .update(policyAcceptances)
+          .set({
+            method: "typed_signature",
+            signerNameEnc: upgradedEnc,
+            signerNameMatch,
+            acceptedAt: now,
+          })
+          .where(eq(policyAcceptances.id, persisted.id));
+        return { acceptancePublicId: persisted.publicId, duplicate: false };
+      }
+      return { acceptancePublicId: persisted.publicId, duplicate: true };
+    }
 
     await deps.audit.record(
       {
@@ -616,6 +771,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
           version_public_id: ver.publicId,
           content_hash: ver.contentHash,
           method: effectiveMethod,
+          context: input.flow,
           ...(signerNameMatch ? { signature_match: signerNameMatch } : {}),
           has_order_binding: input.resolvedOrderPublicId !== null,
         },
@@ -807,6 +963,659 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     return { recorded };
   }
 
+  /* ---------------------------------------- welcome wizard ports (Increment 12) */
+
+  async function listOnboardingPolicyChoices(opts?: {
+    kind?: PolicyDocumentKind | undefined;
+    tx?: DbOrTx | undefined;
+    lockShared?: boolean | undefined;
+  }): Promise<OnboardingPolicyChoice[]> {
+    const dbOrTx = opts?.tx ?? deps.db;
+    const now = deps.clock.now();
+    const conds = [
+      eq(policyDocuments.active, true),
+      inArray(policyDocuments.audience, ["all", "customer"]),
+    ];
+    if (opts?.kind) {
+      conds.push(eq(policyDocuments.kind, opts.kind));
+    }
+
+    const docQuery = dbOrTx
+      .select()
+      .from(policyDocuments)
+      .where(and(...conds))
+      .orderBy(asc(policyDocuments.slug));
+    const docs = opts?.lockShared ? await docQuery.for("share") : await docQuery;
+    if (docs.length === 0) return [];
+
+    const docIds = docs.map((d) => d.id);
+    const verQuery = dbOrTx
+      .select()
+      .from(policyVersions)
+      .where(
+        and(
+          inArray(policyVersions.documentId, docIds),
+          eq(policyVersions.status, "published"),
+          eq(policyVersions.origin, "portal"),
+          lte(policyVersions.effectiveAt, now),
+        ),
+      )
+      .orderBy(desc(policyVersions.versionNumber), desc(policyVersions.id));
+    const versions = opts?.lockShared ? await verQuery.for("share") : await verQuery;
+
+    const latestByDoc = new Map<number, typeof policyVersions.$inferSelect>();
+    for (const ver of versions) {
+      if (!latestByDoc.has(ver.documentId)) {
+        latestByDoc.set(ver.documentId, ver);
+      }
+    }
+
+    const gateSnapshot = await readOrderAgreementGateSnapshot(deps, dbOrTx);
+    const choices: OnboardingPolicyChoice[] = [];
+    for (const doc of docs) {
+      const ver = latestByDoc.get(doc.id);
+      if (!ver) continue;
+      if (doc.audience !== "all" && doc.audience !== "customer") continue;
+      const effectiveRequiresTyped =
+        doc.kind === "standard"
+          ? resolveEffectiveRequiresTypedSignature(doc, gateSnapshot)
+          : doc.requiresTypedSignature;
+      choices.push({
+        documentPublicId: doc.publicId,
+        policyPublicId: doc.publicId,
+        slug: doc.slug,
+        title: doc.title,
+        kind: doc.kind,
+        audience: doc.audience,
+        active: doc.active,
+        requiresAcceptance: doc.requiresAcceptance,
+        requiresTypedSignature: effectiveRequiresTyped,
+        versionPublicId: ver.publicId,
+        versionNumber: ver.versionNumber,
+        versionLabel: ver.versionLabel,
+        contentFormat: ver.contentFormat,
+        bodyText: ver.bodyText,
+        contentHash: ver.contentHash,
+        effectiveAt: ver.effectiveAt,
+        publishedAt: ver.publishedAt ?? ver.effectiveAt,
+      });
+    }
+    return choices;
+  }
+
+  async function evaluateUserPolicySet(input: {
+    userId: number;
+    items: readonly EvaluateUserPolicyItemInput[];
+    tx?: DbOrTx | undefined;
+    lockShared?: boolean | undefined;
+  }): Promise<{ items: EvaluatedUserPolicyItem[]; expectedSignerName: string | null }> {
+    const dbOrTx = input.tx ?? deps.db;
+    if (input.items.length === 0) {
+      return { items: [], expectedSignerName: null };
+    }
+
+    const now = deps.clock.now();
+    const publicIds = [...new Set(input.items.map((it) => it.policyPublicId))];
+    const docQuery = dbOrTx
+      .select()
+      .from(policyDocuments)
+      .where(inArray(policyDocuments.publicId, publicIds));
+    const docs = input.lockShared ? await docQuery.for("share") : await docQuery;
+    const docsByPublicId = new Map(docs.map((d) => [d.publicId, d]));
+
+    const eligibleDocs = docs.filter(
+      (d) => d.active && (d.audience === "all" || d.audience === "customer"),
+    );
+
+    const latestByDocId = new Map<number, typeof policyVersions.$inferSelect>();
+    if (eligibleDocs.length > 0) {
+      const verQuery = dbOrTx
+        .select()
+        .from(policyVersions)
+        .where(
+          and(
+            inArray(
+              policyVersions.documentId,
+              eligibleDocs.map((d) => d.id),
+            ),
+            eq(policyVersions.status, "published"),
+            eq(policyVersions.origin, "portal"),
+            lte(policyVersions.effectiveAt, now),
+          ),
+        )
+        .orderBy(desc(policyVersions.versionNumber), desc(policyVersions.id));
+      const versions = input.lockShared ? await verQuery.for("share") : await verQuery;
+      for (const ver of versions) {
+        if (!latestByDocId.has(ver.documentId)) {
+          latestByDocId.set(ver.documentId, ver);
+        }
+      }
+    }
+
+    const currentVersionIds = [...latestByDocId.values()].map((v) => v.id);
+    const acceptedByVersionId = new Map<
+      number,
+      {
+        versionContentHash: string;
+        method: PolicyAcceptanceMethod;
+        hasTypedSignature: boolean;
+      }
+    >();
+
+    if (currentVersionIds.length > 0) {
+      const acceptedRows = await dbOrTx
+        .select({
+          policyVersionId: policyAcceptances.policyVersionId,
+          versionContentHash: policyAcceptances.versionContentHash,
+          method: policyAcceptances.method,
+          signerNameEnc: policyAcceptances.signerNameEnc,
+        })
+        .from(policyAcceptances)
+        .where(
+          and(
+            eq(policyAcceptances.userId, input.userId),
+            inArray(policyAcceptances.policyVersionId, currentVersionIds),
+            eq(policyAcceptances.origin, "portal"),
+          ),
+        );
+      for (const row of acceptedRows) {
+        acceptedByVersionId.set(row.policyVersionId, {
+          versionContentHash: row.versionContentHash,
+          method: row.method,
+          hasTypedSignature: row.signerNameEnc !== null,
+        });
+      }
+    }
+
+    const [gateSnapshot, expectedSignerName] = await Promise.all([
+      readOrderAgreementGateSnapshot(deps, dbOrTx),
+      loadAccountDisplayName(deps, input.userId, dbOrTx),
+    ]);
+
+    const evaluated: EvaluatedUserPolicyItem[] = input.items.map((item) => {
+      const doc = docsByPublicId.get(item.policyPublicId);
+      if (
+        !doc ||
+        !doc.active ||
+        (doc.audience !== "all" && doc.audience !== "customer") ||
+        (item.expectedKind !== undefined && doc.kind !== item.expectedKind)
+      ) {
+        return {
+          policyPublicId: item.policyPublicId,
+          available: false,
+          met: false,
+          effectiveSignatureMode: item.signatureMode,
+          policy: null,
+        };
+      }
+
+      const ver = latestByDocId.get(doc.id);
+      if (!ver) {
+        return {
+          policyPublicId: item.policyPublicId,
+          available: false,
+          met: false,
+          effectiveSignatureMode: item.signatureMode,
+          policy: null,
+        };
+      }
+
+      const docRequiresTyped =
+        doc.kind === "standard"
+          ? resolveEffectiveRequiresTypedSignature(doc, gateSnapshot)
+          : doc.requiresTypedSignature;
+      const effectiveSignatureMode: OnboardingSignatureMode =
+        item.signatureMode === "typed_name" || docRequiresTyped ? "typed_name" : "checkbox";
+
+      const accepted = acceptedByVersionId.get(ver.id);
+      const hashMatches = Boolean(accepted && accepted.versionContentHash === ver.contentHash);
+      // Security Ruling 4: a step needing a typed name is satisfied ONLY by stored typed evidence;
+      // a checkbox acceptance never satisfies a typed-signature requirement.
+      const met =
+        hashMatches &&
+        (effectiveSignatureMode === "typed_name"
+          ? accepted!.method === "typed_signature" && accepted!.hasTypedSignature
+          : true);
+
+      return {
+        policyPublicId: item.policyPublicId,
+        available: true,
+        met,
+        effectiveSignatureMode,
+        policy: {
+          documentPublicId: doc.publicId,
+          slug: doc.slug,
+          title: doc.title,
+          kind: doc.kind,
+          requiresTypedSignature: docRequiresTyped,
+          versionPublicId: ver.publicId,
+          versionNumber: ver.versionNumber,
+          versionLabel: ver.versionLabel,
+          contentFormat: ver.contentFormat,
+          bodyText: ver.bodyText,
+          contentHash: ver.contentHash,
+          effectiveAt: ver.effectiveAt,
+          publishedAt: ver.publishedAt ?? ver.effectiveAt,
+        },
+      };
+    });
+
+    return { items: evaluated, expectedSignerName };
+  }
+
+  async function acceptOnboardingInTx(
+    tx: Tx,
+    input: AcceptOnboardingInput,
+  ): Promise<AcceptOnboardingResult> {
+    const now = deps.clock.now();
+
+    const [ver] = await tx
+      .select()
+      .from(policyVersions)
+      .where(eq(policyVersions.publicId, input.versionPublicId))
+      .for("share")
+      .limit(1);
+
+    if (!ver || ver.status !== "published" || ver.origin !== "portal") {
+      throw conflict(
+        "ONBOARDING_POLICY_UNAVAILABLE",
+        "This policy is not currently available.",
+      );
+    }
+
+    const [doc] = await tx
+      .select()
+      .from(policyDocuments)
+      .where(eq(policyDocuments.id, ver.documentId))
+      .for("share")
+      .limit(1);
+
+    if (
+      !doc ||
+      !doc.active ||
+      (doc.audience !== "all" && doc.audience !== "customer") ||
+      (input.expectedKind !== undefined && doc.kind !== input.expectedKind)
+    ) {
+      throw conflict(
+        "ONBOARDING_POLICY_UNAVAILABLE",
+        "This policy is not currently available.",
+      );
+    }
+
+    const [currentEffective] = await tx
+      .select({ id: policyVersions.id })
+      .from(policyVersions)
+      .where(
+        and(
+          eq(policyVersions.documentId, doc.id),
+          eq(policyVersions.status, "published"),
+          eq(policyVersions.origin, "portal"),
+          lte(policyVersions.effectiveAt, now),
+        ),
+      )
+      .orderBy(desc(policyVersions.versionNumber), desc(policyVersions.id))
+      .for("share")
+      .limit(1);
+
+    if (!currentEffective) {
+      throw conflict(
+        "ONBOARDING_POLICY_UNAVAILABLE",
+        "This policy is not currently available.",
+      );
+    }
+
+    if (
+      ver.effectiveAt.getTime() > now.getTime() ||
+      currentEffective.id !== ver.id ||
+      ver.contentHash !== input.contentHash
+    ) {
+      throw conflict(
+        "POLICY_VERSION_CHANGED",
+        "This policy was updated since this screen loaded. Please review the current version.",
+      );
+    }
+
+    const docRequiresTyped =
+      doc.kind === "standard"
+        ? resolveEffectiveRequiresTypedSignature(
+            doc,
+            await readOrderAgreementGateSnapshot(deps, tx),
+          )
+        : doc.requiresTypedSignature;
+    const requiresTyped = input.signatureMode === "typed_name" || docRequiresTyped;
+
+    let cleanedSignerName: string | null = null;
+    let signerNameMatch: SignatureNameMatchResult | null = null;
+    if (requiresTyped) {
+      const verified = await verifyTypedSignatureInTx(deps, {
+        tx,
+        userId: input.userId,
+        actorRole: input.actorRole,
+        typedName: input.signerName,
+        requiredErrorCode: "TYPED_SIGNATURE_REQUIRED",
+        requiredErrorMessage: "Please enter your full name to sign this policy.",
+        resource: { type: "policy_version", publicId: ver.publicId },
+      });
+      cleanedSignerName = verified.cleanedTypedName;
+      signerNameMatch = verified.matchResult;
+    }
+
+    const reqCtx = getRequestContext();
+    const requestId = reqCtx?.requestId ?? ulid(now.getTime());
+    const sourceAddressPseudonym = reqCtx?.ipAddress
+      ? deps.crypto.pseudonym(reqCtx.ipAddress, "compliance.policy_acceptance.ip")
+      : null;
+
+    const acceptancePublicId = ulid(now.getTime());
+    const effectiveMethod: PolicyAcceptanceMethod = requiresTyped
+      ? "typed_signature"
+      : "portal_checkbox";
+    const signerNameEnc =
+      requiresTyped && cleanedSignerName
+        ? deps.crypto.encrypt(cleanedSignerName, `policy_acceptances.signer_name:${acceptancePublicId}`)
+        : null;
+
+    // Exclusive no-op upsert on `cmp_pol_acc_usr_ver_orig_uq`: avoids absent-key gap locks across
+    // distinct customers while acquiring X directly on an existing duplicate row (no S->X upgrade deadlock).
+    await tx
+      .insert(policyAcceptances)
+      .values({
+        publicId: acceptancePublicId,
+        userId: input.userId,
+        documentId: doc.id,
+        policyVersionId: ver.id,
+        versionContentHash: ver.contentHash,
+        acceptedAt: now,
+        requestId,
+        sourceAddressPseudonym,
+        method: effectiveMethod,
+        context: "onboarding",
+        signerNameEnc,
+        signerNameMatch,
+        orderId: null,
+        orderPublicId: null,
+        origin: "portal",
+        createdAt: now,
+      })
+      .onDuplicateKeyUpdate({ set: { id: sql`${policyAcceptances.id}` } });
+
+    const [persisted] = await tx
+      .select()
+      .from(policyAcceptances)
+      .where(
+        and(
+          eq(policyAcceptances.userId, input.userId),
+          eq(policyAcceptances.policyVersionId, ver.id),
+          eq(policyAcceptances.origin, "portal"),
+        ),
+      )
+      .for("update")
+      .limit(1);
+
+    if (!persisted) {
+      throw conflict("ACCEPTANCE_WRITE_CONFLICT", "Could not record policy acceptance. Please try again.");
+    }
+
+    if (persisted.publicId !== acceptancePublicId) {
+      if (
+        requiresTyped &&
+        (persisted.method !== "typed_signature" || persisted.signerNameEnc === null) &&
+        cleanedSignerName
+      ) {
+        const upgradedEnc = deps.crypto.encrypt(
+          cleanedSignerName,
+          `policy_acceptances.signer_name:${persisted.publicId}`,
+        );
+        await tx
+          .update(policyAcceptances)
+          .set({
+            method: "typed_signature",
+            signerNameEnc: upgradedEnc,
+            signerNameMatch,
+            acceptedAt: now,
+          })
+          .where(eq(policyAcceptances.id, persisted.id));
+
+        await deps.audit.record(
+          {
+            category: "business",
+            eventName: "policy.accepted",
+            action: "accept",
+            outcome: "completed",
+            actor: { userId: input.userId, role: input.actorRole },
+            resource: { type: "policy_acceptance", publicId: persisted.publicId },
+            attributes: {
+              document_public_id: doc.publicId,
+              version_public_id: ver.publicId,
+              version_number: ver.versionNumber,
+              content_hash: ver.contentHash,
+              method: "typed_signature",
+              context: "onboarding",
+              upgraded_from_checkbox: true,
+              ...(signerNameMatch ? { signature_match: signerNameMatch } : {}),
+              has_order_binding: false,
+            },
+          },
+          tx,
+        );
+
+        return {
+          acceptancePublicId: persisted.publicId,
+          documentPublicId: doc.publicId,
+          versionNumber: ver.versionNumber,
+          effectiveMethod: "typed_signature",
+          duplicate: false,
+        };
+      }
+
+      return {
+        acceptancePublicId: persisted.publicId,
+        documentPublicId: doc.publicId,
+        versionNumber: ver.versionNumber,
+        effectiveMethod: persisted.method,
+        duplicate: true,
+      };
+    }
+
+    await deps.audit.record(
+      {
+        category: "business",
+        eventName: "policy.accepted",
+        action: "accept",
+        outcome: "completed",
+        actor: { userId: input.userId, role: input.actorRole },
+        resource: { type: "policy_acceptance", publicId: acceptancePublicId },
+        attributes: {
+          document_public_id: doc.publicId,
+          version_public_id: ver.publicId,
+          version_number: ver.versionNumber,
+          content_hash: ver.contentHash,
+          method: effectiveMethod,
+          context: "onboarding",
+          ...(signerNameMatch ? { signature_match: signerNameMatch } : {}),
+          has_order_binding: false,
+        },
+      },
+      tx,
+    );
+
+    return {
+      acceptancePublicId,
+      documentPublicId: doc.publicId,
+      versionNumber: ver.versionNumber,
+      effectiveMethod,
+      duplicate: false,
+    };
+  }
+
+  async function recordOnboardingSignatureMismatch(
+    actor: { userId: number; role: UserRole },
+    versionPublicId: string,
+    error: unknown,
+  ): Promise<void> {
+    if (error instanceof DomainError) {
+      await recordSignatureMismatchAuditIfNeeded(
+        deps,
+        actor,
+        { type: "policy_version", publicId: versionPublicId },
+        error,
+      );
+    }
+  }
+
+  async function recordOnboardingDeclineInTx(
+    tx: Tx,
+    input: RecordOnboardingDeclineInput,
+  ): Promise<RecordOnboardingDeclineResult> {
+    const now = deps.clock.now();
+    const wizardVersion = input.wizardVersion ?? 0;
+
+    const [ver] = await tx
+      .select()
+      .from(policyVersions)
+      .where(eq(policyVersions.publicId, input.versionPublicId))
+      .for("share")
+      .limit(1);
+
+    if (!ver || ver.status !== "published" || ver.origin !== "portal") {
+      throw conflict(
+        "ONBOARDING_POLICY_UNAVAILABLE",
+        "This policy is not currently available.",
+      );
+    }
+
+    const [doc] = await tx
+      .select()
+      .from(policyDocuments)
+      .where(eq(policyDocuments.id, ver.documentId))
+      .for("share")
+      .limit(1);
+
+    if (!doc || !doc.active || (doc.audience !== "all" && doc.audience !== "customer")) {
+      throw conflict(
+        "ONBOARDING_POLICY_UNAVAILABLE",
+        "This policy is not currently available.",
+      );
+    }
+
+    const [currentEffective] = await tx
+      .select({ id: policyVersions.id })
+      .from(policyVersions)
+      .where(
+        and(
+          eq(policyVersions.documentId, doc.id),
+          eq(policyVersions.status, "published"),
+          eq(policyVersions.origin, "portal"),
+          lte(policyVersions.effectiveAt, now),
+        ),
+      )
+      .orderBy(desc(policyVersions.versionNumber), desc(policyVersions.id))
+      .for("share")
+      .limit(1);
+
+    if (!currentEffective) {
+      throw conflict(
+        "ONBOARDING_POLICY_UNAVAILABLE",
+        "This policy is not currently available.",
+      );
+    }
+
+    if (
+      ver.effectiveAt.getTime() > now.getTime() ||
+      currentEffective.id !== ver.id ||
+      ver.contentHash !== input.contentHash
+    ) {
+      throw conflict(
+        "POLICY_VERSION_CHANGED",
+        "This policy was updated since this screen loaded. Please review the current version.",
+      );
+    }
+
+    // Security Ruling 7: one `policy_declines` row per `(userId, policyVersionId, wizardVersion)`;
+    // repeat declines are de-duplicated and do not emit a second `policy.declined` event.
+    // Exclusive no-op upsert on `cmp_pol_dec_usr_ver_wiz_uq` avoids absent-key gap locks across
+    // distinct customers and takes X directly on an existing duplicate row.
+    const reqCtx = getRequestContext();
+    const requestId = reqCtx?.requestId ?? ulid(now.getTime());
+    const sourceAddressPseudonym = reqCtx?.ipAddress
+      ? deps.crypto.pseudonym(reqCtx.ipAddress, "compliance.policy_decline.ip")
+      : null;
+
+    const declinePublicId = ulid(now.getTime());
+    await tx
+      .insert(policyDeclines)
+      .values({
+        publicId: declinePublicId,
+        userId: input.userId,
+        documentId: doc.id,
+        policyVersionId: ver.id,
+        wizardVersion,
+        versionContentHash: ver.contentHash,
+        context: "onboarding",
+        sessionEnded: input.sessionEnded,
+        requestId,
+        sourceAddressPseudonym,
+        declinedAt: now,
+        createdAt: now,
+      })
+      .onDuplicateKeyUpdate({ set: { id: sql`${policyDeclines.id}` } });
+
+    const [persisted] = await tx
+      .select()
+      .from(policyDeclines)
+      .where(
+        and(
+          eq(policyDeclines.userId, input.userId),
+          eq(policyDeclines.policyVersionId, ver.id),
+          eq(policyDeclines.wizardVersion, wizardVersion),
+        ),
+      )
+      .for("update")
+      .limit(1);
+
+    if (!persisted) {
+      throw conflict("DECLINE_WRITE_CONFLICT", "Could not record policy decline. Please try again.");
+    }
+
+    if (persisted.publicId !== declinePublicId) {
+      return {
+        declinePublicId: persisted.publicId,
+        documentPublicId: doc.publicId,
+        versionNumber: ver.versionNumber,
+        duplicate: true,
+      };
+    }
+
+    await deps.audit.record(
+      {
+        category: "security",
+        eventName: "policy.declined",
+        action: "refuse",
+        outcome: "completed",
+        actor: { userId: input.userId, role: input.actorRole },
+        resource: { type: "policy_version", publicId: ver.publicId },
+        attributes: {
+          decline_public_id: declinePublicId,
+          document_public_id: doc.publicId,
+          version_public_id: ver.publicId,
+          version_number: ver.versionNumber,
+          wizard_version: wizardVersion,
+          content_hash: ver.contentHash,
+          context: "onboarding",
+          session_ended: input.sessionEnded,
+        },
+      },
+      tx,
+    );
+
+    return {
+      declinePublicId,
+      documentPublicId: doc.publicId,
+      versionNumber: ver.versionNumber,
+      duplicate: false,
+    };
+  }
+
 
   /* --------------------------------------------------------- admin authoring */
 
@@ -839,6 +1648,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         documentPublicId: doc.publicId,
         slug: doc.slug,
         title: doc.title,
+        kind: doc.kind,
         audience: doc.audience,
         requiresAcceptance: doc.requiresAcceptance,
         requiresTypedSignature: doc.requiresTypedSignature,
@@ -868,6 +1678,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     document: Omit<PolicyDocumentAdminSummary, "draftCount" | "publishedCount" | "currentPublishedVersion">;
     versions: PolicyVersionAdminView[];
     usedByWorkflowPhases: PolicyWorkflowPhaseUsageView[];
+    usedByWelcomeWizard: PolicyWelcomeWizardUsageView;
   }> {
     await assertAdminPoliciesReadCapability(deps, principal, { type: "policy_document", publicId: documentPublicId });
     const [doc] = await deps.db
@@ -886,7 +1697,16 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         }
       | undefined;
 
-    const [versions, usedByWorkflowPhases] = await Promise.all([
+    const onboardingSvc = (deps.services as Partial<typeof deps.services>).onboarding as
+      | {
+          getPolicyWizardUsage?: (
+            policyPublicId: string,
+            tx?: DbOrTx,
+          ) => Promise<PolicyWelcomeWizardUsageView>;
+        }
+      | undefined;
+
+    const [versions, usedByWorkflowPhases, usedByWelcomeWizard] = await Promise.all([
       deps.db
         .select()
         .from(policyVersions)
@@ -895,6 +1715,9 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       ordersSvc?.listWorkflowPhasePolicyUsages
         ? ordersSvc.listWorkflowPhasePolicyUsages(doc.publicId, deps.db)
         : Promise.resolve([] as PolicyWorkflowPhaseUsageView[]),
+      onboardingSvc?.getPolicyWizardUsage
+        ? onboardingSvc.getPolicyWizardUsage(doc.publicId, deps.db)
+        : Promise.resolve(EMPTY_WELCOME_WIZARD_USAGE),
     ]);
 
     return {
@@ -902,6 +1725,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         documentPublicId: doc.publicId,
         slug: doc.slug,
         title: doc.title,
+        kind: doc.kind,
         audience: doc.audience,
         requiresAcceptance: doc.requiresAcceptance,
         requiresTypedSignature: doc.requiresTypedSignature,
@@ -924,6 +1748,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         createdAt: v.createdAt,
       })),
       usedByWorkflowPhases,
+      usedByWelcomeWizard,
     };
   }
 
@@ -1013,6 +1838,167 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     });
   }
 
+  /**
+   * Increment 12 (D3): Creates and immediately publishes v1 of a welcome-wizard custom acceptance policy
+   * (`kind = "custom_acceptance"`, `requiresAcceptance = false`, `audience = "customer"`).
+   */
+  async function adminCreateCustomAcceptance(
+    principal: SessionPrincipal,
+    input: {
+      title: string;
+      slug?: string | undefined;
+      versionLabel?: string | undefined;
+      contentFormat?: PolicyContentFormat | undefined;
+      bodyText: string;
+      requiresTypedSignature?: boolean | undefined;
+      changeSummary?: string | undefined;
+    },
+  ): Promise<CreateCustomAcceptanceResult> {
+    const now = deps.clock.now();
+    const normalizedBody = normalizePolicyBody(input.bodyText);
+    const contentHash = hashPolicyContent(normalizedBody);
+    const versionLabel = input.versionLabel?.trim() || "1.0";
+    const contentFormat: PolicyContentFormat = input.contentFormat ?? "safe_markdown";
+    const requiresTypedSignature = input.requiresTypedSignature ?? false;
+
+    return runComplianceTx(deps, principal, { type: "policy_document" }, async (tx) => {
+      const liveActor = await assertLiveActorInTx(deps, principal, tx, "policies.manage");
+
+      let resolvedSlug: string;
+      if (input.slug) {
+        const [existing] = await tx
+          .select({ id: policyDocuments.id })
+          .from(policyDocuments)
+          .where(eq(policyDocuments.slug, input.slug))
+          .for("update")
+          .limit(1);
+        if (existing) {
+          throw conflict("POLICY_SLUG_IN_USE", "A policy document with that slug already exists.");
+        }
+        resolvedSlug = input.slug;
+      } else {
+        const base = deriveCustomAcceptanceBaseSlug(input.title);
+        const [existingBase] = await tx
+          .select({ id: policyDocuments.id })
+          .from(policyDocuments)
+          .where(eq(policyDocuments.slug, base))
+          .for("update")
+          .limit(1);
+        if (!existingBase) {
+          resolvedSlug = base;
+        } else {
+          const suffixed = `${base}-${ulid(now.getTime()).slice(-6).toLowerCase()}`;
+          const [existingSuffixed] = await tx
+            .select({ id: policyDocuments.id })
+            .from(policyDocuments)
+            .where(eq(policyDocuments.slug, suffixed))
+            .for("update")
+            .limit(1);
+          if (existingSuffixed) {
+            throw conflict("POLICY_SLUG_IN_USE", "A policy document with that slug already exists.");
+          }
+          resolvedSlug = suffixed;
+        }
+      }
+
+      const documentPublicId = ulid(now.getTime());
+      const [docIns] = await tx.insert(policyDocuments).values({
+        publicId: documentPublicId,
+        slug: resolvedSlug,
+        title: input.title,
+        kind: "custom_acceptance",
+        audience: "customer",
+        requiresAcceptance: false,
+        requiresTypedSignature,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const versionPublicId = ulid(now.getTime());
+      const [verIns] = await tx.insert(policyVersions).values({
+        publicId: versionPublicId,
+        documentId: docIns.insertId,
+        versionNumber: 1,
+        versionLabel,
+        status: "published",
+        contentFormat,
+        bodyText: normalizedBody,
+        contentHash,
+        changeSummary: input.changeSummary ?? null,
+        effectiveAt: now,
+        publishedAt: now,
+        publishedByUserId: liveActor.userId,
+        origin: "portal",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await tx
+        .update(policyDocuments)
+        .set({
+          currentPublishedVersionId: verIns.insertId,
+          updatedAt: now,
+        })
+        .where(eq(policyDocuments.id, docIns.insertId));
+
+      await deps.audit.record(
+        {
+          category: "admin",
+          eventName: "policy.document.created",
+          action: "create",
+          outcome: "completed",
+          actor: { userId: liveActor.userId, role: liveActor.role },
+          resource: { type: "policy_document", publicId: documentPublicId },
+          attributes: {
+            slug: resolvedSlug,
+            kind: "custom_acceptance",
+            audience: "customer",
+            requires_acceptance: false,
+            requires_typed_signature: requiresTypedSignature,
+          },
+        },
+        tx,
+      );
+
+      await deps.audit.record(
+        {
+          category: "admin",
+          eventName: "policy.version.published",
+          action: "transition",
+          outcome: "completed",
+          actor: { userId: liveActor.userId, role: liveActor.role },
+          resource: { type: "policy_version", publicId: versionPublicId },
+          attributes: {
+            document_public_id: documentPublicId,
+            slug: resolvedSlug,
+            kind: "custom_acceptance",
+            version_number: 1,
+            content_hash: contentHash,
+            requires_acceptance: false,
+          },
+        },
+        tx,
+      );
+
+      return {
+        documentPublicId,
+        slug: resolvedSlug,
+        title: input.title,
+        kind: "custom_acceptance",
+        requiresTypedSignature,
+        versionPublicId,
+        versionNumber: 1,
+        versionLabel,
+        contentFormat,
+        contentHash,
+        effectiveAt: now,
+        publishedAt: now,
+      };
+    });
+  }
+
   async function adminUpdateDocument(
     principal: SessionPrincipal,
     input: {
@@ -1030,6 +2016,23 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     return runComplianceTx(deps, principal, { type: "policy_document", publicId: input.documentPublicId }, async (tx) => {
       const liveActor = await assertLiveActorInTx(deps, principal, tx, "policies.manage");
 
+      // Contract D2 / Security Ruling 3 lock order: acquire `onboarding_wizard` head FOR SHARE
+      // BEFORE locking `policy_documents` FOR UPDATE whenever an edit could retire or re-scope a policy.
+      const onboardingSvc = (deps.services as Partial<typeof deps.services>).onboarding as
+        | {
+            lockHeadForShare?: (tx: Tx) => Promise<void>;
+            getPolicyWizardUsage?: (
+              policyPublicId: string,
+              tx?: DbOrTx,
+            ) => Promise<PolicyWelcomeWizardUsageView>;
+          }
+        | undefined;
+      if (!input.active || input.audience === "staff") {
+        if (onboardingSvc?.lockHeadForShare) {
+          await onboardingSvc.lockHeadForShare(tx);
+        }
+      }
+
       const [doc] = await tx
         .select()
         .from(policyDocuments)
@@ -1039,6 +2042,28 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       if (!doc) throw notFound("POLICY_DOCUMENT_NOT_FOUND");
       if (doc.version !== input.expectedVersion) {
         throw conflict("VERSION_MISMATCH", "This policy document was updated by another administrator. Reload and try again.");
+      }
+
+      // Security Ruling 6: `kind = custom_acceptance => requires_acceptance = false AND audience = customer`.
+      if (
+        doc.kind === "custom_acceptance" &&
+        (input.requiresAcceptance || input.audience !== "customer")
+      ) {
+        throw conflict(
+          "CUSTOM_ACCEPTANCE_INVARIANT",
+          "Custom acceptance policies apply only to customers inside the welcome wizard and cannot require global acceptance.",
+        );
+      }
+
+      // Contract D5: refuse retiring (`active = false`) or switching to staff-only while used by the enabled welcome wizard.
+      if ((!input.active || input.audience === "staff") && onboardingSvc?.getPolicyWizardUsage) {
+        const usage = await onboardingSvc.getPolicyWizardUsage(doc.publicId, tx);
+        if (usage.usedByEnabledPublished) {
+          throw conflict(
+            "POLICY_IN_USE_BY_WELCOME_WIZARD",
+            "This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff.",
+          );
+        }
       }
 
       const nextVersion = doc.version + 1;
@@ -1315,13 +2340,14 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         })
         .where(eq(policyDocuments.id, doc.id));
 
-      if (hooks?.onVersionPublished) {
+      if (doc.kind === "standard" && hooks?.onVersionPublished) {
         await hooks.onVersionPublished(tx, {
           documentId: doc.id,
           versionId: ver.id,
           publishedAt: now,
           requiresAcceptance: doc.requiresAcceptance,
           active: doc.active,
+          kind: doc.kind,
           actor: liveActor,
         });
       }
@@ -1454,7 +2480,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     const [doc] = await dbOrTx
       .select()
       .from(policyDocuments)
-      .where(eq(policyDocuments.publicId, policyPublicId))
+      .where(and(eq(policyDocuments.publicId, policyPublicId), eq(policyDocuments.kind, "standard")))
       .limit(1);
     if (!doc) return null;
     if (!doc.active) {
@@ -1518,7 +2544,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     const [doc] = await dbOrTx
       .select()
       .from(policyDocuments)
-      .where(eq(policyDocuments.id, ver.documentId))
+      .where(and(eq(policyDocuments.id, ver.documentId), eq(policyDocuments.kind, "standard")))
       .limit(1);
     if (!doc) return null;
     return {
@@ -1610,12 +2636,18 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     acceptRemediation,
     recordRegistrationAcceptances,
     recordCheckoutAcceptances,
+    listOnboardingPolicyChoices,
+    evaluateUserPolicySet,
+    acceptOnboardingInTx,
+    recordOnboardingSignatureMismatch,
+    recordOnboardingDeclineInTx,
     versionForGate,
     versionById,
     admin: {
       listDocuments: adminListDocuments,
       getDocument: adminGetDocument,
       createDocument: adminCreateDocument,
+      createCustomAcceptance: adminCreateCustomAcceptance,
       updateDocument: adminUpdateDocument,
       createDraftVersion: adminCreateDraftVersion,
       updateDraftVersion: adminUpdateDraftVersion,

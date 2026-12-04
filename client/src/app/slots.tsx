@@ -3,6 +3,7 @@
  * slot never breaks navigation). Features never import each other; only the app composes them.
  */
 import { Component, Suspense, lazy, type ReactNode } from "react";
+import type { OnboardingStepActionsSlotProps } from "@shared/onboardingActions";
 import type { PhaseSlotName, PhaseSlotRenderer } from "@/ui/phases";
 
 class SlotBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -96,6 +97,20 @@ export function PolicyRemediationSlot() {
 
 
 /**
+ * Increment 12 (D2): the authenticator-app enrolment panel (auth feature) for the welcome wizard's `/welcome`
+ * screen: QR code, code confirmation and recovery codes through assurance's unchanged procedures. `onComplete`
+ * runs after the codes are acknowledged. A failing slot renders nothing, so the host keeps Sign out and a link to
+ * the standalone `/mfa/enrol` page visible.
+ */
+const MfaEnrolmentImpl = optionalSlot<{ onComplete: () => void | Promise<void>; showHeading?: boolean }>(
+  import.meta.glob<Record<string, unknown>>("../features/auth/components/MfaEnrolmentPanel.tsx"),
+  "MfaEnrolmentPanel",
+);
+export function MfaEnrolmentSlot({ onComplete, showHeading }: { onComplete: () => void | Promise<void>; showHeading?: boolean }) {
+  return MfaEnrolmentImpl ? slot(<MfaEnrolmentImpl onComplete={onComplete} {...(showHeading !== undefined ? { showHeading } : {})} />) : null;
+}
+
+/**
  * Increment 07 package A: feature-owned regions of the shared phase form (see `@/ui/phases/slotTypes`).
  * - Phase actions (siem_engineer, D5): `features/automations/phaseSlots.tsx` → `PhaseActionsSlot`, value = `stageActions`
  *   without `webhookTargetKey` (preserve unknown keys).
@@ -125,3 +140,19 @@ export const PHASE_FORM_SLOTS: PhaseSlotRenderer = {
   has: hasPhaseSlot,
   render: (name, props) => <PhaseFormSlot name={name} {...(props as unknown as Record<string, unknown>)} />,
 };
+
+/**
+ * Increment 12 (D4): Automation Centre action picker/editor embedded in the Welcome Wizard builder
+ * (`features/automations/onboardingSlots.tsx` → `OnboardingStepActionsSlot`).
+ */
+const OnboardingStepActionsImpl = optionalSlot<OnboardingStepActionsSlotProps>(
+  import.meta.glob<Record<string, unknown>>("../features/automations/onboardingSlots.tsx"),
+  "OnboardingStepActionsSlot",
+);
+export function hasOnboardingStepActionsSlot(): boolean {
+  return OnboardingStepActionsImpl !== null;
+}
+export function OnboardingStepActionsSlot(props: OnboardingStepActionsSlotProps) {
+  return OnboardingStepActionsImpl ? slot(<OnboardingStepActionsImpl {...props} />) : null;
+}
+

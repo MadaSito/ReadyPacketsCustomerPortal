@@ -65,8 +65,15 @@ import {
   AUTOMATION_MAX_CONDITION_GROUPS,
   AUTOMATION_MAX_SCHEDULE_MINUTES,
   AUTOMATION_MIN_SCHEDULE_MINUTES,
+  EMBEDDED_ALLOWED_ACTION_KEYS,
+  EMBEDDED_ALLOWED_RECIPIENT_KEYS,
+  EMBEDDED_AUTOMATION_MAX_ACTIONS,
+  EMBEDDED_AUTOMATION_MIN_ACTIONS,
+  EMBEDDED_DEFAULT_ONBOARDING_FIELDS,
+  EMBEDDED_SUBSCRIPTION_TARGET_PATTERN,
   assertAllowedActionKey,
   assertValidTriggerKey,
+  formatOnboardingSourceKey,
   getStaticAutomationRegistrations,
   isProhibitedActionKey,
   type AutomationActionRegistration,
@@ -91,6 +98,12 @@ import {
   type AutomationVersionView,
   type AutomationsModule,
   type CompletionJobState,
+  type EmbeddedActionIssue,
+  type EmbeddedActionPlannedStep,
+  type EmbeddedAllowedActionKey,
+  type EnqueueEmbeddedActionsInput,
+  type EnqueueEmbeddedActionsResult,
+  type OnboardingEmbeddedAction,
   type OrderCompletionJobView,
   type OrderStageActionsRunResult,
   type OrderStageActionsView,
@@ -99,7 +112,11 @@ import {
   type OrderStageRunActorView,
   type OrderStageRunView,
   type OrderStageStepView,
+  type PreviewEmbeddedActionsInput,
+  type PreviewEmbeddedActionsResult,
   type RunOrderStageBundleResult,
+  type ValidateEmbeddedActionsOptions,
+  type ValidateEmbeddedActionsResult,
 } from "./contracts.js";
 import { buildCataloguePickerOptions } from "./catalogueOptions.js";
 import {
@@ -199,7 +216,11 @@ interface TransientRunSnapshot {
   orderPublicId?: string | null;
   filePublicId?: string | null;
   actorUserId?: number | null;
+  subjectUserId?: number | null;
+  customerPublicId?: string | null;
   sampleFields?: Record<string, AutomationScalarValue> | null;
+  embeddedSourceKey?: string | null;
+  embeddedSteps?: PersistedActionStep[] | null;
 }
 
 function computeRetryBackoffMs(attempt: number): number {
@@ -238,6 +259,59 @@ function isDuplicateKeyError(err: unknown): boolean {
     anyErr.errno === 1062 ||
     anyErr.cause?.code === "ER_DUP_ENTRY" ||
     anyErr.cause?.errno === 1062
+  );
+}
+
+function isMysqlDeadlockError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const anyErr = err as { code?: string; errno?: number; cause?: { code?: string; errno?: number } };
+  return (
+    anyErr.code === "ER_LOCK_DEADLOCK" ||
+    anyErr.errno === 1213 ||
+    anyErr.cause?.code === "ER_LOCK_DEADLOCK" ||
+    anyErr.cause?.errno === 1213
+  );
+}
+
+/**
+ * Shared rate-limit bucket slots stored as sentinel rows in `automation_versions` with `automation_id = 0`
+ * (real `automations.id` is `AUTO_INCREMENT >= 1`, matching `automation_runs.automation_id = 0` for embedded runs).
+ *
+ * Canonical run-start lock order:
+ *   1. `job_runs` (`job.assertStillOwned(tx)`)
+ *   2. Global per-minute bucket: `automation_versions (automation_id = 0, version = GLOBAL_RATE_BUCKET_SLOT = 1)` `FOR UPDATE`
+ *   3. Per-scope hourly bucket:
+ *      - standalone rule: `automations (id = autoRow.id)` `FOR UPDATE`
+ *      - embedded step: `automation_versions (automation_id = 0, version = embeddedRateBucketSlot(...) >= 2)` `FOR UPDATE`
+ *   4. `automation_runs (id = runRow.id)` `FOR UPDATE`
+ *   5. `automation_run_steps (run_id = runRow.id)`
+ *   6. `audit_chain_head` (`audit.record(..., tx)`)
+ */
+const GLOBAL_RATE_BUCKET_SLOT = 1;
+
+function embeddedRateBucketSlot(
+  sourcePublicId: string,
+  sourceVersion: number,
+  stepKey: string,
+): number {
+  const digest = createHash("sha256")
+    .update(`embedded:${sourcePublicId}:v${sourceVersion}:step:${stepKey}`)
+    .digest();
+  return 2 + (digest.readUInt32BE(0) % 0xfffffffd);
+}
+
+function rateBucketPublicId(slot: number): string {
+  return `000000000000000000${(slot >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+}
+
+function isTerminalRunState(state: AutomationRunState): boolean {
+  return (
+    state === "completed" ||
+    state === "skipped_conditions" ||
+    state === "rate_limited" ||
+    state === "failed" ||
+    state === "partial_unknown" ||
+    state === "canceled"
   );
 }
 
@@ -580,6 +654,18 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
         throw validation("AUTOMATION_INVALID_ACTION_CONFIG", firstMsg);
       }
       const cleanConfig = cfgParsed.data as Record<string, unknown>;
+
+      if (
+        actionDef.key === "webhook.enqueue_subscription" &&
+        !hasOrderContext &&
+        typeof cleanConfig.targetKey === "string" &&
+        !EMBEDDED_SUBSCRIPTION_TARGET_PATTERN.test(cleanConfig.targetKey)
+      ) {
+        throw validation(
+          "AUTOMATION_ORDER_CONTEXT_REQUIRED",
+          "Production stage webhook targets (P101–P401) require an order trigger; choose a saved webhook subscription instead.",
+        );
+      }
 
       if (
         typeof cleanConfig.recipientKey === "string" &&
@@ -961,6 +1047,10 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
 
     if (input.snapshot.actorUserId && !recipients.actor) {
       recipients.actor = [input.snapshot.actorUserId];
+    }
+
+    if (input.snapshot.embeddedSteps && fields.portal_link === undefined) {
+      fields.portal_link = new URL("/", deps.config.canonicalOrigin).href;
     }
 
     if (
@@ -1430,6 +1520,8 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
           parentCorrelationId: event.correlationId,
           orderPublicId: inferredOrderPublicId,
           filePublicId: event.resource?.type === "file" ? event.resource.publicId : null,
+          subjectUserId: evalFence.subjectUserId,
+          customerPublicId: inferredEventCustomerPublicId,
         };
 
         const res = await createQueuedRunInTx(tx, {
@@ -1451,18 +1543,122 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     return { outcome: "completed", safeCounts: { queued_runs: queuedRuns } };
   }
 
+  async function ensureRateLimitBucketRow(slot: number): Promise<void> {
+    const publicId = rateBucketPublicId(slot);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        await db
+          .insert(automationVersions)
+          .values({
+            publicId,
+            automationId: 0,
+            version: slot,
+            triggerJson: "{}",
+            conditionsJson: '{"match":"all","groups":[]}',
+            actionsJson: "[]",
+            canvasLayoutJson: null,
+            createdByUserId: null,
+            createdAt: clock.now(),
+          })
+          .onDuplicateKeyUpdate({
+            set: { version: sql`${automationVersions.version}` },
+          });
+        return;
+      } catch (err) {
+        if (isMysqlDeadlockError(err) && attempt < 3) {
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async function lockRateLimitBucketInTx(tx: Tx, slot: number): Promise<void> {
+    const locked = await tx
+      .select({ id: automationVersions.id })
+      .from(automationVersions)
+      .where(and(eq(automationVersions.automationId, 0), eq(automationVersions.version, slot)))
+      .for("update");
+    if (locked.length > 0) return;
+
+    await tx
+      .insert(automationVersions)
+      .values({
+        publicId: rateBucketPublicId(slot),
+        automationId: 0,
+        version: slot,
+        triggerJson: "{}",
+        conditionsJson: '{"match":"all","groups":[]}',
+        actionsJson: "[]",
+        canvasLayoutJson: null,
+        createdByUserId: null,
+        createdAt: clock.now(),
+      })
+      .onDuplicateKeyUpdate({
+        set: { version: sql`${automationVersions.version}` },
+      });
+    await tx
+      .select({ id: automationVersions.id })
+      .from(automationVersions)
+      .where(and(eq(automationVersions.automationId, 0), eq(automationVersions.version, slot)))
+      .for("update");
+  }
+
+  type RunAdmissionDecision =
+    | { status: "admitted"; startedAt: Date }
+    | { status: "already_terminal" }
+    | { status: "rate_limited"; reasonCode: string };
+
   async function checkRateLimitsAndStartRunInTx(
     tx: Tx,
-    autoRow: typeof automations.$inferSelect,
+    autoRow: typeof automations.$inferSelect | null,
     runRow: typeof automationRuns.$inferSelect,
     evaluatedFieldsJson: string,
     cfg: AutomationSettingsView,
-  ): Promise<{ allowed: true } | { allowed: false; reasonCode: string }> {
-    await tx
-      .select({ id: automations.id })
-      .from(automations)
-      .where(eq(automations.id, autoRow.id))
+  ): Promise<RunAdmissionDecision> {
+    // 1. Always lock the shared global per-minute bucket first.
+    await lockRateLimitBucketInTx(tx, GLOBAL_RATE_BUCKET_SLOT);
+
+    // 2. Lock the shared per-scope hourly bucket second (standalone automation row or embedded version+step slot >= 2).
+    if (autoRow) {
+      await tx
+        .select({ id: automations.id })
+        .from(automations)
+        .where(eq(automations.id, autoRow.id))
+        .for("update");
+    } else {
+      const embeddedSlot = embeddedRateBucketSlot(
+        runRow.automationPublicId,
+        runRow.automationVersion,
+        runRow.stageStepKey ?? "",
+      );
+      await lockRateLimitBucketInTx(tx, embeddedSlot);
+    }
+
+    // 3. Lock the individual run row third and verify live state for retry idempotency / concurrent cancellation.
+    const [freshRun] = await tx
+      .select()
+      .from(automationRuns)
+      .where(eq(automationRuns.id, runRow.id))
       .for("update");
+    if (!freshRun || isTerminalRunState(freshRun.state)) {
+      return { status: "already_terminal" };
+    }
+    if (freshRun.state === "running" || freshRun.startedAt !== null) {
+      const existingStart = freshRun.startedAt ?? clock.now();
+      if (freshRun.state !== "running") {
+        await tx
+          .update(automationRuns)
+          .set({
+            state: "running",
+            evaluatedFieldsJson,
+            startedAt: existingStart,
+            updatedAt: clock.now(),
+          })
+          .where(eq(automationRuns.id, freshRun.id));
+      }
+      return { status: "admitted", startedAt: existingStart };
+    }
 
     const now = clock.now();
     const oneMinuteAgo = new Date(now.getTime() - 60_000);
@@ -1473,22 +1669,33 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       .from(automationRuns)
       .where(and(isNotNull(automationRuns.startedAt), gte(automationRuns.startedAt, oneMinuteAgo)));
     if (Number(globalRow?.total ?? 0) >= cfg.globalRunsPerMinute) {
-      return { allowed: false, reasonCode: "AUTOMATION_GLOBAL_RATE_LIMITED" };
+      return { status: "rate_limited", reasonCode: "AUTOMATION_GLOBAL_RATE_LIMITED" };
     }
 
-    const hourlyCap = Math.min(autoRow.maxRunsPerHour, cfg.maxPerAutomationRunsPerHour);
+    const hourlyCap = autoRow
+      ? Math.min(autoRow.maxRunsPerHour, cfg.maxPerAutomationRunsPerHour)
+      : Math.min(cfg.defaultPerAutomationRunsPerHour, cfg.maxPerAutomationRunsPerHour);
     const [perAutoRow] = await tx
       .select({ total: count(automationRuns.id) })
       .from(automationRuns)
       .where(
-        and(
-          eq(automationRuns.automationId, autoRow.id),
-          isNotNull(automationRuns.startedAt),
-          gte(automationRuns.startedAt, oneHourAgo),
-        ),
+        autoRow
+          ? and(
+              eq(automationRuns.automationId, autoRow.id),
+              isNotNull(automationRuns.startedAt),
+              gte(automationRuns.startedAt, oneHourAgo),
+            )
+          : and(
+              eq(automationRuns.automationId, 0),
+              eq(automationRuns.automationPublicId, freshRun.automationPublicId),
+              eq(automationRuns.automationVersion, freshRun.automationVersion),
+              eq(automationRuns.stageStepKey, freshRun.stageStepKey ?? ""),
+              isNotNull(automationRuns.startedAt),
+              gte(automationRuns.startedAt, oneHourAgo),
+            ),
       );
     if (Number(perAutoRow?.total ?? 0) >= hourlyCap) {
-      return { allowed: false, reasonCode: "AUTOMATION_RATE_LIMITED" };
+      return { status: "rate_limited", reasonCode: "AUTOMATION_RATE_LIMITED" };
     }
 
     await tx
@@ -1496,12 +1703,12 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       .set({
         state: "running",
         evaluatedFieldsJson,
-        startedAt: runRow.startedAt ?? now,
+        startedAt: now,
         updatedAt: now,
       })
-      .where(eq(automationRuns.id, runRow.id));
+      .where(eq(automationRuns.id, freshRun.id));
 
-    return { allowed: true };
+    return { status: "admitted", startedAt: now };
   }
 
   async function finalizeRunInTx(
@@ -1516,6 +1723,20 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     const now = clock.now();
     const started = runRow.startedAt ?? now;
     const durationMs = Math.max(0, now.getTime() - started.getTime());
+    const embeddedSourceKey =
+      runRow.automationId === 0 && runRow.stageStepKey
+        ? formatOnboardingSourceKey(runRow.automationVersion, runRow.stageStepKey)
+        : null;
+
+    if (autoRow) {
+      await tx
+        .update(automations)
+        .set({
+          lastRunId: runRow.id,
+          updatedAt: now,
+        })
+        .where(eq(automations.id, autoRow.id));
+    }
 
     await tx
       .update(automationRuns)
@@ -1530,14 +1751,19 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       })
       .where(eq(automationRuns.id, runRow.id));
 
-    if (autoRow) {
-      await tx
-        .update(automations)
-        .set({
-          lastRunId: runRow.id,
-          updatedAt: now,
-        })
-        .where(eq(automations.id, autoRow.id));
+    let completedSteps = 0;
+    let skippedSteps = 0;
+    let failedSteps = 0;
+    if (runRow.automationId === 0) {
+      const stepStateRows = await tx
+        .select({ state: automationRunSteps.state })
+        .from(automationRunSteps)
+        .where(eq(automationRunSteps.runId, runRow.id));
+      for (const s of stepStateRows) {
+        if (s.state === "completed") completedSteps += 1;
+        else if (s.state === "skipped") skippedSteps += 1;
+        else if (s.state === "failed" || s.state === "unknown") failedSteps += 1;
+      }
     }
 
     if (
@@ -1583,6 +1809,7 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
             run_public_id: runRow.publicId,
             trigger_mode: runRow.triggerMode,
             automation_version: runRow.automationVersion,
+            ...(embeddedSourceKey ? { source_key: embeddedSourceKey } : {}),
           },
         },
         tx,
@@ -1620,6 +1847,55 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
         );
       }
     }
+
+    if (runRow.automationId === 0) {
+      const isSuccess = finalState === "completed";
+      const onboardingOutcome = isSuccess
+        ? "completed"
+        : finalState === "partial_unknown"
+          ? "unknown"
+          : finalState === "rate_limited"
+            ? "refused"
+            : finalState === "canceled" || finalState === "skipped_conditions"
+              ? "canceled"
+              : "failed";
+      await audit.record(
+        {
+          category: "job",
+          eventName: isSuccess ? "onboarding.action_completed" : "onboarding.action_failed",
+          action: "execute",
+          outcome: onboardingOutcome,
+          severity:
+            finalState === "failed" || finalState === "partial_unknown" ? "WARN" : "INFO",
+          ...(!isSuccess && reasonCode ? { reasonCode } : {}),
+          actor: { role: "system" },
+          resource: {
+            type: "onboarding_wizard",
+            publicId: runRow.automationPublicId,
+          },
+          correlationId: runRow.correlationId,
+          ...(parentCorrelationId ? { parentCorrelationId } : {}),
+          ...(runRow.jobPublicId ? { jobId: runRow.jobPublicId } : {}),
+          durationMs,
+          safeCounts: {
+            completed_steps: completedSteps,
+            skipped_steps: skippedSteps,
+            failed_steps: failedSteps,
+          },
+          attributes: {
+            source_key:
+              embeddedSourceKey ??
+              formatOnboardingSourceKey(runRow.automationVersion, runRow.stageStepKey ?? "step"),
+            run_public_id: runRow.publicId,
+            wizard_version: runRow.automationVersion,
+            step_key: runRow.stageStepKey ?? "",
+            trigger_key: runRow.triggerKey ?? "onboarding.step_completed",
+            final_state: finalState,
+          },
+        },
+        tx,
+      );
+    }
   }
 
   async function handleExecuteRunJob(
@@ -1628,23 +1904,17 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     job.signal.throwIfAborted();
     const { runPublicId } = job.payload;
 
-    const [runRow] = await db
+    const [initialRunRow] = await db
       .select()
       .from(automationRuns)
       .where(eq(automationRuns.publicId, runPublicId))
       .limit(1);
-    if (!runRow) {
+    if (!initialRunRow) {
       return { outcome: "completed", safeCounts: { missing_run: 1 } };
     }
+    let runRow = initialRunRow;
 
-    if (
-      runRow.state === "completed" ||
-      runRow.state === "skipped_conditions" ||
-      runRow.state === "rate_limited" ||
-      runRow.state === "failed" ||
-      runRow.state === "partial_unknown" ||
-      runRow.state === "canceled"
-    ) {
+    if (isTerminalRunState(runRow.state)) {
       return { outcome: "completed", safeCounts: { already_terminal: 1 } };
     }
 
@@ -1661,34 +1931,44 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
           : {}),
       }),
       async (): Promise<JobResult> => {
-        const [autoRow] = await db
-          .select()
-          .from(automations)
-          .where(eq(automations.id, runRow.automationId))
-          .limit(1);
-        const [verRow] = await db
-          .select()
-          .from(automationVersions)
-          .where(
-            and(
-              eq(automationVersions.automationId, runRow.automationId),
-              eq(automationVersions.version, runRow.automationVersion),
-            ),
-          )
-          .limit(1);
-        if (!autoRow || !verRow) {
-          return { outcome: "completed" };
+        const isEmbeddedRun = runRow.automationId === 0;
+        let autoRow: typeof automations.$inferSelect | null = null;
+        let verRow: typeof automationVersions.$inferSelect | null = null;
+
+        if (!isEmbeddedRun) {
+          const [foundAuto] = await db
+            .select()
+            .from(automations)
+            .where(eq(automations.id, runRow.automationId))
+            .limit(1);
+          const [foundVer] = await db
+            .select()
+            .from(automationVersions)
+            .where(
+              and(
+                eq(automationVersions.automationId, runRow.automationId),
+                eq(automationVersions.version, runRow.automationVersion),
+              ),
+            )
+            .limit(1);
+          if (!foundAuto || !foundVer) {
+            return { outcome: "completed" };
+          }
+          autoRow = foundAuto;
+          verRow = foundVer;
         }
 
         const cfg = await readSetting(settings, AUTOMATIONS_CONFIG);
-        if (!cfg.enabled || (!autoRow.enabled && !runRow.isTest)) {
+        if (!cfg.enabled || (autoRow !== null && !autoRow.enabled && !runRow.isTest)) {
+          const disabledReason =
+            !cfg.enabled && isEmbeddedRun ? "AUTOMATIONS_DISABLED" : "AUTOMATION_DISABLED";
           await db.transaction(async (tx) => {
             await job.assertStillOwned(tx);
             await tx
               .update(automationRunSteps)
               .set({
                 state: "skipped",
-                reasonCode: "AUTOMATION_DISABLED",
+                reasonCode: disabledReason,
                 updatedAt: clock.now(),
               })
               .where(
@@ -1702,7 +1982,7 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
               autoRow,
               runRow,
               "canceled",
-              "AUTOMATION_DISABLED",
+              disabledReason,
               undefined,
               snapshot.parentCorrelationId,
             );
@@ -1716,14 +1996,33 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
           snapshot,
           signal: job.signal,
         });
+        const snapshotCustomerPublicId =
+          snapshot.customerPublicId && ULID_PATTERN.test(snapshot.customerPublicId)
+            ? snapshot.customerPublicId
+            : (snapshot.event?.resource?.type === "customer" ||
+                  snapshot.event?.resource?.type === "user") &&
+                typeof snapshot.event.resource.publicId === "string" &&
+                ULID_PATTERN.test(snapshot.event.resource.publicId)
+              ? snapshot.event.resource.publicId
+              : null;
+        const isUserResourceRun =
+          isEmbeddedRun ||
+          snapshot.event?.resource?.type === "user" ||
+          snapshot.event?.resource?.type === "customer";
         const resolvedCustomerRecipientId =
-          [...CUSTOMER_RECIPIENT_KEYS].flatMap((k) => resolvedCtx.recipients[k] ?? [])[0] ?? null;
+          [...CUSTOMER_RECIPIENT_KEYS].flatMap((k) => resolvedCtx.recipients[k] ?? [])[0] ??
+          (isUserResourceRun ? (resolvedCtx.recipients.actor?.[0] ?? null) : null);
         const preExecFence = await inspectAutomationTrashFence(db, {
           orderPublicId: resolvedCtx.orderPublicId ?? runRow.orderPublicId,
-          subjectUserId: runRow.subjectUserId ?? resolvedCustomerRecipientId,
+          subjectUserId:
+            runRow.subjectUserId ?? snapshot.subjectUserId ?? resolvedCustomerRecipientId,
+          customerPublicId: snapshotCustomerPublicId,
         });
         const effectiveSubjectUserId =
-          runRow.subjectUserId ?? preExecFence.subjectUserId ?? resolvedCustomerRecipientId;
+          runRow.subjectUserId ??
+          preExecFence.subjectUserId ??
+          snapshot.subjectUserId ??
+          resolvedCustomerRecipientId;
         if (runRow.subjectUserId === null && effectiveSubjectUserId !== null) {
           await db
             .update(automationRuns)
@@ -1760,10 +2059,9 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
         }
 
         const evaluatedFieldsJson = JSON.stringify(resolvedCtx.fields);
-        const conditionsTree = parseJsonSafe<AutomationConditionTree>(
-          verRow.conditionsJson,
-          EMPTY_CONDITION_TREE,
-        );
+        const conditionsTree = verRow
+          ? parseJsonSafe<AutomationConditionTree>(verRow.conditionsJson, EMPTY_CONDITION_TREE)
+          : EMPTY_CONDITION_TREE;
 
         if (runRow.state === "queued") {
           const condEval = evaluateConditionTree(conditionsTree, resolvedCtx.fields);
@@ -1791,40 +2089,62 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
             return { outcome: "completed", safeCounts: { skipped_conditions: 1 } };
           }
 
-          const rateDecision = await db.transaction(async (tx) => {
-            await job.assertStillOwned(tx);
-            const decision = await checkRateLimitsAndStartRunInTx(
-              tx,
-              autoRow,
-              runRow,
-              evaluatedFieldsJson,
-              cfg,
+          await ensureRateLimitBucketRow(GLOBAL_RATE_BUCKET_SLOT);
+          if (!autoRow) {
+            await ensureRateLimitBucketRow(
+              embeddedRateBucketSlot(
+                runRow.automationPublicId,
+                runRow.automationVersion,
+                runRow.stageStepKey ?? "",
+              ),
             );
-            if (!decision.allowed) {
-              await tx
-                .update(automationRunSteps)
-                .set({
-                  state: "skipped",
-                  reasonCode: decision.reasonCode,
-                  updatedAt: clock.now(),
-                })
-                .where(eq(automationRunSteps.runId, runRow.id));
-              await finalizeRunInTx(
+          }
+
+          const rateDecision = await db.transaction(
+            async (tx) => {
+              await job.assertStillOwned(tx);
+              const decision = await checkRateLimitsAndStartRunInTx(
                 tx,
                 autoRow,
                 runRow,
-                "rate_limited",
-                decision.reasonCode,
                 evaluatedFieldsJson,
-                snapshot.parentCorrelationId,
+                cfg,
               );
-            }
-            return decision;
-          });
+              if (decision.status === "rate_limited") {
+                await tx
+                  .update(automationRunSteps)
+                  .set({
+                    state: "skipped",
+                    reasonCode: decision.reasonCode,
+                    updatedAt: clock.now(),
+                  })
+                  .where(eq(automationRunSteps.runId, runRow.id));
+                await finalizeRunInTx(
+                  tx,
+                  autoRow,
+                  runRow,
+                  "rate_limited",
+                  decision.reasonCode,
+                  evaluatedFieldsJson,
+                  snapshot.parentCorrelationId,
+                );
+              }
+              return decision;
+            },
+            { isolationLevel: "read committed" },
+          );
 
-          if (!rateDecision.allowed) {
+          if (rateDecision.status === "already_terminal") {
+            return { outcome: "completed", safeCounts: { already_terminal: 1 } };
+          }
+          if (rateDecision.status === "rate_limited") {
             return { outcome: "completed", safeCounts: { rate_limited: 1 } };
           }
+          runRow = {
+            ...runRow,
+            state: "running",
+            startedAt: rateDecision.startedAt,
+          };
         }
 
         const stepRows = await db
@@ -1833,21 +2153,27 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
           .where(eq(automationRunSteps.runId, runRow.id))
           .orderBy(asc(automationRunSteps.stepIndex));
 
-        const secretRows = await db
-          .select()
-          .from(automationSecrets)
-          .where(eq(automationSecrets.automationId, autoRow.id));
         const secretsByStep = new Map<string, Record<string, string>>();
-        for (const sRow of secretRows) {
-          const map = secretsByStep.get(sRow.stepKey) ?? {};
-          map[sRow.fieldKey] = crypto.decrypt(
-            sRow.secretEnc,
-            `automation_secrets.secret_enc:${sRow.publicId}`,
-          );
-          secretsByStep.set(sRow.stepKey, map);
+        if (autoRow) {
+          const secretRows = await db
+            .select()
+            .from(automationSecrets)
+            .where(eq(automationSecrets.automationId, autoRow.id));
+          for (const sRow of secretRows) {
+            const map = secretsByStep.get(sRow.stepKey) ?? {};
+            map[sRow.fieldKey] = crypto.decrypt(
+              sRow.secretEnc,
+              `automation_secrets.secret_enc:${sRow.publicId}`,
+            );
+            secretsByStep.set(sRow.stepKey, map);
+          }
         }
 
-        const persistedActions = parseJsonSafe<PersistedActionStep[]>(verRow.actionsJson, []);
+        const persistedActions = verRow
+          ? parseJsonSafe<PersistedActionStep[]>(verRow.actionsJson, [])
+          : Array.isArray(snapshot.embeddedSteps)
+            ? snapshot.embeddedSteps
+            : [];
         const persistedByStepKey = new Map(persistedActions.map((a) => [a.stepKey, a]));
 
         for (const stepRow of stepRows) {
@@ -2017,6 +2343,7 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
           const stepFence = await inspectAutomationTrashFence(db, {
             orderPublicId: resolvedCtx.orderPublicId ?? runRow.orderPublicId,
             subjectUserId: effectiveSubjectUserId,
+            customerPublicId: snapshotCustomerPublicId,
           });
           if (stepFence.blockedReason !== null) {
             await db.transaction(async (tx) => {
@@ -2060,8 +2387,8 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
               : {};
 
             const actionCtx: AutomationActionRunContext = {
-              automationPublicId: autoRow.publicId,
-              automationVersion: verRow.version,
+              automationPublicId: autoRow ? autoRow.publicId : runRow.automationPublicId,
+              automationVersion: verRow ? verRow.version : runRow.automationVersion,
               runPublicId: runRow.publicId,
               stepIndex: stepRow.stepIndex,
               stepKey: stepRow.stepKey,
@@ -2101,6 +2428,7 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
                   const txFence = await inspectAutomationTrashFence(tx, {
                     orderPublicId: resolvedCtx.orderPublicId ?? runRow.orderPublicId,
                     subjectUserId: effectiveSubjectUserId,
+                    customerPublicId: snapshotCustomerPublicId,
                   });
                   if (txFence.blockedReason !== null) {
                     throw conflict(
@@ -2148,7 +2476,7 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
           } catch (err) {
             const dErr = err instanceof DomainError ? err : null;
             logger.warn("automation action threw error", {
-              automationPublicId: autoRow.publicId,
+              automationPublicId: autoRow ? autoRow.publicId : runRow.automationPublicId,
               runPublicId: runRow.publicId,
               actionKey: actionDef.key,
               reasonCode: dErr?.reasonCode ?? "ACTION_EXCEPTION",
@@ -3902,6 +4230,10 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
       triggerEventId: r.triggerEventId,
       orderPublicId: r.orderPublicId ?? null,
       stageStepKey: r.stageStepKey ?? null,
+      embeddedSourceKey:
+        r.automationId === 0 && r.stageStepKey
+          ? formatOnboardingSourceKey(r.automationVersion, r.stageStepKey)
+          : null,
       triggeredBy: r.triggeredByUserId ? (actorById.get(r.triggeredByUserId) ?? null) : null,
       correlationId: r.correlationId,
       isTest: r.isTest,
@@ -4496,6 +4828,657 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     return cancelOrderCompletionJobByAdmin(deps, principal, input);
   }
 
+  /* ------------------------------------- Increment 12 (D4): Embedded actions */
+
+  const EMBEDDED_ALLOWED_ACTION_SET: ReadonlySet<string> = new Set(EMBEDDED_ALLOWED_ACTION_KEYS);
+
+  function resolveEmbeddedTriggerContextMeta(triggerKey: string): {
+    allowedTemplateFieldKeys: Set<string>;
+    personalFieldKeys: Set<string>;
+    allowedRecipientKeys: Set<string>;
+  } {
+    const entry = findTriggerEntry(triggerKey);
+    const allowedTemplateFieldKeys = new Set<string>(EMBEDDED_DEFAULT_ONBOARDING_FIELDS);
+    allowedTemplateFieldKeys.add("recipient_name");
+    const personalFieldKeys = new Set<string>(["recipient_name"]);
+    if (entry) {
+      for (const f of entry.fields) {
+        allowedTemplateFieldKeys.add(f.key);
+        if (f.personal) personalFieldKeys.add(f.key);
+      }
+    }
+    const allowedRecipientKeys = new Set<string>(
+      entry ? entry.recipients.map((r) => r.key) : EMBEDDED_ALLOWED_RECIPIENT_KEYS,
+    );
+    for (const rk of EMBEDDED_ALLOWED_RECIPIENT_KEYS) {
+      allowedRecipientKeys.add(rk);
+    }
+    return { allowedTemplateFieldKeys, personalFieldKeys, allowedRecipientKeys };
+  }
+
+  async function validateEmbeddedActionsInternal(
+    steps: readonly OnboardingEmbeddedAction[],
+    opts: ValidateEmbeddedActionsOptions | undefined,
+    tx: DbOrTx | undefined,
+    checkLiveDependencies: boolean,
+  ): Promise<ValidateEmbeddedActionsResult> {
+    syncStaticRegistrations();
+    const cfg = await readSetting(settings, AUTOMATIONS_CONFIG, tx as Tx | undefined);
+    const triggerKey = opts?.triggerKey?.trim() || "onboarding.step_completed";
+    const { allowedTemplateFieldKeys, allowedRecipientKeys } =
+      resolveEmbeddedTriggerContextMeta(triggerKey);
+
+    const issues: EmbeddedActionIssue[] = [];
+    const normalizedSteps: OnboardingEmbeddedAction[] = [];
+
+    if (!Array.isArray(steps) || steps.length < EMBEDDED_AUTOMATION_MIN_ACTIONS) {
+      issues.push({
+        actionIndex: 0,
+        stepKey: "",
+        code: "EMBEDDED_ACTIONS_MIN",
+        message: `Choose at least ${EMBEDDED_AUTOMATION_MIN_ACTIONS} action for this step.`,
+      });
+      return {
+        valid: false,
+        normalizedSteps: [],
+        issues,
+        engineEnabled: cfg.enabled,
+      };
+    }
+
+    if (steps.length > EMBEDDED_AUTOMATION_MAX_ACTIONS) {
+      issues.push({
+        actionIndex: EMBEDDED_AUTOMATION_MAX_ACTIONS,
+        stepKey: steps[EMBEDDED_AUTOMATION_MAX_ACTIONS]?.stepKey ?? "",
+        code: "EMBEDDED_ACTIONS_MAX",
+        message: `Choose at most ${EMBEDDED_AUTOMATION_MAX_ACTIONS} actions per step.`,
+      });
+      return {
+        valid: false,
+        normalizedSteps: [],
+        issues,
+        engineEnabled: cfg.enabled,
+      };
+    }
+
+    const seenStepKeys = new Set<string>();
+
+    for (let actionIndex = 0; actionIndex < steps.length; actionIndex += 1) {
+      const rawStep = steps[actionIndex]!;
+      const rawStepKey = typeof rawStep.stepKey === "string" ? rawStep.stepKey.trim() : "";
+
+      if (!STEP_KEY_RE.test(rawStepKey)) {
+        issues.push({
+          actionIndex,
+          stepKey: rawStepKey,
+          field: "stepKey",
+          code: "AUTOMATION_INVALID_STEP_KEY",
+          message: "Action step key must be 1–32 ASCII letters, digits, underscores, or hyphens.",
+        });
+        continue;
+      }
+
+      if (seenStepKeys.has(rawStepKey)) {
+        issues.push({
+          actionIndex,
+          stepKey: rawStepKey,
+          field: "stepKey",
+          code: "AUTOMATION_DUPLICATE_STEP_KEY",
+          message: `Duplicate action step key '${rawStepKey}'.`,
+        });
+        continue;
+      }
+      seenStepKeys.add(rawStepKey);
+
+      const rawActionKey = typeof rawStep.actionKey === "string" ? rawStep.actionKey.trim() : "";
+      if (isProhibitedActionKey(rawActionKey)) {
+        issues.push({
+          actionIndex,
+          stepKey: rawStepKey,
+          field: "actionKey",
+          code: "ACTION_PROHIBITED",
+          message: "This action is prohibited in automations.",
+        });
+        continue;
+      }
+
+      if (!EMBEDDED_ALLOWED_ACTION_SET.has(rawActionKey)) {
+        issues.push({
+          actionIndex,
+          stepKey: rawStepKey,
+          field: "actionKey",
+          code: "EMBEDDED_ACTION_FORBIDDEN",
+          message:
+            "This action requires an order or a signing secret and cannot be used in the welcome wizard.",
+        });
+        continue;
+      }
+
+      const actionDef = actionMap.get(rawActionKey);
+      if (!actionDef || actionDef.requiresOrderContext || actionDef.secretsSchema) {
+        issues.push({
+          actionIndex,
+          stepKey: rawStepKey,
+          field: "actionKey",
+          code: "AUTOMATION_UNKNOWN_ACTION",
+          message: `Action '${rawActionKey}' is not available for welcome wizard steps.`,
+        });
+        continue;
+      }
+
+      const rawConfig =
+        rawStep.config && typeof rawStep.config === "object" && !Array.isArray(rawStep.config)
+          ? rawStep.config
+          : {};
+
+      if ("url" in rawConfig || "signingSecret" in rawConfig || "secrets" in rawStep) {
+        issues.push({
+          actionIndex,
+          stepKey: rawStepKey,
+          field: "config",
+          code: "EMBEDDED_SECRET_OR_URL_FORBIDDEN",
+          message: "Wizard step definitions may not contain raw URLs or secrets.",
+        });
+        continue;
+      }
+
+      const cfgParsed = actionDef.configSchema.safeParse(rawConfig);
+      if (!cfgParsed.success) {
+        for (const zIssue of cfgParsed.error.issues) {
+          const fieldPath = zIssue.path.length > 0 ? zIssue.path.join(".") : undefined;
+          issues.push({
+            actionIndex,
+            stepKey: rawStepKey,
+            ...(fieldPath ? { field: fieldPath } : {}),
+            code: "AUTOMATION_INVALID_ACTION_CONFIG",
+            message: zIssue.message || "Action configuration is invalid.",
+          });
+        }
+        continue;
+      }
+
+      const cleanConfig = cfgParsed.data as Record<string, unknown>;
+      let stepHasIssue = false;
+
+      if (
+        typeof cleanConfig.recipientKey === "string" &&
+        cleanConfig.recipientMode !== "fixed" &&
+        !allowedRecipientKeys.has(cleanConfig.recipientKey)
+      ) {
+        issues.push({
+          actionIndex,
+          stepKey: rawStepKey,
+          field: "recipientKey",
+          code: "AUTOMATION_RECIPIENT_NOT_IN_TRIGGER",
+          message: `Recipient '${cleanConfig.recipientKey}' is not available on welcome wizard steps.`,
+        });
+        stepHasIssue = true;
+      }
+
+      try {
+        validateBuiltInActionTemplates(
+          actionDef.key,
+          cleanConfig,
+          allowedTemplateFieldKeys,
+          false,
+        );
+      } catch (err) {
+        stepHasIssue = true;
+        if (err instanceof DomainError) {
+          issues.push({
+            actionIndex,
+            stepKey: rawStepKey,
+            code: err.reasonCode,
+            message: err.message,
+          });
+        } else {
+          issues.push({
+            actionIndex,
+            stepKey: rawStepKey,
+            code: "AUTOMATION_INVALID_TEMPLATE",
+            message: "Template placeholders are invalid for this welcome wizard step.",
+          });
+        }
+      }
+
+      if (actionDef.key === "webhook.enqueue_subscription") {
+        const targetKey = typeof cleanConfig.targetKey === "string" ? cleanConfig.targetKey : "";
+        if (!EMBEDDED_SUBSCRIPTION_TARGET_PATTERN.test(targetKey)) {
+          issues.push({
+            actionIndex,
+            stepKey: rawStepKey,
+            field: "targetKey",
+            code: "AUTOMATION_ORDER_CONTEXT_REQUIRED",
+            message:
+              "Production stage webhooks require an order; choose a saved webhook subscription.",
+          });
+          stepHasIssue = true;
+        } else if (
+          checkLiveDependencies &&
+          deps.services.integrations?.workflowWebhooks?.validateTargetKey
+        ) {
+          const check = await deps.services.integrations.workflowWebhooks.validateTargetKey(
+            targetKey,
+            tx,
+          );
+          if (!check.valid || !check.configured || !check.enabled) {
+            issues.push({
+              actionIndex,
+              stepKey: rawStepKey,
+              field: "targetKey",
+              code: "WEBHOOK_SUBSCRIPTION_UNAVAILABLE",
+              message: check.message || "Selected webhook subscription is unavailable or disabled.",
+            });
+            stepHasIssue = true;
+          }
+        }
+      }
+
+      if (actionDef.key === "email.send_template" && checkLiveDependencies) {
+        const templateKey =
+          typeof cleanConfig.templateKey === "string"
+            ? cleanConfig.templateKey
+            : "automations.generic_notice";
+        if (
+          templateKey !== "automations.generic_notice" &&
+          deps.services.mailTemplates?.store?.resolve
+        ) {
+          const published = await deps.services.mailTemplates.store.resolve(templateKey);
+          const builtins = deps.services.jobAdmin?.getBuiltinMailTemplates?.() ?? [];
+          const builtin = builtins.find((b) => b.key === templateKey);
+          if (!published && !builtin) {
+            issues.push({
+              actionIndex,
+              stepKey: rawStepKey,
+              field: "templateKey",
+              code: "TEMPLATE_NOT_PUBLISHED",
+              message: "Selected e-mail template does not exist or has no published version.",
+            });
+            stepHasIssue = true;
+          } else {
+            const sensitiveVars = published?.sensitiveVars ?? builtin?.sensitiveVars ?? [];
+            if (sensitiveVars.length > 0) {
+              issues.push({
+                actionIndex,
+                stepKey: rawStepKey,
+                field: "templateKey",
+                code: "SENSITIVE_TEMPLATE_FORBIDDEN_IN_AUTOMATION",
+                message:
+                  "Templates containing single-use security codes cannot be sent by automations.",
+              });
+              stepHasIssue = true;
+            }
+          }
+        }
+      }
+
+      if (stepHasIssue) continue;
+
+      const normalizedLabel =
+        typeof rawStep.label === "string"
+          ? rawStep.label.normalize("NFC").trim().slice(0, 80)
+          : "";
+      normalizedSteps.push({
+        stepKey: rawStepKey,
+        actionKey: actionDef.key as EmbeddedAllowedActionKey,
+        ...(normalizedLabel.length > 0 ? { label: normalizedLabel } : {}),
+        config: cleanConfig,
+      });
+    }
+
+    return {
+      valid: issues.length === 0,
+      normalizedSteps: issues.length === 0 ? normalizedSteps : [],
+      issues,
+      engineEnabled: cfg.enabled,
+    };
+  }
+
+  async function validateEmbeddedActions(
+    steps: readonly OnboardingEmbeddedAction[],
+    opts?: ValidateEmbeddedActionsOptions,
+    tx?: DbOrTx,
+  ): Promise<ValidateEmbeddedActionsResult> {
+    return validateEmbeddedActionsInternal(steps, opts, tx, opts?.checkLiveDependencies ?? true);
+  }
+
+  function formatEmbeddedRecipientLabel(recipientKey: unknown): string {
+    if (recipientKey === "actor") return "The customer";
+    if (recipientKey === "administrators") return "Administrators";
+    if (recipientKey === "staff") return "Staff";
+    return typeof recipientKey === "string" && recipientKey.length > 0
+      ? recipientKey
+      : "configured recipient";
+  }
+
+  async function previewEmbeddedActions(
+    principal: SessionPrincipal,
+    input: PreviewEmbeddedActionsInput,
+  ): Promise<PreviewEmbeddedActionsResult> {
+    const requiredCap = roleHasCapability(principal.role, "onboarding.manage")
+      ? "onboarding.manage"
+      : "automations.read";
+    await assertAutomationsCapabilityPreflight(deps, principal, requiredCap);
+
+    const triggerKey = input.triggerKey?.trim() || "onboarding.step_completed";
+    const validationRes = await validateEmbeddedActions(input.steps, { triggerKey });
+    const { personalFieldKeys } = resolveEmbeddedTriggerContextMeta(triggerKey);
+
+    const safePreviewFields: Record<string, AutomationScalarValue> = {
+      wizard_version: 1,
+      step_key: "welcome_step",
+      step_type: "automation",
+      policy_public_id: null,
+      policy_version: null,
+      acceptance_public_id: null,
+      session_ended: false,
+      portal_link: new URL("/", deps.config.canonicalOrigin).href,
+    };
+    if (input.sampleFields) {
+      for (const [k, v] of Object.entries(input.sampleFields)) {
+        if (k === "recipient_name" || personalFieldKeys.has(k)) continue;
+        safePreviewFields[k] = v;
+      }
+    }
+
+    if (!validationRes.valid) {
+      const plannedSteps: EmbeddedActionPlannedStep[] = input.steps.map((s, stepIndex) => {
+        const firstIssue = validationRes.issues.find((iss) => iss.actionIndex === stepIndex);
+        return {
+          stepIndex,
+          stepKey: s.stepKey,
+          actionKey: s.actionKey,
+          wouldRun: false,
+          previewSummary: firstIssue
+            ? `Configuration issue: ${firstIssue.message}`
+            : "Skipped until all actions in this step are valid.",
+        };
+      });
+      return {
+        dryRun: true,
+        engineEnabled: validationRes.engineEnabled,
+        valid: false,
+        issues: validationRes.issues,
+        plannedSteps,
+      };
+    }
+
+    const plannedSteps: EmbeddedActionPlannedStep[] = validationRes.normalizedSteps.map(
+      (step, stepIndex) => {
+        const def = actionMap.get(step.actionKey);
+        let actionDesc = `${def?.label ?? step.actionKey}: validated configuration.`;
+        if (step.actionKey === "email.send_template") {
+          const toDesc =
+            step.config.recipientMode === "fixed"
+              ? "configured operational address"
+              : formatEmbeddedRecipientLabel(step.config.recipientKey);
+          const tplKey =
+            typeof step.config.templateKey === "string"
+              ? step.config.templateKey
+              : "automations.generic_notice";
+          if (tplKey === "automations.generic_notice" && typeof step.config.subject === "string") {
+            const subj = renderPlainTemplate(step.config.subject, safePreviewFields, {
+              singleLine: true,
+            });
+            actionDesc = `Would queue e-mail "${subj.slice(0, 80)}" to ${toDesc}.`;
+          } else {
+            actionDesc = `Would queue e-mail template "${tplKey}" to ${toDesc}.`;
+          }
+        } else if (step.actionKey === "notification.send_in_app") {
+          const toDesc = formatEmbeddedRecipientLabel(step.config.recipientKey);
+          const title = renderPlainTemplate(String(step.config.title ?? ""), safePreviewFields, {
+            singleLine: true,
+          });
+          actionDesc = `Would send in-app notification "${title.slice(0, 80)}" to ${toDesc}.`;
+        } else if (step.actionKey === "support.create_ticket") {
+          const toDesc = formatEmbeddedRecipientLabel(step.config.recipientKey);
+          const subj = renderPlainTemplate(String(step.config.subject ?? ""), safePreviewFields, {
+            singleLine: true,
+          });
+          actionDesc = `Would open support ticket "${subj.slice(0, 80)}" for ${toDesc}.`;
+        } else if (step.actionKey === "dashboard.create_alert") {
+          const title = sanitizeOpsAlertCopy(
+            renderPlainTemplate(String(step.config.titleTemplate ?? ""), safePreviewFields, {
+              singleLine: true,
+            }),
+            80,
+          );
+          actionDesc = `Would create ${String(step.config.severity ?? "warning")} operational alert "${title}".`;
+        } else if (step.actionKey === "webhook.enqueue_subscription") {
+          actionDesc = `Would enqueue signed webhook delivery to ${String(step.config.targetKey ?? "subscription")}.`;
+        }
+
+        if (!validationRes.engineEnabled) {
+          return {
+            stepIndex,
+            stepKey: step.stepKey,
+            actionKey: step.actionKey,
+            wouldRun: false,
+            previewSummary: `Skipped while automations are turned off (${actionDesc})`,
+          };
+        }
+
+        return {
+          stepIndex,
+          stepKey: step.stepKey,
+          actionKey: step.actionKey,
+          wouldRun: true,
+          previewSummary: actionDesc,
+        };
+      },
+    );
+
+    return {
+      dryRun: true,
+      engineEnabled: validationRes.engineEnabled,
+      valid: true,
+      issues: [],
+      plannedSteps,
+    };
+  }
+
+  async function enqueueEmbeddedActions(
+    input: EnqueueEmbeddedActionsInput,
+    tx: Tx,
+  ): Promise<EnqueueEmbeddedActionsResult> {
+    if (!ULID_PATTERN.test(input.sourcePublicId)) {
+      throw validation("INVALID_SOURCE_PUBLIC_ID", "Expected a valid wizard version identifier.");
+    }
+    const cleanStepKey = input.stepKey.trim();
+    if (cleanStepKey.length < 1 || cleanStepKey.length > 48) {
+      throw validation("INVALID_STEP_KEY", "Invalid wizard step key.");
+    }
+    const dedupKey = input.idempotencyKey.trim();
+    if (dedupKey.length < 1 || dedupKey.length > 120) {
+      throw validation("INVALID_IDEMPOTENCY_KEY", "Invalid embedded run idempotency key.");
+    }
+    const sourceKey =
+      input.sourceKey?.trim() || formatOnboardingSourceKey(input.sourceVersion, cleanStepKey);
+    const triggerKey = input.triggerKey?.trim() || "onboarding.step_completed";
+
+    // Structural check only (`checkLiveDependencies = false`) so post-publish webhook/template toggles
+    // are handled asynchronously by the worker without failing the customer's wizard step.
+    const structural = await validateEmbeddedActionsInternal(
+      input.steps,
+      { triggerKey },
+      tx,
+      false,
+    );
+    if (!structural.valid) {
+      const first = structural.issues[0];
+      throw validation(
+        first?.code ?? "EMBEDDED_ACTIONS_INVALID",
+        first?.message ?? "Embedded automation actions are invalid.",
+      );
+    }
+
+    const [existing] = await tx
+      .select({ publicId: automationRuns.publicId, jobPublicId: automationRuns.jobPublicId })
+      .from(automationRuns)
+      .where(
+        and(eq(automationRuns.automationId, 0), eq(automationRuns.dedupKey, dedupKey)),
+      )
+      .limit(1);
+    if (existing) {
+      return {
+        status: "deduplicated",
+        runPublicId: existing.publicId,
+        jobId: existing.jobPublicId ?? "",
+        reasonCode: null,
+        sourceKey,
+      };
+    }
+
+    const cfg = await readSetting(settings, AUTOMATIONS_CONFIG, tx);
+    if (!cfg.enabled) {
+      return {
+        status: "skipped_disabled",
+        runPublicId: null,
+        jobId: null,
+        reasonCode: "AUTOMATIONS_DISABLED",
+        sourceKey,
+      };
+    }
+
+    const fence = await inspectAutomationTrashFence(tx, {
+      subjectUserId: input.subjectUserId,
+    });
+    if (fence.blockedReason !== null) {
+      return {
+        status: "skipped_trashed",
+        runPublicId: null,
+        jobId: null,
+        reasonCode: "CUSTOMER_TRASHED",
+        sourceKey,
+      };
+    }
+
+    const { personalFieldKeys } = resolveEmbeddedTriggerContextMeta(triggerKey);
+    const safeFields: Record<string, AutomationScalarValue> = {};
+    for (const [k, v] of Object.entries(input.fields)) {
+      if (k === "recipient_name" || personalFieldKeys.has(k)) continue;
+      safeFields[k] = v;
+    }
+
+    const persistedSteps: PersistedActionStep[] = structural.normalizedSteps.map((s) => ({
+      stepKey: s.stepKey,
+      actionKey: s.actionKey,
+      label: s.label ?? null,
+      config: s.config,
+    }));
+
+    const now = clock.now();
+    const runPublicId = ulid(now.getTime());
+    const correlationId = automationCorrelationId(runPublicId);
+    const effectiveSubjectUserId = fence.subjectUserId ?? input.subjectUserId;
+    const snapshot: TransientRunSnapshot = {
+      parentCorrelationId: input.parentCorrelationId ?? null,
+      actorUserId: input.actorUserId,
+      subjectUserId: effectiveSubjectUserId,
+      sampleFields: safeFields,
+      embeddedSourceKey: sourceKey,
+      embeddedSteps: persistedSteps,
+    };
+    const contextSnapshotEnc = encryptRunSnapshot(runPublicId, snapshot);
+    const sourceName = (input.sourceName?.trim() || "Welcome wizard").slice(0, 120);
+
+    let runId: number;
+    try {
+      const [ins] = await tx.insert(automationRuns).values({
+        publicId: runPublicId,
+        automationId: 0,
+        automationPublicId: input.sourcePublicId,
+        automationName: sourceName,
+        automationVersion: input.sourceVersion,
+        triggerMode: "event",
+        triggerKey,
+        triggerEventId: null,
+        orderPublicId: null,
+        stageStepKey: cleanStepKey,
+        triggeredByUserId: input.actorUserId,
+        subjectUserId: effectiveSubjectUserId,
+        dedupKey,
+        correlationId,
+        isTest: false,
+        state: "queued",
+        reasonCode: null,
+        evaluatedFieldsJson: "{}",
+        contextSnapshotEnc,
+        jobPublicId: null,
+        queuedAt: now,
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      runId = Number(ins.insertId);
+    } catch (err) {
+      if (isDuplicateKeyError(err)) {
+        const [winner] = await tx
+          .select({ publicId: automationRuns.publicId, jobPublicId: automationRuns.jobPublicId })
+          .from(automationRuns)
+          .where(and(eq(automationRuns.automationId, 0), eq(automationRuns.dedupKey, dedupKey)))
+          .limit(1);
+        return {
+          status: "deduplicated",
+          runPublicId: winner?.publicId ?? runPublicId,
+          jobId: winner?.jobPublicId ?? "",
+          reasonCode: null,
+          sourceKey,
+        };
+      }
+      throw err;
+    }
+
+    if (persistedSteps.length > 0) {
+      await tx.insert(automationRunSteps).values(
+        persistedSteps.map((step, idx) => ({
+          publicId: ulid(now.getTime() + idx + 1),
+          runId,
+          stepIndex: idx,
+          stepKey: step.stepKey,
+          actionKey: step.actionKey,
+          state: "pending" as const,
+          attemptCount: 0,
+          reasonCode: null,
+          safeSummary: null,
+          safeCountsJson: null,
+          externalRef: null,
+          startedAt: null,
+          finishedAt: null,
+          durationMs: null,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      );
+    }
+
+    const { jobId } = await jobs.enqueue<ExecuteRunJobPayload>(
+      JOB_EXECUTE_RUN,
+      { runPublicId },
+      {
+        idempotencyKey: `auto:exec:${runPublicId}`,
+        correlationId,
+        maxAttempts: 5,
+      },
+      tx,
+    );
+
+    await tx
+      .update(automationRuns)
+      .set({ jobPublicId: jobId })
+      .where(eq(automationRuns.id, runId));
+
+    return {
+      status: "queued",
+      runPublicId,
+      jobId,
+      reasonCode: null,
+      sourceKey,
+    };
+  }
+
   let orderListenerRegistered = false;
 
   return {
@@ -4528,6 +5511,9 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     listStageBundleRuns,
     listOrderCompletionJobs,
     cancelOrderCompletionJob,
+    validateEmbeddedActions,
+    previewEmbeddedActions,
+    enqueueEmbeddedActions,
 
     init() {
       if (!trashParticipantRegistered && deps.services.trash) {

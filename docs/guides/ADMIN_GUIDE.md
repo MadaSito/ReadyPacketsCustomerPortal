@@ -36,6 +36,7 @@ TLS, upgrades, and go-live checks are in the [deployment profiles](../../deploy/
 - [Installing as an app (PWA)](#installing-as-an-app-pwa)
 - [Search engines](#search-engines)
 - [Feature status summary](#feature-status-summary)
+- [Welcome wizard](#welcome-wizard)
 - [Order folders in Microsoft 365](#order-folders-in-microsoft-365)
 - [Increment 04 operating guides](#increment-04-operating-guides)
 - [Working on an order](#working-on-an-order)
@@ -321,7 +322,7 @@ The log can be filtered by:
 - customer name, e-mail or reference;
 - policy and exact version;
 - accepted date range;
-- source (Registration, Order gate, Checkout, Re-acceptance, Imported historical) and method (Tick box, Typed name);
+- source (Registration, Order gate, Checkout, Re-acceptance, Imported historical, Order phase, Welcome wizard) and method (Tick box, Typed name);
 - version status (Current or Superseded);
 - order reference.
 
@@ -608,6 +609,185 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
   - the account is not suspended;
   - the feature in use is on at `/admin/settings/features`.
   Then look up the request's correlation ID in the audit centre.
+
+## Welcome wizard
+
+<!-- platform_engineer, increment 12. Labels confirmed by compliance (2649b64, cc94238), identity (1f2e539), ui_foundation (d6b8058, eb80049), recovery_ops (a954756), engagement (7db6081, 8c67be0, d3aec7f), integrations (7f5eb3f, 2acbdc1). -->
+
+The welcome wizard is a short series of screens that customers go through the first time they sign in, before they reach the portal. You build it yourself, starting from a blank canvas. It can show information slides, set up two-step verification (MFA), ask customers to accept your policies, such as the terms of service or refund policy, or an acceptance you write yourself, and run actions from the automation centre in the background. You can also choose to end the customer's session if they decline a policy.
+
+The wizard is off after the upgrade, and nothing is built or published for you.
+
+- **Where.** **Operations → Welcome wizard** (`/admin/onboarding`).
+- **Who.** Administrators with `onboarding.manage`. Publishing a version and turning the wizard on or off each ask you to verify it's you.
+- **Who goes through it.** Customers only. Staff and administrators are never asked, so an administrator can always sign in and switch it off.
+
+### Building it
+
+The page header reads **Welcome wizard**: "Build the guided setup flow customers see at sign-in. Customers see only published versions while Enabled is on." Badges beside it show **Enabled** or **Disabled**, **Published v{N}** or **Not published yet**, **Unsaved changes** or **Draft saved**, and "{N} issue(s) to fix" when the draft has problems.
+
+The header also has the **Enabled** switch and four buttons:
+- **Preview**;
+- **Reset draft** (it asks "Reset welcome wizard draft?" first);
+- **Save draft**. The draft is saved only when you choose it;
+- **Publish**. While the draft is empty it says "Add at least one step before publishing the welcome wizard."
+
+Customers see only published versions.
+
+**Wizard settings.**
+- **Welcome title.** Shown at the top of every wizard screen. It is required, up to 120 characters, and starts as "Welcome to ReadyPackets".
+- **Who is asked.**
+  - **All customers.** Existing and newly registered customer accounts are asked to complete the published wizard.
+  - **New customers after first enabled.** Only customer accounts created at or after the moment the wizard is first turned on are asked.
+
+**Tabs.**
+- **Canvas.** A blank canvas: **Start** → **+ Add step** ("Choose a step in the panel to begin") → **Enter portal** ("Customer reaches their dashboard"). Pick a step type in the **Add a step** panel, then set it in the inspector on the right. The inspector has **Move up**, **Move down** and **Remove**, so nothing needs dragging. **Arrange steps** tidies the layout.
+- **Steps.** The same steps as an ordered list, with **Move step N up**, **Move step N down** and **Remove step N** for keyboard users.
+- **Versions.** Every published version. The columns are **Version** (marked **Current** or **Ask again**), **Audience**, **Change summary**, **Started**, **Completed**, **Declined** and **Published**. **Declined** counts the customers who are stopped at a declined policy of that version right now. A customer who declines and later accepts counts under **Completed**. Every decline is still kept in the acceptance and audit records. **View steps** shows a version. **Copy to draft** ("Copy version {N} to draft?") replaces the draft with it.
+
+### Step types
+
+A wizard has at most 20 steps.
+
+| Step | What you set | What the customer sees |
+| --- | --- | --- |
+| **Information slide** (tag **Slide**) | **Slide title**, **Body text (safe Markdown)** (up to 8,000 characters), **Highlights (optional, up to 6)**, and **Continue button label** (default "Continue"). **Slide preview** shows the result. | A slide with the text and a button to continue. Links must start with `https:`. Images and video are not supported. See **Slides before two-step verification** below. |
+| **Two-step verification** (tag **MFA**, at most one) | **Step title** (default "Set up two-step verification") and **Helper text (optional)** | The usual set-up screen inside the wizard: the QR code, the code check, then the recovery codes to save. A customer who already has MFA, or who signs in with Microsoft Entra, skips this step. |
+| **Policy from Policy Centre** (tag **Policy**) | **Published policy**, **How the customer accepts** (**Checkbox ("I have read and agree")** or **Typed full-name signature**) and **If the customer declines** | The policy text, the acknowledgement, and **Accept** or **Decline** |
+| **Custom acceptance** (tag **Custom**) | **Custom acceptance policy** (or **Create custom acceptance**), **How the customer accepts** and **If the customer declines** | The same as a policy screen |
+| **Automation action** (tag **Action**, at most 10) | **Step label**, **When this step runs** (**After a step completes** with **Run after step**, or **When the customer finishes the wizard**), and 1 to 5 actions from the automation centre | Nothing. It runs in the background. |
+
+**Order rule.** "Only information slides may appear before the two-step verification step." A policy, custom acceptance or automation step placed before it stops you publishing. That way nothing is accepted, declined or sent until the customer has a second factor.
+
+**Slides before two-step verification.** Slides placed before the two-step verification step are the customer's introduction:
+- **A customer who sets up two-step verification now** sees them first, before setting it up. Their links are shown as plain text until verification is complete. They are not shown again after set-up.
+- **A customer who already has two-step verification** (set up earlier, or managed by Microsoft Entra) sees them right after signing in, as ordinary slides with working links. The step count still includes the two-step verification step, so it may jump, for example from "Step 1 of 5" to "Step 3 of 5".
+- **Slides are for information only.** In rare cases a customer may not see a slide, or may see it twice, for example if they set up two-step verification from the **Security** page instead of the welcome screens. Anything a customer must confirm belongs in a policy or custom acceptance step, not in a slide.
+
+**Policies from the Policy Centre.**
+- **Published policy** lists published policies for customers or for everyone.
+- **Browse Policy Centre (add multiple)** opens **Add Policy Centre steps**. Use **Filter policies**, tick several, and choose **Add {N} policy steps**; each becomes its own step.
+- **Open the Policy Centre** opens `/admin/policies` in a new tab.
+- If the policy itself requires a typed signature, **How the customer accepts** is locked to **Typed full-name signature**.
+- The wizard always shows the policy's current published version. It never keeps a copy of the text.
+
+**Custom acceptance.**
+- **Create custom acceptance** opens a dialog with **Policy title**, **URL slug (optional)**, **Version label** (default "1.0"), **Content format** (**Safe Markdown** or **Plain text**), **Policy text** and **Require customers to type their full name**. **Import from file (.docx, .md, .pdf)** fills the text from a file, and **Preview formatted policy text** shows it.
+- **Create and publish** needs `policies.manage` and step-up verification. It creates and publishes the first version in the Policy Centre as a policy of its own, with the audience **Customers**.
+- On **Policies** (`/admin/policies`) and on its page (**Settings** → **Type**) it is marked **Custom acceptance**. The **Acceptance** column shows **Welcome wizard only** or **Welcome wizard, typed signature**; the policy's settings show **Welcome wizard only** or **Welcome wizard only, with typed signature**. Write new versions there, as for any policy.
+- A custom acceptance is shown only in the wizard, when the customer reaches its step. It never appears on the public legal pages (`/legal`), at registration, on the customer's **Policies** page, in the portal-wide required-policy banner, in policy update e-mails, in order gates or in workflow phase pickers.
+- Its acceptances appear in the policy acceptance log, like any other acceptance.
+
+**Signing.** If the step or the policy asks for a typed name, the customer must type their full name. An earlier tick-box acceptance does not count for a step that asks for a typed name.
+
+### Automation actions
+
+An automation step runs actions from the automation centre for the customer, in the background. Nothing is sent while the customer waits.
+
+- **Actions you can use.** Choose them in **Add an action** ("Choose an action…"). They are the actions that work without an order and hold no secret:
+  - **Messaging: Send e-mail** (shown as **Messaging: Send e-mail template** when e-mail templates are set up);
+  - **Messaging: Send in-app notification**;
+  - **Operations: Create operational dashboard alert**;
+  - **Support: Create support ticket**;
+  - **Integrations: Enqueue workflow webhook**, to a saved webhook subscription only.
+- **The customer as recipient.** The recipient **The customer** is the person going through the wizard. **Administrators** and **All staff** are also offered.
+- **Preview actions** shows a dry run, "Dry-run preview (nothing is sent)", of what each action would do.
+- **Actions not offered:**
+  - direct webhook calls, whose signing secret cannot be stored in a wizard;
+  - the production pipeline webhooks, which need an order;
+  - order and storage actions.
+- **Sent once.** Each action runs at most once per customer and wizard version, even if the customer goes back, double-clicks or signs in again.
+- **Runs like other automations.** Each run appears in the automation centre's run history, with the usual rate limits. A rate limit never stops the customer.
+
+**The main switch.** Wizard actions run only while the automation centre's main switch, **Enable automations engine** (Settings → Automations), is on.
+- **When it is off,** the builder shows the banner **Automations are turned off for the portal**: "Wizard automation actions run only while the Automation Centre engine is switched on. Customers can still complete the wizard, and automation steps are recorded as skipped until you turn on Enable automations engine in Settings → Automations." It links to `/admin/automations`. Each automation step also shows **Automations are turned off**, saying the step "will be recorded as skipped (automations_disabled) until automations are turned back on", with **Open Automation Centre**.
+- **The wizard still works.** Customers can still go through it. Their actions are skipped, and recorded as skipped with the reason `automations_disabled`.
+
+**Rules that react to the wizard.** Ordinary automation-centre rules can use four new triggers: `onboarding.started`, `onboarding.step_completed`, `onboarding.completed` and `onboarding.declined`. For example, a rule on the declined trigger can open a support ticket or alert staff. The triggers carry the wizard version, the step, the policy and version, and whether the session was ended. They never carry the policy text, MFA material or the typed name.
+
+Ending a session is never an automation action. It happens as part of the decline itself.
+
+### Preview
+
+**Preview** opens **Preview welcome wizard**: "Preview only: no policy acceptance is recorded, no automation action runs, and your administrator session stays signed in." It shows the draft with the live policy texts. Switch **Preview screen width** between **Desktop** and **Phone**.
+
+### Publishing and "Ask again"
+
+**Save draft** and **Publish** check the draft. Problems are listed at each step, and you cannot publish until they are fixed. The messages include:
+- "Enter a welcome title." and "Enter a slide title.";
+- "Add at least one customer-visible step.";
+- "At most 20 steps may be added." and "At most 10 automation steps may be added.";
+- "Only one MFA setup step may be included." and "Only informational slides may appear before the MFA setup step.";
+- "Raw HTML is not allowed in welcome slides.", "Images and external embeds are not allowed in welcome slides." and "Slide links must use https:// URLs.";
+- "Remove empty highlight items or enter text.";
+- "Select a policy for this step." and "Selected policy is missing, retired, unpublished, or restricted to staff.";
+- "Add at least one action to this automation step."
+
+Two warnings do not stop you publishing: "This policy already appears in an earlier step." and "Automation Centre is currently turned off. Wizard automation steps will be skipped until it is turned on."
+
+**Publish** opens **Publish welcome wizard version**. Enter a **Change summary** (required, up to 280 characters), choose whether to tick **Ask customers who already finished to go through it again**, then **Publish version** and verify it's you. You then see **Welcome wizard published**: "Version {N} of "{title}" is published.", with **View versions** and **Done**. The Versions tab marks such a version **Ask again**.
+- **Unticked.** Customers who already completed an earlier version are not asked again. Only customers who have not completed the wizard see the new version.
+- **Ticked.** Every customer in the audience goes through the new version at their next sign-in. Policies they have already accepted in the current version, and the same way of signing, are skipped, so they see only the slides and any acceptances still missing. Use this when a wizard-only policy has a new version.
+
+A new version of a policy does not, by itself, reopen the wizard for customers who completed it. Policies that every customer must accept use the existing portal-wide re-acceptance. For policies used only in the wizard, publish again with the box ticked.
+
+### Turning it on and off
+
+The **Enabled** switch asks you to verify it's you, and takes effect on each customer's next request. Until a version is published it shows "Publish a version first". While the host setting `ONBOARDING_DISABLED` is on, it shows "Bypassed by ONBOARDING_DISABLED", and the page shows the banner **Bypassed by host break-glass setting**.
+- **Turning it on** checks the published version again. It refuses if a policy it uses is no longer available.
+- **Turning it off** stops the wizard for everyone at once. Customers in the middle of it go straight to the portal, provided nothing else is pending, and their progress is kept.
+
+Progress also survives signing out, so a customer resumes where they stopped.
+
+### What a decline does
+
+Before declining, the customer is asked to confirm, and told the consequence in plain words. Each policy step chooses what happens next:
+
+- **End the session** (the default). The customer confirms in "Decline and sign out?". The decline is recorded, and the customer is signed out on that device. They then see **You were signed out**: "You declined a policy that is needed to use the portal, so we signed you out. To come back, sign in again and accept the policy to finish setting up your account." Their other devices are not signed out, but they are still held at the wizard. At the next sign-in, the wizard resumes at the declined policy, and they can accept it then.
+- **Stay.** The customer confirms in "Decline this policy?". The decline is recorded, and the customer stays on the policy screen with "You declined this policy. You can't continue until you accept it. You can accept at any time."
+
+Each decline is recorded once per customer, policy version and wizard version. You can see declines in the audit centre under `policy.declined` and `onboarding.declined`.
+
+A customer who closes the browser without choosing stays held at the wizard. They cannot reach any portal data, and the session ends by the normal idle timeout.
+
+### What customers see
+
+- **Layout.** Each screen fills the page, shows the wizard title (default "Welcome to ReadyPackets") and "Step n of m", and offers **Sign out** at all times.
+- **Screens.**
+  - Slides have **Continue**.
+  - The MFA step is "Set up two-step verification".
+  - Policy and custom acceptance screens are "Please read and accept", with "I have read and agree to <title> (version <n>)." and **Accept and continue** or **Decline**. A typed name is asked as "Type your full name to sign".
+  - The last screen is "You're all set", with **Go to the portal**.
+- **Changes while the customer is in the wizard.** If you publish while a customer is in the wizard, or a policy changes, they see a short note such as "Your setup was updated. You are now on the latest version." or "This policy was just updated. Please read the new version."
+- **Back.** It is offered only onto an information slide.
+- **Accessibility.** The screens work from 320 px wide, in light and dark themes, and with reduced motion, and they are designed and tested against WCAG 2.2 AA.
+- **No analytics.** PostHog and Microsoft Clarity never load on the wizard pages.
+
+### Avoiding lock-outs
+
+- **Staff and administrators** are never asked. You can always sign in and switch the wizard off.
+- **No acceptance is ever skipped.** If a policy the wizard uses becomes unavailable while the wizard is on, customers who reach that step see "We can't finish your setup right now", told to sign out and try again later, with **Sign out**. One alert, "Welcome wizard blocked by unavailable policy", is raised on `/admin/alerts` (source `onboarding`, code `ONBOARDING_POLICY_UNAVAILABLE`) for each wizard version and policy. Fix the policy, or switch the wizard off.
+- **A policy in use cannot be retired.** A policy's page shows a **Used by the welcome wizard** box when the wizard uses it. It links to the welcome wizard page and lists the steps ("Steps: <labels>").
+  - While the wizard is enabled and its published version uses the policy, **Retire policy**, clearing **Active**, or setting **Audience** to **Staff and admins** is refused (`POLICY_IN_USE_BY_WELCOME_WIZARD`): "This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff."
+  - First publish a wizard version without it, or switch the wizard off.
+  - If only the draft, or a wizard that is switched off, uses the policy, the change is allowed with a notice.
+- **Check before you turn it on.** Use **Preview**, and walk through the wizard yourself with a synthetic customer account.
+- **Server operators.** If no administrator can fix the wizard in the portal, the host setting `ONBOARDING_DISABLED=1` lets customers past the wizard step. Every other sign-in step still applies, and nothing is recorded or lost. Remove the setting once the wizard is fixed. See [BREAK_GLASS.md](../operations/BREAK_GLASS.md#temporarily-let-customers-past-the-welcome-wizard).
+
+### Records
+
+- **Policy acceptance log.** Acceptances from the wizard appear on **Policy acceptances** (`/admin/policy-acceptances`) and on the customer profile's **Policies** tab with the source **Welcome wizard**. Filter with **Source** → **Welcome wizard**; in **Export CSV** the `source` column is `onboarding`. A standard policy accepted in the wizard also counts for the portal-wide required-policy gate.
+- **Audit centre.** The events are filterable, and are sent to SIEM or syslog when that is set up:
+  - `onboarding.wizard.draft_saved`, `published`, `enabled` and `disabled`;
+  - `onboarding.started`, `step_completed`, `completed` and `declined`;
+  - `onboarding.session_ended`, `onboarding.step_blocked_unavailable`;
+  - `onboarding.action_queued`, `action_skipped`, `action_completed` and `action_failed`;
+  - `policy.declined`.
+
+  They hold IDs, codes and counts only, never policy text, slide text or typed names, and carry the request's correlation ID.
+- **Customer deletion.** Permanently deleting a customer deletes their wizard progress and declines. Their acceptances are kept, as before.
+
+**Not in this increment:** wizards for staff, several wizards for different customer groups, images or video in slides, passkey set-up inside the wizard, and acceptance deadlines.
 
 ## Order folders in Microsoft 365
 
@@ -1234,6 +1414,7 @@ These features are off until you configure them, because they can lock people ou
 | Production pipeline payload signing (increment 07) | generate a signing secret first | Production pipeline (`/admin/integrations/production`) |
 | Egress presets for Stripe and Microsoft Graph (increment 07) | one-click presets | Integrations → Egress (`/admin/integrations/egress`) |
 | Microsoft 365 file sync and receipts to Microsoft 365 (increment 07) | approve a destination; the phase selectors default to "Do not transfer" | File sync (`/admin/storage/file-sync`) and the phase editor |
+| Welcome wizard (increment 12) | off after the upgrade; `onboarding.manage`; publish and **Enabled** need step-up; automation steps need **Enable automations engine** | Operations → Welcome wizard (`/admin/onboarding`); see [Welcome wizard](#welcome-wizard) |
 | Order folders in Microsoft 365 (increment 11) | none needed; applies when an order has a SharePoint or OneDrive destination; **Create folders now** needs `files.manage` | Order page → **SharePoint sync** (or **File sync**) tab; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365) |
 | SAML single sign-on (increment 07) | protocol `saml`; an upgraded configuration starts in `portal` MFA mode | Single sign-on (`/admin/sso`) |
 | Waiting-order reminders (increment 07) | `orders.attention_alerts_enabled` (`orders.attention_alert_hours` 48) | Alerts (`/admin/alerts`) |

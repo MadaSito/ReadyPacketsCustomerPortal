@@ -382,6 +382,28 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 12: welcome wizard
+
+Owner's message 42 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-02.md), [contract](../engineering/INCREMENT_12_CONTRACT.md)). Migration `0012_increment_12`, additive only; 13 migrations applied after the upgrade. Nothing is enabled by the upgrade. Built on `feat/increment-12`; not yet merged.
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | Wizard definition, draft, publish, versions; module `onboarding`; migration 0012 | integrations_engineer, compliance_engineer | landed; verification pending the lead (`0b006d5`, `7f5eb3f`, `2c0fbc4`, `a89791f`) |
+| D2 | Transition step `complete_onboarding`, `/welcome` hosting MFA, fail-closed port | identity_engineer, integrations_engineer | landed; verification pending the lead (`1f2e539`, `582cfa5`, `0239d9f`, `2acbdc1`; amendment for slides before MFA `65915ff`) |
+| D3 | Accept and decline (one decline ends the initiating session), custom acceptance | compliance_engineer, integrations_engineer | landed; verification pending the lead (`2649b64`, `cc94238`, `72f5ed7`, `2acbdc1`) |
+| D4 | Embedded automation actions, four triggers, main switch | engagement_engineer, integrations_engineer | landed; verification pending the lead (`7db6081`, `8c67be0`, `d3aec7f`, `2c0fbc4`) |
+| D5 | Lock-out protections: retire guard, blocked screen and alert, inert preview | compliance_engineer, integrations_engineer | landed; verification pending the lead (`cc94238`, `fc9068f`, `2acbdc1`) |
+| D6 | Admin builder `/admin/onboarding` | recovery_ops_engineer | landed; verification pending the lead (`a954756`, `29e1a4b`) |
+| D7 | Customer runner `/welcome` and `/signed-out` | ui_foundation_engineer | landed; verification pending the lead (`db4b4a8`, `d6b8058`, `eb80049`, `73b1458`, `e14b395`) |
+| D8 | Audit and SIEM mapping | audit_engineer | landed; verification pending the lead (`89be19d`, `d3aa369`, `a699376`) |
+| Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `WEL-*`, session log | platform_engineer | updated to the owners' labels and codes; end-to-end tests by assurance_engineer (`cfd8a73`) |
+
+Contract amended after the lead's live walkthrough (`5efdbb7`): slides before the MFA step are shown after sign-in to customers who already have MFA; the Versions "Declined" count is customers currently declined. Go-live row `WEL-18` covers the first.
+
+### Verification for increment 12
+
+PENDING-LEAD: to be written by the lead.
+
 ## Increment 11: order folders in Microsoft 365
 
 Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-01.md), [contract](../engineering/INCREMENT_11_CONTRACT.md)). Migration `0011_increment_11` (at `744eb1c`), additive only: one `CREATE TABLE` (the ledger `storage_order_folder_sets`); see [UPGRADE.md](../operations/UPGRADE.md#increment-11-and-migration-0011). Code final at `4dd0fb0`; merged to `main` as `b089b5d` through PR #35 on 2026-12-04, all four workflows green. Security review additions are `WORKFLOW_FOLDER_SHARED` (e8a3361) and the missing-root handling (6480e17, 6554ff8).

@@ -20,6 +20,11 @@ export const TRANSITION_STEPS = [
   "enroll_mfa",
   "acknowledge_recovery_codes",
   "change_password",
+  /**
+   * Increment 12 (D2): the published welcome wizard must be completed (customers only). Comes after every
+   * security step, so the wizard proper never runs before the second factor exists.
+   */
+  "complete_onboarding",
   /** Increment 06 D13: a policy with enforcement `required_to_continue` must be accepted (read/accept/sign out only). */
   "accept_policy",
 ] as const;

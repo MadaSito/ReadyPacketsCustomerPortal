@@ -211,11 +211,18 @@ export function createAcceptanceService(deps: ModuleDeps) {
     const out = new Map<string, PolicyCurrent>();
     const ids = [...new Set(documentPublicIds)];
     if (ids.length === 0) return out;
-    // Customer-facing gates only: staff-only (or since-deactivated) policies never surface and can't be met (fail closed).
+    // Customer-facing gates only: staff-only, custom-acceptance (welcome-wizard-only), or since-deactivated policies never surface and can't be met (fail closed).
     const query = dbOrTx
       .select()
       .from(policyDocuments)
-      .where(and(inArray(policyDocuments.publicId, ids), eq(policyDocuments.active, true), inArray(policyDocuments.audience, [...GATE_AUDIENCES])));
+      .where(
+        and(
+          inArray(policyDocuments.publicId, ids),
+          eq(policyDocuments.active, true),
+          eq(policyDocuments.kind, "standard"),
+          inArray(policyDocuments.audience, [...GATE_AUDIENCES]),
+        ),
+      );
     // In accept(): shared lock on the document rows serializes with publication (which updates the document row).
     const docs = opts.lockShared ? await query.for("share") : await query;
     if (docs.length === 0) return out;

@@ -10,17 +10,54 @@ import { splitPipeRow } from "../pipeTable";
 
 export type SafePolicyContentFormat = "plain_text" | "safe_markdown";
 
-function isSafeLinkHref(href: string): boolean {
-  const trimmed = href.trim();
-  if (!trimmed) return false;
-  // Same-origin paths only. Browsers read "/\\" like "//", so both forms are refused.
-  if (trimmed.startsWith("/")) return !/^\/[/\\]/u.test(trimmed);
+/**
+ * Percent-encodes every character that may not appear literally in a URL (quotes, angle brackets,
+ * backslashes, non-ASCII text and so on) and keeps escapes the author already wrote (`%20` stays
+ * `%20`). Returns `null` when the text cannot be encoded.
+ */
+function encodeLinkTarget(validated: string): string | null {
   try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:";
+    return encodeURI(validated).replace(/%25([0-9A-Fa-f]{2})/g, "%$1");
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * Returns the link target to put in an `href`, or `null` when the link must be shown as plain text.
+ *
+ * Absolute links must pass three checks: the URL parser reports an allowed scheme (`https:`,
+ * `http:`, `mailto:`); the text itself begins with that scheme in lower case, which refuses
+ * spellings a browser would still accept (`HTTPS:`, `https:/host`); and the encoded target still
+ * names the same host, which refuses the few forms encoding would alter (bracketed IPv6 hosts).
+ * Same-origin targets must begin with one `/` that is not followed by `/` or `\`.
+ * The value returned is always the encoded form, never the author's raw text.
+ */
+function safeLinkHref(href: string): string | null {
+  const trimmed = href.trim();
+  if (!trimmed) return null;
+  // Same-origin paths only. Browsers read "/\\" like "//", so both forms are refused.
+  if (trimmed.startsWith("/")) return /^\/[/\\]/u.test(trimmed) ? null : encodeLinkTarget(trimmed);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const allowed =
+    (parsed.protocol === "https:" && trimmed.startsWith("https://")) ||
+    (parsed.protocol === "http:" && trimmed.startsWith("http://")) ||
+    (parsed.protocol === "mailto:" && trimmed.startsWith("mailto:"));
+  if (!allowed) return null;
+  const encoded = encodeLinkTarget(trimmed);
+  if (encoded === null) return null;
+  try {
+    const reparsed = new URL(encoded);
+    if (reparsed.protocol !== parsed.protocol || reparsed.host !== parsed.host) return null;
+  } catch {
+    return null;
+  }
+  return encoded;
 }
 
 function renderInlineSafe(text: string): ReactNode[] {
@@ -51,12 +88,13 @@ function renderInlineSafe(text: string): ReactNode[] {
       const closeBracket = token.indexOf("](");
       const label = closeBracket > 1 ? token.slice(1, closeBracket) : token;
       const href = closeBracket > 1 ? token.slice(closeBracket + 2, -1) : "";
-      if (isSafeLinkHref(href)) {
-        const external = !href.startsWith("/");
+      const safeHref = safeLinkHref(href);
+      if (safeHref !== null) {
+        const external = !safeHref.startsWith("/");
         nodes.push(
           <a
             key={`a-${key++}`}
-            href={href}
+            href={safeHref}
             {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
             className="font-medium text-action underline underline-offset-2"
           >

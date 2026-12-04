@@ -612,12 +612,14 @@ const supportCreateTicketAction: AutomationActionRegistration<
       };
     }
 
-    const perRecipientFields = {
-      ...ctx.fields,
-      recipient_name: requester.displayName,
-    };
-    const subject = renderPlainTemplate(config.subject, perRecipientFields, { singleLine: true });
-    const body = renderPlainTemplate(config.body, perRecipientFields);
+    const nonPersonalFields: Record<string, AutomationScalarValue> = {};
+    for (const [k, v] of Object.entries(ctx.fields)) {
+      if (k === "recipient_name") continue;
+      nonPersonalFields[k] =
+        typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null;
+    }
+    const subject = renderPlainTemplate(config.subject, nonPersonalFields, { singleLine: true });
+    const body = renderPlainTemplate(config.body, nonPersonalFields);
     const created = await engagement.createAutomationTicket({
       requesterUserId: requester.id,
       category: config.category,
@@ -1140,6 +1142,15 @@ const webhookEnqueueSubscriptionAction: AutomationActionRegistration<WebhookEnqu
         };
       }
 
+      if (!ctx.orderPublicId && ctx.config.targetKey.startsWith("production:")) {
+        return {
+          outcome: "failed",
+          retryable: false,
+          reasonCode: "AUTOMATION_ORDER_CONTEXT_REQUIRED",
+          safeSummary: "Production stage webhooks (P101–P401) require an order context.",
+        };
+      }
+
       const whPort = ctx.deps.services.integrations?.workflowWebhooks;
       if (!whPort?.enqueueStageWebhook || !whPort.validateTargetKey) {
         return {
@@ -1435,14 +1446,17 @@ export function validateBuiltInActionTemplates(
       });
     }
   } else if (actionKey === "support.create_ticket") {
+    const nonPersonalAllowed = new Set(
+      [...allowedTemplateFieldKeys].filter((k) => k !== "recipient_name"),
+    );
     if (typeof config.subject === "string") {
-      extractAndValidateTemplateVars(config.subject, allowedTemplateFieldKeys, {
+      extractAndValidateTemplateVars(config.subject, nonPersonalAllowed, {
         singleLine: true,
         fieldLabel: "Ticket subject",
       });
     }
     if (typeof config.body === "string") {
-      extractAndValidateTemplateVars(config.body, allowedTemplateFieldKeys, {
+      extractAndValidateTemplateVars(config.body, nonPersonalAllowed, {
         fieldLabel: "Initial message",
       });
     }

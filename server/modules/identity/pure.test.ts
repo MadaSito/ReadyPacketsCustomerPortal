@@ -72,6 +72,18 @@ describe("transition derivation", () => {
     }
   });
 
+  it("increment 12: complete_onboarding comes after every security step and right before accept_policy", () => {
+    expect(TRANSITION_STEPS).toEqual(["verify_email", "mfa_challenge", "enroll_mfa", "acknowledge_recovery_codes", "change_password", "complete_onboarding", "accept_policy"]);
+    expect(deriveSteps({ ...base, onboardingRequired: true })).toEqual(["complete_onboarding"]);
+    expect(deriveSteps({ ...base, onboardingRequired: true, policyAcceptanceRequired: true })).toEqual(["complete_onboarding", "accept_policy"]);
+    for (const facts of all()) {
+      const steps = deriveSteps({ ...facts, onboardingRequired: true });
+      const at = steps.indexOf("complete_onboarding");
+      expect(at).toBe(steps.length - 1); // nothing but accept_policy may follow, and it isn't required here
+      expect(deriveSteps(facts)).not.toContain("complete_onboarding");
+    }
+  });
+
   it("every combination yields a subsequence of the canonical order with the expected members", () => {
     for (const facts of all()) {
       const steps = deriveSteps(facts);

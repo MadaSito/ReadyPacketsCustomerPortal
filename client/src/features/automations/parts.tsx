@@ -24,6 +24,7 @@ import {
   moveAction,
   operatorNeedsValue,
   operatorsFor,
+  orderContextAvailable,
   primaryScopeField,
   recipientOptions,
   removeAction,
@@ -278,7 +279,11 @@ function parseWholeNumber(raw: string): number | undefined {
   return Number.isFinite(n) ? Math.trunc(n) : undefined;
 }
 
-function webhookTargetSelectOptions(catalogue: Catalogue, currentTargetKey: string | undefined) {
+function webhookTargetSelectOptions(
+  catalogue: Catalogue,
+  currentTargetKey: string | undefined,
+  subscriptionsOnly = false,
+) {
   const picker = catalogue.pickerOptions;
   const targets = picker?.webhookTargets ?? [];
   const subs = picker?.webhookSubscriptions ?? [];
@@ -299,6 +304,7 @@ function webhookTargetSelectOptions(catalogue: Catalogue, currentTargetKey: stri
   }
   for (const target of targets) {
     if (seen.has(target.targetKey)) continue;
+    if (subscriptionsOnly && target.targetKey.startsWith("production:")) continue;
     seen.add(target.targetKey);
     const flags = [
       target.signingEnabled ? "signed" : "unsigned",
@@ -311,9 +317,13 @@ function webhookTargetSelectOptions(catalogue: Catalogue, currentTargetKey: stri
     });
   }
   if (currentTargetKey && !seen.has(currentTargetKey)) {
+    const blockedByOrderScope = subscriptionsOnly && currentTargetKey.startsWith("production:");
     options.push({
       value: currentTargetKey,
-      label: `Current target (${currentTargetKey})`,
+      label: blockedByOrderScope
+        ? `Current target (${currentTargetKey} — requires an order)`
+        : `Current target (${currentTargetKey})`,
+      ...(blockedByOrderScope ? { disabled: true } : {}),
     });
   }
   return options;
@@ -468,17 +478,20 @@ function EnqueueWebhookActionEditor({
   onChange,
   catalogue,
   err,
+  disabled = false,
 }: {
   step: DraftAction;
   draft: Draft;
   onChange: Change;
   catalogue: Catalogue;
   err: (key: string) => string | undefined;
+  disabled?: boolean;
 }) {
   const targetKey = typeof step.config.targetKey === "string" ? step.config.targetKey : "";
   const eventKey = typeof step.config.eventKey === "string" ? step.config.eventKey : "";
   const includeFields = step.config.includeEvaluatedFields !== false;
-  const options = webhookTargetSelectOptions(catalogue, targetKey || undefined);
+  const subscriptionsOnly = !orderContextAvailable(draft.trigger, catalogue);
+  const options = webhookTargetSelectOptions(catalogue, targetKey || undefined, subscriptionsOnly);
   const patchConfig = (patch: Record<string, unknown>) =>
     onChange(updateAction(draft, step.stepKey, { config: { ...step.config, ...patch } }));
 
@@ -489,7 +502,9 @@ function EnqueueWebhookActionEditor({
         required
         hint={
           options.length > 0
-            ? "Queues a signed delivery to a managed subscription or production webhook target. Raw URLs are never stored on rules."
+            ? subscriptionsOnly
+              ? "Queues a signed delivery to a saved webhook subscription. Production targets (P101–P401) require an order. Raw URLs are never stored on rules."
+              : "Queues a signed delivery to a managed subscription or production webhook target. Raw URLs are never stored on rules."
             : "No managed webhook subscriptions are configured yet. Create one under Integrations → Webhooks first."
         }
         error={err("targetKey")}
@@ -497,6 +512,7 @@ function EnqueueWebhookActionEditor({
         <Select
           placeholder="Choose a webhook subscription…"
           value={targetKey}
+          disabled={disabled}
           options={options}
           onChange={(event) => patchConfig({ targetKey: event.currentTarget.value })}
         />
@@ -509,6 +525,7 @@ function EnqueueWebhookActionEditor({
       >
         <Input
           maxLength={80}
+          disabled={disabled}
           value={eventKey}
           onChange={(event) => patchConfig({ eventKey: event.currentTarget.value || undefined })}
         />
@@ -517,6 +534,7 @@ function EnqueueWebhookActionEditor({
       <Checkbox
         label="Include allowlisted event fields"
         description="Sends non-personal scalar fields from the trigger in the webhook payload."
+        disabled={disabled}
         checked={includeFields}
         onCheckedChange={(checked) => patchConfig({ includeEvaluatedFields: checked })}
       />
@@ -530,12 +548,14 @@ function DashboardAlertActionEditor({
   onChange,
   catalogue,
   err,
+  disabled = false,
 }: {
   step: DraftAction;
   draft: Draft;
   onChange: Change;
   catalogue: Catalogue;
   err: (key: string) => string | undefined;
+  disabled?: boolean;
 }) {
   const severity = typeof step.config.severity === "string" ? step.config.severity : "warning";
   const titleTemplate = typeof step.config.titleTemplate === "string" ? step.config.titleTemplate : "";
@@ -552,6 +572,7 @@ function DashboardAlertActionEditor({
         <Field label="Alert severity" required error={err("severity")}>
           <Select
             value={severity}
+            disabled={disabled}
             options={STAGE_ALERT_SEVERITIES.map((sev) => ({
               value: sev,
               label: sev.charAt(0).toUpperCase() + sev.slice(1),
@@ -567,6 +588,7 @@ function DashboardAlertActionEditor({
         >
           <Input
             maxLength={64}
+            disabled={disabled}
             placeholder="AUTOMATION_RULE_ALERT"
             value={code}
             onChange={(event) =>
@@ -586,6 +608,7 @@ function DashboardAlertActionEditor({
       >
         <Input
           maxLength={120}
+          disabled={disabled}
           value={titleTemplate}
           onChange={(event) => patchConfig({ titleTemplate: event.currentTarget.value })}
         />
@@ -599,6 +622,7 @@ function DashboardAlertActionEditor({
         <Textarea
           rows={3}
           maxLength={500}
+          disabled={disabled}
           value={bodyTemplate}
           onChange={(event) => patchConfig({ bodyTemplate: event.currentTarget.value || undefined })}
         />
@@ -607,7 +631,7 @@ function DashboardAlertActionEditor({
   );
 }
 
-function ConfigFieldControl({ field, step, draft, onChange, catalogue, error }: { field: ConfigField; step: DraftAction; draft: Draft; onChange: Change; catalogue: Catalogue; error?: string }) {
+function ConfigFieldControl({ field, step, draft, onChange, catalogue, error, disabled = false }: { field: ConfigField; step: DraftAction; draft: Draft; onChange: Change; catalogue: Catalogue; error?: string; disabled?: boolean }) {
   const value = step.config[field.key];
   const set = (v: unknown) => onChange(updateAction(draft, step.stepKey, { config: { ...step.config, [field.key]: v } }));
   const hint = field.helpText;
@@ -616,7 +640,7 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error }: 
     return (
       <Field label={field.label} required={field.required && !status?.configured} error={error}
         hint={status?.configured ? `Configured${status.last4 ? ` (ends in ${status.last4})` : ""}. Leave empty to keep it.` : hint ?? "Stored encrypted; never shown again."}>
-        <Input type="password" autoComplete="new-password" value={step.secrets[field.key] ?? ""}
+        <Input type="password" autoComplete="new-password" disabled={disabled} value={step.secrets[field.key] ?? ""}
           onChange={(e) => {
             const { [field.key]: _old, ...rest } = step.secrets;
             onChange(updateAction(draft, step.stepKey, { secrets: e.target.value ? { ...rest, [field.key]: e.target.value } : rest }));
@@ -624,20 +648,21 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error }: 
       </Field>
     );
   }
-  if (field.type === "boolean") return <Checkbox label={field.label} description={hint} checked={value === true} onCheckedChange={(c) => set(c)} />;
+  if (field.type === "boolean") return <Checkbox label={field.label} description={hint} disabled={disabled} checked={value === true} onCheckedChange={(c) => set(c)} />;
   if (field.type === "enum") {
     return (
       <Field label={field.label} required={field.required} hint={hint} error={error}>
-        <Select placeholder="Choose…" value={typeof value === "string" ? value : ""} options={field.enumOptions ?? []} onChange={(e) => set(e.target.value || undefined)} />
+        <Select placeholder="Choose…" disabled={disabled} value={typeof value === "string" ? value : ""} options={field.enumOptions ?? []} onChange={(e) => set(e.target.value || undefined)} />
       </Field>
     );
   }
   if (field.type === "webhook_subscription") {
     const current = typeof value === "string" ? value : "";
-    const options = webhookTargetSelectOptions(catalogue, current || undefined);
+    const subscriptionsOnly = !orderContextAvailable(draft.trigger, catalogue);
+    const options = webhookTargetSelectOptions(catalogue, current || undefined, subscriptionsOnly);
     return (
       <Field label={field.label} required={field.required} hint={hint ?? "Choose a managed webhook subscription."} error={error}>
-        <Select placeholder="Choose…" value={current} options={options} onChange={(e) => set(e.target.value || undefined)} />
+        <Select placeholder="Choose…" disabled={disabled} value={current} options={options} onChange={(e) => set(e.target.value || undefined)} />
       </Field>
     );
   }
@@ -653,14 +678,14 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error }: 
     }
     return (
       <Field label={field.label} required={field.required} hint={hint ?? "Choose a published e-mail template."} error={error}>
-        <Select placeholder="Choose a template…" value={current} options={options} onChange={(e) => set(e.target.value || undefined)} />
+        <Select placeholder="Choose a template…" disabled={disabled} value={current} options={options} onChange={(e) => set(e.target.value || undefined)} />
       </Field>
     );
   }
   if (field.type === "trigger_recipient") {
     return (
       <Field label={field.label} required={field.required} hint={hint ?? "People are resolved when the automation runs; addresses are never taken from the event."} error={error}>
-        <Select placeholder="Choose…" value={typeof value === "string" ? value : ""} options={recipientOptions(draft.trigger, catalogue)} onChange={(e) => set(e.target.value || undefined)} />
+        <Select placeholder="Choose…" disabled={disabled} value={typeof value === "string" ? value : ""} options={recipientOptions(draft.trigger, catalogue)} onChange={(e) => set(e.target.value || undefined)} />
       </Field>
     );
   }
@@ -672,7 +697,7 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error }: 
         <legend className="text-sm font-medium text-ink">{field.label}{field.required ? " (required)" : ""}</legend>
         {hint ? <p className="text-sm text-muted">{hint}</p> : null}
         {options.length === 0 ? <p className="text-sm text-muted">This trigger has no fields to send.</p> : options.map((f) => (
-          <Checkbox key={f.key} label={f.label} checked={chosen.includes(f.key)}
+          <Checkbox key={f.key} label={f.label} disabled={disabled} checked={chosen.includes(f.key)}
             onCheckedChange={(c) => set(c ? [...chosen, f.key] : chosen.filter((k) => k !== f.key))} />
         ))}
         {error ? <p className="text-sm text-danger">{error}</p> : null}
@@ -680,25 +705,27 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error }: 
     );
   }
   if (field.type === "textarea") {
-    const vars = templateFields(draft.trigger, catalogue);
+    const vars = templateFields(draft.trigger, catalogue).filter((f) =>
+      step.actionKey === "support.create_ticket" ? !f.personal : true,
+    );
     return (
       <Field label={field.label} required={field.required} error={error}
         hint={[hint, vars.length ? `Placeholders: ${vars.map((v) => `{{${v.key}}}`).join(", ")}` : ""].filter(Boolean).join(" ")}>
-        <Textarea rows={4} maxLength={field.maxLength} value={typeof value === "string" ? value : ""} onChange={(e) => set(e.target.value)} />
+        <Textarea rows={4} maxLength={field.maxLength} disabled={disabled} value={typeof value === "string" ? value : ""} onChange={(e) => set(e.target.value)} />
       </Field>
     );
   }
   if (field.type === "string_list") {
     return (
       <Field label={field.label} required={field.required} hint={hint ?? "Separate values with commas."} error={error}>
-        <Input value={Array.isArray(value) ? (value as string[]).join(", ") : ""} onChange={(e) => set(e.target.value.split(",").map((v) => v.trim()).filter(Boolean))} />
+        <Input disabled={disabled} value={Array.isArray(value) ? (value as string[]).join(", ") : ""} onChange={(e) => set(e.target.value.split(",").map((v) => v.trim()).filter(Boolean))} />
       </Field>
     );
   }
   if (field.type === "number") {
     return (
       <Field label={field.label} required={field.required} hint={hint} error={error}>
-        <Input type="number" inputMode="numeric" min={field.min} max={field.max} value={typeof value === "number" ? String(value) : ""}
+        <Input type="number" inputMode="numeric" disabled={disabled} min={field.min} max={field.max} value={typeof value === "number" ? String(value) : ""}
           onChange={(e) => set(e.target.value === "" ? undefined : Number(e.target.value))} />
       </Field>
     );
@@ -710,13 +737,13 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error }: 
     : field.type === "storage_connection" ? "Optional. The id of a storage connection; empty uses the one assigned to order files." : undefined;
   return (
     <Field label={field.label} required={field.required} hint={hint ?? typeHint} error={error}>
-      <Input type={type} maxLength={field.maxLength} value={typeof value === "string" ? value : ""} onChange={(e) => set(e.target.value || undefined)}
+      <Input type={type} disabled={disabled} maxLength={field.maxLength} value={typeof value === "string" ? value : ""} onChange={(e) => set(e.target.value || undefined)}
         {...(type === "url" ? { placeholder: "https://" } : {})} />
     </Field>
   );
 }
 
-export function ActionForm({ step, index, draft, onChange, catalogue, errors }: { step: DraftAction; index: number; draft: Draft; onChange: Change; catalogue: Catalogue; errors: Errors }) {
+export function ActionForm({ step, index, draft, onChange, catalogue, errors, disabled = false }: { step: DraftAction; index: number; draft: Draft; onChange: Change; catalogue: Catalogue; errors: Errors; disabled?: boolean }) {
   const def = catalogue.actions.find((a) => a.key === step.actionKey);
   const err = (key: string) => errors[`${step.stepKey}.${key}`];
   return (
@@ -724,30 +751,30 @@ export function ActionForm({ step, index, draft, onChange, catalogue, errors }: 
       {err("action") ? <Callout tone="danger">{err("action")}</Callout> : null}
       {def ? <p className="text-sm text-muted">{def.description}{def.retrySafe ? "" : " If the outcome is unknown it is not sent again automatically."}</p> : null}
       <Field label={`Step ${index + 1} label`} hint="Optional. Shown in run history and on the canvas.">
-        <Input value={step.label} maxLength={80} onChange={(e) => onChange(updateAction(draft, step.stepKey, { label: e.target.value }))} />
+        <Input disabled={disabled} value={step.label} maxLength={80} onChange={(e) => onChange(updateAction(draft, step.stepKey, { label: e.target.value }))} />
       </Field>
       {step.actionKey === "order.set_completion" ? (
         <SetCompletionActionEditor step={step} draft={draft} onChange={onChange} err={err} />
       ) : step.actionKey === "webhook.enqueue_subscription" ? (
-        <EnqueueWebhookActionEditor step={step} draft={draft} onChange={onChange} catalogue={catalogue} err={err} />
+        <EnqueueWebhookActionEditor step={step} draft={draft} onChange={onChange} catalogue={catalogue} err={err} disabled={disabled} />
       ) : step.actionKey === "dashboard.create_alert" ? (
-        <DashboardAlertActionEditor step={step} draft={draft} onChange={onChange} catalogue={catalogue} err={err} />
+        <DashboardAlertActionEditor step={step} draft={draft} onChange={onChange} catalogue={catalogue} err={err} disabled={disabled} />
       ) : (
         def?.configFields.map((field) => (
-          <ConfigFieldControl key={field.key} field={field} step={step} draft={draft} onChange={onChange} catalogue={catalogue} error={err(field.key)} />
+          <ConfigFieldControl key={field.key} field={field} step={step} draft={draft} onChange={onChange} catalogue={catalogue} error={err(field.key)} disabled={disabled} />
         ))
       )}
     </div>
   );
 }
 
-export function AddActionPicker({ draft, onChange, catalogue, afterIndex }: { draft: Draft; onChange: Change; catalogue: Catalogue; afterIndex?: number }) {
+export function AddActionPicker({ draft, onChange, catalogue, afterIndex, disabled = false }: { draft: Draft; onChange: Change; catalogue: Catalogue; afterIndex?: number; disabled?: boolean }) {
   const full = draft.actions.length >= catalogue.limits.maxActionsPerAutomation;
   const mode = draft.trigger?.kind;
   const options = catalogue.actions.map((a) => ({ value: a.key, label: `${a.category}: ${a.label}`, disabled: mode !== undefined && !a.supportedTriggerModes.includes(mode) }));
   return (
     <Field label="Add an action" hint={full ? `At most ${catalogue.limits.maxActionsPerAutomation} actions.` : "Only registered actions can run. Unattended rules never change an order's status or anyone's permissions."}>
-      <Select placeholder="Choose an action…" value="" disabled={full} options={options}
+      <Select placeholder="Choose an action…" value="" disabled={disabled || full} options={options}
         onChange={(e) => { if (e.target.value) onChange(addAction(draft, e.target.value, afterIndex)); }} />
     </Field>
   );

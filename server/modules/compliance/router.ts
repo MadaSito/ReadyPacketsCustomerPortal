@@ -17,6 +17,7 @@ import {
   acceptanceLogListSchema,
   acceptanceLogUpdatesSchema,
   acceptPolicySchema,
+  createCustomAcceptanceSchema,
   createInvoiceDraftSchema,
   createPolicyDocumentSchema,
   createPolicyDraftSchema,
@@ -104,6 +105,13 @@ export const complianceRouter = router({
         .input(createPolicyDocumentSchema)
         .mutation(async ({ ctx, input }) => {
           return ctx.services.compliance.policies.admin.createDocument(ctx.session, input);
+        }),
+
+      createCustomAcceptance: policiesManageProc
+        .meta({ rateLimit: "form_submission" })
+        .input(createCustomAcceptanceSchema)
+        .mutation(async ({ ctx, input }) => {
+          return ctx.services.compliance.policies.admin.createCustomAcceptance(ctx.session, input);
         }),
 
       updateDocument: policiesManageProc

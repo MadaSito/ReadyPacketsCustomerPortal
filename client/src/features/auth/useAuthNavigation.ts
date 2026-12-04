@@ -1,6 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearch } from "wouter";
 import type { TransitionStep } from "@shared/domain";
 import { homeFor, safeNextPath, stepPath } from "@/app/guard";
+import { ME_QUERY_KEY, type MeResult } from "@/lib/authApi";
 import { useRefreshSession } from "@/lib/session";
 import type { UserRole } from "@shared/domain";
 
@@ -9,10 +11,14 @@ export function useContinueAfterAuth() {
   const [, navigate] = useLocation();
   const search = useSearch();
   const refresh = useRefreshSession();
+  const queryClient = useQueryClient();
   return async (nextStep: TransitionStep | null, role?: UserRole) => {
     await refresh();
     if (nextStep) {
-      navigate(stepPath(nextStep), { replace: true });
+      // Increment 12 (D2): the refreshed identity.me says whether /welcome hosts the pre-MFA steps.
+      const me = queryClient.getQueryData<MeResult>(ME_QUERY_KEY);
+      const welcomeHostsMfa = me?.welcomeHostsMfa === true && me.user.role === "customer" && me.nextStep === nextStep;
+      navigate(stepPath(nextStep, welcomeHostsMfa), { replace: true });
       return;
     }
     const next = safeNextPath(new URLSearchParams(search).get("next"));

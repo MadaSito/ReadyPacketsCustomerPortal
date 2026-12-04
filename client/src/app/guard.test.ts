@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { TRANSITION_STEPS } from "@shared/domain";
-import { decideRoute, safeNextPath, stepPath, type SessionView } from "./guard";
+import { toSessionView } from "@/lib/session";
+import type { MeResult } from "@/lib/authApi";
+import { decideRoute, safeNextPath, stepPath, stepPathsFor, type SessionView } from "./guard";
 
 const anon: SessionView = { status: "anonymous" };
 const full = (role: "customer" | "staff" | "admin"): SessionView => ({ status: "full", role });
@@ -36,6 +38,39 @@ describe("route guard", () => {
     expect(decideRoute("transition", "/mfa", s)).toEqual({ kind: "redirect", to: "/mfa/enrol" });
     const ack: SessionView = { status: "remediation", role: "customer", nextStep: "acknowledge_recovery_codes" };
     expect(decideRoute("transition", "/mfa/enrol", ack)).toEqual({ kind: "render" });
+  });
+  it("increment 12: /welcome is canonical for complete_onboarding and hosts the pre-MFA steps only when welcomeHostsMfa", () => {
+    expect(stepPath("complete_onboarding")).toBe("/welcome");
+    const onboarding: SessionView = { status: "remediation", role: "customer", nextStep: "complete_onboarding" };
+    expect(decideRoute("transition", "/welcome", onboarding)).toEqual({ kind: "render" });
+    expect(decideRoute("customer", "/orders", onboarding)).toEqual({ kind: "redirect", to: "/welcome" });
+    expect(decideRoute("transition", "/mfa/enrol", onboarding)).toEqual({ kind: "redirect", to: "/welcome" });
+    expect(decideRoute("public", "/sign-in", onboarding)).toEqual({ kind: "redirect", to: "/welcome" });
+    for (const step of ["enroll_mfa", "acknowledge_recovery_codes"] as const) {
+      const hosted: SessionView = { status: "remediation", role: "customer", nextStep: step, welcomeHostsMfa: true };
+      expect(stepPath(step, true)).toBe("/welcome");
+      expect(decideRoute("customer", "/orders", hosted)).toEqual({ kind: "redirect", to: "/welcome" });
+      expect(decideRoute("public", "/sign-in", hosted)).toEqual({ kind: "redirect", to: "/welcome" });
+      expect(decideRoute("transition", "/welcome", hosted)).toEqual({ kind: "render" });
+      expect(decideRoute("transition", "/mfa/enrol", hosted)).toEqual({ kind: "render" }); // standalone fallback stays reachable
+      const plain: SessionView = { status: "remediation", role: "customer", nextStep: step };
+      expect(decideRoute("transition", "/welcome", plain)).toEqual({ kind: "redirect", to: stepPath(step) });
+    }
+    // Never hosts other steps, even with the flag.
+    for (const step of ["verify_email", "mfa_challenge", "change_password", "accept_policy"] as const) {
+      expect(stepPathsFor(step, true)).not.toContain("/welcome");
+      expect(decideRoute("transition", "/welcome", { status: "remediation", role: "customer", nextStep: step, welcomeHostsMfa: true })).toEqual({ kind: "redirect", to: stepPath(step) });
+    }
+    expect(safeNextPath("/welcome")).toBeNull();
+  });
+  it("increment 12: toSessionView passes welcomeHostsMfa for customers only", () => {
+    const me = (role: "customer" | "staff", welcomeHostsMfa: boolean): MeResult => ({
+      user: { publicId: "u1", role, name: "Zeus Greene", email: "zeus@example.test", status: "active" },
+      state: "remediation", pendingSteps: ["enroll_mfa"], nextStep: "enroll_mfa", welcomeHostsMfa,
+    });
+    expect(toSessionView(me("customer", true), null, false)).toEqual({ status: "remediation", role: "customer", nextStep: "enroll_mfa", welcomeHostsMfa: true });
+    expect(toSessionView(me("customer", false), null, false)).toEqual({ status: "remediation", role: "customer", nextStep: "enroll_mfa" });
+    expect(toSessionView(me("staff", true), null, false)).toEqual({ status: "remediation", role: "staff", nextStep: "enroll_mfa" });
   });
   it("full session: transition and entry screens redirect home; role gates", () => {
     expect(decideRoute("transition", "/mfa", full("customer"))).toEqual({ kind: "redirect", to: "/" });

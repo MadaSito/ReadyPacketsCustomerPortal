@@ -57,6 +57,7 @@ export const SOURCE_OPTIONS: readonly SelectOption[] = [
   { value: "registration", label: "Registration" },
   { value: "portal_acceptance", label: "Account acceptance" },
   { value: "portal_reacceptance", label: "Re-acceptance" },
+  { value: "onboarding", label: "Welcome wizard" },
   { value: "checkout", label: "Checkout" },
   { value: "order_gate", label: "Order gate" },
   { value: "order_phase", label: "Order phase" },
@@ -82,6 +83,8 @@ export function formatAcceptanceSource(source: AcceptanceLogSource): string {
       return "Account acceptance";
     case "portal_reacceptance":
       return "Re-acceptance";
+    case "onboarding":
+      return "Welcome wizard";
     case "checkout":
       return "Checkout";
     case "order_gate":

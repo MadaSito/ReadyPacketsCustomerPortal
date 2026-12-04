@@ -34,3 +34,4 @@ export * from "../../modules/files/archivesSchema.js";
 export * from "../../security/rateLimiterSchema.js";
 export * from "../../modules/reports/schema.js";
 export * from "../../modules/trash/schema.js";
+export * from "../../modules/onboarding/schema.js";

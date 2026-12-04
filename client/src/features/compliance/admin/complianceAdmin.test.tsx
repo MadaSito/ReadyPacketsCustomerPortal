@@ -112,6 +112,7 @@ describe("policies", () => {
     slug: "terms-of-service",
     title: "Terms of service",
     audience: "customer",
+    kind: "standard" as const,
     requiresAcceptance: true,
     requiresTypedSignature: false,
     active: true,
@@ -387,6 +388,95 @@ describe("policies", () => {
     } finally {
       delete document.documentElement.dataset.theme;
     }
+  });
+
+  it("renders Custom acceptance badge, Used by the welcome wizard callout, and retire refusal warning with no axe violations", async () => {
+    const customDoc = {
+      ...summary,
+      slug: "welcome-custom-ack",
+      title: "Ice Queen project charter",
+      kind: "custom_acceptance" as const,
+      requiresAcceptance: false,
+      requiresTypedSignature: true,
+    };
+    handlers.set("compliance.policies.admin.listDocuments", () => [customDoc]);
+    const listView = renderUi(<PoliciesAdminPage />, { path: "/admin/policies" });
+    expect((await screen.findAllByText("Ice Queen project charter")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Custom acceptance").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Welcome wizard, typed signature").length).toBeGreaterThan(0);
+    await expectNoAxeViolations(listView.container);
+    listView.unmount();
+
+    handlers.set("compliance.policies.admin.getDocument", () => ({
+      document: customDoc,
+      versions: [version(V1, 1, "published")],
+      usedByWorkflowPhases: [],
+      usedByWelcomeWizard: {
+        usedByEnabledPublished: true,
+        usedByDisabledPublished: false,
+        usedByDraft: true,
+        publishedVersionNumber: 2,
+        stepLabels: ["Accept project charter"],
+      },
+    }));
+    handlers.set("compliance.policies.admin.listAcceptances", () => ({ items: [], nextCursor: null }));
+    handlers.set("compliance.policies.admin.updateDocument", (raw) => {
+      const input = raw as { active: boolean };
+      if (!input.active) {
+        throw {
+          safe: {
+            code: "CONFLICT",
+            reasonCode: "POLICY_IN_USE_BY_WELCOME_WIZARD",
+            safeMessage:
+              "This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff.",
+            requestId: "req_wiz_guard_1",
+          },
+        };
+      }
+      return { updated: true };
+    });
+
+    const user = userEvent.setup();
+    const detailView = pageByPath(`/admin/policies/${DOC}`, <PolicyDetailPage />, "/admin/policies/:documentId");
+    const wizardRegion = await screen.findByRole("region", { name: "Used by the welcome wizard" });
+    expect(within(wizardRegion).getByRole("link", { name: "Welcome wizard" })).toHaveAttribute("href", "/admin/onboarding");
+    expect(within(wizardRegion).getByText(/enabled published version \(v2\), current draft/)).toBeInTheDocument();
+    expect(within(wizardRegion).getByText("Accept project charter")).toBeInTheDocument();
+    expect(screen.getByText("Custom acceptance")).toBeInTheDocument();
+    expect(screen.getByText("Welcome wizard only, with typed signature")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Used by workflow phases" })).not.toBeInTheDocument();
+    await expectNoAxeViolations(detailView.container);
+
+    // Retire policy dialog warns and surfaces server refusal
+    await user.click(screen.getByRole("button", { name: "Retire policy" }));
+    const retireDialog = await screen.findByRole("alertdialog", { name: "Retire Ice Queen project charter?" });
+    expect(
+      within(retireDialog).getByText(
+        "This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff.",
+      ),
+    ).toBeInTheDocument();
+    await expectNoAxeViolations(retireDialog);
+    await user.click(within(retireDialog).getByRole("button", { name: "Retire policy" }));
+    expect(await within(retireDialog).findAllByText(/used by the enabled welcome wizard/)).not.toHaveLength(0);
+    await user.keyboard("{Escape}");
+
+    // Edit settings on custom acceptance keeps audience = customer & requiresAcceptance = false while preserving typed signature toggle
+    await user.click(screen.getByRole("button", { name: "Edit settings" }));
+    const settingsDialog = await screen.findByRole("dialog", { name: "Policy settings" });
+    expect(within(settingsDialog).queryByLabelText("Audience")).not.toBeInTheDocument();
+    expect(within(settingsDialog).getByText("Custom acceptance policies apply only in the welcome wizard for customers.")).toBeInTheDocument();
+    await expectNoAxeViolations(settingsDialog);
+    await user.click(within(settingsDialog).getByRole("button", { name: "Save settings" }));
+    await waitFor(() =>
+      expect(callsTo("compliance.policies.admin.updateDocument").at(-1)?.input).toMatchObject({
+        documentPublicId: DOC,
+        audience: "customer",
+        requiresAcceptance: false,
+        requiresTypedSignature: true,
+        active: true,
+      }),
+    );
+    detailView.unmount();
   });
 });
 

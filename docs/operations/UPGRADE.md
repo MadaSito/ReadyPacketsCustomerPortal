@@ -196,6 +196,27 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 12 and migration `0012`
+
+<!-- platform_engineer, increment 12. Migration details from integrations_engineer (7f5eb3f). -->
+
+`0012_increment_12` (at `7f5eb3f`, 18 SQL statements) is additive only. It adds the welcome wizard tables (`onboarding_wizard`, `onboarding_wizard_draft`, `onboarding_wizard_versions`, `onboarding_progress`) and the decline record `policy_declines`. It also adds `policy_documents.kind`, with the default `standard`, and widens `policy_acceptances.context` to include `onboarding`. Nothing is dropped or renamed. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`).
+
+- **No manual step.** Upgrade as for increment 11: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand.
+- **Nothing is enabled by the upgrade.**
+  - **The wizard.** It is off and blank, so customers sign in exactly as before.
+  - **Policies.** Existing policies become kind `standard`, and their acceptances are unchanged.
+- **A new sign-in step.** The step `complete_onboarding` exists from now on, but it is only ever pending once you publish and switch on a wizard.
+- **After the upgrade, when you are ready:**
+  1. Build the wizard under **Operations → Welcome wizard**.
+  2. Check it with **Preview** and a synthetic customer account.
+  3. Publish it and switch it on.
+  4. If it has automation steps, turn on **Enable automations engine**.
+  5. Run the `WEL` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md).
+
+  See [Welcome wizard](../guides/ADMIN_GUIDE.md#welcome-wizard).
+- **Rollback.** Switch the wizard off first, so that no customer is held at `complete_onboarding`. Then follow the usual rollback. Staff and administrators are never held by the wizard.
+
 ## Increment 11 and migration `0011`
 
 `0011_increment_11` (at `744eb1c`) is additive only: one `CREATE TABLE` statement. It adds the table `storage_order_folder_sets`, with a unique key on order and connection: one row per order and Microsoft 365 destination, recording whether the order's folders were created. It stores no paths or names. Nothing is dropped or renamed, and there is no backfill.

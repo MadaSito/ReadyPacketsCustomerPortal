@@ -51,6 +51,7 @@ function throwStepUpRequired(capability: Capability): never {
 export type AutomationsCheckedCapability =
   | "automations.read"
   | "automations.manage"
+  | "onboarding.manage"
   | "orders.automations.run"
   | "orders.stage.run"
   | "orders.transition";

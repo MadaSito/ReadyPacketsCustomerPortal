@@ -4,6 +4,7 @@ import type { MeResult } from "@/lib/authApi";
 import { clearRecoveryBatch } from "@/lib/recoveryBatch";
 import { expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import { pageA11y } from "@/test/a11y";
+import { MfaEnrolmentPanel } from "./components/MfaEnrolmentPanel";
 import { recoveryCodesText } from "./components/RecoveryCodesPanel";
 import ActivatePage from "./pages/ActivatePage";
 import ChangePasswordPage from "./pages/ChangePasswordPage";
@@ -241,6 +242,8 @@ describe("MFA", () => {
     fireEvent.click(screen.getByRole("button", { name: /verify and continue/i }));
     const list = await screen.findByRole("list", { name: /recovery codes/i });
     expect(list).toHaveTextContent("AAAAA-BBBBB");
+    // The page title changes to the codes stage: focus moves to it (not left on BODY).
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Save your recovery codes" })).toHaveFocus());
     const cont = screen.getByRole("button", { name: "Continue" });
     expect(cont).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: /i have saved/i }));
@@ -249,6 +252,35 @@ describe("MFA", () => {
     });
     expect(acknowledgeRecoveryCodes).toHaveBeenCalledWith({ recoverySetId: "set-1" });
     await waitFor(() => expect(location.history?.at(-1)).toBe("/"));
+  });
+
+  it("increment 12: the shared enrolment panel works embedded (own h2, onComplete after the codes, no navigation)", async () => {
+    clearRecoveryBatch();
+    const onComplete = vi.fn(async () => {});
+    let step: MeResult["nextStep"] = "enroll_mfa";
+    const api = fakeAuthApi({
+      me: async () => remediationMe(step),
+      beginTotpEnrollment: async () => ({ secret: "JBSWY3DPEHPK3PXP", otpauthUri: "otpauth://totp/x", qrDataUrl: "data:image/png;base64,iVBORw0KGgo=" }),
+      confirmTotpEnrollment: async () => {
+        step = "acknowledge_recovery_codes";
+        return { recoveryCodes: ["AAAAA-BBBBB"], recoverySetId: "set-2" };
+      },
+      acknowledgeRecoveryCodes: async () => ({ ok: true as const }),
+    });
+    const view = renderUi(<main><h1>Welcome</h1><MfaEnrolmentPanel onComplete={onComplete} showHeading /></main>, { path: "/welcome", api });
+    expect(await screen.findByRole("heading", { level: 2, name: "Set up two-step verification" })).toBeInTheDocument();
+    await screen.findByAltText(/qr code/i);
+    await expectNoAxeViolations(view.container);
+    type(/6-digit code/i, "123456");
+    fireEvent.click(screen.getByRole("button", { name: /verify and continue/i }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Save your recovery codes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: /i have saved/i }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    });
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(view.location.history?.at(-1) ?? "/welcome").toBe("/welcome");
+    view.unmount();
   });
 
   it("shows a new QR code and says why when the authenticator setup has expired or was replaced", async () => {

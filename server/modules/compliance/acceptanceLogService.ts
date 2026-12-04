@@ -53,6 +53,7 @@ import {
   type PolicyAcceptanceMethod,
   type PolicyAudience,
   type PolicyContentFormat,
+  type PolicyDocumentKind,
 } from "./schema.js";
 
 type PolicyDocumentRow = typeof policyDocuments.$inferSelect;
@@ -64,6 +65,7 @@ export const ACCEPTANCE_LOG_SOURCES = [
   "registration",
   "portal_acceptance",
   "portal_reacceptance",
+  "onboarding",
   "checkout",
   "order_gate",
   "order_phase",
@@ -149,6 +151,7 @@ export interface AcceptanceFilterOptionsView {
     documentPublicId: string;
     slug: string;
     title: string;
+    kind: PolicyDocumentKind;
     audience: PolicyAudience;
     active: boolean;
     requiresAcceptance: boolean;
@@ -940,6 +943,7 @@ export function createAcceptanceLogService(
         c.origin === "portal" &&
         c.storedContext !== "registration" &&
         c.storedContext !== "checkout" &&
+        c.storedContext !== "onboarding" &&
         c.rawAccountMethod !== "registration" &&
         c.orderPublicId === null &&
         c.userId !== null,
@@ -1001,6 +1005,9 @@ export function createAcceptanceLogService(
     }
     if (candidate.storedContext === "checkout" || candidate.orderPublicId !== null) {
       return "checkout";
+    }
+    if (candidate.storedContext === "onboarding") {
+      return "onboarding";
     }
     if (reacceptedIds.has(candidate.publicId)) {
       return "portal_reacceptance";
@@ -1081,9 +1088,14 @@ export function createAcceptanceLogService(
 
     // Source vs method incompatibilities:
     if (
-      (filter.source === "order_gate" || filter.source === "order_phase") &&
+      (filter.source === "order_gate" ||
+        filter.source === "order_phase" ||
+        filter.source === "onboarding") &&
       filter.method === "imported"
     ) {
+      return empty;
+    }
+    if (filter.source === "onboarding" && filter.orderReference) {
       return empty;
     }
     if (filter.source === "imported_historical" && filter.method && filter.method !== "imported") {
@@ -1259,6 +1271,13 @@ export function createAcceptanceLogService(
             eq(policyAcceptances.context, "checkout"),
             isNull(policyAcceptances.context),
           ),
+        ),
+      );
+    } else if (resolved.source === "onboarding") {
+      conditions.push(
+        and(
+          eq(policyAcceptances.origin, "portal"),
+          eq(policyAcceptances.context, "onboarding"),
         ),
       );
     } else if (
@@ -1681,6 +1700,7 @@ export function createAcceptanceLogService(
           documentPublicId: doc.publicId,
           slug: doc.slug,
           title: doc.title,
+          kind: doc.kind,
           audience: doc.audience,
           active: doc.active,
           requiresAcceptance: doc.requiresAcceptance,
@@ -1946,6 +1966,7 @@ export function createAcceptanceLogService(
     const requiredDocs = [...catalog.docsById.values()].filter((doc) => {
       if (input.documentPublicId && doc.publicId !== input.documentPublicId) return false;
       return (
+        doc.kind === "standard" &&
         doc.active &&
         doc.requiresAcceptance &&
         (doc.audience === "customer" || doc.audience === "all") &&
@@ -2349,6 +2370,7 @@ export function createAcceptanceLogService(
 
     const customerPolicies: CustomerPolicyStatusRow[] = [];
     for (const doc of catalog.docsById.values()) {
+      if (doc.kind !== "standard") continue;
       if (!doc.active) continue;
       if (doc.audience !== "customer" && doc.audience !== "all") continue;
       const currentVer = catalog.currentVersionByDocId.get(doc.id);

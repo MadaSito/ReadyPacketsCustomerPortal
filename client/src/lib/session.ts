@@ -16,7 +16,11 @@ export function isUnauthenticated(error: unknown): boolean {
 
 export function toSessionView(me: MeResult | undefined, error: unknown, pending: boolean): SessionView {
   if (me) {
-    if (me.state === "remediation" && me.nextStep) return { status: "remediation", role: me.user.role, nextStep: me.nextStep };
+    if (me.state === "remediation" && me.nextStep) {
+      // Increment 12 (D2): only a customer's pre-MFA steps can be hosted on /welcome.
+      const welcomeHostsMfa = me.welcomeHostsMfa === true && me.user.role === "customer";
+      return { status: "remediation", role: me.user.role, nextStep: me.nextStep, ...(welcomeHostsMfa ? { welcomeHostsMfa } : {}) };
+    }
     if (me.state === "full") return { status: "full", role: me.user.role };
     // Inconsistent payload: fail closed (treat as signed-out view rather than granting data screens).
     return { status: "anonymous" };

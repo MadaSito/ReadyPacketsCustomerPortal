@@ -41,6 +41,9 @@ import { SIGNATURE_NAME_MATCH_RESULTS } from "./acceptanceSchema.js";
 export const POLICY_AUDIENCES = ["all", "customer", "staff"] as const;
 export type PolicyAudience = (typeof POLICY_AUDIENCES)[number];
 
+export const POLICY_DOCUMENT_KINDS = ["standard", "custom_acceptance"] as const;
+export type PolicyDocumentKind = (typeof POLICY_DOCUMENT_KINDS)[number];
+
 export const POLICY_VERSION_STATUSES = ["draft", "published"] as const;
 export type PolicyVersionStatus = (typeof POLICY_VERSION_STATUSES)[number];
 
@@ -55,8 +58,16 @@ export const POLICY_ACCEPTANCE_METHODS = [
 ] as const;
 export type PolicyAcceptanceMethod = (typeof POLICY_ACCEPTANCE_METHODS)[number];
 
-export const POLICY_ACCEPTANCE_CONTEXTS = ["registration", "portal", "checkout"] as const;
+export const POLICY_ACCEPTANCE_CONTEXTS = [
+  "registration",
+  "portal",
+  "checkout",
+  "onboarding",
+] as const;
 export type PolicyAcceptanceContext = (typeof POLICY_ACCEPTANCE_CONTEXTS)[number];
+
+export const POLICY_DECLINE_CONTEXTS = ["onboarding", "portal_enforcement"] as const;
+export type PolicyDeclineContext = (typeof POLICY_DECLINE_CONTEXTS)[number];
 
 export const RECORD_ORIGINS = ["portal", "import"] as const;
 export type RecordOrigin = (typeof RECORD_ORIGINS)[number];
@@ -69,6 +80,8 @@ export const policyDocuments = mysqlTable(
     slug: varchar("slug", { length: 64 }).notNull(),
     title: varchar("title", { length: 160 }).notNull(),
     audience: mysqlEnum("audience", POLICY_AUDIENCES).notNull().default("customer"),
+    /** Increment 12 (D3): `custom_acceptance` policies apply only inside the welcome wizard (`requiresAcceptance = false`, `audience = "customer"`). */
+    kind: mysqlEnum("kind", POLICY_DOCUMENT_KINDS).notNull().default("standard"),
     requiresAcceptance: boolean("requires_acceptance").notNull().default(true),
     requiresTypedSignature: boolean("requires_typed_signature").notNull().default(false),
     active: boolean("active").notNull().default(true),
@@ -179,6 +192,53 @@ export const policyAcceptances = mysqlTable(
     index("cmp_pol_acc_doc_ver_idx").on(t.documentId, t.policyVersionId),
     index("cmp_pol_acc_order_idx").on(t.orderPublicId),
     index("cmp_pol_acc_accepted_pub_idx").on(t.acceptedAt, t.publicId),
+  ],
+);
+
+/**
+ * Increment 12 (D3): Append-only record of explicit customer policy declines in the welcome wizard
+ * (one row per `(userId, policyVersionId, wizardVersion)`). Deleted on customer account purge.
+ */
+export const policyDeclines = mysqlTable(
+  "policy_declines",
+  {
+    id: idColumn(),
+    publicId: publicIdColumn(),
+    userId: refColumn("user_id").notNull(),
+    documentId: refColumn("document_id").notNull(),
+    policyVersionId: refColumn("policy_version_id").notNull(),
+    wizardVersion: int("wizard_version", { unsigned: true }).notNull().default(0),
+    versionContentHash: char("version_content_hash", { length: 64 }).notNull(),
+    context: mysqlEnum("context", POLICY_DECLINE_CONTEXTS).notNull().default("onboarding"),
+    sessionEnded: boolean("session_ended").notNull().default(false),
+    requestId: varchar("request_id", { length: 64 }).notNull(),
+    /** HMAC pseudonym of client IP (`deps.crypto.pseudonym(ip, "compliance.policy_decline.ip")`); never raw IP. */
+    sourceAddressPseudonym: varchar("source_address_pseudonym", { length: 64 }),
+    declinedAt: utcDateTime("declined_at").notNull(),
+    createdAt: createdAtColumn(),
+  },
+  (t) => [
+    foreignKey({
+      name: "cmp_pol_dec_user_fk",
+      columns: [t.userId],
+      foreignColumns: [users.id],
+    }),
+    foreignKey({
+      name: "cmp_pol_dec_doc_fk",
+      columns: [t.documentId],
+      foreignColumns: [policyDocuments.id],
+    }),
+    foreignKey({
+      name: "cmp_pol_dec_ver_fk",
+      columns: [t.policyVersionId],
+      foreignColumns: [policyVersions.id],
+    }),
+    uniqueIndex("cmp_pol_dec_usr_ver_wiz_uq").on(
+      t.userId,
+      t.policyVersionId,
+      t.wizardVersion,
+    ),
+    index("cmp_pol_dec_time_pub_idx").on(t.declinedAt, t.publicId),
   ],
 );
 

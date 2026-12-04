@@ -9,7 +9,7 @@ import { CaseDetailView, CasesTable } from "./CasesPage";
 import { EventDetailPanel, EventsTable } from "./EventParts";
 import ExportsPage, { ExportsTable } from "./ExportsPage";
 import { IntegritySummary } from "./IntegrityPage";
-import { buildQuery, DEFAULT_FILTERS, invalidIdentifier, readParam, type AuditEnvelope, type EventDetail, type ExportView, type IntegrityStatus } from "./model";
+import { buildQuery, countActive, DEFAULT_FILTERS, invalidIdentifier, readParam, type AuditEnvelope, type EventDetail, type ExportView, type IntegrityStatus } from "./model";
 import RetentionPage, { RetentionView } from "./RetentionPage";
 import { SavedQueriesTable } from "./SavedQueriesPage";
 import { auditFeature } from "./routes";
@@ -104,6 +104,20 @@ describe("audit query model", () => {
       { field: "event_name", op: "prefix", value: "auth." },
     ] }]);
   });
+  it("the Welcome wizard area ORs the onboarding events and policy declines, ANDed with the other quick filters (increment 12)", () => {
+    const q = buildQuery({ ...DEFAULT_FILTERS, area: "welcome_wizard", category: "security" }, now);
+    expect(q.where).toEqual({ kind: "group", op: "and", terms: [
+      { field: "category", op: "eq", value: "security" },
+      { kind: "group", op: "or", terms: [
+        { field: "event_name", op: "prefix", value: "onboarding." },
+        { field: "event_name", op: "eq", value: "policy.declined" },
+      ] },
+    ] });
+    expect(countActive({ ...DEFAULT_FILTERS, area: "welcome_wizard" })).toBe(1);
+    // An unknown area (old link, tampered state) adds no condition rather than an unbounded one.
+    expect(buildQuery({ ...DEFAULT_FILTERS, area: "constructor" }, now).where).toBeUndefined();
+    expect(buildQuery({ ...DEFAULT_FILTERS, area: undefined }, now).where).toBeUndefined();
+  });
   it("reads deep-link parameters from the query string or from a hash route", () => {
     expect(readParam("?correlationId=wf_a", "correlationId")).toBe("wf_a");
     window.location.hash = "#/admin/audit?correlationId=wf_b";
@@ -143,6 +157,24 @@ describe("audit center page", () => {
     await waitFor(() => expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: stored })));
     fireEvent.click(screen.getByRole("button", { name: "Back to my filters" }));
     expect(screen.queryByText("Saved search “Admin changes”")).not.toBeInTheDocument();
+  });
+
+  it("filters by the Welcome wizard area from the filter bar (increment 12)", async () => {
+    const search = vi.fn((_input: unknown) => ({ items: [], nextCursor: null, freshness: { headSeq: 0, lastSealedAt: null } }));
+    handlers["audit.search"] = search;
+    const { container } = renderUi(<AuditCenterPage />, { path: "/admin/audit" });
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+    const area = await screen.findByLabelText("Area");
+    expect(within(area).getByRole("option", { name: "Welcome wizard" })).toBeInTheDocument();
+    fireEvent.change(area, { target: { value: "welcome_wizard" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+    const input = search.mock.calls[1]![0] as { query: { where: { terms: unknown[] } } };
+    expect(input.query.where.terms).toContainEqual({ kind: "group", op: "or", terms: [
+      { field: "event_name", op: "prefix", value: "onboarding." },
+      { field: "event_name", op: "eq", value: "policy.declined" },
+    ] });
+    await expectNoAxeViolations(container);
   });
 
   it("rejects malformed IDs client-side without sending a query", async () => {

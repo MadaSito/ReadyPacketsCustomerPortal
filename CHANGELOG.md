@@ -5,11 +5,45 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 12
+
+Requested by the owner on 2026-12-04 (message 42). See the [session log](docs/session-logs/2026-12-04-session-02.md) and the [contract](docs/engineering/INCREMENT_12_CONTRACT.md).
+<!-- platform_engineer. Labels and codes confirmed by the owners; verification wording is left for the lead. -->
+- **Database migration** `0012_increment_12` (at `7f5eb3f`, 18 statements), additive only. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-12-and-migration-0012).
+- **Nothing is enabled by the upgrade.** The welcome wizard starts blank and off.
+- **PR and merge commit:** (filled at merge).
+- **Verification:** PENDING-LEAD, to be written by the lead.
+
+### Added
+
+- **Welcome wizard** (D1–D7). Administrators build it under **Operations → Welcome wizard** (`/admin/onboarding`, capability `onboarding.manage`). They start from a blank canvas, and the wizard goes through draft, publish and immutable versions. Customers go through it at first sign-in, full screen at `/welcome`.
+  - **Steps.** Information slides; two-step verification (MFA) set-up inside the wizard; policies from the Policy Centre (tick a box or type a full name); custom acceptances written in the builder; and automation steps with 1–5 actions from the automation centre.
+  - **Order.** Only slides may come before the MFA step, so nothing is accepted, declined or sent on a password-only session. Customers setting up MFA see those slides first; customers who already have MFA see them right after signing in, with working links (`65915ff`).
+  - **Versions tab.** "Declined" counts customers currently stopped at a declined policy; a customer who later accepts counts as Completed.
+  - **Declining.** It records the decline and, by default, ends the session on that device. The customer resumes at the declined policy next time.
+  - **Preview** is inert. **Publish** has a change note and **Ask again**, and the **Enabled** switch needs step-up.
+  - **Who is asked.** Only customers, never staff or administrators.
+- **Custom acceptance policies** in the Policy Centre (badge "Custom acceptance", acceptance "Welcome wizard only"). They are created from the builder with step-up, shown only in the wizard and recorded in the acceptance log like any acceptance.
+- **Acceptance log source** "Welcome wizard" (CSV `source` value `onboarding`), and a decline record (`policy.declined`).
+- **"Used by the welcome wizard"** box on a policy's page, listing the wizard steps that use it.
+- **Automation centre.** There are four triggers: `onboarding.started`, `step_completed`, `completed` and `declined`. Wizard actions run once per customer, wizard version and step, and are skipped while the automations engine is off.
+- **Audit and SIEM.** `onboarding.*` events, with IDs, codes and counts only, plus an operations alert source `onboarding` ("Welcome wizard blocked by unavailable policy").
+
+### Changed
+
+- **New sign-in step.** The transition step `complete_onboarding` runs after MFA and before policy acceptance. While it is pending, the session reaches nothing in the portal except the wizard.
+- **Policy Centre.** It refuses to retire, or make staff-only, a policy that the enabled, published wizard uses (`POLICY_IN_USE_BY_WELCOME_WIZARD`).
+- **Customer deletion.** Permanent customer deletion also removes wizard progress and declines.
+
+### Accessibility
+
+- The wizard screens and the builder are designed and tested against WCAG 2.2 AA. They work from 320 px, with 44 px targets and keyboard alternatives to dragging; focus moves to each step heading, and progress is announced.
+
 ## Increment 11
 
 Requested by the owner on 2026-12-04 (prompt 41). See the [session log](docs/session-logs/2026-12-04-session-01.md) and the [contract](docs/engineering/INCREMENT_11_CONTRACT.md).
 <!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final names, reason codes and commits; verification wording is left for the lead. -->
-- **Database migration** `0011_increment_11`, (at `744eb1c`), additive only: one `CREATE TABLE`, adding the ledger `storage_order_folder_sets` with a unique key on order and connection. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-11-and-migration-0011).
+- **Database migration** `0011_increment_11` (at `744eb1c`), additive only: one `CREATE TABLE`, adding the ledger `storage_order_folder_sets` with a unique key on order and connection. Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-11-and-migration-0011).
 - **PR and merge commit:** (filled at merge). Code final at `66fd22e`.
 - **Verification:** PENDING-LEAD, to be written by the lead. Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
 

@@ -69,6 +69,31 @@ export function PhaseActionsSlot(props: PhaseSlotProps<PhaseActionsSlotValue>): 
 - Never renders or overwrites `webhookTargetKey` (owned by `integrations_engineer` Package K slot); `onChange` spreads incoming `value` so unknown sibling keys are preserved, and strips keys set to `"none"` / off.
 - Controlled only (performs no mutations); prefixes every control ID with `idPrefix` and binds `errors["emailTemplateKey"]`, `errors["setStatusKey"]`, `errors["completion"]`, and `errors["dashboardAlert"]` (plus nested subpaths if present).
 
+### 1.3 `OnboardingStepActionsSlot` (`./onboardingSlots.tsx`, Increment 12 D4)
+
+Named export consumed via lazy `import.meta.glob` in `client/src/app/slots.tsx` (`OnboardingStepActionsSlot` + `hasOnboardingStepActionsSlot()`):
+
+```ts
+import type { OnboardingEmbeddedAction } from "@shared/onboardingActions";
+
+export interface OnboardingStepActionsSlotProps {
+  value: readonly OnboardingEmbeddedAction[];
+  onChange: (next: OnboardingEmbeddedAction[]) => void;
+  idPrefix: string;
+  errors?: Readonly<Record<string, string>>;
+  disabled?: boolean;
+  wizardStepKey?: string;
+}
+
+export function OnboardingStepActionsSlot(props: OnboardingStepActionsSlotProps): JSX.Element;
+```
+
+**Slot behavior:**
+- Renders the embedded 1–5 action picker and per-action editors for `kind: "automation"` steps in `/admin/settings/onboarding`.
+- Shows only non-order actions (`email.send_template`, `notification.send_in_app`, `dashboard.create_alert`, `support.create_ticket`, `webhook.enqueue_subscription`), relabels recipient `actor` as `"The customer"`, hides `production:P101..P401` webhook targets (offering saved `subscription:<ULID>` targets only), and omits personal placeholder `{{recipient_name}}` on `support.create_ticket` and `dashboard.create_alert`.
+- Displays a warning banner linking to `/admin/automations` when the Automation Centre main switch (`globallyEnabled`) is off, explaining that customers can still finish onboarding while embedded actions record `skipped (automations_disabled)`.
+- Supports keyboard-accessible `Move action N up`, `Move action N down`, `Remove action N` controls (`>= 44 px` touch targets) and a zero-side-effect `Preview actions` button backed by `trpc.automations.embedded.preview`.
+
 ---
 
 ## 2. Console Pages (`/admin/automations/**`)
