@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -41,6 +41,19 @@ beforeEach(() => {
 afterEach(() => rmSync(fixture, { force: true, recursive: true }));
 
 describe("native and Docker release migration bundle", () => {
+  it("ships Increment 13 as two additive tables with a database-enforced active run slot", () => {
+    const release = resolve(import.meta.dirname, "../../migrations");
+    const migration = readFileSync(join(release, "0013_increment_13.sql"), "utf8");
+    const sql = migration.split("--> statement-breakpoint").map((statement) => statement.trim()).filter(Boolean);
+    expect(sql).toHaveLength(3);
+    expect(sql).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^CREATE TABLE `storage_order_folder_runs`/u),
+      expect.stringMatching(/^CREATE TABLE `storage_order_folder_templates`/u),
+      expect.stringMatching(/^CREATE INDEX `storage_order_folder_sets_state_idx`/u),
+    ]));
+    expect(migration).toContain("UNIQUE(`running_slot`)");
+    expect(spawnSync(process.execPath, [validator, release], { encoding: "utf8" }).status).toBe(0);
+  });
   it("accepts the complete release bundle", () => expect(validate().status).toBe(0));
   it("rejects SQL with a missing 0007 journal entry", () => {
     journal(tags.slice(0, -1));
