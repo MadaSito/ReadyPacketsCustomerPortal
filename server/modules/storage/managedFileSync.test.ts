@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_STAGE_FILE_SYNC, DEFAULT_STAGE_FOLDERS } from "../../../shared/orderStageFileSync.js";
+import type { OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
@@ -10,12 +11,15 @@ import { createCallerFactory } from "../../trpc/trpc.js";
 import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
+import type { OrderChangeListener } from "../orders/orderService.js";
+import { createTrashRegistry, unfencedPurgeRunForTests } from "../trash/ports.js";
 import { graphDriveDefinitions } from "./adapters/graphDrive.js";
 import { FakeGraph } from "./adapters/graphDriveFake.js";
 import { createStorageModule, type StorageModule } from "./index.js";
+import { ENSURE_ORDER_FOLDERS_JOB } from "./orderFolders.js";
 import { storageRouter } from "./router.js";
 import { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies,
-  storageManagedFileCopies, storageManagedOrderRoots } from "./schema.js";
+  storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderSets } from "./schema.js";
 
 let testDb: TestDb;
 let h: TestHarness;
@@ -30,7 +34,7 @@ const copyJob = "storage.copy_managed_order_file";
 const emit = vi.fn();
 const resolve = vi.fn();
 const tables = { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies,
-  storageManagedFileCopies, storageManagedOrderRoots, jobAttempts, jobRuns, orders, users };
+  storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderSets, jobAttempts, jobRuns, orders, users };
 let files: Map<string, Awaited<ReturnType<TestHarness["services"]["files"]["getOrderFileCopySource"]>>>;
 
 beforeAll(async () => { testDb = await createTestDb({ schema: tables }); });
@@ -82,6 +86,204 @@ function caller(session: SessionPrincipal | null) {
   return createCallerFactory(storageRouter)({ services: h.services, session, request: newRequestContext("test"),
     transport: { issue() {}, clear() {} } });
 }
+
+describe("order folder provisioning with fake Graph", () => {
+  let live: boolean;
+  let source: OrderFolderPlanSource;
+  let change: OrderChangeListener;
+  let customerRoot: string;
+  beforeEach(async () => {
+    live = true;
+    customerRoot = `Zeus Greene-${customerId}`;
+    source = { format: 3, template: "{customer_ref}/{order_name}/{phase}", slots: [],
+      phases: [{ key: "intake", label: "Intake", literal: false, statusKeys: ["intake"],
+        folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" }, fileSync: [] }] };
+    h.services.trash = createTrashRegistry();
+    Object.assign(h.services.identity, {
+      getUser: async () => ({ id: 42, publicId: customerId, status: "active", name: "Zeus Greene", customerRef: "RPCUS-A1B2CJJG5" }),
+    });
+    Object.assign(h.services.orders, {
+      registerChangeListener: (listener: OrderChangeListener) => { change = listener; },
+      getOrderRefByPublicId: async () => live ? { ownerUserId: 42, reference: "SYN-ICE-QUEEN", name: "Ice Queen" } : null,
+      getOrderFolderPlanSource: async () => source,
+    });
+    await storage.init?.();
+  });
+  const request = () => ({ orderPublicId: orderId });
+  const run = () => h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+  const trigger = (kind: "created" | "updated" = "created") =>
+    testDb.db.transaction((tx) => change({ kind, orderId: 1, orderPublicId: orderId }, tx));
+  const ledger = async () => (await testDb.db.select().from(storageOrderFolderSets))[0];
+  const routeA = async () => {
+    const r = await createEnabled("Synthetic order files");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [r.publicId] });
+    return r;
+  };
+
+  it("provisions initial folders, reuses casing, and skips the same plan until the version changes", async () => {
+    const r = await routeA();
+    const drive = graph.libraryDrive;
+    drive.items.set("existing", { id: "existing", parentId: drive.rootId, name: "rpcus-a1b2cjjg5", folder: true });
+    await trigger();
+    expect(await ledger()).toMatchObject({ state: "pending", folderCount: 2 });
+    await run();
+    expect(graph.findByPath(drive, ["RPCUS-A1B2CJJG5"])?.id).toBe("existing");
+    expect(graph.findByPath(drive, ["RPCUS-A1B2CJJG5", "Ice Queen", "intake", "Docs"])?.folder).toBe(true);
+    expect(graph.findByPath(drive, ["RPCUS-A1B2CJJG5", "Ice Queen", "intake", "Audio"])?.folder).toBe(true);
+    expect(await ledger()).toMatchObject({ state: "created", attempts: 1 });
+    const calls = graph.calls.length;
+    await trigger("updated");
+    expect(await run()).toEqual([]);
+    expect(graph.calls).toHaveLength(calls);
+    await testDb.db.update(storageConnections).set({ destinationVersion: 9 }).where(eq(storageConnections.publicId, r.publicId));
+    await trigger("updated");
+    await run();
+    expect(await ledger()).toMatchObject({ state: "created", destinationVersion: 9 });
+    expect(graph.calls.slice(calls).every(({ method }) => method === "GET")).toBe(true);
+  });
+
+  it("rechecks live custody before each remote folder creation, restores, and only purges local ledger rows", async () => {
+    const r = await approve();
+    source.phases[0]!.fileSync = [r.publicId];
+    await trigger();
+    const drive = graph.libraryDrive;
+    graph.intercept(({ method, path }) => {
+      if (method === "GET" && path.includes("Zeus")) live = false;
+      return undefined;
+    });
+    const calls = graph.calls.length;
+    await run();
+    expect(graph.calls.slice(calls).every(({ method }) => method === "GET")).toBe(true);
+    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: "ORDER_NOT_LIVE" });
+    expect(emit).not.toHaveBeenCalled();
+    await trigger("updated");
+    expect(await run()).toEqual([]);
+    live = true;
+    graph.clearInterceptors();
+    const participant = h.services.trash.participants().find((p) => p.module === "storage-order-folders")!;
+    const entity = { kind: "order" as const, id: 1, publicId: orderId, batchId: ulid() };
+    await testDb.db.transaction((tx) => participant.onRestoredInTx!(tx, entity, { kind: "system", job: "test" }));
+    await run();
+    expect(graph.findByPath(drive, [customerRoot, "SYN-ICE-QUEEN", "intake", "Docs"])?.folder).toBe(true);
+    expect(await participant.purge!(entity, unfencedPurgeRunForTests(ulid()))).toEqual({ deleted: { storageOrderFolderSets: 1 } });
+    expect(await ledger()).toBeUndefined();
+    expect(graph.calls.slice(calls).some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("bounds retries, raises a fixed terminal alert, and allows authorized repair", async () => {
+    await routeA();
+    await expect(caller(null).orderFolders.ensureNow(request())).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(caller(fakePrincipal({ role: "customer" })).orderFolders.ensureNow(request())).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller(fakePrincipal({ role: "customer" })).orderFolders.forOrder(request())).rejects.toMatchObject({ code: "FORBIDDEN" });
+    h.rateLimiter.blocked.add("expensive");
+    await expect(caller(admin).orderFolders.ensureNow(request())).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+    h.rateLimiter.blocked.clear();
+    await trigger();
+    graph.intercept(({ method }) => method === "POST"
+      ? { status: 429, headers: { "retry-after": "999999" }, body: { message: "do not persist this provider text" } } : undefined);
+    for (let attempt = 1; attempt < 5; attempt++) {
+      await run();
+      expect(await ledger()).toMatchObject({ state: "pending", reasonCode: "PROVIDER_RETRY", attempts: attempt });
+      expect(h.jobs.enqueued[0]?.options?.runAt?.getTime()).toBe(h.clock.now().getTime() + 86_400_000);
+    }
+    await run();
+    expect(await ledger()).toMatchObject({ state: "failed", reasonCode: "PROVIDER_FAILED", attempts: 5 });
+    expect(emit).toHaveBeenCalledOnce();
+    expect(emit.mock.calls[0]?.[0]).toMatchObject({ source: "file_sync", code: "PROVIDER_FAILED", orderPublicId: orderId });
+    const observations = JSON.stringify([...h.audit.events, emit.mock.calls[0]?.[0], await ledger()]);
+    expect(observations).not.toContain("do not persist this provider text");
+    expect(observations).not.toContain("Ice Queen");
+    expect(h.jobs.enqueued).toHaveLength(0);
+    graph.clearInterceptors();
+    await expect(caller(admin).orderFolders.ensureNow(request())).resolves.toEqual({ queued: true, destinations: 1 });
+    await run();
+    expect(await caller(admin).orderFolders.forOrder(request())).toMatchObject({ items: [{ state: "created", route: "order_files" }] });
+    expect(resolve).toHaveBeenCalledOnce();
+  });
+
+  it("fails closed when the provider denies a write or the assigned destination is removed", async () => {
+    const r = await routeA();
+    await trigger();
+    graph.intercept(({ method }) => method === "POST" ? { status: 403, headers: {}, body: {} } : undefined);
+    await run();
+    expect(await ledger()).toMatchObject({ state: "failed", reasonCode: "PROVIDER_FAILED", attempts: 1 });
+    expect(h.jobs.enqueued).toHaveLength(0);
+    await caller(admin).orderFolders.ensureNow(request());
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [] });
+    const calls = graph.calls.length;
+    await run();
+    expect(graph.calls).toHaveLength(calls);
+    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: "DESTINATION_INACTIVE", connectionPublicId: r.publicId });
+  });
+
+  it("does not combine an old assignment with a newly enabled connection across a concurrent change", async () => {
+    const r = await routeA();
+    await trigger();
+    await testDb.db.update(storageConnections).set({ enabled: false }).where(eq(storageConnections.publicId, r.publicId));
+    const acquire = testDb.pool.getConnection.bind(testDb.pool);
+    let interleaved = false;
+    const checkout = vi.spyOn(testDb.pool, "getConnection").mockImplementation(async () => {
+      const reader = await acquire();
+      const query = reader.query.bind(reader);
+      reader.query = (async (...args: Parameters<typeof query>) => {
+        const result = await Reflect.apply(query, reader, args);
+        const options = args[0];
+        const statement = typeof options === "string" ? options : options.sql;
+        if (!interleaved && /^select\b/iu.test(statement) && statement.includes("`storage_assignments`")) {
+          interleaved = true;
+          const writer = await acquire();
+          try {
+            await writer.beginTransaction();
+            await writer.query("UPDATE storage_assignments SET connection_public_ids = JSON_ARRAY() WHERE purpose = 'order_files'");
+            await writer.query("UPDATE storage_connections SET enabled = true WHERE public_id = ?", [r.publicId]);
+            await writer.commit();
+          } finally {
+            writer.release();
+          }
+        }
+        return result;
+      }) as typeof reader.query;
+      return reader;
+    });
+    const calls = graph.calls.length;
+    try { await run(); } finally { checkout.mockRestore(); }
+    expect(interleaved).toBe(true);
+    expect(graph.calls).toHaveLength(calls);
+    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: "DESTINATION_INACTIVE" });
+  });
+
+  it("counts unique ancestors toward the 80-folder limit in the combined route plan", async () => {
+    const r = await approve();
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [r.publicId] });
+    source.template = "All/Orders/{phase}";
+    source.slots = [{ statusKey: "intake", slotKey: "documents", kind: "documents", template: "Fallback" }];
+    source.phases = Array.from({ length: 20 }, (_, i) => ({
+      key: `phase-${String(i).padStart(2, "0")}`, label: "Phase", literal: false, statusKeys: [],
+      folders: { documents: "{phase_key}/Deep/One/Two/Three/Docs", audio: "{phase_key}/Deep/One/Two/Three/Audio" },
+      fileSync: [r.publicId],
+    }));
+    const calls = graph.calls.length;
+    await trigger();
+    await run();
+    const writes = graph.calls.slice(calls).filter(({ method }) => method === "POST");
+    expect(writes).toHaveLength(80);
+    expect(graph.libraryDrive.items.size).toBe(81); // root + 80 provisioned folders
+    expect(await ledger()).toMatchObject({ state: "created", skippedInvalid: expect.any(Number) });
+    expect((await ledger())!.skippedInvalid).toBeGreaterThan(0);
+    expect(await caller(admin).orderFolders.forOrder(request())).toMatchObject({ items: [{ route: "order_files", state: "created" }] });
+  });
+
+  it("isolates unexpected staging failures from the surrounding order transaction", async () => {
+    await routeA();
+    vi.spyOn(h.jobs, "enqueue").mockRejectedValueOnce(new Error("synthetic queue rejection"));
+    await testDb.db.transaction(async (tx) => {
+      await tx.update(orders).set({ projectName: "Ice Queen" }).where(eq(orders.publicId, orderId));
+      await change({ kind: "updated", orderId: 1, orderPublicId: orderId }, tx);
+    });
+    expect((await testDb.db.select().from(orders))[0]?.projectName).toBe("Ice Queen");
+    expect(await ledger()).toBeUndefined();
+  });
+});
 
 async function createEnabled(label: string, driveId = graph.libraryDrive.id) {
   const r = await storage.connections.create(admin, { kind: "sharepoint", name: label, config: {

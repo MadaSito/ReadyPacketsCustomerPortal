@@ -1,6 +1,7 @@
 import { buffer } from "node:stream/consumers";
 import { z } from "zod";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OrderFileFolderRouting } from "../orders/folders.js";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { DomainError } from "../../core/errors.js";
@@ -11,7 +12,7 @@ import { orders } from "../orders/schema.js";
 import { orderFilesCopyAction } from "./automation.js";
 import { StorageAdapterError, type StorageConnectionView } from "./contracts.js";
 import { createStorageModule, type StorageModule } from "./index.js";
-import { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies } from "./schema.js";
+import { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots } from "./schema.js";
 
 const jobType = "storage.copy_order_file";
 const sourceBytes = Buffer.from("synthetic local order file");
@@ -31,13 +32,15 @@ let visitEnsure: (() => Promise<void>) | undefined;
 let sourceUnavailable: boolean;
 let sourceVisibility: "customer_visible" | "staff_only";
 let currentVersion: boolean;
-let route: { slotTemplate: string | null; workflowTemplate: string | null; phaseLabel: string | null };
+let route: OrderFileFolderRouting;
+let contentType: string;
+let stageKey: string | null;
 let finalPath: readonly string[] | undefined;
 let adapterPuts: ReturnType<typeof vi.fn<(path: readonly string[], name: string, data: Buffer) => void>>;
 let adapterRemovals: ReturnType<typeof vi.fn<() => void>>;
 
 beforeAll(async () => {
-  db = await createTestDb({ schema: { orders, storageConnections, storageAssignments, storageFileCopies, storageManagedFileCopies, storageCopyAttempts, jobRuns, jobAttempts } });
+  db = await createTestDb({ schema: { orders, storageConnections, storageAssignments, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots, storageCopyAttempts, jobRuns, jobAttempts } });
 });
 afterAll(() => db?.cleanup());
 beforeEach(async () => {
@@ -51,7 +54,11 @@ beforeEach(async () => {
   sourceUnavailable = false;
   sourceVisibility = "customer_visible";
   currentVersion = true;
-  route = { slotTemplate: null, workflowTemplate: null, phaseLabel: "Intake" };
+  route = { slotTemplate: null, workflowTemplate: null, phaseLabel: "Intake", phaseKey: "intake", phaseFolder: ["Intake"],
+    source: { format: 1, template: "{phase}", slots: [], phases: [{ key: "intake", label: "Intake", statusKeys: ["intake"],
+      literal: true, folders: { documents: "Intake", audio: "Intake" }, fileSync: [] }] } };
+  contentType = "application/octet-stream";
+  stageKey = null;
   finalPath = undefined;
   adapterPuts = vi.fn();
   adapterRemovals = vi.fn();
@@ -61,6 +68,7 @@ beforeEach(async () => {
     } },
   } as unknown as TestHarness["services"]["identity"];
   h.services.orders = {
+    stages: { async getOrderStageFileSync() { return null; } },
     async assertCanReadOrder() { return {}; },
     async getOrderFileFolderRouting() { return route; },
   } as unknown as TestHarness["services"]["orders"];
@@ -107,7 +115,7 @@ async function stage() {
     async getOrderFileCopySource() {
       if (sourceUnavailable) throw new DomainError("NOT_FOUND", "STORAGE_COPY_SOURCE_INACTIVE", "Source unavailable.");
       return {
-        storageKey, size: sourceBytes.length, sha256: local.sha256, contentType: "application/octet-stream",
+        storageKey, size: sourceBytes.length, sha256: local.sha256, contentType, stageKey,
         displayName: "Synthetic ../Doc.pdf", extension: "pdf", ownerUserId: 42, visibility: sourceVisibility, currentVersion,
         customerName: "E\u0301lodie Beispiel", customerReference: "RPCUS-TEST00001", customerPublicId: ulid(),
         orderReference: "Order / synthetic", orderName: "../A/B", orderPublicId, filePublicId,
@@ -242,7 +250,10 @@ describe("fenced order-file copy jobs", () => {
 
   it("uses slot, then workflow, then assignment default and records the provider-observed path", async () => {
     const { file } = await provision();
-    route = { slotTemplate: "slot/{slot}/{order_name}/{yyyy}/{mm}", workflowTemplate: "workflow/{phase}", phaseLabel: "Stage 1" };
+    route.slotTemplate = "slot/{slot}/{order_name}/{yyyy}/{mm}";
+    route.workflowTemplate = "workflow/{phase}";
+    route.phaseLabel = "Stage 1";
+    route.source.phases[0]!.label = "Stage 1";
     finalPath = ["Slot", "documents", "_A_B", "2026", "11", "Accepted (1).pdf"];
     await h.jobs.runAll(jobType);
     expect(adapterPuts.mock.calls[0]?.[0]).toEqual(["slot", "documents", "_A_B", "2026", "11"]);
@@ -264,6 +275,22 @@ describe("fenced order-file copy jobs", () => {
     await expect(module.orderCopies.forOrder(admin, {
       orderPublicId: next.orderPublicId, cursor: (await module.copies.list(admin, { orderPublicId: file.orderPublicId })).items[0]!.publicId,
     })).rejects.toMatchObject({ reasonCode: "COPY_ATTEMPT_NOT_FOUND" });
+  });
+
+  it.each([1, 2, 3] as const)("routes format %i files into their configured phase", async (format) => {
+    route.workflowTemplate = "workflow/{phase}";
+    route.source.format = format;
+    if (format === 3) {
+      contentType = "video/mp4";
+      stageKey = "recording";
+      route.phaseKey = stageKey;
+      route.source.phases.push({ key: stageKey, label: "Recordings", statusKeys: [], literal: false,
+        folders: { documents: "Docs", audio: "{phase_key}/Audio/{yyyy}/{mm}" }, fileSync: [] });
+    }
+    await provision();
+    await h.jobs.runAll(jobType);
+    expect(adapterPuts.mock.calls[0]?.[0]).toEqual(format === 3
+      ? ["workflow", "recording", "Audio", "2026", "11"] : ["workflow", "Intake"]);
   });
 
   it("refuses an unsafe pinned folder before touching the provider and retries only a current scoped, intact source", async () => {
@@ -318,15 +345,22 @@ describe("fenced order-file copy jobs", () => {
 
   it("hands duplicate-safe failures to bounded queue backoff and does not replay an ambiguous outcome", async () => {
     const { file } = await provision();
+    route.workflowTemplate = "workflow/{phase}";
     providerFault = new StorageAdapterError("RATE_LIMITED", true);
     const pending = h.jobs.enqueued[0]!;
     expect(pending.options?.maxAttempts).toBe(6);
     expect(h.jobs.handlerOptions.get(jobType)?.retrySafe).not.toBe(true);
     expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "failed", reasonCode: "STORAGE_PROVIDER_RETRY", retryable: true }]);
     expect((await db.db.select().from(storageFileCopies))[0]).toMatchObject({ state: "queued", attempts: 1 });
+    const recordedTarget = (await db.db.select().from(storageFileCopies))[0]?.targetEnc;
+    expect(recordedTarget).toEqual(expect.any(String));
+    route.workflowTemplate = "changed/{phase}";
+    route.source.phases[0]!.label = "Changed phase";
     h.jobs.enqueued.push(pending);
     providerFault = new StorageAdapterError("OUTCOME_UNKNOWN");
     expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "unknown", reasonCode: "STORAGE_COPY_UNCERTAIN" }]);
+    expect(adapterPuts.mock.calls.map(([path]) => path)).toEqual([["workflow", "Intake"], ["workflow", "Intake"]]);
+    expect((await db.db.select().from(storageFileCopies))[0]?.targetEnc).toBe(recordedTarget);
     expect(h.audit.named("order.file.copy.unknown").at(-1)?.outcome).toBe("unknown");
     await db.db.insert(jobRuns).values({
       publicId: pending.jobId, type: jobType, state: "unknown", correlationId: "synthetic",

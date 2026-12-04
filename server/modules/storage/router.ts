@@ -1,6 +1,7 @@
 import { adminProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { copyLogConnections, copyLogDetail, copyLogFilters, copyLogList } from "./copyLog.js";
 import { orderCopyList, orderCopyRetry } from "./orderCopies.js";
+import { orderFolderInput } from "./orderFolders.js";
 import { managedOrderInput, managedResyncInput, managedResyncScope, managedTargetUpdate } from "./managedFileSync.js";
 import { storageAssignment, storageCreate, storageGet, storageList, storageTest, storageUpdate } from "./validation.js";
 
@@ -8,6 +9,12 @@ const admin = adminProcedure.use(requireCapability("storage.manage"));
 const copyReader = adminProcedure.use(requireCapability("storage.copies.read"));
 
 export const storageRouter = router({
+  orderFolders: router({
+    forOrder: staffProcedure.use(requireCapability("orders.read_all")).input(orderFolderInput)
+      .query(({ ctx, input }) => ctx.services.storageConnections.orderFolders.forOrder(ctx.session, input)),
+    ensureNow: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderFolderInput)
+      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolders.ensureNow(ctx.session, input, ctx.request.requestId)),
+  }),
   fileSync: router({
     listTargets: adminProcedure.use(requireCapability("workflows.manage"))
       .query(({ ctx }) => ctx.services.storageConnections.fileSync.listTargets(ctx.session)),

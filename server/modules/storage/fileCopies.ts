@@ -1,7 +1,8 @@
 import type { Readable } from "node:stream";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
-import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isResolvedOrderFileFolder, resolveOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
+import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isResolvedOrderFileFolder, resolveOrderFileFolderWithPhase, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
+import { folderKindOf, phaseFolderFor } from "../../../shared/orderFolderPlan.js";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -9,6 +10,7 @@ import type { ClaimedJob, JobResult, Tx } from "../../core/types.js";
 import { isAutomationOrigin } from "../audit/tap.js";
 import type { StorageModule } from "./contracts.js";
 import { copyAttemptPrivateAad, recordCopyAttempt } from "./copyLogWriter.js";
+import { managedOrderRootNames } from "./managedFileSync.js";
 import { storageCopyAttempts, storageFileCopies } from "./schema.js";
 import { copySegment, storagePublicId } from "./validation.js";
 
@@ -34,7 +36,9 @@ type CopyRow = typeof storageFileCopies.$inferSelect;
 type Destination = { publicId: string; destinationVersion: number };
 type Job = ClaimedJob<z.infer<typeof payload>>;
 
-export function registerFileCopies(deps: ModuleDeps, service: StorageModule) {
+type File = Awaited<ReturnType<ModuleDeps["services"]["files"]["getOrderFileCopySource"]>>;
+export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
+  readRoot: (file: File, tx: Tx) => Promise<{ customer: string; order: string } | null>) {
   const { audit, clock, crypto, db, jobs, storage } = deps;
   const currentTx = <T>(run: (tx: Tx) => Promise<T>) => db.transaction(run, { isolationLevel: "read committed" });
 
@@ -78,16 +82,28 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule) {
           if (row.targetEnc) {
             target = encryptedTarget.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
           } else {
-            const routing = source.statusKey ? await deps.services.orders.getOrderFileFolderRouting({
-              orderPublicId: source.orderPublicId, statusKey: source.statusKey, slotKey: source.slotKey,
+            const kind = folderKindOf(source.contentType);
+            const routing = source.statusKey || source.stageKey ? await deps.services.orders.getOrderFileFolderRouting({
+              orderPublicId: source.orderPublicId, statusKey: source.statusKey ?? "", slotKey: source.slotKey, stageKey: source.stageKey, kind,
             }, tx) : null;
             const phase = routing?.phaseLabel?.slice(0, 160) ?? null;
-            const path = resolveOrderFileFolder(routing?.slotTemplate ?? routing?.workflowTemplate ?? DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, {
+            const values = {
               customer_ref: source.customerReference, order_ref: source.orderReference, order_name: source.orderName,
-              phase: phase ?? "unphased", slot: source.slotKey ?? "unslotted",
+              slot: source.slotKey ?? "unslotted",
               yyyy: String(source.createdAt.getUTCFullYear()).padStart(4, "0"),
               mm: String(source.createdAt.getUTCMonth() + 1).padStart(2, "0"),
-            });
+            };
+            const template = routing?.slotTemplate ?? routing?.workflowTemplate ?? DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
+            let segments = ["unphased"];
+            if (template.includes("{phase}") && routing?.phaseKey) {
+              const root = (routing.source.format === 3 ? await readRoot(source, tx) : null) ?? managedOrderRootNames(source);
+              const resolved = phaseFolderFor(routing.source, { stageKey: source.stageKey, statusKey: source.statusKey, kind }, {
+                ...values, customer_folder: root.customer, order_number: root.order,
+              });
+              if (!resolved) throw new RangeError();
+              segments = resolved;
+            }
+            const path = resolveOrderFileFolderWithPhase(template, values, segments);
             const extension = /^[a-z0-9]{1,12}$/u.test(source.extension) ? source.extension : "bin";
             const basename = safeOrderFileFolderValue(source.displayName.replace(/\.[^.]*$/u, ""), 108);
             target = { path, name: `${basename} - ${source.filePublicId}.${extension}`, ownerUserId: source.ownerUserId, phase };
