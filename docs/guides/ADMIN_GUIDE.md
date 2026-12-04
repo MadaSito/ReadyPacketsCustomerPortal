@@ -693,7 +693,9 @@ You need `orders.read_all` to see the section.
 - **Lasting errors** set the state to failed or blocked with a reason code, and raise one alert on `/admin/alerts` (source `file_sync`): "Microsoft 365 order folders could not be created". The alert clears when the folders are created.
 - **Audit centre.** Each attempt is recorded under the category **integration** as `storage.order_folders.attempted`, `completed` or `failed`. A request from the button is recorded as `storage.order_folders.requested`. These entries hold only IDs, counts and reason codes.
 
-<!-- Reason codes from portable_ops_engineer (744eb1c and the storage commits); PENDING-OWNER: which codes are failed and which are blocked. -->
+<!-- Reason codes and states confirmed by portable_ops_engineer. -->
+
+`PROVIDER_RETRY` is shown while the state is still pending. `PROVIDER_FAILED` means failed. The other four codes mean blocked: something in the portal has to change first.
 
 | Reason code | What it means | What to do |
 | --- | --- | --- |
