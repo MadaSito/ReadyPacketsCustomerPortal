@@ -13,7 +13,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
 import { AlertTriangle, Ban, CheckCircle2, Clock, FolderPlus, FolderTree } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AppRouter } from "@server/trpc/root";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import { Badge, Button, DateTime, Skeleton, type Tone } from "@/ui";
@@ -102,6 +102,10 @@ export function folderPollInterval(
   return recent ? FOLDER_POLL_INTERVAL_MS : false;
 }
 
+/** Replaces the started line when the automatic refresh window ends with a destination still pending. */
+export const STILL_WORKING_TEXT = "Still working. Choose Reload to check again.";
+export const RELOAD_LABEL = "Reload";
+
 export function ensureResultText(result: { queued: boolean; destinations: number }): string {
   return result.queued
     ? `Folder creation started for ${plural(result.destinations, "destination", "destinations")}. This list updates when it finishes.`
@@ -114,6 +118,8 @@ export interface OrderFoldersPanelProps {
   /** Message when the list could not be read. */
   loadError?: string | null;
   onRetryLoad?: () => void;
+  /** Shown as a Reload button next to the status line (after the automatic refresh window ended). */
+  onReload?: () => void;
   canManage: boolean;
   onEnsure?: () => void;
   ensuring?: boolean;
@@ -122,7 +128,7 @@ export interface OrderFoldersPanelProps {
   ensureError?: string | null;
 }
 
-export function OrderFoldersPanel({ items, loading, loadError, onRetryLoad, canManage, onEnsure, ensuring = false, ensureResult, ensureError }: OrderFoldersPanelProps) {
+export function OrderFoldersPanel({ items, loading, loadError, onRetryLoad, onReload, canManage, onEnsure, ensuring = false, ensureResult, ensureError }: OrderFoldersPanelProps) {
   const uid = useId().replace(/:/g, "");
   const headingId = `${uid}-h`;
   const errorId = `${uid}-err`;
@@ -158,9 +164,16 @@ export function OrderFoldersPanel({ items, loading, loadError, onRetryLoad, canM
         ) : null}
       </div>
 
-      <p role="status" className="text-sm break-words text-body empty:hidden" data-rp-order-folders-status="">
-        {ensuring ? "Starting folder creation…" : (ensureResult ?? "")}
-      </p>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <p role="status" className="min-w-0 text-sm break-words text-body empty:hidden" data-rp-order-folders-status="">
+          {ensuring ? "Starting folder creation…" : (ensureResult ?? "")}
+        </p>
+        {onReload ? (
+          <Button size="sm" variant="ghost" className="min-h-11" onClick={onReload}>
+            {RELOAD_LABEL}
+          </Button>
+        ) : null}
+      </div>
       {ensureError ? (
         <p id={errorId} className="flex items-start gap-1.5 text-sm font-medium break-words text-danger" data-rp-order-folders-error="">
           <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
@@ -238,13 +251,32 @@ function FolderRow({ row, canManage }: { row: OrderFolderSetView; canManage: boo
  * Connected section for the console order file sync tab. Refreshes automatically only within a short window after
  * Create folders now (or a manual reload, or a recent update), never after a read error.
  */
-export function OrderFoldersSection({ orderId, canManage }: { orderId: string; canManage: boolean }) {
+export function OrderFoldersSection({
+  orderId,
+  canManage,
+  pollWindowMs = FOLDER_POLL_WINDOW_MS,
+}: {
+  orderId: string;
+  canManage: boolean;
+  /** Automatic refresh window; tests pass a short one. */
+  pollWindowMs?: number;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Set while a requested run is being followed: the started line is replaced by the final state when no row is pending. */
-  const [watching, setWatching] = useState<{ until: number; text: string } | null>(null);
+  const [watching, setWatching] = useState<{ until: number; text: string; expired: boolean } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  /** Follows a run for one window; when it ends, the status line says so instead of keeping a stale "started". */
+  function follow(text: string) {
+    const until = Date.now() + pollWindowMs;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setWatching((current) => (current && current.until === until ? { ...current, expired: true } : current)), pollWindowMs);
+    setWatching({ until, text, expired: false });
+  }
   const query = useQuery(
     trpc.storage.orderFolders.forOrder.queryOptions(
       { orderPublicId: orderId },
@@ -260,12 +292,13 @@ export function OrderFoldersSection({ orderId, canManage }: { orderId: string; c
   async function handleEnsure() {
     setError(null);
     setResult(null);
+    clearTimeout(timer.current);
     setWatching(null);
     try {
       const outcome = await ensure.mutateAsync({ orderPublicId: orderId });
       // Read the list first so the started line is never judged against the rows from before the request.
       await queryClient.invalidateQueries({ queryKey: trpc.storage.orderFolders.forOrder.queryKey({ orderPublicId: orderId }) });
-      if (outcome.queued) setWatching({ until: Date.now() + FOLDER_POLL_WINDOW_MS, text: ensureResultText(outcome) });
+      if (outcome.queued) follow(ensureResultText(outcome));
       else setResult(ensureResultText(outcome));
     } catch (err) {
       setError(errorMessage(err));
@@ -273,17 +306,20 @@ export function OrderFoldersSection({ orderId, canManage }: { orderId: string; c
   }
 
   const items = query.data?.items;
-  const shown = watching ? (items?.some((item) => item.state === "pending") ? watching.text : finishedResultText(items ?? [])) : result;
+  const stillPending = !!items?.some((item) => item.state === "pending");
+  const shown = watching ? (stillPending ? (watching.expired ? STILL_WORKING_TEXT : watching.text) : finishedResultText(items ?? [])) : result;
+  const reload = () => {
+    if (watching) follow(watching.text);
+    void query.refetch();
+  };
 
   return (
     <OrderFoldersPanel
       items={items}
       loading={query.isPending}
       loadError={query.isError ? errorMessage(query.error) : null}
-      onRetryLoad={() => {
-        if (watching) setWatching({ ...watching, until: Date.now() + FOLDER_POLL_WINDOW_MS });
-        void query.refetch();
-      }}
+      onRetryLoad={reload}
+      onReload={watching?.expired && stillPending && !query.isError ? reload : undefined}
       canManage={canManage}
       onEnsure={() => void handleEnsure()}
       ensuring={ensure.isPending}

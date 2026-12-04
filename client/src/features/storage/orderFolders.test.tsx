@@ -16,6 +16,8 @@ import {
   finishedResultText,
   folderPollInterval,
   notCreatedText,
+  RELOAD_LABEL,
+  STILL_WORKING_TEXT,
   OrderFoldersPanel,
   OrderFoldersSection,
   ensureResultText,
@@ -223,7 +225,7 @@ describe("increment 11 D4: Folders in Microsoft 365 (panel)", () => {
 });
 
 describe("increment 11 D4: OrderFoldersSection (tRPC)", () => {
-  function renderSection(options: { items?: OrderFolderSetView[] | ((call: number) => OrderFolderSetView[]); ensure?: () => { queued: boolean; destinations: number }; ensureFails?: boolean; canManage?: boolean }) {
+  function renderSection(options: { pollWindowMs?: number; items?: OrderFolderSetView[] | ((call: number) => OrderFolderSetView[]); ensure?: () => { queued: boolean; destinations: number }; ensureFails?: boolean; canManage?: boolean }) {
     const queryClient = createTestQueryClient();
     const requests: string[] = [];
     const trpcClient = createTRPCClient<AppRouter>({
@@ -256,7 +258,7 @@ describe("increment 11 D4: OrderFoldersSection (tRPC)", () => {
     });
     renderUi(
       <main>
-        <OrderFoldersSection orderId={ORDER} canManage={options.canManage ?? true} />
+        <OrderFoldersSection orderId={ORDER} canManage={options.canManage ?? true} {...(options.pollWindowMs ? { pollWindowMs: options.pollWindowMs } : {})} />
       </main>,
       {
         queryClient,
@@ -306,6 +308,28 @@ describe("increment 11 D4: OrderFoldersSection (tRPC)", () => {
     await new Promise((resolve) => setTimeout(resolve, FOLDER_POLL_INTERVAL_MS + 800));
     expect(requests.filter((route) => route === "storage.orderFolders.forOrder")).toHaveLength(settled);
   }, 25_000);
+
+  it("when the refresh window ends with a destination still pending, the started line becomes Still working with Reload", async () => {
+    const user = userEvent.setup();
+    const { requests } = renderSection({
+      pollWindowMs: 1_500,
+      items: (call) => (call <= 1 ? [row({ state: "pending", updatedAt: null })] : call === 2 ? [row({ state: "pending", updatedAt: "2026-01-01T00:00:00.000Z" })] : [row({})]),
+      ensure: () => ({ queued: true, destinations: 1 }),
+    });
+    await user.click(await screen.findByRole("button", { name: CREATE_FOLDERS_LABEL }));
+    const status = () => document.querySelector("[data-rp-order-folders-status]");
+    await waitFor(() => expect(status()).toHaveTextContent(/Folder creation started for 1 destination/));
+    await waitFor(() => expect(status()).toHaveTextContent(STILL_WORKING_TEXT), { timeout: 4_000 });
+    expect(status()).not.toHaveTextContent(/started/);
+    const reload = screen.getByRole("button", { name: RELOAD_LABEL });
+    expect(reload.className).toContain("min-h-11");
+    const before = requests.filter((route) => route === "storage.orderFolders.forOrder").length;
+    await user.click(reload);
+    await waitFor(() => expect(requests.filter((route) => route === "storage.orderFolders.forOrder").length).toBeGreaterThan(before));
+    // Reload restarts the window and reads the list again; once nothing is pending the final state replaces the line.
+    await waitFor(() => expect(status()).toHaveTextContent(/Folder creation finished: 1 destination ready/), { timeout: 4_000 });
+    expect(screen.queryByRole("button", { name: RELOAD_LABEL })).toBeNull();
+  }, 20_000);
 
   it("an error from Create folders now is shown and tied to the button", async () => {
     const user = userEvent.setup();
