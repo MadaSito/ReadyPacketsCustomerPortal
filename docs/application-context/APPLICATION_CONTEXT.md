@@ -448,6 +448,31 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
 - **Versions counts.** "Declined" is the number of customers whose progress on that version is currently declined, not the number of decline records; decline evidence stays in `policy_declines` and the audit log.
 - **Trash.** Customer purge deletes `onboarding_progress` and `policy_declines`.
 
+## Increment 13: default order folders
+
+The owner requested this on 2026-12-04 (message 44): SharePoint should create the folders for each order automatically, and an admin section should let administrators add and remove folders and subfolders in the default set. The contract is [INCREMENT_13_CONTRACT.md](../engineering/INCREMENT_13_CONTRACT.md). Migration `0013_increment_13` is additive only. In progress on `feat/increment-13`.
+<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
+
+- **Before.** Increment 11 created only each phase's Document and Audio folders, only on destinations that already received order files, and existing orders only on their next change or with **Create folders now**.
+- **D1 Template.** `shared/orderFolderTemplate.ts` (pure). `{ folders: OrderFolderTemplateNode[] }`, nodes `{ name, children }`, literal names only (`{` and `}` refused).
+  - **Names.** `orderFolderNameIssue`: NFC, 1–80 characters and at most 120 UTF-8 bytes, trimmed, no trailing `.`, none of `/ \ % # : " < > ? * | { }` or control characters, not reserved (the shared `reserved` rule of `shared/orderFileFolder.ts`), and passes `isResolvedOrderFileFolder`.
+  - **Tree.** At most 4 levels and 60 folders; sibling names unique ignoring case after NFC.
+  - **Exports.** `orderFolderTemplateSchema`, `validateOrderFolderTemplate` (codes `NAME_EMPTY`, `NAME_TOO_LONG`, `NAME_INVALID_CHARACTER`, `NAME_RESERVED`, `NAME_TRAILING`, `DUPLICATE_SIBLING`, `TOO_DEEP`, `TOO_MANY`), `flattenOrderFolderTemplate`, `parseOrderFolderOutline` (one path per line, at most 200 lines of 400 characters), `countOrderFolders`, and the constants `ORDER_FOLDER_TEMPLATE_MAX_DEPTH`, `ORDER_FOLDER_TEMPLATE_MAX_FOLDERS`, `ORDER_FOLDER_NAME_MAX`.
+- **D2 Plan.** `resolveOrderFolderPlan(source, values, template?)`.
+  - **Route A order folder.** `orderFolderBaseOf(source.template)`: the segments before the first `{phase}` or file token. It must contain `{order_ref}` or `{order_name}`; otherwise template folders are skipped on route A (`templateBase: "missing"`, counted in `orderFilesSkippedInvalid`). Default base `customers/{customer_ref}/orders/{order_ref}`.
+  - **Route B.** Template paths go under the frozen `[customer_folder, order_number]` root of every route B destination.
+  - **Order and limits.** Workflow folders first, then template folders; the same case-insensitive de-duplication, 8-segment and 80-folder limits; invalid or over-limit entries are dropped and counted. With no template the plan and its hash are byte-for-byte unchanged (pinned by a test).
+- **D3 Storage.** Table `storage_order_folder_templates` (immutable versions, current = highest `version`, newest 50 kept; no row = empty template), with `extra_connection_public_ids` (at most 5 enabled SharePoint or OneDrive connections that support `order_files`; re-checked on every use; route label `order_folders`, treated as route A).
+  - **tRPC** (`storage.manage`). `storage.orderFolderTemplate.get`, `save` (step-up, `mutation` rate limit, serialised; `ORDER_FOLDER_TEMPLATE_INVALID`, `CONFLICT` / `ORDER_FOLDER_TEMPLATE_CHANGED`), `workflowFolders`.
+  - **Resolve.** `resolve()` loads the current template once per call in the same transaction. A changed template changes `plan_hash`; saving stages nothing by itself.
+  - **forOrder.** Adds `paths` (at most 80) and `templateBase` per destination; paths go to the browser only, never to logs or audit.
+  - **Audit.** `storage.order_folder_template.updated` (`safeCounts: version, folders, added, removed, extra_destinations`). No folder names in audit, logs, alerts or job payloads.
+- **D4 Bulk run.** `storage.orderFolders.bulkStart({ scope: open | all })` (step-up, `expensive`), `bulkStatus`, `bulkCancel`. Table `storage_order_folder_runs`, with at most one `running` run enforced in the database. Job `storage.ensure_order_folders_bulk { runPublicId }` walks live orders by id in batches of at most 50, each order under its row lock, calling the existing `stage(order, tx, "auto")`; staged per-order jobs are paced to at most 60 runnable per minute. Orders port `orders.listOrderIdsForFolders`. Audit `storage.order_folders.bulk_requested|bulk_completed|bulk_canceled|bulk_failed`.
+- **D5 Console.** Page `/admin/storage/order-folders` (recovery_ops_engineer): **Default folders** (tree editor, **Add several at once**), **Where folders are created**, **Existing orders**, **Folders your workflows create**. The tree editor uses nested lists and buttons, not an ARIA tree. The order page section gains **Show folders**, the route "Order folders only" and the `templateBase: "missing"` sentence (ui_foundation_engineer).
+- **D6 Workflows.** `orders.listWorkflowFolderSummaries(tx)`, exposed as `storage.orderFolderTemplate.workflowFolders`: per published workflow (at most 100), the storage folder base and each phase's Document and Audio folder.
+- **D7 Out of scope.** Per-workflow templates, tokens in names, moving files into template folders, deleting or renaming in Microsoft 365, Dropbox and Google Drive, and restoring an earlier template from the page.
+- **Tests** use `graphDriveFake`. Not verified against a real Microsoft 365 tenant.
+
 ## Deployment profiles
 
 | Profile | Purpose | Session transport | Routing |

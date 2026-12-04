@@ -5,6 +5,34 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 13
+
+Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/session-logs/2026-12-04-session-03.md) and the [contract](docs/engineering/INCREMENT_13_CONTRACT.md).
+<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER final labels, codes and commits; verification wording is left for the lead. -->
+- **Database migration** `0013_increment_13`, additive only. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`). Details are in [UPGRADE.md](docs/operations/UPGRADE.md#increment-13-and-migration-0013).
+- **Nothing changes on upgrade.** The default folder list starts empty, so no folder is created because of the upgrade.
+- **PR and merge commit:** (filled at merge).
+- **Verification:** PENDING-LEAD, to be written by the lead.
+
+### Added
+
+- **Default order folders** under **Integrations → Order folders** (`/admin/storage/order-folders`, `storage.manage`). Administrators build a list of folders and subfolders (up to 4 levels and 60 folders) that is created in SharePoint or OneDrive for every order, next to the workflow's phase folders.
+  - **Tree editor** with **Add folder**, **Add subfolder**, **Rename**, **Move up**, **Move down** and **Remove**, plus **Add several at once** (one path per line, such as `Stage One/Notes`). Saving needs step-up, and each save is kept as a version.
+  - **Where folders are created.** Connections that receive order files or phase files are always included. Up to 5 other SharePoint or OneDrive connections can be ticked to receive the folders only.
+  - **Existing orders.** **Create folders for existing orders** (open or all orders, step-up) queues folder creation in the background, at most 60 orders a minute, with progress and **Cancel**.
+  - **Folders your workflows create.** A read-only list of each published workflow's phase Document and Audio folders, to keep names consistent.
+- **Order page.** **Show folders** lists every folder the portal creates for the order at each destination; the route "Order folders only"; a plain sentence when a workflow's storage folder has no order folder and the default folders were skipped.
+- **Audit.** `storage.order_folder_template.updated` and `storage.order_folders.bulk_requested|bulk_completed|bulk_canceled|bulk_failed`, with counts only and no folder names.
+
+### Unchanged
+
+- Nothing is ever deleted, renamed or moved in Microsoft 365. Removing a folder from the list only stops it being created later.
+- Files still go where the workflow's phase folder settings send them.
+
+### Accessibility
+
+- The tree editor uses nested lists and ordinary buttons, with **Move up** and **Move down** instead of dragging, the folder's full path in each button's name, announced changes, and no sideways scrolling at 320 px. Designed and tested against WCAG 2.2 AA.
+
 ## Increment 12
 
 Requested by the owner on 2026-12-04 (message 42). See the [session log](docs/session-logs/2026-12-04-session-02.md) and the [contract](docs/engineering/INCREMENT_12_CONTRACT.md).

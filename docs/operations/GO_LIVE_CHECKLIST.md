@@ -317,6 +317,30 @@ Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Exclu
 | FLD-11 | Important | Keyboard only, and at 390 px: reach **Folders in Microsoft 365** and **Create folders now**. | The state is given in words, not colour alone; the result is announced; no sideways scrolling. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FLD-12 | Important | In a workflow draft, set **Default storage folder** to `customers/{customer_ref}/{phase}` (no `{order_ref}`), then restore `customers/{customer_ref}/orders/{order_ref}/{phase}` before leaving the draft. | With the first value the designer warns "Orders on this workflow will share folders because the path has no {order_ref}…"; with `{order_ref}` the warning is gone. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
+## Default order folders
+
+<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md; PENDING-OWNER labels from recovery_ops_engineer, portable_ops_engineer and ui_foundation_engineer. -->
+
+Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Excluded`. Use synthetic orders and a dedicated test library, never a customer's folder. See [Default order folders](../guides/ADMIN_GUIDE.md#default-order-folders). These steps have not yet been run against a real Microsoft 365 tenant.
+
+| ID | Priority | Where and what to do | Expected | Result / evidence / tester |
+| --- | --- | --- | --- | --- |
+| FTP-01 | Blocker | After the upgrade, open **Integrations → Order folders** (`/admin/storage/order-folders`) as an administrator. Change a synthetic order. | The page shows "No default folders yet"; the order's **Folders in Microsoft 365** shows the same folders as before the upgrade, and nothing new appears in SharePoint. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-02 | Optional-if-enabled | Choose **Add folder**, name it `Stage One`; on it choose **Add subfolder** and name it `Notes`. Then try the names `Notes` again under `Stage One`, `notes`, `CON`, `Final.` and `A/B`. | Each bad name shows a problem next to the folder and **Save** is refused until it is fixed; the counter shows "n of 60 folders". | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-03 | Optional-if-enabled | Choose **Add several at once** and enter `Stage One/Drafts`, `Stage Two/Notes`, `Stage Two/Final`, and one bad line `Stage Two/Fi:nal`. | The bad line is listed with its line number and nothing is added; after fixing it, the folders merge into the tree (`Stage One` is not duplicated). | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-04 | Optional-if-enabled | Use **Move up**, **Move down** and **Rename** with the keyboard only, then **Save** (fresh MFA). | Focus stays on the folder being changed and each change is announced; the save succeeds; audit shows `storage.order_folder_template.updated` with counts and no folder names. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-05 | Optional-if-enabled | Remove `Stage Two` (it has subfolders). | A confirmation says how many folders go with it; the note "Removing a folder here does not delete anything in Microsoft 365. Folders already created stay where they are." is shown. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-06 | Optional-if-enabled | Under **Where folders are created**, check the list; if you have a test SharePoint or OneDrive connection that receives no order files, tick it and save. | Connections for order files and phases are marked always included; the ticked one is saved. With no connection at all, a warning links to **Storage connections**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-07 | Blocker | Create a synthetic order for Zeus Greene, project `Ice Queen`. Wait a minute, then open its **Folders in Microsoft 365** and choose **Show folders**; open the test library in SharePoint. | The list includes the phase folders and `Stage One/Notes`, `Stage One/Drafts` inside the order's folder; SharePoint shows the same folders before any file is uploaded. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-08 | Optional-if-enabled | If you ticked an extra connection in `FTP-06`, look at that destination for the same order. | It shows the route "Order folders only" and the same folders; no file is copied there. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-09 | Blocker | On an isolated copy with several synthetic orders: choose **Create folders for existing orders** → **Open orders**, confirm (fresh MFA). Then run it again. | The eligible counts are shown before you confirm; progress shows orders checked and queued, then completes; the orders get the folders. The second run queues nothing for orders already up to date. Audit shows `bulk_requested` and `bulk_completed`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-10 | Important | Start a run with **All orders** and choose **Cancel** while it runs. Also try to start a run while the folder list has unsaved changes. | The run stops and shows canceled; audit shows `bulk_canceled`. With unsaved changes the button is unavailable with an explanation. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-11 | Blocker | Remove `Stage One/Drafts` from the list and save; change the synthetic order. | The folder `Drafts` is still in SharePoint, with anything in it; it is no longer listed under **Show folders** for orders created afterwards. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-12 | Important | Open **Folders your workflows create**, and compare it with the workflow's phase **Document folder** and **Audio folder** in the designer. | Each published workflow and phase is listed with the same folder names; nothing on this list can be edited here. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-13 | Important | In a workflow draft on an isolated copy, publish a version whose **Default storage folder** is `customers/{customer_ref}/{phase}`; create an order on it. | The order page says the default folders were skipped because the workflow's storage folder has no order folder; the designer also warns about shared folders. Restore `customers/{customer_ref}/orders/{order_ref}/{phase}` afterwards. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-14 | Important | Signed in as staff without `storage.manage`, open `/admin/storage/order-folders`. | The page is not offered, or access is refused. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FTP-15 | Important | Use the page at 320 px, keyboard only, in dark theme, with forced colours, and with a screen reader on one device. | No sideways scrolling; every button names the folder's full path; focus moves to the new name after **Add**; no information is given by colour alone. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+
 ## Mail
 
 For MAIL-09A through MAIL-09P, use two different mail clients (for example, desktop webmail and a phone mail app). Use a fresh message in each client for verification, reset and invitation links: they are single-use. Click the actual link in the received message, not a URL you copied into the browser. Use the approved test mailbox and aliases only; never record full token URLs.
@@ -495,6 +519,7 @@ To verify that the MFA prompt actually appears, start each purge and retention c
 | Welcome wizard | ___ | ___ | ___ | ___ |
 | Files and audio | ___ | ___ | ___ | ___ |
 | Order folders in Microsoft 365 | ___ | ___ | ___ | ___ |
+| Default order folders | ___ | ___ | ___ | ___ |
 | Mail | ___ | ___ | ___ | ___ |
 | Trash, restore, and retention | ___ | ___ | ___ | ___ |
 | Staff console | ___ | ___ | ___ | ___ |

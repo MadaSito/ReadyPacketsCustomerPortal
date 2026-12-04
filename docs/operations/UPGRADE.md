@@ -196,6 +196,23 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 13 and migration `0013`
+
+<!-- DRAFT by platform_engineer from INCREMENT_13_CONTRACT.md. PENDING-OWNER portable_ops_engineer: commit and statement count of migrations/0013_increment_13.sql. -->
+
+`0013_increment_13` is additive only. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**). Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
+
+- **No manual step.** Upgrade as for increment 12: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. Never run the SQL by hand.
+- **Nothing changes on upgrade.** The default folder list starts empty and no extra connection is ticked, so every order's folder plan stays exactly the same. No folder job is queued because of the upgrade.
+- **After the upgrade, when you are ready:**
+  1. Open **Integrations → Order folders** and add your folders.
+  2. Check **Where folders are created**.
+  3. Save, then use **Create folders for existing orders** if you want existing orders to get them now.
+  4. Run the `FTP` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md).
+
+  See [Default order folders](../guides/ADMIN_GUIDE.md#default-order-folders).
+- **Rollback.** If a **Create folders for existing orders** run is in progress, choose **Cancel** first. Folders already created in Microsoft 365 stay where they are after a rollback.
+
 ## Increment 12 and migration `0012`
 
 <!-- platform_engineer, increment 12. Migration details from integrations_engineer (7f5eb3f). -->

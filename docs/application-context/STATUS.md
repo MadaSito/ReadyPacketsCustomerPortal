@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-04 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) in progress on `feat/increment-13`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,27 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 13: default order folders
+
+Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-03.md), [contract](../engineering/INCREMENT_13_CONTRACT.md)). Migration `0013_increment_13`, additive only; 14 migrations applied after the upgrade. Nothing changes on upgrade. Work is in progress on `feat/increment-13`.
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | Folder template rules and outline parser (`shared/orderFolderTemplate.ts`) | orders_engineer | in progress |
+| D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders_engineer | in progress |
+| D3 | Template store, extra destinations, folder list per destination, audit; migration 0013 | portable_ops_engineer | in progress |
+| D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | in progress |
+| D5 | Admin page `/admin/storage/order-folders`; order page **Show folders** | recovery_ops_engineer, ui_foundation_engineer | in progress |
+| D6 | Read-only list of the folders workflows create | orders_engineer | in progress |
+| D7 | Not in scope: per-workflow templates, tokens in names, moving files, deleting or renaming in Microsoft 365, Dropbox and Google Drive, restoring an earlier template from the page | — | not planned |
+| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform_engineer | drafted from the contract |
+
+Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
+
+### Verification for increment 13
+
+PENDING-LEAD: to be written by the lead.
 
 ## Increment 12: welcome wizard
 
