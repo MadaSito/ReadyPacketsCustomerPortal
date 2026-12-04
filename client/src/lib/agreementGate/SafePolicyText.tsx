@@ -11,28 +11,53 @@ import { splitPipeRow } from "../pipeTable";
 export type SafePolicyContentFormat = "plain_text" | "safe_markdown";
 
 /**
- * Returns the link target when it is safe to put in an `href`, otherwise `null`.
+ * Percent-encodes every character that may not appear literally in a URL (quotes, angle brackets,
+ * backslashes, non-ASCII text and so on) and keeps escapes the author already wrote (`%20` stays
+ * `%20`). Returns `null` when the text cannot be encoded.
+ */
+function encodeLinkTarget(validated: string): string | null {
+  try {
+    return encodeURI(validated).replace(/%25([0-9A-Fa-f]{2})/g, "%$1");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the link target to put in an `href`, or `null` when the link must be shown as plain text.
  *
- * Two independent checks must both pass for absolute links: the URL parser must report an allowed
- * scheme, and the text itself must begin with that scheme written in lower case. The second check
- * refuses spellings a browser would still accept (`HTTPS:`, `https:/host`) and keeps the decision
- * next to the value that is rendered.
+ * Absolute links must pass three checks: the URL parser reports an allowed scheme (`https:`,
+ * `http:`, `mailto:`); the text itself begins with that scheme in lower case, which refuses
+ * spellings a browser would still accept (`HTTPS:`, `https:/host`); and the encoded target still
+ * names the same host, which refuses the few forms encoding would alter (bracketed IPv6 hosts).
+ * Same-origin targets must begin with one `/` that is not followed by `/` or `\`.
+ * The value returned is always the encoded form, never the author's raw text.
  */
 function safeLinkHref(href: string): string | null {
   const trimmed = href.trim();
   if (!trimmed) return null;
   // Same-origin paths only. Browsers read "/\\" like "//", so both forms are refused.
-  if (trimmed.startsWith("/")) return /^\/[/\\]/u.test(trimmed) ? null : trimmed;
-  let protocol: string;
+  if (trimmed.startsWith("/")) return /^\/[/\\]/u.test(trimmed) ? null : encodeLinkTarget(trimmed);
+  let parsed: URL;
   try {
-    protocol = new URL(trimmed).protocol;
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }
-  if (protocol === "https:" && trimmed.startsWith("https://")) return trimmed;
-  if (protocol === "http:" && trimmed.startsWith("http://")) return trimmed;
-  if (protocol === "mailto:" && trimmed.startsWith("mailto:")) return trimmed;
-  return null;
+  const allowed =
+    (parsed.protocol === "https:" && trimmed.startsWith("https://")) ||
+    (parsed.protocol === "http:" && trimmed.startsWith("http://")) ||
+    (parsed.protocol === "mailto:" && trimmed.startsWith("mailto:"));
+  if (!allowed) return null;
+  const encoded = encodeLinkTarget(trimmed);
+  if (encoded === null) return null;
+  try {
+    const reparsed = new URL(encoded);
+    if (reparsed.protocol !== parsed.protocol || reparsed.host !== parsed.host) return null;
+  } catch {
+    return null;
+  }
+  return encoded;
 }
 
 function renderInlineSafe(text: string): ReactNode[] {

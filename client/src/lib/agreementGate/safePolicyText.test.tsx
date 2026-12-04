@@ -88,4 +88,22 @@ describe("link allow-list", () => {
     ]);
     expect(screen.getByText("upper")).toBeInTheDocument();
   });
+
+  it("encodes characters that may not appear literally in a link and keeps existing escapes", () => {
+    render(
+      <SafePolicyText
+        format="safe_markdown"
+        bodyText={[
+          '[encoded](https://example.com/a%20b?q=\u00fc|"x"&r=<y>#top)',
+          "[same-origin](/policies/caf\u00e9?x=%2F)",
+          "[ipv6](https://[2001:db8::1]/a)",
+        ].join("\n\n")}
+      />,
+    );
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "https://example.com/a%20b?q=%C3%BC%7C%22x%22&r=%3Cy%3E#top",
+      "/policies/caf%C3%A9?x=%2F",
+    ]);
+    expect(screen.getByText("ipv6")).toBeInTheDocument();
+  });
 });
