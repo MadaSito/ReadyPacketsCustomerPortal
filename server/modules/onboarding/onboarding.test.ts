@@ -906,4 +906,200 @@ describe("server/modules/onboarding (container, admin, runner, triggers, trash)"
     const versionsAfterPurge = await sys.t.db.select().from(onboardingWizardVersions);
     expect(versionsAfterPurge).toHaveLength(versionsBeforePurge.length);
   });
+
+  it("D2 pre-MFA slides: shows pre-MFA slides post-sign-in for pre-existing MFA, passes them over for same-session MFA enrollment, and resumes without re-showing completed slides", async () => {
+    const policy1 = await createPublishedStandardPolicy("d2-premfa-1");
+    const policy2 = await createPublishedStandardPolicy("d2-premfa-2");
+
+    // Customer A already enrolled MFA BEFORE the wizard was published/enabled
+    const existingCustomer = await registerVerifiedCustomer("d2-preexisting-mfa");
+    const existingSecret = await enrollCustomerMfa(existingCustomer.browser);
+
+    // Publish 5-visible-step wizard: slide_1 (1) -> mfa_setup (2) -> pol_1 (3) -> slide_post (4) -> auto -> pol_2 (5)
+    await saveAndPublishWizard(
+      {
+        welcomeTitle: "D2 Pre-MFA Slide Rules",
+        audience: "all_customers",
+        steps: [
+          {
+            key: "slide_1",
+            type: "info",
+            title: "Welcome Slide One",
+            body: "Visit [ReadyPackets](https://readypackets.example/help) after sign-in.",
+            highlights: ["Helpful highlight"],
+            buttonLabel: "Next",
+          },
+          {
+            key: "mfa_setup",
+            type: "mfa",
+            intro: "Protect your account with two-step verification.",
+          },
+          {
+            key: "pol_1",
+            type: "policy",
+            policyPublicId: policy1,
+            signatureMode: "checkbox",
+            onDecline: "stay",
+          },
+          {
+            key: "slide_post",
+            type: "info",
+            title: "Post-MFA Slide",
+            body: "Additional portal tips.",
+            highlights: [],
+            buttonLabel: "Continue",
+          },
+          {
+            key: "auto_tag",
+            type: "automation",
+            actions: [
+              {
+                stepKey: "notify_d2",
+                actionKey: "notification.send_in_app",
+                config: {
+                  recipientKey: "actor",
+                  title: "D2 Welcome",
+                  body: "Completed {{step_key}}.",
+                },
+              },
+            ],
+          },
+          {
+            key: "pol_2",
+            type: "policy",
+            policyPublicId: policy2,
+            signatureMode: "checkbox",
+            onDecline: "stay",
+          },
+        ],
+      },
+      { enable: true, requireRepeat: true, summary: "D2 pre-MFA slide amendment" },
+    );
+
+    // (a) Customer A signs in on a new session, passes MFA challenge -> lands on slide_1 ("Step 1 of 5", linksAsText: false)
+    const customerASession = await openSecondCustomerSession(existingCustomer.email, existingSecret);
+    expect((await getMe(customerASession)).nextStep).toBe("complete_onboarding");
+
+    const enteredA = ok(await customerASession.mutate<OnboardingRunnerState>(`${RUNNER}.enter`, {}));
+    if (enteredA.phase !== "active" || enteredA.currentScreen?.type !== "info") {
+      throw new Error("Expected Customer A to start at pre-MFA slide_1");
+    }
+    expect(enteredA.currentScreen.stepKey).toBe("slide_1");
+    expect(enteredA.currentScreen.linksAsText).toBe(false);
+    expect(enteredA.currentScreen.canGoBack).toBe(false);
+    expect(enteredA.stepNumber).toBe(1);
+    expect(enteredA.totalSteps).toBe(5);
+
+    // Idempotent enter while still on slide_1 stays on slide_1 without bumping rowVersion
+    const enteredAAgain = ok(
+      await customerASession.mutate<OnboardingRunnerState>(`${RUNNER}.enter`, {}),
+    );
+    if (enteredAAgain.phase !== "active") throw new Error("Expected active state");
+    expect(enteredAAgain.currentScreen?.stepKey).toBe("slide_1");
+    expect(enteredAAgain.rowVersion).toBe(enteredA.rowVersion);
+
+    // Advancing slide_1 passes over mfa_setup (Step 2) and jumps directly to pol_1 ("Step 3 of 5")
+    const afterSlide1 = ok(
+      await customerASession.mutate<OnboardingRunnerState>(`${RUNNER}.advance`, {
+        wizardVersionPublicId: enteredA.wizardVersionPublicId,
+        stepKey: "slide_1",
+        expectedRowVersion: enteredA.rowVersion,
+      }),
+    );
+    if (afterSlide1.phase !== "active" || afterSlide1.currentScreen?.type !== "policy") {
+      throw new Error("Expected Customer A to jump to pol_1 (Step 3 of 5)");
+    }
+    expect(afterSlide1.currentScreen.stepKey).toBe("pol_1");
+    expect(afterSlide1.stepNumber).toBe(3);
+    expect(afterSlide1.totalSteps).toBe(5);
+
+    // Customer A can even goBack from pol_1 across the passed-over mfa_setup step onto completed slide_1, then advance again
+    const backedToSlide1 = ok(
+      await customerASession.mutate<OnboardingRunnerState>(`${RUNNER}.goBack`, {
+        wizardVersionPublicId: afterSlide1.wizardVersionPublicId,
+        stepKey: "pol_1",
+        expectedRowVersion: afterSlide1.rowVersion,
+      }),
+    );
+    if (backedToSlide1.phase !== "active" || backedToSlide1.currentScreen?.type !== "info") {
+      throw new Error("Expected goBack onto slide_1");
+    }
+    expect(backedToSlide1.currentScreen.stepKey).toBe("slide_1");
+    expect(backedToSlide1.stepNumber).toBe(1);
+
+    const backAtPol1 = ok(
+      await customerASession.mutate<OnboardingRunnerState>(`${RUNNER}.advance`, {
+        wizardVersionPublicId: backedToSlide1.wizardVersionPublicId,
+        stepKey: "slide_1",
+        expectedRowVersion: backedToSlide1.rowVersion,
+      }),
+    );
+    if (backAtPol1.phase !== "active" || backAtPol1.currentScreen?.type !== "policy") {
+      throw new Error("Expected return to pol_1");
+    }
+    expect(backAtPol1.currentScreen.stepKey).toBe("pol_1");
+    expect(backAtPol1.stepNumber).toBe(3);
+
+    // (c) Resume after completing slide_1: both same-session idempotent enter AND a brand-new sign-in session resume at pol_1 without re-showing slide_1
+    const sameSessionResume = ok(
+      await customerASession.mutate<OnboardingRunnerState>(`${RUNNER}.enter`, {}),
+    );
+    if (sameSessionResume.phase !== "active") throw new Error("Expected active resume");
+    expect(sameSessionResume.currentScreen?.stepKey).toBe("pol_1");
+    expect(sameSessionResume.rowVersion).toBe(backAtPol1.rowVersion);
+
+    const laterSessionA = await openSecondCustomerSession(existingCustomer.email, existingSecret);
+    const crossSessionResume = ok(
+      await laterSessionA.mutate<OnboardingRunnerState>(`${RUNNER}.enter`, {}),
+    );
+    if (crossSessionResume.phase !== "active") throw new Error("Expected cross-session resume");
+    expect(crossSessionResume.currentScreen?.stepKey).toBe("pol_1");
+    expect(crossSessionResume.stepNumber).toBe(3);
+
+    const [progressA] = await sys.t.db
+      .select()
+      .from(onboardingProgress)
+      .where(eq(onboardingProgress.userId, existingCustomer.id));
+    expect(progressA?.stepResults.filter((r) => r.stepKey === "slide_1")).toMatchObject([
+      { stepKey: "slide_1", outcome: "completed" },
+    ]);
+    expect(progressA?.stepResults.filter((r) => r.stepKey === "mfa_setup")).toMatchObject([
+      { stepKey: "mfa_setup", outcome: "passed_over" },
+    ]);
+
+    // (b) Customer B enrolls MFA in the current session -> saw pre_mfa slides before MFA -> enter passes over slide_1 and lands on pol_1 ("Step 3 of 5")
+    const newCustomer = await registerVerifiedCustomer("d2-samesession-mfa");
+    const preMfaState = ok(await newCustomer.browser.query<OnboardingRunnerState>(`${RUNNER}.state`));
+    expect(preMfaState.phase).toBe("pre_mfa");
+    await enrollCustomerMfa(newCustomer.browser);
+
+    const enteredB = ok(
+      await newCustomer.browser.mutate<OnboardingRunnerState>(`${RUNNER}.enter`, {}),
+    );
+    if (enteredB.phase !== "active" || enteredB.currentScreen?.type !== "policy") {
+      throw new Error("Expected Customer B to pass over slide_1 and land on pol_1");
+    }
+    expect(enteredB.currentScreen.stepKey).toBe("pol_1");
+    expect(enteredB.stepNumber).toBe(3);
+    expect(enteredB.totalSteps).toBe(5);
+
+    // Customer B CANNOT goBack across MFA onto passed_over slide_1
+    expectReason(
+      await newCustomer.browser.mutate(`${RUNNER}.goBack`, {
+        wizardVersionPublicId: enteredB.wizardVersionPublicId,
+        stepKey: "pol_1",
+        expectedRowVersion: enteredB.rowVersion,
+      }),
+      "VALIDATION",
+      "ONBOARDING_BACK_NOT_ALLOWED",
+    );
+
+    const [progressB] = await sys.t.db
+      .select()
+      .from(onboardingProgress)
+      .where(eq(onboardingProgress.userId, newCustomer.id));
+    expect(progressB?.stepResults.filter((r) => r.stepKey === "slide_1")).toMatchObject([
+      { stepKey: "slide_1", outcome: "passed_over" },
+    ]);
+  });
 });

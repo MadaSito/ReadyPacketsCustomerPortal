@@ -37,7 +37,8 @@ import type { ModuleDeps } from "../../container.js";
 import { conflict, forbidden, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
-import { users } from "../identity/schema.js";
+import { assuranceAccounts } from "../assurance/schema.js";
+import { userSessions, users } from "../identity/schema.js";
 import { WELCOME_PRE_MFA_STEPS } from "../identity/transitions.js";
 import { currentCorrelation } from "../jobs/queue.js";
 import {
@@ -84,21 +85,38 @@ function visibleStepNumberFor(definition: OnboardingDefinition, stepKey: string)
   return null;
 }
 
-function previousVisibleStepIndex(definition: OnboardingDefinition, fromIndex: number): number {
+function previousBackTargetIndex(
+  definition: OnboardingDefinition,
+  fromIndex: number,
+  stepResults: readonly OnboardingStepResultRecord[],
+): number {
+  const mfaIndex = findMfaIndex(definition);
+  const hasPostSignInPreMfaCompletion =
+    mfaIndex > 0 &&
+    definition.steps
+      .slice(0, mfaIndex)
+      .some((s) => s.type === "info" && hasStepOutcome(stepResults, s.key, ["completed"]));
+
   for (let i = fromIndex - 1; i >= 0; i -= 1) {
-    if (definition.steps[i]?.type !== "automation") {
-      return i;
+    const candidate = definition.steps[i];
+    if (!candidate || candidate.type === "automation") {
+      continue;
     }
+    if (candidate.type === "mfa") {
+      if (hasPostSignInPreMfaCompletion) {
+        continue;
+      }
+      return -1;
+    }
+    if (candidate.type !== "info") {
+      return -1;
+    }
+    if (mfaIndex >= 0 && i < mfaIndex) {
+      return hasStepOutcome(stepResults, candidate.key, ["completed"]) ? i : -1;
+    }
+    return i;
   }
   return -1;
-}
-
-function canGoBackFromIndex(definition: OnboardingDefinition, currentIndex: number): boolean {
-  const mfaIndex = findMfaIndex(definition);
-  const prevIdx = previousVisibleStepIndex(definition, currentIndex);
-  if (prevIdx < 0) return false;
-  if (mfaIndex >= 0 && prevIdx <= mfaIndex) return false;
-  return definition.steps[prevIdx]?.type === "info";
 }
 
 function buildPolicyEvalInputs(definition: OnboardingDefinition): EvaluatePolicySetItemInput[] {
@@ -227,9 +245,46 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     return byKey.get(`${step.policyPublicId}:${step.signatureMode}:${expectedKind}`);
   }
 
+  async function didCompletePreMfaInCurrentSession(
+    tx: Tx,
+    principal: SessionPrincipal,
+    mfaVerifiedAt: Date | null,
+  ): Promise<boolean> {
+    if (principal.authMethod !== "local" || mfaVerifiedAt === null) {
+      return false;
+    }
+    const [sessionRow] = await tx
+      .select({
+        authMethod: userSessions.authMethod,
+        authenticatedAt: userSessions.authenticatedAt,
+      })
+      .from(userSessions)
+      .where(eq(userSessions.publicId, principal.sessionId))
+      .limit(1);
+    if (!sessionRow || sessionRow.authMethod !== "local") {
+      return false;
+    }
+    const [accountRow] = await tx
+      .select({
+        recoveryAcknowledgedAt: assuranceAccounts.recoveryAcknowledgedAt,
+      })
+      .from(assuranceAccounts)
+      .where(eq(assuranceAccounts.userId, principal.userId))
+      .limit(1);
+    if (!accountRow?.recoveryAcknowledgedAt) {
+      return false;
+    }
+    const enrolledAtMs = accountRow.recoveryAcknowledgedAt.getTime();
+    return (
+      enrolledAtMs >= sessionRow.authenticatedAt.getTime() &&
+      enrolledAtMs >= mfaVerifiedAt.getTime()
+    );
+  }
+
   function buildScreenForStep(
     definition: OnboardingDefinition,
     stepIndex: number,
+    stepResults: readonly OnboardingStepResultRecord[],
     byKey: Map<string, EvaluatedPolicySetItem>,
     expectedSignerName: string | null,
     declinedStay: boolean,
@@ -248,7 +303,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
           highlights: [...step.highlights],
           buttonLabel: step.buttonLabel,
           linksAsText: false,
-          canGoBack: canGoBackFromIndex(definition, stepIndex),
+          canGoBack: previousBackTargetIndex(definition, stepIndex, stepResults) >= 0,
         },
       };
     }
@@ -334,6 +389,10 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     initialContext: StepCompletionContext,
     correlationId: string,
     now: Date,
+    opts: {
+      passOverPreMfaInfo: boolean;
+      resumeTargetKey?: string | null;
+    },
   ): Promise<
     | { outcome: "stopped"; stepIndex: number; stepKey: string }
     | { outcome: "blocked"; stepIndex: number; stepKey: string }
@@ -356,23 +415,30 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
 
       if (step.type === "info") {
         if (mfaIndex >= 0 && idx < mfaIndex) {
-          if (!hasStepOutcome(stepResults, step.key, ["completed", "passed_over"])) {
-            stepResults.push({
-              wizardVersionNumber: version.versionNumber,
+          const alreadyPassedOver = hasStepOutcome(stepResults, step.key, ["passed_over"]);
+          const alreadyCompletedAndNotCurrent =
+            opts.resumeTargetKey !== undefined &&
+            opts.resumeTargetKey !== step.key &&
+            hasStepOutcome(stepResults, step.key, ["completed"]);
+          if (opts.passOverPreMfaInfo || alreadyPassedOver || alreadyCompletedAndNotCurrent) {
+            if (!hasStepOutcome(stepResults, step.key, ["completed", "passed_over"])) {
+              stepResults.push({
+                wizardVersionNumber: version.versionNumber,
+                stepKey: step.key,
+                stepType: "info",
+                outcome: "passed_over",
+                recordedAt: now.toISOString(),
+              });
+            }
+            lastContext = {
               stepKey: step.key,
               stepType: "info",
-              outcome: "passed_over",
-              recordedAt: now.toISOString(),
-            });
+              policyPublicId: null,
+              policyVersion: null,
+              acceptancePublicId: null,
+            };
+            continue;
           }
-          lastContext = {
-            stepKey: step.key,
-            stepType: "info",
-            policyPublicId: null,
-            policyVersion: null,
-            acceptancePublicId: null,
-          };
-          continue;
         }
         return { outcome: "stopped", stepIndex: idx, stepKey: step.key };
       }
@@ -602,6 +668,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     const rendered = buildScreenForStep(
       snapshot.definition,
       stepIndex,
+      progressRow.stepResults,
       byKey,
       expectedSignerName,
       progressRow.state === "declined",
@@ -748,6 +815,12 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
           throw forbidden("ROLE_NOT_PERMITTED");
         }
 
+        const preMfaCompletedInSession = await didCompletePreMfaInCurrentSession(
+          tx,
+          principal,
+          gate.mfaVerifiedAt,
+        );
+
         const snapshot = await loadActiveWizard(tx, { lockHeadShared: true });
         if (!snapshot || !(await audienceApplies(tx, principal.userId, snapshot))) {
           return {
@@ -844,6 +917,10 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
           },
           correlationId,
           now,
+          {
+            passOverPreMfaInfo: preMfaCompletedInSession,
+            resumeTargetKey: existing?.currentStepKey ?? null,
+          },
         );
 
         const nextState = walk.outcome === "completed" ? "completed" : "in_progress";
@@ -1171,6 +1248,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
             completionContext,
             correlationId,
             now,
+            { passOverPreMfaInfo: false },
           );
 
           const nextState = walk.outcome === "completed" ? "completed" : "in_progress";
@@ -1294,14 +1372,17 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
         }
 
         const currentIndex = snapshot.definition.steps.findIndex((s) => s.key === input.stepKey);
-        if (currentIndex < 0 || !canGoBackFromIndex(snapshot.definition, currentIndex)) {
+        const prevIdx =
+          currentIndex >= 0
+            ? previousBackTargetIndex(snapshot.definition, currentIndex, progressRow.stepResults)
+            : -1;
+        if (currentIndex < 0 || prevIdx < 0) {
           throw validation(
             "ONBOARDING_BACK_NOT_ALLOWED",
             "You cannot go back from this step.",
           );
         }
 
-        const prevIdx = previousVisibleStepIndex(snapshot.definition, currentIndex);
         const prevStep = snapshot.definition.steps[prevIdx]!;
         const now = clock.now();
         const nextRowVersion = progressRow.rowVersion + 1;

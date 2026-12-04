@@ -38,7 +38,7 @@ Shared definitions, validation helpers, and DTO types live in `shared/onboarding
 
 Every multi-table transaction follows a strict deadlock-free lock order (no `FOR SHARE` → `FOR UPDATE` promotion, no second pool connection inside `tx`):
 1. **Runner writes (`enter`, `advance`, `goBack`, `decline`)**:
-   `users` `FOR UPDATE` + live session + step derivation (`identity.transitions.assertCurrentStepInTx(principal, ["complete_onboarding"], tx, { lock: "update" })` as first statement) → `onboarding_wizard` head `FOR SHARE` → `onboarding_progress` `FOR UPDATE` → `policy_documents` / `policy_versions` `FOR SHARE` → evidence & job rows.
+   `users` `FOR UPDATE` + live session + step derivation (`identity.transitions.assertCurrentStepInTx(principal, ["complete_onboarding"], tx, { lock: "update" })` as first statement; in `enter`, followed by a read of `user_sessions.authenticated_at` and `assurance_accounts.recovery_acknowledged_at` to derive whether local MFA enrollment completed in this session) → `onboarding_wizard` head `FOR SHARE` → `onboarding_progress` `FOR UPDATE` → `policy_documents` / `policy_versions` `FOR SHARE` → evidence & job rows.
 2. **Runner `state` (read-only)**:
    `identity.transitions.assertCurrentStepInTx(principal, ["enroll_mfa", "acknowledge_recovery_codes", "complete_onboarding"], tx)` (`FOR SHARE`) → read-only selects; zero writes, zero audit events, zero alerts.
 3. **Admin `publish` / `setEnabled`**:
@@ -121,7 +121,7 @@ Discriminated union on `phase` (`shared/onboardingWizard.ts`):
 ### `runner.enter` (mutation)
 - Input: `{ wizardVersionPublicId?: string, stepKey?: string, expectedRowVersion?: number } | undefined`
 - Output: `OnboardingRunnerState`
-- Behaviour: Creates or reconciles `onboarding_progress` for the current head version, marks pre-MFA `info` slides and the `mfa` step as passed, emits `onboarding.started` once per `(user, version)`, passes over policies already accepted in the current published version and required signature mode (`evaluateUserPolicySet`), queues any traversed `automation` steps in the same transaction, blocks (`status: "blocked"`, `ONBOARDING_POLICY_UNAVAILABLE` + `onboarding.step_blocked_unavailable` + deduplicated `opsAlerts` alert) if an unaccepted policy step is unavailable, or marks `completed` (`onboarding.completed`) if all steps are satisfied.
+- Behaviour: Creates or reconciles `onboarding_progress` for the current head version. `info` slides placed before the `mfa` step are marked `passed_over` **only** when the customer completed local second-factor enrollment during the current session (derived server-side inside `tx` from `user_sessions.auth_method === "local"` and `assurance_accounts.recovery_acknowledged_at >= max(user_sessions.authenticated_at, user_sessions.mfa_verified_at)`). Otherwise (pre-existing second factor, SSO/Entra session, or factor enrolled in an earlier session), uncompleted pre-MFA `info` slides become ordinary active post-sign-in `info` steps (`linksAsText: false`, with `advance` / `goBack` and visible step numbering preserved) while the `mfa` step itself is `passed_over`. Idempotent `enter` and cross-session resume never re-show slides already `completed` or `passed_over`. Emits `onboarding.started` once per `(user, version)`, passes over policies already accepted in the current published version and required signature mode (`evaluateUserPolicySet`), queues any traversed `automation` steps in the same transaction, blocks (`status: "blocked"`, `ONBOARDING_POLICY_UNAVAILABLE` + `onboarding.step_blocked_unavailable` + deduplicated `opsAlerts` alert) if an unaccepted policy step is unavailable, or marks `completed` (`onboarding.completed`) if all steps are satisfied.
 
 ### `runner.advance` (mutation)
 - Input:
@@ -141,7 +141,7 @@ Discriminated union on `phase` (`shared/onboardingWizard.ts`):
 ### `runner.goBack` (mutation)
 - Input: `{ wizardVersionPublicId: string, stepKey: string, expectedRowVersion: number }`
 - Output: `OnboardingRunnerState`
-- Behaviour: Moves `current_step_key` back **only** when the immediately preceding customer-visible post-MFA screen is an `info` slide (`VALIDATION` / `ONBOARDING_BACK_NOT_ALLOWED` otherwise). Never un-accepts policies and never re-emits events.
+- Behaviour: Moves `current_step_key` back **only** when the immediately preceding active customer screen in this run is an `info` slide — either a post-MFA `info` slide, or a pre-MFA `info` slide that was actively `completed` post-sign-in (never crossing a `passed_over` pre-MFA / MFA boundary; `VALIDATION` / `ONBOARDING_BACK_NOT_ALLOWED` otherwise). Never un-accepts policies and never re-emits events.
 
 ### `runner.decline` (mutation)
 - Input:
