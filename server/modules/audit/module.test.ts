@@ -158,6 +158,40 @@ describe("audit center (real MySQL, real emitter)", () => {
     });
   });
 
+  describe("welcome wizard events (increment 12, D8)", () => {
+    const WIZARD_AREA = { kind: "group" as const, op: "or" as const, terms: [
+      { field: "event_name" as const, op: "prefix" as const, value: "onboarding." },
+      { field: "event_name" as const, op: "eq" as const, value: "policy.declined" },
+    ] };
+    const record = (eventName: string, category: AuditCategory, extra: { correlationId?: string; parentCorrelationId?: string; jobId?: string } = {}) =>
+      emitter.record({ category, eventName, action: "update", outcome: "completed", actor: { userId: 9, role: "customer" }, resource: { type: "user", publicId: "01JD0000000000000000000099" }, ...extra })
+        .then(() => h.clock.advance(1000));
+
+    it("the Welcome wizard area finds every D8 event across categories and nothing else", async () => {
+      const wizard: [string, AuditCategory][] = [
+        ["onboarding.wizard.draft_saved", "admin"], ["onboarding.wizard.published", "admin"], ["onboarding.wizard.enabled", "admin"], ["onboarding.wizard.disabled", "admin"],
+        ["onboarding.started", "business"], ["onboarding.step_completed", "business"], ["onboarding.completed", "business"], ["onboarding.declined", "business"],
+        ["onboarding.session_ended", "security"], ["onboarding.step_blocked_unavailable", "system"],
+        ["onboarding.action_queued", "business"], ["onboarding.action_skipped", "business"], ["onboarding.action_completed", "job"], ["onboarding.action_failed", "job"],
+        ["policy.declined", "security"],
+      ];
+      for (const [name, category] of wizard) await record(name, category);
+      for (const [name, category] of [["policy.accepted", "business"], ["onboardingx.started", "business"], ["auth.login", "security"]] as [string, AuditCategory][]) await record(name, category);
+      const page = await mod.search(admin, { query: { ...window(), where: { kind: "group", op: "and", terms: [WIZARD_AREA] } }, limit: 50 });
+      expect(page.items.map((e) => e.event_name).sort()).toEqual(wizard.map(([n]) => n).sort());
+      const security = await mod.search(admin, { query: { ...window(), where: { kind: "group", op: "and", terms: [{ field: "category", op: "eq", value: "security" }, WIZARD_AREA] } } });
+      expect(security.items.map((e) => e.event_name).sort()).toEqual(["onboarding.session_ended", "policy.declined"]);
+    });
+
+    it("the customer's request correlation reaches the action job's events (parent correlation)", async () => {
+      await record("onboarding.action_queued", "business", { correlationId: "req-zeus-1" });
+      await record("onboarding.action_completed", "job", { correlationId: "automation:run_1", parentCorrelationId: "req-zeus-1", jobId: "job_1" });
+      await record("onboarding.action_completed", "job", { correlationId: "automation:run_2", parentCorrelationId: "req-other" });
+      const byParent = await mod.search(admin, { query: { ...window(), where: { kind: "group", op: "and", terms: [{ field: "parent_correlation_id", op: "eq", value: "req-zeus-1" }] } } });
+      expect(byParent.items.map((e) => [e.event_name, e.correlation_id, e.job_id])).toEqual([["onboarding.action_completed", "automation:run_1", "job_1"]]);
+    });
+  });
+
   describe("authorization (zero trust, re-checked in the service)", () => {
     it("denies customers, staff, remediation sessions and stale step-up", async () => {
       const q = { query: window() };

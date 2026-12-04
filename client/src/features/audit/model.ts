@@ -33,6 +33,23 @@ export const CATEGORY_LABELS: Record<Category, string> = {
   release: "Release",
 };
 
+/**
+ * Quick "Area" filter: a named group of event names that spans several categories (increment 12). Each area is an
+ * OR of event-name conditions, ANDed with the other quick filters. Category stays the security/business/admin/job
+ * grouping the events are written with.
+ */
+export const AREAS = {
+  welcome_wizard: {
+    label: "Welcome wizard",
+    terms: [
+      { field: "event_name", op: "prefix", value: "onboarding." },
+      { field: "event_name", op: "eq", value: "policy.declined" },
+    ],
+  },
+} as const satisfies Record<string, { label: string; terms: readonly AuditQueryTerm[] }>;
+export type Area = keyof typeof AREAS;
+export const isArea = (value: string): value is Area => Object.hasOwn(AREAS, value);
+
 export const label = (value: string): string => (CATEGORY_LABELS as Record<string, string>)[value] ?? value.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 type Op = "eq" | "in" | "prefix" | "gte" | "lte";
@@ -99,6 +116,8 @@ export interface Condition {
 export interface Filters {
   range: RangeKey;
   category: string;
+  /** Increment 12: a key of AREAS, or "" for all. Optional so older saved filter objects stay valid. */
+  area?: string;
   outcome: string;
   minSeverity: string;
   ids: string;
@@ -106,7 +125,7 @@ export interface Filters {
   conditions: Condition[];
 }
 
-export const DEFAULT_FILTERS: Filters = { range: "24h", category: "", outcome: "", minSeverity: "", ids: "", match: "and", conditions: [] };
+export const DEFAULT_FILTERS: Filters = { range: "24h", category: "", area: "", outcome: "", minSeverity: "", ids: "", match: "and", conditions: [] };
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -116,6 +135,7 @@ export function buildQuery(filters: Filters, now: Date = new Date()): AuditQuery
   const ms = RANGES.find((r) => r.value === filters.range)?.ms ?? 86_400_000;
   const terms: (AuditQueryTerm | AuditQueryGroup)[] = [];
   if (filters.category) terms.push({ field: "category", op: "eq", value: filters.category });
+  if (filters.area && isArea(filters.area)) terms.push({ kind: "group", op: "or", terms: AREAS[filters.area].terms.map((t) => ({ ...t })) as AuditQueryTerm[] });
   if (filters.outcome) terms.push({ field: "outcome", op: "eq", value: filters.outcome });
   if (filters.minSeverity) terms.push({ field: "severity", op: "gte", value: filters.minSeverity });
   const id = filters.ids.trim();
@@ -148,7 +168,7 @@ export function invalidIdentifier(filters: Filters): string | null {
 }
 
 export function countActive(filters: Filters): number {
-  return [filters.category, filters.outcome, filters.minSeverity, filters.ids.trim()].filter(Boolean).length + filters.conditions.filter((c) => c.value.trim()).length + (filters.range !== DEFAULT_FILTERS.range ? 1 : 0);
+  return [filters.category, filters.area ?? "", filters.outcome, filters.minSeverity, filters.ids.trim()].filter(Boolean).length + filters.conditions.filter((c) => c.value.trim()).length + (filters.range !== DEFAULT_FILTERS.range ? 1 : 0);
 }
 
 export function severityTone(severity: string): Tone {
