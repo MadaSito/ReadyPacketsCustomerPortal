@@ -787,25 +787,30 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     );
   });
 
-  it("fails closed when refetch fails on ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED: keeps draft, locks connection un-tickable, and recovers via Try again (S3)", async () => {
+  it("fails closed when refetch fails on ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED: blocks Save, keeps Try again independent, and restores unchanged extras on retry (S3)", async () => {
     const ctx = setupDefaultHandlers();
     const user = userEvent.setup();
     renderOrderFoldersPage();
 
     await screen.findByRole("list", { name: "Default folders" });
 
-    // Unsaved folder edit + tick Zeus Archive Library.
+    // Unsaved folder edit + tick BOTH Phase Review Drive (v4, unchanged on server) and Zeus Archive Library (v7 -> v11 on server).
     await user.click(screen.getByRole("button", { name: "Add folder" }));
     await user.type(screen.getByLabelText(/^Folder name/), "Unsaved Draft Folder");
     await user.click(screen.getByRole("button", { name: /Done editing/ }));
 
+    const phaseCheckbox = screen.getByRole("checkbox", {
+      name: /Create default folders for every order on Phase Review Drive/,
+    });
     const extraCheckbox = screen.getByRole("checkbox", {
       name: /Create default folders for every order on Zeus Archive Library/,
     });
+    await user.click(phaseCheckbox);
     await user.click(extraCheckbox);
+    expect(phaseCheckbox).toBeChecked();
     expect(extraCheckbox).toBeChecked();
 
-    // Save rejects with ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED AND get refetch fails!
+    // Save rejects with ORDER_FOLDER_TEMPLATE_DESTINATION_CHANGED (no IDs, matching production server) AND get refetch fails!
     handlers["storage.orderFolderTemplate.get"] = () => {
       throw new Error("Network unavailable");
     };
@@ -827,14 +832,33 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
       screen.getByRole("button", { name: "Rename Unsaved Draft Folder" }),
     ).toBeInTheDocument();
 
-    // Affected connection is unticked AND disabled until a fresh snapshot succeeds!
-    const lockedCheckbox = screen.getByRole("checkbox", {
-      name: /Create default folders for every order on Zeus Archive Library/,
-    });
-    expect(lockedCheckbox).not.toBeChecked();
-    expect(lockedCheckbox).toBeDisabled();
+    // Save changes stays focusable with aria-disabled="true" and visible reason "Reload the connections before saving."
+    const saveButton = screen.getByRole("button", { name: "Save changes" });
+    expect(saveButton).toHaveAttribute("aria-disabled", "true");
+    const reasonEl = document.getElementById("order-folders-save-blocked-reason");
+    expect(reasonEl).toHaveTextContent("Reload the connections before saving.");
+    expect(saveButton).toHaveAttribute("aria-describedby", "order-folders-save-blocked-reason");
 
-    // Now restore `get` with updated destinationVersion 11 and click "Try again".
+    // Affected connections are unticked AND disabled until a fresh snapshot succeeds!
+    expect(phaseCheckbox).not.toBeChecked();
+    expect(phaseCheckbox).toBeDisabled();
+    expect(extraCheckbox).not.toBeChecked();
+    expect(extraCheckbox).toBeDisabled();
+
+    // Intervening folder edit does NOT displace the independent "Try again" callout,
+    // and clicking Save changes does NOT call the save mutation!
+    handlers["storage.orderFolderTemplate.save"] = (input) => ctx.saveSpy(input);
+    await user.click(screen.getByRole("button", { name: "Add folder" }));
+    await user.type(screen.getByLabelText(/^Folder name/), "Second Edit");
+    await user.click(screen.getByRole("button", { name: /Done editing/ }));
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+
+    await user.click(saveButton);
+    expect(ctx.saveSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
+
+    // Now restore `get`: Phase Review Drive stays at destinationVersion 4 (unchanged),
+    // while Zeus Archive Library changed to destinationVersion 11.
     ctx.setTemplate(
       defaultGetView({
         connections: defaultGetView().connections.map((conn) =>
@@ -855,35 +879,29 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
       }),
     );
     handlers["storage.orderFolderTemplate.get"] = () => ctx.getTemplate();
-    handlers["storage.orderFolderTemplate.save"] = (input) => ctx.saveSpy(input);
 
-    await user.click(tryAgainButton);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
 
     await waitFor(() => {
       expect(screen.getByText("Orders/Recovered")).toBeInTheDocument();
-      expect(
-        screen.getByRole("checkbox", {
-          name: /Create default folders for every order on Zeus Archive Library/,
-        }),
-      ).toBeEnabled();
+      expect(phaseCheckbox).toBeEnabled();
+      expect(extraCheckbox).toBeEnabled();
     });
 
-    // Unsaved folder edit is STILL intact, and ticking + saving now sends destinationVersion 11.
-    expect(
-      screen.getByRole("button", { name: "Rename Unsaved Draft Folder" }),
-    ).toBeInTheDocument();
-    await user.click(
-      screen.getByRole("checkbox", {
-        name: /Create default folders for every order on Zeus Archive Library/,
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    // Unchanged Phase Review Drive (destinationVersion 4) is automatically restored as ticked,
+    // while retargeted Zeus Archive Library (destinationVersion 11) remains unticked for review!
+    expect(phaseCheckbox).toBeChecked();
+    expect(extraCheckbox).not.toBeChecked();
+    expect(saveButton).not.toHaveAttribute("aria-disabled");
 
+    // Saving immediately succeeds and keeps Phase Review Drive (v4) + both unsaved folder edits without revoking it!
+    await user.click(saveButton);
     await waitFor(() => expect(ctx.saveSpy).toHaveBeenCalledTimes(1));
     expect(ctx.saveSpy).toHaveBeenCalledWith(
       expect.objectContaining({
+        extraConnectionPublicIds: [CONN_PHASE_ID],
         expectedExtraDestinationVersions: [
-          { connectionPublicId: CONN_EXTRA_ID, destinationVersion: 11 },
+          { connectionPublicId: CONN_PHASE_ID, destinationVersion: 4 },
         ],
       }),
     );

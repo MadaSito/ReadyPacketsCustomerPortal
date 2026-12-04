@@ -297,6 +297,7 @@ export function OrderFolderTemplatePage() {
   // Focus and IME management refs.
   const addRootButtonRef = useRef<HTMLButtonElement>(null);
   const addOutlineButtonRef = useRef<HTMLButtonElement>(null);
+  const tryAgainButtonRef = useRef<HTMLButtonElement>(null);
   const nameInputRefs = useRef(new Map<string, HTMLInputElement>());
   const renameButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const moveUpButtonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -306,6 +307,10 @@ export function OrderFolderTemplatePage() {
   const confirmRemoveReturnFocusRef = useRef<HTMLElement | null>(null);
   const outlineReturnFocusRef = useRef<HTMLElement | null>(null);
   const discardReturnFocusRef = useRef<HTMLElement | null>(null);
+  const preFailureDestinationStateRef = useRef<{
+    selections: DraftExtraSelection[];
+    explicitStaleIds: string[];
+  } | null>(null);
 
   // Derive the active editor state without setState-in-effect.
   const activeDraft: EditorDraftState | null = useMemo(() => {
@@ -483,7 +488,7 @@ export function OrderFolderTemplatePage() {
   const validation = useMemo(() => validateDraftFolderTree(draftFolders), [draftFolders]);
 
   function clearSaveFeedback() {
-    if (saveError && !destinationRefetchFailed) setSaveError(null);
+    if (saveError) setSaveError(null);
     if (saveNotice) setSaveNotice(null);
   }
 
@@ -751,6 +756,7 @@ export function OrderFolderTemplatePage() {
     const refreshed = await templateQuery.refetch();
     const ok = !refreshed.isError && !refreshed.error && Boolean(refreshed.data);
     if (ok && refreshed.data) {
+      preFailureDestinationStateRef.current = null;
       setEditorDraft(buildCleanDraftFromServer(refreshed.data));
       setEditingId(null);
       setSaveError(null);
@@ -795,11 +801,32 @@ export function OrderFolderTemplatePage() {
         ? untickedIds
         : currentExtras.map((entry) => entry.connectionPublicId);
 
-    mutateDraft((cur) => ({
-      ...cur,
-      baseExtras: activeApprovedExtras(freshData),
-      extras: finalExtras,
-    }));
+    preFailureDestinationStateRef.current = null;
+    mutateDraft((cur) => {
+      // Preserve any intervening valid selections added on non-locked connections while failed.
+      const mergedExtras = [...finalExtras];
+      const seen = new Set(mergedExtras.map((item) => item.connectionPublicId));
+      const flaggedSet = new Set(flaggedIds);
+      for (const extra of cur.extras) {
+        if (seen.has(extra.connectionPublicId) || flaggedSet.has(extra.connectionPublicId)) continue;
+        const freshConn = freshMap.get(extra.connectionPublicId);
+        if (
+          freshConn &&
+          freshConn.selectable &&
+          !freshConn.needsReapproval &&
+          freshConn.destinationVersion === extra.destinationVersion &&
+          mergedExtras.length < freshData.limits.maxExtraDestinations
+        ) {
+          seen.add(extra.connectionPublicId);
+          mergedExtras.push(extra);
+        }
+      }
+      return {
+        ...cur,
+        baseExtras: activeApprovedExtras(freshData),
+        extras: mergedExtras,
+      };
+    });
     setStaleUnverifiedIds([]);
     setDestinationRefetchFailed(false);
     setChangedWhileEditingIds(flaggedIds);
@@ -814,21 +841,31 @@ export function OrderFolderTemplatePage() {
   async function handleDestinationChangedOnSave(
     parsed: Extract<ParsedServerSaveError, { kind: "destination_changed" }>,
   ) {
+    const preFailureSelections = [...draftExtras];
     const fallbackAffectedIds =
       parsed.connectionPublicIds.length > 0
         ? parsed.connectionPublicIds
-        : draftExtras.map((entry) => entry.connectionPublicId);
+        : preFailureSelections.map((entry) => entry.connectionPublicId);
 
     const refreshed = await templateQuery.refetch();
     const refetchSucceeded = !refreshed.isError && !refreshed.error && Boolean(refreshed.data);
 
     if (refetchSucceeded && refreshed.data) {
-      applyVerifiedFreshDestinations(refreshed.data, parsed.connectionPublicIds, draftExtras);
+      applyVerifiedFreshDestinations(
+        refreshed.data,
+        parsed.connectionPublicIds,
+        preFailureSelections,
+      );
       return;
     }
 
-    // Fail closed when the reload fails: keep editor + unsaved folder edits intact,
-    // untick affected connections, and lock them un-tickable until a fresh snapshot succeeds.
+    // Fail closed when the reload fails: retain pre-failure pinned selections for reconciliation
+    // once retry succeeds, keep editor + unsaved folder edits intact, untick & lock affected
+    // connections, and block Save until a fresh snapshot is loaded.
+    preFailureDestinationStateRef.current = {
+      selections: preFailureSelections,
+      explicitStaleIds: [...parsed.connectionPublicIds],
+    };
     const lockedSet = new Set(fallbackAffectedIds);
     mutateDraft((cur) => ({
       ...cur,
@@ -837,13 +874,10 @@ export function OrderFolderTemplatePage() {
     setStaleUnverifiedIds(fallbackAffectedIds);
     setChangedWhileEditingIds(fallbackAffectedIds);
     setDestinationRefetchFailed(true);
-    setSaveError({
-      kind: "destination_changed",
-      title: "Storage connection changed",
-      message:
-        "This connection changed while you were editing, and its latest location could not be loaded. Your folder changes are still here. Select Try again to load the updated connection before approving it.",
-      connectionPublicIds: fallbackAffectedIds,
-    });
+    setSaveError(null);
+    setAnnouncement(
+      "A storage connection changed and its latest location could not be loaded. Reload the connections before saving.",
+    );
   }
 
   async function handleRetryRefreshDestinations() {
@@ -852,23 +886,12 @@ export function OrderFolderTemplatePage() {
       const refreshed = await templateQuery.refetch();
       const refetchSucceeded = !refreshed.isError && !refreshed.error && Boolean(refreshed.data);
       if (refetchSucceeded && refreshed.data) {
-        const previouslyLocked = [...staleUnverifiedIds];
-        mutateDraft((cur) => ({
-          ...cur,
-          baseExtras: activeApprovedExtras(refreshed.data),
-          extras: cur.extras.filter(
-            (entry) => !previouslyLocked.includes(entry.connectionPublicId),
-          ),
-        }));
-        setStaleUnverifiedIds([]);
-        setDestinationRefetchFailed(false);
-        setSaveError({
-          kind: "destination_changed",
-          title: "Storage connection changed",
-          message:
-            "This connection changed while you were editing. Check it and tick it again to approve it.",
-          connectionPublicIds: previouslyLocked,
-        });
+        const snapshotBeforeFailure = preFailureDestinationStateRef.current;
+        applyVerifiedFreshDestinations(
+          refreshed.data,
+          snapshotBeforeFailure?.explicitStaleIds ?? [],
+          snapshotBeforeFailure?.selections ?? draftExtras,
+        );
         setAnnouncement("Loaded updated storage connection details.");
       }
     } finally {
@@ -876,9 +899,17 @@ export function OrderFolderTemplatePage() {
     }
   }
 
+  const saveBlockedByStaleConnections =
+    destinationRefetchFailed || staleUnverifiedIds.length > 0;
+
   async function handleSave() {
     if (!activeDraft) return;
-    if (!destinationRefetchFailed) setSaveError(null);
+    if (saveBlockedByStaleConnections) {
+      setAnnouncement("Reload the connections before saving.");
+      tryAgainButtonRef.current?.focus();
+      return;
+    }
+    setSaveError(null);
     setSaveNotice(null);
 
     if (validation.hasErrors) {
@@ -1575,6 +1606,30 @@ export function OrderFolderTemplatePage() {
 
           {/* Shared Save / Discard footer for Default folders + Where folders are created */}
           <div className="flex min-w-0 flex-col gap-3 border-t border-line pt-4">
+            {saveBlockedByStaleConnections ? (
+              <div className="ph-no-capture" data-clarity-mask="true">
+                <Callout tone="warning" live="assertive" title="Storage connection changed">
+                  <div className="flex min-w-0 flex-col items-start gap-2">
+                    <p>
+                      This connection changed while you were editing, and its latest location could
+                      not be loaded. Your folder changes are still here. Select Try again to load
+                      the updated connection before saving.
+                    </p>
+                    <Button
+                      ref={tryAgainButtonRef}
+                      size="sm"
+                      variant="secondary"
+                      className="min-h-11"
+                      loading={retryingDestinations}
+                      onClick={() => void handleRetryRefreshDestinations()}
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                </Callout>
+              </div>
+            ) : null}
+
             {showValidationSaveBanner && validation.hasErrors ? (
               <Callout tone="danger" live="assertive" title="Fix folder names before saving">
                 {validation.byNodeId.size > 0
@@ -1607,17 +1662,6 @@ export function OrderFolderTemplatePage() {
                   ) : (
                     <div className="flex min-w-0 flex-col items-start gap-2">
                       <p>{saveError.message}</p>
-                      {saveError.kind === "destination_changed" && destinationRefetchFailed ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="min-h-11"
-                          loading={retryingDestinations}
-                          onClick={() => void handleRetryRefreshDestinations()}
-                        >
-                          Try again
-                        </Button>
-                      ) : null}
                       {saveError.kind === "conflict" || saveError.kind === "destination" ? (
                         <Button
                           size="sm"
@@ -1641,9 +1685,16 @@ export function OrderFolderTemplatePage() {
             ) : null}
 
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-muted">
-                Saving requires multi-factor verification and applies to new and updated orders.
-              </p>
+              <div className="flex min-w-0 flex-col gap-1">
+                <p className="text-xs text-muted">
+                  Saving requires multi-factor verification and applies to new and updated orders.
+                </p>
+                {saveBlockedByStaleConnections ? (
+                  <p id="order-folders-save-blocked-reason" className="text-xs font-medium text-ink">
+                    Reload the connections before saving.
+                  </p>
+                ) : null}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="secondary"
@@ -1655,7 +1706,17 @@ export function OrderFolderTemplatePage() {
                 >
                   Discard changes
                 </Button>
-                <Button loading={saving} onClick={() => void handleSave()}>
+                <Button
+                  loading={saving}
+                  aria-disabled={saveBlockedByStaleConnections || undefined}
+                  aria-describedby={
+                    saveBlockedByStaleConnections
+                      ? "order-folders-save-blocked-reason"
+                      : undefined
+                  }
+                  className={saveBlockedByStaleConnections ? "opacity-60" : undefined}
+                  onClick={() => void handleSave()}
+                >
                   Save changes
                 </Button>
               </div>
