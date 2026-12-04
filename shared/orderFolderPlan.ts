@@ -1,0 +1,358 @@
+/**
+ * Increment 11 (D1/D2): the folders an order should have in Microsoft 365, computed from its PINNED workflow.
+ * Pure (no I/O). The Orders port `getOrderFolderPlanSource` builds the unresolved source with
+ * `folderPlanSourceOf(definition)`; the storage side resolves it with values it owns (references, frozen root).
+ *
+ * - Phases = the workflow's phases (explicit for format 3, derived for formats 1 and 2 by `deriveStages`).
+ * - Phase folder per kind: format 3 = the phase's Document / Audio folder template (stage tokens, may be
+ *   several segments); formats 1 and 2 = one literal segment, the phase label (legacy phase label, else the
+ *   status staff label), made safe exactly like today's `{phase}` value.
+ * - Route A (`order_files`): the workflow template (else the default) with `{phase}` replaced by every segment of
+ *   the phase folder; slot templates with `{slot}` = slot key. Route B (managed file sync, format 3 only):
+ *   the phase folders below the frozen [customer, order] root, for each destination selected in the phase.
+ * - A segment that depends on the file (`{slot}` outside slot templates, `{yyyy}`, `{mm}`) and everything after it
+ *   is not pre-created. At most 8 segments per path and 80 folders per destination; an invalid or over-limit
+ *   entry is dropped and counted in `skippedInvalid`, never thrown.
+ */
+import {
+  DEFAULT_ORDER_FILE_FOLDER_TEMPLATE,
+  isResolvedOrderFileFolder,
+  safeOrderFileFolderValue,
+} from "./orderFileFolder.js";
+import { DEFAULT_STAGE_FOLDERS, STAGE_FILE_SYNC_ROLES } from "./orderStageFileSync.js";
+import { deriveStages } from "./workflowStages.js";
+
+export const ORDER_FOLDER_KINDS = ["documents", "audio"] as const;
+export type OrderFolderKind = (typeof ORDER_FOLDER_KINDS)[number];
+/** At most this many folders per order and destination. */
+export const ORDER_FOLDER_PLAN_MAX = 80;
+/** At most this many segments in any path (the same rule as `shared/orderFileFolder.ts`). */
+export const ORDER_FOLDER_SEGMENTS_MAX = 8;
+
+/** One phase of the pinned workflow, unresolved. */
+export interface OrderFolderPlanPhase {
+  key: string;
+  /** Staff label (formats 1/2: legacy phase label, else the status staff label). */
+  label: string;
+  statusKeys: string[];
+  /**
+   * Phase folder templates per kind. `literal: true` (formats 1/2): the single segment is the label, used
+   * verbatim after `safeOrderFileFolderValue` (no tokens). `literal: false` (format 3): the stage template,
+   * split on "/", with order and stage tokens.
+   */
+  literal: boolean;
+  folders: Record<OrderFolderKind, string>;
+  /** Format 3: connection public ids selected in this phase (any role), de-duplicated; [] = "Do not transfer". */
+  fileSync: string[];
+}
+
+/** One upload slot with its own storage folder template (route A). */
+export interface OrderFolderPlanSlot {
+  statusKey: string;
+  slotKey: string;
+  kind: OrderFolderKind;
+  template: string;
+}
+
+/** Unresolved folder plan source for one pinned workflow version. */
+export interface OrderFolderPlanSource {
+  format: 1 | 2 | 3;
+  /** Route A template: `definition.storageFolder ?? DEFAULT_ORDER_FILE_FOLDER_TEMPLATE`. */
+  template: string;
+  phases: OrderFolderPlanPhase[];
+  slots: OrderFolderPlanSlot[];
+}
+
+/** Values supplied by the storage side. `phase_key` is taken from each phase. */
+export interface OrderFolderPlanValues {
+  customer_ref: string;
+  order_ref: string;
+  order_name: string;
+  /** Frozen managed order root (route B; also usable in format-3 phase folders on route A). */
+  customer_folder: string;
+  order_number: string;
+  /** File values: only `phaseFolderFor` uses them (copy time). Absent ⇒ the plan stops before that segment. */
+  slot?: string;
+  yyyy?: string;
+  mm?: string;
+}
+
+export interface OrderFolderPlan {
+  /** Route A: full paths (from the library root) for every active `order_files` destination. */
+  orderFiles: string[][];
+  /** Route A entries dropped because they were invalid or over the limit. */
+  orderFilesSkippedInvalid: number;
+  /** Route B: per selected destination, paths RELATIVE to the frozen [customer_folder, order_number] root. */
+  managed: { connectionPublicId: string; paths: string[][]; skippedInvalid: number }[];
+  /** Total entries dropped (route A + every managed destination). */
+  skippedInvalid: number;
+}
+
+/** The definition shape the plan reads (stored or compiled runtime definitions, and designer drafts). */
+export interface FolderPlanDefinition {
+  storageFolder?: string | undefined;
+  states: readonly {
+    key: string;
+    label: string;
+    customerLabel: string;
+    kind: string;
+    phase?: string | undefined;
+    requirements?: { uploads?: readonly { key: string; kind: string; storageFolder?: string | undefined }[] } | undefined;
+  }[];
+  phases?: readonly { key: string; label: string }[] | undefined;
+  stages?:
+    | readonly {
+        key: string;
+        staffLabel: string;
+        statusKeys: readonly string[];
+        folders?: { documents?: string | undefined; audio?: string | undefined } | undefined;
+        fileSync?: Partial<Record<(typeof STAGE_FILE_SYNC_ROLES)[number], string | null>> | undefined;
+      }[]
+    | undefined;
+}
+
+const TOKEN = /\{([a-z_]+)\}/gu;
+const FILE_TOKENS = /\{(?:slot|yyyy|mm)\}/u;
+const DATE_TOKENS = /\{(?:yyyy|mm)\}/u;
+
+/** Builds the unresolved source (pure). Format detection matches `workflowFormatOf`. */
+export function folderPlanSourceOf(definition: FolderPlanDefinition): OrderFolderPlanSource {
+  const format: 1 | 2 | 3 = definition.stages?.length ? 3 : definition.phases?.length || definition.states.some((s) => s.requirements) ? 2 : 1;
+  const template = definition.storageFolder?.trim() || DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
+  let phases: OrderFolderPlanPhase[];
+  if (format === 3) {
+    phases = definition.stages!.map((stage) => ({
+      key: stage.key,
+      label: stage.staffLabel,
+      statusKeys: [...stage.statusKeys],
+      literal: false,
+      folders: { documents: stage.folders?.documents ?? DEFAULT_STAGE_FOLDERS.documents, audio: stage.folders?.audio ?? DEFAULT_STAGE_FOLDERS.audio },
+      fileSync: [...new Set(STAGE_FILE_SYNC_ROLES.flatMap((role) => (stage.fileSync?.[role] ? [stage.fileSync[role]!] : [])))],
+    }));
+  } else {
+    phases = deriveStages(definition).map((stage) => ({
+      key: stage.key,
+      label: stage.staffLabel,
+      statusKeys: [...stage.statusKeys],
+      literal: true,
+      folders: { documents: stage.staffLabel, audio: stage.staffLabel },
+      fileSync: [],
+    }));
+  }
+  const slots: OrderFolderPlanSlot[] = [];
+  for (const state of definition.states)
+    for (const slot of state.requirements?.uploads ?? [])
+      if (slot.storageFolder?.trim()) slots.push({ statusKey: state.key, slotKey: slot.key, kind: slot.kind === "audio" ? "audio" : "documents", template: slot.storageFolder.trim() });
+  return { format, template, phases, slots };
+}
+
+/** The phase owning a file: by `stageKey` when it names a phase, else the first phase listing `statusKey`. */
+export function phaseOf(source: OrderFolderPlanSource, input: { stageKey?: string | null; statusKey?: string | null }): OrderFolderPlanPhase | null {
+  const byStage = input.stageKey ? source.phases.find((phase) => phase.key === input.stageKey) : undefined;
+  if (byStage) return byStage;
+  return input.statusKey ? (source.phases.find((phase) => phase.statusKeys.includes(input.statusKey!)) ?? null) : null;
+}
+
+/** File kind from a content type: audio/video → audio, else documents. */
+export function folderKindOf(contentType: string): OrderFolderKind {
+  return /^(?:audio|video)\//u.test(contentType) ? "audio" : "documents";
+}
+
+/** Unresolved phase folder segments (for designer hints): format 3 = the template split on "/"; 1/2 = [label]. */
+export function phaseFolderTemplateOf(source: OrderFolderPlanSource, stageKey: string, kind: OrderFolderKind): string[] | null {
+  const phase = source.phases.find((candidate) => candidate.key === stageKey);
+  if (!phase) return null;
+  return phase.literal ? [phase.label] : phase.folders[kind].split("/");
+}
+
+/** Number of segments the route A template has once `{phase}` is replaced by the longest phase folder. */
+export function routeASegmentCount(source: OrderFolderPlanSource): { segments: number; phaseKey: string | null } {
+  const base = source.template.split("/");
+  if (!source.template.includes("{phase}")) return { segments: base.length, phaseKey: null };
+  let worst = { segments: base.length, phaseKey: null as string | null };
+  for (const phase of source.phases)
+    for (const kind of ORDER_FOLDER_KINDS) {
+      const length = phase.literal ? 1 : phase.folders[kind].split("/").length;
+      const segments = base.length - 1 + length;
+      if (segments > worst.segments) worst = { segments, phaseKey: phase.key };
+    }
+  return worst;
+}
+
+type Resolved = { segments: string[]; truncated: boolean } | null;
+
+function tokenValue(token: string, values: OrderFolderPlanValues, phase: OrderFolderPlanPhase | null): string | undefined {
+  switch (token) {
+    case "customer_ref":
+    case "order_ref":
+    case "order_name":
+      return safeOrderFileFolderValue(values[token]);
+    case "customer_folder":
+    case "order_number":
+      return safeOrderFileFolderValue(values[token], 80);
+    case "phase":
+    case "phase_key":
+      return phase ? safeOrderFileFolderValue(phase.key) : undefined;
+    case "slot":
+    case "yyyy":
+    case "mm":
+      return values[token] === undefined ? undefined : safeOrderFileFolderValue(values[token]);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Expands template segments left to right. Stops (truncated) at the first segment that needs a value the caller
+ * did not supply (`{slot}`/`{yyyy}`/`{mm}`); returns null for an unknown token or an unsafe result.
+ */
+function expandSegments(parts: readonly string[], values: OrderFolderPlanValues, phase: OrderFolderPlanPhase | null, allowed: ReadonlySet<string>): Resolved {
+  const out: string[] = [];
+  for (const part of parts) {
+    let missing = false;
+    let unknown = false;
+    const segment = part.replace(TOKEN, (match, token: string) => {
+      if (!allowed.has(token)) {
+        unknown = true;
+        return match;
+      }
+      const value = tokenValue(token, values, phase);
+      if (value === undefined) missing = true;
+      return value ?? "";
+    });
+    if (unknown) return null;
+    if (missing) return { segments: out, truncated: true };
+    out.push(segment);
+  }
+  return { segments: out, truncated: false };
+}
+
+const ORDER_TOKENS = new Set(["customer_ref", "order_ref", "order_name", "phase", "slot", "yyyy", "mm"]);
+const STAGE_TOKENS = new Set([...ORDER_TOKENS, "phase_key", "order_number", "customer_folder"]);
+
+/** Resolved phase folder segments for one phase and kind (may be truncated before a file token). */
+function phaseFolder(phase: OrderFolderPlanPhase, kind: OrderFolderKind, values: OrderFolderPlanValues): Resolved {
+  if (phase.literal) return { segments: [safeOrderFileFolderValue(phase.label)], truncated: false };
+  return expandSegments(phase.folders[kind].split("/"), values, phase, STAGE_TOKENS);
+}
+
+/**
+ * Route A path for one template with `{phase}` replaced by `phaseSegments` (already safe). A segment holding
+ * `{phase}` with other text joins the first / last phase segment to that text. Null when invalid.
+ */
+function routeAPath(template: string, values: OrderFolderPlanValues, phase: OrderFolderPlanPhase | null, phaseResolved: Resolved): Resolved {
+  const out: string[] = [];
+  for (const part of template.split("/")) {
+    if (part.includes("{phase}")) {
+      if (!phaseResolved) return null;
+      const [before, ...rest] = part.split("{phase}");
+      const after = rest.join("{phase}");
+      if (rest.length > 1) return null; // `{phase}` twice in one segment is not supported for several segments
+      const head = expandSegments([before ?? ""], values, phase, ORDER_TOKENS);
+      const tail = expandSegments([after], values, phase, ORDER_TOKENS);
+      if (!head || !tail) return null;
+      if (head.truncated) return { segments: out, truncated: true };
+      const segs = [...phaseResolved.segments];
+      if (segs.length === 0) return { segments: out, truncated: true };
+      segs[0] = head.segments[0] + segs[0]!;
+      if (phaseResolved.truncated || tail.truncated) {
+        // Only the complete phase segments are known; a partly known last segment is not created.
+        if (after && !phaseResolved.truncated) return { segments: [...out, ...segs.slice(0, -1)], truncated: true };
+        return { segments: [...out, ...(after ? segs.slice(0, -1) : segs)], truncated: true };
+      }
+      segs[segs.length - 1] = segs[segs.length - 1]! + tail.segments[0];
+      out.push(...segs);
+      continue;
+    }
+    const expanded = expandSegments([part], values, phase, ORDER_TOKENS);
+    if (!expanded) return null;
+    if (expanded.truncated) return { segments: out, truncated: true };
+    out.push(...expanded.segments);
+  }
+  return { segments: out, truncated: false };
+}
+
+/**
+ * D2: the phase folder segments for a file at copy time (`{phase}` in route A). Null when the file's status and
+ * stage belong to no phase (the caller keeps the literal `unphased`) or when the folder cannot be resolved.
+ */
+export function phaseFolderFor(
+  source: OrderFolderPlanSource,
+  input: { stageKey?: string | null; statusKey?: string | null; kind: OrderFolderKind },
+  values: OrderFolderPlanValues,
+): string[] | null {
+  const phase = phaseOf(source, input);
+  if (!phase) return null;
+  const resolved = phaseFolder(phase, input.kind, values);
+  if (!resolved || resolved.truncated || resolved.segments.length === 0) return null;
+  return isResolvedOrderFileFolder(resolved.segments) ? resolved.segments : null;
+}
+
+/** D1: resolves the whole plan. Never throws for one bad entry. */
+export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: OrderFolderPlanValues): OrderFolderPlan {
+  // Plan values never include file values: those segments are not pre-created.
+  const base: OrderFolderPlanValues = { customer_ref: values.customer_ref, order_ref: values.order_ref, order_name: values.order_name, customer_folder: values.customer_folder, order_number: values.order_number };
+  type Bucket = { paths: string[][]; keys: Set<string>; skipped: number };
+  const routeA: Bucket = { paths: [], keys: new Set(), skipped: 0 };
+  const orderFiles = routeA.paths;
+  const add = (bucket: Bucket, resolved: Resolved, check: (segments: string[]) => boolean) => {
+    if (!resolved) return void (bucket.skipped += 1);
+    if (resolved.segments.length === 0) return; // nothing file-independent to create
+    if (!check(resolved.segments)) return void (bucket.skipped += 1);
+    const key = JSON.stringify(resolved.segments);
+    if (bucket.keys.has(key)) return;
+    if (bucket.paths.length >= ORDER_FOLDER_PLAN_MAX) return void (bucket.skipped += 1);
+    bucket.keys.add(key);
+    bucket.paths.push(resolved.segments);
+  };
+  const validFull = (segments: string[]) => segments.length <= ORDER_FOLDER_SEGMENTS_MAX && isResolvedOrderFileFolder(segments);
+
+  const template = source.template;
+  if (!template.includes("{phase}")) add(routeA, routeAPath(template, base, null, null), validFull);
+  else
+    for (const phase of source.phases)
+      for (const kind of ORDER_FOLDER_KINDS) {
+        const folder = safely(() => phaseFolder(phase, kind, base));
+        add(routeA, folder === undefined ? null : safely(() => routeAPath(template, base, phase, folder)) ?? null, validFull);
+      }
+  for (const slot of source.slots) {
+    const phase = phaseOf(source, { statusKey: slot.statusKey });
+    const slotValues = { ...base, slot: slot.slotKey };
+    const folder = phase ? safely(() => phaseFolder(phase, slot.kind, slotValues)) : { segments: [safeOrderFileFolderValue("unphased")], truncated: false };
+    const resolved = slot.template.includes("{phase}") && folder === undefined ? null : safely(() => routeAPath(slot.template, slotValues, phase, folder ?? null));
+    add(routeA, resolved ?? null, validFull);
+  }
+
+  const managed: OrderFolderPlan["managed"] = [];
+  if (source.format === 3) {
+    const byConnection = new Map<string, Bucket>();
+    const root = [safeOrderFileFolderValue(base.customer_folder, 80), safeOrderFileFolderValue(base.order_number, 80)];
+    for (const phase of source.phases) {
+      if (phase.fileSync.length === 0) continue;
+      for (const kind of ORDER_FOLDER_KINDS) {
+        const folder = safely(() => phaseFolder(phase, kind, base));
+        for (const connectionPublicId of phase.fileSync) {
+          let entry = byConnection.get(connectionPublicId);
+          if (!entry) byConnection.set(connectionPublicId, (entry = { paths: [], keys: new Set(), skipped: 0 }));
+          add(entry, folder ?? null, (segments) => validFull([...root, ...segments]));
+        }
+      }
+    }
+    for (const [connectionPublicId, entry] of byConnection) managed.push({ connectionPublicId, paths: entry.paths, skippedInvalid: entry.skipped });
+  }
+  const skippedInvalid = routeA.skipped + managed.reduce((sum, entry) => sum + entry.skippedInvalid, 0);
+  return { orderFiles, orderFilesSkippedInvalid: routeA.skipped, managed, skippedInvalid };
+}
+
+function safely<T>(run: () => T): T | undefined {
+  try {
+    return run();
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when a template segment depends on the file (not pre-created). Exported for hints and tests. */
+export function isFileDependentSegment(segment: string, inSlotTemplate = false): boolean {
+  return inSlotTemplate ? DATE_TOKENS.test(segment) : FILE_TOKENS.test(segment);
+}

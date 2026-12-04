@@ -65,6 +65,36 @@ export function resolveOrderFileFolder(template: string, values: Record<OrderFil
   return segments;
 }
 
+/**
+ * Increment 11 (D2): like `resolveOrderFileFolder`, but `{phase}` expands to several already resolved segments
+ * (format-3 phase folders). A segment that is exactly `{phase}` becomes all of them; text around an embedded
+ * `{phase}` joins the first and last phase segment. Each phase segment must already be a valid segment.
+ */
+export function resolveOrderFileFolderWithPhase(
+  template: string,
+  values: Record<Exclude<OrderFileFolderToken, "phase">, string>,
+  phaseSegments: readonly string[],
+): string[] {
+  if (!isOrderFileFolderTemplate(template)) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
+  if (phaseSegments.length === 0 || !isResolvedOrderFileFolder([...phaseSegments])) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
+  const fill = (text: string) => text.replace(tokenPattern, (_match, token: Exclude<OrderFileFolderToken, "phase">) => safeOrderFileFolderValue(values[token]));
+  const segments: string[] = [];
+  for (const part of template.split("/")) {
+    const pieces = part.split("{phase}");
+    if (pieces.length === 1) {
+      segments.push(fill(part));
+      continue;
+    }
+    if (pieces.length > 2) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
+    const expanded = [...phaseSegments];
+    expanded[0] = fill(pieces[0]!) + expanded[0]!;
+    expanded[expanded.length - 1] = expanded[expanded.length - 1]! + fill(pieces[1]!);
+    segments.push(...expanded);
+  }
+  if (!validSegments(segments)) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
+  return segments;
+}
+
 /** Checks an already resolved path from a persisted copy intent. */
 export function isResolvedOrderFileFolder(segments: string[]): boolean {
   return !segments.some((segment) => segment.includes("/") || segment !== segment.normalize("NFC")) && validSegments(segments);

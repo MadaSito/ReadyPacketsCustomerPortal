@@ -10,7 +10,8 @@
 import { z } from "zod";
 import { orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
 import { deriveStages, MAX_STAGES, validateStages, workflowStagesSchema } from "../../../shared/workflowStages.js";
-import { isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
+import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
+import { ORDER_FOLDER_SEGMENTS_MAX } from "../../../shared/orderFolderPlan.js";
 import {
   ACK_BODY_MAX,
   ACK_SOURCES,
@@ -348,6 +349,29 @@ function validateRules(definition: WorkflowDraftDefinition, stateIndex: Map<stri
   validateGates(definition, stateIndex, error);
   if (definition.storageFolder?.trim() && !isOrderFileFolderTemplate(definition.storageFolder.trim()))
     error("WORKFLOW_FOLDER_INVALID", "storageFolder", `Default storage folder: ${FOLDER_RULE}`);
+  else validateRouteADepth(definition, error);
+}
+
+/**
+ * Increment 11 (D1): for a format-3 workflow, the default storage folder with `{phase}` replaced by the longest
+ * phase Document or Audio folder must stay within 8 parts (otherwise order folders cannot be created there).
+ */
+function validateRouteADepth(definition: WorkflowDraftDefinition, error: Report): void {
+  if (!definition.stages?.length) return;
+  const parsed = workflowStagesSchema.safeParse(definition.stages);
+  if (!parsed.success) return; // shape errors are reported by validateDraftStages
+  const template = definition.storageFolder?.trim() || DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
+  if (!template.includes("{phase}")) return;
+  const base = template.split("/").length - 1;
+  for (const stage of parsed.data)
+    for (const [kind, folder] of [["Document", stage.folders.documents], ["Audio", stage.folders.audio]] as const) {
+      const parts = base + folder.split("/").length;
+      if (parts > ORDER_FOLDER_SEGMENTS_MAX) {
+        const name = stage.staffLabel.trim() || stage.key;
+        error("WORKFLOW_FOLDER_INVALID", "storageFolder", `Default storage folder: with the ${kind} folder of phase “${name}” in place of {phase}, the path has ${parts} parts; use at most ${ORDER_FOLDER_SEGMENTS_MAX}. Shorten the default storage folder or that phase folder.`);
+        return;
+      }
+    }
 }
 
 const FOLDER_RULE =
