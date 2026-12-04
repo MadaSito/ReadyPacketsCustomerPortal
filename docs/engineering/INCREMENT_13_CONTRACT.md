@@ -142,6 +142,16 @@ These replace the earlier text wherever they differ, including A1's third point.
 - **`{order_ref}` untruncated.** If the order reference does not survive sanitising unchanged (it would be truncated or altered), the base is `missing`.
 - **Concurrency bound.** The two-jobs-at-once bound is per worker process. The supported deployments run one worker process (`readypackets-worker.service`, one worker container); UPGRADE.md and the admin guide say so where the run is described. The pending count used for back-pressure includes delayed and retrying work (those rows stay `pending`).
 
+### A4 — implementation rulings (lead, 2026-12-04)
+
+- **Rate limits.** `orderFolderTemplate.save` and `orderFolders.bulkCancel` use the `api` category, as the existing storage admin mutations do; `bulkStart` uses `expensive`.
+- **Orders ports.** `listOrderIdsForFolders({ afterId, throughId?, limit, scope })` (`throughId` inclusive) and `countOrderIdsForFolders(tx)` → `{ open, all, upperOrderId }`.
+- **Migration.** Three statements: two `CREATE TABLE` and one additive index on `storage_order_folder_sets` for the pending check (`LIMIT 31`). Run columns include `upper_order_id` and `next_order_run_at`.
+- **Watchdog.** A job `storage.check_order_folder_bulk` (no provider call, no names) marks a run `failed` when its job was lost or exhausted, and applies the 6-hour stall limit. `bulkStatus` stays read-only.
+- **Comparators.** Existing route A and B workflow paths keep the increment 11 comparison, de-duplication, 80-level budget and hash serialisation exactly. `orderFolderNameKey` applies to template-added paths, to everything on an extra destination, and when a template path is compared with a workflow path (the template path is dropped as the duplicate).
+- **Extra destinations and slot templates.** On an extra destination every route A path must lie under the workflow's resolved order folder; any other path (for example an order-less slot template) is filtered and counted.
+- **Provider refusal for length.** Reason code `PROVIDER_PATH_TOO_LONG`, terminal, not retried.
+
 ## Upgrade behaviour
 
 Nothing changes on upgrade: no template row means an empty template, no extra destinations and identical plan hashes, so no folder job is staged because of the upgrade.
