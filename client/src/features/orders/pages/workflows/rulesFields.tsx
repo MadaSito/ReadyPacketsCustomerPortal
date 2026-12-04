@@ -15,7 +15,10 @@ import {
 } from "./model";
 
 const TOKEN_LIST = ORDER_FILE_FOLDER_TOKENS.map((token) => `{${token}}`).join(", ");
-const FOLDER_HINT = `Folder path inside the storage location, with / between folders. You can use ${TOKEN_LIST}.`;
+/** Increment 11: `{phase}` is the phase's folder (format 3: the phase's Document or Audio folder; formats 1/2: the phase name). */
+export const PHASE_FOLDER_HINT =
+  "{phase} becomes the phase's folder: for workflows whose phases have their own folders, the phase's Document or Audio folder; otherwise the phase name. Missing folders are created when an order is saved.";
+const FOLDER_HINT = `Folder path inside the storage location, with / between folders. You can use ${TOKEN_LIST}. ${PHASE_FOLDER_HINT}`;
 
 /** Live example of where files land (synthetic values). Announced politely as the template changes. */
 function FolderExample({ templates, phase, slot }: { templates: (string | undefined)[]; phase?: string; slot?: string }) {

@@ -31,6 +31,7 @@ describe("phase file sync slot", () => {
     fireEvent.change(original, { target: { value: target } });
     expect(onChange).toHaveBeenCalledWith({ folders: DEFAULT_STAGE_FOLDERS, fileSync: { ...DEFAULT_STAGE_FILE_SYNC, originals: target } });
     expect(screen.getByText(/Staff-only files and audio awaiting conversion go only to Originals/)).toBeTruthy();
+    expect(screen.getByText(/created for each order as soon as the order is saved, if they do not exist yet\. They are never deleted\./)).toBeTruthy();
   });
   it("shows a saved unavailable option without auto-selecting another resource and respects read-only", async () => {
     const unavailable = "01JD0000000000000000000089";
