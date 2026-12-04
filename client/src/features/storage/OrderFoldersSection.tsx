@@ -61,6 +61,47 @@ function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 }
 
+/** Pending with no attempt recorded yet (for example an order saved before this feature). */
+export const NOT_CREATED_LABEL = "Not created yet";
+export function notCreatedText(canManage: boolean): string {
+  return canManage
+    ? "Not created yet. Choose Create folders now, or they are created the next time this order changes."
+    : "Not created yet. They are created the next time this order changes.";
+}
+const neverAttempted = (row: Pick<OrderFolderSetView, "state" | "updatedAt">) => row.state === "pending" && !row.updatedAt;
+
+/** Final line after a requested run ends: counts per state, in the badge words. */
+export function finishedResultText(items: readonly Pick<OrderFolderSetView, "state">[]): string {
+  const count = (state: OrderFolderState) => items.filter((item) => item.state === state).length;
+  const parts = [
+    count("created") ? `${plural(count("created"), "destination", "destinations")} ready` : "",
+    count("failed") ? `${plural(count("failed"), "destination", "destinations")} could not create` : "",
+    count("blocked") ? `${plural(count("blocked"), "destination is", "destinations are")} blocked` : "",
+  ].filter(Boolean);
+  return `Folder creation finished: ${parts.join(", ") || "nothing changed"}.`;
+}
+
+/** Automatic refresh window (ms) after Create folders now, a manual reload, or a recent update. */
+export const FOLDER_POLL_WINDOW_MS = 120_000;
+export const FOLDER_POLL_INTERVAL_MS = 5_000;
+
+/**
+ * Pure polling decision: never after a read error; only while a row is pending and either the user started a run
+ * within the window or a pending row was updated within the window. Rows never attempted do not poll by themselves.
+ */
+export function folderPollInterval(
+  query: { status: string; items: readonly Pick<OrderFolderSetView, "state" | "updatedAt">[] | undefined },
+  watchUntil: number | null,
+  now: number = Date.now(),
+): number | false {
+  if (query.status === "error") return false;
+  const pending = (query.items ?? []).filter((item) => item.state === "pending");
+  if (!pending.length) return false;
+  if (watchUntil !== null && now < watchUntil) return FOLDER_POLL_INTERVAL_MS;
+  const recent = pending.some((item) => item.updatedAt && now - Date.parse(item.updatedAt) < FOLDER_POLL_WINDOW_MS);
+  return recent ? FOLDER_POLL_INTERVAL_MS : false;
+}
+
 export function ensureResultText(result: { queued: boolean; destinations: number }): string {
   return result.queued
     ? `Folder creation started for ${plural(result.destinations, "destination", "destinations")}. This list updates when it finishes.`
@@ -148,7 +189,7 @@ export function OrderFoldersPanel({ items, loading, loadError, onRetryLoad, canM
       ) : (
         <ul aria-label="Microsoft 365 destinations" className="flex min-w-0 flex-col gap-2">
           {rows.map((row) => (
-            <FolderRow key={`${row.connectionPublicId}-${row.route}`} row={row} />
+            <FolderRow canManage={canManage} key={`${row.connectionPublicId}-${row.route}`} row={row} />
           ))}
         </ul>
       )}
@@ -156,9 +197,10 @@ export function OrderFoldersPanel({ items, loading, loadError, onRetryLoad, canM
   );
 }
 
-function FolderRow({ row }: { row: OrderFolderSetView }) {
-  const meta = STATE_META[row.state] ?? STATE_META.pending;
-  const reason = folderReasonText(row);
+function FolderRow({ row, canManage }: { row: OrderFolderSetView; canManage: boolean }) {
+  const fresh = neverAttempted(row);
+  const meta = fresh ? { ...STATE_META.pending, label: NOT_CREATED_LABEL } : (STATE_META[row.state] ?? STATE_META.pending);
+  const reason = fresh ? notCreatedText(canManage) : folderReasonText(row);
   const kind = Object.hasOwn(KIND_LABELS, row.kind) ? KIND_LABELS[row.kind] : null;
   return (
     <li className="min-w-0 rounded-[var(--radius-control)] border border-line bg-surface-soft p-3 rp-forced-border" data-rp-order-folder-row={row.state}>
@@ -192,18 +234,24 @@ function FolderRow({ row }: { row: OrderFolderSetView }) {
   );
 }
 
-/** Connected section for the console order file sync tab. Polls while a destination is still waiting. */
+/**
+ * Connected section for the console order file sync tab. Refreshes automatically only within a short window after
+ * Create folders now (or a manual reload, or a recent update), never after a read error.
+ */
 export function OrderFoldersSection({ orderId, canManage }: { orderId: string; canManage: boolean }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Set while a requested run is being followed: the started line is replaced by the final state when no row is pending. */
+  const [watching, setWatching] = useState<{ until: number; text: string } | null>(null);
   const query = useQuery(
     trpc.storage.orderFolders.forOrder.queryOptions(
       { orderPublicId: orderId },
       {
         staleTime: 15_000,
-        refetchInterval: (current) => (current.state.data?.items.some((item) => item.state === "pending") ? 5_000 : false),
+        refetchInterval: (current) =>
+          folderPollInterval({ status: current.state.status, items: current.state.data?.items }, watching?.until ?? null),
       },
     ),
   );
@@ -212,25 +260,34 @@ export function OrderFoldersSection({ orderId, canManage }: { orderId: string; c
   async function handleEnsure() {
     setError(null);
     setResult(null);
+    setWatching(null);
     try {
       const outcome = await ensure.mutateAsync({ orderPublicId: orderId });
-      setResult(ensureResultText(outcome));
+      // Read the list first so the started line is never judged against the rows from before the request.
       await queryClient.invalidateQueries({ queryKey: trpc.storage.orderFolders.forOrder.queryKey({ orderPublicId: orderId }) });
+      if (outcome.queued) setWatching({ until: Date.now() + FOLDER_POLL_WINDOW_MS, text: ensureResultText(outcome) });
+      else setResult(ensureResultText(outcome));
     } catch (err) {
       setError(errorMessage(err));
     }
   }
 
+  const items = query.data?.items;
+  const shown = watching ? (items?.some((item) => item.state === "pending") ? watching.text : finishedResultText(items ?? [])) : result;
+
   return (
     <OrderFoldersPanel
-      items={query.data?.items}
+      items={items}
       loading={query.isPending}
       loadError={query.isError ? errorMessage(query.error) : null}
-      onRetryLoad={() => void query.refetch()}
+      onRetryLoad={() => {
+        if (watching) setWatching({ ...watching, until: Date.now() + FOLDER_POLL_WINDOW_MS });
+        void query.refetch();
+      }}
       canManage={canManage}
       onEnsure={() => void handleEnsure()}
       ensuring={ensure.isPending}
-      ensureResult={result}
+      ensureResult={shown}
       ensureError={error}
     />
   );

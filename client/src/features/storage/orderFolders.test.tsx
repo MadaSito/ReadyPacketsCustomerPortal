@@ -11,6 +11,11 @@ import {
   CREATE_FOLDERS_LABEL,
   FOLDER_REASON_FALLBACK,
   FOLDER_REASON_TEXT,
+  FOLDER_POLL_INTERVAL_MS,
+  FOLDER_POLL_WINDOW_MS,
+  finishedResultText,
+  folderPollInterval,
+  notCreatedText,
   OrderFoldersPanel,
   OrderFoldersSection,
   ensureResultText,
@@ -37,9 +42,10 @@ const row = (overrides: Partial<OrderFolderSetView>): OrderFolderSetView => ({
 
 const ALL_STATES: OrderFolderSetView[] = [
   row({}),
-  row({ connectionPublicId: "01JD0000000000000000000022", name: "Zeus Greene OneDrive", kind: "onedrive", route: "phase_files", state: "pending", folderCount: 4, updatedAt: null }),
+  row({ connectionPublicId: "01JD0000000000000000000022", name: "Zeus Greene OneDrive", kind: "onedrive", route: "phase_files", state: "pending", reasonCode: "PROVIDER_RETRY", folderCount: 4, updatedAt: at }),
   row({ connectionPublicId: "01JD0000000000000000000023", name: "Originals", route: "phase_files", state: "failed", reasonCode: "PROVIDER_FAILED", folderCount: 0, skippedInvalid: 2 }),
   row({ connectionPublicId: "01JD0000000000000000000024", name: "Intake delivery", route: "phase_files", state: "blocked", reasonCode: "DESTINATION_INACTIVE", folderCount: 0 }),
+  row({ connectionPublicId: "01JD0000000000000000000025", name: "Existing order library", state: "pending", folderCount: 3, updatedAt: null }),
 ];
 
 function renderPanel(props: Partial<OrderFoldersPanelProps> = {}, theme: "light" | "dark" = "light") {
@@ -60,8 +66,8 @@ describe("increment 11 D4: Folders in Microsoft 365 (panel)", () => {
   it("one row per destination with name, route in plain words, state as text, folder count, reason and last update", () => {
     renderPanel();
     const rows = within(within(section()).getByRole("list", { name: "Microsoft 365 destinations" })).getAllByRole("listitem");
-    expect(rows).toHaveLength(4);
-    const [created, pending, failed, blocked] = rows as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+    expect(rows).toHaveLength(5);
+    const [created, pending, failed, blocked, fresh] = rows as [HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
     expect(within(created).getByText("Ice Queen SharePoint library")).toBeInTheDocument();
     expect(within(created).getByText("SharePoint")).toBeInTheDocument();
     expect(within(created).getByText("Folders ready")).toBeInTheDocument();
@@ -73,7 +79,12 @@ describe("increment 11 D4: Folders in Microsoft 365 (panel)", () => {
     expect(within(pending).getByText("Waiting to create")).toBeInTheDocument();
     expect(within(pending).getByText("OneDrive for Business")).toBeInTheDocument();
     expect(within(pending).getByText(/^Phase file sync:/)).toBeInTheDocument();
-    expect(within(pending).getByText("Not yet")).toBeInTheDocument();
+    expect(within(pending).getByText(FOLDER_REASON_TEXT.PROVIDER_RETRY!)).toBeInTheDocument();
+    // Pending with no attempt yet (an order saved before this feature): plain words, not "Waiting to create".
+    expect(within(fresh).getByText("Not created yet")).toBeInTheDocument();
+    expect(within(fresh).queryByText("Waiting to create")).toBeNull();
+    expect(within(fresh).getByText(notCreatedText(true))).toBeInTheDocument();
+    expect(within(fresh).getByText("Not yet")).toBeInTheDocument();
 
     expect(within(failed).getByText("Could not create")).toBeInTheDocument();
     expect(within(failed).getByText(FOLDER_REASON_TEXT.PROVIDER_FAILED!)).toBeInTheDocument();
@@ -149,6 +160,35 @@ describe("increment 11 D4: Folders in Microsoft 365 (panel)", () => {
     expect(again).toHaveAccessibleDescription("Too many requests. Please wait a moment and try again.");
   });
 
+  it("read-only users get the not-created line without the button hint", () => {
+    renderPanel({ canManage: false, items: [ALL_STATES[4]!] });
+    expect(within(section()).getByText(notCreatedText(false))).toBeInTheDocument();
+    expect(notCreatedText(false)).not.toMatch(/Create folders now/);
+  });
+
+  it("polling: bounded window, never for untouched or stale pending rows, never after a read error", () => {
+    const now = Date.parse(at);
+    const fresh = [{ state: "pending" as const, updatedAt: null }];
+    const recent = [{ state: "pending" as const, updatedAt: new Date(now - 30_000).toISOString() }];
+    const stale = [{ state: "pending" as const, updatedAt: new Date(now - FOLDER_POLL_WINDOW_MS - 1).toISOString() }];
+    const done = [{ state: "failed" as const, updatedAt: at }];
+    expect(folderPollInterval({ status: "success", items: fresh }, null, now)).toBe(false);
+    expect(folderPollInterval({ status: "success", items: stale }, null, now)).toBe(false);
+    expect(folderPollInterval({ status: "success", items: recent }, null, now)).toBe(FOLDER_POLL_INTERVAL_MS);
+    expect(folderPollInterval({ status: "success", items: fresh }, now + 1_000, now)).toBe(FOLDER_POLL_INTERVAL_MS);
+    expect(folderPollInterval({ status: "success", items: fresh }, now - 1, now)).toBe(false);
+    expect(folderPollInterval({ status: "success", items: done }, now + 60_000, now)).toBe(false);
+    expect(folderPollInterval({ status: "error", items: recent }, now + 60_000, now)).toBe(false);
+    expect(folderPollInterval({ status: "success", items: undefined }, now + 60_000, now)).toBe(false);
+  });
+
+  it("finished line counts the final states", () => {
+    expect(finishedResultText([{ state: "failed" }])).toBe("Folder creation finished: 1 destination could not create.");
+    expect(finishedResultText([{ state: "created" }, { state: "created" }, { state: "blocked" }])).toBe(
+      "Folder creation finished: 2 destinations ready, 1 destination is blocked.",
+    );
+  });
+
   it("result texts", () => {
     expect(ensureResultText({ queued: true, destinations: 1 })).toBe("Folder creation started for 1 destination. This list updates when it finishes.");
     expect(ensureResultText({ queued: true, destinations: 3 })).toMatch(/for 3 destinations/);
@@ -183,7 +223,7 @@ describe("increment 11 D4: Folders in Microsoft 365 (panel)", () => {
 });
 
 describe("increment 11 D4: OrderFoldersSection (tRPC)", () => {
-  function renderSection(options: { items?: OrderFolderSetView[]; ensure?: () => { queued: boolean; destinations: number }; ensureFails?: boolean; canManage?: boolean }) {
+  function renderSection(options: { items?: OrderFolderSetView[] | ((call: number) => OrderFolderSetView[]); ensure?: () => { queued: boolean; destinations: number }; ensureFails?: boolean; canManage?: boolean }) {
     const queryClient = createTestQueryClient();
     const requests: string[] = [];
     const trpcClient = createTRPCClient<AppRouter>({
@@ -197,7 +237,11 @@ describe("increment 11 D4: OrderFoldersSection (tRPC)", () => {
             return Response.json(
               routes.map((route) => {
                 requests.push(route);
-                if (route === "storage.orderFolders.forOrder") return { result: { data: superjson.serialize({ items: options.items ?? ALL_STATES }) } };
+                if (route === "storage.orderFolders.forOrder") {
+                  const call = requests.filter((r) => r === route).length;
+                  const items = typeof options.items === "function" ? options.items(call) : (options.items ?? ALL_STATES);
+                  return { result: { data: superjson.serialize({ items }) } };
+                }
                 if (route === "storage.orderFolders.ensureNow") {
                   if (options.ensureFails)
                     return { error: superjson.serialize({ message: "Too many requests. Please wait a moment and try again.", code: -32029, data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 } }) };
@@ -236,6 +280,32 @@ describe("increment 11 D4: OrderFoldersSection (tRPC)", () => {
     expect(requests).toContain("storage.orderFolders.ensureNow");
     await waitFor(() => expect(requests.filter((route) => route === "storage.orderFolders.forOrder").length).toBeGreaterThanOrEqual(2));
   });
+
+  it("never-attempted rows do not poll by themselves", async () => {
+    const { requests } = renderSection({ items: [ALL_STATES[4]!] });
+    expect(await screen.findByText("Not created yet")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, FOLDER_POLL_INTERVAL_MS + 800));
+    expect(requests.filter((route) => route === "storage.orderFolders.forOrder")).toHaveLength(1);
+  }, 15_000);
+
+  it("after Create folders now the started line is replaced by the final state, then polling stops", async () => {
+    const user = userEvent.setup();
+    const fresh = row({ state: "pending", updatedAt: null });
+    const { requests } = renderSection({
+      items: (call) => (call <= 1 ? [fresh] : call === 2 ? [row({ state: "pending", updatedAt: new Date().toISOString() })] : [row({ state: "failed", reasonCode: "PROVIDER_FAILED" })]),
+      ensure: () => ({ queued: true, destinations: 1 }),
+    });
+    await user.click(await screen.findByRole("button", { name: CREATE_FOLDERS_LABEL }));
+    const status = () => document.querySelector("[data-rp-order-folders-status]");
+    await waitFor(() => expect(status()).toHaveTextContent("Folder creation started for 1 destination. This list updates when it finishes."));
+    await waitFor(() => expect(status()).toHaveTextContent("Folder creation finished: 1 destination could not create."), { timeout: 9_000 });
+    expect(status()).not.toHaveTextContent(/started/);
+    expect(status()).toHaveAttribute("role", "status");
+    expect(screen.getByText("Could not create")).toBeInTheDocument();
+    const settled = requests.filter((route) => route === "storage.orderFolders.forOrder").length;
+    await new Promise((resolve) => setTimeout(resolve, FOLDER_POLL_INTERVAL_MS + 800));
+    expect(requests.filter((route) => route === "storage.orderFolders.forOrder")).toHaveLength(settled);
+  }, 25_000);
 
   it("an error from Create folders now is shown and tied to the button", async () => {
     const user = userEvent.setup();
