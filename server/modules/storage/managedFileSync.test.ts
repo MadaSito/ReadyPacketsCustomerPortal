@@ -347,6 +347,28 @@ describe("order folder provisioning with fake Graph", () => {
     expect(await ledger()).toMatchObject({ state: "failed", reasonCode: "PROVIDER_FAILED" });
   });
 
+  it("does not send a folder create after approval is revoked during the live parent lookup", async () => {
+    anchor();
+    const r = await createEnabled("Retired extra library");
+    await save(0, folders("Stage One"), [r.publicId]);
+    await trigger();
+    const sent: string[] = [];
+    graph.intercept(({ method, path }) => { if (method === "POST") sent.push(path); return undefined; });
+    const request = graph.request.bind(graph);
+    let rootReads = 0;
+    const interleave = vi.spyOn(graph, "request").mockImplementation(async (creds, req) => {
+      const result = await request(creds, req);
+      if (req.method === "GET" && req.path.endsWith("/root") && ++rootReads === 2) await save(1);
+      return result;
+    });
+    await run();
+    interleave.mockRestore();
+    expect(rootReads).toBe(2);
+    expect(sent).toEqual([]);
+    expect(graph.libraryDrive.items.size).toBe(1);
+    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: "DESTINATION_INACTIVE" });
+  });
+
   it("stages only out-of-date live orders within the starting scope and watermark, with a durable pace", async () => {
     anchor();
     await routeA();

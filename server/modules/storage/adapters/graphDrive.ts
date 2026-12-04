@@ -230,13 +230,14 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
         if (requireExistingRoot && i < root.length) throw new StorageAdapterError("DESTINATION_NOT_FOUND");
         await beforeWrite?.();
         const verifyBeforeSend = guarded ? async () => {
-          await beforeWrite?.();
           // A stable DriveItem id survives moves. Re-resolve the parent at the exact approved path at send
           // time, rather than trusting a parent id observed earlier in this attempt.
           const currentParent = await itemByPath(real, signal, true);
           if (!currentParent || str(currentParent.id) !== expectedParentId || !checkedFolderAt(currentParent, real)) {
             throw new StorageAdapterError("DESTINATION_CONFLICT", false);
           }
+          // Approval, order liveness and the worker lease can change while the provider GET is in flight.
+          await beforeWrite?.();
         } : beforeWrite;
         const res = await call({
           method: "POST",
