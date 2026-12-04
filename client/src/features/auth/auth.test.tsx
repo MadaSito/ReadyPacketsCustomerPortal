@@ -242,6 +242,8 @@ describe("MFA", () => {
     fireEvent.click(screen.getByRole("button", { name: /verify and continue/i }));
     const list = await screen.findByRole("list", { name: /recovery codes/i });
     expect(list).toHaveTextContent("AAAAA-BBBBB");
+    // The page title changes to the codes stage: focus moves to it (not left on BODY).
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Save your recovery codes" })).toHaveFocus());
     const cont = screen.getByRole("button", { name: "Continue" });
     expect(cont).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: /i have saved/i }));

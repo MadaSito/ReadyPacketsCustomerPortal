@@ -14,6 +14,7 @@ export default function MfaEnrolPage() {
   return (
     <AuthLayout
       wide
+      focusTitle={stage === "codes"}
       title={stage === "codes" ? MFA_CODES_TITLE : MFA_ENROL_TITLE}
       description={stage === "codes" ? MFA_CODES_DESCRIPTION : MFA_ENROL_DESCRIPTION}
     >
