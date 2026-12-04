@@ -322,7 +322,7 @@ The log can be filtered by:
 - customer name, e-mail or reference;
 - policy and exact version;
 - accepted date range;
-- source (Registration, Order gate, Checkout, Re-acceptance, Imported historical) and method (Tick box, Typed name);
+- source (Registration, Order gate, Checkout, Re-acceptance, Imported historical, Order phase, Welcome wizard) and method (Tick box, Typed name);
 - version status (Current or Superseded);
 - order reference.
 
@@ -612,7 +612,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## Welcome wizard
 
-<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md (increment 12). PENDING-OWNER: recovery_ops_engineer (builder labels), compliance_engineer (policy labels), engagement_engineer (automation labels), identity_engineer (break-glass), integrations_engineer (issue codes, alert title). -->
+<!-- DRAFT by platform_engineer from INCREMENT_12_CONTRACT.md (increment 12). Labels confirmed by compliance (2649b64, cc94238), identity (1f2e539), ui_foundation (d6b8058, eb80049). PENDING-OWNER: recovery_ops_engineer (builder labels), engagement_engineer (automation labels), integrations_engineer (issue codes, alert title). -->
 
 The welcome wizard is a short series of screens that customers go through the first time they sign in, before they reach the portal. You build it yourself, starting from a blank canvas. It can show information slides, set up two-step verification (MFA), ask customers to accept your policies, such as the terms of service or refund policy, or an acceptance you write yourself, and run actions from the automation centre in the background. You can also choose to end the customer's session if they decline a policy.
 
@@ -660,9 +660,10 @@ A wizard has at most 20 steps.
 
 **Custom acceptance.**
 - **Create custom acceptance** opens a dialog for the title and the text. You can also import the text from a `.docx`, `.md` or `.pdf` file.
-- It is saved and published in the Policy Centre as a policy of its own, marked **Custom acceptance**. Write new versions there, as for any policy.
-- A custom acceptance is shown only in the wizard. It does not appear on the public legal pages, at registration, on the customer's Policies page, in the portal-wide acceptance banner, or in order and workflow pickers.
-- It appears in the Policy Centre and in the policy acceptance log, like any other acceptance.
+- It needs `policies.manage` and step-up verification. Saving creates and publishes version 1 in the Policy Centre as a policy of its own, with the audience **Customers**.
+- On **Policies** (`/admin/policies`) and on its page (**Settings** → **Type**) it is marked **Custom acceptance**. The **Acceptance** column shows **Welcome wizard only** or **Welcome wizard, typed signature**; the policy's settings show **Welcome wizard only** or **Welcome wizard only, with typed signature**. Write new versions there, as for any policy.
+- A custom acceptance is shown only in the wizard, when the customer reaches its step. It never appears on the public legal pages (`/legal`), at registration, on the customer's **Policies** page, in the portal-wide required-policy banner, in policy update e-mails, in order gates or in workflow phase pickers.
+- Its acceptances appear in the policy acceptance log, like any other acceptance.
 
 **Signing.** If the step or the policy asks for a typed name, the customer must type their full name. An earlier tick-box acceptance does not count for a step that asks for a typed name.
 
@@ -746,13 +747,16 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 - **Staff and administrators** are never asked. You can always sign in and switch the wizard off.
 - **No acceptance is ever skipped.** If a policy the wizard uses becomes unavailable while the wizard is on, customers who reach that step see "We can't finish your setup right now", told to sign out and try again later, with **Sign out**. One alert is raised on `/admin/alerts` (source `onboarding`). Fix the policy, or switch the wizard off.
-- **A policy in use cannot be retired.** The Policy Centre refuses to retire, or make staff-only, a policy that the enabled, published wizard uses (`POLICY_IN_USE_BY_WELCOME_WIZARD`). First publish a wizard version without it, or switch the wizard off. A policy used only by the draft, or by a wizard that is off, can be retired. Its page then shows "Used by the welcome wizard".
+- **A policy in use cannot be retired.** A policy's page shows a **Used by the welcome wizard** box when the wizard uses it. It links to the welcome wizard page and lists the steps ("Steps: <labels>").
+  - While the wizard is enabled and its published version uses the policy, **Retire policy**, clearing **Active**, or setting **Audience** to **Staff and admins** is refused (`POLICY_IN_USE_BY_WELCOME_WIZARD`): "This policy is used by the enabled welcome wizard. Remove it from the published welcome wizard or disable the welcome wizard before retiring it or restricting it to staff."
+  - First publish a wizard version without it, or switch the wizard off.
+  - If only the draft, or a wizard that is switched off, uses the policy, the change is allowed with a notice.
 - **Check before you turn it on.** Use **Preview**, and walk through the wizard yourself with a synthetic customer account.
 - **Server operators.** If no administrator can fix the wizard in the portal, the host setting `ONBOARDING_DISABLED=1` lets customers past the wizard step. Every other sign-in step still applies, and nothing is recorded or lost. Remove the setting once the wizard is fixed. See [BREAK_GLASS.md](../operations/BREAK_GLASS.md#temporarily-let-customers-past-the-welcome-wizard).
 
 ### Records
 
-- **Policy acceptance log.** Acceptances from the wizard appear with the source **Welcome wizard**. A standard policy accepted in the wizard also counts for the portal-wide required-policy gate.
+- **Policy acceptance log.** Acceptances from the wizard appear on **Policy acceptances** (`/admin/policy-acceptances`) and on the customer profile's **Policies** tab with the source **Welcome wizard**. Filter with **Source** → **Welcome wizard**; in **Export CSV** the `source` column is `onboarding`. A standard policy accepted in the wizard also counts for the portal-wide required-policy gate.
 - **Audit centre.** The events are filterable, and are sent to SIEM or syslog when that is set up:
   - `onboarding.wizard.draft_saved`, `published`, `enabled` and `disabled`;
   - `onboarding.started`, `step_completed`, `completed` and `declined`;

@@ -22,8 +22,9 @@ Requested by the owner on 2026-12-04 (message 42). See the [session log](docs/se
   - **Declining.** It records the decline and, by default, ends the session on that device. The customer resumes at the declined policy next time.
   - **Preview** is inert. **Publish** has a change note and **Ask again**, and the **Enabled** switch needs step-up.
   - **Who is asked.** Only customers, never staff or administrators.
-- **Custom acceptance policies** in the Policy Centre (badge "Custom acceptance"). They are shown only in the wizard and recorded in the acceptance log like any acceptance.
-- **Acceptance log source** "Welcome wizard", and a decline record (`policy.declined`).
+- **Custom acceptance policies** in the Policy Centre (badge "Custom acceptance", acceptance "Welcome wizard only"). They are created from the builder with step-up, shown only in the wizard and recorded in the acceptance log like any acceptance.
+- **Acceptance log source** "Welcome wizard" (CSV `source` value `onboarding`), and a decline record (`policy.declined`).
+- **"Used by the welcome wizard"** box on a policy's page, listing the wizard steps that use it.
 - **Automation centre.** There are four triggers: `onboarding.started`, `step_completed`, `completed` and `declined`. Wizard actions run once per customer, wizard version and step, and are skipped while the automations engine is off.
 - **Audit and SIEM.** `onboarding.*` events, with IDs, codes and counts only, plus an operations alert source `onboarding`.
 
