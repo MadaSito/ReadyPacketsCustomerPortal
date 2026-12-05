@@ -357,7 +357,7 @@ function serialiseElement(node: ElementNode, ctx: SerialiseContext, parentTag: s
     case "br":
       return "<br>";
     case "hr":
-      return `<hr${attr(s.hr)}>`;
+      return `<hr class="rp-hr"${attr(s.hr)}>`;
     case "img": {
       const alt = node.attrs.alt ?? "";
       if (ctx.preview) return alt ? `<em>${esc(`[Image: ${alt}]`)}</em>` : "<em>[Image]</em>";
@@ -442,6 +442,7 @@ const DARK_CSS =
   `.rp-code{background-color:${c.darkSunken} !important;color:${c.darkText} !important;}` +
   `.rp-th{background-color:${c.darkRaised} !important;color:${c.darkText} !important;border-color:${c.darkBorder} !important;}` +
   `.rp-cell{border-color:${c.darkBorder} !important;}` +
+  `.rp-hr{border-top-color:${c.darkBorder} !important;}` +
   `.rp-footer,.rp-footer p{color:${c.darkMuted} !important;}` +
   `.rp-footer strong,.rp-footer a{color:${c.darkText} !important;}` +
   "}";

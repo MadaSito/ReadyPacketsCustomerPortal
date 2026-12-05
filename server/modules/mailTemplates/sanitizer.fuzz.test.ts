@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,6 +12,9 @@ import {
   sanitizeTemplateHtmlOnSave,
   validateSubjectTemplate,
 } from "./sanitizer.js";
+import { MAIL_BRAND_LOGO_PATHS } from "../../../shared/brand.js";
+import { MAIL_BRANDING_DEFAULT, type MailBranding } from "../../../shared/mailBranding.js";
+import { MAIL_LOGO_CID, brandedMailStyleValues, renderBrandedMail, type BrandedLogo } from "./brandLayout.js";
 
 interface JsdomModule {
   JSDOM: new (html: string) => { window: { document: Document } };
@@ -449,3 +453,117 @@ function escapeForTemplateSource(snippet: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
+
+describe("branded mail layout (Increment 14 D3) invariants under fuzzed bodies and settings", () => {
+  const ORIGIN = "https://portal.readypackets.example";
+  const DATA_URI = `data:image/png;base64,${readFileSync(new URL(`../../../client/public/${MAIL_BRAND_LOGO_PATHS.light}`, import.meta.url)).toString("base64")}`;
+  const SHELL_TAGS = new Set([...ALLOWED_DELIVERY_TAGS, "html", "head", "meta", "title", "style", "body"]);
+  const URL_ATTRS = ["href", "src", "background", "action", "formaction", "xlink:href", "poster", "srcset"];
+  let seed = 0x5eed14;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed;
+  };
+  const pick = <T,>(items: readonly T[]): T => items[rand() % items.length]!;
+  const hostile = [
+    'Zeus "Greene" <script>alert(1)</script>',
+    "Ice Queen' onmouseover='x",
+    "\u202Etxt.exe \u05E9\u05DC\u05D5\u05DD",
+    "url(https://evil.example/x) ; background:red",
+    "W".repeat(400),
+    "{{v_url}} &amp; &lt;b&gt;",
+  ];
+  const inline = () =>
+    pick([
+      "{{v_text}}",
+      "<strong>{{v_text}}</strong>",
+      "<em>plain</em>",
+      "<code>a&lt;b</code>",
+      '<a href="{{v_url}}">link</a>',
+      '<img src="https://cdn.readypackets.example/i.png" alt="Chart">',
+      "<span>sp</span><br>",
+    ]);
+  const block = () =>
+    pick([
+      `<p>${inline()} ${inline()}</p>`,
+      `<p><a href="{{v_url}}" data-rp-button="primary">${pick(["Open", "<strong>Go</strong>", "{{v_text}}"])}</a></p>`,
+      `<h2>${inline()}</h2>`,
+      `<h3>Title <a href="{{v_url}}" data-rp-button="primary">btn</a></h3>`,
+      `<ul><li>${inline()}</li><li><a href="{{v_url}}" data-rp-button="primary">In list</a></li></ul>`,
+      `<blockquote>${inline()}</blockquote>`,
+      "<pre><code>line 1\nline 2</code></pre>",
+      "<hr>",
+      `<table><thead><tr><th scope="col">K</th></tr></thead><tbody><tr><td>${inline()}</td></tr><tr><td><a href="{{v_url}}" data-rp-button="primary">cell</a></td></tr></tbody></table>`,
+    ]);
+  const accents = ["#137568", "#1A6FA8", "#0D1B2A", "#B3261E", "#5B21B6"] as const;
+
+  function assertBrandedInvariants(html: string, branding: MailBranding, preview: boolean) {
+    const allowedStyles = brandedMailStyleValues(branding);
+    expect(html).not.toMatch(/<script/i);
+    const { document } = new JSDOM(html).window;
+    expect(document.querySelectorAll("[data-rp-mail-shell]")).toHaveLength(1);
+    for (const el of Array.from(document.querySelectorAll("*"))) {
+      const tag = el.tagName.toLowerCase();
+      expect(SHELL_TAGS.has(tag), `unexpected <${tag}>`).toBe(true);
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        expect(name.startsWith("on"), `event handler ${name}`).toBe(false);
+        if (name === "style") expect(allowedStyles.has(attr.value), `style outside the fixed map: ${attr.value}`).toBe(true);
+        if (name === "class") expect(attr.value).toMatch(/^rp-[a-z]+(?: rp-[a-z]+)*$/);
+        if (name === "bgcolor") expect(attr.value).toMatch(/^#[0-9A-F]{6}$/);
+        if (URL_ATTRS.includes(name)) {
+          if (preview) {
+            expect(name).toBe("src");
+            expect(attr.value.startsWith("data:image/png;base64,")).toBe(true);
+          } else {
+            expect(attr.value, `${tag}[${name}]`).toMatch(/^(?:https:|mailto:|cid:)/);
+          }
+        }
+      }
+    }
+    for (const style of Array.from(document.querySelectorAll("style"))) {
+      for (const [, url] of style.textContent!.matchAll(/url\(([^)]*)\)/g)) {
+        expect(preview, "no CSS URL in preview").toBe(false);
+        expect(url).toMatch(/^'https:\/\/portal\.readypackets\.example\/fonts\/inter-(?:400|600|700)-v\d{10}\.woff2'$/);
+      }
+    }
+    if (preview) expect(html).not.toMatch(/\shref=|\ssrc="(?!data:image\/png;base64,)|cid:|@font-face/);
+  }
+
+  it("keeps every branded output inside the fixed style map and URL schemes for 150 random messages", () => {
+    for (let run = 0; run < 150; run++) {
+      const saved = sanitizeTemplateHtmlOnSave(Array.from({ length: 1 + (rand() % 5) }, block).join("\n"), new Set(["v_text", "v_url"]));
+      const rendered = renderMailTemplateVersion({
+        format: "html",
+        subjectTemplate: 'Notice <b>"x"</b> & \'y\'',
+        bodyHtmlTemplate: saved.html,
+        bodyTextTemplate: saved.derivedText,
+        declaredVars: ["v_text", "v_url"],
+        vars: {
+          v_text: pick(hostile),
+          v_url: run % 5 === 0 ? REDACTED_MARKER : run % 3 === 0 ? "mailto:support@readypackets.example" : `/orders/ord_${run}`,
+        },
+        canonicalOrigin: ORIGIN,
+      });
+      const branding: MailBranding = {
+        ...MAIL_BRANDING_DEFAULT,
+        headerStyle: pick(["navy", "light"] as const),
+        logoDelivery: pick(["linked", "embedded", "none"] as const),
+        accentColor: pick(accents),
+        fontFamily: pick(["brand", "system"] as const),
+        loadWebFont: rand() % 2 === 0,
+        showTagline: rand() % 2 === 0,
+        showPortalLink: rand() % 2 === 0,
+        supportEmail: pick(["", "help@readypackets.example"]),
+        footerNote: pick(["", 'Note <img src=x onerror=alert(1)> "q" & \'a\'', "url(javascript:alert(1))"]),
+      };
+      const common = { subject: rendered.subject, html: rendered.html, text: rendered.text, branding, canonicalOrigin: ORIGIN, year: 2026 };
+      const delivery = renderBrandedMail({ ...common, mode: "delivery", logo: { mode: branding.logoDelivery } as BrandedLogo });
+      assertBrandedInvariants(delivery.html, branding, false);
+      expect(delivery.embeddedLogo !== null).toBe(delivery.html.includes(`cid:${MAIL_LOGO_CID}`));
+      const preview = renderBrandedMail({ ...common, mode: "preview", logo: run % 2 ? { mode: "data", dataUri: DATA_URI } : { mode: "none" } });
+      assertBrandedInvariants(preview.html, branding, true);
+      expect(preview.embeddedLogo).toBeNull();
+    }
+  });
+});
