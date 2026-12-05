@@ -9,7 +9,7 @@ import { CaseDetailView, CasesTable } from "./CasesPage";
 import { EventDetailPanel, EventsTable } from "./EventParts";
 import ExportsPage, { ExportsTable } from "./ExportsPage";
 import { IntegritySummary } from "./IntegrityPage";
-import { AREAS, buildQuery, countActive, DEFAULT_FILTERS, invalidIdentifier, readParam, type AuditEnvelope, type EventDetail, type ExportView, type IntegrityStatus } from "./model";
+import { AREAS, areaMaxDays, buildQuery, countActive, DEFAULT_FILTERS, invalidIdentifier, readParam, type AuditEnvelope, type EventDetail, type ExportView, type IntegrityStatus } from "./model";
 import RetentionPage, { RetentionView } from "./RetentionPage";
 import { SavedQueriesTable } from "./SavedQueriesPage";
 import { auditFeature } from "./routes";
@@ -117,6 +117,22 @@ describe("audit query model", () => {
     // An unknown area (old link, tampered state) adds no condition rather than an unbounded one.
     expect(buildQuery({ ...DEFAULT_FILTERS, area: "constructor" }, now).where).toBeUndefined();
     expect(buildQuery({ ...DEFAULT_FILTERS, area: undefined }, now).where).toBeUndefined();
+  });
+  it("the E-mail branding area ORs mail.branding.* with branding setting saves and caps the range at 30 days (increment 14)", () => {
+    const q = buildQuery({ ...DEFAULT_FILTERS, area: "email_branding", range: "90d" }, now);
+    expect(q.where).toEqual({ kind: "group", op: "and", terms: [{ kind: "group", op: "or", terms: [
+      { field: "event_name", op: "prefix", value: "mail.branding." },
+      { kind: "group", op: "and", terms: [
+        { field: "event_name", op: "eq", value: "platform.setting.changed" },
+        { field: "attribute", key: "setting_key", op: "eq", value: "jobs.mail.branding" },
+      ] },
+    ] }] });
+    expect(new Date(q.to).getTime() - new Date(q.from).getTime()).toBe(30 * 86_400_000 + 60_000);
+    expect(areaMaxDays("email_branding")).toBe(30);
+    expect(areaMaxDays("welcome_wizard")).toBeNull();
+    // Other areas keep the chosen range.
+    const wide = buildQuery({ ...DEFAULT_FILTERS, area: "welcome_wizard", range: "90d" }, now);
+    expect(new Date(wide.to).getTime() - new Date(wide.from).getTime()).toBe(90 * 86_400_000 + 60_000);
   });
   it("the Order folders area matches the template, bulk run and per-order folder events (increment 13)", () => {
     expect(AREAS.order_folders.label).toBe("Order folders");

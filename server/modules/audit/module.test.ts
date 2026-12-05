@@ -206,6 +206,32 @@ describe("audit center (real MySQL, real emitter)", () => {
     });
   });
 
+  describe("e-mail branding events (increment 14, D9)", () => {
+    it("the E-mail branding area finds branding setting saves and mail.branding.* events within its 30-day cap", async () => {
+      const AREA = { kind: "group" as const, op: "or" as const, terms: [
+        { field: "event_name" as const, op: "prefix" as const, value: "mail.branding." },
+        { kind: "group" as const, op: "and" as const, terms: [
+          { field: "event_name" as const, op: "eq" as const, value: "platform.setting.changed" },
+          { field: "attribute" as const, key: "setting_key", op: "eq" as const, value: "jobs.mail.branding" },
+        ] },
+      ] };
+      const setting = (key: string) => emitter.record({ category: "admin", eventName: "platform.setting.changed", action: "update", outcome: "completed", actor: { userId: 9, role: "admin" },
+        resource: { type: "platform_setting" }, attributes: { setting_key: key, version: 2, value_changed: true } }).then(() => h.clock.advance(1000));
+      await setting("jobs.mail.branding");
+      await setting("jobs.mail.sender");
+      await emitter.record({ category: "job", eventName: "mail.branding.test_sent", action: "create", outcome: "completed", actor: { userId: 9, role: "admin" },
+        resource: { type: "mail", publicId: "01JD0000000000000000000097" } });
+      await h.clock.advance(1000);
+      await emitter.record({ category: "job", eventName: "mail.sent", action: "send", outcome: "completed", actor: { role: "system" } });
+      await h.clock.advance(1000);
+      const now = h.clock.now().getTime();
+      const query = { from: new Date(now - 30 * 86_400_000).toISOString(), to: new Date(now + 60_000).toISOString(), where: { kind: "group" as const, op: "and" as const, terms: [AREA] } };
+      const page = await mod.search(admin, { query, limit: 50 });
+      expect(page.items.map((e) => [e.event_name, e.attributes.setting_key ?? null])).toEqual(expect.arrayContaining([["platform.setting.changed", "jobs.mail.branding"], ["mail.branding.test_sent", null]]));
+      expect(page.items).toHaveLength(2);
+    });
+  });
+
   describe("authorization (zero trust, re-checked in the service)", () => {
     it("denies customers, staff, remediation sessions and stale step-up", async () => {
       const q = { query: window() };

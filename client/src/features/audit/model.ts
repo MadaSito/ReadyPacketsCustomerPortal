@@ -51,9 +51,29 @@ export const AREAS = {
     // Increment 13: storage.order_folder_template.* and storage.order_folders.* (template saves, bulk runs, per-order folder jobs).
     terms: [{ field: "event_name", op: "prefix", value: "storage.order_folder_template." }, { field: "event_name", op: "prefix", value: "storage.order_folders." }],
   },
-} as const satisfies Record<string, { label: string; terms: readonly AuditQueryTerm[] }>;
+  email_branding: {
+    label: "E-mail branding",
+    // Increment 14 (D9): saves of the jobs.mail.branding setting (platform.setting.changed, value_changed only) and
+    // mail.branding.* events such as test_sent. The setting condition is an attribute condition, which the server
+    // allows over at most 31 days, so this area caps the time range (maxDays).
+    terms: [
+      { field: "event_name", op: "prefix", value: "mail.branding." },
+      { kind: "group", op: "and", terms: [
+        { field: "event_name", op: "eq", value: "platform.setting.changed" },
+        { field: "attribute", key: "setting_key", op: "eq", value: "jobs.mail.branding" },
+      ] },
+    ],
+    maxDays: 30,
+  },
+} as const satisfies Record<string, { label: string; terms: readonly (AuditQueryTerm | AuditQueryGroup)[]; maxDays?: number }>;
 export type Area = keyof typeof AREAS;
 export const isArea = (value: string): value is Area => Object.hasOwn(AREAS, value);
+/** Increment 14: the longest time range an area allows (days), or null when it has no limit. */
+export const areaMaxDays = (value: string | undefined): number | null => {
+  if (!value || !isArea(value)) return null;
+  const area = AREAS[value];
+  return "maxDays" in area ? area.maxDays : null;
+};
 
 export const label = (value: string): string => (CATEGORY_LABELS as Record<string, string>)[value] ?? value.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
@@ -137,10 +157,12 @@ const HEX32 = /^[0-9a-f]{32}$/;
 
 /** Builds the server AST. Quick filters are ANDed; advanced conditions are grouped by the chosen AND/OR. */
 export function buildQuery(filters: Filters, now: Date = new Date()): AuditQuery {
-  const ms = RANGES.find((r) => r.value === filters.range)?.ms ?? 86_400_000;
+  const rangeMs = RANGES.find((r) => r.value === filters.range)?.ms ?? 86_400_000;
+  const capDays = areaMaxDays(filters.area);
+  const ms = capDays === null ? rangeMs : Math.min(rangeMs, capDays * 86_400_000);
   const terms: (AuditQueryTerm | AuditQueryGroup)[] = [];
   if (filters.category) terms.push({ field: "category", op: "eq", value: filters.category });
-  if (filters.area && isArea(filters.area)) terms.push({ kind: "group", op: "or", terms: AREAS[filters.area].terms.map((t) => ({ ...t })) as AuditQueryTerm[] });
+  if (filters.area && isArea(filters.area)) terms.push({ kind: "group", op: "or", terms: structuredClone(AREAS[filters.area].terms) as unknown as (AuditQueryTerm | AuditQueryGroup)[] });
   if (filters.outcome) terms.push({ field: "outcome", op: "eq", value: filters.outcome });
   if (filters.minSeverity) terms.push({ field: "severity", op: "gte", value: filters.minSeverity });
   const id = filters.ids.trim();

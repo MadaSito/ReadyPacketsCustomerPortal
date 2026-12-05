@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14";
 }
 
 /**
@@ -1897,6 +1897,44 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     increment: "13",
   },
 
+  /* ------------------------------ Increment 14: D9 company-branded e-mail (owner of mapping: audit_engineer) */
+  {
+    eventName: "platform.setting.changed",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "platform_setting",
+    description: "An administrator changed a platform setting, for example jobs.mail.branding. Object values record only value_changed (A5): never footer text or the support address.",
+    forwardedAttributes: ["setting_key", "version", "value_changed"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["old_value", "new_value", "footer_note", "support_email", "actor_user_id"],
+    forwardable: true,
+    increment: "14",
+  },
+  {
+    eventName: "platform.feature.changed",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "platform_setting",
+    description: "An administrator switched a feature flag on or off.",
+    forwardedAttributes: ["setting_key", "version", "value_changed"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["old_value", "new_value", "actor_user_id"],
+    forwardable: true,
+    increment: "14",
+  },
+  {
+    eventName: "mail.branding.test_sent",
+    category: "job",
+    defaultSeverity: "INFO",
+    resourceType: "mail",
+    description: "An administrator sent the fixed branded sample to their own verified address (no content, address or footer text).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["mail_public_id", "actor_user_id", "recipient", "to", "subject", "html", "text", "footer_note", "support_email"],
+    forwardable: true,
+    increment: "14",
+  },
+
   /* ------------------------------------------------------- Baseline auth, audit & SIEM events */
   {
     eventName: "auth.login.*",
@@ -2064,3 +2102,47 @@ export function findSiemCatalogueEntry(eventName: string): SiemCatalogueEntry | 
   }
   return bestMatch;
 }
+
+/**
+ * Increment 14 (D9): operational log warnings that are deliberately NOT audit events. Mail delivery fails open, and
+ * an audit write must never be able to block a password reset or receipt, so they go to the application log only
+ * and never to SIEM through the audit tap. `fields` is the complete set of keys the warning may carry.
+ * `reasonCodes` is closed.
+ */
+export interface OperationalLogEventEntry {
+  readonly eventName: string;
+  readonly level: "warn" | "error";
+  readonly owner: string;
+  readonly description: string;
+  readonly fields: readonly string[];
+  readonly reasonCodes: readonly string[];
+  readonly increment: SiemCatalogueEntry["increment"];
+}
+
+export const MAIL_BRANDING_FALLBACK_REASON_CODES = [
+  "MAIL_BRANDING_RENDER_FAILED",
+  "MAIL_BRANDING_TOO_LARGE",
+  "MAIL_BRANDING_LOGO_UNAVAILABLE",
+  "MAIL_BRANDING_SETTING_INVALID",
+] as const;
+
+export const OPERATIONAL_LOG_EVENT_CATALOGUE: readonly OperationalLogEventEntry[] = [
+  {
+    eventName: "mail.branding.fallback",
+    level: "warn",
+    owner: "jobs",
+    description: "Branding a message (or its redacted copy, or a connection test) failed, so the unbranded original was sent. Never message content, addresses or footer text.",
+    fields: ["mailId", "correlationId", "template", "reasonCode"],
+    reasonCodes: MAIL_BRANDING_FALLBACK_REASON_CODES,
+    increment: "14",
+  },
+  {
+    eventName: "mail.branding.assets_unavailable",
+    level: "warn",
+    owner: "portable",
+    description: "At start-up a bundled mail logo PNG was not readable in the static root. Not fatal: delivery falls back to linked or none.",
+    fields: ["reasonCode"],
+    reasonCodes: ["MAIL_BRANDING_LOGO_UNAVAILABLE"],
+    increment: "14",
+  },
+];

@@ -14,7 +14,7 @@ import { BanDialog } from "./BanDialog";
 import { EventDetailPanel, EventsTable } from "./EventParts";
 import { QueryBuilder } from "./QueryBuilder";
 import {
-  AREAS, buildQuery, CATEGORIES, countActive, DEFAULT_FILTERS, invalidIdentifier, label, OUTCOMES, RANGES, readParam, SEVERITIES,
+  AREAS, areaMaxDays, buildQuery, CATEGORIES, countActive, DEFAULT_FILTERS, invalidIdentifier, label, OUTCOMES, RANGES, readParam, SEVERITIES,
   type AuditQuery, type Filters,
 } from "./model";
 
@@ -136,7 +136,7 @@ export default function AuditCenterPage() {
           <Field label="Category">
             <Select value={draft.category} placeholder="All categories" options={CATEGORIES.map((c) => ({ value: c, label: label(c) }))} onChange={(e) => setDraft({ ...draft, category: e.target.value })} />
           </Field>
-          <Field label="Area">
+          <Field label="Area" hint={areaMaxDays(draft.area) === null ? undefined : `This area shows the last ${areaMaxDays(draft.area)} days at most.`}>
             <Select value={draft.area ?? ""} placeholder="All areas" options={Object.entries(AREAS).map(([value, a]) => ({ value, label: a.label }))} onChange={(e) => setDraft({ ...draft, area: e.target.value })} />
           </Field>
           <Field label="Outcome">
