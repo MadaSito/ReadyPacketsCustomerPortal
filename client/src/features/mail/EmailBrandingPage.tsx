@@ -115,11 +115,13 @@ export default function EmailBrandingPage() {
   const colorPickerId = `branding-accent-swatch-${uid}`;
   const supportEmailFieldId = `branding-support-email-${uid}`;
   const footerNoteFieldId = `branding-footer-note-${uid}`;
+  const footerNoteCountId = `${footerNoteFieldId}-count`;
   const previewHeadingId = `branding-preview-heading-${uid}`;
 
   const accentInputRef = useRef<HTMLInputElement | null>(null);
   const supportEmailInputRef = useRef<HTMLInputElement | null>(null);
   const footerNoteInputRef = useRef<HTMLInputElement | null>(null);
+  const lastContrastStateRef = useRef<"pass" | "fail" | "invalid" | null>(null);
 
   const settingsQuery = useQuery(mailTrpc.platformSettingsList.queryOptions());
   const brandingSetting = useMemo(
@@ -127,7 +129,11 @@ export default function EmailBrandingPage() {
     [settingsQuery.data],
   );
 
-  const [draft, setDraft] = useState<MailBranding | null>(null);
+  const [draftState, setDraftState] = useState<{
+    values: MailBranding;
+    baseValues: MailBranding;
+    baseVersion: number;
+  } | null>(null);
   const [submittedErrors, setSubmittedErrors] = useState<MailBrandingFieldErrors>({});
   const [formBannerError, setFormBannerError] = useState<string | null>(null);
   const [politeAnnouncement, setPoliteAnnouncement] = useState("");
@@ -148,11 +154,18 @@ export default function EmailBrandingPage() {
   const previewSeqRef = useRef(0);
 
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [resetDialogVersion, setResetDialogVersion] = useState<number | null>(null);
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
   const [pendingNavHref, setPendingNavHref] = useState<string | null>(null);
 
-  const currentValues = draft ?? brandingSetting.value;
-  const isDirty = draft !== null && !areMailBrandingEqual(draft, brandingSetting.value);
+  const latestVersion = brandingSetting.row?.version ?? 0;
+  const currentValues = draftState ? draftState.values : brandingSetting.value;
+  const isDirty =
+    draftState !== null &&
+    (!areMailBrandingEqual(draftState.values, draftState.baseValues) ||
+      latestVersion !== draftState.baseVersion);
+  const hasUpstreamVersionChange =
+    draftState !== null && latestVersion !== draftState.baseVersion;
 
   // Live accent colour contrast and validation feedback
   const trimmedAccent = currentValues.accentColor.trim();
@@ -162,6 +175,31 @@ export default function EmailBrandingPage() {
     trimmedAccent.length === 7 && HEX_COLOR_RE.test(trimmedAccent)
       ? trimmedAccent.toUpperCase()
       : MAIL_BRANDING_DEFAULT.accentColor;
+
+  const contrastBucket: "pass" | "fail" | "invalid" = !Number.isFinite(accentContrast)
+    ? "invalid"
+    : accentContrast >= 4.5
+      ? "pass"
+      : "fail";
+  const contrastSummaryText = !Number.isFinite(accentContrast)
+    ? "Contrast against white: enter a six-digit hex colour (#RRGGBB)"
+    : accentContrast >= 4.5
+      ? `Contrast against white: ${accentContrast.toFixed(2)}:1 (meets 4.5:1 minimum)`
+      : `Contrast against white: ${accentContrast.toFixed(2)}:1 (below 4.5:1 minimum)`;
+
+  useEffect(() => {
+    if (lastContrastStateRef.current === null) {
+      lastContrastStateRef.current = contrastBucket;
+      return;
+    }
+    if (lastContrastStateRef.current === contrastBucket) return;
+    const timer = window.setTimeout(() => {
+      if (lastContrastStateRef.current === contrastBucket) return;
+      lastContrastStateRef.current = contrastBucket;
+      setPoliteAnnouncement(contrastSummaryText);
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [contrastBucket, contrastSummaryText]);
 
   const activeFieldErrors: MailBrandingFieldErrors = {
     accentColor: liveAccentIssue ?? submittedErrors.accentColor,
@@ -195,7 +233,17 @@ export default function EmailBrandingPage() {
 
   const updateDraft = useCallback(
     (patch: Partial<MailBranding>, clearField?: MailBrandingFieldKey) => {
-      setDraft((prev) => ({ ...(prev ?? brandingSetting.value), ...patch }));
+      setDraftState((prev) => {
+        const base = prev ?? {
+          values: brandingSetting.value,
+          baseValues: brandingSetting.value,
+          baseVersion: latestVersion,
+        };
+        return {
+          ...base,
+          values: { ...base.values, ...patch },
+        };
+      });
       setFormBannerError(null);
       if (clearField) {
         setSubmittedErrors((prev) => {
@@ -206,7 +254,7 @@ export default function EmailBrandingPage() {
         });
       }
     },
-    [brandingSetting.value],
+    [brandingSetting.value, latestVersion],
   );
 
   // Warn before closing tab or navigating away with unsaved branding edits.
@@ -330,6 +378,7 @@ export default function EmailBrandingPage() {
       return;
     }
 
+    const pinnedExpectedVersion = draftState?.baseVersion ?? latestVersion;
     setSubmittedErrors({});
     setSaving(true);
     try {
@@ -337,13 +386,13 @@ export default function EmailBrandingPage() {
         async () => {
           await mailClient.updatePlatformSetting({
             key: MAIL_SETTING_KEYS.branding,
-            expectedVersion: brandingSetting.row?.version ?? 0,
+            expectedVersion: pinnedExpectedVersion,
             value: check.value,
           });
         },
         { reason: "Updating outgoing e-mail branding requires verification." },
       );
-      setDraft(null);
+      setDraftState(null);
       await refreshSettings();
       setPreviewRefreshNonce((n) => n + 1);
       setPoliteAnnouncement("E-mail branding saved.");
@@ -354,6 +403,7 @@ export default function EmailBrandingPage() {
       });
     } catch (err) {
       if (err instanceof StepUpCancelledError) return;
+      void refreshSettings();
       setFormBannerError(errorMessage(err, "E-mail branding settings could not be saved."));
     } finally {
       setSaving(false);
@@ -361,7 +411,9 @@ export default function EmailBrandingPage() {
   };
 
   const handleConfirmResetDefaults = async () => {
+    const pinnedResetVersion = resetDialogVersion ?? latestVersion;
     setResetDialogOpen(false);
+    setResetDialogVersion(null);
     setFormBannerError(null);
     setSubmittedErrors({});
     setResetting(true);
@@ -370,13 +422,13 @@ export default function EmailBrandingPage() {
         async () => {
           await mailClient.updatePlatformSetting({
             key: MAIL_SETTING_KEYS.branding,
-            expectedVersion: brandingSetting.row?.version ?? 0,
+            expectedVersion: pinnedResetVersion,
             value: { ...MAIL_BRANDING_DEFAULT },
           });
         },
         { reason: "Resetting outgoing e-mail branding to defaults requires verification." },
       );
-      setDraft(null);
+      setDraftState(null);
       await refreshSettings();
       setPreviewRefreshNonce((n) => n + 1);
       setPoliteAnnouncement("Reset all e-mail branding settings to brand defaults.");
@@ -387,6 +439,7 @@ export default function EmailBrandingPage() {
       });
     } catch (err) {
       if (err instanceof StepUpCancelledError) return;
+      void refreshSettings();
       setFormBannerError(errorMessage(err, "Could not reset e-mail branding to defaults."));
     } finally {
       setResetting(false);
@@ -395,7 +448,7 @@ export default function EmailBrandingPage() {
 
   const handleConfirmDiscard = () => {
     setDiscardDialogOpen(false);
-    setDraft(null);
+    setDraftState(null);
     setSubmittedErrors({});
     setFormBannerError(null);
     setPoliteAnnouncement("Discarded unsaved e-mail branding changes.");
@@ -404,7 +457,7 @@ export default function EmailBrandingPage() {
   const handleConfirmLeavePage = () => {
     const target = pendingNavHref;
     setPendingNavHref(null);
-    setDraft(null);
+    setDraftState(null);
     setSubmittedErrors({});
     if (target) {
       navigate(target);
@@ -427,7 +480,7 @@ export default function EmailBrandingPage() {
       toast.show({
         tone: "success",
         title: "Test e-mail queued",
-        description: "Sent using your saved e-mail branding settings.",
+        description: "Queued using your saved e-mail branding settings.",
       });
     } catch (err) {
       if (err instanceof StepUpCancelledError) return;
@@ -623,7 +676,12 @@ export default function EmailBrandingPage() {
           </Callout>
         ) : null}
 
-        {isDirty ? (
+        {hasUpstreamVersionChange ? (
+          <Callout tone="warning" live="polite" title="Settings changed in another session">
+            Another administrator updated e-mail branding while you were editing. Discard changes to
+            load the latest saved settings before editing again.
+          </Callout>
+        ) : isDirty ? (
           <Callout tone="info" live="polite">
             You have unsaved e-mail branding changes. Test messages use your saved branding until
             you save changes.
@@ -680,12 +738,12 @@ export default function EmailBrandingPage() {
           </Callout>
         ) : null}
 
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <div className="grid grid-cols-1 gap-6 min-[1360px]:grid-cols-[minmax(0,1fr)_44.25rem]">
           <form
             noValidate
             onSubmit={(event) => void handleSave(event)}
             aria-label="E-mail branding settings"
-            className="min-w-0 space-y-6 xl:col-span-7"
+            className="min-w-0 space-y-6"
           >
             <Card
               title="Company branding"
@@ -714,7 +772,6 @@ export default function EmailBrandingPage() {
               <div className="space-y-6">
                 <RadioGroup
                   legend="Header style"
-                  required
                   variant="cards"
                   value={currentValues.headerStyle}
                   onValueChange={(value) => {
@@ -727,7 +784,6 @@ export default function EmailBrandingPage() {
 
                 <RadioGroup
                   legend="Logo delivery"
-                  required
                   variant="cards"
                   value={currentValues.logoDelivery}
                   onValueChange={(value) => {
@@ -799,10 +855,7 @@ export default function EmailBrandingPage() {
                   </div>
                 </div>
 
-                <div
-                  className="flex flex-wrap items-center gap-2"
-                  aria-live="polite"
-                >
+                <div className="flex flex-wrap items-center gap-2">
                   {Number.isFinite(accentContrast) ? (
                     <Badge
                       tone={accentContrast >= 4.5 ? "success" : "danger"}
@@ -814,16 +867,14 @@ export default function EmailBrandingPage() {
                         )
                       }
                     >
-                      {accentContrast >= 4.5
-                        ? `Contrast against white: ${accentContrast.toFixed(2)}:1 (meets 4.5:1 minimum)`
-                        : `Contrast against white: ${accentContrast.toFixed(2)}:1 (below 4.5:1 minimum)`}
+                      {contrastSummaryText}
                     </Badge>
                   ) : (
                     <Badge
                       tone="warning"
                       icon={<AlertTriangle className="size-3.5" aria-hidden="true" />}
                     >
-                      Contrast against white: enter a six-digit hex colour (#RRGGBB)
+                      {contrastSummaryText}
                     </Badge>
                   )}
                 </div>
@@ -837,7 +888,6 @@ export default function EmailBrandingPage() {
               <div className="space-y-5">
                 <RadioGroup
                   legend="Body and heading font"
-                  required
                   variant="cards"
                   value={currentValues.fontFamily}
                   onValueChange={(value) => {
@@ -901,7 +951,7 @@ export default function EmailBrandingPage() {
                   id={footerNoteFieldId}
                   label="Footer note"
                   labelAside={
-                    <span className="text-xs tabular-nums text-muted" aria-live="polite">
+                    <span id={footerNoteCountId} className="text-xs tabular-nums text-muted">
                       {`${currentValues.footerNote.length} / 300`}
                     </span>
                   }
@@ -911,12 +961,23 @@ export default function EmailBrandingPage() {
                   <Input
                     ref={footerNoteInputRef}
                     value={currentValues.footerNote}
-                    onChange={(event) =>
-                      updateDraft(
-                        { footerNote: event.target.value.replace(/[\r\n]+/g, " ") },
-                        "footerNote",
-                      )
-                    }
+                    aria-describedby={[
+                      `${footerNoteFieldId}-hint`,
+                      footerNoteCountId,
+                      activeFieldErrors.footerNote ? `${footerNoteFieldId}-error` : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    onChange={(event) => {
+                      const nextNote = event.target.value.replace(/[\r\n]+/g, " ");
+                      const prevLen = currentValues.footerNote.length;
+                      updateDraft({ footerNote: nextNote }, "footerNote");
+                      if (prevLen < 280 && nextNote.length >= 280) {
+                        setPoliteAnnouncement(
+                          `Footer note near 300-character limit: ${300 - nextNote.length} characters remaining.`,
+                        );
+                      }
+                    }}
                     maxLength={300}
                     autoComplete="off"
                   />
@@ -949,7 +1010,10 @@ export default function EmailBrandingPage() {
                   variant="secondary"
                   loading={resetting}
                   disabled={saving}
-                  onClick={() => setResetDialogOpen(true)}
+                  onClick={() => {
+                    setResetDialogVersion(latestVersion);
+                    setResetDialogOpen(true);
+                  }}
                 >
                   Reset all to brand defaults
                 </Button>
@@ -959,9 +1023,10 @@ export default function EmailBrandingPage() {
 
           <section
             aria-labelledby={previewHeadingId}
-            className="min-w-0 space-y-6 xl:col-span-5"
+            className="min-w-0 space-y-6 min-[1360px]:sticky min-[1360px]:top-20 min-[1360px]:self-start"
           >
-            <Card className="space-y-4">
+            <Card className="min-w-0">
+              <div className="min-w-0 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 id={previewHeadingId} className="text-base font-semibold text-ink">
@@ -1052,6 +1117,7 @@ export default function EmailBrandingPage() {
                 onRefresh={handleRequestPreviewRefresh}
                 helperNote={EMAIL_BRANDING_FONT_NOTE}
               />
+              </div>
             </Card>
           </section>
         </div>

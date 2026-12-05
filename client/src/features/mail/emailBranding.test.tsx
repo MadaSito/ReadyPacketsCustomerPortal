@@ -342,8 +342,9 @@ describe("E-mail branding administration UI (/admin/email-branding)", () => {
       });
     });
 
+    expect(document.querySelector("[data-preview-width]")).toHaveStyle({ width: "640px" });
     await user.click(screen.getByRole("radio", { name: "Phone (360 px)" }));
-    expect(document.querySelector("[data-preview-width]")).toHaveStyle({ maxWidth: "360px" });
+    expect(document.querySelector("[data-preview-width]")).toHaveStyle({ width: "360px" });
 
     await user.click(screen.getByRole("switch", { name: /^Dark background framing/ }));
     expect(document.querySelector("[data-preview-framing]")).toHaveAttribute("data-preview-framing", "dark");
@@ -423,8 +424,12 @@ describe("E-mail branding administration UI (/admin/email-branding)", () => {
     // Edit accent colour (lowercase normalised to uppercase on save), header style, and footer note
     fireEvent.change(accentInput, { target: { value: "#0d4f46" } });
     await user.click(screen.getByRole("radio", { name: /^Light white header/ }));
+    fireEvent.change(footerNoteInput, { target: { value: "a".repeat(285) } });
+    expect(screen.getByText(/Footer note near 300-character limit: 15 characters remaining/)).toBeInTheDocument();
     fireEvent.change(footerNoteInput, { target: { value: "Questions? Reach out anytime." } });
-    expect(screen.getByText("29 / 300")).toBeInTheDocument();
+    const countSpan = screen.getByText("29 / 300");
+    expect(countSpan).not.toHaveAttribute("aria-live");
+    expect(footerNoteInput.getAttribute("aria-describedby")).toContain(countSpan.id);
 
     // Unsaved-changes guard intercepts clicking the header link to /admin/email-delivery
     await user.click(screen.getByRole("link", { name: "E-mail delivery" }));
@@ -511,5 +516,64 @@ describe("E-mail branding administration UI (/admin/email-branding)", () => {
 
     const frame = await screen.findByTitle("Live e-mail branding preview");
     expect(frame).toHaveAttribute("src", `/api/mail/preview/${PREVIEW_ID_1}`);
+  });
+
+  it("pins expectedVersion to the draft baseline across background refetches and retains edits on conflict", async () => {
+    const user = userEvent.setup();
+    const stepUp = vi.fn(async () => ({ ok: true as const }));
+    updatePlatformSetting.mockRejectedValueOnce({
+      data: {
+        safe: {
+          domainCode: "CONFLICT",
+          safeMessage: "This setting was modified by another administrator. Refresh and try again.",
+        },
+      },
+      message: "Conflict",
+    });
+
+    const { queryClient } = renderUi(<EmailBrandingPage />, {
+      path: "/admin/email-branding",
+      api: fakeAuthApi({
+        me: async () => adminSession(),
+        assuranceState: async () => totpAssurance(),
+        stepUp,
+        presentation: async () => installedPresentation(),
+      }),
+    });
+
+    const footerNoteInput = await screen.findByLabelText(/^Footer note/);
+    // Start a draft while row version is 3
+    fireEvent.change(footerNoteInput, { target: { value: "My local draft note" } });
+    expect(footerNoteInput).toHaveValue("My local draft note");
+
+    // Simulate another admin saving version 5 (turning off remote logo/font) and a background refetch completing
+    mockState.savedBranding = {
+      ...MAIL_BRANDING_DEFAULT,
+      logoDelivery: "none",
+      loadWebFont: false,
+    };
+    mockState.version = 5;
+    await queryClient.invalidateQueries({ queryKey: ["platform", "admin", "settings", "list"] });
+
+    expect(await screen.findByText("Settings changed in another session")).toBeInTheDocument();
+
+    // Saving must submit the pinned baseline version (3), NEVER silently overwrite version 5!
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await completeStepUpDialog();
+
+    await waitFor(() => {
+      expect(updatePlatformSetting).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: "jobs.mail.branding",
+          expectedVersion: 3,
+        }),
+      );
+    });
+
+    // Server refuses with CONFLICT, banner surfaces error, and local draft edits are preserved until explicitly discarded
+    expect(
+      await screen.findByText("This setting was modified by another administrator. Refresh and try again."),
+    ).toBeInTheDocument();
+    expect(footerNoteInput).toHaveValue("My local draft note");
   });
 });
