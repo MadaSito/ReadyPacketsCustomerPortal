@@ -2,6 +2,14 @@ import type { OutboundMail, Tx } from "../../core/types.js";
 
 export type MailTransportKey = "smtp" | "graph";
 
+export const MAX_MAIL_INLINE_IMAGE_BYTES = 64 * 1024;
+export interface MailInlineImage {
+  cid: string;
+  filename: string;
+  contentType: "image/png";
+  content: Buffer;
+}
+
 export interface MailSenderIdentity {
   fromAddress: string;
   fromName: string;
@@ -15,6 +23,7 @@ export interface MailTransportMessage {
   text: string;
   html: string;
   attachments?: OutboundMail["attachments"];
+  inlineImages?: readonly MailInlineImage[];
   signal: AbortSignal;
 }
 

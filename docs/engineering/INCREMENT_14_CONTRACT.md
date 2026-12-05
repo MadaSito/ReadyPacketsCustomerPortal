@@ -165,3 +165,10 @@ Owner platform_engineer.
 - `source scripts/dev/env.sh`; type-check with `scripts/dev/tc.sh [filter]`; eslint and vitest under `NO_COLOR=1 flock /tmp/rp-light.lock pnpm exec …` on your own files only. Do not run the full suite; the lead does.
 - Report to the lead with: commit hashes, files, what you ran and its result, what you did not run, open questions. Say plainly what is not verified.
 - If this contract is wrong or two parts collide, tell the lead before working around it.
+
+## Amendments
+
+**A1 (D1/D4, development capture):** Preserve the existing captured text unchanged. Store the final HTML
+alongside it in the same encrypted capture envelope, with the same profile and access guards. Old captures
+can omit HTML. Receipt capture still uses only the synthetic placeholder, branded when enabled, with no
+PDF, receipt data or inline image bytes.
