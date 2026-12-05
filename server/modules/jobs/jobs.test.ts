@@ -20,6 +20,7 @@ import { createJobsAdmin } from "./admin.js";
 import { customerMaintenanceNotice } from "./customerMaintenance.js";
 import { createJobsModule } from "./index.js";
 import { MAIL_CAPTURE, mailEngineFor, type SmtpDeliveryResult } from "./mail.js";
+import { loadMailPreviewLogo } from "./mailBranding.js";
 import { createMailTrashGuard, createMailTrashParticipant } from "./mailTrash.js";
 import type { MailTransportMessage } from "./mailPorts.js";
 import { MAIL_AUDIT_COPY, MAIL_BRANDING, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER } from "./mailSettings.js";
@@ -1253,6 +1254,30 @@ describe("MySQL transactional mail outbox", () => {
     expect(capture.text).toBe("Receipt attachment omitted from development capture.");
     expect(capture.html).toContain(brandLayout.MAIL_SHELL_MARKER);
     expect(JSON.stringify(capture)).not.toMatch(/attachments|inlineImages|PRIVATE-RECEIPT|RPR-2026-000032|tab=receipts/);
+  });
+
+  it("stores only the CID reference, not the embedded PNG, in the encrypted development capture", async () => {
+    const f = fixture({ config: { deploymentProfile: "development" } });
+    const { send } = setDelivery(f, "accepted");
+    const branding = { ...MAIL_BRANDING_DEFAULT, logoDelivery: "embedded" as const };
+    const logo = loadMailPreviewLogo(branding);
+    if (logo.mode !== "data") throw new Error("The bundled mail logo is unavailable");
+    const pngBase64 = logo.dataUri.slice("data:image/png;base64,".length);
+    const png = Buffer.from(pngBase64, "base64");
+    await f.h.settings.set(MAIL_CAPTURE.key, true);
+    await f.h.settings.set(MAIL_BRANDING.key, branding);
+    await f.mailer.enqueue(input);
+    await f.engine.execute((await f.engine.claim())!);
+    expect(send).not.toHaveBeenCalled();
+    const [row] = await t.db.select().from(mailOutbox);
+    expect(row).toMatchObject({ state: "captured", payloadEnc: null, captureEnc: expect.any(String) });
+    const envelope = f.h.deps.crypto.decrypt(row!.captureEnc!, `mail_outbox.capture_enc:${row!.publicId}`);
+    const captured = JSON.parse(envelope);
+    expect(captured.html).toContain(`cid:${brandLayout.MAIL_LOGO_CID}`);
+    expect(captured).not.toHaveProperty("inlineImages");
+    expect(envelope).not.toContain("data:image/png");
+    expect(envelope).not.toContain(pngBase64);
+    expect(envelope).not.toContain(JSON.stringify(png));
   });
 
   it("sends an oversized receipt as a portal-only email with a safe link even after template customization", async () => {
