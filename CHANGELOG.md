@@ -19,6 +19,14 @@ Requested by the owner on 2026-12-05 (message 49). See the [session log](docs/se
 - **Verification:** lead: typecheck clean, eslint clean on the 26 changed TypeScript files, whole suite 296 files / 4059 passed / 4 todo and build at `22843e8`; Chromium runs with synthetic data for the customer steps, staff upload, customer download, a phase change and widths 320 to 1920 in light and dark. Security and accessibility reviews recorded in the [session log](docs/session-logs/2026-12-05-session-02.md#verification). Not verified: a real SharePoint tenant, a screen reader, Safari and mobile browsers, a microphone recording, the owner's server.
 - **PR and merge commit:** recorded after the merge.
 
+### Increment 15, second pull request — SharePoint sync tab
+
+<!-- DRAFT by platform_engineer (second pull request). PENDING-OWNER: integrations_engineer and recovery_ops_engineer (tab labels, states, reasons, button text, commits, tests). PENDING-LEAD: verification, PR and merge commit. -->
+- **Each order file shows its SharePoint copy state** (`2f1c2ad`; further commits PENDING-OWNER): the order's **SharePoint sync** tab lists the current files with their copy state, a plain-language reason when a copy did not happen, and **Copy now** for a skipped file. Exact labels: PENDING-OWNER.
+- **No database migration:** PENDING-OWNER to confirm.
+- **Verification:** PENDING-LEAD.
+- **PR and merge commit:** PENDING-LEAD.
+
 ## Increment 14
 
 Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/session-logs/2026-12-05-session-01.md) and the [contract](docs/engineering/INCREMENT_14_CONTRACT.md), with amendments A1 to A7.
