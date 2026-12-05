@@ -32,6 +32,11 @@ export function isCustomerUpload(file: UploadedFileLike, audio: boolean): boolea
     file.category !== "deliverable" && file.contentType.startsWith("audio/") === audio;
 }
 
+/** A current, customer-visible file our team delivered on the order. */
+export function isTeamDelivery(file: UploadedFileLike): boolean {
+  return file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt && file.category === "deliverable";
+}
+
 /** The customer's uploads of one kind, optionally only those made while the order had `statusKey`. */
 export function uploadsOf<F extends UploadedFileLike & { statusKey?: string | null }>(
   files: readonly F[], kind: "document" | "audio", statusKey?: string | null,
@@ -118,14 +123,16 @@ export function UploadedNames({ names, label }: { names: readonly string[]; labe
 
 /**
  * "Your files": every document and recording the customer provided on this order, grouped by phase, at every
- * status (also after the order moved on or was completed). Read-only; staff files are on the Files tab.
+ * status (also after the order moved on or was completed), and the files our team delivered (customer-visible
+ * deliverables). Read-only; the Files tab has every order file.
  */
 export function OrderYourFiles({ orderId, headingLevel = 3 }: { orderId: string; headingLevel?: 2 | 3 | 4 }) {
   const files = useOrderFiles(orderId);
   const items = (files.data?.pages ?? []).flatMap((p) => p.items as OrderFile[]);
   const phases = files.data?.pages[0]?.phases ?? [];
   const mine = items.filter((f) => isCustomerUpload(f, false) || isCustomerUpload(f, true));
-  if (files.isPending || (files.isError && !mine.length) || !mine.length) return null;
+  const team = items.filter(isTeamDelivery);
+  if (files.isPending || (!mine.length && !team.length)) return null;
   const groups = groupByPhase(mine, phases);
   const Heading = `h${headingLevel}` as const;
   const Sub = `h${Math.min(6, headingLevel + 1)}` as "h3" | "h4" | "h5";
@@ -134,7 +141,7 @@ export function OrderYourFiles({ orderId, headingLevel = 3 }: { orderId: string;
       <Card>
         <div className="p-4 sm:p-6">
         <Heading className="mb-1 text-base font-semibold text-ink">Your files</Heading>
-        <p className="mb-4 text-sm text-body">Documents and recordings you sent for this order. They stay here as your order moves on.</p>
+        <p className="mb-4 text-sm text-body">Documents and recordings you sent for this order, and files from our team. They stay here as your order moves on.</p>
         <div className="grid min-w-0 gap-4">
           {groups.map((g) => {
             const name = g.label ?? (groups.length > 1 ? "Other files" : null);
@@ -146,6 +153,12 @@ export function OrderYourFiles({ orderId, headingLevel = 3 }: { orderId: string;
               </div>
             );
           })}
+          {team.length ? (
+            <div className="grid min-w-0 gap-2">
+              <Sub className="text-sm font-semibold text-ink">Files from our team</Sub>
+              <PhaseFileItems files={staticList(team)} label="Files from our team" empty="No files from our team yet." orderId={orderId} />
+            </div>
+          ) : null}
         </div>
         <Link href={`/orders/${encodeURIComponent(orderId)}/files`}
           className="mt-4 inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2">

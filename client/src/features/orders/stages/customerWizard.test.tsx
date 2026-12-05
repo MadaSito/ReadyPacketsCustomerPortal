@@ -225,7 +225,7 @@ describe("CustomerPhaseWizard", () => {
     expect(within(yours).getByRole("link", { name: "All order files, including files from our team" })).toHaveAttribute("href", `/orders/${ORDER}/files`);
   });
 
-  it("inc 15: Your files stays on a derived order after it moved to a phase with nothing to do", async () => {
+  it("inc 15: Your files stays on a derived order after it moved to a phase with nothing to do; team files are separate", async () => {
     handlers["orders.stages.workspace"] = () => ws({ derived: true, workflowFormat: 1, currentStageKey: "p2", stages: [stage({ key: "p2", canNext: false, actions: { ...actions, answerQuestions: false, uploadDocuments: false } })] });
     handlers["orders.get"] = () => ({ statusKind: "active", version: 3, transitions: [] });
     handlers["orders.requirements.forOrder"] = () => ({ status: { key: "phase_2" }, acknowledgements: [], uploads: [] });
@@ -239,7 +239,21 @@ describe("CustomerPhaseWizard", () => {
     expect(await screen.findByRole("heading", { name: "We are working on this phase" })).toBeInTheDocument();
     const list = await screen.findByRole("list", { name: "Your files: Phase 0" });
     expect(within(list).getByText("Stage One Notes.pdf")).toBeInTheDocument();
-    expect(screen.queryByText("Team result.pdf")).toBeNull();
+    // A staff deliverable is listed separately, with the link to every order file.
+    expect(within(screen.getByRole("list", { name: "Files from our team" })).getByText("Team result.pdf")).toBeInTheDocument();
+  });
+
+  it("inc 15: a staff deliverable shows Your files (and the Files tab link) even when the customer uploaded nothing", async () => {
+    handlers["orders.stages.workspace"] = () => ws({ derived: true, workflowFormat: 1, currentStageKey: "p2", stages: [stage({ key: "p2", canNext: false, actions: { ...actions, answerQuestions: false, uploadDocuments: false } })] });
+    handlers["orders.get"] = () => ({ statusKind: "active", version: 3, transitions: [] });
+    handlers["orders.requirements.forOrder"] = () => ({ status: { key: "phase_2" }, acknowledgements: [], uploads: [] });
+    handlers["compliance.intake.listForOrder"] = () => ({ items: [], lockState: "none" });
+    handlers["files.list"] = () => ({ nextCursor: null, canUpload: false, uploadSlots: null, audio: null, uploadPolicy: null, phases: [],
+      items: [{ publicId: "f9", displayName: "Team result.pdf", statusKey: "phase_2", groupStageKey: null, visibility: "customer_visible", deletedAt: null, supersededAt: null, category: "deliverable", contentType: "application/pdf" }] });
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    const yours = await screen.findByRole("region", { name: "Your files" });
+    expect(within(within(yours).getByRole("list", { name: "Files from our team" })).getByText("Team result.pdf")).toBeInTheDocument();
+    expect(within(yours).getByRole("link", { name: "All order files, including files from our team" })).toBeInTheDocument();
   });
 
   it("inc 15: the phase wizard's Review names the files uploaded in the phase", async () => {
