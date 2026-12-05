@@ -126,7 +126,7 @@ export interface PhaseWizardProps {
   /** Files selected, uploading or with an unknown outcome in a phase, optionally for one kind (files_engineer's `onPendingChange`). */
   pendingUploads?: (stageKey: string, kind?: "document" | "audio") => number;
   /** Files the customer already uploaded in a phase (documents / audio), for the step state and the summary. */
-  uploadCounts?: (stageKey: string) => { documents: number; audio: number };
+  uploadCounts?: (stageKey: string) => { documents: number; audio: number; documentNames?: readonly string[]; audioNames?: readonly string[] };
   /** False while the data the steps depend on (questions, uploads, phase policy) is still loading; the steps resume once it is known. */
   factsReady?: (stage: WizardStage) => boolean;
   /** The single useful action on a waiting screen other than payment (for example the page's status actions). */
@@ -827,18 +827,24 @@ function CurrentPhaseSteps({
           <div className="flex min-w-0 flex-col gap-4">
             <ul className="grid min-w-0 gap-2" aria-label="What you provided">
               {steps.filter((s) => s.key !== "review").map((s) => (
-                <li key={s.key} className="flex min-w-0 flex-col gap-0.5 rounded-[var(--radius-control)] border border-line p-3 sm:flex-row sm:justify-between sm:gap-3">
-                  <span className="font-medium text-ink">{s.title}</span>
-                  <span className="break-words text-sm text-body">
-                    {summaryLine(s.key, s.complete, {
-                      policy: ackPolicy,
-                      anyAccepted: evalAck.anyAccepted,
-                      policyUnavailableRequired: evalAck.policyUnavailableRequired,
-                      hasInteractiveAck: evalAck.usesNote || evalAck.policyAvailable,
-                      unanswered: unanswered.length,
-                      ...counts,
-                    })}
-                  </span>
+                <li key={s.key} className="min-w-0 rounded-[var(--radius-control)] border border-line p-3">
+                  <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-3">
+                    <span className="font-medium text-ink">{s.title}</span>
+                    <span className="break-words text-sm text-body">
+                      {summaryLine(s.key, s.complete, {
+                        policy: ackPolicy,
+                        anyAccepted: evalAck.anyAccepted,
+                        policyUnavailableRequired: evalAck.policyUnavailableRequired,
+                        hasInteractiveAck: evalAck.usesNote || evalAck.policyAvailable,
+                        unanswered: unanswered.length,
+                        documents: counts.documents,
+                        audio: counts.audio,
+                      })}
+                    </span>
+                  </div>
+                  {/* Increment 15: the file names, not only a count. */}
+                  {s.key === "documents" ? <ReviewFileNames names={counts.documentNames} label={`${s.title}: files`} /> : null}
+                  {s.key === "audio" ? <ReviewFileNames names={counts.audioNames} label={`${s.title}: files`} /> : null}
                 </li>
               ))}
             </ul>
@@ -898,6 +904,16 @@ function CurrentPhaseSteps({
         }}
       />
     </>
+  );
+}
+
+/** File names under a step in "Review and submit". */
+function ReviewFileNames({ names, label }: { names?: readonly string[]; label: string }) {
+  if (!names?.length) return null;
+  return (
+    <ul aria-label={label} className="mt-1 grid min-w-0 gap-0.5 text-sm text-body">
+      {names.map((name, i) => <li key={`${i}:${name}`} className="min-w-0 [overflow-wrap:anywhere]">{name}</li>)}
+    </ul>
   );
 }
 

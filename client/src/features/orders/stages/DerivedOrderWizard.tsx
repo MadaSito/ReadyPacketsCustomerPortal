@@ -4,6 +4,8 @@
  * questionnaires, document and audio uploads (files_engineer's unscoped `FileUploadPanel`), then "Finish" when the
  * order has exactly one forward status change the customer may make. With nothing to do it shows the waiting screen.
  * No new permissions: every call is the same one the order details already make, and the server checks it again.
+ * Increment 15: each upload step lists what the customer already uploaded at this status (Download / Listen); a step
+ * with at least one current upload is "Done" also when nothing is required; Review names the files per step.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -16,6 +18,7 @@ import { FileUploadPanel } from "../../files/FileUploadPanel";
 import { AcknowledgementDialog } from "../WorkflowRulesPanel";
 import { StepWizard } from "./StepWizard";
 import { WaitingScreen } from "./WaitingScreen";
+import { StepUploadedFiles, UploadedNames, uploadsOf, useOrderFiles, type OrderFile } from "./OrderUploads";
 import { buildSteps, openRequirements, resumeIndex, stepExtensions, wizardErrorMessage, type WaitingKind, type WizardStepKey } from "./wizardModel";
 
 type Outputs = inferRouterOutputs<AppRouter>;
@@ -43,6 +46,17 @@ export function uploadTotals(uploads: readonly Pick<Upload, "kind" | "minCount" 
   };
 }
 
+/** Lists under each upload step (files of the current status). */
+export const UPLOADED_LABEL = { documents: "Your uploaded documents", audio: "Your recordings and audio files" } as const;
+
+/**
+ * Step totals: with a configured requirement, its own count decides; with none, every current upload counts, so a
+ * step with at least one upload is "Done" (increment 15: requirement counts stay 0 when nothing is required).
+ */
+export function stepTotals(totals: { required: number; provided: number }, uploaded: number) {
+  return totals.required > 0 ? totals : { required: 0, provided: Math.max(totals.provided, uploaded) };
+}
+
 export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
   orderId: string;
   /** What the order waits for when the customer has nothing to do (payment, team, delivered, canceled …). */
@@ -53,7 +67,8 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
   const client = useQueryClient();
   const order = useQuery(trpc.orders.get.queryOptions({ orderId }));
   const rules = useQuery(trpc.orders.requirements.forOrder.queryOptions({ orderId }));
-  const files = useQuery(trpc.files.list.queryOptions({ orderId, limit: 1 }));
+  // The order's file list: upload policy and slots (first page) and what the customer already uploaded.
+  const files = useOrderFiles(orderId);
   const intake = useQuery(trpc.compliance.intake.listForOrder.queryOptions({ orderPublicId: orderId }));
   // The order-level agreement gate (same cache as the gate card above the wizard).
   const gate = useQuery(trpc.compliance.acceptance.forOrder.queryOptions({ orderId }));
@@ -80,7 +95,12 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
     );
   }
   const r = rules.data;
-  const page = files.data;
+  const page = files.data?.pages[0];
+  const items = (files.data?.pages ?? []).flatMap((p) => p.items as OrderFile[]);
+  // Uploads made at the current status count for this status's steps; earlier ones stay under "Your files".
+  const statusNow = page?.uploadSlots?.statusKey ?? r?.status.key ?? null;
+  const docFiles = uploadsOf(items, "document", statusNow);
+  const audioFiles = uploadsOf(items, "audio", statusNow);
   const policy = page?.canUpload ? page.uploadPolicy : null;
   const slots: Slot[] = (page?.uploadSlots?.slots ?? []).filter((s) => s.acceptsUpload !== false);
   const statusKey = page?.uploadSlots?.statusKey ?? "";
@@ -92,8 +112,8 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
   const docsOn = Boolean(policy) && docExt.length > 0 && (docSlots.length > 0 || slots.length === 0);
   const acks = (r?.acknowledgements ?? []).filter((a) => a.acceptedBy === "customer");
   const intakeItems = intake.data?.items ?? [];
-  const docTotals = uploadTotals(r?.uploads ?? [], "document");
-  const audioTotals = uploadTotals(r?.uploads ?? [], "audio");
+  const docTotals = stepTotals(uploadTotals(r?.uploads ?? [], "document"), docFiles.length);
+  const audioTotals = stepTotals(uploadTotals(r?.uploads ?? [], "audio"), audioFiles.length);
 
   const steps = terminal ? [] : buildSteps({
     accept: { present: acks.some((a) => a.canAccept || !a.met), required: acks.filter((a) => !a.met && a.canAccept).length, provided: 0 },
@@ -178,17 +198,31 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
       case "questions":
         return <OrderIntakeTab orderId={orderId} area="customer" />;
       case "documents":
-        return <div className="flex min-w-0 flex-col gap-4">{docSlots.length ? docSlots.map((s) => uploadPanel("document", s)) : uploadPanel("document", undefined)}</div>;
+        return (
+          <div className="flex min-w-0 flex-col gap-4">
+            {docSlots.length ? docSlots.map((s) => uploadPanel("document", s)) : uploadPanel("document", undefined)}
+            <StepUploadedFiles orderId={orderId} files={docFiles} label={UPLOADED_LABEL.documents} />
+          </div>
+        );
       case "audio":
-        return <div className="flex min-w-0 flex-col gap-4">{audioSlots.length ? audioSlots.map((s) => uploadPanel("audio", s)) : uploadPanel("audio", undefined)}</div>;
+        return (
+          <div className="flex min-w-0 flex-col gap-4">
+            {audioSlots.length ? audioSlots.map((s) => uploadPanel("audio", s)) : uploadPanel("audio", undefined)}
+            <StepUploadedFiles orderId={orderId} files={audioFiles} label={UPLOADED_LABEL.audio} />
+          </div>
+        );
       case "review":
         return (
           <div className="flex min-w-0 flex-col gap-3">
             <ul className="grid min-w-0 gap-2" aria-label="What you provided">
               {steps.filter((s) => s.key !== "review").map((s) => (
-                <li key={s.key} className="flex min-w-0 flex-col gap-0.5 rounded-[var(--radius-control)] border border-line p-3 sm:flex-row sm:justify-between sm:gap-3">
-                  <span className="font-medium text-ink">{s.title}</span>
-                  <span className="break-words text-sm text-body">{s.complete ? "Done" : s.blockedReason ?? "Optional, not done"}</span>
+                <li key={s.key} className="min-w-0 rounded-[var(--radius-control)] border border-line p-3">
+                  <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-3">
+                    <span className="font-medium text-ink">{s.title}</span>
+                    <span className="break-words text-sm text-body">{s.complete ? "Done" : s.blockedReason ?? "Optional, not done"}</span>
+                  </div>
+                  {s.key === "documents" ? <UploadedNames names={docFiles.map((f) => f.displayName)} label={`${s.title}: files`} /> : null}
+                  {s.key === "audio" ? <UploadedNames names={audioFiles.map((f) => f.displayName)} label={`${s.title}: files`} /> : null}
                 </li>
               ))}
             </ul>

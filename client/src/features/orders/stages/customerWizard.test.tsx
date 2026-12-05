@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as trpcModule from "@/lib/trpc";
@@ -49,11 +49,18 @@ vi.mock("../../files/PhaseFiles", () => ({
   },
   PhaseUploadedFiles: (p: { stageKey: string; intent: string; headingLevel?: number }) => <p>{`uploaded ${p.intent} ${p.stageKey} h${p.headingLevel}`}</p>,
   PhaseTeamFiles: (p: { stageKey: string }) => <p>{`team ${p.stageKey}`}</p>,
+  PhaseFileItems: (p: { label: string; empty: string; files: { data?: { pages: Array<{ items: Array<{ publicId: string; displayName: string }> }> } } }) => {
+    const items = p.files.data?.pages.flatMap((page) => page.items) ?? [];
+    return items.length ? <ul aria-label={p.label}>{items.map((f) => <li key={f.publicId}>{f.displayName}</li>)}</ul> : <p>{p.empty}</p>;
+  },
 }));
 vi.mock("../../files/archives/ArchiveAction", () => ({ PhaseArchiveAction: (p: { stageKey: string }) => <p>{`zip ${p.stageKey}`}</p> }));
 vi.mock("../../files/FileUploadPanel", () => ({
-  FileUploadPanel: (p: { policy: { extensions: string[] }; slot?: { key: string }; audio?: unknown }) => (
-    <p>{`file panel ${p.slot?.key ?? "order"} ${p.policy.extensions.join(",")}${p.audio ? " audio" : ""}`}</p>
+  FileUploadPanel: (p: { policy: { extensions: string[] }; slot?: { key: string }; audio?: unknown; onChanged?: () => unknown }) => (
+    <div>
+      <p>{`file panel ${p.slot?.key ?? "order"} ${p.policy.extensions.join(",")}${p.audio ? " audio" : ""}`}</p>
+      <button type="button" onClick={() => { void p.onChanged?.(); }}>{`finish upload ${p.audio ? "audio" : "document"}`}</button>
+    </div>
   ),
 }));
 vi.mock("../../compliance/customer/OrderIntakeTab", () => ({ default: () => <p>intake questionnaires</p> }));
@@ -177,6 +184,76 @@ describe("CustomerPhaseWizard", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.click(screen.getByRole("button", { name: "Send for review" }));
     await waitFor(() => expect(seen).toEqual([{ orderId: ORDER, expectedVersion: 3, toStatus: "in_review" }]));
+  });
+
+  it("inc 15: a derived order lists the customer's uploads per step, counts them as Done with nothing required, names them in Review, and keeps earlier files under Your files", async () => {
+    const file = (id: string, name: string, statusKey: string, groupStageKey: string, contentType = "application/pdf") => ({
+      publicId: id, displayName: name, statusKey, groupStageKey, stageKey: null, visibility: "customer_visible", deletedAt: null,
+      supersededAt: null, category: "supporting", contentType, extension: "pdf", size: 10, createdAt: new Date(),
+    });
+    handlers["orders.stages.workspace"] = () => ws({ derived: true, workflowFormat: 2, currentStageKey: "p1", stages: [stage({ key: "p1", customerLabel: "Phase 1", canNext: false, actions: { ...actions, answerQuestions: false, uploadDocuments: false } })] });
+    handlers["orders.get"] = () => ({ statusKind: "active", version: 3, transitions: [] });
+    // No upload requirement is configured: the requirement counts stay 0 (the owner's case).
+    handlers["orders.requirements.forOrder"] = () => ({ status: { key: "phase_1" }, acknowledgements: [], uploads: [] });
+    handlers["compliance.intake.listForOrder"] = () => ({ items: [], lockState: "none" });
+    let items = [file("f0", "Stage One Notes.pdf", "phase_0", "p0"), file("f1", "Ice Queen brief.pdf", "phase_1", "p1")];
+    handlers["files.list"] = () => ({ items, nextCursor: null, canUpload: true, uploadSlots: null, audio: { enabled: true, maxMinutes: 10 },
+      uploadPolicy: { extensions: ["pdf", "mp3"], maxBytes: 1000 }, phases: [{ key: "p0", label: "Phase 0" }, { key: "p1", label: "Phase 1" }] });
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    // Documents are done (one current upload), so the wizard resumes on audio.
+    expect(await screen.findByRole("heading", { name: "Step 2 of 3: Record or upload audio" })).toBeInTheDocument();
+    const user = userEvent.setup();
+    // A recording finishes: the list updates at once, it is announced politely, and focus stays on the form.
+    items = [...items, file("f2", "Zeus Greene recording.mp3", "phase_1", "p1", "audio/mpeg")];
+    const finish = screen.getByRole("button", { name: "finish upload audio" });
+    await user.click(finish);
+    const audioList = await screen.findByRole("list", { name: "Your recordings and audio files" });
+    expect(within(audioList).getByText("Zeus Greene recording.mp3")).toBeInTheDocument();
+    expect(await screen.findByText("Zeus Greene recording.mp3 was added to your files.")).toHaveAttribute("role", "status");
+    expect(finish).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    const summary = screen.getByRole("list", { name: "What you provided" });
+    expect(within(summary).queryByText("Optional, not done")).toBeNull();
+    expect(within(summary).getAllByText("Done")).toHaveLength(2);
+    expect(within(screen.getByRole("list", { name: "Upload documents: files" })).getByText("Ice Queen brief.pdf")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Record or upload audio: files" })).getByText("Zeus Greene recording.mp3")).toBeInTheDocument();
+    // The earlier status's file is not part of this step, but stays listed under Your files, by phase.
+    expect(within(screen.getByRole("list", { name: "Upload documents: files" })).queryByText("Stage One Notes.pdf")).toBeNull();
+    const yours = screen.getByRole("region", { name: "Your files" });
+    expect(within(within(yours).getByRole("list", { name: "Your files: Phase 0" })).getByText("Stage One Notes.pdf")).toBeInTheDocument();
+    expect(within(within(yours).getByRole("list", { name: "Your files: Phase 1" })).getByText("Ice Queen brief.pdf")).toBeInTheDocument();
+    expect(within(yours).getByRole("link", { name: "All order files, including files from our team" })).toHaveAttribute("href", `/orders/${ORDER}/files`);
+  });
+
+  it("inc 15: Your files stays on a derived order after it moved to a phase with nothing to do", async () => {
+    handlers["orders.stages.workspace"] = () => ws({ derived: true, workflowFormat: 1, currentStageKey: "p2", stages: [stage({ key: "p2", canNext: false, actions: { ...actions, answerQuestions: false, uploadDocuments: false } })] });
+    handlers["orders.get"] = () => ({ statusKind: "active", version: 3, transitions: [] });
+    handlers["orders.requirements.forOrder"] = () => ({ status: { key: "phase_2" }, acknowledgements: [], uploads: [] });
+    handlers["compliance.intake.listForOrder"] = () => ({ items: [], lockState: "none" });
+    handlers["files.list"] = () => ({ nextCursor: null, canUpload: false, uploadSlots: null, audio: null, uploadPolicy: null, phases: [{ key: "p0", label: "Phase 0" }],
+      items: [
+        { publicId: "f0", displayName: "Stage One Notes.pdf", statusKey: "phase_0", groupStageKey: "p0", visibility: "customer_visible", deletedAt: null, supersededAt: null, category: "supporting", contentType: "application/pdf" },
+        { publicId: "f9", displayName: "Team result.pdf", statusKey: "phase_2", groupStageKey: null, visibility: "customer_visible", deletedAt: null, supersededAt: null, category: "deliverable", contentType: "application/pdf" },
+      ] });
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    expect(await screen.findByRole("heading", { name: "We are working on this phase" })).toBeInTheDocument();
+    const list = await screen.findByRole("list", { name: "Your files: Phase 0" });
+    expect(within(list).getByText("Stage One Notes.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("Team result.pdf")).toBeNull();
+  });
+
+  it("inc 15: the phase wizard's Review names the files uploaded in the phase", async () => {
+    handlers["orders.stages.workspace"] = () => ws();
+    handlers["orders.questions.customerList"] = () => ({ canAnswer: true, questions: [] });
+    handlers["files.list"] = () => ({ nextCursor: null, items: [
+      { publicId: "f1", displayName: "Ice Queen brief.pdf", visibility: "customer_visible", deletedAt: null, supersededAt: null, category: "supporting", contentType: "application/pdf" },
+    ] });
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    expect(await screen.findByRole("heading", { name: "Step 2 of 2: Review and submit" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Upload documents: files" })).getByText("Ice Queen brief.pdf")).toBeInTheDocument();
+    expect(screen.getByText("1 file uploaded")).toBeInTheDocument();
+    // Not a derived order: the phase lists are used, no second "Your files" list.
+    expect(screen.queryByRole("region", { name: "Your files" })).toBeNull();
   });
 
   it("leaves out the Questions step when the phase has no questions; keeps it with one", async () => {
