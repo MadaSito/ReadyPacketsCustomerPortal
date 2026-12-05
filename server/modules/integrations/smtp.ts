@@ -16,10 +16,17 @@ import type { Capability } from "../../../shared/capabilities.js";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden, validation } from "../../core/errors.js";
 import type { OutboundMailAttachment, SessionPrincipal, SettingsStore, Tx } from "../../core/types.js";
+import type { MailInlineImage } from "../jobs/mailPorts.js";
 import { isSecretConfigured, readSecret, readSetting, writeSetting } from "../platform/index.js";
 import { flagKey } from "../platform/settingsRegistry.js";
 import { assertAdminStepUpAnyInTx, assertAdminStepUpAnyPreflight } from "./authz.js";
 import type { EgressPolicy, PinnedEgressTarget } from "./egress.js";
+import {
+  prepareBrandedConnectionTestMail,
+  toSmtpAttachments,
+  validateOutboundMailParts,
+  type SmtpTransportAttachment,
+} from "./mailBrandingTransport.js";
 import type { ProviderChecksStore } from "./providerChecks.js";
 import { extractSecretLast4, readIntegrationFlag } from "./settings.js";
 import {
@@ -81,6 +88,8 @@ export interface UpdateSmtpConfigInput {
   replyToAddress?: string;
 }
 
+export type { SmtpTransportAttachment };
+
 export interface SmtpSendInput {
   sender?: SmtpSenderIdentity;
   to: string;
@@ -88,6 +97,7 @@ export interface SmtpSendInput {
   text: string;
   html: string;
   attachments?: readonly OutboundMailAttachment[];
+  inlineImages?: readonly MailInlineImage[];
   signal: AbortSignal;
 }
 
@@ -130,7 +140,7 @@ export interface SmtpTransportMessage {
   subject: string;
   text: string;
   html: string;
-  attachments?: OutboundMailAttachment[];
+  attachments?: SmtpTransportAttachment[];
 }
 
 export interface SmtpTransportAdapter {
@@ -151,8 +161,8 @@ export interface SmtpService {
 
 const MAIL_ADMIN_CAPABILITIES: readonly Capability[] = ["integrations.manage", "mail.manage"];
 
-const defaultTransportFactory: SmtpTransportFactory = (options) =>
-  nodemailer.createTransport({
+export function createHardenedNodemailerOptions(options: SmtpTransportConnectionOptions) {
+  return {
     host: options.host,
     port: options.port,
     secure: options.secure,
@@ -163,9 +173,13 @@ const defaultTransportFactory: SmtpTransportFactory = (options) =>
     greetingTimeout: options.greetingTimeout,
     socketTimeout: options.socketTimeout,
     tls: options.tls,
-    disableFileAccess: true,
-    disableUrlAccess: true,
-  });
+    disableFileAccess: true as const,
+    disableUrlAccess: true as const,
+  };
+}
+
+const defaultTransportFactory: SmtpTransportFactory = (options) =>
+  nodemailer.createTransport(createHardenedNodemailerOptions(options));
 
 function isCompleteSmtpEndpoint(cfg: SmtpConfigSetting, hasPassword: boolean): boolean {
   return (
@@ -702,15 +716,22 @@ export function createSmtpService(
       }
 
       if (pinnedOptions !== null) {
+        const preparedTestMail = await prepareBrandedConnectionTestMail(deps, {
+          template: "integration.smtp.test",
+          subject: "ReadyPackets Portal — SMTP TLS Verification",
+          text: "This is a synthetic administrative test message verifying ReadyPackets outbound SMTP over TLS.",
+        });
+        const smtpAttachments = toSmtpAttachments(undefined, preparedTestMail.inlineImages);
         const transport = transportFactory(pinnedOptions);
         try {
           const info = await transport.sendMail({
             from: sender.fromName ? { name: sender.fromName, address: sender.fromAddress } : sender.fromAddress,
             replyTo: sender.replyToAddress || undefined,
             to: recipientAddress,
-            subject: "ReadyPackets Portal — SMTP TLS Verification",
-            text: "This is a synthetic administrative test message verifying ReadyPackets outbound SMTP over TLS.",
-            html: "<p>This is a synthetic administrative test message verifying ReadyPackets outbound SMTP over TLS.</p>",
+            subject: preparedTestMail.subject,
+            text: preparedTestMail.text,
+            html: preparedTestMail.html,
+            ...(smtpAttachments ? { attachments: smtpAttachments } : {}),
           });
           const acceptedCount = Array.isArray(info.accepted) ? info.accepted.length : 0;
           if (acceptedCount > 0) {
@@ -785,6 +806,11 @@ export function createSmtpService(
         return { outcome: "rejected", retryable: false };
       }
 
+      const validatedParts = validateOutboundMailParts(input);
+      if (!validatedParts.ok) {
+        return { outcome: "rejected", retryable: false };
+      }
+
       const [enabled, cfg, password] = await Promise.all([
         readIntegrationFlag(deps.settings, INTEGRATIONS_SMTP_FLAG),
         readSetting(deps.settings, INTEGRATIONS_SMTP_CONFIG),
@@ -818,6 +844,7 @@ export function createSmtpService(
         return { outcome: "rejected", retryable: true };
       }
 
+      const smtpAttachments = toSmtpAttachments(validatedParts.attachments, validatedParts.inlineImages);
       const transport = transportFactory(options);
       const onAbort = () => transport.close?.();
       input.signal.addEventListener("abort", onAbort, { once: true });
@@ -831,9 +858,7 @@ export function createSmtpService(
           subject: input.subject,
           text: input.text,
           html: input.html,
-          ...(input.attachments ? { attachments: input.attachments.map(({ filename, content, contentType }) => ({
-            filename, content, contentType,
-          })) } : {}),
+          ...(smtpAttachments ? { attachments: smtpAttachments } : {}),
         });
         const acceptedCount = Array.isArray(info.accepted) ? info.accepted.length : 0;
         if (acceptedCount > 0) {
