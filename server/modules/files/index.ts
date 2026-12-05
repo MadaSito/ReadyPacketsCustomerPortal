@@ -209,6 +209,12 @@ export interface FilesModule extends ModuleLifecycle {
   listOrderFileCopyMetadata(orderPublicId: string, filePublicIds: readonly string[], tx: Tx): Promise<{
     filePublicId: string; displayName: string; statusKey: string | null; slotKey: string | null; stageKey: string | null; sourceAvailable: boolean;
   }[]>;
+  /** Trusted console inventory for an already authorized order, limited to 200 current rows. */
+  listOrderFilesForSync?(orderPublicId: string, tx: Tx): Promise<{
+    filePublicId: string; displayName: string; contentType: string; statusKey: string | null;
+    slotKey: string | null; stageKey: string | null; conversionState: FileRecord["conversionState"];
+    sourceAvailable: boolean; createdAt: Date;
+  }[]>;
   /** Automation-only bounded traversal: null for unknown/held orders, ≥51 means do not copy the batch. */
   listOrderFileCopyCandidates(orderPublicId: string, tx: Tx, filePublicId?: string): Promise<string[] | null>;
   /** Trusted audit-trigger resolver; returns IDs/category only, never file bytes or names. */
@@ -1906,6 +1912,26 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       return rows.map((row) => ({
         filePublicId: row.publicId, displayName: copyDisplayName(row),
         statusKey: row.statusKey, slotKey: row.slotKey, stageKey: row.stageKey, sourceAvailable: canCopy && !row.deletedAt && !row.purgedAt,
+      }));
+    },
+    async listOrderFilesForSync(orderPublicId, tx) {
+      const order = await deps.services.orders.getOrderRefByPublicId(orderPublicId, tx);
+      if (!order) return [];
+      const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
+      const canCopy = owner?.status === "active" && order.lockState === "none";
+      const rows = await tx.select({
+        publicId: orderFiles.publicId, displayNameEnc: orderFiles.displayNameEnc, contentType: orderFiles.contentType,
+        extension: orderFiles.extension, statusKey: orderFiles.statusKey, slotKey: orderFiles.slotKey, stageKey: orderFiles.stageKey,
+        conversionState: orderFiles.conversionState, conversionReason: orderFiles.conversionReason, createdAt: orderFiles.createdAt,
+      }).from(orderFiles).where(and(eq(orderFiles.orderId, order.id), eq(orderFiles.orderPublicId, order.publicId),
+        eq(orderFiles.ownerUserId, order.ownerUserId), isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt),
+        isNull(orderFiles.supersededAt),
+      )).orderBy(desc(orderFiles.createdAt), desc(orderFiles.id)).limit(200);
+      return rows.map((row) => ({
+        filePublicId: row.publicId, displayName: copyDisplayName(row), contentType: row.contentType,
+        statusKey: row.statusKey, slotKey: row.slotKey, stageKey: row.stageKey, conversionState: row.conversionState,
+        sourceAvailable: canCopy && row.conversionReason !== "AUDIO_SOURCE_INTEGRITY" && row.conversionReason !== "FILE_BYTES_UNAVAILABLE",
+        createdAt: row.createdAt,
       }));
     },
     async listOrderFileCopyCandidates(orderPublicId, tx, filePublicId) {

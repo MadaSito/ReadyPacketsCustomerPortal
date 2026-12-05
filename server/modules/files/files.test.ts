@@ -474,6 +474,38 @@ describe("private file admission and authorization", () => {
     });
   });
 
+  it("lists current sync sources before any copy exists, without exposing private storage metadata", async () => {
+    const first = await add(owner, upload, "superseded.wav");
+    const current = await add(owner, { ...upload, versionOf: first.publicId }, "current.wav");
+    const privateFile = await add(staff, { ...upload, visibility: "staff_only" }, "staff.wav");
+    const deleted = await add(owner, upload, "deleted.wav");
+    const purged = await add(owner, upload, "purged.wav");
+    await t.db.update(orderFiles).set({ deletedAt: h.clock.now() }).where(eq(orderFiles.publicId, deleted.publicId));
+    await t.db.update(orderFiles).set({ purgedAt: h.clock.now() }).where(eq(orderFiles.publicId, purged.publicId));
+    await t.db.update(orderFiles).set({ conversionState: "failed", conversionReason: "AUDIO_SOURCE_INTEGRITY" })
+      .where(eq(orderFiles.publicId, privateFile.publicId));
+
+    await t.db.transaction(async (tx) => {
+      const visible = (filePublicId: string, displayName: string, conversionState: string, sourceAvailable: boolean) => ({
+        filePublicId, displayName, contentType: "audio/wav", statusKey: "intake", slotKey: null, stageKey: null,
+        conversionState, sourceAvailable, createdAt: expect.any(Date),
+      });
+      // Same createdAt: database ID breaks ties newest first. Exact keys rule out storage keys and hashes.
+      await expect(files.listOrderFilesForSync!(orderPublicId, tx)).resolves.toEqual([
+        visible(privateFile.publicId, "staff (unconverted).wav", "failed", false),
+        visible(current.publicId, "current (unconverted).wav", "converting", true),
+      ]);
+      locked = "legal_hold";
+      await expect(files.listOrderFilesForSync!(orderPublicId, tx)).resolves.toEqual([
+        visible(privateFile.publicId, "staff (unconverted).wav", "failed", false),
+        visible(current.publicId, "current (unconverted).wav", "converting", false),
+      ]);
+      orderOwner = stranger;
+      await expect(files.listOrderFilesForSync!(orderPublicId, tx)).resolves.toEqual([]);
+      await expect(files.listOrderFilesForSync!(userPublicId, tx)).resolves.toEqual([]);
+    });
+  });
+
   it("stages cloud copy work in the active upload transaction and rolls back admission if staging fails", async () => {
     const stageOrderFile = vi.fn(async (publicId: string, tx: Tx) => {
       expect((await tx.select().from(orderFiles)).some((candidate) => candidate.publicId === publicId)).toBe(true);
