@@ -405,7 +405,7 @@ Contract amended: A1 (development capture keeps the HTML in the same encrypted e
 
 Final behaviour (code frozen at `51aa767`): `8eb2379` keeps the button in previews on non-https test origins; `ae295f3`, `b275b3e`, `bf6d054`, `43df9c2`, `51aa767` (accessibility and security review): focus kept on preview renewal, quiet announcements, stale-draft protection with the warning **Settings changed in another session**, a real 640 px preview, phone width by default under 768 px, keyboard-scrollable preview, branded HTML preview for plain-text templates; `4942092` one named keyboard focus target in every preview document; `e852390` audit wording (`mail.branding.test_sent` means queued); `ea74b2a` transport size cap in UTF-8 bytes; `d772c5e` test fixture. No migration (14 applied).
 
-Verification: PENDING-LEAD.
+Verification: lead-verified at `51aa767` — typecheck clean, ESLint clean on the changed files, full `vitest run` 294 files and 4030 tests passed (4 todo), `pnpm build` exit 0, and a live Chromium check on a QA copy served over `https` (delivered `[TEST]` and password-reset messages, all options, the **E-mail branding** page and the template editor preview). Source security review clear at `51aa767`. Not verified: real mail applications (`EML-01` to `EML-08`), a real SMTP relay or Microsoft 365 tenant, a screen reader, Firefox and Safari, a native or Docker installation. See the [session log](../session-logs/2026-12-05-session-01.md#verification).
 
 Follow-ups: custom logo upload; per-template opt-out; preheader text; localisation of the shell.
 

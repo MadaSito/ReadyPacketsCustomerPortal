@@ -29,7 +29,7 @@ Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/se
 - **Audit wording** (`e852390`): `mail.branding.test_sent` means the test was queued, not delivered.
 - **Transport size cap in UTF-8 bytes** (`ea74b2a`).
 - **Test fixture** for the static header tests (`d772c5e`).
-- **Verification:** PENDING-LEAD.
+- **Verification:** Lead-verified at `51aa767` (code freeze): typecheck clean; ESLint clean on the changed files; full `vitest run`: 294 files, 4030 tests passed, 4 todo; `pnpm build` exit 0; live Chromium check on a QA copy served over `https` of delivered `[TEST]` and password-reset messages (logo, Inter, button, footer, 320 to 1280 px, light and dark), all logo and header options, branding off, the **E-mail branding** page (preview frame restrictions, contrast refusal, conflict protection, keyboard reach, 320 to 1920 px) and the template editor preview for HTML and plain-text templates. Source security review clear at `51aa767` (no tests or browser run by the reviewer). Not verified: real mail applications (go-live rows `EML-01` to `EML-08`), a real SMTP relay or Microsoft 365 tenant, a screen reader, Firefox and Safari, a native or Docker installation. Details in the [session log](docs/session-logs/2026-12-05-session-01.md#verification).
 - **PR and merge commit:** PENDING-LEAD.
 - **Not in this increment:** logo upload, per-template opt-out, preheader text, translated layouts.
 
