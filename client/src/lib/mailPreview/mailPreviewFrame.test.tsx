@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import {
@@ -69,11 +69,11 @@ describe("MailPreviewFrame", () => {
     const framingWrapper = container.querySelector("[data-preview-framing]");
     expect(framingWrapper).toHaveAttribute("data-preview-framing", "dark");
     const widthWrapper = container.querySelector("[data-preview-width]");
-    expect(widthWrapper).toHaveStyle({ maxWidth: "360px" });
+    expect(widthWrapper).toHaveStyle({ width: "360px" });
 
     await user.click(screen.getByRole("button", { name: "Toggle layout" }));
     expect(container.querySelector("[data-preview-framing]")).toHaveAttribute("data-preview-framing", "light");
-    expect(container.querySelector("[data-preview-width]")).toHaveStyle({ maxWidth: "640px" });
+    expect(container.querySelector("[data-preview-width]")).toHaveStyle({ width: "640px" });
 
     await user.click(screen.getByRole("tab", { name: "Plain text" }));
     const plainRegion = screen.getByRole("region", { name: "Live e-mail branding preview, plain text" });
@@ -135,6 +135,108 @@ describe("MailPreviewFrame", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
     expect(onRenewSpy).toHaveBeenCalledTimes(MAIL_PREVIEW_MAX_AUTO_RENEWALS + 1);
+  });
+
+  it("caps auto-renewals at three even when previewId transiently goes null while a mutation is pending", () => {
+    vi.useFakeTimers();
+    const ids = [
+      SAMPLE_ID_A,
+      SAMPLE_ID_B,
+      "11111111111111111111111111111111",
+      "22222222222222222222222222222222",
+      "33333333333333333333333333333333",
+    ];
+    const onRenewSpy = vi.fn();
+
+    function PendingNullHarness() {
+      const [currentId, setCurrentId] = useState<string | null>(ids[0]!);
+      const [loading, setLoading] = useState(false);
+      const stepRef = useRef(0);
+      return (
+        <MailPreviewFrame
+          title="Mutation pending preview"
+          previewId={currentId}
+          text="Plain fallback"
+          loading={loading}
+          previewProfile={false}
+          onRefresh={() => {
+            onRenewSpy();
+            // Simulate TanStack useMutation clearing data -> null while pending, then resolving 50 ms later
+            setCurrentId(null);
+            setLoading(true);
+            window.setTimeout(() => {
+              stepRef.current += 1;
+              setCurrentId(ids[Math.min(stepRef.current, ids.length - 1)]!);
+              setLoading(false);
+            }, 50);
+          }}
+        />
+      );
+    }
+
+    renderUi(<PendingNullHarness />);
+
+    for (let i = 1; i <= MAIL_PREVIEW_MAX_AUTO_RENEWALS; i++) {
+      act(() => {
+        vi.advanceTimersByTime(MAIL_PREVIEW_RENEW_AFTER_MS);
+      });
+      expect(onRenewSpy).toHaveBeenCalledTimes(i);
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+    }
+
+    // Advance well past multiple TTL cycles: no 4th auto-renewal may ever fire, and the frame expires cleanly.
+    act(() => {
+      vi.advanceTimersByTime(MAIL_PREVIEW_TTL_MS * 3);
+    });
+    expect(onRenewSpy).toHaveBeenCalledTimes(MAIL_PREVIEW_MAX_AUTO_RENEWALS);
+    expect(screen.getByText("Preview expired")).toBeInTheDocument();
+  });
+
+  it("preserves focus when the iframe is active during renewal/expiry and announces loading status", () => {
+    vi.useFakeTimers();
+    const onRefresh = vi.fn();
+
+    const { unmount } = renderUi(
+      <MailPreviewFrame
+        title="Loading preview test"
+        previewId={null}
+        text="Plain fallback"
+        loading
+        previewProfile={false}
+      />,
+    );
+    const loadingStatus = screen.getByText("Loading preview…");
+    expect(loadingStatus).toHaveAttribute("role", "status");
+    unmount();
+
+    renderUi(
+      <MailPreviewFrame
+        title="Focused frame test"
+        previewId={SAMPLE_ID_A}
+        text="Plain fallback"
+        previewProfile={false}
+        onRefresh={onRefresh}
+      />,
+    );
+    const frame = screen.getByTitle("Focused frame test");
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+
+    // Auto-renewal must NOT swap out a focused iframe mid-reading
+    act(() => {
+      vi.advanceTimersByTime(MAIL_PREVIEW_RENEW_AFTER_MS);
+    });
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // When TTL expires while focused in the frame, focus moves cleanly to "Refresh preview"
+    act(() => {
+      vi.advanceTimersByTime(MAIL_PREVIEW_TTL_MS - MAIL_PREVIEW_RENEW_AFTER_MS);
+    });
+    expect(screen.getByText("Preview expired")).toBeInTheDocument();
+    expect(screen.getByText("Refresh the preview to load a new frame.")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh preview" }));
   });
 
   it("skips the iframe and renders plain text plus the installed-portal note in the hosted preview profile", async () => {

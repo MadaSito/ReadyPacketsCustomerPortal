@@ -97,12 +97,18 @@ export function MailPreviewFrame({
   const autoRenewalsRef = useRef(0);
   const pendingAutoRenewalRef = useRef(false);
   const lastPreviewIdRef = useRef<string | null | undefined>(undefined);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const focusRefreshOnExpiryRef = useRef(false);
+  const [needsHorizontalScroll, setNeedsHorizontalScroll] = useState(false);
 
   useEffect(() => {
     onRefreshRef.current = onRefresh;
   }, [onRefresh]);
 
   useEffect(() => {
+    if (!isMailPreviewId(previewId)) return;
     if (lastPreviewIdRef.current !== previewId) {
       lastPreviewIdRef.current = previewId;
       if (pendingAutoRenewalRef.current) {
@@ -116,16 +122,47 @@ export function MailPreviewFrame({
   const isExpired = Boolean(src && previewId && expiredPreviewId === previewId);
 
   useEffect(() => {
+    if (isExpired && focusRefreshOnExpiryRef.current) {
+      focusRefreshOnExpiryRef.current = false;
+      refreshButtonRef.current?.focus();
+    }
+  }, [isExpired]);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!frameWidthPx || !el || isHostedPreview || !src || isExpired) {
+      setNeedsHorizontalScroll(false);
+      return;
+    }
+    const measure = () => {
+      setNeedsHorizontalScroll(el.clientWidth > 0 && el.clientWidth < frameWidthPx);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [darkFraming, frameWidthPx, isExpired, isHostedPreview, src]);
+
+  useEffect(() => {
     if (isHostedPreview || !src || !previewId || isExpired) return;
 
     const expiryTimer = window.setTimeout(() => {
+      focusRefreshOnExpiryRef.current = Boolean(
+        typeof document !== "undefined" &&
+          iframeRef.current &&
+          document.activeElement === iframeRef.current,
+      );
       setExpiredPreviewId(previewId);
     }, MAIL_PREVIEW_TTL_MS);
 
     let renewTimer: number | undefined;
     if (onRefreshRef.current && autoRenewalsRef.current < MAIL_PREVIEW_MAX_AUTO_RENEWALS) {
       renewTimer = window.setTimeout(() => {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        if (typeof document !== "undefined") {
+          if (document.visibilityState === "hidden") return;
+          if (iframeRef.current && document.activeElement === iframeRef.current) return;
+        }
         const refresh = onRefreshRef.current;
         if (!refresh) return;
         autoRenewalsRef.current += 1;
@@ -180,9 +217,10 @@ export function MailPreviewFrame({
       {isExpired ? (
         <Callout tone="info" live="polite" title="Preview expired">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <span>Preview expired. Refresh the preview to load a new frame.</span>
+            <span>Refresh the preview to load a new frame.</span>
             {onRefresh ? (
               <Button
+                ref={refreshButtonRef}
                 type="button"
                 size="sm"
                 variant="secondary"
@@ -196,33 +234,47 @@ export function MailPreviewFrame({
           </div>
         </Callout>
       ) : src ? (
-        <div
-          data-preview-framing={darkFraming ? "dark" : "light"}
-          className={cn(
-            "flex w-full min-w-0 justify-center rounded-[var(--radius-card)] transition-colors",
-            darkFraming && "border border-line bg-[#0D1B2A] p-3 sm:p-4",
-          )}
-        >
+        <div className="min-w-0 space-y-2">
+          {needsHorizontalScroll && frameWidthPx ? (
+            <p className="text-xs text-muted">
+              {`Scroll horizontally inside the preview box to inspect the full ${frameWidthPx} px layout.`}
+            </p>
+          ) : null}
           <div
-            data-preview-width={frameWidthPx}
-            style={frameWidthPx ? { maxWidth: `${frameWidthPx}px` } : undefined}
-            className="w-full min-w-0"
+            ref={scrollContainerRef}
+            data-preview-framing={darkFraming ? "dark" : "light"}
+            className={cn(
+              "w-full max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-card)] transition-colors",
+              darkFraming && "border border-line bg-[#0D1B2A] p-2.5",
+            )}
           >
-            <iframe
-              key={previewId}
-              title={title}
-              sandbox=""
-              referrerPolicy="no-referrer"
-              src={src}
-              className={cn(
-                "w-full rounded-[var(--radius-card)] border border-line bg-surface",
-                HEIGHT_CLASSES[height],
-              )}
-            />
+            <div
+              data-preview-width={frameWidthPx}
+              style={frameWidthPx ? { width: `${frameWidthPx}px` } : undefined}
+              className={cn(frameWidthPx ? "mx-auto shrink-0" : "w-full min-w-0")}
+            >
+              <iframe
+                ref={iframeRef}
+                key={previewId}
+                title={title}
+                sandbox=""
+                referrerPolicy="no-referrer"
+                src={src}
+                className={cn(
+                  "block w-full rounded-[var(--radius-card)] border border-line bg-surface",
+                  HEIGHT_CLASSES[height],
+                )}
+              />
+            </div>
           </div>
         </div>
       ) : loading ? (
-        <Skeleton className={cn("w-full rounded-[var(--radius-card)]", HEIGHT_CLASSES[height])} />
+        <div>
+          <span className="sr-only" role="status" aria-live="polite">
+            Loading preview…
+          </span>
+          <Skeleton className={cn("w-full rounded-[var(--radius-card)]", HEIGHT_CLASSES[height])} />
+        </div>
       ) : (
         <Callout tone="info" live="polite">
           <div className="flex flex-wrap items-center justify-between gap-3">
