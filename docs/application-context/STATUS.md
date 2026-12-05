@@ -390,7 +390,7 @@ Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 | --- | --- | --- | --- |
 | D1 | One branded layout at the single delivery point | lead | contract `b575867` |
 | D2 | Setting `jobs.mail.branding` (`shared/mailBranding.ts`) | jobs_engineer | landed (`9fd1e37`); verification pending the lead |
-| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | landed (`fa99049`); sample script pending; verification pending the lead |
+| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | landed (`fa99049`; sample script `bb77737`); verification pending the lead |
 | D4 | Engine integration, fail open; preview and send-test procedures | jobs_engineer | landed (`897e4e3` inline image port and capture contract, `72c46c5` branding, preview and test delivery); follow-up in progress; verification pending the lead |
 | D5 | SMTP and Graph inline logo; branded connection tests | integrations_engineer | landed (`3a25edc`); not verified against a real Microsoft 365 tenant or a real mail server; verification pending the lead |
 | D6 | Admin page **E-mail branding**; template editor helper text | recovery_ops_engineer | in progress |
