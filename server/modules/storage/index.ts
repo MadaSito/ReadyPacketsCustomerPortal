@@ -19,7 +19,6 @@ import type {
 import { StorageAdapterError } from "./contracts.js";
 import { copyLogHealth, createCopyLogService } from "./copyLog.js";
 import {
-  canQueueManualOrderFileCopy,
   classifyInactiveConnectionReason,
   isStorageConnectionAuthenticated,
   registerFileCopies,
@@ -29,7 +28,7 @@ import { createOrderCopies } from "./orderCopies.js";
 import { createOrderFolderTemplate, currentOrderFolderTemplate, isMicrosoft, orderFilesAssignmentJoin, receiptDriveConflict } from "./orderFolderTemplate.js";
 import { createOrderFolders, type OrderFolderDestination } from "./orderFolders.js";
 import { createBulkOrderFolders } from "./orderFoldersBulk.js";
-import { storageAssignments, storageConnections, storageFileCopies } from "./schema.js";
+import { storageAssignments, storageConnections } from "./schema.js";
 import { createTrashCopies } from "./trashCopies.js";
 import { copyMetadata, storageAssignment, storageCreate, storageGet, storageList, storagePublicId, storageTest, storageUpdate } from "./validation.js";
 
@@ -368,7 +367,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
         return (await copies.resolveRouteATarget(src, tx)) !== null;
       },
       readRouteACopyTargetMeta: (copy) => copies.readCopyTargetMeta(copy),
-      verifyOrSealRouteATarget: (copy, source, tx) => copies.verifyOrSealTargetForRetry(copy, source, tx),
+      verifyRouteATarget: (copy, source, tx) => copies.verifyTargetForRetry(copy, source, tx),
       readManagedCopyTargetMeta: (copy) => fileSync.readCopyTargetMeta(copy),
       inspectOrderFiles: (liveFiles, orderPublicId, existingManagedKeys, tx) =>
         fileSync.inspectOrderFiles(liveFiles, orderPublicId, existingManagedKeys, tx),
@@ -404,31 +403,20 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
           return { ok: false, cause: "disabled" };
         }
         const connReady = activeForPurpose(row, "order_files") && isStorageConnectionAuthenticated(row);
-        const targetPathValid = (await copies.resolveRouteATarget(target.source, tx)) !== null;
-        const [existingCopy] = await tx.select().from(storageFileCopies).where(and(
-          eq(storageFileCopies.filePublicId, target.source.filePublicId),
-          eq(storageFileCopies.connectionPublicId, row.publicId),
-        )).limit(1);
-        const existingMeta = existingCopy ? copies.readCopyTargetMeta(existingCopy) : null;
-        const visibilityMatches = !existingMeta?.visibility || existingMeta.visibility === target.source.visibility;
-        if (!canQueueManualOrderFileCopy({
-          hasFilesManage: target.hasFilesManage,
-          hasFilesReadAll: target.hasFilesReadAll,
-          sourceAvailable: true,
-          currentVersion: target.source.currentVersion,
-          visibility: target.source.visibility,
-          route: "order_files",
-          role: null,
-          managedOwnsPhase,
-          allowedManagedRoles: [],
-          targetAssigned,
-          connectionReady: connReady,
-          targetPathValid,
-          rowActionable: visibilityMatches,
-        })) {
-          return { ok: false, cause: "destination_changed" };
-        }
-        return copies.stageTargetNow(target.source, row, tx, target.orderPublicId, correlationId);
+        return copies.stageTargetNow(
+          target.source,
+          row,
+          {
+            hasFilesManage: target.hasFilesManage,
+            hasFilesReadAll: target.hasFilesReadAll,
+            managedOwnsPhase,
+            targetAssigned,
+            connectionReady: connReady,
+          },
+          tx,
+          target.orderPublicId,
+          correlationId,
+        );
       },
     }),
     fileSync,
@@ -620,7 +608,10 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     async stageOrderFile(filePublicId, tx, metadata) {
       if (metadata?.orderPublicId && await fileSync.stageFile(filePublicId, metadata.orderPublicId, tx)) return;
       if (metadata?.managedOnly) return;
-      await copies.stage(filePublicId, await activeRows("order_files", tx), tx, metadata?.orderPublicId);
+      await copies.stage(filePublicId, await activeRows("order_files", tx), tx, {
+        uploadOrigin: true,
+        orderPublicId: metadata?.orderPublicId,
+      });
     },
     async stageOrderFilesForAutomation(input) {
       const orderPublicId = checked(storagePublicId, input.orderPublicId);
@@ -650,7 +641,13 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
             continue;
           }
           needsRouteA = true;
-          if (destinations.length) queued += await copies.stage(fileId, destinations, tx, orderPublicId, input.correlationId);
+          if (destinations.length) {
+            queued += await copies.stage(fileId, destinations, tx, {
+              uploadOrigin: false,
+              orderPublicId,
+              correlationId: input.correlationId,
+            });
+          }
         }
         if (!destinations.length && (!handledByManaged || (files.length === 0 && !handledByManaged)) && (needsRouteA || files.length === 0)) {
           return { queued: 0, cause: "STORAGE_ASSIGNMENT_INACTIVE" };

@@ -164,14 +164,29 @@ The **Webhook rules** note reminds you of three rules:
 
 ### SharePoint sync
 
-Open the **SharePoint sync** tab to inspect outbound copies of the order's uploads, saved recordings and converted audio. It is called **File sync** when no SharePoint or OneDrive connection is assigned to order files.
+Open the **SharePoint sync** tab to inspect outbound copies of every live upload, saved recording and converted audio file on the order. The tab label shows how many live files are copied (for example, **SharePoint sync (1 of 3 copied)**) and is called **File sync** when no SharePoint or OneDrive connection applies to the order.
 
-- **Who can see it:** staff and administrators with `orders.read_all`. Customers never see this tab.
-- **What it shows:** totals for total, synced, in-progress and failed transfers. For each file, it shows the workflow phase, status, destination connection, target folder path and last update.
-- **Retry:** staff and administrators with `files.manage` can retry a failed transfer while its local source file still exists. No extra step-up is needed. Uncertain outcomes are never resent blindly.
+- **Who can see it:** staff and administrators with `orders.read_all` and `files.manage` (`files.read_all` is also required to see or copy staff-only files). Customers never see this tab.
+- **What it shows:** every live order file and its state on each configured destination, including files waiting for audio conversion, files on a connection that only creates folders, and plain-language reasons when a copy was blocked or failed (such as when the Microsoft Graph upload preset is turned off while folder creation remains on, or when a connection is turned off or not yet signed in).
+- **Retry and Copy now:** staff and administrators with `files.manage` (and `files.read_all` for staff-only files) can select **Retry** on a failed transfer or **Copy now** on an uncopied file while its local source file still exists. Each request is recorded in the audit log. Uncertain outcomes are never resent blindly, and a copy whose visibility changed after upload cannot be restarted under a different visibility.
 - **Copy log:** administrators with `storage.copies.read` can select **Open Copy log** to view `/admin/storage/copies?orderPublicId=<orderId>`. If no order-file destination is assigned yet, they can open **Storage connections** (`/admin/storage`) instead.
 
-You choose the destination folder in the workflow designer (**Storage folder**), either per upload or recording slot or as a workflow default. Otherwise the connection's assignment default applies. The available placeholders are `{customer_ref}`, `{order_ref}`, `{order_name}`, `{phase}`, `{slot}`, `{yyyy}` and `{mm}`. The designer shows an example path and refuses unsafe paths. Local storage remains the system of record, so a failed remote copy never blocks the customer.
+#### To get files into the order's SharePoint folders
+
+1. Create and sign in to your SharePoint or OneDrive connection on **Storage connections** (`/admin/storage`), run its read test and write check, and turn the connection on.
+2. Under **Outbound network policy**, enable both the Microsoft Graph folder preset and the Microsoft Graph file upload preset (folders can be created while file upload is still blocked if the upload preset is off).
+3. Assign the connection to copy files, not only folders: either tick **Order files** on **Storage assignments** (Route A), or approve the connection for **Phase file sync** and select it on each workflow phase's file roles (`Originals`, `Conversion staging` or `Intake delivery`) in the workflow designer (Route B). Ticking a connection only under **Order folders** creates folders without uploading files.
+4. For existing orders with uncopied files, open the order's **SharePoint sync** tab and select **Copy now** or **Retry**, run **File sync** resync, or run the `storage.copy_order_files` automation action.
+
+File copies resolve their folder from the same folder plan that created the order's folders on that connection:
+
+- **Workflows with derived phase folders:** files land directly in the phase folder named from the phase label (with `:` replaced by `_`), matching the folders created in SharePoint.
+- **Format 3 (`stages`) workflows:** each stage keeps its planned `stage.folders.documents` and `stage.folders.audio` subfolders (such as `{phase_key}/Docs` and `{phase_key}/Audio`), matching the folders its plan creates.
+- **Which phase is used:** the file's `stageKey` when recorded at upload; otherwise the phase that owns the file's recorded `statusKey` in the order's pinned workflow version. If neither resolves to a phase, new copies land at the order folder root rather than creating an `unphased` folder. Existing remote copies are never moved or deleted.
+
+You can also override the destination folder in the workflow designer (**Storage folder**), either per upload or recording slot or as a workflow default. The available placeholders are `{customer_ref}`, `{order_ref}`, `{order_name}`, `{phase}`, `{slot}`, `{yyyy}` and `{mm}`. The designer shows an example path and refuses unsafe paths. Local storage remains the system of record, so a failed remote copy never blocks the customer.
+
+SharePoint and OneDrive file sync and order folder provisioning are verified in automated tests against a local Microsoft Graph stand-in only, not against a live Microsoft 365 tenant.
 
 SharePoint and OneDrive have their own naming rules, so ReadyPackets adjusts file and folder names automatically:
 
@@ -1057,18 +1072,18 @@ The folder names come from the workflow version the order is bound to. Changing 
 
 **Hints in the designer.** The phase editor says "The Document and Audio folders are created for each order as soon as the order is saved, if they do not exist yet. They are never deleted." The workflow's **Storage folder** says "{phase} becomes the phase's folder: for workflows whose phases have their own folders, the phase's Document or Audio folder; otherwise the phase name. Missing folders are created when an order is saved." In both cases this applies only when the order has a Microsoft 365 destination, and the folders appear a few moments later.
 
-### What "unphased" means now
+### Where files land when no phase matches
 
-Files are now copied into their phase's folder:
-- by the phase the file was uploaded in;
-- else by the phase that owns the order's status.
+Files are copied into their phase's folder:
+- by the phase (`stageKey`) recorded when the file was uploaded;
+- else by the phase that owns the file's recorded `statusKey` in the order's pinned workflow version.
 
-`unphased` is used only for a file with no status, or a status that belongs to no phase:
-- **Workflows with phases:** a status not placed in any phase.
-- **Older workflows whose statuses have no phase labels:** each status is its own phase, except canceled and other end statuses that are not the normal completion. Those still use `unphased`.
-- **Older workflows with phase labels:** statuses are grouped by their phase label, and a status without a label is its own phase. So canceled gets its own folder there, not `unphased`.
+From increment 15, when neither resolves to a phase, new copies land at the order folder root rather than creating a new `unphased` folder:
+- **Workflows with phases:** a status not placed in any phase lands at the order folder root.
+- **Older workflows whose statuses have no phase labels:** each status is its own phase, except canceled and other end statuses that are not the normal completion, which land at the order folder root.
+- **Older workflows with phase labels:** statuses are grouped by their phase label, and a status without a label is its own phase, so canceled gets its own folder there.
 
-An `unphased` folder created before increment 11 stays where it is, with its files.
+Any `unphased` folder created before increment 15 stays where it is, with its files.
 
 ### What is never done
 

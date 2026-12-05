@@ -11,6 +11,7 @@ import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import { orders } from "../orders/schema.js";
 import { orderFilesCopyAction } from "./automation.js";
 import { StorageAdapterError, type StorageConnectionView } from "./contracts.js";
+import { registerFileCopies } from "./fileCopies.js";
 import { createStorageModule, type StorageModule } from "./index.js";
 import { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots } from "./schema.js";
 
@@ -431,5 +432,45 @@ describe("fenced order-file copy jobs", () => {
     await expect(orderFilesCopyAction.run({ ...ctx, staffOnlyTrigger: false, filePublicId: null }))
       .resolves.toMatchObject({ outcome: "skipped" });
     expect(stageCopy).not.toHaveBeenCalled();
+  });
+
+  it("passes explicit uploadOrigin into Route A copies.stage without inferring origin from correlationId", async () => {
+    const active = await create();
+    await module.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [active.publicId] });
+    const { orderPublicId, filePublicId } = await stage();
+    // Clear the initial upload-staged row so we can invoke `copies.stage` directly with explicit `uploadOrigin: false` and a plain correlationId.
+    await db.db.delete(storageCopyAttempts);
+    await db.db.delete(storageFileCopies);
+    h.jobs.enqueued.length = 0;
+
+    const standaloneJobs = createTestDeps({ db: db.db }).jobs;
+    const directCopies = registerFileCopies(
+      { ...h.deps, jobs: standaloneJobs },
+      module,
+      async () => null,
+    );
+    const [destRow] = await db.db.select().from(storageConnections);
+    await db.db.transaction((tx) =>
+      directCopies.stage(filePublicId, [destRow!], tx, {
+        uploadOrigin: false,
+        orderPublicId,
+        correlationId: "plain-request-correlation-not-automation",
+      }),
+    );
+    expect(standaloneJobs.enqueued).toHaveLength(1);
+    expect((standaloneJobs.enqueued[0]?.payload as { uploadOrigin?: boolean }).uploadOrigin).toBeUndefined();
+    currentVersion = false;
+    expect(await standaloneJobs.runAll(jobType)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+    expect(adapterPuts).not.toHaveBeenCalled();
+
+    // Whereas `stageOrderFile` passes explicit `uploadOrigin: true`, delivering the original upload chain across automatic retries.
+    currentVersion = true;
+    await db.db.delete(storageCopyAttempts);
+    await db.db.delete(storageFileCopies);
+    await db.db.transaction((tx) => module.stageOrderFile(filePublicId, tx, { orderPublicId }));
+    expect(h.jobs.enqueued[0]?.payload).toMatchObject({ uploadOrigin: true });
+    currentVersion = false;
+    expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+    expect(adapterPuts).toHaveBeenCalledTimes(1);
   });
 });

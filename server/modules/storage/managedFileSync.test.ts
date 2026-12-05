@@ -31,6 +31,8 @@ import {
   COPY_ERROR_LOCATION_CHANGED_REASON,
   COPY_ERROR_REPLACED_REASON,
   COPY_ERROR_UNAVAILABLE_REASON,
+  COPY_ERROR_UNSEALED_REASON,
+  COPY_ERROR_VISIBILITY_CHANGED_REASON,
   FOLDERS_ONLY_REASON,
   NO_DESTINATION_REASON,
   WAITING_CONVERSION_REASON,
@@ -1954,11 +1956,16 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
 
     // 1. Direct unit check on shared predicate without `files.read_all`: staff-only is denied, customer-visible is allowed.
     expect(canQueueManualOrderFileCopy({
+      action: "copy_now",
       hasFilesManage: true,
       hasFilesReadAll: false,
       sourceAvailable: true,
       currentVersion: true,
+      liveOwnerUserId: 101,
       visibility: "staff_only",
+      existingTargetMeta: { status: "absent" },
+      priorAutomationOrigin: false,
+      hasBlockingJob: false,
       route: "order_files",
       role: null,
       managedOwnsPhase: false,
@@ -1966,7 +1973,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       targetAssigned: true,
       connectionReady: true,
       targetPathValid: true,
-      rowActionable: true,
+      rowStateActionable: true,
     })).toBe(false);
 
     // 2. End-to-end check: a staff principal with `files.manage` + `orders.read_all` WITHOUT `files.read_all` cannot see or copy staff-only files.
@@ -2113,7 +2120,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       filePublicId: tightenedDoc,
       connectionPublicId: routeAConn.publicId,
       route: "order_files",
-    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_VISIBILITY_CHANGED_REASON });
   });
 
   it("reports specific connection cause codes/sentences, plain-language 409 messages, and guarantees every actionable liveFiles row is accepted by copyNow/retryOrderFile", async () => {
@@ -2321,5 +2328,464 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       connectionPublicId: connectedSharePoint.publicId,
       route: "order_files",
     })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_IN_PROGRESS_REASON });
+  });
+
+  it("binds copy visibility at creation, refuses tightened/unsealed/automation-origin staff-only restarts, and preserves upload-origin only on automatic transport retries", async () => {
+    wireWorkflow({
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Production" },
+      ],
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" },
+        { key: "production", label: "Production", customerLabel: "Production", kind: "active", phase: "p1" },
+      ],
+    });
+    const phaseDrive = graph.addDrive("Managed Originals", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/ManagedOriginals");
+    const phaseConn = await approve("phase_files", phaseDrive.id);
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync({ stageKey }: { stageKey: string }) {
+          if (stageKey === "p1") {
+            return {
+              key: "p1",
+              folders: DEFAULT_STAGE_FOLDERS,
+              fileSync: { originals: phaseConn.publicId, conversionStaging: null, intakeDelivery: null },
+            };
+          }
+          return null;
+        },
+      },
+    });
+    await storage.init?.();
+
+    const routeAConn = await createEnabled("SharePoint Route A");
+    await storage.assignments.set(admin, {
+      purpose: "order_files",
+      connectionPublicIds: [routeAConn.publicId],
+    });
+
+    // (1a) Upload-staged Route A customer_visible intent skipped by pre-wire visibility fence MUST NOT be re-stamped as staff_only by Copy now!
+    const uploadTightened = await addSourceFile({
+      displayName: "UploadTightened.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "customer_visible",
+    });
+    const syncEntries = [{ id: uploadTightened }];
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => syncEntries.map(({ id }) => {
+        const src = files.get(id)!;
+        return {
+          filePublicId: id, displayName: src.displayName, contentType: src.contentType,
+          statusKey: src.statusKey, slotKey: src.slotKey ?? null, stageKey: src.stageKey ?? null,
+          conversionState: src.conversionState ?? null, sourceAvailable: true, createdAt: src.createdAt,
+        };
+      }),
+    });
+
+    await testDb.db.transaction((tx) => storage.stageOrderFile(uploadTightened, tx, { orderPublicId: orderId }));
+    const [sealedAtStage] = await testDb.db.select().from(storageFileCopies)
+      .where(eq(storageFileCopies.filePublicId, uploadTightened));
+    expect(sealedAtStage?.targetEnc).toBeTruthy();
+
+    files.get(uploadTightened)!.visibility = "staff_only";
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+
+    const invTightened = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(invTightened.items.find((i) => i.filePublicId === uploadTightened)).toMatchObject({
+      state: "failed",
+      reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
+      canRetry: false,
+      canCopyNow: false,
+    });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: uploadTightened,
+      connectionPublicId: routeAConn.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_VISIBILITY_CHANGED_REASON });
+    const [afterRefusal] = await testDb.db.select().from(storageFileCopies)
+      .where(eq(storageFileCopies.filePublicId, uploadTightened));
+    expect(afterRefusal?.publicId).toBe(sealedAtStage?.publicId);
+    expect(afterRefusal?.state).toBe("skipped");
+
+    // (1b) Legacy Retry & Copy now on unsealed history (`targetEnc: null` or old encrypted target missing `visibility`) refuse with COPY_ERROR_UNSEALED_REASON!
+    const unsealedFailed = await addSourceFile({
+      displayName: "UnsealedFailed.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "customer_visible",
+    });
+    const unsealedSkipped = await addSourceFile({
+      displayName: "UnsealedSkipped.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "customer_visible",
+    });
+    const legacyTargetWithoutVis = await addSourceFile({
+      displayName: "LegacyMissingVis.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "customer_visible",
+    });
+    syncEntries.push({ id: unsealedFailed }, { id: unsealedSkipped }, { id: legacyTargetWithoutVis });
+
+    h.services.jobAdmin = { canReplaceFailedOutboxJob: async () => true } as unknown as TestHarness["services"]["jobAdmin"];
+    (graph as { supportsRawBody?: boolean }).supportsRawBody = false;
+    let blockTransport = true;
+    graph.intercept(({ kind, method }) => {
+      if (blockTransport && kind === "upload" && method === "PUT") {
+        throw new GraphTransportError("EGRESS_DENIED", false);
+      }
+      return undefined;
+    });
+    const prevEnqCount = h.jobs.enqueued.length;
+    await testDb.db.transaction((tx) => storage.stageOrderFile(unsealedFailed, tx, { orderPublicId: orderId }));
+    await testDb.db.transaction((tx) => storage.stageOrderFile(legacyTargetWithoutVis, tx, { orderPublicId: orderId }));
+    const unsealedJobIds = h.jobs.enqueued.slice(prevEnqCount).filter((j) => j.type === ORDER_FILE_COPY_JOB).map((j) => j.jobId);
+    for (let i = 0; i < 6; i++) await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    for (const jid of unsealedJobIds) {
+      await testDb.db.insert(jobRuns).values({
+        publicId: jid, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: "upload-unsealed",
+        allowRetry: false, attempt: 6, maxAttempts: 6, runAt: h.clock.now(),
+      });
+    }
+    blockTransport = false;
+
+    // Stage `unsealedSkipped` while `routeAConn` is temporarily disabled so the worker skips it cleanly, then strip `targetEnc`.
+    await testDb.db.transaction((tx) => storage.stageOrderFile(unsealedSkipped, tx, { orderPublicId: orderId }));
+    await testDb.db.update(storageConnections).set({ enabled: false }).where(eq(storageConnections.publicId, routeAConn.publicId));
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toHaveLength(1);
+    await testDb.db.update(storageConnections).set({ enabled: true }).where(eq(storageConnections.publicId, routeAConn.publicId));
+
+    // Strip `targetEnc` on `unsealedFailed` & `unsealedSkipped`, and strip `visibility` inside `targetEnc` on `legacyTargetWithoutVis`.
+    await testDb.db.update(storageFileCopies).set({ targetEnc: null }).where(eq(storageFileCopies.filePublicId, unsealedFailed));
+    await testDb.db.update(storageFileCopies).set({ targetEnc: null }).where(eq(storageFileCopies.filePublicId, unsealedSkipped));
+    const [legacyCopy] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, legacyTargetWithoutVis));
+    await testDb.db.update(storageFileCopies).set({
+      targetEnc: h.deps.crypto.encrypt(
+        JSON.stringify({ path: ["customers", customerRef, "orders", orderRef], name: `Legacy - ${legacyTargetWithoutVis}.pdf`, ownerUserId: 42 }),
+        `storage_file_copies.target_enc:${legacyCopy!.publicId}`,
+      ),
+    }).where(eq(storageFileCopies.id, legacyCopy!.id));
+
+    const forOrderView = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    const unsealedFailedAttempt = forOrderView.items.find((i) => i.filePublicId === unsealedFailed)!;
+    const legacyMissingVisAttempt = forOrderView.items.find((i) => i.filePublicId === legacyTargetWithoutVis)!;
+    expect(unsealedFailedAttempt.canRetry).toBe(false);
+    expect(legacyMissingVisAttempt.canRetry).toBe(false);
+
+    const invUnsealed = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    for (const id of [unsealedFailed, unsealedSkipped, legacyTargetWithoutVis]) {
+      expect(invUnsealed.items.find((i) => i.filePublicId === id)).toMatchObject({ canRetry: false, canCopyNow: false });
+    }
+
+    await expect(caller(admin).copies.retryOrderFile({
+      orderPublicId: orderId,
+      publicId: unsealedFailedAttempt.publicId,
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_REASON });
+    await expect(caller(admin).copies.retryOrderFile({
+      orderPublicId: orderId,
+      publicId: legacyMissingVisAttempt.publicId,
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_REASON });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: unsealedSkipped,
+      connectionPublicId: routeAConn.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_REASON });
+
+    // (1c) Automation-origin failure: keep automation correlation on customer-visible retry, and NEVER retarget as staff-only!
+    const autoTightenedRouteA = await addSourceFile({
+      displayName: "AutoTightenedA.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "customer_visible",
+    });
+    const autoCustomerRouteA = await addSourceFile({
+      displayName: "AutoCustomerA.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "customer_visible",
+    });
+    const autoTightenedRouteB = await addSourceFile({
+      displayName: "AutoTightenedB.pdf", stageKey: "p1", statusKey: "production", visibility: "customer_visible",
+    });
+    syncEntries.push({ id: autoTightenedRouteA }, { id: autoCustomerRouteA }, { id: autoTightenedRouteB });
+    Object.assign(h.services.files, {
+      listOrderFileCopyCandidates: async () => [autoTightenedRouteA, autoCustomerRouteA, autoTightenedRouteB],
+    });
+
+    const autoCorr = "automation:01J00000000000000000000099";
+    blockTransport = true;
+    const prevAutoEnq = h.jobs.enqueued.length;
+    expect(await storage.stageOrderFilesForAutomation({
+      orderPublicId: orderId, signal: new AbortController().signal, assertStillOwned: async () => {}, correlationId: autoCorr,
+    })).toEqual({ queued: 3 });
+    const autoEnqueued = h.jobs.enqueued.slice(prevAutoEnq);
+    const autoRouteAJobIds = autoEnqueued.filter((j) => j.type === ORDER_FILE_COPY_JOB).map((j) => j.jobId);
+    const autoRouteBJobId = autoEnqueued.find((j) => j.type === copyJob)!.jobId;
+    for (let i = 0; i < 6; i++) await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    await h.jobs.runAll(copyJob);
+    for (const jid of autoRouteAJobIds) {
+      await testDb.db.insert(jobRuns).values({
+        publicId: jid, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: autoCorr,
+        allowRetry: false, attempt: 6, maxAttempts: 6, runAt: h.clock.now(),
+      });
+    }
+    await testDb.db.insert(jobRuns).values({
+      publicId: autoRouteBJobId, type: copyJob, state: "failed", correlationId: autoCorr,
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+    });
+    blockTransport = false;
+
+    files.get(autoTightenedRouteA)!.visibility = "staff_only";
+    files.get(autoTightenedRouteB)!.visibility = "staff_only";
+
+    const autoForOrder = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    const autoTightenedAtt = autoForOrder.items.find((i) => i.filePublicId === autoTightenedRouteA)!;
+    const autoCustomerAtt = autoForOrder.items.find((i) => i.filePublicId === autoCustomerRouteA)!;
+    expect(autoTightenedAtt.canRetry).toBe(false);
+    expect(autoCustomerAtt.canRetry).toBe(true);
+
+    await expect(caller(admin).copies.retryOrderFile({
+      orderPublicId: orderId,
+      publicId: autoTightenedAtt.publicId,
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_VISIBILITY_CHANGED_REASON });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: autoTightenedRouteB,
+      connectionPublicId: phaseConn.publicId,
+      route: "phase_files",
+      role: "originals",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_VISIBILITY_CHANGED_REASON });
+
+    // Customer-visible automation retry succeeds AND keeps `automation:...` correlationId intact!
+    expect(await caller(admin).copies.retryOrderFile({
+      orderPublicId: orderId,
+      publicId: autoCustomerAtt.publicId,
+    })).toEqual({ queued: true });
+    const retriedAutoJob = h.jobs.enqueued.findLast((j) => j.type === ORDER_FILE_COPY_JOB);
+    expect(retriedAutoJob?.options?.correlationId).toBe(autoCorr);
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+
+    // (3) Upload-time exemption covers automatic transport retries of the upload-time job ONLY; staff replacement loses it.
+    const uploadChainDoc = await addSourceFile({
+      displayName: "UploadChain.pdf", stageKey: "p1", statusKey: "production", visibility: "customer_visible",
+    });
+    let rateLimitOnce = true;
+    graph.intercept(({ kind, method }) => {
+      if (rateLimitOnce && kind === "upload" && method === "PUT") {
+        rateLimitOnce = false;
+        return { status: 429, headers: { "retry-after": "1" }, body: null };
+      }
+      return undefined;
+    });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(uploadChainDoc, tx, { orderPublicId: orderId }));
+    // Attempt 1 hits 429; managedFileSync.ts:294 automatically re-enqueues the transport retry preserving `uploadOrigin: true`.
+    await h.jobs.runAll(copyJob);
+    expect(h.jobs.enqueued.findLast((j) => j.type === copyJob)?.payload).toMatchObject({ uploadOrigin: true });
+    files.get(uploadChainDoc)!.currentVersion = false;
+    // Run the genuine automatically re-enqueued retry job after supersession -> succeeds!
+    expect(await h.jobs.runAll(copyJob)).toEqual([{ outcome: "completed", safeCounts: { files: 1 } }]);
+    const [copiedUploadChainRow] = await testDb.db.select().from(storageManagedFileCopies)
+      .where(eq(storageManagedFileCopies.sourcePublicId, uploadChainDoc));
+    expect(copiedUploadChainRow).toMatchObject({ state: "copied" });
+
+    // Contrast: a staff Copy now intent (`uploadOrigin: false`) superseded before execution is blocked (`STORAGE_COPY_SOURCE_INACTIVE`).
+    const staffChainDoc = await addSourceFile({
+      displayName: "StaffChain.pdf", stageKey: "p1", statusKey: "production", visibility: "customer_visible",
+    });
+    syncEntries.push({ id: staffChainDoc });
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: staffChainDoc,
+      connectionPublicId: phaseConn.publicId,
+      route: "phase_files",
+      role: "originals",
+    })).toEqual({ queued: true });
+    files.get(staffChainDoc)!.currentVersion = false;
+    expect(await h.jobs.runAll(copyJob)).toEqual([
+      { outcome: "failed", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE", retryable: false },
+    ]);
+    const [blockedStaffRow] = await testDb.db.select().from(storageManagedFileCopies)
+      .where(eq(storageManagedFileCopies.sourcePublicId, staffChainDoc));
+    expect(blockedStaffRow).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+  });
+
+  it("enforces shared-predicate input parity across liveFiles, copyNow, and retryOrderFile for historical active/unknown jobs, corrupt vs absent vs unsealed targets, and the full actionability matrix", async () => {
+    wireWorkflow({
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Production" },
+      ],
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" },
+        { key: "production", label: "Production", customerLabel: "Production", kind: "active", phase: "p1" },
+      ],
+    });
+    const phaseDrive = graph.addDrive("Parity Managed", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/ParityManaged");
+    const phaseConn = await approve("phase_files", phaseDrive.id);
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync({ stageKey }: { stageKey: string }) {
+          if (stageKey === "p1") {
+            return {
+              key: "p1",
+              folders: DEFAULT_STAGE_FOLDERS,
+              fileSync: { originals: phaseConn.publicId, conversionStaging: null, intakeDelivery: null },
+            };
+          }
+          return null;
+        },
+      },
+    });
+    await storage.init?.();
+
+    const routeAConn = await createEnabled("SharePoint Parity Route A");
+    await storage.assignments.set(admin, {
+      purpose: "order_files",
+      connectionPublicIds: [routeAConn.publicId],
+    });
+
+    const freshCustomerA = await addSourceFile({ displayName: "FreshCustomerA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const freshStaffB = await addSourceFile({ displayName: "FreshStaffB.pdf", stageKey: "p1", statusKey: "production", visibility: "staff_only" });
+    const sealedFailedA = await addSourceFile({ displayName: "SealedFailedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const sealedSkippedA = await addSourceFile({ displayName: "SealedSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const corruptSkippedA = await addSourceFile({ displayName: "CorruptSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const corruptFailedA = await addSourceFile({ displayName: "CorruptFailedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const unsealedSkippedA = await addSourceFile({ displayName: "UnsealedSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const histRunningSkippedA = await addSourceFile({ displayName: "HistRunningSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const histUnknownFailedA = await addSourceFile({ displayName: "HistUnknownFailedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const tightenedSkippedA = await addSourceFile({ displayName: "TightenedSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+
+    const matrixIds = [
+      freshCustomerA, freshStaffB, sealedFailedA, sealedSkippedA, corruptSkippedA,
+      corruptFailedA, unsealedSkippedA, histRunningSkippedA, histUnknownFailedA, tightenedSkippedA,
+    ];
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => matrixIds.map((id) => {
+        const src = files.get(id)!;
+        return {
+          filePublicId: id, displayName: src.displayName, contentType: src.contentType,
+          statusKey: src.statusKey, slotKey: src.slotKey ?? null, stageKey: src.stageKey ?? null,
+          conversionState: src.conversionState ?? null, sourceAvailable: true, createdAt: src.createdAt,
+        };
+      }),
+    });
+
+    // Insert historical older attempts FIRST (`lower attempt.id` AND earlier `createdAt`) with `running` and `unknown` job states
+    // so the subsequent latest attempts have `completed` / `failed` job states while older history still has `running` / `unknown`!
+    const pastTime = new Date(h.clock.now().getTime() - 60_000);
+    const oldRunningJobId = ulid();
+    await testDb.db.insert(jobRuns).values({
+      publicId: oldRunningJobId, type: ORDER_FILE_COPY_JOB, state: "running", correlationId: "hist-running-1",
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: pastTime,
+    });
+    await testDb.db.insert(storageCopyAttempts).values({
+      publicId: ulid(), kind: "order_file", sourcePublicId: histRunningSkippedA,
+      connectionPublicId: routeAConn.publicId, jobPublicId: oldRunningJobId,
+      orderPublicId: orderId, attempt: 1, state: "queued", createdAt: pastTime,
+    });
+
+    const oldUnknownJobId = ulid();
+    await testDb.db.insert(jobRuns).values({
+      publicId: oldUnknownJobId, type: ORDER_FILE_COPY_JOB, state: "unknown", correlationId: "hist-unknown-1",
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: pastTime,
+    });
+    await testDb.db.insert(storageCopyAttempts).values({
+      publicId: ulid(), kind: "order_file", sourcePublicId: histUnknownFailedA,
+      connectionPublicId: routeAConn.publicId, jobPublicId: oldUnknownJobId,
+      orderPublicId: orderId, attempt: 1, state: "failed", errorCode: "STORAGE_WRITE_FAILED", createdAt: pastTime,
+    });
+
+    // Stage failed rows via real worker transport failure first so `targetEnc` is genuinely sealed.
+    h.services.jobAdmin = { canReplaceFailedOutboxJob: async () => true } as unknown as TestHarness["services"]["jobAdmin"];
+    (graph as { supportsRawBody?: boolean }).supportsRawBody = false;
+    let failPost = true;
+    graph.intercept(({ kind, method }) => {
+      if (failPost && kind === "upload" && method === "PUT") {
+        throw new GraphTransportError("EGRESS_DENIED", false);
+      }
+      return undefined;
+    });
+    const prevParityEnq = h.jobs.enqueued.length;
+    for (const id of [sealedFailedA, corruptFailedA, histUnknownFailedA]) {
+      await testDb.db.transaction((tx) => storage.stageOrderFile(id, tx, { orderPublicId: orderId }));
+    }
+    const failedJobIds = h.jobs.enqueued.slice(prevParityEnq).filter((j) => j.type === ORDER_FILE_COPY_JOB).map((j) => j.jobId);
+    for (let i = 0; i < 6; i++) await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    for (const jid of failedJobIds) {
+      await testDb.db.insert(jobRuns).values({
+        publicId: jid, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: "parity-failed",
+        allowRetry: false, attempt: 6, maxAttempts: 6, runAt: h.clock.now(),
+      });
+    }
+    failPost = false;
+
+    // Stage skipped rows by temporarily disabling `routeAConn` during worker execution!
+    for (const id of [sealedSkippedA, corruptSkippedA, unsealedSkippedA, histRunningSkippedA, tightenedSkippedA]) {
+      await testDb.db.transaction((tx) => storage.stageOrderFile(id, tx, { orderPublicId: orderId }));
+    }
+    await testDb.db.update(storageConnections).set({ enabled: false }).where(eq(storageConnections.publicId, routeAConn.publicId));
+    files.get(tightenedSkippedA)!.visibility = "staff_only";
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toHaveLength(5);
+    await testDb.db.update(storageConnections).set({ enabled: true }).where(eq(storageConnections.publicId, routeAConn.publicId));
+
+    // Mutate `corruptSkippedA`, `corruptFailedA`, and `unsealedSkippedA` targetEnc values.
+    for (const id of [corruptSkippedA, corruptFailedA]) {
+      await testDb.db.update(storageFileCopies).set({ targetEnc: "corrupt-ciphertext" }).where(eq(storageFileCopies.filePublicId, id));
+    }
+    await testDb.db.update(storageFileCopies).set({ targetEnc: null }).where(eq(storageFileCopies.filePublicId, unsealedSkippedA));
+
+    const parityView = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(parityView.items).toHaveLength(10);
+
+    const byFile = new Map(parityView.items.map((r) => [r.filePublicId, r]));
+    expect(byFile.get(freshCustomerA)).toMatchObject({ canCopyNow: true, canRetry: false });
+    expect(byFile.get(freshStaffB)).toMatchObject({ canCopyNow: true, canRetry: false });
+    expect(byFile.get(sealedFailedA)).toMatchObject({ canCopyNow: false, canRetry: true });
+    expect(byFile.get(sealedSkippedA)).toMatchObject({ canCopyNow: true, canRetry: false });
+    for (const nonActionable of [corruptSkippedA, corruptFailedA, unsealedSkippedA, histRunningSkippedA, histUnknownFailedA, tightenedSkippedA]) {
+      expect(byFile.get(nonActionable)).toMatchObject({ canCopyNow: false, canRetry: false });
+    }
+
+    // Specific cause checks distinguishing corrupt vs unsealed vs historical running vs historical unknown vs tightened visibility:
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: corruptSkippedA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+    await expect(caller(admin).copies.retryOrderFile({
+      orderPublicId: orderId, publicId: byFile.get(corruptFailedA)!.attemptPublicId!,
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: unsealedSkippedA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_REASON });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: histRunningSkippedA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_IN_PROGRESS_REASON });
+    await expect(caller(admin).copies.retryOrderFile({
+      orderPublicId: orderId, publicId: byFile.get(histUnknownFailedA)!.attemptPublicId!,
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+
+    // Property assertion across ALL 10 rows in `parityView`:
+    // Every row `liveFiles` marks actionable (`canCopyNow` or `canRetry`) MUST be accepted by `copyNow` / `retryOrderFile`,
+    // and every row `liveFiles` marks non-actionable MUST be rejected with CONFLICT!
+    for (const row of parityView.items) {
+      if (row.canCopyNow) {
+        expect(await caller(admin).copies.copyNow({
+          orderPublicId: orderId,
+          filePublicId: row.filePublicId,
+          connectionPublicId: row.connectionPublicId!,
+          route: row.route as "order_files" | "phase_files",
+          role: row.role,
+        })).toEqual({ queued: true });
+      } else if (row.canRetry) {
+        if (row.route === "order_files" && row.attemptPublicId) {
+          expect(await caller(admin).copies.retryOrderFile({
+            orderPublicId: orderId,
+            publicId: row.attemptPublicId,
+          })).toEqual({ queued: true });
+        } else {
+          expect(await caller(admin).copies.copyNow({
+            orderPublicId: orderId,
+            filePublicId: row.filePublicId,
+            connectionPublicId: row.connectionPublicId!,
+            route: row.route as "order_files" | "phase_files",
+            role: row.role,
+          })).toEqual({ queued: true });
+        }
+      } else if (row.connectionPublicId && (row.route === "order_files" || row.route === "phase_files")) {
+        await expect(caller(admin).copies.copyNow({
+          orderPublicId: orderId,
+          filePublicId: row.filePublicId,
+          connectionPublicId: row.connectionPublicId,
+          route: row.route,
+          role: row.role,
+        })).rejects.toMatchObject({ code: "CONFLICT" });
+      }
+    }
   });
 });

@@ -19,8 +19,10 @@ import {
   isStorageConnectionAuthenticated,
   ORDER_FILE_COPY_JOB,
   ORDER_FILE_COPY_MAX_ATTEMPTS,
+  readRouteACopyTargetMeta,
   safeManualCopyRetry,
   storageCopyReason,
+  type CopyTargetMeta,
   type SpecificInactiveConnectionCode,
 } from "./fileCopies.js";
 import type { StageManagedTargetNowResult } from "./managedFileSync.js";
@@ -38,6 +40,8 @@ export const COPY_ERROR_REPLACED_REASON = "This file was replaced by a newer ver
 export const COPY_ERROR_UNAVAILABLE_REASON = "This file is no longer available on this order. Reload the page and try again.";
 export const COPY_ERROR_IN_PROGRESS_REASON = "A copy of this file is already in progress. Reload the page to check its status.";
 export const COPY_ERROR_LOCATION_CHANGED_REASON = "The storage location for this file changed. Reload the page and try again.";
+export const COPY_ERROR_VISIBILITY_CHANGED_REASON = "This file's visibility changed after upload, so the earlier copy cannot be restarted.";
+export const COPY_ERROR_UNSEALED_REASON = "This copy's original visibility was not recorded, so it cannot be restarted.";
 
 const terminalUnwrittenSkipped = new Set([
   "STORAGE_COPY_SOURCE_INACTIVE",
@@ -110,16 +114,9 @@ export interface OrderCopiesHooks {
   isOrderFilesDestinationReady?(row: Pick<ConnectionRow, "kind" | "enabled" | "credentialsEnc" | "oauthConnected" | "config" | "fileSyncMode">): boolean;
   isPhaseManaged?(filePublicId: string, orderPublicId: string, tx: Tx): Promise<boolean>;
   isRouteATargetPathValid?(filePublicId: string, tx: Tx): Promise<boolean>;
-  readRouteACopyTargetMeta?(copy: Pick<RouteACopyRow, "publicId" | "targetEnc">): {
-    visibility?: "customer_visible" | "staff_only";
-    ownerUserId: number;
-  } | null;
-  verifyOrSealRouteATarget?(copy: RouteACopyRow, source: CopySource, tx: Tx): Promise<"ok" | "visibility_changed" | "invalid_path">;
-  readManagedCopyTargetMeta?(copy: ManagedCopyRow): {
-    visibility: "staff_only" | "customer_visible" | null;
-    ownerUserId: number;
-    invalidPath: boolean;
-  } | null;
+  readRouteACopyTargetMeta?(copy: Pick<RouteACopyRow, "publicId" | "targetEnc">): CopyTargetMeta;
+  verifyRouteATarget?(copy: RouteACopyRow, source: CopySource, tx: Tx): Promise<"ok" | "unsealed" | "visibility_changed" | "invalid_path">;
+  readManagedCopyTargetMeta?(copy: ManagedCopyRow): CopyTargetMeta;
   inspectOrderFiles?(
     liveFiles: readonly {
       filePublicId: string; displayName?: string; contentType: string; statusKey: string | null;
@@ -132,6 +129,7 @@ export interface OrderCopiesHooks {
     phaseLabel: string | null;
     handled: boolean;
     managedOwnsPhase: boolean;
+    ownerUserId: number | null;
     visibility: "customer_visible" | "staff_only" | null;
     currentVersion: boolean;
     allowedRoles: readonly OrderLiveFileRole[];
@@ -255,9 +253,52 @@ export function createOrderCopies(
         throw conflict("COPY_RETRY_UNAVAILABLE", storageCopyReason("STORAGE_CONNECTION_NOT_CONNECTED", "s3")!);
       case "disabled":
         throw conflict("COPY_RETRY_UNAVAILABLE", storageCopyReason("STORAGE_CONNECTION_DISABLED")!);
+      case "visibility_changed":
+        throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_VISIBILITY_CHANGED_REASON);
+      case "unsealed":
+        throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_UNSEALED_REASON);
       case "destination_changed":
         throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_LOCATION_CHANGED_REASON);
     }
+  }
+  type AttemptHistory = {
+    hasRunningOrQueuedJob: boolean;
+    hasUnknownJob: boolean;
+    hasBlockingJob: boolean;
+    priorAutomationOrigin: boolean;
+  };
+  async function readAttemptHistory(
+    filePublicIds: readonly string[],
+    tx: Tx,
+  ): Promise<Map<string, AttemptHistory>> {
+    const out = new Map<string, AttemptHistory>();
+    if (!filePublicIds.length) return out;
+    const histRows = await tx.select({
+      filePublicId: attempt.sourcePublicId,
+      connectionPublicId: attempt.connectionPublicId,
+      correlationId: attempt.correlationId,
+      jobState: jobRuns.state,
+      jobCorrelationId: jobRuns.correlationId,
+    }).from(attempt)
+      .leftJoin(jobRuns, eq(jobRuns.publicId, attempt.jobPublicId))
+      .where(and(eq(attempt.kind, "order_file"), inArray(attempt.sourcePublicId, [...filePublicIds])));
+    for (const r of histRows) {
+      const key = `${r.filePublicId}:${r.connectionPublicId}`;
+      const prev = out.get(key) ?? {
+        hasRunningOrQueuedJob: false,
+        hasUnknownJob: false,
+        hasBlockingJob: false,
+        priorAutomationOrigin: false,
+      };
+      if (r.jobState === "queued" || r.jobState === "running") prev.hasRunningOrQueuedJob = true;
+      if (r.jobState === "unknown") prev.hasUnknownJob = true;
+      prev.hasBlockingJob = prev.hasRunningOrQueuedJob || prev.hasUnknownJob;
+      if (isAutomationOrigin(r.correlationId) || isAutomationOrigin(r.jobCorrelationId)) {
+        prev.priorAutomationOrigin = true;
+      }
+      out.set(key, prev);
+    }
+    return out;
   }
   async function isOrderSourceAvailable(orderPublicId: string, tx: Tx): Promise<boolean> {
     if (!services.orders.getOrderRefByPublicId) return true;
@@ -288,7 +329,7 @@ export function createOrderCopies(
   return {
     forOrder(principal: SessionPrincipal, input: z.infer<typeof orderCopyList>) {
       return db.transaction(async (tx) => {
-        await authorize(principal, input.orderPublicId, tx, ["orders.read_all"]);
+        const { live } = await authorize(principal, input.orderPublicId, tx, ["orders.read_all"]);
         const scope = latest(tx, input.orderPublicId);
         const [cursor] = input.cursor ? await rows(tx).where(and(eq(attempt.orderPublicId, input.orderPublicId),
           eq(attempt.kind, "order_file"), eq(attempt.publicId, input.cursor))).limit(1) : [];
@@ -320,9 +361,18 @@ export function createOrderCopies(
         const assignedIds = new Set(assigned.map((row) => row.publicId));
         const foldersOnlyCandidates = await hooks?.readFoldersOnlyDestinations?.(tx) ?? [];
         const effectiveFoldersOnly = foldersOnlyCandidates.filter((dest) => !assignedIds.has(dest.publicId));
-        const files = new Map(page.length ? (await services.files.listOrderFileCopyMetadata(
-          input.orderPublicId, [...new Set(page.map((row) => row.filePublicId))], tx,
+        const pageFileIds = [...new Set(page.map((row) => row.filePublicId))];
+        const files = new Map(pageFileIds.length ? (await services.files.listOrderFileCopyMetadata(
+          input.orderPublicId, pageFileIds, tx,
         )).map((file) => [file.filePublicId, file]) : []);
+        const pageCopies = pageFileIds.length
+          ? await tx.select().from(storageFileCopies).where(inArray(storageFileCopies.filePublicId, pageFileIds))
+          : [];
+        const pageCopyMap = new Map(pageCopies.map((c) => [`${c.filePublicId}:${c.connectionPublicId}`, c]));
+        const pageHistory = await readAttemptHistory(pageFileIds, tx);
+        const pageSources = new Map(await Promise.all(
+          pageFileIds.map(async (id) => [id, await services.files.getOrderFileCopySource(id, tx).catch(() => null)] as const),
+        ));
         const totals = { total: 0, synced: 0, inProgress: 0, failed: 0 };
         for (const result of counts) {
           totals.total += result.total;
@@ -330,7 +380,8 @@ export function createOrderCopies(
           else if (result.state === "written" || result.state === "verified") totals.synced += result.total;
           else totals.failed += result.total;
         }
-        const canManage = roleHasCapability(principal.role, "files.manage");
+        const canManage = roleHasCapability(principal.role, "files.manage") && roleHasCapability(live.role, "files.manage");
+        const hasFilesReadAll = roleHasCapability(principal.role, "files.read_all") && roleHasCapability(live.role, "files.read_all");
         return {
           totals,
           hasAssignedConnection: assigned.length > 0,
@@ -341,6 +392,12 @@ export function createOrderCopies(
           nextCursor: found.length > limit ? (page.at(-1)?.publicId ?? null) : null,
           items: page.map((row) => {
             const file = files.get(row.filePublicId);
+            const src = pageSources.get(row.filePublicId) ?? null;
+            const copyRow = pageCopyMap.get(`${row.filePublicId}:${row.connectionPublicId}`);
+            const targetMeta: CopyTargetMeta = copyRow
+              ? (hooks?.readRouteACopyTargetMeta ? hooks.readRouteACopyTargetMeta(copyRow) : readRouteACopyTargetMeta(crypto, copyRow))
+              : { status: "absent" };
+            const hist = pageHistory.get(`${row.filePublicId}:${row.connectionPublicId}`);
             const specificInactive = row.errorCode === "STORAGE_ASSIGNMENT_INACTIVE"
               ? classifyInactiveConnectionReason({
                   connection: connById.get(row.connectionPublicId),
@@ -352,6 +409,26 @@ export function createOrderCopies(
             const reason = row.state === "failed" || row.state === "not_written"
               ? storageCopyReason(specificInactive ?? row.errorCode, row.provider)
               : null;
+            const canRetry = canQueueManualOrderFileCopy({
+              action: "retry",
+              hasFilesManage: canManage,
+              hasFilesReadAll,
+              sourceAvailable: !!file?.sourceAvailable && !!src,
+              currentVersion: src?.currentVersion === true,
+              liveOwnerUserId: src?.ownerUserId ?? null,
+              visibility: src?.visibility ?? null,
+              existingTargetMeta: targetMeta,
+              priorAutomationOrigin: hist?.priorAutomationOrigin === true,
+              hasBlockingJob: hist?.hasBlockingJob === true,
+              route: "order_files",
+              role: null,
+              managedOwnsPhase: false,
+              allowedManagedRoles: [],
+              targetAssigned: assignedIds.has(row.connectionPublicId),
+              connectionReady: enabled.has(row.connectionPublicId),
+              targetPathValid: true,
+              rowStateActionable: retryCandidate(row) && copyRow?.state === "failed" && copyRow.reasonCode === row.errorCode,
+            });
             return {
               publicId: row.publicId, filePublicId: row.filePublicId, fileName: file?.displayName ?? null,
               phase: file ? label(row, "phase_label") : null, state: row.state, connectionPublicId: row.connectionPublicId,
@@ -359,8 +436,7 @@ export function createOrderCopies(
               ...(row.errorCode ? { errorCode: row.errorCode } : {}),
               ...(reason ? { reason } : {}),
               updatedAt: row.updatedAt,
-              canRetry: canManage && !!file?.sourceAvailable &&
-                enabled.has(row.connectionPublicId) && retryCandidate(row),
+              canRetry,
             };
           }),
         };
@@ -388,6 +464,7 @@ export function createOrderCopies(
           ? await inventoryAttemptRows(tx).where(and(scope, inArray(attempt.sourcePublicId, rawLiveFileIds)))
           : [];
         const attemptMap = new Map(allAttempts.map((row) => [`${row.filePublicId}:${row.connectionPublicId}`, row]));
+        const attemptHistory = await readAttemptHistory(rawLiveFileIds, tx);
         const latestAttemptByFile = new Map<string, InventoryAttemptRow>();
         for (const row of allAttempts) {
           const prev = latestAttemptByFile.get(row.filePublicId);
@@ -406,6 +483,7 @@ export function createOrderCopies(
           hasRemoteId: sql<boolean>`${storageManagedFileCopies.remoteIdEnc} is not null`,
           activeDestinationVersion: storageConnections.destinationVersion,
           jobState: jobRuns.state,
+          jobCorrelationId: jobRuns.correlationId,
         }).from(storageManagedFileCopies)
           .leftJoin(storageConnections, eq(storageConnections.publicId, storageManagedFileCopies.connectionPublicId))
           .leftJoin(jobRuns, eq(jobRuns.publicId, storageManagedFileCopies.jobPublicId))
@@ -447,6 +525,7 @@ export function createOrderCopies(
               phaseLabel: string | null;
               handled: boolean;
               managedOwnsPhase: boolean;
+              ownerUserId: number | null;
               visibility: "customer_visible" | "staff_only" | null;
               currentVersion: boolean;
               allowedRoles: readonly OrderLiveFileRole[];
@@ -470,8 +549,13 @@ export function createOrderCopies(
         }
 
         // Fallback visibility/version lookup when inspectOrderFiles hook is omitted in standalone unit tests.
-        const fallbackVisibility = new Map<string, { visibility: "customer_visible" | "staff_only" | null; currentVersion: boolean }>();
+        const fallbackVisibility = new Map<string, {
+          ownerUserId: number | null;
+          visibility: "customer_visible" | "staff_only" | null;
+          currentVersion: boolean;
+        }>();
         if (!hooks?.inspectOrderFiles && rawLiveFileIds.length) {
+          const fallbackOrderRef = await services.orders.getOrderRefByPublicId?.(input.orderPublicId, tx).catch(() => null) ?? null;
           try {
             const attrRows = await tx.select({
               publicId: orderFiles.publicId,
@@ -482,6 +566,7 @@ export function createOrderCopies(
             }).from(orderFiles).where(and(eq(orderFiles.orderPublicId, input.orderPublicId), inArray(orderFiles.publicId, rawLiveFileIds)));
             for (const r of attrRows) {
               fallbackVisibility.set(r.publicId, {
+                ownerUserId: fallbackOrderRef?.ownerUserId ?? null,
                 visibility: r.visibility === "customer_visible" || r.visibility === "staff_only" ? r.visibility : null,
                 currentVersion: r.supersededAt === null && r.deletedAt === null && r.purgedAt === null,
               });
@@ -490,10 +575,12 @@ export function createOrderCopies(
             // Test harnesses without `order_files` schema fall back below.
           }
           for (const id of rawLiveFileIds) {
-            if (fallbackVisibility.has(id)) continue;
+            const existingFb = fallbackVisibility.get(id);
+            if (existingFb && existingFb.ownerUserId !== null) continue;
             const src = await services.files.getOrderFileCopySource(id, tx).catch(() => null);
             if (src) {
               fallbackVisibility.set(id, {
+                ownerUserId: src.ownerUserId,
                 visibility: src.visibility === "customer_visible" || src.visibility === "staff_only" ? src.visibility : null,
                 currentVersion: src.currentVersion,
               });
@@ -522,6 +609,7 @@ export function createOrderCopies(
             phaseLabel: null,
             handled: false,
             managedOwnsPhase: false,
+            ownerUserId: fb?.ownerUserId ?? null,
             visibility: fb?.visibility ?? null,
             currentVersion: fb?.currentVersion ?? false,
             allowedRoles: [] as const,
@@ -559,22 +647,28 @@ export function createOrderCopies(
                   })
                 : null;
               const effectiveCode = specificInactive ?? rawCode;
-              const targetMeta = hooks?.readManagedCopyTargetMeta ? hooks.readManagedCopyTargetMeta(m) : null;
-              const visibilityMatches = !hooks?.readManagedCopyTargetMeta ||
-                (targetMeta !== null && targetMeta.visibility === inspected.visibility && !targetMeta.invalidPath);
-              const rowActionable = !unknownJob &&
+              const existingTargetMeta: CopyTargetMeta = hooks?.readManagedCopyTargetMeta
+                ? hooks.readManagedCopyTargetMeta(m)
+                : (inspected.ownerUserId !== null && inspected.visibility !== null
+                  ? { status: "sealed", ownerUserId: inspected.ownerUserId, visibility: inspected.visibility }
+                  : { status: "unsealed" });
+              const priorAutomationOrigin = isAutomationOrigin(entry.jobCorrelationId);
+              const hasBlockingJob = unknownJob || entry.jobState === "queued" || entry.jobState === "running";
+              const rowStateActionable = !unknownJob &&
                 !entry.hasRemoteId &&
                 (m.state === "failed" || m.state === "blocked") &&
-                entry.jobState !== "queued" &&
-                entry.jobState !== "running" &&
-                m.destinationVersion === entry.activeDestinationVersion &&
-                visibilityMatches;
+                m.destinationVersion === entry.activeDestinationVersion;
               const canRetryManaged = canQueueManualOrderFileCopy({
+                action: "retry",
                 hasFilesManage,
                 hasFilesReadAll,
                 sourceAvailable: fileSourceAvailable,
                 currentVersion: inspected.currentVersion,
+                liveOwnerUserId: inspected.ownerUserId,
                 visibility: inspected.visibility,
+                existingTargetMeta,
+                priorAutomationOrigin,
+                hasBlockingJob,
                 route: "phase_files",
                 role: m.role,
                 managedOwnsPhase: inspected.managedOwnsPhase,
@@ -582,7 +676,7 @@ export function createOrderCopies(
                 targetAssigned: activeTarget !== undefined,
                 connectionReady: activeTarget?.ready === true,
                 targetPathValid: inspected.targetPathValid,
-                rowActionable,
+                rowStateActionable,
               });
               fileRows.push({
                 filePublicId: file.filePublicId,
@@ -606,11 +700,16 @@ export function createOrderCopies(
               if (seenKeys.has(`${target.connectionPublicId}:${target.role}`)) continue;
               const inactiveCode = target.ready ? null : (target.inactiveCode ?? "STORAGE_CONNECTION_DISABLED");
               const canCopyNowManaged = canQueueManualOrderFileCopy({
+                action: "copy_now",
                 hasFilesManage,
                 hasFilesReadAll,
                 sourceAvailable: fileSourceAvailable,
                 currentVersion: inspected.currentVersion,
+                liveOwnerUserId: inspected.ownerUserId,
                 visibility: inspected.visibility,
+                existingTargetMeta: { status: "absent" },
+                priorAutomationOrigin: false,
+                hasBlockingJob: false,
                 route: "phase_files",
                 role: target.role,
                 managedOwnsPhase: inspected.managedOwnsPhase,
@@ -618,7 +717,7 @@ export function createOrderCopies(
                 targetAssigned: true,
                 connectionReady: target.ready,
                 targetPathValid: inspected.targetPathValid,
-                rowActionable: true,
+                rowStateActionable: true,
               });
               fileRows.push({
                 filePublicId: file.filePublicId,
@@ -705,12 +804,15 @@ export function createOrderCopies(
               : false;
             for (const conn of assigned) {
               const connReady = isOrderFilesConnReady(conn);
-              const att = attemptMap.get(`${file.filePublicId}:${conn.publicId}`);
-              const existingCopy = routeACopyMap.get(`${file.filePublicId}:${conn.publicId}`);
-              const existingMeta = existingCopy && hooks?.readRouteACopyTargetMeta
-                ? hooks.readRouteACopyTargetMeta(existingCopy)
-                : null;
-              const visibilityMatches = !existingMeta?.visibility || existingMeta.visibility === inspected.visibility;
+              const pairKey = `${file.filePublicId}:${conn.publicId}`;
+              const att = attemptMap.get(pairKey);
+              const hist = attemptHistory.get(pairKey);
+              const existingCopy = routeACopyMap.get(pairKey);
+              const existingTargetMeta: CopyTargetMeta = existingCopy
+                ? (hooks?.readRouteACopyTargetMeta ? hooks.readRouteACopyTargetMeta(existingCopy) : readRouteACopyTargetMeta(crypto, existingCopy))
+                : { status: "absent" };
+              const hasBlockingJob = hist?.hasBlockingJob === true;
+              const priorAutomationOrigin = hist?.priorAutomationOrigin === true;
               if (att) {
                 const itemState: OrderLiveFileSyncItem["state"] =
                   att.state === "verified" || att.state === "written" ? "synced" :
@@ -724,16 +826,20 @@ export function createOrderCopies(
                     })
                   : null;
                 const effectiveCode = specificInactive ?? att.errorCode;
-                const retryRowActionable = retryCandidate(att) &&
+                const retryRowStateActionable = retryCandidate(att) &&
                   att.copyState === "failed" &&
-                  att.copyReasonCode === att.errorCode &&
-                  visibilityMatches;
+                  att.copyReasonCode === att.errorCode;
                 const retryOk = canQueueManualOrderFileCopy({
+                  action: "retry",
                   hasFilesManage,
                   hasFilesReadAll,
                   sourceAvailable: fileSourceAvailable,
                   currentVersion: inspected.currentVersion,
+                  liveOwnerUserId: inspected.ownerUserId,
                   visibility: inspected.visibility,
+                  existingTargetMeta,
+                  priorAutomationOrigin,
+                  hasBlockingJob,
                   route: "order_files",
                   role: null,
                   managedOwnsPhase: inspected.managedOwnsPhase,
@@ -741,27 +847,28 @@ export function createOrderCopies(
                   targetAssigned: true,
                   connectionReady: connReady,
                   targetPathValid: routeAPathValid,
-                  rowActionable: retryRowActionable,
+                  rowStateActionable: retryRowStateActionable,
                 });
-                const copyNowRowActionable = !retryOk &&
+                const copyNowRowStateActionable = !retryOk &&
                   (!existingCopy || (
                     existingCopy.state === "skipped" &&
                     existingCopy.remoteIdEnc === null &&
-                    terminalUnwrittenSkipped.has(existingCopy.reasonCode ?? "") &&
-                    visibilityMatches
+                    terminalUnwrittenSkipped.has(existingCopy.reasonCode ?? "")
                   )) &&
                   att.copyState === "skipped" &&
                   !att.copyHasRemoteId &&
-                  terminalUnwrittenSkipped.has(att.copyReasonCode ?? "") &&
-                  att.jobState !== "queued" &&
-                  att.jobState !== "running" &&
-                  att.jobState !== "unknown";
+                  terminalUnwrittenSkipped.has(att.copyReasonCode ?? "");
                 const copyNowOk = canQueueManualOrderFileCopy({
+                  action: "copy_now",
                   hasFilesManage,
                   hasFilesReadAll,
                   sourceAvailable: fileSourceAvailable,
                   currentVersion: inspected.currentVersion,
+                  liveOwnerUserId: inspected.ownerUserId,
                   visibility: inspected.visibility,
+                  existingTargetMeta,
+                  priorAutomationOrigin,
+                  hasBlockingJob,
                   route: "order_files",
                   role: null,
                   managedOwnsPhase: inspected.managedOwnsPhase,
@@ -769,7 +876,7 @@ export function createOrderCopies(
                   targetAssigned: true,
                   connectionReady: connReady,
                   targetPathValid: routeAPathValid,
-                  rowActionable: copyNowRowActionable,
+                  rowStateActionable: copyNowRowStateActionable,
                 });
                 fileRows.push({
                   filePublicId: file.filePublicId,
@@ -792,18 +899,22 @@ export function createOrderCopies(
                 const inactiveCode = connReady
                   ? null
                   : (classifyInactiveConnectionReason({ connection: conn, assigned: true, route: "order_files" }) ?? "STORAGE_CONNECTION_DISABLED");
-                const copyNowRowActionable = !existingCopy || (
+                const copyNowRowStateActionable = !existingCopy || (
                   existingCopy.state === "skipped" &&
                   existingCopy.remoteIdEnc === null &&
-                  terminalUnwrittenSkipped.has(existingCopy.reasonCode ?? "") &&
-                  visibilityMatches
+                  terminalUnwrittenSkipped.has(existingCopy.reasonCode ?? "")
                 );
                 const copyNowOk = canQueueManualOrderFileCopy({
+                  action: "copy_now",
                   hasFilesManage,
                   hasFilesReadAll,
                   sourceAvailable: fileSourceAvailable,
                   currentVersion: inspected.currentVersion,
+                  liveOwnerUserId: inspected.ownerUserId,
                   visibility: inspected.visibility,
+                  existingTargetMeta,
+                  priorAutomationOrigin,
+                  hasBlockingJob,
                   route: "order_files",
                   role: null,
                   managedOwnsPhase: inspected.managedOwnsPhase,
@@ -811,7 +922,7 @@ export function createOrderCopies(
                   targetAssigned: true,
                   connectionReady: connReady,
                   targetPathValid: routeAPathValid,
-                  rowActionable: copyNowRowActionable,
+                  rowStateActionable: copyNowRowStateActionable,
                 });
                 fileRows.push({
                   filePublicId: file.filePublicId,
@@ -1060,6 +1171,30 @@ export function createOrderCopies(
         if (!copy || copy.state !== "failed" || copy.reasonCode !== failed.errorCode || !current) {
           throwCopyQueueFailure("in_progress");
         }
+        const histMap = await readAttemptHistory([source.filePublicId], tx);
+        const hist = histMap.get(`${source.filePublicId}:${failed.connectionPublicId}`);
+        if (hist?.hasRunningOrQueuedJob) {
+          throwCopyQueueFailure("in_progress");
+        }
+        if (hist?.hasUnknownJob) {
+          throwCopyQueueFailure("destination_changed");
+        }
+        const existingTargetMeta: CopyTargetMeta = hooks?.readRouteACopyTargetMeta
+          ? hooks.readRouteACopyTargetMeta(copy)
+          : readRouteACopyTargetMeta(crypto, copy);
+        if (existingTargetMeta.status === "absent" || existingTargetMeta.status === "unsealed") {
+          throwCopyQueueFailure("unsealed");
+        }
+        if (existingTargetMeta.status === "corrupt") {
+          throwCopyQueueFailure("destination_changed");
+        }
+        if (existingTargetMeta.ownerUserId !== source.ownerUserId || existingTargetMeta.visibility !== source.visibility) {
+          throwCopyQueueFailure("visibility_changed");
+        }
+        const priorAutomationOrigin = isAutomationOrigin(failed.correlationId) || hist?.priorAutomationOrigin === true;
+        if (priorAutomationOrigin && source.visibility === "staff_only") {
+          throwCopyQueueFailure("visibility_changed");
+        }
         const managedOwnsPhase = hooks?.isPhaseManaged
           ? await hooks.isPhaseManaged(source.filePublicId, input.orderPublicId, tx)
           : false;
@@ -1086,27 +1221,41 @@ export function createOrderCopies(
             connRow.kind === "sharepoint" || connRow.kind === "onedrive" ? "not_connected_m365" : "not_connected",
           );
         }
-        const sealStatus = hooks?.verifyOrSealRouteATarget
-          ? await hooks.verifyOrSealRouteATarget(copy, source, tx)
+        const verifyStatus = hooks?.verifyRouteATarget
+          ? await hooks.verifyRouteATarget(copy, source, tx)
           : "ok";
+        if (verifyStatus === "unsealed") {
+          throwCopyQueueFailure("unsealed");
+        }
+        if (verifyStatus === "visibility_changed") {
+          throwCopyQueueFailure("visibility_changed");
+        }
+        if (verifyStatus === "invalid_path") {
+          throwCopyQueueFailure("destination_changed");
+        }
         if (!canQueueManualOrderFileCopy({
+          action: "retry",
           hasFilesManage,
           hasFilesReadAll,
           sourceAvailable: true,
           currentVersion: source.currentVersion,
+          liveOwnerUserId: source.ownerUserId,
           visibility: source.visibility,
+          existingTargetMeta,
+          priorAutomationOrigin,
+          hasBlockingJob: hist?.hasBlockingJob === true,
           route: "order_files",
           role: null,
           managedOwnsPhase,
           allowedManagedRoles: [],
           targetAssigned: true,
           connectionReady: true,
-          targetPathValid: sealStatus === "ok",
-          rowActionable: sealStatus === "ok",
+          targetPathValid: verifyStatus === "ok",
+          rowStateActionable: true,
         })) {
           throwCopyQueueFailure("destination_changed");
         }
-        const correlationId = source.visibility === "customer_visible" && isAutomationOrigin(failed.correlationId)
+        const correlationId = isAutomationOrigin(failed.correlationId)
           ? (failed.correlationId ?? undefined)
           : requestId;
         const result = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId: copy.publicId }, {

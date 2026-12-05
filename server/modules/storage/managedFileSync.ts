@@ -21,6 +21,7 @@ import {
   classifyInactiveConnectionReason,
   isStorageConnectionAuthenticated,
   storageCopyReason,
+  type CopyTargetMeta,
   type SpecificInactiveConnectionCode,
 } from "./fileCopies.js";
 import { storageAssignments, storageConnections as connections, storageManagedFileCopies as copies, storageManagedOrderRoots as roots } from "./schema.js";
@@ -77,6 +78,8 @@ export type StageManagedTargetNowResult =
         | "not_connected_m365"
         | "not_connected"
         | "disabled"
+        | "visibility_changed"
+        | "unsealed"
         | "destination_changed";
     };
 
@@ -288,6 +291,8 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       await transaction(async (tx) => {
         await job.assertStillOwned(tx);
         await finish(row, job, tx, state, code);
+        // Ruling: the upload-time exemption covers the original delivery chain only — the upload-time job
+        // and its automatic transport retries; any staff-initiated or backfill replacement omits uploadOrigin.
         if (retry) await queue(row, tx, job.correlationId, false, tryNo + 1,
           Math.max(30 * 2 ** tryNo, providerDelay), uploadOrigin === true);
         else if (uncertain && !readOnly) await queue(row, tx, job.correlationId, true, 1, 30);
@@ -564,22 +569,45 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     };
   }
 
+  function readManagedTargetMeta(row: Row): CopyTargetMeta {
+    try {
+      const parsed = readTarget(row);
+      if (!parsed.visibility) {
+        return { status: "unsealed", ownerUserId: parsed.ownerUserId };
+      }
+      const pathValid = !parsed.invalidPath &&
+        isResolvedOrderFileFolder(parsed.path) &&
+        isResolvedOrderFileFolder([parsed.name]);
+      return {
+        status: "sealed",
+        ownerUserId: parsed.ownerUserId,
+        visibility: parsed.visibility,
+        invalidPath: !pathValid,
+        automationOrigin: parsed.automationOrigin === true,
+      };
+    } catch {
+      return { status: "corrupt" };
+    }
+  }
+
   return {
     getRoot,
-    readCopyTargetMeta(row: Row): { visibility: "staff_only" | "customer_visible" | null; ownerUserId: number; invalidPath: boolean } | null {
-      try {
-        const parsed = readTarget(row);
-        return { visibility: parsed.visibility, ownerUserId: parsed.ownerUserId, invalidPath: parsed.invalidPath === true };
-      } catch {
-        return null;
-      }
+    readCopyTargetMeta(row: Row): CopyTargetMeta {
+      return readManagedTargetMeta(row);
     },
     // Single explicit upload-time automatic enqueue site on Route B; every replacement/staff/backfill path is gated by default.
     async stageFile(filePublicId: string, orderPublicId: string, tx: Tx): Promise<boolean> {
       const { handled } = await stagePlannedFile(filePublicId, orderPublicId, tx, { uploadOrigin: true });
       return handled;
     },
-    stageFileForAutomation: stagePlannedFile,
+    stageFileForAutomation(
+      filePublicId: string,
+      orderPublicId: string,
+      tx: Tx,
+      options?: { connectionPublicId?: string; correlationId?: string },
+    ) {
+      return stagePlannedFile(filePublicId, orderPublicId, tx, { ...options, uploadOrigin: false });
+    },
     async hasActiveStageTargets(filePublicId: string, orderPublicId: string, tx: Tx): Promise<boolean> {
       return (await planStageIntents(filePublicId, orderPublicId, tx)).handled;
     },
@@ -638,12 +666,15 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         (!entry || locked.destinationVersion === entry.destination.destinationVersion);
       const targetPathValid = !!entry && !entry.target.invalidPath &&
         isResolvedOrderFileFolder(entry.target.path) && isResolvedOrderFileFolder([entry.target.name]);
+      const normalizedVisibility = file.visibility === "customer_visible" || file.visibility === "staff_only" ? file.visibility : null;
       if (!canQueueManualOrderFileCopy({
+        action: "copy_now",
         hasFilesManage: auth.hasFilesManage,
         hasFilesReadAll: auth.hasFilesReadAll,
         sourceAvailable: true,
         currentVersion: file.currentVersion,
-        visibility: file.visibility === "customer_visible" || file.visibility === "staff_only" ? file.visibility : null,
+        liveOwnerUserId: file.ownerUserId,
+        visibility: normalizedVisibility,
         route: "phase_files",
         role: targetSpec.role,
         managedOwnsPhase: plannedAll.managedOwnsPhase,
@@ -651,7 +682,10 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         targetAssigned,
         connectionReady,
         targetPathValid,
-        rowActionable: true,
+        existingTargetMeta: { status: "absent" },
+        priorAutomationOrigin: false,
+        hasBlockingJob: false,
+        rowStateActionable: true,
       }) || !entry || !locked) {
         return { ok: false, cause: "destination_changed" };
       }
@@ -673,29 +707,60 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       if (!existing || existing.orderPublicId !== orderPublicId) {
         return { ok: false, cause: "destination_changed" };
       }
-      let existingTarget: Target | null = null;
-      try {
-        existingTarget = readTarget(existing);
-      } catch {
+      const existingTargetMeta = readManagedTargetMeta(existing);
+      if (existingTargetMeta.status === "corrupt") {
         return { ok: false, cause: "destination_changed" };
       }
-      if (existingTarget.ownerUserId !== file.ownerUserId || existingTarget.visibility !== file.visibility || existingTarget.invalidPath) {
+      if (existingTargetMeta.status !== "sealed") {
+        return { ok: false, cause: "unsealed" };
+      }
+      const priorAutomationOrigin = existingTargetMeta.automationOrigin === true;
+      if (
+        existingTargetMeta.ownerUserId !== file.ownerUserId ||
+        existingTargetMeta.visibility !== file.visibility ||
+        (priorAutomationOrigin && file.visibility === "staff_only")
+      ) {
+        return { ok: false, cause: "visibility_changed" };
+      }
+      if (existingTargetMeta.invalidPath) {
         return { ok: false, cause: "destination_changed" };
       }
       if (existing.state === "queued" || existing.state === "copying") {
         return { ok: false, cause: "in_progress" };
       }
+      let hasUnknownJob = false;
       if (existing.jobPublicId) {
         const [activeJob] = await tx.select({ state: jobRuns.state }).from(jobRuns)
           .where(and(eq(jobRuns.publicId, existing.jobPublicId), inArray(jobRuns.state, ["queued", "running", "unknown"])))
           .limit(1);
         if (activeJob) {
-          return { ok: false, cause: activeJob.state === "unknown" ? "destination_changed" : "in_progress" };
+          if (activeJob.state === "unknown") hasUnknownJob = true;
+          else return { ok: false, cause: "in_progress" };
         }
       }
-      if (existing.remoteIdEnc !== null ||
-          (existing.state !== "failed" && existing.state !== "blocked") ||
-          existing.destinationVersion !== locked.destinationVersion) {
+      const rowStateActionable = existing.remoteIdEnc === null &&
+        (existing.state === "failed" || existing.state === "blocked") &&
+        existing.destinationVersion === locked.destinationVersion;
+      if (!canQueueManualOrderFileCopy({
+        action: "retry",
+        hasFilesManage: auth.hasFilesManage,
+        hasFilesReadAll: auth.hasFilesReadAll,
+        sourceAvailable: true,
+        currentVersion: file.currentVersion,
+        liveOwnerUserId: file.ownerUserId,
+        visibility: normalizedVisibility,
+        route: "phase_files",
+        role: targetSpec.role,
+        managedOwnsPhase: plannedAll.managedOwnsPhase,
+        allowedManagedRoles: plannedAll.allowedRoles,
+        targetAssigned,
+        connectionReady,
+        targetPathValid,
+        existingTargetMeta,
+        priorAutomationOrigin,
+        hasBlockingJob: hasUnknownJob,
+        rowStateActionable,
+      })) {
         return { ok: false, cause: "destination_changed" };
       }
       const retryJobId = await queue(existing, tx, correlationId, false, 1, 0);
@@ -724,6 +789,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         phaseLabel: string | null;
         handled: boolean;
         managedOwnsPhase: boolean;
+        ownerUserId: number | null;
         visibility: "customer_visible" | "staff_only" | null;
         currentVersion: boolean;
         allowedRoles: readonly PhaseRole[];
@@ -845,6 +911,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             phaseLabel,
             handled: false,
             managedOwnsPhase: false,
+            ownerUserId: attrs?.ownerUserId ?? null,
             visibility: attrs?.visibility ?? null,
             currentVersion: attrs?.currentVersion ?? false,
             allowedRoles: [],
@@ -926,6 +993,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           phaseLabel,
           handled: true,
           managedOwnsPhase: true,
+          ownerUserId: attrs?.ownerUserId ?? null,
           visibility: attrs?.visibility ?? null,
           currentVersion: attrs?.currentVersion ?? false,
           allowedRoles,

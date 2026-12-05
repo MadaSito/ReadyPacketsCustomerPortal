@@ -25,6 +25,12 @@ const encryptedTarget = z.strictObject({
   phase: z.string().max(160).nullable().optional(),
   visibility: z.enum(["customer_visible", "staff_only"]).optional(),
 });
+const pendingTarget = z.strictObject({
+  pendingTarget: z.literal(true),
+  ownerUserId: z.number().int().positive(),
+  visibility: z.enum(["customer_visible", "staff_only"]),
+});
+const storedTarget = z.union([encryptedTarget, pendingTarget]);
 const targetAad = (id: string) => `storage_file_copies.target_enc:${id}`;
 const remoteAad = (id: string) => `storage_file_copies.remote_id_enc:${id}`;
 export const COPY_OWNED = "STORAGE_COPY_PORTAL_CREATED";
@@ -81,7 +87,11 @@ export function classifyInactiveConnectionReason(input: {
   if (!connection || !assigned) return "STORAGE_CONNECTION_UNASSIGNED";
   if (!isStorageConnectionAuthenticated(connection)) return "STORAGE_CONNECTION_NOT_CONNECTED";
   if (!connection.enabled) return "STORAGE_CONNECTION_DISABLED";
-  if (recordedDestinationVersion != null && connection.destinationVersion !== recordedDestinationVersion) {
+  if (
+    recordedDestinationVersion !== undefined &&
+    recordedDestinationVersion !== null &&
+    connection.destinationVersion !== recordedDestinationVersion
+  ) {
     return "STORAGE_DESTINATION_CHANGED";
   }
   if (route === "phase_files" && (
@@ -93,11 +103,50 @@ export function classifyInactiveConnectionReason(input: {
   return null;
 }
 
+export type CopyTargetMeta =
+  | { status: "absent" }
+  | { status: "corrupt" }
+  | { status: "unsealed"; ownerUserId?: number }
+  | {
+      status: "sealed";
+      ownerUserId: number;
+      visibility: "customer_visible" | "staff_only";
+      invalidPath?: boolean;
+      automationOrigin?: boolean;
+    };
+
+export function readRouteACopyTargetMeta(
+  crypto: ModuleDeps["crypto"],
+  copy: { publicId: string; targetEnc: string | null },
+): CopyTargetMeta {
+  if (!copy.targetEnc) return { status: "unsealed" };
+  try {
+    const parsed = storedTarget.parse(JSON.parse(crypto.decrypt(copy.targetEnc, targetAad(copy.publicId))));
+    if ("pendingTarget" in parsed) {
+      return { status: "sealed", ownerUserId: parsed.ownerUserId, visibility: parsed.visibility };
+    }
+    if (!parsed.visibility) {
+      return { status: "unsealed", ownerUserId: parsed.ownerUserId };
+    }
+    const pathValid = isResolvedOrderFileFolder(parsed.path) && isResolvedOrderFileFolder([parsed.name]);
+    return {
+      status: "sealed",
+      ownerUserId: parsed.ownerUserId,
+      visibility: parsed.visibility,
+      invalidPath: !pathValid,
+    };
+  } catch {
+    return { status: "corrupt" };
+  }
+}
+
 export interface ManualOrderFileCopyEligibility {
+  action: "copy_now" | "retry";
   hasFilesManage: boolean;
   hasFilesReadAll: boolean;
   sourceAvailable: boolean;
   currentVersion: boolean;
+  liveOwnerUserId: number | null;
   visibility: "customer_visible" | "staff_only" | null;
   route: "order_files" | "phase_files";
   role: "originals" | "conversionStaging" | "intakeDelivery" | null;
@@ -106,25 +155,46 @@ export interface ManualOrderFileCopyEligibility {
   targetAssigned: boolean;
   connectionReady: boolean;
   targetPathValid: boolean;
-  rowActionable: boolean;
+  existingTargetMeta: CopyTargetMeta;
+  priorAutomationOrigin: boolean;
+  hasBlockingJob: boolean;
+  rowStateActionable: boolean;
 }
 
 /**
- * Shared source + route + destination eligibility predicate used identically by `copies.liveFiles`
- * and `copies.copyNow` / `copies.retryOrderFile` so no row is marked actionable if admission will refuse it.
+ * Shared source + route + destination + sealed-intent eligibility predicate used identically
+ * by `copies.liveFiles` and `copies.copyNow` / `copies.retryOrderFile` so no row is marked
+ * actionable if admission will refuse it.
  */
 export function canQueueManualOrderFileCopy(input: ManualOrderFileCopyEligibility): boolean {
   if (!input.hasFilesManage) return false;
   if (!input.sourceAvailable || !input.currentVersion || !input.visibility) return false;
-  if (input.visibility === "staff_only" && !input.hasFilesReadAll) return false;
-  if (input.managedOwnsPhase) {
-    if (input.route !== "phase_files" || !input.role) return false;
-    if (input.visibility === "staff_only" && input.role !== "originals") return false;
-    if (!input.allowedManagedRoles.includes(input.role)) return false;
-  } else {
-    if (input.route !== "order_files" || input.role !== null) return false;
+  if (input.liveOwnerUserId === null || input.liveOwnerUserId <= 0) return false;
+  if (!input.targetAssigned || !input.connectionReady || !input.targetPathValid) return false;
+  if (input.hasBlockingJob || !input.rowStateActionable) return false;
+  if (input.priorAutomationOrigin && input.visibility === "staff_only") return false;
+  if (input.action === "retry" || input.existingTargetMeta.status !== "absent") {
+    if (input.existingTargetMeta.status !== "sealed") return false;
+    if (input.existingTargetMeta.invalidPath) return false;
+    if (input.existingTargetMeta.automationOrigin && input.visibility === "staff_only") return false;
+    if (
+      input.existingTargetMeta.ownerUserId !== input.liveOwnerUserId ||
+      input.existingTargetMeta.visibility !== input.visibility
+    ) {
+      return false;
+    }
   }
-  return input.targetAssigned && input.connectionReady && input.targetPathValid && input.rowActionable;
+  if (input.visibility === "staff_only") {
+    if (!input.hasFilesReadAll) return false;
+    if (input.managedOwnsPhase) {
+      return input.route === "phase_files" && input.role === "originals" && input.allowedManagedRoles.includes("originals");
+    }
+    return input.route === "order_files" && input.role === null;
+  }
+  if (input.managedOwnsPhase) {
+    return input.route === "phase_files" && input.role !== null && input.allowedManagedRoles.includes(input.role);
+  }
+  return input.route === "order_files" && input.role === null;
 }
 
 export function storageCopyReason(reasonCode: string | null | undefined, provider?: string | null): string | null {
@@ -208,7 +278,17 @@ type Job = ClaimedJob<z.infer<typeof payload>>;
 
 export type StageTargetNowResult =
   | { ok: true; jobId: string }
-  | { ok: false; cause: "in_progress" | "not_connected_m365" | "not_connected" | "disabled" | "destination_changed" };
+  | {
+      ok: false;
+      cause:
+        | "in_progress"
+        | "not_connected_m365"
+        | "not_connected"
+        | "disabled"
+        | "visibility_changed"
+        | "unsealed"
+        | "destination_changed";
+    };
 
 type File = Awaited<ReturnType<ModuleDeps["services"]["files"]["getOrderFileCopySource"]>>;
 export function registerFileCopies(
@@ -312,6 +392,7 @@ export function registerFileCopies(
     ) {
       if (capturedVisibility && source.visibility !== capturedVisibility) throw sourceInactive();
       if (exemptUploadJob) return;
+      if (!capturedVisibility) throw sourceInactive();
       if (!source.currentVersion) throw sourceInactive();
       if (automationJob && source.visibility !== "customer_visible") throw sourceInactive();
       if (source.visibility !== "customer_visible" && source.visibility !== "staff_only") throw sourceInactive();
@@ -339,24 +420,30 @@ export function registerFileCopies(
         orderPublicId = bound.orderPublicId ?? undefined;
         if (orderPublicId && orderPublicId !== source.orderPublicId) throw sourceInactive();
         orderPublicId = source.orderPublicId;
-        const preTargetVisibility = row.targetEnc
-          ? (() => {
-              try {
-                return encryptedTarget.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId)))).visibility;
-              } catch {
-                return undefined;
-              }
-            })()
-          : undefined;
-        await assertSourceEligible(source, preTargetVisibility, tx);
+        let parsedStored: z.infer<typeof storedTarget> | null = null;
+        if (row.targetEnc) {
+          try {
+            parsedStored = storedTarget.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
+          } catch {
+            throw new DomainError("VALIDATION", "STORAGE_FOLDER_INVALID", "The copy folder could not be resolved safely.");
+          }
+          if (source.ownerUserId !== parsedStored.ownerUserId) {
+            throw sourceInactive();
+          }
+        }
+        await assertSourceEligible(source, parsedStored?.visibility, tx);
         let target: z.infer<typeof encryptedTarget>;
+        let needsTargetWrite = false;
         try {
-          if (row.targetEnc) {
-            target = encryptedTarget.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
+          if (parsedStored && !("pendingTarget" in parsedStored)) {
+            target = parsedStored;
           } else {
             const resolved = await resolveRouteATarget(source, tx);
             if (!resolved) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
-            target = resolved;
+            target = parsedStored && "pendingTarget" in parsedStored
+              ? { ...resolved, ownerUserId: parsedStored.ownerUserId, visibility: parsedStored.visibility }
+              : resolved;
+            needsTargetWrite = true;
           }
           if (!isResolvedOrderFileFolder(target.path) || !isResolvedOrderFileFolder([target.name])) throw new RangeError();
         } catch (error) {
@@ -369,7 +456,9 @@ export function registerFileCopies(
           throw sourceInactive();
         }
         const [claimed] = await tx.update(storageFileCopies).set({ state: "copying", attempts: job.attempt, reasonCode: null,
-          targetEnc: row.targetEnc ?? crypto.encrypt(JSON.stringify(target), targetAad(row.publicId)),
+          targetEnc: needsTargetWrite || !row.targetEnc
+            ? crypto.encrypt(JSON.stringify(target), targetAad(row.publicId))
+            : row.targetEnc,
           updatedAt: clock.now() }).where(and(eq(storageFileCopies.id, row.id), inArray(storageFileCopies.state, ["queued", "copying"])));
         if (!claimed.affectedRows) throw sourceInactive();
         await auditCopy(job, row, "attempted", orderPublicId, undefined, tx);
@@ -473,74 +562,108 @@ export function registerFileCopies(
   });
 
   return {
-    async stage(filePublicId: string, destinations: readonly Destination[], tx: Tx, orderPublicId?: string, correlationId?: string) {
+    async stage(
+      filePublicId: string,
+      destinations: readonly Destination[],
+      tx: Tx,
+      options: { uploadOrigin: boolean; orderPublicId?: string; correlationId?: string },
+    ) {
+      if (!destinations.length) return 0;
+      const source = await deps.services.files.getOrderFileCopySource(filePublicId, tx).catch(() => null);
+      if (!source || (source.visibility !== "customer_visible" && source.visibility !== "staff_only")) {
+        return 0;
+      }
+      if (!options.uploadOrigin && (!source.currentVersion || source.visibility !== "customer_visible")) {
+        return 0;
+      }
       const now = clock.now();
       let queued = 0;
       for (const destination of destinations) {
         const copyPublicId = ulid(now.getTime());
-        await tx.insert(storageFileCopies).values({ publicId: copyPublicId, filePublicId,
-          connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion, createdAt: now, updatedAt: now })
-          .onDuplicateKeyUpdate({ set: { id: sql`${storageFileCopies.id}` } });
+        const initialTarget: z.infer<typeof pendingTarget> = {
+          pendingTarget: true,
+          ownerUserId: source.ownerUserId,
+          visibility: source.visibility,
+        };
+        await tx.insert(storageFileCopies).values({
+          publicId: copyPublicId,
+          filePublicId,
+          connectionPublicId: destination.publicId,
+          destinationVersion: destination.destinationVersion,
+          targetEnc: crypto.encrypt(JSON.stringify(initialTarget), targetAad(copyPublicId)),
+          createdAt: now,
+          updatedAt: now,
+        }).onDuplicateKeyUpdate({ set: { id: sql`${storageFileCopies.id}` } });
         const [stored] = await tx.select({ publicId: storageFileCopies.publicId }).from(storageFileCopies)
           .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
           .limit(1);
         if (stored?.publicId !== copyPublicId) continue; // Preserve any existing result and its bound generation.
+        // Ruling: the upload-time exemption covers the original upload delivery chain only (initial upload job + its automatic transport retries);
+        // callers pass explicit `uploadOrigin` (true at upload, false for automation/backfill), with no inference from correlationId.
         const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, {
           copyPublicId,
-          ...(isAutomationOrigin(correlationId) ? {} : { uploadOrigin: true as const }),
+          ...(options.uploadOrigin ? { uploadOrigin: true as const } : {}),
         }, {
-          idempotencyKey: `${filePublicId}:${destination.publicId}`, maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
+          idempotencyKey: `${filePublicId}:${destination.publicId}`,
+          maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS,
+          correlationId: options.correlationId,
         }, tx);
         await recordCopyAttempt(deps, {
           phase: "queued", kind: "order_file", sourcePublicId: filePublicId, connectionPublicId: destination.publicId,
-          jobPublicId: jobId, attempt: 1, correlationId, orderPublicId,
+          jobPublicId: jobId, attempt: 1, correlationId: options.correlationId, orderPublicId: options.orderPublicId,
         }, tx);
         queued += 1;
       }
       return queued;
     },
     resolveRouteATarget,
-    readCopyTargetMeta(copy: Pick<CopyRow, "publicId" | "targetEnc">): {
-      visibility?: "customer_visible" | "staff_only";
-      ownerUserId: number;
-    } | null {
-      if (!copy.targetEnc) return null;
-      try {
-        const parsed = encryptedTarget.parse(JSON.parse(crypto.decrypt(copy.targetEnc, targetAad(copy.publicId))));
-        return { visibility: parsed.visibility, ownerUserId: parsed.ownerUserId };
-      } catch {
-        return null;
-      }
+    readCopyTargetMeta(copy: Pick<CopyRow, "publicId" | "targetEnc">): CopyTargetMeta {
+      return readRouteACopyTargetMeta(crypto, copy);
     },
-    async verifyOrSealTargetForRetry(copy: CopyRow, source: File, tx: Tx): Promise<"ok" | "visibility_changed" | "invalid_path"> {
-      if (copy.targetEnc) {
-        try {
-          const existing = encryptedTarget.parse(JSON.parse(crypto.decrypt(copy.targetEnc, targetAad(copy.publicId))));
-          if (existing.ownerUserId !== source.ownerUserId) return "visibility_changed";
-          if (existing.visibility && existing.visibility !== source.visibility) return "visibility_changed";
-          if (!existing.visibility && (source.visibility === "customer_visible" || source.visibility === "staff_only")) {
-            const sealed = { ...existing, visibility: source.visibility };
-            await tx.update(storageFileCopies).set({
-              targetEnc: crypto.encrypt(JSON.stringify(sealed), targetAad(copy.publicId)),
-            }).where(eq(storageFileCopies.id, copy.id));
-          }
-          return "ok";
-        } catch {
-          return "invalid_path";
-        }
+    async verifyTargetForRetry(copy: CopyRow, source: File, tx: Tx): Promise<"ok" | "unsealed" | "visibility_changed" | "invalid_path"> {
+      if (!copy.targetEnc) return "unsealed";
+      let existing: z.infer<typeof storedTarget>;
+      try {
+        existing = storedTarget.parse(JSON.parse(crypto.decrypt(copy.targetEnc, targetAad(copy.publicId))));
+      } catch {
+        return "invalid_path";
       }
-      const resolved = await resolveRouteATarget(source, tx);
-      if (!resolved) return "invalid_path";
-      await tx.update(storageFileCopies).set({
-        targetEnc: crypto.encrypt(JSON.stringify(resolved), targetAad(copy.publicId)),
-      }).where(eq(storageFileCopies.id, copy.id));
+      if (!existing.visibility) return "unsealed";
+      if (existing.ownerUserId !== source.ownerUserId || existing.visibility !== source.visibility) {
+        return "visibility_changed";
+      }
+      if ("pendingTarget" in existing) {
+        const resolved = await resolveRouteATarget(source, tx);
+        if (!resolved) return "invalid_path";
+        const sealed: z.infer<typeof encryptedTarget> = {
+          ...resolved,
+          ownerUserId: existing.ownerUserId,
+          visibility: existing.visibility,
+        };
+        await tx.update(storageFileCopies).set({
+          targetEnc: crypto.encrypt(JSON.stringify(sealed), targetAad(copy.publicId)),
+        }).where(eq(storageFileCopies.id, copy.id));
+      } else if (!isResolvedOrderFileFolder(existing.path) || !isResolvedOrderFileFolder([existing.name])) {
+        return "invalid_path";
+      }
       return "ok";
     },
     async stageTargetNow(
-      source: File, destination: Destination, tx: Tx, orderPublicId: string, correlationId?: string,
+      source: File,
+      destination: Destination,
+      eligibility: {
+        hasFilesManage: boolean;
+        hasFilesReadAll: boolean;
+        managedOwnsPhase: boolean;
+        targetAssigned: boolean;
+        connectionReady: boolean;
+      },
+      tx: Tx,
+      orderPublicId: string,
+      correlationId?: string,
     ): Promise<StageTargetNowResult> {
       const target = await resolveRouteATarget(source, tx);
-      if (!target) return { ok: false, cause: "destination_changed" };
+      if (!target || !target.visibility) return { ok: false, cause: "destination_changed" };
       const now = clock.now();
       const filePublicId = source.filePublicId;
       let copyPublicId = ulid(now.getTime());
@@ -556,29 +679,87 @@ export function registerFileCopies(
         state: storageFileCopies.state,
         reasonCode: storageFileCopies.reasonCode,
         remoteIdEnc: storageFileCopies.remoteIdEnc,
+        targetEnc: storageFileCopies.targetEnc,
       }).from(storageFileCopies)
         .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
         .limit(1).for("update");
       if (!stored) return { ok: false, cause: "destination_changed" };
+      const attemptRows = await tx.select({
+        correlationId: storageCopyAttempts.correlationId,
+        jobCorrelationId: jobRuns.correlationId,
+        jobState: jobRuns.state,
+      }).from(storageCopyAttempts)
+        .leftJoin(jobRuns, eq(jobRuns.publicId, storageCopyAttempts.jobPublicId))
+        .where(and(
+          eq(storageCopyAttempts.kind, "order_file"),
+          eq(storageCopyAttempts.sourcePublicId, filePublicId),
+          eq(storageCopyAttempts.connectionPublicId, destination.publicId),
+        ));
+      const hasRunningOrQueuedJob = attemptRows.some((r) => r.jobState === "queued" || r.jobState === "running");
+      const hasUnknownJob = attemptRows.some((r) => r.jobState === "unknown");
+      const priorAutomationOrigin = attemptRows.some((r) => isAutomationOrigin(r.correlationId) || isAutomationOrigin(r.jobCorrelationId));
       const isFresh = stored.publicId === copyPublicId;
+      const existingTargetMeta: CopyTargetMeta = isFresh ? { status: "absent" } : readRouteACopyTargetMeta(crypto, stored);
       if (!isFresh) {
-        if (stored.state === "queued" || stored.state === "copying") {
+        if (stored.state === "queued" || stored.state === "copying" || hasRunningOrQueuedJob) {
           return { ok: false, cause: "in_progress" };
+        }
+        if (hasUnknownJob) {
+          return { ok: false, cause: "destination_changed" };
+        }
+        if (existingTargetMeta.status === "corrupt") {
+          return { ok: false, cause: "destination_changed" };
+        }
+        if (existingTargetMeta.status !== "sealed") {
+          return { ok: false, cause: "unsealed" };
+        }
+        if (
+          existingTargetMeta.ownerUserId !== source.ownerUserId ||
+          existingTargetMeta.visibility !== source.visibility ||
+          (priorAutomationOrigin && source.visibility === "staff_only")
+        ) {
+          return { ok: false, cause: "visibility_changed" };
         }
         if (stored.state !== "skipped" || stored.remoteIdEnc !== null || !terminalUnwrittenSkipped.has(stored.reasonCode ?? "")) {
           return { ok: false, cause: "destination_changed" };
         }
-        const [activeJob] = await tx.select({ state: jobRuns.state }).from(storageCopyAttempts)
-          .innerJoin(jobRuns, eq(jobRuns.publicId, storageCopyAttempts.jobPublicId))
-          .where(and(
-            eq(storageCopyAttempts.kind, "order_file"),
-            eq(storageCopyAttempts.sourcePublicId, filePublicId),
-            eq(storageCopyAttempts.connectionPublicId, destination.publicId),
-            inArray(jobRuns.state, ["queued", "running", "unknown"]),
-          )).limit(1);
-        if (activeJob) {
-          return { ok: false, cause: activeJob.state === "unknown" ? "destination_changed" : "in_progress" };
+      } else {
+        if (hasRunningOrQueuedJob) return { ok: false, cause: "in_progress" };
+        if (hasUnknownJob) return { ok: false, cause: "destination_changed" };
+        if (priorAutomationOrigin && source.visibility === "staff_only") {
+          await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
+          return { ok: false, cause: "visibility_changed" };
         }
+      }
+      const rowStateActionable = isFresh || (
+        stored.state === "skipped" &&
+        stored.remoteIdEnc === null &&
+        terminalUnwrittenSkipped.has(stored.reasonCode ?? "")
+      );
+      if (!canQueueManualOrderFileCopy({
+        action: "copy_now",
+        hasFilesManage: eligibility.hasFilesManage,
+        hasFilesReadAll: eligibility.hasFilesReadAll,
+        sourceAvailable: true,
+        currentVersion: source.currentVersion,
+        liveOwnerUserId: source.ownerUserId,
+        visibility: target.visibility,
+        route: "order_files",
+        role: null,
+        managedOwnsPhase: eligibility.managedOwnsPhase,
+        allowedManagedRoles: [],
+        targetAssigned: eligibility.targetAssigned,
+        connectionReady: eligibility.connectionReady,
+        targetPathValid: true,
+        existingTargetMeta,
+        priorAutomationOrigin,
+        hasBlockingJob: hasRunningOrQueuedJob || hasUnknownJob,
+        rowStateActionable,
+      })) {
+        if (isFresh) await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
+        return { ok: false, cause: "destination_changed" };
+      }
+      if (!isFresh) {
         await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
         copyPublicId = ulid(now.getTime());
         await tx.insert(storageFileCopies).values({
