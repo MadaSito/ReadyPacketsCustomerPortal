@@ -22,7 +22,7 @@ Requested by the owner on 2026-12-05 (message 49). See the [session log](docs/se
 ### Increment 15, second pull request — SharePoint sync tab
 
 <!-- DRAFT by platform_engineer (second pull request). PENDING-OWNER: integrations_engineer and recovery_ops_engineer (tab labels, states, reasons, button text, commits, tests). PENDING-LEAD: verification, PR and merge commit. -->
-- **Each order file shows its SharePoint copy state** (`2f1c2ad`; further commits PENDING-OWNER): the order's **SharePoint sync** tab lists the current files with their copy state, a plain-language reason when a copy did not happen, and **Copy now** for a skipped file. Exact labels: PENDING-OWNER.
+- **Each order file shows its SharePoint copy state** (`2f1c2ad`, `59e7280`, `136a040`): the order's tab, named **SharePoint sync (x of y copied)** (**File sync** when no SharePoint connection is used), lists the current files with their state (**Copied**, **In progress**, **Failed** or **Not copied**), a plain-language reason when a copy did not happen, **Copy now** for a skipped file and **Retry** for a failed one, and links to **Open Copy log**. Other headings, callouts and messages may still be renamed: PENDING-OWNER.
 - **No database migration:** PENDING-OWNER to confirm.
 - **Verification:** PENDING-LEAD.
 - **PR and merge commit:** PENDING-LEAD.
