@@ -8,14 +8,14 @@ procedure.
 ## Increment 15 — order files visible through the flow
 
 Requested by the owner on 2026-12-05 (message 49). See the [session log](docs/session-logs/2026-12-05-session-02.md).
-<!-- DRAFT by platform_engineer. PENDING-OWNER: recovery_ops_engineer (upload fix), integrations_engineer (SharePoint routing). Verification wording is left for the lead. -->
-- **No database migration** (to be confirmed by the owners). After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
+<!-- DRAFT by platform_engineer. PENDING-OWNER: integrations_engineer (SharePoint fault list, sync tab). Verification wording is left for the lead. -->
+- **No database migration.** After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`). See [UPGRADE.md](docs/operations/UPGRADE.md#increment-15-no-migration).
 - **What changes on upgrade:** customers see the files they uploaded in each step, in **Review and submit** and under **Your files** after the order moves on; Word files over about 32 KB upload again. Nothing to configure.
 - **Word files over about 32 KB** (`aa7730e`): no longer refused with "The requested byte range is invalid."; a file whose contents do not match its type gets "The file contents do not match an approved file type and extension."
 - **Uploads in the customer's order steps** (`0efde75`, `112f850`, `dab768f`): each step lists **Your uploaded documents** or **Your recordings and audio files** with **Download** (and **Listen** for audio) and counts an upload as done; **Review and submit** names the files under each step; **Your files** on the order page keeps them across phases, grouped by phase, with **Files from our team** and a link to all order files.
-- **Upload starts when files are chosen** and a refused file is no longer counted as "selected but not uploaded" (in progress, recovery_ops_engineer).
-- **Staff uploads** appear in the console **File library** and in the customer's order files with **Download** (in progress; commits to follow).
-- **SharePoint copies land in the phase folder** (in progress, integrations_engineer; the list of routing fixes will follow).
+- **Customer files upload as soon as they are chosen** (`94d68b0`): the hint reads "Files upload as soon as you choose them." A refused file shows **Refused** with a plain-language reason (callout **File not uploaded**) and an upload that could not be confirmed shows **Unknown outcome** with **Try again**; neither is counted as waiting to upload any more. Recordings are sent with **Upload this recording**.
+- **Staff uploads** (`94d68b0`): a **Not uploaded yet** warning sits above the upload button, and leaving with files chosen asks **Leave without uploading?**. After upload, **Uploaded — now in File library** links to the new row, marked **Just uploaded**. Customer-visible files, including staff deliverables, show in the customer's order files with **Download** (**Listen** for audio).
+- **SharePoint copies land in the phase folder** (`619ce76`; also `cd45507`, `a55e968`, `7b81151`): copies follow the order's folder plan, and files skipped before are backfilled. The console **SharePoint sync** tab is still in progress (integrations_engineer, recovery_ops_engineer).
 - **Verification:** PENDING-LEAD.
 - **PR and merge commit:** PENDING-LEAD.
 

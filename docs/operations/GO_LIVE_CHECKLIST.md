@@ -289,7 +289,7 @@ Run on an isolated copy first, then on the portal with synthetic customers only.
 
 ## Files and audio
 
-<!-- DRAFT by platform_engineer (increment 15, rows FIL-07 to FIL-14). PENDING-OWNER: recovery_ops_engineer (upload and staff labels), integrations_engineer (SharePoint sync tab labels). -->
+<!-- DRAFT by platform_engineer (increment 15, rows FIL-07 to FIL-14). PENDING-OWNER: integrations_engineer (SharePoint sync tab labels). -->
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |
@@ -299,12 +299,12 @@ Run on an isolated copy first, then on the portal with synthetic customers only.
 | FIL-04 | Blocker | **Record or upload audio** → **Start recording**; allow access.<br>Speak a brief synthetic phrase → **Stop recording**.<br>Play the local recording. | The phrase is audible in the preview. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-05 | Blocker | Open the synthetic order’s file or phase ZIP as its owner, then try with customer B. | Customer B cannot download it. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-06 | Optional-if-enabled | `/admin/sharepoint-sync` → check the synthetic order’s run and matching SharePoint destination. | One matching item in the authorized destination. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
-| FIL-07 | Blocker | As Zeus Greene, in the **Upload documents** step of a synthetic order, choose a synthetic Word file (`.docx`) larger than 32 KB. | The upload starts without a second click and completes; no "The requested byte range is invalid." message. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FIL-07 | Blocker | As Zeus Greene, in the **Upload documents** step of a synthetic order, choose a synthetic Word file (`.docx`) larger than 32 KB. | The upload starts as soon as the file is chosen, without a second click, and completes; no "The requested byte range is invalid." message. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-08 | Blocker | In the same step, upload a synthetic PDF too. | Both files are listed under **Your uploaded documents** with **Download**; the step shows **Done**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-09 | Blocker | Go on to **Review and submit**. | **What you provided** names both files under "Upload documents: files". | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-10 | Blocker | As staff, move the order to the next phase; as Zeus Greene, reopen the order page. | **Your files** still lists both files under their phase, each with **Download**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-11 | Blocker | In the audio step, record a short synthetic phrase and upload it (`FIL-04`). | It is listed under **Your recordings and audio files** with **Listen** and **Download**, and later under **Your files**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
-| FIL-12 | Blocker | As staff, upload a synthetic PDF to the order in the console. | It appears in the console **File library** with **Download**, and for Zeus Greene in the order's files and under **Files from our team**, with **Download**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FIL-12 | Blocker | As staff, upload a synthetic PDF to the order in the console as **Customer-visible**. | A **Not uploaded yet** warning shows until you upload; afterwards **Uploaded — now in File library** links to the row marked **Just uploaded**. It is in the console **File library** with **Download**, and for Zeus Greene in the order's files and under **Files from our team**, with **Download**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-13 | Optional-if-enabled | With a SharePoint destination and a phase **Document folder** set, check the test library after `FIL-07`. | The copy is inside the order's folder, in that phase's folder, not in `unphased`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-14 | Optional-if-enabled | Make the SharePoint connection fail on an isolated copy, upload a file, then open the order's **SharePoint sync** tab; restore the connection and retry. | The file is listed as not copied, with a reason; after the retry it is copied to the phase folder. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
