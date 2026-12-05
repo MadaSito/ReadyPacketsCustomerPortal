@@ -22,3 +22,4 @@ values redacted. Newest last.
 | 2026-12-04 | [2026-12-04-session-02.md](2026-12-04-session-02.md) | Increment 12: configurable welcome wizard for customers: slides, MFA set-up, policy and custom acceptances, automation actions, decline ends the session |
 | 2026-12-04 | [2026-12-04-session-03.md](2026-12-04-session-03.md) | Increment 13: default order folders and subfolders, set under Integrations → Order folders, created in SharePoint or OneDrive for every order, including existing ones |
 | 2026-12-05 | [2026-12-05-session-01.md](2026-12-05-session-01.md) | Purpose of workflow transitions explained; increment 14: company-branded e-mail with the logo, colours and font |
+| 2026-12-05 | [2026-12-05-session-02.md](2026-12-05-session-02.md) | Stripe webhook notice answered; increment 15: order files visible through the flow, Word files over 32 KB, staff uploads, SharePoint phase folders |

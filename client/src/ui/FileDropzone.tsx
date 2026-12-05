@@ -15,6 +15,16 @@ export interface FileDropzoneProps {
   /** Bytes; files above are rejected with a message. */
   maxSize?: number;
   disabled?: boolean;
+  /**
+   * In-flight state (e.g. an upload is running). Unlike `disabled`, the button keeps focus
+   * (`aria-disabled`, WCAG 2.4.3) while picking/dropping is blocked. Default false.
+   */
+  busy?: boolean;
+  /**
+   * Announce "N file(s) selected." in the dropzone's own status line. Set false when the parent owns
+   * a single status region (WCAG 4.1.3, no double announcement). Size rejections are always shown. Default true.
+   */
+  announceSelection?: boolean;
   label?: string;
   hint?: string;
   className?: string;
@@ -26,32 +36,33 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function FileDropzone({ onFiles, accept, multiple = true, maxSize, disabled, label = "Choose files", hint, className }: FileDropzoneProps) {
+export function FileDropzone({ onFiles, accept, multiple = true, maxSize, disabled, busy = false, announceSelection = true, label = "Choose files", hint, className }: FileDropzoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const id = useId().replace(/:/g, "");
+  const blocked = Boolean(disabled || busy);
 
   const accept_ = (list: FileList | null) => {
-    if (!list) return;
+    if (!list || blocked) return;
     const files = Array.from(list);
     const tooBig = maxSize ? files.filter((f) => f.size > maxSize) : [];
     const ok = files.filter((f) => !tooBig.includes(f));
-    setMessage(tooBig.length ? `${tooBig.length} file(s) exceed the ${formatBytes(maxSize!)} limit and were not added.` : ok.length ? `${ok.length} file(s) selected.` : null);
+    setMessage(tooBig.length ? `${tooBig.length} file(s) exceed the ${formatBytes(maxSize!)} limit and were not added.` : ok.length && announceSelection ? `${ok.length} file(s) selected.` : null);
     if (ok.length) onFiles(multiple ? ok : ok.slice(0, 1));
     if (inputRef.current) inputRef.current.value = "";
   };
   const onDrop = (event: DragEvent) => {
     event.preventDefault();
     setDragging(false);
-    if (!disabled) accept_(event.dataTransfer.files);
+    if (!blocked) accept_(event.dataTransfer.files);
   };
 
   return (
     <div
       onDragOver={(e) => {
         e.preventDefault();
-        if (!disabled) setDragging(true);
+        if (!blocked) setDragging(true);
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
@@ -69,9 +80,12 @@ export function FileDropzone({ onFiles, accept, multiple = true, maxSize, disabl
         <button
           type="button"
           disabled={disabled}
-          onClick={() => inputRef.current?.click()}
+          aria-disabled={!disabled && busy ? true : undefined}
+          onClick={() => {
+            if (!blocked) inputRef.current?.click();
+          }}
           aria-describedby={`${id}-hint`}
-          className="inline-flex min-h-11 items-center rounded-[var(--radius-control)] bg-action px-4 font-semibold text-on-action hover:bg-action-hover disabled:cursor-not-allowed"
+          className="inline-flex min-h-11 items-center rounded-[var(--radius-control)] bg-action px-4 font-semibold text-on-action hover:bg-action-hover disabled:cursor-not-allowed aria-disabled:cursor-not-allowed aria-disabled:opacity-60 aria-disabled:hover:bg-action"
         >
           {label}
         </button>
@@ -81,7 +95,7 @@ export function FileDropzone({ onFiles, accept, multiple = true, maxSize, disabl
           {maxSize ? ` Up to ${formatBytes(maxSize)} each.` : ""}
         </p>
       </div>
-      <input ref={inputRef} type="file" className="sr-only" tabIndex={-1} aria-hidden="true" accept={accept} multiple={multiple} disabled={disabled} onChange={(e) => accept_(e.target.files)} />
+      <input ref={inputRef} type="file" className="sr-only" tabIndex={-1} aria-hidden="true" accept={accept} multiple={multiple} disabled={blocked} onChange={(e) => accept_(e.target.files)} />
       <p role="status" className="text-sm text-ink">
         {message}
       </p>

@@ -25,6 +25,7 @@ const disabledMessages: Record<string, string> = {
 type PhaseUploadProps = {
   orderId: string; stageKey: string; intent: UploadIntent; staff?: boolean;
   onChanged?: FileUploadPanelProps["onChanged"];
+  onUploaded?: FileUploadPanelProps["onUploaded"];
   /** Counts selected files still awaiting a definitive result; reports zero when the form unmounts. */
   onPendingChange?: FileUploadPanelProps["onPendingChange"];
   readOnly?: boolean;
@@ -34,7 +35,7 @@ export function PhaseUploadPanel({ readOnly, ...props }: PhaseUploadProps) {
   return readOnly ? <PhaseUploadedFiles orderId={props.orderId} stageKey={props.stageKey} intent={props.intent} /> : <PhaseUploadForm {...props} />;
 }
 
-function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingChange, onChanged }: PhaseUploadProps) {
+function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingChange, onUploaded, onChanged }: PhaseUploadProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const phase = useQuery(trpc.files.phasePolicy.queryOptions({ orderPublicId: orderId, stageKey, intent }, { retry: false }));
@@ -63,6 +64,7 @@ function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingCh
       phase={{ key: stageKey, intent }} disabled={!phase.data.enabled} policy={{ ...policy, maxFiles: Math.max(1, maxFiles) }}
       audio={intent === "recording" ? { enabled: true, maxMinutes: Math.ceil(maxSeconds / 60) } : null} maxSeconds={maxSeconds}
       onPendingChange={onPendingChange}
+      onUploaded={onUploaded}
       onChanged={async () => {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: trpc.files.phasePolicy.pathKey() }),
@@ -82,6 +84,8 @@ export function PhaseTeamFiles({ orderId, stageKey }: { orderId: string; stageKe
   return <PhaseFileItems files={files} label="Team files" empty="There are no team files to review in this phase." />;
 }
 
+export type ListedFileRecord = FileRecord & { uploadedByTeam?: boolean };
+
 export function PhaseUploadedFiles({ orderId, stageKey, intent, headingLevel = 5 }:
   Pick<PhaseUploadProps, "orderId" | "stageKey" | "intent"> & { headingLevel?: 3 | 4 | 5 | 6 }) {
   const trpc = useTRPC();
@@ -94,23 +98,24 @@ export function PhaseUploadedFiles({ orderId, stageKey, intent, headingLevel = 5
     <Heading className="text-sm font-semibold text-ink">Uploaded in this phase</Heading>
     <PhaseFileItems files={files} label="Uploaded in this phase" empty="Nothing uploaded yet." orderId={orderId}
       include={(file) => file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt &&
-        file.category !== "deliverable" && file.contentType.startsWith("audio/") === (phaseUploadKind === "audio")} />
+        file.uploadedByTeam !== true && file.category !== "deliverable" &&
+        (file.contentType.split("/")[0] === "audio") === (phaseUploadKind === "audio")} />
   </div>;
 }
 
-function PhaseFileItems({ files, label, empty, include, orderId }: {
-  files: { data?: { pages: Array<{ items: FileRecord[] }> }; isPending: boolean; isError: boolean; hasNextPage: boolean;
+export function PhaseFileItems({ files, label, empty, include, orderId }: {
+  files: { data?: { pages: Array<{ items: ListedFileRecord[] }> }; isPending: boolean; isError: boolean; hasNextPage: boolean;
     isFetchingNextPage: boolean; fetchNextPage: () => Promise<unknown>; refetch: () => Promise<unknown> };
-  label: string; empty: string; include?: (file: FileRecord) => boolean; orderId?: string;
+  label: string; empty: string; include?: (file: ListedFileRecord) => boolean; orderId?: string;
 }) {
   const api = useTRPCClient();
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState(false);
-  const [playing, setPlaying] = useState<FileRecord | null>(null);
+  const [playing, setPlaying] = useState<ListedFileRecord | null>(null);
   const listenTrigger = useRef<HTMLButtonElement | null>(null);
   const allItems = files.data?.pages.flatMap((page) => page.items) ?? [];
   const items = include ? allItems.filter(include) : allItems;
-  async function download(file: FileRecord) {
+  async function download(file: ListedFileRecord) {
     if (busy) return;
     setBusy(file.publicId);
     setNotice(false);
@@ -142,7 +147,7 @@ function PhaseFileItems({ files, label, empty, include, orderId }: {
         <div className="flex min-w-0 flex-wrap gap-2">
           <Button size="sm" variant="secondary" leadingIcon={<Download aria-hidden />} aria-disabled={busy !== null || undefined}
             loading={busy === file.publicId} aria-label={`Download ${file.displayName}`} onClick={() => { void download(file); }}>Download</Button>
-          {orderId && file.contentType.startsWith("audio/") ? <Button size="sm" variant="secondary" leadingIcon={<Headphones aria-hidden />}
+          {orderId && file.contentType.split("/")[0] === "audio" ? <Button size="sm" variant="secondary" leadingIcon={<Headphones aria-hidden />}
             aria-label={`Listen to ${file.displayName}`} onClick={(event) => {
               listenTrigger.current = event.currentTarget;
               setPlaying(file);

@@ -532,11 +532,24 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
         if (files === null) return { queued: 0, cause: "STORAGE_COPY_SOURCE_INACTIVE" };
         if (files.length > 50) return { queued: 0, cause: "STORAGE_COPY_BATCH_LIMIT" };
         const destinations = (await activeRows("order_files", tx)).filter((row) => !connectionPublicId || row.publicId === connectionPublicId);
-        if (!destinations.length) return { queued: 0, cause: "STORAGE_ASSIGNMENT_INACTIVE" };
         let queued = 0;
+        let handledByManaged = false;
+        let needsRouteA = false;
         for (const fileId of files) {
           input.signal.throwIfAborted();
-          queued += await copies.stage(fileId, destinations, tx, orderPublicId, input.correlationId);
+          const managed = await fileSync.stageFileForAutomation(fileId, orderPublicId, tx, {
+            connectionPublicId, correlationId: input.correlationId,
+          });
+          if (managed.handled) {
+            handledByManaged = true;
+            queued += managed.queued;
+            continue;
+          }
+          needsRouteA = true;
+          if (destinations.length) queued += await copies.stage(fileId, destinations, tx, orderPublicId, input.correlationId);
+        }
+        if (!destinations.length && (!handledByManaged || (files.length === 0 && !handledByManaged)) && (needsRouteA || files.length === 0)) {
+          return { queued: 0, cause: "STORAGE_ASSIGNMENT_INACTIVE" };
         }
         return { queued };
       }, { isolationLevel: "read committed" });

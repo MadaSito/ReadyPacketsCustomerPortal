@@ -19,9 +19,9 @@ export interface OrderFileFolderRouting {
   workflowTemplate: string | null;
   phaseLabel: string | null;
   /**
-   * Increment 11 (D2): the phase owning the file (its stageKey when set, else the phase of its statusKey) and that
-   * phase's folder for the file kind, unresolved. Null phase ⇒ the copy worker keeps the literal "unphased".
-   * Resolve with `phaseFolderFor(source, …)` from shared/orderFolderPlan.ts (`source` is returned too).
+   * Increment 11 (D2) / Increment 15 (R1, R2): the phase owning the file (`stageKey` when set, else the phase containing
+   * `statusKey` in the pinned workflow) and that phase's unresolved folder for `kind`. When `phaseKey` is null, Route A
+   * resolves to the order folder root via `resolveRouteAFileCopyPath(source, …)` from shared/orderFolderPlan.ts.
    */
   phaseKey: string | null;
   phaseFolder: string[] | null;

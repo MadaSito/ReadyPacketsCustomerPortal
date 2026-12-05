@@ -69,6 +69,7 @@ it("requires a user gesture, allows keyboard pause and review, and releases the 
   const onChoose = vi.fn();
   renderRecorder(onChoose);
   const recorder = within(screen.getByRole("group", { name: "Record audio" }));
+  expect(recorder.getByText(/Until you choose Upload this recording, the recording stays on this device\./u)).toBeInTheDocument();
   expect(media).not.toHaveBeenCalled();
   screen.getByRole("button", { name: "Start recording" }).focus();
   await user.keyboard("{Enter}");
@@ -84,7 +85,7 @@ it("requires a user gesture, allows keyboard pause and review, and releases the 
   expect(stop).toHaveBeenCalledOnce();
   expect(create).toHaveBeenCalledWith(expect.any(File));
   expect(onChoose).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Use this recording" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Upload this recording" })).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ name: "recording.webm" }));
   expect(revoke).toHaveBeenCalledWith("blob:synthetic");
@@ -112,5 +113,5 @@ pageA11y("Local audio review", async () => {
   renderRecorder();
   await user.click(screen.getByRole("button", { name: "Start recording" }));
   await user.click(await screen.findByRole("button", { name: "Stop recording" }));
-  expect(screen.getByRole("button", { name: "Use this recording" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Upload this recording" })).toBeInTheDocument();
 });

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_STAGE_FILE_SYNC, DEFAULT_STAGE_FOLDERS } from "../../../shared/orderStageFileSync.js";
-import type { OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
+import { folderPlanSourceOf, phaseOf, phaseFolderTemplateOf, resolveOrderFolderPlan, type FolderPlanDefinition, type OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
 import type { OrderFolderTemplateNode } from "../../../shared/orderFolderTemplate.js";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
@@ -793,8 +793,9 @@ describe("order folder provisioning with fake Graph", () => {
     expect(emit).toHaveBeenCalledOnce();
     const file = await stage({ stageKey: null, statusKey: null });
     await h.jobs.runAll("storage.copy_order_file");
-    expect(graph.findByPath(drive, ["Configured Root", "customers", "CUS-1", "orders", "ORDER-101", "unphased", `Synthetic - ${file}.pdf`]))
+    expect(graph.findByPath(drive, ["Configured Root", "customers", "CUS-1", "orders", "ORDER-101", `Synthetic - ${file}.pdf`]))
       .toMatchObject({ folder: false });
+    expect(graph.findByPath(drive, ["Configured Root", "customers", "CUS-1", "orders", "ORDER-101", "unphased"])).toBeNull();
   });
 });
 
@@ -948,5 +949,335 @@ describe("managed Microsoft 365 file sync", () => {
     expect(await storage.fileSync.forOrder(admin, { orderPublicId: orderId })).toMatchObject({ items: [{ role: "receipt", state: "copied" }] });
     expect(await storage.fileSync.forOrder(fakePrincipal({ role: "staff" }), { orderPublicId: orderId })).toEqual({ items: [], nextCursor: null });
     expect([...restricted.items.values()].filter((item) => !item.folder)).toHaveLength(1);
+  });
+});
+
+describe("increment 15 order file routing and backfill with fake Graph", () => {
+  const orderRef = "RP-A1B2-ZEUGRE-ICEQUEEN-001";
+  const customerRef = "RPCUS-A1B2CJJG5";
+  const orderRoot = ["customers", customerRef, "orders", orderRef];
+
+  function wireWorkflow(definition: FolderPlanDefinition) {
+    const source = folderPlanSourceOf(definition);
+    let change: OrderChangeListener | undefined;
+    h.services.trash = createTrashRegistry();
+    Object.assign(h.services.identity, {
+      getUser: async () => ({ id: 42, publicId: customerId, status: "active", name: "Zeus Greene", customerRef }),
+    });
+    Object.assign(h.services.orders, {
+      registerChangeListener: (listener: OrderChangeListener) => { change = listener; },
+      getOrderRefByPublicId: async (publicId: string) => publicId === orderId
+        ? { id: 1, publicId, ownerUserId: 42, lockState: "none", reference: orderRef, name: "Ice Queen", workflowVersionId: 1, statusKey: "payment_received" }
+        : null,
+      getOrderFolderPlanSource: async () => source,
+      getOrderFileFolderRouting: async (input: { statusKey: string; stageKey?: string | null; kind?: "documents" | "audio" }) => {
+        const owner = phaseOf(source, { stageKey: input.stageKey ?? null, statusKey: input.statusKey });
+        return {
+          slotTemplate: null,
+          workflowTemplate: definition.storageFolder ?? null,
+          phaseLabel: owner?.label ?? null,
+          phaseKey: owner?.key ?? null,
+          phaseFolder: owner ? phaseFolderTemplateOf(source, owner.key, input.kind ?? "documents") : null,
+          source,
+        };
+      },
+    });
+    return { source, getChange: () => change! };
+  }
+
+  async function addSourceFile(opts: Partial<Awaited<ReturnType<TestHarness["services"]["files"]["getOrderFileCopySource"]>>> = {}) {
+    const filePublicId = ulid();
+    const saved = await h.storage.put(h.storage.newKey("files"), Buffer.from("synthetic zeus greene order file"));
+    files.set(filePublicId, {
+      filePublicId, customerName: "Zeus Greene", customerPublicId: customerId, customerReference: customerRef,
+      orderPublicId: orderId, orderReference: orderRef, orderName: "Ice Queen", ownerUserId: 42,
+      visibility: "customer_visible", currentVersion: true, contentType: "application/pdf", displayName: "IntakePacket.pdf", extension: "pdf",
+      statusKey: "payment_received", stageKey: null, slotKey: null, derivative: false, conversionState: null, createdAt: h.clock.now(),
+      storageKey: saved.key, size: saved.size, sha256: saved.sha256, ...opts,
+    });
+    return filePublicId;
+  }
+
+  it("places PDFs, original recordings, converted audio, and unmapped files into the exact folders created for a derived 7-phase workflow (R1, R2, R3c, R3d)", async () => {
+    const derivedSeven: FolderPlanDefinition = {
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Intake Questionnaire" },
+        { key: "p2", label: "Phase 2: Document Review" },
+        { key: "p3", label: "Phase 3: Drafting" },
+        { key: "p4", label: "Phase 4: Quality Check" },
+        { key: "p5", label: "Phase 5: Final Delivery" },
+        { key: "p6", label: "Phase 6: Completed" },
+      ],
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" },
+        { key: "questionnaire", label: "Questionnaire", customerLabel: "Questionnaire", kind: "active", phase: "p1" },
+        { key: "doc_review", label: "Document Review", customerLabel: "Document Review", kind: "active", phase: "p2" },
+        { key: "drafting", label: "Drafting", customerLabel: "Drafting", kind: "active", phase: "p3" },
+        { key: "qa", label: "Quality Check", customerLabel: "Quality Check", kind: "active", phase: "p4" },
+        { key: "delivery", label: "Final Delivery", customerLabel: "Final Delivery", kind: "active", phase: "p5" },
+        { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", phase: "p6" },
+      ],
+    };
+    const { source, getChange } = wireWorkflow(derivedSeven);
+    Object.assign(h.services.orders, { stages: { async getOrderStageFileSync() { return null; } } });
+    await storage.init?.();
+    const conn = await createEnabled("Synthetic SharePoint order files");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [conn.publicId] });
+
+    await testDb.db.transaction((tx) => getChange()({ kind: "created", orderId: 1, orderPublicId: orderId }, tx));
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+
+    const expectedPlan = resolveOrderFolderPlan(source, {
+      customer_ref: customerRef, order_ref: orderRef, order_name: "Ice Queen",
+      customer_folder: `Zeus Greene-${customerId}`, order_number: orderRef,
+    });
+    expect(expectedPlan.orderFiles[0]).toEqual([...orderRoot, "Phase 0_ New Order Payment Received"]);
+    for (const folderPath of expectedPlan.orderFiles) {
+      expect(graph.findByPath(graph.libraryDrive, folderPath)).toMatchObject({ folder: true });
+    }
+
+    // PDF + pending original recording + converted WebM derivative in Phase 0, plus an unmapped-status file.
+    const pdfId = await addSourceFile({ displayName: "ClientQuestionnaire.pdf", stageKey: null, statusKey: "payment_received" });
+    const recOrigId = await addSourceFile({
+      displayName: "VoiceNote (unconverted).wav", contentType: "audio/wav", extension: "wav",
+      conversionState: "converting", stageKey: null, statusKey: "payment_received",
+    });
+    const recWebmId = await addSourceFile({
+      displayName: "VoiceNote (WebM).webm", contentType: "audio/webm", extension: "webm",
+      derivative: true, conversionState: null, stageKey: null, statusKey: "payment_received",
+    });
+    const rootFallbackId = await addSourceFile({ displayName: "LegacyNote.pdf", stageKey: null, statusKey: "retired_status" });
+
+    for (const id of [pdfId, recOrigId, recWebmId, rootFallbackId]) {
+      await testDb.db.transaction((tx) => storage.stageOrderFile(id, tx, { orderPublicId: orderId }));
+    }
+    const copyResults = await h.jobs.runAll("storage.copy_order_file");
+    expect(copyResults.every((r) => r.outcome === "completed")).toBe(true);
+
+    const phase0Folder = expectedPlan.orderFiles[0]!;
+    expect(graph.findByPath(graph.libraryDrive, [...phase0Folder, `ClientQuestionnaire - ${pdfId}.pdf`])).toMatchObject({ folder: false });
+    expect(graph.findByPath(graph.libraryDrive, [...phase0Folder, `VoiceNote (unconverted) - ${recOrigId}.wav`])).toMatchObject({ folder: false });
+    expect(graph.findByPath(graph.libraryDrive, [...phase0Folder, `VoiceNote (WebM) - ${recWebmId}.webm`])).toMatchObject({ folder: false });
+    // Unmapped status lands directly in the order folder root — never `unphased`.
+    expect(graph.findByPath(graph.libraryDrive, [...orderRoot, `LegacyNote - ${rootFallbackId}.pdf`])).toMatchObject({ folder: false });
+    expect(graph.findByPath(graph.libraryDrive, [...orderRoot, "unphased"])).toBeNull();
+  });
+
+  it("does not suppress Route A when a format-3 phase is 'Do not transfer' (R3a)", async () => {
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{ key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS, fileSync: { ...DEFAULT_STAGE_FILE_SYNC } }],
+    });
+    plan = { key: "intake", folders: DEFAULT_STAGE_FOLDERS, fileSync: { originals: null, conversionStaging: null, intakeDelivery: null } };
+    const conn = await createEnabled("Route A fallback");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [conn.publicId] });
+
+    const scopedPdf = await addSourceFile({ stageKey: "intake", statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(scopedPdf, tx, { orderPublicId: orderId }));
+    expect(await h.jobs.runAll("storage.copy_order_file")).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+    expect(graph.findByPath(graph.libraryDrive, [...orderRoot, "intake", "Docs", `IntakePacket - ${scopedPdf}.pdf`])).toMatchObject({ folder: false });
+  });
+
+  it("routes unscoped files on Route B via statusKey and backfills previously skipped files via resync and automation (R2, R3b, R5)", async () => {
+    const dest = await approve("phase_files");
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{
+        key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS,
+        fileSync: { originals: dest.publicId, conversionStaging: null, intakeDelivery: dest.publicId },
+      }],
+    });
+    plan = { key: "intake", folders: DEFAULT_STAGE_FOLDERS, fileSync: { originals: dest.publicId, conversionStaging: null, intakeDelivery: dest.publicId } };
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => [...files.values()].map((f) => ({
+        filePublicId: f.filePublicId, displayName: f.displayName, contentType: f.contentType,
+        statusKey: f.statusKey, slotKey: f.slotKey, stageKey: f.stageKey, conversionState: f.conversionState,
+        sourceAvailable: true, createdAt: f.createdAt,
+      })),
+      listOrderFileCopyCandidates: async () => [...files.keys()],
+    });
+
+    // Unscoped upload staged at commit resolves `intake` from `payment_received` and copies to Route B.
+    const unscopedLive = await addSourceFile({ stageKey: null, statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(unscopedLive, tx, { orderPublicId: orderId }));
+    expect((await h.jobs.runAll(copyJob)).every((r) => r.outcome === "completed")).toBe(true);
+    const frozenFolder = [`Zeus Greene-${customerId}`, orderRef, "intake", "Docs"];
+    expect(graph.findByPath(graph.libraryDrive, [...frozenFolder, `IntakePacket - originals - ${unscopedLive}.pdf`])).toMatchObject({ folder: false });
+    expect(graph.findByPath(graph.libraryDrive, [...frozenFolder, `IntakePacket - intakeDelivery - ${unscopedLive}.pdf`])).toMatchObject({ folder: false });
+
+    // A previously skipped unscoped file (no copy rows yet) is picked up by order-level resync (R5).
+    const skippedResync = await addSourceFile({ displayName: "SkippedBeforeFix.pdf", stageKey: null, statusKey: "payment_received" });
+    const preview = await storage.fileSync.previewResync(admin, { scope: "order", orderPublicId: orderId });
+    expect(preview).toMatchObject({ count: 2, inspectOnly: 0 });
+    expect(await storage.fileSync.resync(admin, { scope: { scope: "order", orderPublicId: orderId }, previewToken: preview.previewToken }, "resync-backfill"))
+      .toEqual({ queued: 2 });
+    expect((await h.jobs.runAll(copyJob)).every((r) => r.outcome === "completed")).toBe(true);
+    expect(graph.findByPath(graph.libraryDrive, [...frozenFolder, `SkippedBeforeFix - originals - ${skippedResync}.pdf`])).toMatchObject({ folder: false });
+
+    // Another previously skipped file is picked up by automation `storage.copy_order_files` (R5).
+    const skippedAuto = await addSourceFile({ displayName: "AutomationBackfill.pdf", stageKey: null, statusKey: "payment_received" });
+    expect(await storage.stageOrderFilesForAutomation({
+      orderPublicId: orderId, signal: new AbortController().signal, assertStillOwned: async () => {}, correlationId: `automation:${ulid()}`,
+    })).toEqual({ queued: 2 });
+    expect((await h.jobs.runAll(copyJob)).every((r) => r.outcome === "completed")).toBe(true);
+    expect(graph.findByPath(graph.libraryDrive, [...frozenFolder, `AutomationBackfill - intakeDelivery - ${skippedAuto}.pdf`])).toMatchObject({ folder: false });
+  });
+
+  it("binds resync backfill previews to exact ready intents, target digests, destination generation, and the 100-item cap (HIGH-1, MEDIUM)", async () => {
+    const readyDest = await approve("phase_files");
+    const secondDrive = graph.addDrive("Secondary library", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/Secondary");
+    const unreadyDest = await approve("phase_files", secondDrive.id);
+    // Disable second destination after approval so only `originals -> readyDest` is ready.
+    const latestUnready = await storage.connections.get(admin, { publicId: unreadyDest.publicId });
+    await storage.connections.update(admin, { publicId: unreadyDest.publicId, expectedVersion: latestUnready.version, enabled: false });
+
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{
+        key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS,
+        fileSync: { originals: readyDest.publicId, conversionStaging: null, intakeDelivery: unreadyDest.publicId },
+      }],
+    });
+    let docFolder = "{phase_key}/Docs";
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync() {
+          return {
+            key: "intake",
+            folders: { documents: docFolder, audio: DEFAULT_STAGE_FOLDERS.audio },
+            fileSync: { originals: readyDest.publicId, conversionStaging: null, intakeDelivery: unreadyDest.publicId },
+          };
+        },
+      },
+    });
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => [...files.values()].map((f) => ({
+        filePublicId: f.filePublicId, displayName: f.displayName, contentType: f.contentType,
+        statusKey: f.statusKey, slotKey: f.slotKey, stageKey: f.stageKey, conversionState: f.conversionState,
+        sourceAvailable: true, createdAt: f.createdAt,
+      })),
+    });
+
+    const f1 = await addSourceFile({ displayName: "BoundTarget.pdf", stageKey: null, statusKey: "payment_received" });
+    const scope = { scope: "order", orderPublicId: orderId } as const;
+
+    // Preview sees only the 1 ready intent (`originals`), never the disabled `intakeDelivery` target.
+    const p1 = await storage.fileSync.previewResync(admin, scope);
+    expect(p1).toMatchObject({ count: 1, more: false, inspectOnly: 0 });
+
+    // Changing the resolved phase folder path under the same IDs invalidates the preview token.
+    docFolder = "{phase_key}/RenamedDocs";
+    await expect(storage.fileSync.resync(admin, { scope, previewToken: p1.previewToken }, "resync-path-changed"))
+      .rejects.toMatchObject({ reasonCode: "STORAGE_RESYNC_PREVIEW_STALE" });
+
+    // Rotating destination credentials / generation under the same publicId invalidates a fresh preview token.
+    const p2 = await storage.fileSync.previewResync(admin, scope);
+    const currentReady = await storage.connections.get(admin, { publicId: readyDest.publicId });
+    const rotated = await storage.connections.update(admin, {
+      publicId: readyDest.publicId, expectedVersion: currentReady.version, credentials: { clientSecret: graph.validSecret },
+    });
+    const tested = await storage.connections.test(admin, { publicId: readyDest.publicId, expectedVersion: rotated.version });
+    const reenabled = await storage.connections.update(admin, { publicId: readyDest.publicId, expectedVersion: tested.version, enabled: true });
+    await storage.fileSync.testTarget(admin, { publicId: readyDest.publicId, expectedVersion: reenabled.version }, "retest-ready");
+    await storage.fileSync.setTarget(admin, {
+      publicId: readyDest.publicId, expectedVersion: reenabled.version, mode: "phase_files", confirm: true,
+    }, "reapprove-ready");
+    await expect(storage.fileSync.resync(admin, { scope, previewToken: p2.previewToken }, "resync-gen-changed"))
+      .rejects.toMatchObject({ reasonCode: "STORAGE_RESYNC_PREVIEW_STALE" });
+
+    // Re-preview after reconfiguration stages ONLY `originals` on `readyDest` (never `unreadyDest`).
+    const p3 = await storage.fileSync.previewResync(admin, scope);
+    expect(await storage.fileSync.resync(admin, { scope, previewToken: p3.previewToken }, "resync-exact")).toEqual({ queued: 1 });
+    const stagedRows = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, f1));
+    expect(stagedRows.map((r) => [r.connectionPublicId, r.role])).toEqual([[readyDest.publicId, "originals"]]);
+    await h.jobs.runAll(copyJob);
+
+    // Cap test: 55 files x 2 ready roles = 110 missing intents -> preview & resync strictly cap at 100 (`more: true`).
+    const reenabledSecond = await storage.connections.get(admin, { publicId: unreadyDest.publicId });
+    await storage.connections.update(admin, { publicId: unreadyDest.publicId, expectedVersion: reenabledSecond.version, enabled: true });
+    for (let i = 0; i < 55; i++) {
+      await addSourceFile({ displayName: `Batch-${i}.pdf`, stageKey: null, statusKey: "payment_received" });
+    }
+    const cappedPreview = await storage.fileSync.previewResync(admin, scope);
+    expect(cappedPreview).toMatchObject({ count: 100, more: true });
+    expect(await storage.fileSync.resync(admin, { scope, previewToken: cappedPreview.previewToken }, "resync-cap"))
+      .toEqual({ queued: 100 });
+  });
+
+  it("enforces currentVersion and customer_visible for automation-origin Route B copies at stage, worker, and retry (HIGH-2)", async () => {
+    const dest = await approve("phase_files");
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{
+        key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS,
+        fileSync: { originals: dest.publicId, conversionStaging: null, intakeDelivery: null },
+      }],
+    });
+    plan = { key: "intake", folders: DEFAULT_STAGE_FOLDERS, fileSync: { originals: dest.publicId, conversionStaging: null, intakeDelivery: null } };
+
+    const supersededAtStage = await addSourceFile({ displayName: "OldVersion.pdf", currentVersion: false, visibility: "customer_visible" });
+    const staffOnlyAtStage = await addSourceFile({ displayName: "InternalNote.pdf", currentVersion: true, visibility: "staff_only" });
+    const liveAtStage = await addSourceFile({ displayName: "CurrentPacket.pdf", currentVersion: true, visibility: "customer_visible" });
+    Object.assign(h.services.files, {
+      listOrderFileCopyCandidates: async () => [supersededAtStage, staffOnlyAtStage, liveAtStage],
+    });
+
+    // Stage time: only `liveAtStage` is staged by automation; superseded and staff_only files are refused.
+    expect(await storage.stageOrderFilesForAutomation({
+      orderPublicId: orderId, signal: new AbortController().signal, assertStillOwned: async () => {}, correlationId: `automation:${ulid()}`,
+    })).toEqual({ queued: 1 });
+    expect((await testDb.db.select().from(storageManagedFileCopies)).map((r) => r.sourcePublicId)).toEqual([liveAtStage]);
+
+    // First attempt throttled (429), then the file is superseded (`currentVersion = false`) before retry/resync.
+    let throttle = true;
+    graph.intercept(({ kind, method }) => throttle && kind === "upload" && method === "PUT"
+      ? { status: 429, headers: { "retry-after": "60" }, body: null } : undefined);
+    await h.jobs.runAll(copyJob);
+    throttle = false;
+    files.get(liveAtStage)!.currentVersion = false;
+
+    // Worker blocks the superseded automation-origin file without uploading any bytes.
+    await h.jobs.runAll(copyJob);
+    const [blocked] = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, liveAtStage));
+    expect(blocked).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+
+    // Even a file-scoped operator resync with a non-automation correlationId preserves automation-origin currentVersion semantics.
+    const fileScope = { scope: "file", orderPublicId: orderId, filePublicId: liveAtStage } as const;
+    const retryPreview = await storage.fileSync.previewResync(admin, fileScope);
+    expect(retryPreview.count).toBe(1);
+    await storage.fileSync.resync(admin, { scope: fileScope, previewToken: retryPreview.previewToken }, "operator-resync-correlation");
+    await h.jobs.runAll(copyJob);
+    const [stillBlocked] = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, liveAtStage));
+    expect(stillBlocked).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+
+    // Also verify visibility-change and trashed/unavailable source mid-flight (`beforeWrite`) block wire upload.
+    const hiddenMidFlight = await addSourceFile({ displayName: "HiddenMidFlight.pdf", currentVersion: true, visibility: "customer_visible" });
+    const trashedMidFlight = await addSourceFile({ displayName: "TrashedMidFlight.pdf", currentVersion: true, visibility: "customer_visible" });
+    Object.assign(h.services.files, {
+      listOrderFileCopyCandidates: async () => [hiddenMidFlight, trashedMidFlight],
+    });
+    expect(await storage.stageOrderFilesForAutomation({
+      orderPublicId: orderId, signal: new AbortController().signal, assertStillOwned: async () => {}, correlationId: `automation:${ulid()}`,
+    })).toEqual({ queued: 2 });
+    files.get(hiddenMidFlight)!.visibility = "staff_only";
+    files.delete(trashedMidFlight);
+    Object.assign(h.services.files, {
+      getOrderFileCopySource: async (id: string) => {
+        const found = files.get(id);
+        if (!found) {
+          const { notFound } = await import("../../core/errors.js");
+          throw notFound("STORAGE_COPY_SOURCE_INACTIVE");
+        }
+        return found;
+      },
+    });
+    await h.jobs.runAll(copyJob);
+    const midRows = await testDb.db.select().from(storageManagedFileCopies);
+    expect(midRows.find((r) => r.sourcePublicId === hiddenMidFlight)).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect(midRows.find((r) => r.sourcePublicId === trashedMidFlight)).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
   });
 });

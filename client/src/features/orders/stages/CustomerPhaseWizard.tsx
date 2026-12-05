@@ -16,6 +16,7 @@ import { Skeleton, buttonClasses } from "@/ui";
 import { PhaseArchiveAction } from "../../files/archives/ArchiveAction";
 import { PhaseTeamFiles, PhaseUploadPanel, PhaseUploadedFiles } from "../../files/PhaseFiles";
 import { DerivedOrderWizard } from "./DerivedOrderWizard";
+import { OrderYourFiles, isCustomerUpload } from "./OrderUploads";
 import { PhaseWizard, type UnansweredQuestion } from "./PhaseWizard";
 import { StageQuestions } from "./StageQuestions";
 import {
@@ -154,12 +155,18 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
     ...trpc.files.list.infiniteQueryOptions({ orderId, stageKey: current?.key ?? "", phaseUploadKind: "audio", limit: 25 }, listOptions),
     enabled: audioOn,
   });
-  const countOf = (pages: readonly { items: readonly UploadedFileLike[] }[] | undefined, audio: boolean) =>
-    (pages ?? []).flatMap((p) => p.items).filter((f) => isCustomerUpload(f, audio)).length;
-  const uploadCounts = (stageKey: string) =>
-    stageKey === current?.key
-      ? { documents: countOf(docFiles.data?.pages, false), audio: countOf(audioFiles.data?.pages, true) }
-      : { documents: 0, audio: 0 };
+  const mineOf = (pages: readonly { items: readonly (UploadedFileLike & { displayName?: string })[] }[] | undefined, audio: boolean) =>
+    (pages ?? []).flatMap((p) => p.items).filter((f) => isCustomerUpload(f, audio));
+  // Counts make the step "Done"; the names are listed in "Review and submit" (increment 15).
+  const uploadCounts = (stageKey: string) => {
+    if (stageKey !== current?.key) return { documents: 0, audio: 0 };
+    const docs = mineOf(docFiles.data?.pages, false);
+    const audio = mineOf(audioFiles.data?.pages, true);
+    return {
+      documents: docs.length, audio: audio.length,
+      documentNames: docs.map((f) => f.displayName ?? ""), audioNames: audio.map((f) => f.displayName ?? ""),
+    };
+  };
   // A list that failed once does not hold the steps back (they show what is known; the server checks again).
   const settled = (q: { isPending: boolean; failureCount: number }) => !q.isPending || q.failureCount > 0;
   const factsReady = (stage: WizardStage) =>
@@ -270,6 +277,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   ) : undefined;
 
   return (
+    <>
     <PhaseWizard
       workspace={workspace}
       currentBody={derivedBody}
@@ -309,6 +317,9 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
         )
       }
     />
+    {/* Derived workflows have no phase lists: what the customer sent stays listed at every status (increment 15). */}
+    {workspace.derived ? <OrderYourFiles orderId={orderId} /> : null}
+    </>
   );
 }
 
@@ -327,8 +338,5 @@ export function hasFileActions(stage: WizardStage): boolean {
 
 interface UploadedFileLike { visibility: string; deletedAt: unknown; supersededAt: unknown; category: string; contentType: string }
 
-/** A customer's own upload in a phase list, as "Uploaded in this phase" shows it. */
-export function isCustomerUpload(file: UploadedFileLike, audio: boolean): boolean {
-  return file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt &&
-    file.category !== "deliverable" && file.contentType.startsWith("audio/") === audio;
-}
+/** A customer's own upload in a phase list, as "Uploaded in this phase" shows it (moved to OrderUploads in increment 15). */
+export { isCustomerUpload };

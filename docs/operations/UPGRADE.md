@@ -196,6 +196,20 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 15: no migration
+
+Increment 15 makes order files visible through the whole order flow. It has **no database migration**: SharePoint routing uses the phase and status already stored with each file at upload, and the existing copy tables. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
+
+- **No manual step.** Upgrade as for increment 14: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. There is nothing to configure.
+- **What changes on upgrade.**
+  - Word files over about 32 KB upload again.
+  - Customer files upload as soon as they are chosen; there is no second click. A refused file shows **Refused** with a reason and no longer blocks the step.
+  - Customers see their files in each step, in **Review and submit** and under **Your files** after the order moves on.
+  - Staff uploads appear in the console **File library** and, when customer-visible, in the customer's order files with **Download**.
+  - SharePoint copies follow the order's folder plan into the phase folder. Files that were skipped before are backfilled into it.
+- **After the upgrade:** run the `FIL` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#files-and-audio), including `FIL-07` to `FIL-14`. If SharePoint is on, check the order's **SharePoint sync** tab for files not yet copied.
+- **Rollback.** There is no migration to undo. The earlier version again refuses larger Word files and hides earlier uploads from the customer's later steps.
+
 ## Increment 14: no migration
 
 <!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. -->

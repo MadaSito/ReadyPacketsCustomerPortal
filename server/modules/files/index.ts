@@ -10,6 +10,7 @@ import type { AuditEventInput, ClaimedJob, DbOrTx, JobResult, ModuleLifecycle, S
 import { roleHasCapability, type Capability } from "../../../shared/capabilities.js";
 import { stageKeySchema, type StageUploadIntent } from "../../../shared/workflowStages.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
+import { auditEvents } from "../audit/schema.js";
 import { registerAutomationTrigger } from "../automations/contracts.js";
 import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
@@ -154,7 +155,7 @@ export interface FilesModule extends ModuleLifecycle {
   openDocumentForEditing(principal: SessionPrincipal, locator: DocumentLocator): Promise<Download>;
   beginEditedVersion(principal: SessionPrincipal, locator: DocumentLocator): Promise<UploadAuthorization>;
   saveEditedVersion(principal: SessionPrincipal, upload: UploadAuthorization, staged: StagedUpload): Promise<FileRecord>;
-  list(principal: SessionPrincipal, orderPublicId: string, options: ListOptions): Promise<Page<FileRecord> & {
+  list(principal: SessionPrincipal, orderPublicId: string, options: ListOptions): Promise<Page<FileRecord & { uploadedByTeam: boolean }> & {
     canUpload: boolean; uploadPolicy: UploadPolicy | null; uploadSlots: { statusKey: string; slots: FileUploadSlot[] } | null;
     audio: { enabled: boolean; maxMinutes: number } | null;
     phases: FilePhase[];
@@ -208,6 +209,12 @@ export interface FilesModule extends ModuleLifecycle {
   /** Trusted console storage-transfer lookup; caller must first authorize access to this order. */
   listOrderFileCopyMetadata(orderPublicId: string, filePublicIds: readonly string[], tx: Tx): Promise<{
     filePublicId: string; displayName: string; statusKey: string | null; slotKey: string | null; stageKey: string | null; sourceAvailable: boolean;
+  }[]>;
+  /** Trusted console inventory for an already authorized order, limited to 200 current rows. */
+  listOrderFilesForSync?(orderPublicId: string, tx: Tx): Promise<{
+    filePublicId: string; displayName: string; contentType: string; statusKey: string | null;
+    slotKey: string | null; stageKey: string | null; conversionState: FileRecord["conversionState"];
+    sourceAvailable: boolean; createdAt: Date;
   }[]>;
   /** Automation-only bounded traversal: null for unknown/held orders, ≥51 means do not copy the batch. */
   listOrderFileCopyCandidates(orderPublicId: string, tx: Tx, filePublicId?: string): Promise<string[] | null>;
@@ -610,6 +617,19 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       stageUploadsRequired: stages?.format === 3,
       canArchiveOrder: principal.role === "admin" && roleHasCapability(principal.role, "files.archive.order"),
     };
+  }
+
+  async function teamUploadIds(orderPublicId: string, items: readonly FileRecord[], tx: Tx): Promise<Set<string | null>> {
+    // The durable upload event captures the acting role at publication. Converted audio inherits the original's provenance.
+    // Never infer team provenance from a user's current role, ownership, or a category chosen by the uploader.
+    const sourceIds = [...new Set(items.map((file) => file.derivedFromPublicId ?? file.publicId))];
+    if (!sourceIds.length) return new Set();
+    const rows = await tx.select({ fileId: auditEvents.resourcePublicId }).from(auditEvents).where(and(
+      eq(auditEvents.orderPublicId, orderPublicId), eq(auditEvents.resourceType, "file"),
+      eq(auditEvents.eventName, "file.uploaded"), eq(auditEvents.outcome, "completed"), eq(auditEvents.durability, "durable"),
+      inArray(auditEvents.resourcePublicId, sourceIds), inArray(auditEvents.actorRole, ["staff", "admin"]),
+    ));
+    return new Set(rows.map(({ fileId }) => fileId));
   }
 
   async function classifyObject(info: StoredObjectInfo, displayName: string, options: FileRules) {
@@ -1507,10 +1527,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             durationMs, replyBranch: edit?.replyBranch });
           placementAttempted = true;
           await storage.move(staged.info.key, storageKey);
-          if (!convert) await deps.services.storageConnections?.stageOrderFile(file.publicId, tx, { orderPublicId: order.publicId });
+          await deps.services.storageConnections?.stageOrderFile(file.publicId, tx, { orderPublicId: order.publicId });
           if (convert) {
-            if (stage && effective.phaseLimits) await deps.services.storageConnections?.stageOrderFile(file.publicId, tx,
-              { orderPublicId: order.publicId, managedOnly: true });
             const jobMinutes = effective.maxAudioSeconds ? Math.ceil(effective.maxAudioSeconds / 60) : slot?.maxMinutes;
             await deps.jobs.enqueue(audioJob, { filePublicId: file.publicId, ...(jobMinutes ? { taskMaxMinutes: jobMinutes } : {}) }, {
               maxAttempts: maxAudioJobAttempts, idempotencyKey: `file-audio:${file.publicId}`, correlationId: getRequestContext()?.correlationId,
@@ -1536,7 +1554,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const [slots, policy, audio] = page.canUpload ? await Promise.all([
           deps.services.orders.getFileUploadSlots(principal, orderPublicId, tx), rules(tx), audioRules(tx),
         ]) : [null, null, null];
-        return { ...page, uploadSlots: slots ?? null, uploadPolicy: policy ? publicPolicy(policy) : null,
+        const teamIds = await teamUploadIds(orderPublicId, page.items, tx);
+        const items = page.items.map((file) => ({ ...file, uploadedByTeam: teamIds.has(file.derivedFromPublicId ?? file.publicId) }));
+        return { ...page, items, uploadSlots: slots ?? null, uploadPolicy: policy ? publicPolicy(policy) : null,
           audio: audio ? { enabled: audio.enabled, maxMinutes: audio.maxMinutes } : null };
       });
     },
@@ -1910,6 +1930,26 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         statusKey: row.statusKey, slotKey: row.slotKey, stageKey: row.stageKey, sourceAvailable: canCopy && !row.deletedAt && !row.purgedAt,
       }));
     },
+    async listOrderFilesForSync(orderPublicId, tx) {
+      const order = await deps.services.orders.getOrderRefByPublicId(orderPublicId, tx);
+      if (!order) return [];
+      const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
+      const canCopy = owner?.status === "active" && order.lockState === "none";
+      const rows = await tx.select({
+        publicId: orderFiles.publicId, displayNameEnc: orderFiles.displayNameEnc, contentType: orderFiles.contentType,
+        extension: orderFiles.extension, statusKey: orderFiles.statusKey, slotKey: orderFiles.slotKey, stageKey: orderFiles.stageKey,
+        conversionState: orderFiles.conversionState, conversionReason: orderFiles.conversionReason, createdAt: orderFiles.createdAt,
+      }).from(orderFiles).where(and(eq(orderFiles.orderId, order.id), eq(orderFiles.orderPublicId, order.publicId),
+        eq(orderFiles.ownerUserId, order.ownerUserId), isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt),
+        isNull(orderFiles.supersededAt),
+      )).orderBy(desc(orderFiles.createdAt), desc(orderFiles.id)).limit(200);
+      return rows.map((row) => ({
+        filePublicId: row.publicId, displayName: copyDisplayName(row), contentType: row.contentType,
+        statusKey: row.statusKey, slotKey: row.slotKey, stageKey: row.stageKey, conversionState: row.conversionState,
+        sourceAvailable: canCopy && row.conversionReason !== "AUDIO_SOURCE_INTEGRITY" && row.conversionReason !== "FILE_BYTES_UNAVAILABLE",
+        createdAt: row.createdAt,
+      }));
+    },
     async listOrderFileCopyCandidates(orderPublicId, tx, filePublicId) {
       const order = await deps.services.orders.getOrderRefByPublicId(orderPublicId, tx, { forUpdate: true });
       if (!order || order.lockState !== "none") return null;
@@ -1922,15 +1962,14 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const [file] = await tx.select({ state: orderFiles.conversionState, reason: orderFiles.conversionReason }).from(orderFiles)
           .where(and(scope, eq(orderFiles.publicId, filePublicId))).limit(1);
         if (!file) return null;
-        if (file.state === "converting") return []; // The conversion worker stages the first copy.
         if (file.reason === "AUDIO_SOURCE_INTEGRITY" || file.reason === "FILE_BYTES_UNAVAILABLE") return null;
         if (file.state !== "converted") return [filePublicId];
         const [derivative] = await tx.select({ publicId: orderFiles.publicId }).from(orderFiles)
           .where(and(scope, eq(orderFiles.derivedFromPublicId, filePublicId))).limit(1);
-        return derivative ? [derivative.publicId] : null;
+        return derivative ? [filePublicId, derivative.publicId] : [filePublicId];
       }
       const rows = await tx.select({ publicId: orderFiles.publicId }).from(orderFiles)
-        .where(and(scope, sql`(${orderFiles.conversionState} IS NULL OR ${orderFiles.conversionState} = 'failed')`,
+        .where(and(scope,
           sql`(${orderFiles.conversionReason} IS NULL OR ${orderFiles.conversionReason} NOT IN ('AUDIO_SOURCE_INTEGRITY', 'FILE_BYTES_UNAVAILABLE'))`))
         .orderBy(orderFiles.publicId).limit(51);
       return rows.map(({ publicId }) => publicId);

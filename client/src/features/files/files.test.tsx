@@ -1,15 +1,17 @@
+import { useState } from "react";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Link } from "wouter";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileRecord, UploadPolicy } from "@server/modules/files/index";
 import type * as transportModule from "@/lib/sessionTransport";
 import type * as trpcModule from "@/lib/trpc";
 import { pageA11y } from "@/test/a11y";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
-import { FileUploadPanel } from "./FileUploadPanel";
+import { describeFileRefusal, FileUploadPanel, UNKNOWN_FILE_REFUSAL } from "./FileUploadPanel";
 import { FilesAdminContent } from "./FilesAdminPage";
 import OrderFilesTab from "./OrderFilesTab";
-import { PhaseUploadedFiles, PhaseUploadPanel } from "./PhaseFiles";
+import { PhaseFileItems, PhaseUploadedFiles, PhaseUploadPanel } from "./PhaseFiles";
 import { RecordingPreflight } from "./RecordingPreflight";
 import { formatAudioTimeRemaining } from "./format";
 
@@ -39,9 +41,11 @@ vi.mock("@/lib/trpc", async (original) => ({
       orders: { requirements: { forOrder: { queryKey: (input: { orderId: string }) => ["requirements", input.orderId] } } },
       files: {
         list: {
-          infiniteQueryOptions: () => ({
-            queryKey: ["file-tabs", "fixture"], queryFn: view, initialPageParam: null,
-            getNextPageParam: () => undefined,
+          infiniteQueryOptions: (input?: unknown, options?: { getNextPageParam?: (lastPage: { nextCursor: string | null }) => string | null | undefined }) => ({
+            queryKey: ["file-tabs", input ?? "fixture"],
+            queryFn: ({ pageParam }: { pageParam?: unknown }) => view(input, pageParam),
+            initialPageParam: null,
+            getNextPageParam: options?.getNextPageParam ?? (() => undefined),
           }),
           pathKey: () => ["file-tabs"],
         },
@@ -91,8 +95,8 @@ describe("phase uploader", () => {
   const phaseDefaults = { enabled: true, disabledReason: null, maxSeconds: 60, policy,
     remainingDocuments: 3, remainingAudio: 3, remainingAudioSeconds: 7200 };
 
-  it("reports queued and in-flight files until both results are definitive, and clears the count on unmount", async () => {
-    phasePolicy.mockResolvedValue(phaseDefaults);
+  it("reports in-flight customer uploads until results are definitive, never counts refused or failed rows as pending, and clears on unmount", async () => {
+    phasePolicy.mockResolvedValue({ ...phaseDefaults, policy: { ...policy, extensions: ["wav", "pdf", "jpg", "docx"] } });
     let finish = (_response: Response) => {};
     fetchMock.mockReturnValue(new Promise<Response>((resolve) => { finish = resolve; }));
     const pending = vi.fn();
@@ -100,18 +104,21 @@ describe("phase uploader", () => {
     const props = { orderId, stageKey: "intake_phase", intent: "document", onPendingChange: pending } as const;
     const { container, unmount } = renderUi(<PhaseUploadPanel {...props} />);
     await screen.findByRole("button", { name: "Choose files" });
+    expect(screen.getByText(/Files upload as soon as you choose them\./u)).toBeInTheDocument();
     const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     const evidence = new File(["synthetic"], "evidence.pdf", { type: "application/pdf" });
-    await user.upload(fileInput, [evidence, new File(["synthetic"], "another.pdf", { type: "application/pdf" })]);
-    await waitFor(() => expect(pending).toHaveBeenLastCalledWith(2));
-    const queuedReports = pending.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Upload 2 files" }));
+    await user.upload(fileInput, [evidence, new File(["synthetic"], "ice-queen-brief.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" })]);
     await screen.findByRole("progressbar", { name: "Sending and validating selected files…" });
     await waitFor(() => expect(pending).toHaveBeenLastCalledWith(2));
-    expect(pending.mock.calls.slice(queuedReports)).not.toContainEqual([0]);
-    finish(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }, { index: 1, outcome: "refused" }] })));
+    finish(new Response(JSON.stringify({ results: [
+      { index: 0, outcome: "completed" },
+      { index: 1, outcome: "refused", reason: "INVALID_FILE_RANGE", message: "The requested byte range is invalid." },
+    ] })));
     expect(await screen.findByText("1 of 2 uploads confirmed.")).toBeInTheDocument();
+    expect(screen.queryByText("The requested byte range is invalid.")).not.toBeInTheDocument();
+    expect(screen.getByText(describeFileRefusal("INVALID_FILE_RANGE"))).toBeInTheDocument();
     await waitFor(() => expect(pending).toHaveBeenLastCalledWith(0));
+    fetchMock.mockReturnValueOnce(new Promise<Response>(() => {}));
     await user.upload(fileInput, evidence);
     await waitFor(() => expect(pending).toHaveBeenLastCalledWith(1));
     unmount();
@@ -127,7 +134,7 @@ describe("phase uploader", () => {
 });
 
 describe("file upload", () => {
-  it("keeps the phase and prerecorded intent distinct from microphone recording", async () => {
+  it("keeps the phase and prerecorded intent distinct from microphone recording and uploads immediately for customers", async () => {
     const user = userEvent.setup();
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] })));
     const { container } = renderUi(<FileUploadPanel orderId={orderId} staff={false}
@@ -135,29 +142,28 @@ describe("file upload", () => {
       audio={{ enabled: true, maxMinutes: 5 }} onChanged={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Record" })).not.toBeInTheDocument();
     await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "evidence.wav", { type: "audio/wav" }));
-    await user.click(screen.getByRole("button", { name: "Upload file" }));
     expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
     const url = String(fetchMock.mock.calls[0]?.[0]);
     expect(url).toContain("stageKey=intake_phase&intent=prerecorded_audio");
     expect(url).not.toContain("source=recording");
   });
 
-  it("binds the selected workflow status and slot and sends the optional transcript only on explicit upload", async () => {
+  it("binds the selected workflow status and slot and includes an optional transcript on immediate customer upload", async () => {
     const user = userEvent.setup();
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] })));
     const { container } = renderUi(<FileUploadPanel orderId={orderId} staff={false} policy={policy}
       slot={{ key: "voice_evidence", statusKey: "intake", label: "Voice evidence", kind: "audio", maxCount: 1, allowedTypes: ["wav"] }}
       audio={{ enabled: true, maxMinutes: 5 }} onChanged={vi.fn()} />);
-    await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "evidence.wav", { type: "audio/wav" }));
-    await user.type(screen.getByLabelText("Audio transcript (optional)"), "Synthetic statement");
+    await user.type(screen.getByLabelText("Audio transcript (optional)"), "Synthetic statement for Zeus Greene");
     expect(fetchMock).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Upload file" }));
+    await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "evidence.wav", { type: "audio/wav" }));
     expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toContain("slotKey=voice_evidence&statusKey=intake");
-    expect((init.body as FormData).get("transcript")).toBe("Synthetic statement");
+    expect((init.body as FormData).get("transcript")).toBe("Synthetic statement for Zeus Greene");
   });
-  it("shows actual upload progress state and distinct server-confirmed outcomes", async () => {
+
+  it("shows immediate customer upload progress, plain-language refusal reasons without retry, single polite status, and aria-disabled focus retention (A1, A2, D1, D3)", async () => {
     const changed = vi.fn();
     const user = userEvent.setup();
     let complete: (value: Response) => void = () => {};
@@ -165,38 +171,79 @@ describe("file upload", () => {
     const { container } = renderUi(<FileUploadPanel orderId={orderId} staff={false} policy={policy} onChanged={changed} />);
     await expectNoAxeViolations(container);
     expect(screen.queryByLabelText("Visibility")).not.toBeInTheDocument();
+    const panelRoot = container.firstElementChild as HTMLElement;
+    const initialLiveRegions = panelRoot.querySelectorAll('[aria-live="polite"]');
+    expect(initialLiveRegions).toHaveLength(1);
+    expect(initialLiveRegions[0]).toHaveTextContent("");
+    const chooseButton = screen.getByRole("button", { name: "Choose files" });
+    chooseButton.focus();
     const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
     await user.upload(input, [new File(["synthetic"], "audio.wav"), new File(["synthetic"], "document.pdf")]);
-    await user.click(screen.getByRole("button", { name: "Upload 2 files" }));
+    expect(screen.queryByText(/file\(s\) selected\./u)).not.toBeInTheDocument();
+    expect(chooseButton).toHaveAttribute("aria-disabled", "true");
+    expect(chooseButton).not.toBeDisabled();
     expect(await screen.findByRole("progressbar", { name: "Sending and validating selected files…" })).not.toHaveAttribute("value");
+    expect(panelRoot.querySelectorAll('[aria-live="polite"]')).toHaveLength(1);
     complete(new Response(JSON.stringify({ results: [
       { index: 0, outcome: "completed" },
-      { index: 1, outcome: "refused", message: "Contents did not match the approved format." },
+      { index: 1, outcome: "refused", reason: "UNMAPPED_REASON_CODE", message: "The requested byte range is invalid." },
     ] }), { status: 200, headers: { "Content-Type": "application/json" } }));
     expect(await screen.findByText("1 of 2 uploads confirmed.")).toBeInTheDocument();
-    expect(screen.getByText("Contents did not match the approved format.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Upload 2 files" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Clear results" })).toHaveFocus();
+    expect(screen.getByText(UNKNOWN_FILE_REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByText("The requested byte range is invalid.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(chooseButton).not.toHaveAttribute("aria-disabled");
+    await waitFor(() => expect(chooseButton).toHaveFocus());
     expect(changed).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`/api/files/upload/${orderId}?`),
       expect.objectContaining({ method: "POST", body: expect.any(FormData) }));
   });
 
-  it("keeps a lost connection unknown rather than claiming the file was refused", async () => {
+  it("keeps a lost connection unknown with Try again, restores focus across customer and staff retries, and reports pendingCount as zero (F2, A3, A4)", async () => {
     const user = userEvent.setup();
     const pending = vi.fn();
-    fetchMock.mockRejectedValue(new Error("synthetic transport interruption"));
-    const { container } = renderUi(<FileUploadPanel orderId={orderId} staff policy={policy} onPendingChange={pending} onChanged={vi.fn()} />);
+    fetchMock
+      .mockRejectedValueOnce(new Error("synthetic transport interruption"))
+      .mockRejectedValueOnce(new Error("synthetic transport interruption"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] })));
+    const { container, unmount } = renderUi(<FileUploadPanel orderId={orderId} staff policy={policy} onPendingChange={pending} onChanged={vi.fn()} />);
+    expect(screen.getByText(/Selected files are not uploaded until you confirm\./u)).toBeInTheDocument();
     await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "audio.wav"));
-    await user.click(screen.getByRole("button", { name: "Upload file" }));
+    expect(screen.getByText("Not uploaded yet")).toBeInTheDocument();
+    const confirmBtn = screen.getByRole("button", { name: "Upload 1 file as Customer-visible" });
+    expect(confirmBtn).toHaveAccessibleDescription(/Not uploaded yet/u);
+    await waitFor(() => expect(confirmBtn).toHaveFocus());
+    await waitFor(() => expect(pending).toHaveBeenLastCalledWith(1));
+    await user.click(confirmBtn);
     expect(await screen.findByText("Unknown outcome")).toBeInTheDocument();
     expect(screen.getByText("0 of 1 uploads confirmed.")).toBeInTheDocument();
-    await waitFor(() => expect(pending).toHaveBeenLastCalledWith(1));
-    await user.click(screen.getByRole("button", { name: "Clear results" }));
     await waitFor(() => expect(pending).toHaveBeenLastCalledWith(0));
+    const staffRetry = screen.getByRole("button", { name: "Try again" });
+    await user.click(staffRetry);
+    const staffRetryAgain = await screen.findByRole("button", { name: "Try again" });
+    await waitFor(() => expect(staffRetryAgain).toHaveFocus());
+    await user.click(staffRetryAgain);
+    expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clear results" })).toHaveFocus());
+    await waitFor(() => expect(pending).toHaveBeenLastCalledWith(0));
+    unmount();
+
+    fetchMock
+      .mockRejectedValueOnce(new Error("synthetic customer transport drop"))
+      .mockRejectedValueOnce(new Error("synthetic customer transport drop"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] })));
+    const customerRender = renderUi(<FileUploadPanel orderId={orderId} staff={false} policy={policy} onChanged={vi.fn()} />);
+    await user.upload(customerRender.container.querySelector("input[type=file]")!, new File(["synthetic"], "zeus-greene.pdf", { type: "application/pdf" }));
+    const customerRetry = await screen.findByRole("button", { name: "Try again" });
+    await user.click(customerRetry);
+    const customerRetryAgain = await screen.findByRole("button", { name: "Try again" });
+    await waitFor(() => expect(customerRetryAgain).toHaveFocus());
+    await user.click(customerRetryAgain);
+    expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clear results" })).toHaveFocus());
   });
 
-  it("uses the device capture control for a recording-only task when the browser has no recorder", async () => {
+  it("uses the device capture control for a recording-only task and uploads immediately when captured", async () => {
     const user = userEvent.setup();
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] })));
     renderUi(<FileUploadPanel orderId={orderId} staff={false} policy={policy}
@@ -213,7 +260,6 @@ describe("file upload", () => {
     expect(capture).toHaveAttribute("accept", "audio/*");
     expect(capture).toHaveAttribute("capture");
     await user.upload(capture, new File(["synthetic"], "audio.wav", { type: "audio/wav" }));
-    await user.click(screen.getByRole("button", { name: "Upload file" }));
     expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("source=recording&slotKey=voice_evidence"), expect.anything());
   });
@@ -278,10 +324,94 @@ describe("file upload", () => {
     await user.upload(container.querySelector("input[type=file]")!, [
       new File(["first"], "first.pdf", { type: "application/pdf" }), new File(["second"], "second.pdf", { type: "application/pdf" }),
     ]);
-    await user.click(screen.getByRole("button", { name: "Upload 2 files" }));
     await user.click(await screen.findByRole("button", { name: "Accept test agreement" }));
     expect(await screen.findByText("2 of 2 uploads confirmed.")).toBeInTheDocument();
     expect((fetchMock.mock.calls[1]![1].body as FormData).getAll("files")).toEqual([expect.objectContaining({ name: "second.pdf" })]);
+  });
+
+  it("guards staff queued files on beforeunload and in-app link clicks (cancel then confirm), without history monkey-patching (D2, S1)", async () => {
+    const origPushState = window.history.pushState;
+    const origReplaceState = window.history.replaceState;
+    const user = userEvent.setup();
+    const { container, location } = renderUi(
+      <div>
+        <Link href={`/console/orders/${orderId}/phases`}>Phases tab</Link>
+        <FileUploadPanel orderId={orderId} staff policy={policy} onChanged={vi.fn()} />
+      </div>,
+      { path: `/console/orders/${orderId}/files` },
+    );
+    await user.upload(container.querySelector<HTMLInputElement>("input[type=file]")!, new File(["synthetic"], "ice-queen-packet.pdf", { type: "application/pdf" }));
+    expect(window.history.pushState).toBe(origPushState);
+    expect(window.history.replaceState).toBe(origReplaceState);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText("Not uploaded yet")).toBeInTheDocument();
+    const uploadBtn = screen.getByRole("button", { name: "Upload 1 file as Customer-visible" });
+    await waitFor(() => expect(uploadBtn).toHaveFocus());
+
+    await user.selectOptions(screen.getByLabelText("Visibility"), "staff_only");
+    expect(screen.getByRole("button", { name: "Upload 1 file as Staff only" })).toBeInTheDocument();
+
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+
+    const beforePath = location.history.at(-1);
+    await user.click(screen.getByRole("link", { name: "Phases tab" }));
+    expect(location.history.at(-1)).toBe(beforePath);
+    const leaveDialog = await screen.findByRole("alertdialog", { name: "Leave without uploading?" });
+    await expectNoAxeViolations(leaveDialog);
+    await user.click(within(leaveDialog).getByRole("button", { name: "Stay on page" }));
+    expect(location.history.at(-1)).toBe(beforePath);
+    expect(screen.getByRole("button", { name: "Upload 1 file as Staff only" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Phases tab" }));
+    const confirmLeaveDialog = await screen.findByRole("alertdialog", { name: "Leave without uploading?" });
+    await user.click(within(confirmLeaveDialog).getByRole("button", { name: "Discard selection and leave" }));
+    await waitFor(() => expect(location.history.at(-1)).toBe(`/console/orders/${orderId}/phases`));
+
+    const unloadAfterLeave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadAfterLeave);
+    expect(unloadAfterLeave.defaultPrevented).toBe(false);
+  });
+
+  it("coordinates leave protection safely across two mounted staff panels and cleans up listeners when nothing is queued (S1)", async () => {
+    function DualPanels() {
+      const [showFirst, setShowFirst] = useState(true);
+      return (
+        <div>
+          <Link href={`/console/orders/${orderId}/sync`}>SharePoint sync tab</Link>
+          <button type="button" onClick={() => setShowFirst(false)}>Close first panel</button>
+          {showFirst ? <div data-testid="panel-a"><FileUploadPanel orderId={orderId} staff policy={policy} onChanged={vi.fn()} /></div> : null}
+          <div data-testid="panel-b"><FileUploadPanel orderId={orderId} staff policy={policy} onChanged={vi.fn()} /></div>
+        </div>
+      );
+    }
+    const user = userEvent.setup();
+    const { location } = renderUi(<DualPanels />, { path: `/console/orders/${orderId}/files` });
+    const panelAInput = screen.getByTestId("panel-a").querySelector<HTMLInputElement>("input[type=file]")!;
+    const panelBInput = screen.getByTestId("panel-b").querySelector<HTMLInputElement>("input[type=file]")!;
+    await user.upload(panelAInput, new File(["synthetic"], "zeus-greene-a.pdf", { type: "application/pdf" }));
+    await user.upload(panelBInput, new File(["synthetic"], "zeus-greene-b.pdf", { type: "application/pdf" }));
+
+    await user.click(screen.getByRole("link", { name: "SharePoint sync tab" }));
+    const dialogs = await screen.findAllByRole("alertdialog", { name: "Leave without uploading?" });
+    expect(dialogs).toHaveLength(1);
+    await user.click(within(dialogs[0]!).getByRole("button", { name: "Stay on page" }));
+    expect(location.history.at(-1)).toBe(`/console/orders/${orderId}/files`);
+
+    await user.click(screen.getByRole("button", { name: "Close first panel" }));
+    const unloadStillQueued = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadStillQueued);
+    expect(unloadStillQueued.defaultPrevented).toBe(true);
+
+    await user.click(screen.getByRole("link", { name: "SharePoint sync tab" }));
+    const secondDialog = await screen.findByRole("alertdialog", { name: "Leave without uploading?" });
+    await user.click(within(secondDialog).getByRole("button", { name: "Discard selection and leave" }));
+    await waitFor(() => expect(location.history.at(-1)).toBe(`/console/orders/${orderId}/sync`));
+
+    const unloadCleared = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadCleared);
+    expect(unloadCleared.defaultPrevented).toBe(false);
   });
 });
 
@@ -298,7 +428,6 @@ describe("order file tab", () => {
     if (stageUploadsRequired) expect(screen.getByLabelText("Upload phase")).toHaveValue("intake_phase");
     else expect(screen.queryByLabelText("Upload phase")).not.toBeInTheDocument();
     await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "evidence.pdf", { type: "application/pdf" }));
-    await user.click(screen.getByRole("button", { name: "Upload file" }));
     expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
     const { searchParams } = new URL(String(fetchMock.mock.calls[0]?.[0]), "https://example.test");
     expect(searchParams.get("stageKey")).toBe(stageUploadsRequired ? "intake_phase" : null);
@@ -337,7 +466,6 @@ describe("order file tab", () => {
     const { container } = renderUi(<OrderFilesTab orderId={orderId} area="customer" />);
     await user.selectOptions(await screen.findByLabelText("Upload to"), "voice_evidence");
     await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "evidence.wav", { type: "audio/wav" }));
-    await user.click(screen.getByRole("button", { name: "Upload file" }));
     expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
     const url = new URL(String(fetchMock.mock.calls[0]?.[0]), "https://example.test");
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
@@ -385,10 +513,21 @@ describe("order file tab", () => {
     expect(download).toHaveFocus();
   });
 
-  it("shows the uploaded audio list and launches the same ticket-based playback as the order library", async () => {
-    const file = { ...sample, displayName: "Recorded evidence.webm", contentType: "audio/webm", extension: "webm" };
+  it("shows the uploaded audio list, excludes uploadedByTeam staff files, and launches the same ticket-based playback as the order library", async () => {
+    const file = { ...sample, displayName: "Recorded evidence.webm", contentType: "audio/webm", extension: "webm", uploadedByTeam: false };
+    const teamUploadedAudio = {
+      ...sample,
+      publicId: `01JTEST${"6".repeat(19)}`,
+      logicalPublicId: `01JTEST${"6".repeat(19)}`,
+      displayName: "Staff guidance.webm",
+      contentType: "audio/webm",
+      extension: "webm",
+      category: "supporting" as const,
+      visibility: "customer_visible" as const,
+      uploadedByTeam: true,
+    };
     const grantPublicId = `${sample.publicId.slice(0, -1)}4`;
-    view.mockResolvedValue({ items: [file, { ...sample, displayName: "Staff note.wav", contentType: "audio/wav", visibility: "staff_only" }],
+    view.mockResolvedValue({ items: [file, teamUploadedAudio, { ...sample, displayName: "Staff note.wav", contentType: "audio/wav", visibility: "staff_only" }],
       nextCursor: null, canUpload: false, uploadPolicy: null });
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ grantPublicId })));
     const user = userEvent.setup();
@@ -396,6 +535,7 @@ describe("order file tab", () => {
     expect(screen.getByRole("heading", { level: 5, name: "Uploaded in this phase" })).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: `Listen to ${file.displayName}` }));
     expect(screen.queryByText("Staff note.wav")).not.toBeInTheDocument();
+    expect(screen.queryByText("Staff guidance.webm")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Load audio and transcript" }));
     expect(await screen.findByLabelText(`Play ${file.displayName}`)).toHaveAttribute("src", expect.stringContaining(`/api/files/playback/${grantPublicId}`));
   });
@@ -443,6 +583,173 @@ describe("order file tab", () => {
     expect(screen.queryByRole("checkbox", { name: "Include trash" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: `Actions for ${sample.displayName}` })).not.toBeInTheDocument();
     await expectNoAxeViolations(container);
+  });
+
+  it("shows staff uploads in File library beyond 25 files, announces Uploaded — now in File library, and focuses the new row (D2)", async () => {
+    const phases = Array.from({ length: 7 }, (_, idx) => ({ key: `phase_${idx}`, label: `Phase ${idx}` }));
+    const firstPageItems: FileRecord[] = Array.from({ length: 25 }, (_, idx) => ({
+      ...sample,
+      publicId: `01JTEST${String(idx + 1).padStart(19, "0")}`,
+      logicalPublicId: `01JTEST${String(idx + 1).padStart(19, "0")}`,
+      groupStageKey: "phase_0",
+      displayName: `zeus-greene-prior-${idx + 1}.pdf`,
+    }));
+    const staffUpload: FileRecord = {
+      ...sample,
+      publicId: `01JTEST${"9".repeat(19)}`,
+      logicalPublicId: `01JTEST${"9".repeat(19)}`,
+      statusKey: "phase_2",
+      groupStageKey: "phase_2",
+      category: "deliverable",
+      visibility: "customer_visible",
+      displayName: "RP-A1B2-ZEUGRE-ICEQUEEN-001-summary.pdf",
+    };
+    let uploaded = false;
+    view.mockImplementation(async (_input: unknown, pageParam: unknown) => {
+      if (pageParam === "cursor-page-2") {
+        return {
+          items: uploaded ? [staffUpload] : [],
+          nextCursor: null,
+          canUpload: true,
+          uploadPolicy: policy,
+          stageUploadsRequired: false,
+          currentStageKey: "phase_2",
+          phases,
+          uploadSlots: null,
+        };
+      }
+      return {
+        items: firstPageItems,
+        nextCursor: uploaded ? "cursor-page-2" : null,
+        canUpload: true,
+        uploadPolicy: policy,
+        stageUploadsRequired: false,
+        currentStageKey: "phase_2",
+        phases,
+        uploadSlots: null,
+      };
+    });
+    fetchMock.mockImplementation(async () => {
+      uploaded = true;
+      return new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed", file: staffUpload }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderUi(<><h1>Order RP-A1B2-ZEUGRE-ICEQUEEN-001 · Ice Queen</h1><OrderFilesTab orderId={orderId} area="console" /></>);
+    await screen.findByRole("button", { name: "Choose files" });
+    await user.selectOptions(screen.getByLabelText("File category"), "deliverable");
+    await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], staffUpload.displayName, { type: "application/pdf" }));
+
+    expect(screen.getByText("Not uploaded yet")).toBeInTheDocument();
+    const confirmButton = screen.getByRole("button", { name: "Upload 1 file as Customer-visible" });
+    await waitFor(() => expect(confirmButton).toHaveFocus());
+    await user.click(confirmButton);
+
+    expect(await screen.findByText("Uploaded — now in File library")).toBeInTheDocument();
+    expect(await screen.findAllByText(staffUpload.displayName)).not.toHaveLength(0);
+    const libraryEl = container.querySelector("#order-file-library")!;
+    expect(libraryEl.className).toContain("focus-visible:ring-2");
+    expect(libraryEl.className).toContain("focus-visible:ring-action");
+
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    const scrollCalls: ScrollIntoViewOptions[] = [];
+    const targetRow = container.querySelector<HTMLElement>(`[data-file-row="${staffUpload.publicId}"]`)!;
+    targetRow.scrollIntoView = (opts?: boolean | ScrollIntoViewOptions) => {
+      if (opts && typeof opts === "object") scrollCalls.push(opts);
+    };
+    try {
+      const jumpLink = screen.getByRole("link", { name: `View ${staffUpload.displayName} in File library` });
+      await user.click(jumpLink);
+      expect(document.activeElement).toHaveAttribute("data-file-row", staffUpload.publicId);
+      expect(scrollCalls).toContainEqual({ behavior: "auto", block: "center" });
+    } finally {
+      Object.defineProperty(window, "matchMedia", { configurable: true, value: origMatchMedia });
+    }
+    await expectNoAxeViolations(container);
+  });
+
+  it("shows customer-visible staff deliverables and team supporting files on the customer Files tab with Download without replace actions, and shares the 100-item query key (F3)", async () => {
+    const staffDeliverable: FileRecord & { uploadedByTeam: boolean } = {
+      ...sample,
+      publicId: `01JTEST${"8".repeat(19)}`,
+      logicalPublicId: `01JTEST${"8".repeat(19)}`,
+      category: "deliverable",
+      visibility: "customer_visible",
+      groupStageKey: "phase_1",
+      displayName: "Ice-Queen-Zeus-Greene-Deliverable.pdf",
+      uploadedByTeam: true,
+    };
+    const staffSupporting: FileRecord & { uploadedByTeam: boolean } = {
+      ...sample,
+      publicId: `01JTEST${"5".repeat(19)}`,
+      logicalPublicId: `01JTEST${"5".repeat(19)}`,
+      category: "supporting",
+      visibility: "customer_visible",
+      groupStageKey: "phase_1",
+      displayName: "Ice-Queen-Zeus-Greene-Staff-Guide.pdf",
+      uploadedByTeam: true,
+    };
+    view.mockResolvedValue({
+      items: [staffDeliverable, staffSupporting],
+      nextCursor: null,
+      canUpload: true,
+      uploadPolicy: policy,
+      stageUploadsRequired: false,
+      currentStageKey: "phase_1",
+      phases: [{ key: "phase_0", label: "Phase 0" }, { key: "phase_1", label: "Phase 1" }],
+      uploadSlots: null,
+    });
+    const { container } = renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
+    expect(await screen.findAllByRole("button", { name: `Download ${staffDeliverable.displayName}` })).not.toHaveLength(0);
+    expect(screen.getAllByRole("button", { name: `Download ${staffSupporting.displayName}` })).not.toHaveLength(0);
+    expect(screen.queryByRole("button", { name: `Actions for ${staffSupporting.displayName}` })).not.toBeInTheDocument();
+    expect(view).toHaveBeenCalledWith({ orderId, limit: 100 }, null);
+    await expectNoAxeViolations(container);
+  });
+
+  it("exposes PhaseFileItems for customer wizard steps with Download and Listen", async () => {
+    const audioUpload: FileRecord = {
+      ...sample,
+      publicId: `01JTEST${"7".repeat(19)}`,
+      logicalPublicId: `01JTEST${"7".repeat(19)}`,
+      displayName: "zeus-greene-statement.webm",
+      contentType: "audio/webm",
+      extension: "webm",
+    };
+    renderUi(
+      <PhaseFileItems
+        orderId={orderId}
+        label="Uploaded documents and recordings"
+        empty="Nothing uploaded yet."
+        files={{
+          data: { pages: [{ items: [sample, audioUpload] }] },
+          isPending: false,
+          isError: false,
+          hasNextPage: false,
+          isFetchingNextPage: false,
+          fetchNextPage: () => Promise.resolve(),
+          refetch: () => Promise.resolve(),
+        }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: `Download ${sample.displayName}` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `Listen to ${audioUpload.displayName}` })).toBeInTheDocument();
   });
 });
 
