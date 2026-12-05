@@ -17,6 +17,7 @@ import { sendPrivateDownload } from "../../server/http/downloads.js";
 import { EDGE_REQUESTS_PER_WINDOW, EDGE_STATIC_PER_WINDOW, edgeAdmissionBucket } from "../../server/http/edgeAdmission.js";
 import { getHttpState } from "../../server/http/requestState.js";
 import { registerFileArchiveHttpRoutes } from "../../server/modules/files/archivesHttp.js";
+import { MAIL_PREVIEW_PATH, readMailPreview, storeMailPreview } from "../../server/modules/jobs/mailPreviewStore.js";
 import { compilePolicy, defaultPolicy, type ProtectionPolicy } from "../../server/modules/protection/policy.js";
 import { requestSignals } from "../../server/modules/protection/request.js";
 import { isSignInRequest } from "../../server/modules/protection/signInBans.js";
@@ -134,6 +135,36 @@ function requestCookies(config: AppConfig, bearer?: string, csrf?: string): stri
 }
 
 describe("HTTP edge: authority, headers, proxy and probes", () => {
+  it("serves an exact same-session mail preview frame without weakening other responses", async () => {
+    const h = harness();
+    const owner = { ...a, role: "admin" as const, stepUpAt: h.clock.now() };
+    const other = { ...owner, sessionId: b.sessionId };
+    const read = vi.fn(async (principal: typeof a, id: string) => readMailPreview({
+      userId: principal.userId, sessionId: principal.sessionId, now: h.clock.now(),
+    }, id));
+    h.services.jobAdmin = { readMailBrandingPreview: read } as unknown as typeof h.services.jobAdmin;
+    h.sessionResolver.mockImplementation(async ({ token }) => token === TOKEN_A ? owner : token === TOKEN_B ? other : null);
+    const id = storeMailPreview({ userId: owner.userId, sessionId: owner.sessionId, now: h.clock.now() }, "<p>Synthetic preview.</p>");
+    const url = `${MAIL_PREVIEW_PATH}/${id}`;
+    const frame = (token?: string, target = url) => h.http.get(target).set("Host", HOST)
+      .set("Cookie", requestCookies(h.config, token));
+    await frame().expect(401);
+    expect(read).not.toHaveBeenCalled();
+    const result = await frame(TOKEN_A).expect(200);
+    expect(result.text).toBe("<p>Synthetic preview.</p>");
+    expect(result.headers).toMatchObject({
+      "cache-control": "no-store", "content-type": "text/html; charset=utf-8",
+      "x-content-type-options": "nosniff", "x-frame-options": "SAMEORIGIN", "referrer-policy": "no-referrer",
+      "content-security-policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+    });
+    const miss = await frame(TOKEN_B).expect(404);
+    expect(miss.text).toContain("Preview expired");
+    await frame(TOKEN_A, `${url}?extra=1`).expect(404).expect("X-Frame-Options", "DENY");
+    h.clock.advance(60_000);
+    expect((await frame(TOKEN_A).expect(404)).text).toBe(miss.text);
+    expect(JSON.stringify(h.access.mock.calls)).not.toContain(id);
+  });
+
   it("sets a fresh strict CSP, browser protections and no-store on API responses", async () => {
     const h = harness();
     const res = await h.http.get("/api/check").set("Host", HOST).expect(200);

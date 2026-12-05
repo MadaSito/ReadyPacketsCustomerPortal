@@ -1,7 +1,6 @@
-import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
-import path from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 import { BRAND } from "../../../shared/brand.js";
+import { readAllowlistedBrandPngs } from "../../core/brandLogo.js";
 import type { InvoiceStatus, ReceiptNoteRefundState, ReceiptSettlementKind } from "./schema.js";
 import {
   DEFAULT_ISSUER_LOGO_SETTING,
@@ -347,24 +346,6 @@ export function parsePngForPdf(pngBytes: Buffer): DecodedPdfLogoImage | null {
   };
 }
 
-function candidatePublicDirs(explicitStaticDir?: string | null): string[] {
-  const dirs: string[] = [];
-  const pushUnique = (dir: string | undefined | null) => {
-    if (!dir?.trim()) return;
-    const resolved = path.resolve(dir);
-    if (!dirs.includes(resolved)) dirs.push(resolved);
-  };
-
-  pushUnique(explicitStaticDir);
-  pushUnique(process.env.RP_STATIC_DIR);
-  pushUnique(path.resolve(process.cwd(), "dist/public"));
-  pushUnique(path.resolve(process.cwd(), "client/public"));
-  pushUnique(path.resolve(import.meta.dirname, "../public"));
-  pushUnique(path.resolve(import.meta.dirname, "../../../public"));
-  pushUnique(path.resolve(import.meta.dirname, "../../../../client/public"));
-  return dirs;
-}
-
 /**
  * Loads and decodes a reviewed, self-hosted brand PNG from `<publicDir>/brand/...`
  * across both production (`dist/public/brand`) and source (`client/public/brand`) layouts.
@@ -377,43 +358,18 @@ export function loadAllowlistedBrandLogo(
   if (!brandPath || !(DOCUMENT_LOGO_ALLOWLIST as readonly string[]).includes(brandPath)) {
     return null;
   }
-  const cacheKey = opts?.staticDir ? `${path.resolve(opts.staticDir)}::${brandPath}` : brandPath;
-  if (!opts?.staticDir && parsedLogoCache.has(cacheKey)) {
-    return parsedLogoCache.get(cacheKey) ?? null;
+  if (!opts?.staticDir && parsedLogoCache.has(brandPath)) {
+    return parsedLogoCache.get(brandPath) ?? null;
   }
-
-  const relativeBrandFile = brandPath.replace(/^\/+/u, "");
-  const publicDirs = opts?.staticDir ? [path.resolve(opts.staticDir)] : candidatePublicDirs();
-
-  for (const publicDir of publicDirs) {
-    try {
-      const brandRoot = path.resolve(publicDir, "brand");
-      const candidate = path.resolve(publicDir, relativeBrandFile);
-      if (!candidate.startsWith(`${brandRoot}${path.sep}`)) {
-        continue;
-      }
-      // Check and read through one descriptor so the file cannot change between the size check and the read.
-      const fd = openSync(candidate, "r");
-      try {
-        const stat = fstatSync(fd);
-        if (!stat.isFile() || stat.size > MAX_LOGO_PNG_BYTES) {
-          continue;
-        }
-        const decoded = parsePngForPdf(readFileSync(fd));
-        if (decoded) {
-          if (!opts?.staticDir) parsedLogoCache.set(cacheKey, decoded);
-          return decoded;
-        }
-      } finally {
-        closeSync(fd);
-      }
-    } catch {
-      // Try next candidate static root (for example dist/public -> client/public).
-    }
+  for (const bytes of readAllowlistedBrandPngs(brandPath, opts)) {
+    const decoded = parsePngForPdf(bytes);
+    if (!decoded) continue;
+    if (!opts?.staticDir) parsedLogoCache.set(brandPath, decoded);
+    return decoded;
   }
 
   if (!opts?.staticDir) {
-    parsedLogoCache.set(cacheKey, null);
+    parsedLogoCache.set(brandPath, null);
   }
   return null;
 }

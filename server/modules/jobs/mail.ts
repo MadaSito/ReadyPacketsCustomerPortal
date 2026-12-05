@@ -5,11 +5,13 @@ import type { DeploymentProfile } from "../../config/env.js";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { ULID_PATTERN, ulid } from "../../core/ids.js";
 import type { AuditOutcome, ClaimedJob, JobQueue, JobResult, Mailer, MailTemplate, OutboundMail, SessionPrincipal, Tx } from "../../core/types.js";
-import { inertPlainTextToDeliveryHtml } from "../mailTemplates/sanitizer.js";
+import { inertPlainTextToDeliveryHtml, unwrapDeliveryHtmlDocument, wrapDeliveryHtmlDocument } from "../mailTemplates/sanitizer.js";
 import { buildSystemTemplateMetadata, renderShippedMail } from "../mailTemplates/systemCatalogue.js";
 import { defineSetting, readSetting } from "../platform/settingsRegistry.js";
 import { decodeMailAttachments, encodeMailAttachments, storedAttachments } from "./mailAttachments.js";
-import type { MailSenderIdentity, MailTemplateStore, MailTransport, MailTransportKey, MailTransportResult, PublishedMailTemplate } from "./mailPorts.js";
+import { brandMailContent, readDeliveryMailBranding } from "./mailBranding.js";
+import { brandingSample, MAIL_BRANDING_TEST_TEMPLATE, mailBrandingSampleSchema, type MailBrandingSample } from "./mailBrandingSamples.js";
+import type { MailInlineImage, MailSenderIdentity, MailTemplateStore, MailTransport, MailTransportKey, MailTransportResult, PublishedMailTemplate } from "./mailPorts.js";
 import { HEADER_CONTROL, MAIL_AUDIT_COPY, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER, mailAddress as address } from "./mailSettings.js";
 import { hasHiddenMailBinding, latestMailRelevantPurge, type createMailTrashGuard, type MailTrashScope } from "./mailTrash.js";
 import { currentCorrelation, JOB_TYPE, keyHash, validKey, type QueueDeps } from "./queue.js";
@@ -39,12 +41,12 @@ const payloadSchema = z.strictObject({
 const jobPayload = z.strictObject({ mailId: z.string().regex(ULID_PATTERN), generation: z.number().int().min(1).max(20) });
 const captureSchema = z.strictObject({ to: address, subject: z.string().max(255), text: z.string().max(65_536) });
 const contentSchema = captureSchema.extend({ html: z.string().max(512 * 1024) });
-const storedCaptureSchema = captureSchema.extend({ trashScoped: z.literal(true).optional() });
+const storedCaptureSchema = captureSchema.extend({ html: contentSchema.shape.html.optional(), trashScoped: z.literal(true).optional() });
 const storedContentSchema = contentSchema.extend({ trashScoped: z.literal(true).optional() });
 type MailRow = typeof mailOutbox.$inferSelect;
-type RenderedMail = z.infer<typeof captureSchema>;
+type RenderedMail = Omit<z.infer<typeof storedCaptureSchema>, "trashScoped">;
 type MessageContent = z.infer<typeof contentSchema>;
-type DeliverableContent = MessageContent & { attachments?: OutboundMail["attachments"] };
+type DeliverableContent = MessageContent & { attachments?: OutboundMail["attachments"]; inlineImages?: readonly MailInlineImage[] };
 type DeliveryJob = z.infer<typeof jobPayload>;
 type MailAttemptOutcome = "accepted" | "held" | "failed" | "unknown" | "captured";
 type AttemptPurpose = typeof mailTransportAttempts.$inferSelect.purpose;
@@ -148,9 +150,11 @@ function prependOrderContext(
   const missingHtml = deduplicate ? lines.filter((line) => !htmlBody.includes(escapeHtml(line))) : lines;
   if (!missingHtml.length) return { ...rendered, text };
   const block = `<p>${missingHtml.map(escapeHtml).join("<br>")}</p>`;
-  const html = /<body\b[^>]*>/iu.test(rendered.html)
-    ? rendered.html.replace(/<body\b[^>]*>/iu, (body) => `${body}${block}`)
-    : `${block}${rendered.html}`;
+  const body = unwrapDeliveryHtmlDocument(rendered.html);
+  const html = body !== null ? wrapDeliveryHtmlDocument(`${block}${body}`)
+    : /<body\b[^>]*>/iu.test(rendered.html)
+      ? rendered.html.replace(/<body\b[^>]*>/iu, (tag) => `${tag}${block}`)
+      : `${block}${rendered.html}`;
   return { ...rendered, text, html };
 }
 
@@ -293,6 +297,9 @@ export class MailEngine implements Mailer {
   }
 
   async #template(key: string, tx?: Tx): Promise<PublishedMailTemplate | null> {
+    if (key === MAIL_BRANDING_TEST_TEMPLATE) return {
+      key, vars: ["sample"], render: ({ sample }) => brandingSample(mailBrandingSampleSchema.parse(sample), this.deps.config.canonicalOrigin),
+    };
     const builtin = this.#templates.get(key);
     const published = key === VERIFY_AUDIT ? null : await this.#templateStore?.resolve(key, tx);
     if (published) {
@@ -320,11 +327,26 @@ export class MailEngine implements Mailer {
   }
 
   async enqueue(mail: OutboundMail, tx?: Tx): Promise<void> {
-    if (mail.template === VERIFY_AUDIT) throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
+    if (mail.template === VERIFY_AUDIT || mail.template === MAIL_BRANDING_TEST_TEMPLATE) {
+      throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
+    }
     await this.#enqueue(mail, tx);
   }
 
-  async #enqueue(mail: OutboundMail, tx?: Tx): Promise<void> {
+  async enqueueBrandingTest(actor: SessionPrincipal, sample: MailBrandingSample, tx: Tx): Promise<{ queued: true }> {
+    const mailId = await this.#enqueue({
+      template: MAIL_BRANDING_TEST_TEMPLATE, to: { userId: actor.userId }, vars: { sample },
+      idempotencyKey: `mail_branding.test:${ulid(this.deps.clock.now().getTime())}`,
+    }, tx);
+    if (!mailId) throw notFound();
+    await this.deps.audit.record({
+      category: "job", eventName: "mail.branding.test_sent", action: "create", outcome: "completed",
+      actor: { userId: actor.userId, role: actor.role }, resource: { type: "mail", publicId: mailId },
+    }, tx);
+    return { queued: true };
+  }
+
+  async #enqueue(mail: OutboundMail, tx?: Tx): Promise<string | undefined> {
     const { deps } = this;
     const template = await this.#template(mail.template, tx);
     const parsed = payloadSchema.safeParse({ to: mail.to, vars: mail.vars, orderId: mail.orderId });
@@ -362,17 +384,17 @@ export class MailEngine implements Mailer {
       const [row] = await inner.select().from(mailOutbox)
         .where(eq(mailOutbox.idempotencyHash, idempotencyHash)).limit(1).for("update");
       if (!row) throw new Error("MAIL_ENQUEUE_INVARIANT");
-      if (row.publicId !== publicId) return;
+      if (row.publicId !== publicId) return row.publicId;
       const jobPublicId = await this.#queue(inner, row, 1);
       await inner.update(mailOutbox).set({ jobPublicId, updatedAt: now }).where(eq(mailOutbox.id, row.id));
       await mailAudit(deps, inner, { ...row, jobPublicId }, "job.mail.enqueued", "completed");
+      return publicId;
     };
-    if (tx) await run(tx);
-    else await deps.db.transaction(run);
+    return tx ? run(tx) : deps.db.transaction(run);
   }
 
-  async captureEnabled(): Promise<boolean> {
-    const enabled = await readSetting(this.deps.settings, MAIL_CAPTURE);
+  async captureEnabled(tx?: Tx): Promise<boolean> {
+    const enabled = await readSetting(this.deps.settings, MAIL_CAPTURE, tx);
     if (enabled && !allowsMailCapture(this.deps.config.deploymentProfile)) {
       throw new DomainError("FORBIDDEN", "MAIL_CAPTURE_FORBIDDEN", "Mail capture is available only in development and test.");
     }
@@ -418,7 +440,7 @@ export class MailEngine implements Mailer {
   }
 
   async viewCapture(tx: Tx, publicId: string): Promise<RenderedMail> {
-    if (!await this.captureEnabled()) throw notFound();
+    if (!await this.captureEnabled(tx)) throw notFound();
     const [row] = await tx.select().from(mailOutbox).where(eq(mailOutbox.publicId, publicId)).limit(1).for("share");
     if (!row || row.state !== "captured" || row.captureEnc === null || row.expiresAt <= this.deps.clock.now()) throw notFound();
     if (this.#trashGuard && await hasHiddenMailBinding(tx, row)) throw notFound();
@@ -522,12 +544,14 @@ export class MailEngine implements Mailer {
     const detail = attached ? "The PDF is attached. You can also download it in the portal."
       : "The PDF is not attached. Download it securely in the portal.";
     const htmlFooter = `<p>${detail} <a href="${escapeHtml(url)}" data-rp-button="primary" rel="noopener noreferrer">Open Receipts in ReadyPackets</a>.</p>`;
+    const body = unwrapDeliveryHtmlDocument(data.html);
     return {
       ...data,
       text: `${data.text}\n\n${detail}\nOpen Receipts in ReadyPackets:\n${url}`,
-      html: /<\/body>\s*<\/html>\s*$/i.test(data.html)
-        ? data.html.replace(/(<\/body>\s*<\/html>\s*)$/i, (_match, closing: string) => `${htmlFooter}${closing}`)
-        : `${data.html}${htmlFooter}`,
+      html: body !== null ? wrapDeliveryHtmlDocument(`${body}${htmlFooter}`)
+        : /<\/body>\s*<\/html>\s*$/i.test(data.html)
+          ? data.html.replace(/(<\/body>\s*<\/html>\s*)$/i, (_match, closing: string) => `${htmlFooter}${closing}`)
+          : `${data.html}${htmlFooter}`,
     };
   }
 
@@ -544,7 +568,8 @@ export class MailEngine implements Mailer {
 
     let mode: boolean;
     let data: DeliverableContent;
-    let redacted: MessageContent | undefined;
+    let redacted: DeliverableContent | undefined;
+    let captureText = "";
     let retainDays = 0;
     let redactionFailed = false;
     let sender: MailSenderIdentity | null = null;
@@ -565,21 +590,29 @@ export class MailEngine implements Mailer {
         ? await delivery.findRecipient(payload.to.userId)
         : { email: payload.to.address, status: "active", emailVerified: false };
       const isReceipt = row.template === PAYMENT_RECEIPT_TEMPLATE;
-      if (!recipient || (isReceipt
+      const isBrandingTest = row.template === MAIL_BRANDING_TEST_TEMPLATE;
+      if (!recipient || ((isReceipt || isBrandingTest)
         ? recipient.status !== "active" || recipient.emailVerified !== true
         : !["active", "pending_activation"].includes(recipient.status))) {
         return this.#preSendFailure(job, ids, "MAIL_RECIPIENT_UNAVAILABLE", true);
       }
       const renderVars = withRecipientGreeting(template, payload.vars, recipient);
-      data = { ...this.#content(template, renderVars), to: address.parse(recipient.email) };
-      const attachments = decodeMailAttachments(row.template, payload.vars, payload.to, payload.attachments);
+      const receiptStub = "Receipt attachment omitted from development capture.";
+      data = {
+        ...(mode && isReceipt
+          ? { subject: "Your ReadyPackets payment receipt", text: receiptStub, html: inertPlainTextToDeliveryHtml(receiptStub) }
+          : this.#content(template, renderVars)),
+        to: address.parse(recipient.email),
+      };
+      captureText = data.text;
+      const attachments = mode ? undefined : decodeMailAttachments(row.template, payload.vars, payload.to, payload.attachments);
       if (!mode && isReceipt) data = this.#customerReceiptLink(data, Boolean(attachments));
       if (!mode && attachments) data.attachments = attachments;
       if (!mode) {
         [sender, routing, retainDays] = await Promise.all([
           this.getMailSenderIdentity(), readSetting(deps.settings, MAIL_ROUTING), this.retentionDays(),
         ]);
-        if (row.template !== VERIFY_AUDIT) {
+        if (row.template !== VERIFY_AUDIT && !isBrandingTest) {
           try {
             const masked = { ...payload.vars };
             for (const key of new Set([...(template.sensitiveVars ?? []), ...(payload.sensitiveVars ?? [])])) masked[key] = REDACTED;
@@ -597,6 +630,10 @@ export class MailEngine implements Mailer {
           } catch { redactionFailed = true; }
         }
       }
+      const brandingContext = { mailId: row.publicId, correlationId: row.correlationId, template: row.template };
+      const branding = await readDeliveryMailBranding(deps, brandingContext);
+      data = brandMailContent(deps, branding, data, brandingContext);
+      if (redacted) redacted = brandMailContent(deps, branding, redacted, brandingContext);
     } catch (error) {
       return this.#preSendFailure(job, ids,
         error instanceof DomainError && error.reasonCode === "MAIL_CAPTURE_FORBIDDEN"
@@ -623,15 +660,13 @@ export class MailEngine implements Mailer {
           await mailAudit(deps, tx, current, "job.mail.failed", "failed", "MAIL_SCOPE_UNAVAILABLE", true);
           return false;
         }
-        const { to, subject, text } = row.template === PAYMENT_RECEIPT_TEMPLATE
-          ? { to: data.to, subject: "Your ReadyPackets payment receipt", text: "Receipt attachment omitted from development capture." }
-          : data;
+        const { to, subject, html } = data;
         await tx.insert(mailAttempts).values({
           mailId: current.id, generation: current.generation, state: "captured", startedAt: now, finishedAt: now,
         });
         await tx.update(mailOutbox).set({
           state: "captured", payloadEnc: null,
-          captureEnc: deps.crypto.encrypt(JSON.stringify({ to, subject, text, trashScoped }), `mail_outbox.capture_enc:${current.publicId}`),
+          captureEnc: deps.crypto.encrypt(JSON.stringify({ to, subject, text: captureText, html, trashScoped }), `mail_outbox.capture_enc:${current.publicId}`),
           expiresAt: new Date(Math.min(current.expiresAt.getTime(), now.getTime() + CAPTURE_TTL)), updatedAt: now,
         }).where(eq(mailOutbox.id, current.id));
         await mailAudit(deps, tx, current, "job.mail.captured", "completed", "MAIL_CAPTURE_ONLY", true);
@@ -640,7 +675,9 @@ export class MailEngine implements Mailer {
       await tx.update(mailOutbox).set({
         state: "sending", updatedAt: now,
         ...(redacted && retainDays > 0 ? {
-          contentEnc: deps.crypto.encrypt(JSON.stringify({ ...redacted, trashScoped }), `mail_outbox.content_enc:${current.publicId}`),
+          contentEnc: deps.crypto.encrypt(JSON.stringify({
+            to: redacted.to, subject: redacted.subject, text: redacted.text, html: redacted.html, trashScoped,
+          }), `mail_outbox.content_enc:${current.publicId}`),
           contentExpiresAt: new Date(now.getTime() + retainDays * ONE_DAY),
         } : {}),
       }).where(eq(mailOutbox.id, current.id));
@@ -743,7 +780,7 @@ export class MailEngine implements Mailer {
   }
 
   async #auditCopy(job: ClaimedJob, ids: DeliveryJob, key: MailTransportKey, sender: MailSenderIdentity | null,
-    redacted: MessageContent, scope: MailTrashScope) {
+    redacted: DeliverableContent, scope: MailTrashScope) {
     const { deps } = this;
     const to = await deps.db.transaction(async (tx) => {
       const current = await this.#lockedMail(tx, job, ids, "accepted");

@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { mailBrandingSchema } from "../../../shared/mailBranding.js";
 import { conflict } from "../../core/errors.js";
 import { ULID_PATTERN } from "../../core/ids.js";
 import { adminProcedure, publicProcedure, requireCapability, router } from "../../trpc/trpc.js";
 import { customerMaintenanceInput } from "./customerMaintenance.js";
+import { mailBrandingSampleSchema } from "./mailBrandingSamples.js";
 import { JOB_TYPE } from "./queue.js";
 import { JOB_STATES, MAIL_STATES } from "./schema.js";
 
@@ -20,6 +22,12 @@ export const jobsRouter = router({
     customerAccess: publicProcedure.query(({ ctx }) => ctx.services.jobAdmin.maintenance.customerAccess()),
   }),
   mail: router({
+    branding: router({
+      preview: mailManage.input(z.strictObject({ branding: mailBrandingSchema, sample: mailBrandingSampleSchema }))
+        .mutation(({ ctx, input }) => ctx.services.jobAdmin.previewMailBranding(ctx.session, input.branding, input.sample)),
+      sendTest: mailManage.meta({ rateLimit: "expensive" }).input(z.strictObject({ sample: mailBrandingSampleSchema }))
+        .mutation(({ ctx, input }) => ctx.services.jobAdmin.sendMailBrandingTest(ctx.session, input.sample)),
+    }),
     content: adminProcedure.use(requireCapability("mail.content.read")).input(idInput)
       .mutation(({ ctx, input }) => ctx.services.jobAdmin.mailContent(ctx.session, input.publicId)),
     auditCopy: router({

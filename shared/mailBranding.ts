@@ -47,6 +47,13 @@ export const mailBrandingSchema = z.strictObject({
 
 export type MailBranding = z.infer<typeof mailBrandingSchema>;
 
+export const MAIL_BRANDING_FALLBACK_REASONS = [
+  "MAIL_BRANDING_RENDER_FAILED",
+  "MAIL_BRANDING_TOO_LARGE",
+  "MAIL_BRANDING_LOGO_UNAVAILABLE",
+  "MAIL_BRANDING_SETTING_INVALID",
+] as const;
+
 export const MAIL_BRANDING_DEFAULT = {
   enabled: true,
   headerStyle: "navy",

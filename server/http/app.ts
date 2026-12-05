@@ -25,6 +25,7 @@ import { getRequestContext, newRequestContext, runWithRequestContext, setRequest
 import type { AuditEventInput, RateLimitCategory } from "../core/types.js";
 import { createSamlAcsHandler } from "../modules/identity/http.js";
 import * as integrationHttp from "../modules/integrations/http.js";
+import { createMailPreviewHandler } from "../modules/jobs/mailPreviewHttp.js";
 import { createInboundWebhooksHttpRouter } from "../modules/integrations/webhooks/http.js";
 import { createPaymentReturnHttpRouter, createPaymentWebhooksHttpRouter } from "../modules/payments/http.js";
 import { createPublicApiHttpRouter } from "../modules/publicApi/http.js";
@@ -477,6 +478,7 @@ export function createApp(services: Services, options: AppOptions = {}): Express
   }));
 
   // 9. Raw module routes and an explicit API fallback; no API request reaches the SPA.
+  app.get(/^\/api\/mail\/preview\/[A-Za-z0-9_-]{32}$/, createMailPreviewHandler(services));
   app.use("/api", options.moduleRouter ?? createModuleHttpRouter(services), () => { throw notFound(); });
 
   // 10. Liveness intentionally avoids database and session stores.

@@ -9,7 +9,7 @@ import {
 } from "@/ui";
 import { AuditLink, Id, mailLabels, mailStates, MailStatus } from "../controls";
 
-type Capture = { to: string; subject: string; text: string };
+type Capture = { to: string; subject: string; text: string; html?: string };
 type StoredMessage = Capture & { html: string };
 const purposeLabel = {
   legacy: "Earlier attempt", primary: "Primary", secondary: "Secondary", audit_copy: "Audit copy",
@@ -176,6 +176,7 @@ export default function MailPage() {
         <KeyValueList items={[{ label: "Recipient", value: <span className="break-all">{capture.to}</span> },
           { label: "Subject", value: capture.subject }]} />
         <CodeBlock label="Plain-text message" wrap>{capture.text}</CodeBlock>
+        {capture.html ? <CodeBlock label="HTML source (not rendered)" wrap>{capture.html}</CodeBlock> : null}
       </div>
     </Dialog> : null}
     {storedMessage ? <Dialog title="Retained message" description="Sensitive template values are redacted. Viewing this message is audited."
