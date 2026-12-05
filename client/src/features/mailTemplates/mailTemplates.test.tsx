@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Route, Router } from "wouter";
@@ -361,5 +361,94 @@ describe("mailTemplates client feature (Package D)", () => {
     await waitFor(() => {
       expect(calls.some((c) => c.path === "mailTemplates.resetToDefault")).toBe(true);
     });
+  });
+
+  it("renders branded server preview for text-format built-in templates and caps auto-renewals at 3 across pending mutations", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const base = samplePasswordResetDetail();
+      const textDetail: MailTemplateDetailView = {
+        ...base,
+        hasPublishedOverride: false,
+        activeFormat: "text",
+        activePublished: null,
+        versions: [],
+        systemDefault: {
+          format: "text",
+          subject: "Reset your ReadyPackets password",
+          bodyHtml: "",
+          bodyText: "Reset your password using this link:\n{{link}}",
+        },
+      };
+      const ids = [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "cccccccccccccccccccccccccccccccc",
+        "dddddddddddddddddddddddddddddddd",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      ];
+      let seq = 0;
+
+      handlers.set("mailTemplates.get", () => textDetail);
+      handlers.set(
+        "mailTemplates.preview",
+        () =>
+          new Promise((resolve) => {
+            const id = ids[seq] ?? ids[ids.length - 1]!;
+            seq += 1;
+            setTimeout(() => {
+              resolve({
+                subject: "Reset your ReadyPackets password",
+                text: "Reset your password using this link:\nhttps://portal.example.test/reset?token=sample\n--\nReadyPackets",
+                previewHtml: "<p>Reset your password</p>",
+                previewId: id,
+                brandingEnabled: true,
+              });
+            }, 20);
+          }),
+      );
+
+      const mem = memoryLocation({ path: "/admin/email-templates/auth.password_reset" });
+      renderUi(
+        <Router hook={mem.hook}>
+          <Route path="/admin/email-templates/:templateKey" component={MailTemplateEditorPage} />
+        </Router>,
+      );
+
+      const iframe = await screen.findByTitle("Preview of Password reset");
+      expect(iframe).toHaveAttribute("src", `/api/mail/preview/${ids[0]}`);
+      expect(iframe).toHaveAttribute("sandbox", "");
+      expect(iframe).toHaveAttribute("referrerpolicy", "no-referrer");
+      expect(screen.getByRole("tab", { name: "Plain text" })).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          "Plain-text templates are delivered wrapped in your active ReadyPackets e-mail branding alongside the plain-text part (configure in E-mail branding).",
+        ),
+      ).toBeInTheDocument();
+
+      const previewCallCount = () => calls.filter((c) => c.path === "mailTemplates.preview").length;
+      expect(previewCallCount()).toBe(1);
+
+      // Auto-renewal #1 -> #2 -> #3 across async TanStack Query mutations (where previewMut.data goes undefined while pending)
+      for (let i = 1; i <= 3; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(45_100);
+        });
+        expect(previewCallCount()).toBe(1 + i);
+        expect(screen.getByTitle("Preview of Password reset")).toHaveAttribute(
+          "src",
+          `/api/mail/preview/${ids[i]}`,
+        );
+      }
+
+      // After 3 auto-renewals (4 total requests), further timer ticks NEVER trigger a 4th auto-renewal; TTL expires cleanly at 60 s
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_500);
+      });
+      expect(previewCallCount()).toBe(4);
+      expect(screen.getByText("Preview expired")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
