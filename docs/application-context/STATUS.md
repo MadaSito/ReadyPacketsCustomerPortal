@@ -390,13 +390,13 @@ Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 | --- | --- | --- | --- |
 | D1 | One branded layout at the single delivery point | lead | contract `b575867` |
 | D2 | Setting `jobs.mail.branding` (`shared/mailBranding.ts`) | jobs_engineer | landed (`9fd1e37`); verification pending the lead |
-| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | in progress |
-| D4 | Engine integration, fail open; preview and send-test procedures | jobs_engineer | inline image port and capture contract landed (`897e4e3`); engine, preview and send-test in progress |
+| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | landed (`fa99049`); sample script pending; verification pending the lead |
+| D4 | Engine integration, fail open; preview and send-test procedures | jobs_engineer | landed (`897e4e3` inline image port and capture contract, `72c46c5` branding, preview and test delivery); follow-up in progress; verification pending the lead |
 | D5 | SMTP and Graph inline logo; branded connection tests | integrations_engineer | in progress |
 | D6 | Admin page **E-mail branding**; template editor helper text | recovery_ops_engineer | in progress |
 | D7 | Template centre preview in the branded layout | engagement_engineer | in progress |
 | D8 | Font and brand image caching and CORS; logo startup check; preview behind a proxy | portable_ops_engineer | landed (`cdf5eed` asset headers, `b908073` packaged asset check and startup warning, `483bd8e`, `78d6fdd` preview IDs out of proxy logs); live CI pending; verification pending the lead |
-| D9 | Audit, logging, SIEM catalogue | audit_engineer | in progress |
+| D9 | Audit, logging, SIEM catalogue | audit_engineer | committed (`ae39969`); details pending the owner |
 | D10 | Security review | http_security_engineer | in progress |
 | D11 | Assurance tests | assurance_engineer | in progress |
 | D12 | Docs: ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, go-live rows `EML-*`, session log | platform_engineer | drafted from the contract |

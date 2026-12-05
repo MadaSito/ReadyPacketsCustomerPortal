@@ -616,7 +616,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 <!-- DRAFT by platform_engineer from INCREMENT_14_CONTRACT.md (b575867) and amendments A1–A5. PENDING-OWNER: recovery_ops_engineer (page labels), jobs_engineer (option names), ui_foundation_engineer (layout). -->
 
-> **Being built (increment 14).** So far only the branding setting exists. The page, the branded layout and the test message described below are planned and this section will be updated to the final labels when they land.
+> **Being built (increment 14).** The setting, the branded layout and the test message exist in code; the **E-mail branding** page is still being built, so the option labels below are working names until it lands.
 
 Every e-mail the portal sends uses the same company-branded layout: the ReadyPackets logo in a header band, the message in a white card, buttons in the accent colour, and a footer with the company name. This covers every message: sign-up and password e-mails, order and invoice notices, receipts, policy notices, automation e-mails, template tests and the connection tests on **E-mail delivery**. You do not have to edit any template, and subjects do not change.
 
@@ -636,13 +636,20 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 - **Logo delivery.**
   - **Linked** (the default): the logo is loaded from your portal's address. It keeps the message small, but some mail apps hide images until the reader allows them.
   - **Embedded**: the logo travels inside the message, so it shows without loading anything. The message is slightly larger.
-  - **None**: the company name is shown as text in the band.
+  - **None**: the wordmark "ReadyPackets™" is shown as text in the band.
   With images blocked, the band still shows its colour and the name "ReadyPackets".
 
   The logo address is the same for every recipient and carries no message or recipient identifier. Even so, when the recipient's mail app loads it, the app makes a request to your portal that reveals the reader's IP address and details of the mail app. If you do not want that, choose **Embedded** or **None**, and switch off loading Inter from the portal.
 - **Accent colour.** Used for buttons and links. The brand teal `#137568` is the default. A colour that is too light to read on white (below 4.5:1 contrast) is refused, and the page tells you as you type. **Reset to brand colour** puts the default back.
 - **Font.** **Brand** uses Inter, falling back to Helvetica or Arial; **System** uses Helvetica or Arial only. The option to load Inter from the portal lets mail apps that support web fonts show Inter. Like the linked logo, the font address is the same for everyone, but loading it makes a request to your portal that reveals the reader's IP address and mail app.
-- **Footer.** Show or hide the tagline and the link to the portal, add a support e-mail address, and add a short note of up to 300 characters on one line.
+- **Footer.** Show or hide the tagline and the link to the portal, add a support e-mail address, and add a short note of up to 300 characters on one line. The footer shows, in this order:
+  1. **Ready Packets Consulting LLC**;
+  2. the tagline "Your Business, Professionally Packeted!™", if shown;
+  3. your footer note, if set;
+  4. "Questions? Email" and the support address as a link, if set;
+  5. "Open the ReadyPackets portal", linking to the portal, if shown;
+  6. "© <year> Ready Packets Consulting LLC. All rights reserved."
+- **Portal address.** The layout uses the portal's public HTTPS address. On a test installation reached over plain `http://`, the band shows the wordmark text instead of a linked logo, no web font is loaded and there is no portal link; an embedded logo still shows.
 
 ### What mail apps do
 
@@ -650,18 +657,18 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 - **Images.** Some apps block images until the reader allows them. With **Linked**, the band still reads as ReadyPackets. Loading a linked logo or the web font is a request to your portal (see **Logo delivery** above).
 - **Dark mode.** Some apps recolour messages. The navy header holds up best in both modes.
 - **Outlook for Windows.** It draws messages with Word's engine. The layout uses tables so it still lines up.
-- **Plain text.** Every message also has a plain-text version. It gets a short signature: the company name, the tagline, your note, the support address and the portal address, as set on the page.
+- **Plain text.** Every message also has a plain-text version. After the original text it gets a blank line, a `-- ` line and a short signature: the company name, then the tagline, your note, "Questions? Email" with the support address, and the portal address, as set on the page. The plain text has no copyright line.
 
 ### Preview and test
 
 - **Preview.** The page shows a live preview of your unsaved changes, with example content for the synthetic customer Zeus Greene (`RPCUS-A1B2CJJG5`, project `Ice Queen`). You can switch between example messages, a phone or desktop width, and a dark background.
-- **Send a test to me.** Sends an example message with the saved settings to your own address. Its subject starts with `[TEST]`. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre.
+- **Send a test to me.** Sends an example message with the saved settings to your own address, with the subject `[TEST] ReadyPackets e-mail branding`. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre.
 - **Behind a proxy.** The preview is kept for a short time in the web process that made it. If you run more than one web process behind a proxy, send all requests from one admin session to the same process, do not cache previews, and keep preview addresses out of proxy logs. See [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy). The shipped installations use one web process and need nothing.
 - **E-mail templates.** The template preview now shows the branded layout too. It stays inert: no outside links, images or fonts are loaded.
 
 ### If branding fails
 
-Mail is never held back by branding. If a message cannot be branded, it is sent in the plain layout, exactly as before, and a warning `mail.branding.fallback` is logged with a reason code. The log never holds the message text, the address or your footer note.
+Mail is never held back by branding. If a message cannot be branded, it is sent in the plain layout, exactly as before, and a warning `mail.branding.fallback` is logged with a reason code. It appears in the logs only; the mail centre does not mark the message. The log never holds the message text, the address or your footer note.
 
 | Reason code | What it means |
 | --- | --- |
