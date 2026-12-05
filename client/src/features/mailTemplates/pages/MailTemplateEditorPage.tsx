@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, Plus, RotateCcw, Send, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "wouter";
+import { MailPreviewFrame } from "@/lib/mailPreview";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import {
   Badge,
@@ -16,7 +17,6 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  InertMailPreview,
   Input,
   PageHeader,
   RadioGroup,
@@ -471,9 +471,23 @@ export default function MailTemplateEditorPage() {
     },
   ];
 
-  const previewSubject = previewMut.data?.subject ?? subject;
-  const previewText = previewMut.data?.text ?? bodyText;
-  const previewHtml = format === "html" ? previewMut.data?.previewHtml : undefined;
+  const previewData = previewMut.data as
+    | {
+        subject: string;
+        text: string;
+        previewHtml?: string;
+        previewId?: string | null;
+        brandingEnabled?: boolean;
+      }
+    | undefined;
+  const previewSubject = previewData?.subject ?? subject;
+  const previewText = previewData?.text ?? bodyText;
+  const previewHtml = format === "html" ? previewData?.previewHtml : undefined;
+  const previewId = format === "html" ? (previewData?.previewId ?? null) : null;
+  const previewBrandingNote =
+    previewData?.brandingEnabled === false
+      ? "E-mail branding is currently turned off; showing unbranded message HTML."
+      : "Shown inside your active ReadyPackets e-mail branding (configure header, colours, font, and footer in E-mail branding).";
 
   return (
     <>
@@ -752,7 +766,7 @@ export default function MailTemplateEditorPage() {
                 <div>
                   <h2 className="text-lg font-semibold text-ink">Preview with sample data</h2>
                   <p className="text-sm text-muted">
-                    Rendered in an isolated sandboxed frame with no scripts, images, or outbound links.
+                    Rendered in an isolated sandboxed frame. Scripts, link targets, and network requests are disabled.
                   </p>
                 </div>
                 <Button
@@ -789,11 +803,16 @@ export default function MailTemplateEditorPage() {
                 <span className="break-words text-body">{previewSubject || "—"}</span>
               </div>
 
-              <InertMailPreview
+              <MailPreviewFrame
                 title={`Preview of ${data.name}`}
-                html={previewHtml}
+                previewId={previewId}
+                fallbackHtml={previewHtml}
                 text={previewText || "No plain-text preview yet."}
+                showHtmlTab={format === "html"}
                 height="md"
+                loading={previewMut.isPending}
+                onRefresh={handleRefreshPreview}
+                helperNote={previewBrandingNote}
               />
             </Card>
           </div>
