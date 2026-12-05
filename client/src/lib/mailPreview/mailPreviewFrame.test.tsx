@@ -263,8 +263,98 @@ describe("MailPreviewFrame", () => {
       expect(screen.getByText(HOSTED_PREVIEW_FALLBACK_NOTE)).toBeInTheDocument();
     });
     expect(container.querySelector("iframe")).toBeNull();
-    const plainRegion = screen.getByRole("region", { name: "Live e-mail branding preview, plain text" });
-    expect(plainRegion).toHaveTextContent("Ready Packets Consulting LLC");
+    expect(screen.getByRole("region", { name: "Live e-mail branding preview, plain text" })).toHaveTextContent(
+      "Ready Packets Consulting LLC",
+    );
     await expectNoAxeViolations(container);
+  });
+
+  it("exposes iframe tabIndex=0, visible tabpanel focus ring, labelled horizontal-scroll region on overflow, and persistent loading status", async () => {
+    const origRO = globalThis.ResizeObserver;
+    let resizeCb: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCb = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      function Harness() {
+        const [loading, setLoading] = useState(false);
+        const [id, setId] = useState<string | null>(null);
+        return (
+          <div>
+            <button type="button" onClick={() => setLoading(true)}>
+              start-loading
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(false);
+                setId(SAMPLE_ID_A);
+              }}
+            >
+              finish-loading
+            </button>
+            <MailPreviewFrame
+              title="Live e-mail branding preview"
+              previewId={id}
+              text="Plain fallback"
+              frameWidthPx={640}
+              loading={loading}
+              previewProfile={false}
+            />
+          </div>
+        );
+      }
+
+      const user = userEvent.setup();
+      renderUi(<Harness />);
+
+      // R2: persistent status node stays mounted and updates text "" -> "Loading preview…" -> ""
+      const statusNode = screen.getAllByRole("status")[0]!;
+      expect(statusNode).toHaveTextContent("");
+      await user.click(screen.getByRole("button", { name: "start-loading" }));
+      expect(statusNode.isConnected).toBe(true);
+      expect(statusNode).toHaveTextContent("Loading preview…");
+
+      await user.click(screen.getByRole("button", { name: "finish-loading" }));
+      expect(statusNode.isConnected).toBe(true);
+      expect(statusNode).toHaveTextContent("");
+
+      // F4: tabpanel has focus-visible ring and iframe is a keyboard tab stop (tabIndex=0)
+      const panel = screen.getByRole("tabpanel", { name: "Message preview" });
+      expect(panel.className).toContain("focus-visible:ring-2");
+      const frame = screen.getByTitle("Live e-mail branding preview");
+      expect(frame).toHaveAttribute("tabindex", "0");
+
+      // Before overflow, no horizontal scroll region is exposed
+      expect(
+        screen.queryByRole("region", { name: "Live e-mail branding preview (scrolls horizontally)" }),
+      ).not.toBeInTheDocument();
+
+      // R1: when container width (300 px) < frameWidthPx (640 px), scroll box becomes focusable labelled region
+      act(() => {
+        resizeCb?.(
+          [{ contentRect: { width: 300 } } as unknown as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      });
+
+      const scrollRegion = screen.getByRole("region", {
+        name: "Live e-mail branding preview (scrolls horizontally)",
+      });
+      expect(scrollRegion).toHaveAttribute("tabindex", "0");
+      expect(scrollRegion.className).toContain("focus-visible:ring-2");
+      expect(
+        screen.getByText("Scroll horizontally inside the preview box to inspect the full 640 px layout."),
+      ).toBeInTheDocument();
+    } finally {
+      globalThis.ResizeObserver = origRO;
+    }
   });
 });

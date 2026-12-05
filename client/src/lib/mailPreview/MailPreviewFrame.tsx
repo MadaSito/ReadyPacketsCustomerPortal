@@ -134,12 +134,18 @@ export function MailPreviewFrame({
       setNeedsHorizontalScroll(false);
       return;
     }
-    const measure = () => {
-      setNeedsHorizontalScroll(el.clientWidth > 0 && el.clientWidth < frameWidthPx);
+    const measure = (entries?: ResizeObserverEntry[]) => {
+      if (el.scrollWidth > 0 && el.clientWidth > 0) {
+        setNeedsHorizontalScroll(el.scrollWidth > el.clientWidth + 1);
+        return;
+      }
+      const entryWidth = entries?.[0]?.contentRect.width;
+      const available = entryWidth && entryWidth > 0 ? entryWidth : el.clientWidth;
+      setNeedsHorizontalScroll(available > 0 && available < frameWidthPx);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver((entries) => measure(entries));
     observer.observe(el);
     return () => observer.disconnect();
   }, [darkFraming, frameWidthPx, isExpired, isHostedPreview, src]);
@@ -211,8 +217,13 @@ export function MailPreviewFrame({
     return <InertMailPreview title={title} html={fallbackHtml} text={text} height={height} />;
   }
 
+  const isLoadingFrame = !isExpired && !src && Boolean(loading);
+
   const htmlContent = (
     <div className="flex min-w-0 flex-col gap-3">
+      <span className="sr-only" role="status" aria-live="polite">
+        {isLoadingFrame ? "Loading preview…" : ""}
+      </span>
       {helperNote ? <div className="text-sm break-words text-muted">{helperNote}</div> : null}
       {isExpired ? (
         <Callout tone="info" live="polite" title="Preview expired">
@@ -240,12 +251,17 @@ export function MailPreviewFrame({
               {`Scroll horizontally inside the preview box to inspect the full ${frameWidthPx} px layout.`}
             </p>
           ) : null}
+          {/* When the frame is wider than its container, make the scroll box keyboard-reachable (WCAG 2.1.1). */}
           <div
             ref={scrollContainerRef}
+            role={needsHorizontalScroll ? "region" : undefined}
+            tabIndex={needsHorizontalScroll ? 0 : undefined}
+            aria-label={needsHorizontalScroll ? `${title} (scrolls horizontally)` : undefined}
             data-preview-framing={darkFraming ? "dark" : "light"}
             className={cn(
               "w-full max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-card)] transition-colors",
-              darkFraming && "border border-line bg-[#0D1B2A] p-2.5",
+              needsHorizontalScroll && "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action",
+              darkFraming ? "border border-line bg-[#0D1B2A] p-2.5" : "p-1.5",
             )}
           >
             <div
@@ -253,26 +269,27 @@ export function MailPreviewFrame({
               style={frameWidthPx ? { width: `${frameWidthPx}px` } : undefined}
               className={cn(frameWidthPx ? "mx-auto shrink-0" : "w-full min-w-0")}
             >
+              {/* Sandboxed preview documents can exceed the frame height; tabIndex=0 lets keyboard users scroll (WCAG 2.1.1). */}
               <iframe
                 ref={iframeRef}
                 key={previewId}
                 title={title}
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                tabIndex={0}
                 sandbox=""
                 referrerPolicy="no-referrer"
                 src={src}
                 className={cn(
                   "block w-full rounded-[var(--radius-card)] border border-line bg-surface",
+                  darkFraming && "focus-visible:outline-[var(--color-teal-light)]",
                   HEIGHT_CLASSES[height],
                 )}
               />
             </div>
           </div>
         </div>
-      ) : loading ? (
+      ) : isLoadingFrame ? (
         <div>
-          <span className="sr-only" role="status" aria-live="polite">
-            Loading preview…
-          </span>
           <Skeleton className={cn("w-full rounded-[var(--radius-card)]", HEIGHT_CLASSES[height])} />
         </div>
       ) : (

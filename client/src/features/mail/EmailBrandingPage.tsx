@@ -87,6 +87,20 @@ const WIDTH_OPTIONS: readonly SegmentedOption<PreviewWidthOption>[] = [
   { value: "640", label: "Desktop (640 px)" },
 ];
 
+function initialPreviewWidth(): PreviewWidthOption {
+  if (typeof window === "undefined") return "640";
+  if (typeof window.innerWidth === "number" && window.innerWidth > 0) {
+    return window.innerWidth < 768 ? "360" : "640";
+  }
+  if (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 767.98px)").matches
+  ) {
+    return "360";
+  }
+  return "640";
+}
+
 const FIELD_SUMMARY_LABELS: Record<MailBrandingFieldKey, string> = {
   accentColor: "Accent colour",
   supportEmail: "Support e-mail address",
@@ -111,6 +125,7 @@ export default function EmailBrandingPage() {
   const [, navigate] = useLocation();
 
   const uid = useId().replace(/:/g, "");
+  const enabledSwitchId = `branding-enabled-${uid}`;
   const accentFieldId = `branding-accent-${uid}`;
   const colorPickerId = `branding-accent-swatch-${uid}`;
   const supportEmailFieldId = `branding-support-email-${uid}`;
@@ -121,6 +136,7 @@ export default function EmailBrandingPage() {
   const accentInputRef = useRef<HTMLInputElement | null>(null);
   const supportEmailInputRef = useRef<HTMLInputElement | null>(null);
   const footerNoteInputRef = useRef<HTMLInputElement | null>(null);
+  const discardReturnFocusRef = useRef<HTMLElement | null>(null);
   const lastContrastStateRef = useRef<"pass" | "fail" | "invalid" | null>(null);
 
   const settingsQuery = useQuery(mailTrpc.platformSettingsList.queryOptions());
@@ -144,7 +160,7 @@ export default function EmailBrandingPage() {
   const [testQueuedNotice, setTestQueuedNotice] = useState<string | null>(null);
 
   const [sample, setSample] = useState<MailBrandingSample>("button");
-  const [previewWidth, setPreviewWidth] = useState<PreviewWidthOption>("640");
+  const [previewWidth, setPreviewWidth] = useState<PreviewWidthOption>(initialPreviewWidth);
   const [darkFraming, setDarkFraming] = useState(false);
   const [previewResult, setPreviewResult] = useState<MailBrandingPreviewResult | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -447,7 +463,8 @@ export default function EmailBrandingPage() {
   };
 
   const handleConfirmDiscard = () => {
-    setDiscardDialogOpen(false);
+    discardReturnFocusRef.current =
+      typeof document !== "undefined" ? document.getElementById(enabledSwitchId) : null;
     setDraftState(null);
     setSubmittedErrors({});
     setFormBannerError(null);
@@ -738,7 +755,7 @@ export default function EmailBrandingPage() {
           </Callout>
         ) : null}
 
-        <div className="grid grid-cols-1 gap-6 min-[1360px]:grid-cols-[minmax(0,1fr)_44.25rem]">
+        <div className="grid grid-cols-1 gap-6 min-[1360px]:grid-cols-[minmax(0,1fr)_45rem]">
           <form
             noValidate
             onSubmit={(event) => void handleSave(event)}
@@ -751,6 +768,7 @@ export default function EmailBrandingPage() {
             >
               <div className="space-y-4">
                 <Switch
+                  id={enabledSwitchId}
                   label="Brand outgoing e-mails"
                   description="Wrap every customer and staff message in the ReadyPackets header, button style, and footer. Turn off only as a temporary break-glass fallback to send unstyled HTML."
                   checked={currentValues.enabled}
@@ -999,7 +1017,10 @@ export default function EmailBrandingPage() {
                     type="button"
                     variant="secondary"
                     disabled={!isDirty || saving}
-                    onClick={() => setDiscardDialogOpen(true)}
+                    onClick={() => {
+                      discardReturnFocusRef.current = null;
+                      setDiscardDialogOpen(true);
+                    }}
                   >
                     Discard changes
                   </Button>
@@ -1023,7 +1044,7 @@ export default function EmailBrandingPage() {
 
           <section
             aria-labelledby={previewHeadingId}
-            className="min-w-0 space-y-6 min-[1360px]:sticky min-[1360px]:top-20 min-[1360px]:self-start"
+            className="min-w-0 space-y-6 min-[1360px]:self-start [@media(min-width:1360px)_and_(min-height:64rem)]:sticky [@media(min-width:1360px)_and_(min-height:64rem)]:top-20 [@media(min-width:1360px)_and_(min-height:64rem)]:max-h-[calc(100vh-6rem)] [@media(min-width:1360px)_and_(min-height:64rem)]:overflow-y-auto"
           >
             <Card className="min-w-0">
               <div className="min-w-0 space-y-4">
@@ -1140,6 +1161,7 @@ export default function EmailBrandingPage() {
         confirmLabel="Discard changes"
         cancelLabel="Keep editing"
         destructive
+        returnFocusRef={discardReturnFocusRef}
         onConfirm={handleConfirmDiscard}
       />
 

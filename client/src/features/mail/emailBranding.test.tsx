@@ -576,4 +576,57 @@ describe("E-mail branding administration UI (/admin/email-branding)", () => {
     ).toBeInTheDocument();
     expect(footerNoteInput).toHaveValue("My local draft note");
   });
+
+  it("moves focus to the first form control after confirming Discard changes, starts at 360 px below 768 px, and gates sticky preview by viewport height", async () => {
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 375 });
+    try {
+      const user = userEvent.setup();
+      renderUi(<EmailBrandingPage />, {
+        path: "/admin/email-branding",
+        api: fakeAuthApi({
+          me: async () => adminSession(),
+          assuranceState: async () => totpAssurance(),
+          presentation: async () => installedPresentation(),
+        }),
+      });
+
+      // F6: on viewports < 768 px, preview starts on "Phone (360 px)", and later user selection wins
+      const phoneRadio = await screen.findByRole("radio", { name: "Phone (360 px)" });
+      const desktopRadio = screen.getByRole("radio", { name: "Desktop (640 px)" });
+      expect(phoneRadio).toBeChecked();
+      const frame = await screen.findByTitle("Live e-mail branding preview");
+      expect(frame.parentElement).toHaveStyle({ width: "360px" });
+
+      await user.click(desktopRadio);
+      expect(desktopRadio).toBeChecked();
+      expect(frame.parentElement).toHaveStyle({ width: "640px" });
+
+      // R3: preview section only sticks when both width >= 1360px and height >= 64rem, with max-h cap
+      const previewHeading = screen.getByRole("heading", { name: "Live preview" });
+      const previewSection = previewHeading.closest("section");
+      expect(previewSection?.className).toContain("[@media(min-width:1360px)_and_(min-height:64rem)]:sticky");
+      expect(previewSection?.className).toContain(
+        "[@media(min-width:1360px)_and_(min-height:64rem)]:max-h-[calc(100vh-6rem)]",
+      );
+      expect(previewSection?.className).not.toContain("min-[1360px]:sticky");
+
+      // F3: after confirming "Discard changes", focus lands on "Brand outgoing e-mails" switch, never <body>
+      const footerNoteInput = screen.getByLabelText(/^Footer note/);
+      fireEvent.change(footerNoteInput, { target: { value: "Temporary draft edit" } });
+      await user.click(screen.getByRole("button", { name: "Discard changes" }));
+      const discardDialog = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+      await user.click(within(discardDialog).getByRole("button", { name: "Discard changes" }));
+
+      await waitFor(() => {
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      });
+      expect(footerNoteInput).toHaveValue("");
+      expect(screen.getByText("Discarded unsaved e-mail branding changes.")).toBeInTheDocument();
+      const brandSwitch = screen.getByRole("switch", { name: /^Brand outgoing e-mails/ });
+      expect(document.activeElement).toBe(brandSwitch);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: prevInnerWidth });
+    }
+  });
 });
