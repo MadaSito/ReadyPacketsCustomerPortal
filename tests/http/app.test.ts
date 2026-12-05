@@ -148,7 +148,7 @@ describe("HTTP edge: authority, headers, proxy and probes", () => {
     const url = `${MAIL_PREVIEW_PATH}/${id}`;
     const frame = (token?: string, target = url) => h.http.get(target).set("Host", HOST)
       .set("Cookie", requestCookies(h.config, token));
-    await frame().expect(401);
+    const anonymous = await frame().expect(404);
     expect(read).not.toHaveBeenCalled();
     const result = await frame(TOKEN_A).expect(200);
     expect(result.text).toBe("<p>Synthetic preview.</p>");
@@ -159,6 +159,10 @@ describe("HTTP edge: authority, headers, proxy and probes", () => {
     });
     const miss = await frame(TOKEN_B).expect(404);
     expect(miss.text).toContain("Preview expired");
+    expect(anonymous.text).toBe(miss.text);
+    expect(anonymous.headers["content-security-policy"]).toBe(miss.headers["content-security-policy"]);
+    read.mockRejectedValueOnce(new DomainError("UNAUTHENTICATED", "SESSION_NOT_CURRENT", "Synthetic stale session."));
+    expect((await frame(TOKEN_A).expect(404)).text).toBe(miss.text);
     await frame(TOKEN_A, `${url}?extra=1`).expect(404).expect("X-Frame-Options", "DENY");
     h.clock.advance(60_000);
     expect((await frame(TOKEN_A).expect(404)).text).toBe(miss.text);
@@ -939,20 +943,25 @@ describe("HTTP edge: bounds, errors, static assets and rendering", () => {
     const shell = await h.http.get("/orders/example").set("Host", HOST).set("Accept", "text/html").expect(200);
     const nonce = /'nonce-([^']+)'/.exec(shell.headers["content-security-policy"] ?? "")?.[1];
     expect(shell.text).toContain(`src="/assets/app-A123b456.js" nonce="${nonce}"`);
+    const frameSource = `frame-src ${ORIGIN}${MAIL_PREVIEW_PATH}/`;
+    expect(String(shell.headers["content-security-policy"]).split("; ")).toContain(frameSource);
     expect(shell.headers["cache-control"]).toBe("no-cache");
     expect(shell.headers["x-robots-tag"]).toContain("noindex");
     await h.http.get("/orders/example").set("Host", HOST).expect(404);
     await h.http.get("/orders/example").set("Host", HOST).set("Accept", "text/html").set("Sec-Fetch-Mode", "cors").expect(404);
-    await h.http.get("/api/unknown").set("Host", HOST).set("Accept", "text/html").expect(404);
+    const missingApi = await h.http.get("/api/unknown").set("Host", HOST).set("Accept", "text/html").expect(404);
+    expect(missingApi.headers["content-security-policy"]).not.toContain("frame-src");
     await h.http.get("/API/unknown").set("Host", HOST).set("Accept", "text/html").expect(404);
     await h.http.get("/assets/unknown").set("Host", HOST).set("Accept", "text/html").expect(404);
-    await h.http.get("/assets/app-A123b456.js").set("Host", HOST).expect(200).expect("Cache-Control", "public, max-age=31536000, immutable");
+    const asset = await h.http.get("/assets/app-A123b456.js").set("Host", HOST).expect(200).expect("Cache-Control", "public, max-age=31536000, immutable");
+    expect(asset.headers["content-security-policy"]).not.toContain("frame-src");
     await h.http.get("/sw.js").set("Host", HOST).expect(200).expect("Cache-Control", "no-cache");
     await h.http.get("/robots.txt").set("Host", HOST).expect(200, "User-agent: *\nDisallow: /\n");
     const reviewedPublic = await h.http.get("/samples").set("Host", HOST).set("Accept", "text/html").expect(200);
     expect(reviewedPublic.headers["x-robots-tag"]).toBeUndefined();
     const authenticated = await h.http.get("/samples").set("Host", HOST).set("Accept", "text/html")
       .set("Cookie", requestCookies(h.config, TOKEN_A)).expect(200);
+    expect(String(authenticated.headers["content-security-policy"]).split("; ")).toContain(frameSource);
     expect(authenticated.headers["x-robots-tag"]).toContain("noindex");
     expect(authenticated.headers["cache-control"]).toBe("no-store");
   });
@@ -1003,6 +1012,7 @@ describe("HTTP edge: bounds, errors, static assets and rendering", () => {
     const anonymous = await receive("/privacy?plan=untrusted").expect(200);
     expect(anonymous.headers["content-security-policy"]).toContain("https://scripts.example.test");
     expect(anonymous.headers["content-security-policy"]).toContain("https://collect.example.test");
+    expect(String(anonymous.headers["content-security-policy"]).split("; ")).toContain(`frame-src ${ORIGIN}${MAIL_PREVIEW_PATH}/`);
     expect(anonymous.headers["content-security-policy"]).not.toMatch(/unsafe-inline|no\.example|insecure\.example|\*/);
     await receive("/terms").set("Cookie", requestCookies(h.config, TOKEN_A)).expect(200);
     await receive("/sign-in").expect(200);

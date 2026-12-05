@@ -242,3 +242,14 @@ http_security_engineer (review).
   possible".
 - D8 (portable_ops_engineer): brand asset and mail font requests are not recorded as message opens;
   negative tests show the CORS/CORP changes apply to the exact files only.
+
+**A6 (A4 SPA frame authorization):** The rendered SPA shell permits exactly one frame source:
+`frame-src <canonical origin>/api/mail/preview/`, including the trailing slash. Use the validated
+canonical HTTPS origin, or the configured development HTTP origin. Apply this equally to shells served
+before and after login and retain it on the anonymous analytics CSP path. Do not add a blanket same-origin
+frame source or change other directives. The exact preview GET requires the live capability and session,
+and returns the same inert 404 for authorization failure, a foreign ID, or an unavailable preview.
+The hosted demo uses header-carried authentication which an iframe cannot send. Do not place its token
+in a URL. Use the plain-text part returned by the preview mutation, with a note that the styled preview is
+available on the installed portal. The lead verifies the allowed path and blocked same-origin and
+cross-origin frame controls in Chromium.

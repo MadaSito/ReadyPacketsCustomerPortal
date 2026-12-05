@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, relative, resolve, sep } from "node:path";
-import express, { type Express } from "express";
+import express, { type Express, type Request, type Response } from "express";
 import { MAIL_BRAND_FONT_PATHS, MAIL_BRAND_LOGO_PATHS } from "../../shared/brand.js";
 import { getHttpState } from "./requestState.js";
 import { isNavigation } from "./edge.js";
@@ -62,6 +62,7 @@ export function assertSeparateStorage(staticDir: string, storageDir: string): vo
 export function registerStatic(
   app: Express, staticDir: string, publicPaths: ReadonlySet<string>,
   isBuiltinMailKey: (key: string) => boolean = () => false,
+  prepareShell?: (req: Request, res: Response) => Promise<void>,
 ): void {
   const root = resolve(staticDir);
   const serve = express.static(root, {
@@ -124,6 +125,7 @@ export function registerStatic(
       throw error;
     }
     const { cspNonce, session } = getHttpState(req);
+    await prepareShell?.(req, res);
     if (!session && publicPaths.has(req.path)) res.removeHeader("X-Robots-Tag");
     // The standard Vite build already anchors its own assets at the site root.
     html = html.replaceAll("__CSP_NONCE__", cspNonce);
