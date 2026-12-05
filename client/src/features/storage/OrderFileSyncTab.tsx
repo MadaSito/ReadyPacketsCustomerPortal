@@ -98,9 +98,9 @@ const OUTBOUND_BLOCKED_CODES = new Set([
 ]);
 
 const M365_OUTBOUND_BLOCKED_REASON =
-  "Sending files to Microsoft 365 is switched off in Integrations → Outbound connections (folders can still be created).";
+  "Files can't be copied to Microsoft 365 because Microsoft 365 file uploads are switched off. An administrator can turn them on in Integrations → Outbound connections. Folders can still be created.";
 const GENERIC_OUTBOUND_BLOCKED_REASON =
-  "Sending files to this storage location is switched off in Integrations → Outbound connections.";
+  "Files can't be copied because uploads to this storage are switched off in Integrations → Outbound connections.";
 
 function isMicrosoftProvider(provider: string | null | undefined, code?: string | null): boolean {
   return (
@@ -121,45 +121,59 @@ function plainCopyReason(opts: {
   canCopyNow?: boolean;
 }): string | null {
   const { code, provider, serverReason, route, state, canCopyNow } = opts;
+  const trimmed = serverReason?.trim();
+  if (trimmed) {
+    if (/egress/iu.test(trimmed) || /preset/iu.test(trimmed)) {
+      return isMicrosoftProvider(provider, code)
+        ? M365_OUTBOUND_BLOCKED_REASON
+        : GENERIC_OUTBOUND_BLOCKED_REASON;
+    }
+    if (/microsoft graph/iu.test(trimmed)) {
+      return trimmed.replace(/Microsoft Graph/giu, "Microsoft 365");
+    }
+    return trimmed;
+  }
   if (code && OUTBOUND_BLOCKED_CODES.has(code)) {
     return isMicrosoftProvider(provider, code)
       ? M365_OUTBOUND_BLOCKED_REASON
       : GENERIC_OUTBOUND_BLOCKED_REASON;
   }
   if (code === "STORAGE_FILE_SYNC_RATE_LIMITED") {
-    return "Microsoft 365 temporarily limited uploads. Select Retry in a moment.";
+    return "Microsoft 365 is limiting uploads right now. Try again in a few minutes.";
   }
   if (code === "STORAGE_FILE_SYNC_PROVIDER_UNAVAILABLE") {
-    return "Microsoft 365 was temporarily unavailable while copying this file. Select Retry in a moment.";
+    return "Microsoft 365 was temporarily unavailable. Try again in a few minutes.";
+  }
+  if (code === "STORAGE_CONNECTION_NOT_CONNECTED") {
+    return isMicrosoftProvider(provider, code)
+      ? "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now."
+      : "This storage location is not connected. Connect it under Storage connections, then select Copy now.";
   }
   if (code === "STORAGE_CONNECTION_DISABLED") {
-    return "Not copied — this storage location is switched off.";
+    return "This storage location is turned off. Turn it on under Storage connections, then select Copy now.";
+  }
+  if (code === "STORAGE_CONNECTION_UNASSIGNED") {
+    return "This storage location is no longer assigned to order files. An administrator can assign one under Storage connections.";
+  }
+  if (code === "STORAGE_DESTINATION_CHANGED") {
+    return "This storage location was changed after the file was uploaded. Select Copy now to copy it to the current location.";
   }
   if (code === "AUDIO_CONVERSION_FAILED") {
-    return "Audio conversion failed before a converted copy could be made.";
+    return "Audio conversion failed, so there is no converted file to copy.";
   }
   if (route === "order_folders" && state === "not_copied") {
-    return "Not copied — no place to copy files has been chosen (this connection only creates folders).";
+    return "Not copied: this storage connection only creates folders, and no place to copy files has been set.";
   }
   if (route === "unassigned" && state === "not_copied") {
-    return "Not copied — no storage location is set for files.";
+    return "Not copied: no storage location is set for this file.";
   }
   if (canCopyNow && state === "not_copied") {
-    return "Not copied yet — select Copy now to copy this file.";
+    return "Not copied yet. Select Copy now to send this file to its storage location.";
   }
   if (state === "waiting_conversion") {
     return "Waiting for audio conversion";
   }
-  if (!serverReason) return null;
-  if (/egress/iu.test(serverReason)) {
-    return isMicrosoftProvider(provider, code)
-      ? M365_OUTBOUND_BLOCKED_REASON
-      : GENERIC_OUTBOUND_BLOCKED_REASON;
-  }
-  if (/microsoft graph/iu.test(serverReason)) {
-    return serverReason.replace(/Microsoft Graph/giu, "Microsoft 365");
-  }
-  return serverReason;
+  return null;
 }
 
 function useOrderFileSyncPages(orderId: string, enabled: boolean) {
@@ -418,6 +432,7 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
       });
     } catch (err) {
       setRetryError(errorMessage(err));
+      await invalidateSyncQueries().catch(() => undefined);
     } finally {
       setRetryingId(null);
     }
@@ -455,6 +470,7 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
       });
     } catch (err) {
       setRetryError(errorMessage(err));
+      await invalidateSyncQueries().catch(() => undefined);
     } finally {
       setRetryingId(null);
     }

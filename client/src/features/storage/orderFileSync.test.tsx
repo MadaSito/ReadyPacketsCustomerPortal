@@ -273,12 +273,52 @@ function renderOrderSync({
                 return { result: { data: superjson.serialize(view) } };
               }
               if (route === "storage.copies.retryOrderFile") {
-                const outcome = onRetry(input as { orderPublicId: string; publicId: string });
-                return { result: { data: superjson.serialize(outcome) } };
+                try {
+                  const outcome = onRetry(input as { orderPublicId: string; publicId: string });
+                  return { result: { data: superjson.serialize(outcome) } };
+                } catch (err) {
+                  const safeMessage = err instanceof Error ? err.message : "Could not retry copy.";
+                  return {
+                    error: superjson.serialize({
+                      message: safeMessage,
+                      code: -32009,
+                      data: {
+                        code: "CONFLICT",
+                        httpStatus: 409,
+                        safe: {
+                          domainCode: "CONFLICT",
+                          reasonCode: "COPY_RETRY_UNAVAILABLE",
+                          safeMessage,
+                          requestId: "req-sync-test",
+                        },
+                      },
+                    }),
+                  };
+                }
               }
               if (route === "storage.copies.copyNow") {
-                const outcome = onCopyNow(input as CopyNowRequest);
-                return { result: { data: superjson.serialize(outcome) } };
+                try {
+                  const outcome = onCopyNow(input as CopyNowRequest);
+                  return { result: { data: superjson.serialize(outcome) } };
+                } catch (err) {
+                  const safeMessage = err instanceof Error ? err.message : "Could not start copy.";
+                  return {
+                    error: superjson.serialize({
+                      message: safeMessage,
+                      code: -32009,
+                      data: {
+                        code: "CONFLICT",
+                        httpStatus: 409,
+                        safe: {
+                          domainCode: "CONFLICT",
+                          reasonCode: "COPY_RETRY_UNAVAILABLE",
+                          safeMessage,
+                          requestId: "req-sync-test",
+                        },
+                      },
+                    }),
+                  };
+                }
               }
               if (route === "storage.orderFolders.forOrder") {
                 return { result: { data: superjson.serialize({ items: [] }) } };
@@ -527,7 +567,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
               role: null,
               state: "not_copied",
               reasonCode: null,
-              reason: "Not copied — no file destination is assigned (this connection creates folders only)",
+              reason: "Not copied: this storage connection only creates folders, and no place to copy files has been set.",
               updatedAt: fixedTime,
               attemptPublicId: null,
               canRetry: false,
@@ -544,7 +584,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
               role: null,
               state: "not_copied",
               reasonCode: null,
-              reason: "Not copied — no file destination is assigned (this connection creates folders only)",
+              reason: "Not copied: this storage connection only creates folders, and no place to copy files has been set.",
               updatedAt: fixedTime,
               attemptPublicId: null,
               canRetry: false,
@@ -561,7 +601,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     const liveTable = await screen.findByRole("table", { name: "Files on this order" });
     expect(
       within(liveTable).getAllByText(
-        "Not copied — no place to copy files has been chosen (this connection only creates folders).",
+        "Not copied: this storage connection only creates folders, and no place to copy files has been set.",
       ),
     ).toHaveLength(2);
     expect(within(liveTable).getAllByText("SharePoint · Folders only")).toHaveLength(2);
@@ -598,7 +638,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
         role: "intakeDelivery",
         state: "failed",
         reasonCode: "AUDIO_CONVERSION_FAILED",
-        reason: "Audio conversion failed before a converted copy could be transferred.",
+        reason: "Audio conversion failed, so there is no converted file to copy.",
         updatedAt: fixedTime,
         attemptPublicId: null,
         canRetry: false,
@@ -615,7 +655,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
         role: null,
         state: "not_copied",
         reasonCode: "STORAGE_CONNECTION_DISABLED",
-        reason: "Not copied — the assigned storage destination is disabled.",
+        reason: "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
         updatedAt: fixedTime,
         attemptPublicId: null,
         canRetry: false,
@@ -632,7 +672,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
         role: null,
         state: "not_copied",
         reasonCode: null,
-        reason: "Not copied — no file destination is assigned",
+        reason: "Not copied: no storage location is set for this file.",
         updatedAt: fixedTime,
         attemptPublicId: null,
         canRetry: false,
@@ -697,13 +737,17 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     expect(within(liveTable).getByText("No storage location set")).toBeInTheDocument();
     expect(within(liveTable).getAllByText("Waiting for audio conversion")).toHaveLength(2);
     expect(
-      within(liveTable).getByText("Audio conversion failed before a converted copy could be made."),
+      within(liveTable).getByText("Audio conversion failed, so there is no converted file to copy."),
     ).toBeInTheDocument();
-    expect(within(liveTable).getByText("Not copied — this storage location is switched off.")).toBeInTheDocument();
-    expect(within(liveTable).getByText("Not copied — no storage location is set for files.")).toBeInTheDocument();
     expect(
       within(liveTable).getByText(
-        "Sending files to Microsoft 365 is switched off in Integrations → Outbound connections (folders can still be created).",
+        "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(liveTable).getByText("Not copied: no storage location is set for this file.")).toBeInTheDocument();
+    expect(
+      within(liveTable).getByText(
+        "Files can't be copied to Microsoft 365 because Microsoft 365 file uploads are switched off. An administrator can turn them on in Integrations → Outbound connections. Folders can still be created.",
       ),
     ).toBeInTheDocument();
 
@@ -927,5 +971,139 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       route: "storage.copies.forOrder",
       input: expect.objectContaining({ orderPublicId: orderId, cursor: cursorPageTwo }),
     });
+  });
+
+  it("preserves all four f2e4f30 inactive-connection serverReason strings without em-dash overrides and displays plain-language 409 conflict messages in Couldn't start the copy", async () => {
+    const user = userEvent.setup();
+    renderOrderSync({
+      role: "staff",
+      onForOrder: () =>
+        defaultPage({
+          items: [],
+          totals: { total: 0, synced: 0, inProgress: 0, failed: 0 },
+        }),
+      onLiveFiles: () =>
+        defaultLiveFiles({
+          summary: {
+            totalFiles: 5,
+            copiedFiles: 0,
+            inProgressFiles: 0,
+            attentionFiles: 5,
+            foldersOnlyConnections: 0,
+          },
+          items: [
+            {
+              filePublicId: "01JD0000000000000000000081",
+              fileName: "zeus-not-connected.pdf",
+              phase: "Intake review",
+              connectionPublicId: spConnId,
+              connectionName: "Operations SharePoint Library",
+              provider: "sharepoint",
+              route: "order_files",
+              role: null,
+              state: "not_copied",
+              reasonCode: "STORAGE_CONNECTION_NOT_CONNECTED",
+              reason:
+                "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+              updatedAt: fixedTime,
+              attemptPublicId: null,
+              canRetry: false,
+              canCopyNow: false,
+            },
+            {
+              filePublicId: "01JD0000000000000000000082",
+              fileName: "zeus-disabled.pdf",
+              phase: "Intake review",
+              connectionPublicId: spConnId,
+              connectionName: "Operations SharePoint Library",
+              provider: "sharepoint",
+              route: "order_files",
+              role: null,
+              state: "not_copied",
+              reasonCode: "STORAGE_CONNECTION_DISABLED",
+              reason: "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
+              updatedAt: fixedTime,
+              attemptPublicId: null,
+              canRetry: false,
+              canCopyNow: false,
+            },
+            {
+              filePublicId: "01JD0000000000000000000083",
+              fileName: "zeus-unassigned.pdf",
+              phase: "Intake review",
+              connectionPublicId: spConnId,
+              connectionName: "Operations SharePoint Library",
+              provider: "sharepoint",
+              route: "order_files",
+              role: null,
+              state: "not_copied",
+              reasonCode: "STORAGE_CONNECTION_UNASSIGNED",
+              reason:
+                "This storage location is no longer assigned to order files. An administrator can assign one under Storage connections.",
+              updatedAt: fixedTime,
+              attemptPublicId: null,
+              canRetry: false,
+              canCopyNow: false,
+            },
+            {
+              filePublicId: "01JD0000000000000000000084",
+              fileName: "zeus-changed.pdf",
+              phase: "Intake review",
+              connectionPublicId: spConnId,
+              connectionName: "Operations SharePoint Library",
+              provider: "sharepoint",
+              route: "order_files",
+              role: null,
+              state: "not_copied",
+              reasonCode: "STORAGE_DESTINATION_CHANGED",
+              reason:
+                "This storage location was changed after the file was uploaded. Select Copy now to copy it to the current location.",
+              updatedAt: fixedTime,
+              attemptPublicId: null,
+              canRetry: false,
+              canCopyNow: true,
+            },
+          ],
+        }),
+      onCopyNow: () => {
+        throw new Error("This file was replaced by a newer version. Reload the page to copy the current version.");
+      },
+    });
+
+    const liveTable = await screen.findByRole("table", { name: "Files on this order" });
+    expect(
+      within(liveTable).getByText(
+        "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(liveTable).getByText(
+        "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(liveTable).getByText(
+        "This storage location is no longer assigned to order files. An administrator can assign one under Storage connections.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(liveTable).getByText(
+        "This storage location was changed after the file was uploaded. Select Copy now to copy it to the current location.",
+      ),
+    ).toBeInTheDocument();
+
+    const copyBtn = within(liveTable).getByRole("button", {
+      name: "Copy now: zeus-changed.pdf to Operations SharePoint Library",
+    });
+    await user.click(copyBtn);
+
+    const bannerHeading = await screen.findByText("Couldn't start the copy");
+    const alertRegion = bannerHeading.closest('[role="alert"]');
+    expect(alertRegion).not.toBeNull();
+    expect(
+      within(alertRegion as HTMLElement).getByText(
+        "This file was replaced by a newer version. Reload the page to copy the current version.",
+      ),
+    ).toBeInTheDocument();
   });
 });
