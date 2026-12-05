@@ -24,17 +24,25 @@ export type OrderFile = FilesPage["items"][number];
 export const ORDER_UPLOAD_PAGE_SIZE = 100;
 const AUTO_PAGES = 5;
 
-interface UploadedFileLike { visibility: string; deletedAt: unknown; supersededAt: unknown; category: string; contentType: string }
+interface UploadedFileLike {
+  visibility: string; deletedAt: unknown; supersededAt: unknown; category: string; contentType: string;
+  /** files_engineer (increment 15): true when staff/admin published the upload (from the upload audit event). */
+  uploadedByTeam?: boolean;
+}
 
-/** A customer's own upload in a list, as "Uploaded in this phase" shows it (current, customer-visible, not a deliverable). */
+/**
+ * A customer's own upload (current, customer-visible, not a deliverable, not published by our team). Only these
+ * are listed under the customer's steps, named in Review and counted toward a step being "Done".
+ */
 export function isCustomerUpload(file: UploadedFileLike, audio: boolean): boolean {
-  return file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt &&
+  return file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt && file.uploadedByTeam !== true &&
     file.category !== "deliverable" && file.contentType.startsWith("audio/") === audio;
 }
 
-/** A current, customer-visible file our team delivered on the order. */
+/** A current, customer-visible file from our team: a deliverable, or any file staff uploaded (never the customer's). */
 export function isTeamDelivery(file: UploadedFileLike): boolean {
-  return file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt && file.category === "deliverable";
+  return file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt &&
+    (file.category === "deliverable" || file.uploadedByTeam === true);
 }
 
 /** The customer's uploads of one kind, optionally only those made while the order had `statusKey`. */

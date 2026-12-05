@@ -243,6 +243,32 @@ describe("CustomerPhaseWizard", () => {
     expect(within(screen.getByRole("list", { name: "Files from our team" })).getByText("Team result.pdf")).toBeInTheDocument();
   });
 
+  it("inc 15: a staff upload (supporting, customer-visible) is listed under Files from our team, never as the customer's", async () => {
+    const file = (id: string, name: string, uploadedByTeam: boolean) => ({
+      publicId: id, displayName: name, statusKey: "phase_1", groupStageKey: "p1", stageKey: null, visibility: "customer_visible", deletedAt: null,
+      supersededAt: null, category: "supporting", contentType: "application/pdf", extension: "pdf", size: 10, createdAt: new Date(), uploadedByTeam,
+    });
+    handlers["orders.stages.workspace"] = () => ws({ derived: true, workflowFormat: 2, currentStageKey: "p1", stages: [stage({ key: "p1", customerLabel: "Phase 1", canNext: false, actions: { ...actions, answerQuestions: false, uploadDocuments: false } })] });
+    handlers["orders.get"] = () => ({ statusKind: "active", version: 3, transitions: [] });
+    handlers["orders.requirements.forOrder"] = () => ({ status: { key: "phase_1" }, acknowledgements: [], uploads: [] });
+    handlers["compliance.intake.listForOrder"] = () => ({ items: [], lockState: "none" });
+    handlers["files.list"] = () => ({ items: [file("s1", "Team checklist.pdf", true)], nextCursor: null, canUpload: true, uploadSlots: null,
+      audio: { enabled: false, maxMinutes: 10 }, uploadPolicy: { extensions: ["pdf"], maxBytes: 1000 }, phases: [{ key: "p1", label: "Phase 1" }] });
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    // The step is not Done: the wizard resumes on documents, whose own list is empty.
+    expect(await screen.findByRole("heading", { name: "Step 1 of 2: Upload documents" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Your uploaded documents" })).toBeNull();
+    const yours = screen.getByRole("region", { name: "Your files" });
+    expect(within(within(yours).getByRole("list", { name: "Files from our team" })).getByText("Team checklist.pdf")).toBeInTheDocument();
+    expect(within(yours).queryByRole("list", { name: /^Your files: / })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    const summary = screen.getByRole("list", { name: "What you provided" });
+    expect(within(summary).getByText("Optional, not done")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Upload documents: files" })).toBeNull();
+    expect(within(summary).queryByText("Team checklist.pdf")).toBeNull();
+  });
+
   it("inc 15: a staff deliverable shows Your files (and the Files tab link) even when the customer uploaded nothing", async () => {
     handlers["orders.stages.workspace"] = () => ws({ derived: true, workflowFormat: 1, currentStageKey: "p2", stages: [stage({ key: "p2", canNext: false, actions: { ...actions, answerQuestions: false, uploadDocuments: false } })] });
     handlers["orders.get"] = () => ({ statusKind: "active", version: 3, transitions: [] });
@@ -260,12 +286,15 @@ describe("CustomerPhaseWizard", () => {
     handlers["orders.stages.workspace"] = () => ws();
     handlers["orders.questions.customerList"] = () => ({ canAnswer: true, questions: [] });
     handlers["files.list"] = () => ({ nextCursor: null, items: [
-      { publicId: "f1", displayName: "Ice Queen brief.pdf", visibility: "customer_visible", deletedAt: null, supersededAt: null, category: "supporting", contentType: "application/pdf" },
+      { publicId: "f1", displayName: "Ice Queen brief.pdf", visibility: "customer_visible", deletedAt: null, supersededAt: null, category: "supporting", contentType: "application/pdf", uploadedByTeam: false },
+      // Published by our team: never counted or named as the customer's.
+      { publicId: "s1", displayName: "Team checklist.pdf", visibility: "customer_visible", deletedAt: null, supersededAt: null, category: "supporting", contentType: "application/pdf", uploadedByTeam: true },
     ] });
     renderUi(<CustomerPhaseWizard orderId={ORDER} />);
     expect(await screen.findByRole("heading", { name: "Step 2 of 2: Review and submit" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: "Upload documents: files" })).getByText("Ice Queen brief.pdf")).toBeInTheDocument();
     expect(screen.getByText("1 file uploaded")).toBeInTheDocument();
+    expect(screen.queryByText("Team checklist.pdf")).toBeNull();
     // Not a derived order: the phase lists are used, no second "Your files" list.
     expect(screen.queryByRole("region", { name: "Your files" })).toBeNull();
   });
