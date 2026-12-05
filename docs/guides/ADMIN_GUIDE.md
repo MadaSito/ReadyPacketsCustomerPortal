@@ -624,7 +624,7 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 
 ### Where
 
-**E-mail branding** (`/admin/email-branding`), next to **E-mail delivery** and **E-mail templates**. You need `mail.manage`. Saving asks you to verify it's you, and each change is recorded in the audit centre. Your footer note and support address are not copied into the audit log.
+**E-mail branding** (`/admin/email-branding`), next to **E-mail delivery** and **E-mail templates**. You need `mail.manage`. Saving asks you to verify it's you, and each change is recorded in the audit centre as `platform.setting.changed` for `jobs.mail.branding`. The entry says that the value changed and gives the setting's version; it does not record the old or new values or which options changed, so your footer note and support address never reach the audit log or your SIEM. To find these entries, open the audit centre and set **Area** to **E-mail branding** (it shows the last 30 days at most).
 
 ### The options
 
@@ -662,7 +662,7 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 ### Preview and test
 
 - **Preview.** The page shows a live preview of your unsaved changes, with example content for the synthetic customer Zeus Greene (`RPCUS-A1B2CJJG5`, project `Ice Queen`). You can switch between example messages, a phone or desktop width, and a dark background.
-- **Send a test to me.** Sends an example message with the saved settings to your own address, with the subject `[TEST] ReadyPackets e-mail branding`. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre.
+- **Send a test to me.** Sends an example message with the saved settings to your own address, with the subject `[TEST] ReadyPackets e-mail branding`. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre as `mail.branding.test_sent`, with no content.
 - **Behind a proxy.** The preview is kept for a short time in the web process that made it. If you run more than one web process behind a proxy, send all requests from one admin session to the same process, do not cache previews, and keep preview addresses out of proxy logs. See [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy). The shipped installations use one web process and need nothing.
 - **E-mail templates.** The template preview now shows the branded layout too. It stays inert: no outside links, images or fonts are loaded.
 
@@ -676,6 +676,8 @@ Mail is never held back by branding. If a message cannot be branded, it is sent 
 | `MAIL_BRANDING_TOO_LARGE` | The branded message would be larger than the mail size limit. |
 | `MAIL_BRANDING_LOGO_UNAVAILABLE` | The embedded logo file could not be read; the linked logo is used instead. |
 | `MAIL_BRANDING_SETTING_INVALID` | The saved branding setting could not be read. |
+
+Each warning holds only the mail ID, the correlation ID, the template key and the reason code. Separately, if the mail logo file is missing when the portal starts, the log shows `mail.branding.assets_unavailable` with `MAIL_BRANDING_LOGO_UNAVAILABLE`; mail is still sent.
 
 Check your messages after setting up branding with the go-live rows `EML-01` onward in the [go-live checklist](../operations/GO_LIVE_CHECKLIST.md#company-branded-e-mail).
 

@@ -462,7 +462,7 @@ Owner's message 46 ([contract](../engineering/INCREMENT_14_CONTRACT.md)). No mig
 - **D6 Page.** `/admin/email-branding` with a live sandboxed preview; template editor preview shows the shell.
 - **D7 Template preview.** Branded with a `data:` logo, still inert.
 - **D8 Assets.** A2: `/fonts/inter-{400,600,700}-v2026101502.woff2` are immutable with `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`; the two versioned 500×150 mail PNGs get CORP only; unversioned fonts and every other response unchanged. Not recorded as opens. Startup log line if the mail logo is missing. Landed: `cdf5eed`, `b908073` (`server/core/mailBrandAssets.ts`, `scripts/ci/assert-mail-brand-assets.sh`), `483bd8e`, `78d6fdd` (preview POST and `GET /api/mail/preview/<id>` must reach the same web process; `no-store`; preview IDs kept out of proxy logs in the Nginx and Caddy examples; [deploy/README.md](../../deploy/README.md#mail-previews-behind-a-proxy)).
-- **D9 Audit.** A5: the setting change keeps the existing settings audit (`value_changed`); no footer text or support address in audit or SIEM.
+- **D9 Audit** (`ae39969`). Setting change: `platform.setting.changed` (admin/update/`platform_setting`) with `setting_key`, `version`, `value_changed` only; no values or changed-field names (A5). Test: `mail.branding.test_sent` (job/create/mail), no attributes. Audit centre Area **E-mail branding** (`mail.branding.*` plus the setting change for `jobs.mail.branding`; last 30 days at most). SIEM forwards the same attributes. Log-only: `mail.branding.fallback` (`mailId`, `correlationId`, `template`, `reasonCode`) and `mail.branding.assets_unavailable` (`MAIL_BRANDING_LOGO_UNAVAILABLE`).
 
 ## Increment 13: default order folders
 
