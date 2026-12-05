@@ -403,7 +403,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
       await withCurrentAdminActor(principal, "mail.manage", async () => undefined);
       const now = clock.now();
       const canonicalOrigin = deps.config.canonicalOrigin;
-      const content = brandingSample(sample, canonicalOrigin);
+      const content = brandingSample(sample, canonicalOrigin, { preview: true });
       const inert = projectInertMailPreviewHtml(content.html);
       const bare = { html: inert ? wrapDeliveryHtmlDocument(inert) : inertPlainTextToDeliveryHtml(content.text), text: content.text };
       let rendered = bare;
