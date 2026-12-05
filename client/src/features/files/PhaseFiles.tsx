@@ -25,6 +25,7 @@ const disabledMessages: Record<string, string> = {
 type PhaseUploadProps = {
   orderId: string; stageKey: string; intent: UploadIntent; staff?: boolean;
   onChanged?: FileUploadPanelProps["onChanged"];
+  onUploaded?: FileUploadPanelProps["onUploaded"];
   /** Counts selected files still awaiting a definitive result; reports zero when the form unmounts. */
   onPendingChange?: FileUploadPanelProps["onPendingChange"];
   readOnly?: boolean;
@@ -34,7 +35,7 @@ export function PhaseUploadPanel({ readOnly, ...props }: PhaseUploadProps) {
   return readOnly ? <PhaseUploadedFiles orderId={props.orderId} stageKey={props.stageKey} intent={props.intent} /> : <PhaseUploadForm {...props} />;
 }
 
-function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingChange, onChanged }: PhaseUploadProps) {
+function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingChange, onUploaded, onChanged }: PhaseUploadProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const phase = useQuery(trpc.files.phasePolicy.queryOptions({ orderPublicId: orderId, stageKey, intent }, { retry: false }));
@@ -63,6 +64,7 @@ function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingCh
       phase={{ key: stageKey, intent }} disabled={!phase.data.enabled} policy={{ ...policy, maxFiles: Math.max(1, maxFiles) }}
       audio={intent === "recording" ? { enabled: true, maxMinutes: Math.ceil(maxSeconds / 60) } : null} maxSeconds={maxSeconds}
       onPendingChange={onPendingChange}
+      onUploaded={onUploaded}
       onChanged={async () => {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: trpc.files.phasePolicy.pathKey() }),

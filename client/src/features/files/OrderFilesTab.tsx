@@ -12,7 +12,7 @@ import {
   EmptyState, Field, IconButton, LoadMore, Section, Select, useToast,
 } from "@/ui";
 import { FileAudioDialog } from "./FileAudioDialog";
-import { categoryLabels, FileUploadPanel, visibilityLabels } from "./FileUploadPanel";
+import { categoryLabels, FileUploadPanel, type UploadedFileSummary, visibilityLabels } from "./FileUploadPanel";
 import { OrderArchiveAction, PhaseArchiveAction } from "./archives/ArchiveAction";
 import { PhaseUploadPanel } from "./PhaseFiles";
 import { formatBytes } from "./format";
@@ -22,6 +22,9 @@ import { audioFileExtensions } from "./recordingDevice";
 type Props = { orderId: string; area: "customer" | "console" };
 type FileAction = { file: FileRecord; kind: "remove" | "restore" | "visibility" };
 type LibraryGroup = { category: string; visibility: string; items: FileRecord[] };
+
+const ORDER_FILE_LIBRARY_LIMIT = 100;
+const MAX_AUTO_UPLOAD_PAGES = 10;
 
 const descriptions = {
   remove: "This version will stop being available to order readers. Staff may restore it until the retention window closes.",
@@ -50,20 +53,48 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const requestedSlot = params.get("slot") ?? "";
   const [slotSelection, setSlotSelection] = useState<{ search: string; key: string } | null>(null);
   const panelHeading = useRef<HTMLSpanElement>(null);
+  const librarySectionRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState<FileRecord | null>(null);
   const [uploadPhaseKey, setUploadPhaseKey] = useState("");
   const [intent, setIntent] = useState<UploadIntent>("document");
+  const [recentUploads, setRecentUploads] = useState<{ orderId: string; files: UploadedFileSummary[] } | null>(null);
+  const listInput = {
+    orderId,
+    limit: ORDER_FILE_LIBRARY_LIMIT,
+    ...(versions ? { includeVersions: true } : {}),
+    ...(consoleArea && trash ? { includeDeleted: true } : {}),
+  };
   const list = useInfiniteQuery(trpc.files.list.infiniteQueryOptions(
-    { orderId, limit: 25, includeVersions: versions, includeDeleted: consoleArea && trash },
-    { getNextPageParam: (page) => page.nextCursor,
+    listInput,
+    { getNextPageParam: (page) => page.nextCursor, retry: false,
       refetchInterval: (query) => query.state.data?.pages.some((page) => page.items.some((file) => file.conversionState === "converting")) ? 5000 : false },
   ));
   const visibility = useMutation(trpc.files.setVisibility.mutationOptions());
   const remove = useMutation(trpc.files.remove.mutationOptions());
   const restore = useMutation(trpc.files.restore.mutationOptions());
-  const rows = list.data?.pages.flatMap((page) => page.items) ?? [];
+  const loadedRows = list.data?.pages.flatMap((page) => page.items) ?? [];
   const first = list.data?.pages[0];
   const phases = first?.phases ?? [];
+  const uploadedHere = recentUploads?.orderId === orderId ? recentUploads.files : [];
+  const recentIds = new Set(uploadedHere.flatMap((item) => item.publicId ? [item.publicId] : []));
+  const loadedIds = new Set(loadedRows.map((file) => file.publicId));
+  const missingUploadedOnLoadedPages = [...recentIds].some((id) => !loadedIds.has(id));
+  const loadedPageCount = list.data?.pages.length ?? 0;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = list;
+  useEffect(() => {
+    if (missingUploadedOnLoadedPages && hasNextPage && !isFetchingNextPage && loadedPageCount > 0 && loadedPageCount < MAX_AUTO_UPLOAD_PAGES) {
+      void fetchNextPage();
+    }
+  }, [missingUploadedOnLoadedPages, hasNextPage, isFetchingNextPage, loadedPageCount, fetchNextPage]);
+  const fallbackUploadedRows = list.data && !list.isError ? uploadedHere.flatMap(({ record }) => {
+    if (!record || loadedIds.has(record.publicId)) return [];
+    if (!consoleArea && record.visibility !== "customer_visible") return [];
+    if (record.deletedAt && !(consoleArea && trash)) return [];
+    if (record.supersededAt && !versions) return [];
+    const fallbackGroupStage = record.groupStageKey ?? record.stageKey ?? first?.currentStageKey ?? null;
+    return [{ ...record, groupStageKey: fallbackGroupStage }];
+  }) : [];
+  const rows = fallbackUploadedRows.length ? [...loadedRows, ...fallbackUploadedRows] : loadedRows;
   const uploadPhase = phases.find((phase) => phase.key === (uploadPhaseKey || first?.currentStageKey)) ?? phases.at(-1);
   const groupedRows = new Map<string, Map<string, LibraryGroup>>();
   const knownPhases = new Set(phases.map(({ key }) => key));
@@ -79,7 +110,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
     phaseGroups.set(groupKey, group);
     groupedRows.set(phase, phaseGroups);
   }
-  const groups = phases.length ? [...phases, { key: "", label: "Other order files" }].flatMap((phase) => {
+  const groups = phases.length > 0 ? [...phases, { key: "", label: "Other order files" }].flatMap((phase) => {
     const items = [...(groupedRows.get(phase.key)?.entries() ?? [])].sort(([, a], [, b]) =>
       a.category.localeCompare(b.category) || a.visibility.localeCompare(b.visibility));
     return items.length ? [{ ...phase, items }] : [];
@@ -99,11 +130,42 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const replacementSlot = replacement?.slotKey && slots?.statusKey === replacement.statusKey
     ? slots?.slots.find((slot) => slot.key === replacement.slotKey) : undefined;
   const canChange = first?.canUpload === true;
+  const recentNames = new Set(uploadedHere.map((item) => item.displayName));
+  const isRecentlyUploaded = (file: FileRecord) =>
+    recentIds.size > 0 ? recentIds.has(file.publicId) : recentNames.has(file.displayName);
+
+  function handleUploaded(files: UploadedFileSummary[]) {
+    setRecentUploads({ orderId, files });
+    if (replacement) setReplacement(null);
+  }
+
+  function focusUploadedRow(target: UploadedFileSummary) {
+    const container = librarySectionRef.current;
+    if (!container) return;
+    const rowsInDom = Array.from(container.querySelectorAll<HTMLElement>("[data-file-row]"));
+    const matching = rowsInDom.filter((el) =>
+      target.publicId
+        ? el.getAttribute("data-file-row") === target.publicId
+        : el.getAttribute("data-file-name") === target.displayName,
+    );
+    const preferred = matching.find((el) => el.getClientRects().length > 0) ?? matching[0] ?? container;
+    preferred.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    preferred.focus({ preventScroll: true });
+  }
+
   const reload = async () => {
-    await Promise.all([
+    const invalidations: Promise<unknown>[] = [
       queryClient.invalidateQueries({ queryKey: trpc.files.list.pathKey() }),
       queryClient.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) }),
-    ]);
+    ];
+    const filesTrpc = trpc.files as Partial<typeof trpc.files>;
+    const ordersTrpc = trpc.orders as Partial<typeof trpc.orders>;
+    if (filesTrpc.phasePolicy?.pathKey) invalidations.push(queryClient.invalidateQueries({ queryKey: filesTrpc.phasePolicy.pathKey() }));
+    if (filesTrpc.teamFiles?.pathKey) invalidations.push(queryClient.invalidateQueries({ queryKey: filesTrpc.teamFiles.pathKey() }));
+    if (ordersTrpc.stages?.workspace?.queryKey) {
+      invalidations.push(queryClient.invalidateQueries({ queryKey: ordersTrpc.stages.workspace.queryKey({ orderId }) }));
+    }
+    await Promise.all([...invalidations, list.refetch()]);
   };
 
   async function readBlob(file: FileRecord, signal?: AbortSignal) {
@@ -142,9 +204,21 @@ export default function OrderFilesTab({ orderId, area }: Props) {
     const { file, kind } = action;
     try {
       if (kind === "visibility") {
-        await visibility.mutateAsync({ fileId: file.publicId, visibility: file.visibility === "staff_only" ? "customer_visible" : "staff_only" });
-      } else if (kind === "remove") await remove.mutateAsync({ fileId: file.publicId });
-      else await restore.mutateAsync({ fileId: file.publicId });
+        const nextVisibility = file.visibility === "staff_only" ? "customer_visible" : "staff_only";
+        await visibility.mutateAsync({ fileId: file.publicId, visibility: nextVisibility });
+        setRecentUploads((prior) => prior && prior.orderId === orderId ? {
+          orderId,
+          files: prior.files.map((item) => item.publicId === file.publicId && item.record
+            ? { ...item, record: { ...item.record, visibility: nextVisibility } }
+            : item),
+        } : prior);
+      } else if (kind === "remove") {
+        await remove.mutateAsync({ fileId: file.publicId });
+        setRecentUploads((prior) => prior && prior.orderId === orderId ? {
+          orderId,
+          files: prior.files.filter((item) => item.publicId !== file.publicId),
+        } : prior);
+      } else await restore.mutateAsync({ fileId: file.publicId });
       await reload();
       toast.show({ tone: "success", title: kind === "visibility" ? "Visibility updated" : kind === "remove" ? "Moved to trash" : "File restored" });
     } catch (error) {
@@ -160,8 +234,16 @@ export default function OrderFilesTab({ orderId, area }: Props) {
               rows={list.isPending ? undefined : items} loading={list.isPending} error={list.error} onRetry={() => { void list.refetch(); }}
               empty={<EmptyState icon={FileText} title="No files to show" description="Uploaded documents and deliverables will appear here when you have access to them." headingLevel={3} />}
               columns={[
-                { key: "name", header: "File name", primary: true, cell: (file) => <div className="min-w-0">
-                  <span className="block break-all font-medium text-ink">{file.displayName}</span>
+                { key: "name", header: "File name", primary: true, cell: (file) => <div
+                  className="min-w-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+                  tabIndex={-1}
+                  data-file-row={file.publicId}
+                  data-file-name={file.displayName}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="block break-all font-medium text-ink">{file.displayName}</span>
+                    {isRecentlyUploaded(file) ? <Badge tone="success">Just uploaded</Badge> : null}
+                  </div>
                   <span className="text-sm text-muted">{file.extension.toUpperCase()} · {formatBytes(file.size)}</span>
                   {file.conversionState ? <span className="block text-sm text-body">
                     {file.conversionState === "converting" ? "Re-encoding to WebM/Opus. Original kept." : file.conversionState === "converted" ? "Original audio. WebM/Opus copy available." :
@@ -232,44 +314,69 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                 <Select value={intent} onChange={(event) => setIntent(event.target.value as UploadIntent)} options={intentChoices} />
               </Field>
               <PhaseUploadPanel key={`${uploadPhase.key}:${intent}`} orderId={orderId} stageKey={uploadPhase.key}
-                intent={intent} staff={consoleArea} onChanged={reload} />
+                intent={intent} staff={consoleArea} onUploaded={handleUploaded} onChanged={reload} />
             </> : <p className="text-sm text-body">No phase currently accepts files.</p> :
               <FileUploadPanel key={`${slots?.statusKey ?? ""}:${chosenSlot?.key ?? ""}:${launchRecording ? "record" : "files"}`}
                 orderId={orderId} staff={consoleArea} policy={policy}
                 slot={chosenSlot && slots ? { ...chosenSlot, statusKey: slots.statusKey } : undefined}
                 phase={first.stageUploadsRequired && chosenSlot && first.currentStageKey ? { key: first.currentStageKey } : undefined}
-                audio={first.audio} launchRecording={launchRecording} onChanged={reload} />}
+                audio={first.audio} launchRecording={launchRecording} onUploaded={handleUploaded} onChanged={reload} />}
           </div>
         </Card> : first ? <Callout tone="info" title="File changes unavailable">
           Your access or the order’s current state does not allow file changes.
         </Callout> : null}
-        <Card title="File library" headingLevel={3} description="Current versions appear by default. Include previous versions to see file history."
-          actions={consoleArea && first?.canArchiveOrder ? <OrderArchiveAction orderId={orderId} /> : undefined}>
-          <div className="grid min-w-0 gap-3">
-            <div className="flex flex-wrap gap-x-6 gap-y-2">
-              <Checkbox label="Include previous versions" checked={versions} onCheckedChange={setVersions} />
-              {consoleArea ? <Checkbox label="Include trash" checked={trash} onCheckedChange={setTrash} /> : null}
+        {uploadedHere.length > 0 ? (
+          <Callout tone="success" title="Uploaded — now in File library" live="polite">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                {uploadedHere.length === 1
+                  ? `${uploadedHere[0]!.displayName} has been saved to this order.`
+                  : `${uploadedHere.length} files (${uploadedHere.map((item) => item.displayName).join(", ")}) have been saved to this order.`}
+              </span>
+              <a
+                href="#order-file-library"
+                className="font-semibold text-action underline underline-offset-2"
+                onClick={(event) => {
+                  event.preventDefault();
+                  focusUploadedRow(uploadedHere[0]!);
+                }}
+              >
+                {uploadedHere.length === 1
+                  ? `View ${uploadedHere[0]!.displayName} in File library`
+                  : "View uploaded files in File library"}
+              </a>
             </div>
-            {groups.length && !list.isError ? groups.map((group) => <div key={group.key} className="grid min-w-0 gap-2">
-              <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-                <h4 className="min-w-0 break-words text-base font-semibold text-ink">{group.label}</h4>
-                {group.key ? <PhaseArchiveAction orderId={orderId} stageKey={group.key} phaseName={group.label} /> : null}
+          </Callout>
+        ) : null}
+        <div id="order-file-library" ref={librarySectionRef} tabIndex={-1} className="min-w-0 outline-none">
+          <Card title="File library" headingLevel={3} description="Current versions appear by default. Include previous versions to see file history."
+            actions={consoleArea && first?.canArchiveOrder ? <OrderArchiveAction orderId={orderId} /> : undefined}>
+            <div className="grid min-w-0 gap-3">
+              <div className="flex flex-wrap gap-x-6 gap-y-2">
+                <Checkbox label="Include previous versions" checked={versions} onCheckedChange={setVersions} />
+                {consoleArea ? <Checkbox label="Include trash" checked={trash} onCheckedChange={setTrash} /> : null}
               </div>
-              {group.items.map(([key, section]) => <div key={key} className="grid min-w-0 gap-2 pb-2">
-                <h5 className="break-words text-sm font-medium text-body">{section.category} · {section.visibility}</h5>
-                {fileTable(section.items.sort((a, b) => a.logicalPublicId.localeCompare(b.logicalPublicId) || b.version - a.version),
-                  `${group.label}: ${section.category}, ${section.visibility}`)}
-              </div>)}
-            </div>) : fileTable(rows, "Files for this order")}
-            <LoadMore hasMore={list.hasNextPage} loading={list.isFetchingNextPage} onLoadMore={() => { void list.fetchNextPage(); }}
-              summary={rows.length ? `Showing ${rows.length} ${rows.length === 1 ? "file" : "files"}` : undefined} />
-          </div>
-        </Card>
+              {groups.length > 0 && !list.isError ? groups.map((group) => <div key={group.key} className="grid min-w-0 gap-2">
+                <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                  <h4 className="min-w-0 break-words text-base font-semibold text-ink">{group.label}</h4>
+                  {group.key ? <PhaseArchiveAction orderId={orderId} stageKey={group.key} phaseName={group.label} /> : null}
+                </div>
+                {group.items.map(([key, section]) => <div key={key} className="grid min-w-0 gap-2 pb-2">
+                  <h5 className="break-words text-sm font-medium text-body">{section.category} · {section.visibility}</h5>
+                  {fileTable([...section.items].sort((a, b) => a.logicalPublicId.localeCompare(b.logicalPublicId) || b.version - a.version),
+                    `${group.label}: ${section.category}, ${section.visibility}`)}
+                </div>)}
+              </div>) : fileTable(rows, "Files for this order")}
+              <LoadMore hasMore={list.hasNextPage} loading={list.isFetchingNextPage} onLoadMore={() => { void list.fetchNextPage(); }}
+                summary={rows.length ? `Showing ${rows.length} ${rows.length === 1 ? "file" : "files"}` : undefined} />
+            </div>
+          </Card>
+        </div>
       </div>
       <Dialog title="Upload a new version" description={replacement ? `Choose a replacement for ${replacement.displayName}. Earlier versions remain in file history.` : undefined}
         open={!!replacement} onOpenChange={(open) => { if (!open) setReplacement(null); }}>
         {replacement && policy && (!first?.stageUploadsRequired || replacement.stageKey)
-          ? <FileUploadPanel key={replacement.publicId} orderId={orderId} staff={consoleArea} policy={policy} onChanged={reload}
+          ? <FileUploadPanel key={replacement.publicId} orderId={orderId} staff={consoleArea} policy={policy} onUploaded={handleUploaded} onChanged={reload}
           audio={first?.audio} slot={replacementSlot && slots ? { ...replacementSlot, statusKey: slots.statusKey } : undefined}
           phase={replacement.stageKey ? { key: replacement.stageKey,
             intent: replacementSlot ? undefined : replacement.contentType.startsWith("audio/") ? "prerecorded_audio" : "document" } : undefined}

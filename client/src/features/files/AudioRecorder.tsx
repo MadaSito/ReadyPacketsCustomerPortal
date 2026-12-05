@@ -13,9 +13,9 @@ type State = "ready" | "permission" | "recording" | "paused" | "stopping" | "rev
 type Capture = { stream: MediaStream; recorder: MediaRecorder; context?: AudioContext; timer?: number; deadline?: number; wakeLock?: WakeLockSentinel };
 type Review = { file: File; url: string; duration: number };
 
-export function AudioRecorder({ maxSeconds, maxBytes, extensions, onChoose, deviceId = "", onUnavailable }: {
+export function AudioRecorder({ maxSeconds, maxBytes, extensions, onChoose, deviceId = "", onUnavailable, immediateUpload = true }: {
   maxSeconds: number; maxBytes: number; extensions: readonly string[]; onChoose: (file: File) => void;
-  deviceId?: string; onUnavailable?: () => void;
+  deviceId?: string; onUnavailable?: () => void; immediateUpload?: boolean;
 }) {
   const titleId = useId();
   const hintId = useId();
@@ -201,9 +201,14 @@ export function AudioRecorder({ maxSeconds, maxBytes, extensions, onChoose, devi
     window.requestAnimationFrame(() => startButton.current?.focus());
   }
 
+  const chooseLabel = immediateUpload ? "Upload this recording" : "Queue this recording";
   return <div className="grid min-w-0 gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-3 sm:p-4" role="group" aria-labelledby={titleId}>
     <p className="font-semibold text-ink" id={titleId}>Record audio</p>
-    <p className="text-sm text-body" id={hintId}>Your browser may ask for microphone access. You can listen before uploading. Until you choose Upload, the recording stays on this device.</p>
+    <p className="text-sm text-body" id={hintId}>
+      {immediateUpload
+        ? "Your browser may ask for microphone access. You can listen before uploading. Until you choose Upload this recording, the recording stays on this device."
+        : "Your browser may ask for microphone access. You can listen before uploading. Until you confirm the upload below, the recording stays on this device."}
+    </p>
     {!supported ? <p className="text-sm text-muted">Recording in an approved audio format is not supported in this browser. You can still choose an audio file.</p> : <>
       <p className="text-sm text-muted">Recording limit: {formatDuration(maxSeconds)} and {formatBytes(maxBytes)}.</p>
       <p role="status" aria-atomic="true" className="text-sm text-body">
@@ -234,7 +239,7 @@ export function AudioRecorder({ maxSeconds, maxBytes, extensions, onChoose, devi
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- This is a private, audio-only microphone preview; a transcript can be entered after selection. */}
         <audio className="w-full min-w-0" controls preload="metadata" src={review.url} aria-label="Play your local recording" />
         <div className="flex flex-wrap gap-2">
-          <Button ref={reviewButton} onClick={() => { onChoose(review.file); discard(); }}>Use this recording</Button>
+          <Button ref={reviewButton} onClick={() => { onChoose(review.file); discard(); }}>{chooseLabel}</Button>
           <Button variant="secondary" onClick={discard}>Discard recording</Button>
         </div>
       </div> : null}
