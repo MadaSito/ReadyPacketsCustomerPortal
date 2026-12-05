@@ -11,6 +11,8 @@ ci_scripts_dir=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")
 source "$ci_scripts_dir/assert-release-migrations.sh"
 # shellcheck source=scripts/ci/assert-workflow-import-edge.sh
 source "$ci_scripts_dir/assert-workflow-import-edge.sh"
+# shellcheck source=scripts/ci/assert-mail-brand-assets.sh
+source "$ci_scripts_dir/assert-mail-brand-assets.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -56,6 +58,9 @@ for asset in sw.js manifest.webmanifest offline.html; do
         offline.html) grep -q "You're offline" "$work/pwa.body" || fail 'offline document missing' ;;
     esac
 done
+
+step "packaged mail brand assets through Caddy"
+assert_mail_brand_assets "$origin" "$work"
 
 step "plain HTTP is redirected, callback paths are refused, unknown names are refused"
 expect "redirect" "$(plain -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/sign-in)" "308 https://localhost/sign-in"
