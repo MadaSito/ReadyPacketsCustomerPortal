@@ -289,8 +289,6 @@ Run on an isolated copy first, then on the portal with synthetic customers only.
 
 ## Files and audio
 
-<!-- DRAFT by platform_engineer (increment 15, rows FIL-07 to FIL-14). PENDING-OWNER: integrations_engineer (SharePoint sync tab labels). -->
-
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |
 | FIL-01 | Blocker | Purchased order → **Upload documents** step → choose the prepared synthetic PDF. | Its upload completes and appears in the phase. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
@@ -305,8 +303,8 @@ Run on an isolated copy first, then on the portal with synthetic customers only.
 | FIL-10 | Blocker | As staff, move the order to the next phase; as Zeus Greene, reopen the order page. | **Your files** still lists both files under their phase, each with **Download**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-11 | Blocker | In the audio step, record a short synthetic phrase and upload it (`FIL-04`). | It is listed under **Your recordings and audio files** with **Listen** and **Download**, and later under **Your files**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | FIL-12 | Blocker | As staff, upload a synthetic PDF to the order in the console as **Customer-visible**. | A **Not uploaded yet** warning shows until you upload; afterwards **Uploaded — now in File library** links to the row marked **Just uploaded**. It is in the console **File library** with **Download**, and for Zeus Greene in the order's files and under **Files from our team**, with **Download**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
-| FIL-13 | Optional-if-enabled | With a SharePoint destination and a phase **Document folder** set, check the test library after `FIL-07`. | The copy is inside the order's folder, in that phase's folder, not in `unphased`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
-| FIL-14 | Optional-if-enabled | Make the SharePoint connection fail on an isolated copy, upload a file, then open the order's **SharePoint sync** tab; restore the connection and retry. | The file is listed as not copied, with a reason; after the retry it is copied to the phase folder. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FIL-13 | Optional-if-enabled | With **Order files** assigned to a SharePoint connection in **Storage** (a connection ticked only under **Order folders** receives no files), check the test library after `FIL-07`. | The copy is inside the order's folder, in that phase's folder, not in `unphased`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| FIL-14 | Optional-if-enabled | After the second increment 15 pull request (the **SharePoint sync** tab changes): make the SharePoint connection fail on an isolated copy, upload a file, then open the order's **SharePoint sync** tab; restore the connection and retry. | The file is listed as not copied, with a reason; after the retry it is copied to the phase folder. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
 ## Order folders in Microsoft 365
 
