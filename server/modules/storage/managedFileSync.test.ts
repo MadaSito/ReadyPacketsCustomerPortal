@@ -17,7 +17,10 @@ import type { OrderChangeListener } from "../orders/orderService.js";
 import { createTrashRegistry, unfencedPurgeRunForTests } from "../trash/ports.js";
 import { graphDriveDefinitions } from "./adapters/graphDrive.js";
 import { FakeGraph } from "./adapters/graphDriveFake.js";
+import { GraphTransportError } from "./adapters/graphDrivePort.js";
+import { ORDER_FILE_COPY_JOB } from "./fileCopies.js";
 import { createStorageModule, type StorageModule } from "./index.js";
+import { FOLDERS_ONLY_REASON, WAITING_CONVERSION_REASON } from "./orderCopies.js";
 import { ENSURE_ORDER_FOLDERS_JOB } from "./orderFolders.js";
 import { ENSURE_ORDER_FOLDERS_BULK_JOB } from "./orderFoldersBulk.js";
 import { storageRouter } from "./router.js";
@@ -1279,5 +1282,224 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(midRows.find((r) => r.sourcePublicId === hiddenMidFlight)).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
     expect(midRows.find((r) => r.sourcePublicId === trashedMidFlight)).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
     expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+  });
+
+  it("keeps a folders-only SharePoint connection free of file uploads while surfacing per-file attention state on the sync tab (R4, R6, R7)", async () => {
+    const derivedWorkflow: FolderPlanDefinition = {
+      phases: [{ key: "p0", label: "Phase 0: New Order Payment Received" }],
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" }],
+    };
+    const { getChange } = wireWorkflow(derivedWorkflow);
+    Object.assign(h.services.orders, { stages: { async getOrderStageFileSync() { return null; } } });
+    await storage.init?.();
+
+    const foldersOnlyConn = await createEnabled("SharePoint Folders Only");
+    const tplApi = caller(admin).orderFolderTemplate;
+    const tplState = await tplApi.get();
+    await tplApi.save({
+      expectedVersion: tplState.version,
+      folders: [],
+      extraConnectionPublicIds: [foldersOnlyConn.publicId],
+      expectedExtraDestinationVersions: [{
+        connectionPublicId: foldersOnlyConn.publicId,
+        destinationVersion: tplState.connections.find((c) => c.publicId === foldersOnlyConn.publicId)!.destinationVersion,
+      }],
+    });
+
+    await testDb.db.transaction((tx) => getChange()({ kind: "created", orderId: 1, orderPublicId: orderId }, tx));
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+    expect(graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received"])).toMatchObject({ folder: true });
+
+    const docId = await addSourceFile({ displayName: "ZeusIntake.pdf", stageKey: null, statusKey: "payment_received" });
+    const noteId = await addSourceFile({ displayName: "IceQueenSpecs.pdf", stageKey: null, statusKey: "payment_received" });
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => [docId, noteId].map((id) => {
+        const f = files.get(id)!;
+        return {
+          filePublicId: id, displayName: f.displayName, contentType: f.contentType,
+          statusKey: f.statusKey, slotKey: f.slotKey, stageKey: f.stageKey,
+          conversionState: f.conversionState, sourceAvailable: true, createdAt: f.createdAt,
+        };
+      }),
+    });
+
+    await testDb.db.transaction(async (tx) => {
+      await storage.stageOrderFile(docId, tx, { orderPublicId: orderId });
+      await storage.stageOrderFile(noteId, tx, { orderPublicId: orderId });
+    });
+    await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    await h.jobs.runAll(copyJob);
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+
+    const view = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    expect(view.hasSharePoint).toBe(true);
+    expect(view.hasAssignedConnection).toBe(false);
+    expect(view.fileSummary).toEqual({
+      totalFiles: 2,
+      copiedFiles: 0,
+      inProgressFiles: 0,
+      attentionFiles: 2,
+      foldersOnlyConnections: 1,
+    });
+    expect(view.fileStates).toHaveLength(2);
+    for (const row of view.fileStates ?? []) {
+      expect(row).toMatchObject({
+        route: "order_folders",
+        connectionPublicId: foldersOnlyConn.publicId,
+        connectionName: "SharePoint Folders Only",
+        state: "not_copied",
+        reason: FOLDERS_ONLY_REASON,
+        canRetry: false,
+        canCopyNow: false,
+      });
+    }
+
+    await expect(
+      caller(admin).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: docId }),
+    ).rejects.toMatchObject({ code: "CONFLICT", cause: { reasonCode: "COPY_RETRY_UNAVAILABLE" } });
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+  });
+
+  it("surfaces plain-language egress-preset and pending-conversion reasons, partial copy counts, and audited Retry / Copy now (R4, R5, R6, R7)", async () => {
+    const derivedWorkflow: FolderPlanDefinition = {
+      phases: [{ key: "p0", label: "Phase 0: New Order Payment Received" }],
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" }],
+    };
+    const { getChange } = wireWorkflow(derivedWorkflow);
+    Object.assign(h.services.orders, { stages: { async getOrderStageFileSync() { return null; } } });
+    await storage.init?.();
+    // Match real Graph transport (`supportsRawBody = false`) so every file upload uses an upload session (`kind: "upload"`).
+    (graph as { supportsRawBody?: boolean }).supportsRawBody = false;
+
+    // Unstaged file uploaded BEFORE SharePoint order_files destination was assigned ("Copy now" candidate).
+    const preAssignedId = await addSourceFile({ displayName: "UploadedBeforeAssignment.pdf", stageKey: null, statusKey: "payment_received" });
+
+    const conn = await createEnabled("SharePoint Order Files");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [conn.publicId] });
+
+    // File 1 succeeds while upload preset is allowed.
+    const copiedId = await addSourceFile({ displayName: "SignedAgreement.pdf", stageKey: null, statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(copiedId, tx, { orderPublicId: orderId }));
+    await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+
+    // Block outbound upload hosts (simulating `microsoft_graph_upload` preset off while `microsoft_graph` API preset stays on).
+    let uploadBlocked = true;
+    graph.intercept(({ kind, method }) => {
+      if (uploadBlocked && kind === "upload" && method === "PUT") {
+        throw new GraphTransportError("EGRESS_DENIED", false);
+      }
+      return undefined;
+    });
+
+    // Folder creation over Graph API STILL succeeds while file upload is blocked (R6).
+    await testDb.db.transaction((tx) => getChange()({ kind: "created", orderId: 1, orderPublicId: orderId }, tx));
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+    expect(graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received"])).toMatchObject({ folder: true });
+
+    // File 2 fails with STORAGE_EGRESS_DENIED across retries.
+    const blockedUploadId = await addSourceFile({ displayName: "BlockedByEgress.pdf", stageKey: null, statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(blockedUploadId, tx, { orderPublicId: orderId }));
+    const blockedJobId = h.jobs.enqueued.find((j) => j.type === ORDER_FILE_COPY_JOB)!.jobId;
+    for (let i = 0; i < 6; i++) await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    await testDb.db.insert(jobRuns).values({
+      publicId: blockedJobId, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: "synthetic-egress",
+      allowRetry: false, attempt: 6, maxAttempts: 6, runAt: h.clock.now(),
+    });
+
+    const liveIds = [copiedId, blockedUploadId, preAssignedId];
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => liveIds.map((id) => {
+        const f = files.get(id)!;
+        return {
+          filePublicId: id, displayName: f.displayName, contentType: f.contentType,
+          statusKey: f.statusKey, slotKey: f.slotKey, stageKey: f.stageKey,
+          conversionState: f.conversionState, sourceAvailable: true, createdAt: f.createdAt,
+        };
+      }),
+    });
+
+    // Sync tab reports "1 of 3 copied" (1 synced, 2 attention: 1 egress failure + 1 never copied).
+    const beforeFix = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    expect(beforeFix.fileSummary).toEqual({
+      totalFiles: 3,
+      copiedFiles: 1,
+      inProgressFiles: 0,
+      attentionFiles: 2,
+      foldersOnlyConnections: 0,
+    });
+    const egressRow = beforeFix.fileStates?.find((r) => r.filePublicId === blockedUploadId);
+    expect(egressRow).toMatchObject({
+      state: "failed",
+      reasonCode: "STORAGE_EGRESS_DENIED",
+      canRetry: true,
+      canCopyNow: false,
+    });
+    expect(egressRow?.reason).toContain("Microsoft Graph upload preset");
+    expect(egressRow?.reason).toContain("folders can be created while file upload is blocked");
+
+    const notCopiedRow = beforeFix.fileStates?.find((r) => r.filePublicId === preAssignedId);
+    expect(notCopiedRow).toMatchObject({
+      state: "not_copied",
+      canRetry: false,
+      canCopyNow: true,
+    });
+    const serializedStates = JSON.stringify(beforeFix.fileStates);
+    expect(serializedStates).not.toContain("targetPath");
+    expect(serializedStates).not.toContain("storageKey");
+    expect(serializedStates).not.toContain("contoso");
+
+    await expect(
+      caller(fakePrincipal({ role: "customer" })).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: preAssignedId }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    // Re-enable upload preset: Retry the failed attempt + concurrent "Copy now" on the never-copied file.
+    h.services.jobAdmin = { canReplaceFailedOutboxJob: async () => true } as unknown as TestHarness["services"]["jobAdmin"];
+    uploadBlocked = false;
+    await expect(
+      caller(admin).copies.retryOrderFile({ orderPublicId: orderId, publicId: egressRow!.attemptPublicId! }),
+    ).resolves.toEqual({ queued: true });
+
+    const [raceA, raceB] = await Promise.allSettled([
+      caller(admin).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: preAssignedId }),
+      caller(admin).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: preAssignedId }),
+    ]);
+    expect([raceA.status, raceB.status].sort()).toEqual(["fulfilled", "rejected"]);
+
+    expect(
+      h.audit.named("order.file.copy.retry_queued").map((e) => e.resource?.publicId),
+    ).toEqual(expect.arrayContaining([blockedUploadId, preAssignedId]));
+
+    await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    const phaseDir = [...orderRoot, "Phase 0_ New Order Payment Received"];
+    expect(graph.findByPath(graph.libraryDrive, [...phaseDir, `SignedAgreement - ${copiedId}.pdf`])?.folder).toBe(false);
+    expect(graph.findByPath(graph.libraryDrive, [...phaseDir, `BlockedByEgress - ${blockedUploadId}.pdf`])?.folder).toBe(false);
+    expect(graph.findByPath(graph.libraryDrive, [...phaseDir, `UploadedBeforeAssignment - ${preAssignedId}.pdf`])?.folder).toBe(false);
+
+    const afterFix = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    expect(afterFix.fileSummary).toEqual({
+      totalFiles: 3,
+      copiedFiles: 3,
+      inProgressFiles: 0,
+      attentionFiles: 0,
+      foldersOnlyConnections: 0,
+    });
+
+    // Recording still converting surfaces "Waiting for audio conversion" and counts as in-progress, not copied.
+    const convertingAudioId = await addSourceFile({
+      displayName: "IntakeVoice (unconverted).wav", contentType: "audio/wav", extension: "wav",
+      conversionState: "converting", stageKey: null, statusKey: "payment_received",
+    });
+    liveIds.push(convertingAudioId);
+    await testDb.db.transaction((tx) => storage.stageOrderFile(convertingAudioId, tx, { orderPublicId: orderId }));
+    await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    const withConverting = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    expect(withConverting.fileSummary).toEqual({
+      totalFiles: 4,
+      copiedFiles: 3,
+      inProgressFiles: 1,
+      attentionFiles: 0,
+      foldersOnlyConnections: 0,
+    });
+    expect(withConverting.fileStates?.some((r) => r.filePublicId === convertingAudioId && r.state === "waiting_conversion" && r.reason === WAITING_CONVERSION_REASON)).toBe(true);
   });
 });

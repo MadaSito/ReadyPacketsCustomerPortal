@@ -3,18 +3,20 @@ import { Readable } from "node:stream";
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
-import { folderKindOf, resolveRouteBFileCopyPath } from "../../../shared/orderFolderPlan.js";
+import { folderKindOf, phaseOf, resolveRouteBFileCopyPath } from "../../../shared/orderFolderPlan.js";
 import type { ManagedFileSyncRole, StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { ClaimedJob, JobResult, SessionPrincipal, Tx } from "../../core/types.js";
 import { isAutomationOrigin } from "../audit/tap.js";
+import { orderFiles } from "../files/schema.js";
 import { jobRuns } from "../jobs/schema.js";
 import { orders } from "../orders/schema.js";
 import { liveOrderPredicate } from "../orders/trashGate.js";
 import { assertCurrentStorageAdmin } from "./authz.js";
 import { StorageAdapterError, type StorageAdapter } from "./contracts.js";
+import { storageCopyReason } from "./fileCopies.js";
 import { storageAssignments, storageConnections as connections, storageManagedFileCopies as copies, storageManagedOrderRoots as roots } from "./schema.js";
 import { copySegment, storagePublicId, storageTest } from "./validation.js";
 
@@ -442,6 +444,145 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       return handled;
     },
     stageFileForAutomation: stagePlannedFile,
+    async stageFileForCopyNow(filePublicId: string, orderPublicId: string, tx: Tx, correlationId?: string): Promise<{ handled: boolean; queued: number }> {
+      const anyPlanned = await planStageIntents(filePublicId, orderPublicId, tx);
+      if (!anyPlanned.handled) return { handled: false, queued: 0 };
+      const resolved = await buildResolvedTargets(filePublicId, orderPublicId, tx, { requireReady: true, createRoot: true });
+      if (!resolved.handled || !resolved.entries.length) return { handled: true, queued: 0 };
+      const lockedConns = new Map<string, Connection>();
+      for (const connId of [...new Set(resolved.entries.map((e) => e.destination.publicId))].sort()) {
+        const conn = await getConnection(connId, tx, true);
+        if (conn && enabled(conn, "phase_files")) lockedConns.set(connId, conn);
+      }
+      let queued = 0;
+      for (const { role, destination, target: itemTarget } of resolved.entries) {
+        if (itemTarget.invalidPath) continue;
+        const locked = lockedConns.get(destination.publicId);
+        if (!locked || locked.destinationVersion !== destination.destinationVersion) continue;
+        queued += await stage({ orderPublicId, sourcePublicId: filePublicId, role, destination: locked, target: itemTarget, correlationId }, tx);
+      }
+      return { handled: true, queued };
+    },
+    async inspectOrderFiles(
+      liveFiles: readonly {
+        filePublicId: string; contentType: string; statusKey: string | null;
+        slotKey: string | null; stageKey: string | null; conversionState: string | null;
+      }[],
+      orderPublicId: string,
+      existingManagedKeys: ReadonlySet<string>,
+      tx: Tx,
+    ) {
+      type TargetSummary = { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: Connection["kind"]; ready: boolean };
+      type ConversionTarget = { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: Connection["kind"] };
+      const result = new Map<string, {
+        phaseLabel: string | null;
+        handled: boolean;
+        activeTargets: TargetSummary[];
+        waitingConversionTargets: ConversionTarget[];
+        failedConversionTargets: ConversionTarget[];
+      }>();
+      if (!liveFiles.length) return result;
+      const source = await services.orders.getOrderFolderPlanSource?.({ orderPublicId }, tx) ?? null;
+      const filePhases = new Map<string, { phaseKey: string | null; phaseLabel: string | null }>();
+      const stageKeys = new Set<string>();
+      for (const file of liveFiles) {
+        const owner = source ? phaseOf(source, { stageKey: file.stageKey, statusKey: file.statusKey ?? "" }) : null;
+        const phaseKey = file.stageKey ?? owner?.key ?? null;
+        const phaseLabel = owner?.label?.slice(0, 160) ?? null;
+        filePhases.set(file.filePublicId, { phaseKey, phaseLabel });
+        if (phaseKey) stageKeys.add(phaseKey);
+      }
+      const stagePlans = new Map<string, Awaited<ReturnType<typeof services.orders.stages.getOrderStageFileSync>>>();
+      const targetConnIds = new Set<string>();
+      for (const stageKey of stageKeys) {
+        const stagePlan = await services.orders.stages.getOrderStageFileSync({ orderPublicId, stageKey }, tx);
+        stagePlans.set(stageKey, stagePlan);
+        if (stagePlan) {
+          for (const id of Object.values(stagePlan.fileSync)) {
+            if (id) targetConnIds.add(id);
+          }
+        }
+      }
+      const connRows = targetConnIds.size
+        ? await tx.select().from(connections).where(inArray(connections.publicId, [...targetConnIds]))
+        : [];
+      const connById = new Map(connRows.map((c) => [c.publicId, c]));
+      const validTarget = (id: string | null | undefined) => {
+        if (!id) return null;
+        const c = connById.get(id);
+        if (!c || (c.kind !== "sharepoint" && c.kind !== "onedrive") || c.fileSyncMode !== "phase_files") return null;
+        return c;
+      };
+      const derivativeRoles = ["conversionStaging", "intakeDelivery"] as const;
+      const needRoleIds: string[] = [];
+      for (const file of liveFiles) {
+        const { phaseKey } = filePhases.get(file.filePublicId) ?? { phaseKey: null };
+        const stagePlan = phaseKey ? (stagePlans.get(phaseKey) ?? null) : null;
+        if (!stagePlan) continue;
+        const anyConfiguredRole = (["originals", "conversionStaging", "intakeDelivery"] as const)
+          .some((role) => validTarget(stagePlan.fileSync[role]) !== null);
+        if (anyConfiguredRole) needRoleIds.push(file.filePublicId);
+      }
+      const fileRoleAttrs = new Map<string, { visibility: string; derivative: boolean }>();
+      if (needRoleIds.length) {
+        try {
+          const attrRows = await tx.select({
+            publicId: orderFiles.publicId,
+            visibility: orderFiles.visibility,
+            derivedFromPublicId: orderFiles.derivedFromPublicId,
+          }).from(orderFiles).where(and(eq(orderFiles.orderPublicId, orderPublicId), inArray(orderFiles.publicId, needRoleIds)));
+          for (const r of attrRows) {
+            fileRoleAttrs.set(r.publicId, { visibility: r.visibility, derivative: r.derivedFromPublicId !== null });
+          }
+        } catch {
+          // Test harnesses without `order_files` schema fall back below.
+        }
+        for (const id of needRoleIds) {
+          if (fileRoleAttrs.has(id)) continue;
+          const src = await services.files.getOrderFileCopySource(id, tx).catch(() => null);
+          if (src) fileRoleAttrs.set(id, { visibility: src.visibility, derivative: src.derivative });
+        }
+      }
+      for (const file of liveFiles) {
+        const { phaseKey, phaseLabel } = filePhases.get(file.filePublicId) ?? { phaseKey: null, phaseLabel: null };
+        const stagePlan = phaseKey ? (stagePlans.get(phaseKey) ?? null) : null;
+        if (!stagePlan || !needRoleIds.includes(file.filePublicId)) {
+          result.set(file.filePublicId, { phaseLabel, handled: false, activeTargets: [], waitingConversionTargets: [], failedConversionTargets: [] });
+          continue;
+        }
+        const attrs = fileRoleAttrs.get(file.filePublicId);
+        const roles = !attrs ? ([] as const) :
+          attrs.visibility === "staff_only" ? (["originals"] as const) :
+          attrs.derivative ? (["conversionStaging", "intakeDelivery"] as const) :
+          file.conversionState !== null ? (["originals"] as const) : (["originals", "intakeDelivery"] as const);
+        const activeTargets: TargetSummary[] = roles.flatMap((role) => {
+          const dest = validTarget(stagePlan.fileSync[role]);
+          if (!dest) return [];
+          return [{ role, connectionPublicId: dest.publicId, connectionName: dest.name, provider: dest.kind, ready: enabled(dest, "phase_files") }];
+        });
+        let waitingConversionTargets: ConversionTarget[] = [];
+        let failedConversionTargets: ConversionTarget[] = [];
+        if (attrs && attrs.visibility !== "staff_only" && !attrs.derivative && (file.conversionState === "converting" || file.conversionState === "failed")) {
+          const deriv = derivativeRoles.flatMap((role) => {
+            const dest = validTarget(stagePlan.fileSync[role]);
+            if (!dest) return [];
+            if (activeTargets.some((t) => t.role === role && t.connectionPublicId === dest.publicId)) return [];
+            if (existingManagedKeys.has(`${file.filePublicId}:${dest.publicId}:${role}`)) return [];
+            return [{ role, connectionPublicId: dest.publicId, connectionName: dest.name, provider: dest.kind }];
+          });
+          if (file.conversionState === "converting") waitingConversionTargets = deriv;
+          else failedConversionTargets = deriv;
+        }
+        result.set(file.filePublicId, {
+          phaseLabel,
+          handled: activeTargets.length > 0,
+          activeTargets,
+          waitingConversionTargets,
+          failedConversionTargets,
+        });
+      }
+      return result;
+    },
     async stageReceiptPdf(input: { receiptPublicId: string; orderPublicId: string }, tx: Tx) {
       const rows = await tx.select().from(connections).where(eq(connections.fileSyncMode, "receipts")).limit(2);
       const destination = rows[0];
@@ -583,8 +724,14 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         const fileIds = [...new Set(page.filter((row) => row.role !== "receipt").map((row) => row.sourcePublicId))];
         const metadata = new Map(fileIds.length ? (await services.files.listOrderFileCopyMetadata(input.orderPublicId, fileIds, tx))
           .map((file) => [file.filePublicId, file.displayName]) : []);
-        const items = page.map(({ jobState, ...row }) => ({ ...row, fileName: metadata.get(row.sourcePublicId) ?? null,
-          state: jobState === "unknown" ? "unknown" as const : row.state }));
+        const items = page.map(({ jobState, ...row }) => {
+          const state = jobState === "unknown" ? "unknown" as const : row.state;
+          const effectiveReasonCode = state === "unknown" && !row.reasonCode ? "STORAGE_FILE_SYNC_UNCERTAIN" : row.reasonCode;
+          const reason = state === "copied" || state === "queued" || state === "copying"
+            ? null
+            : storageCopyReason(effectiveReasonCode, "sharepoint");
+          return { ...row, fileName: metadata.get(row.sourcePublicId) ?? null, state, ...(reason ? { reason } : {}) };
+        });
         return { items, nextCursor: rows.length > 40 ? items.at(-1)?.publicId ?? null : null };
       });
     },

@@ -32,6 +32,71 @@ const safeFailure = new Set([...retryable, ...localCopyStopped, "STORAGE_INTEGRI
 export const safeManualCopyRetry = new Set([...retryable, "STORAGE_LOCAL_INTEGRITY_MISMATCH", "STORAGE_EGRESS_DENIED",
   "STORAGE_FOLDER_INVALID", "STORAGE_PROVIDER_LIMIT"]);
 
+export function storageCopyReason(reasonCode: string | null | undefined, provider?: string | null): string | null {
+  if (!reasonCode) return null;
+  const microsoft = provider === "sharepoint" || provider === "onedrive";
+  switch (reasonCode) {
+    case "STORAGE_EGRESS_DENIED":
+    case "STORAGE_FILE_SYNC_EGRESS_DENIED":
+      return microsoft || reasonCode === "STORAGE_FILE_SYNC_EGRESS_DENIED"
+        ? "Outbound file upload is blocked by network egress rules — enable the Microsoft Graph upload preset in Integrations → Egress (folders can be created while file upload is blocked)."
+        : "Outbound file upload is blocked by network egress rules in Integrations → Egress.";
+    case "STORAGE_ASSIGNMENT_INACTIVE":
+      return "The storage destination was unassigned, disabled, or reconfigured before this file could be copied.";
+    case "STORAGE_COPY_SOURCE_INACTIVE":
+      return "The local file was superseded, trashed, or is no longer eligible for transfer.";
+    case "STORAGE_PROVIDER_RETRY":
+      return "The storage provider was temporarily unavailable or rate-limited while uploading this file.";
+    case "STORAGE_LOCAL_READ_FAILED":
+      return "The portal could not read the local file from storage.";
+    case "STORAGE_LOCAL_INTEGRITY_MISMATCH":
+      return "The local file failed its size or SHA-256 integrity check before upload.";
+    case "STORAGE_INTEGRITY_MISMATCH":
+    case "STORAGE_FILE_SYNC_INTEGRITY_MISMATCH":
+      return "The storage provider did not confirm the uploaded file's size or checksum.";
+    case "STORAGE_PROVIDER_DENIED":
+      return "The storage provider rejected the upload — check credentials, drive permissions, or path conflicts.";
+    case "STORAGE_PROVIDER_LIMIT":
+    case "STORAGE_FILE_SYNC_TOO_LARGE":
+      return "The file exceeds the storage provider's upload size limit.";
+    case "STORAGE_COPY_UNCERTAIN":
+      return "The upload was interrupted before completion could be confirmed; check the destination folder before retrying.";
+    case "STORAGE_FOLDER_INVALID":
+    case "STORAGE_FILE_SYNC_FOLDER_INVALID":
+    case "STORAGE_FILE_SYNC_PATH_TOO_LONG":
+    case "STORAGE_FILE_SYNC_INVALID_INPUT":
+      return "The target folder or file name could not be resolved into a valid destination path.";
+    case "AUDIT_WRITE_FAILED":
+      return "The transfer stopped because its audit log record could not be written.";
+    case "STORAGE_FILE_SYNC_REMOTE_PRESENT":
+      return "A different file already exists at this SharePoint path; the portal left it untouched.";
+    case "STORAGE_FILE_SYNC_REMOTE_UNCONFIRMED":
+      return "SharePoint did not confirm whether a file already exists at this path; check the library before resyncing.";
+    case "STORAGE_FILE_SYNC_UNCERTAIN":
+    case "STORAGE_FILE_SYNC_OUTCOME_UNKNOWN":
+      return "The upload was interrupted before SharePoint confirmed completion; resync inspects the remote path before writing.";
+    case "STORAGE_FILE_SYNC_TARGET_INACTIVE":
+      return "The SharePoint destination was disabled or reconfigured before this transfer completed.";
+    case "STORAGE_FILE_SYNC_AUTH_FAILED":
+    case "STORAGE_FILE_SYNC_NOT_CONFIGURED":
+      return "SharePoint authentication failed — reconnect or test the storage connection.";
+    case "STORAGE_FILE_SYNC_DESTINATION_NOT_FOUND":
+      return "The configured SharePoint site, drive, or root folder could not be found.";
+    case "STORAGE_FILE_SYNC_DESTINATION_DENIED":
+      return "SharePoint denied write access to the target library or folder.";
+    case "STORAGE_FILE_SYNC_DESTINATION_CONFLICT":
+      return "SharePoint reported a conflict at the target path.";
+    case "STORAGE_FILE_SYNC_RATE_LIMITED":
+      return "Microsoft Graph throttled the upload; retry or resync to try again.";
+    case "STORAGE_FILE_SYNC_PROVIDER_UNAVAILABLE":
+      return "Microsoft Graph was temporarily unavailable while uploading this file.";
+    case "STORAGE_FILE_SYNC_INVALID_JOB":
+      return "The background transfer job payload was invalid.";
+    default:
+      return "The file transfer could not be completed by the storage destination.";
+  }
+}
+
 type CopyRow = typeof storageFileCopies.$inferSelect;
 type Destination = { publicId: string; destinationVersion: number };
 type Job = ClaimedJob<z.infer<typeof payload>>;
@@ -197,7 +262,10 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
   });
 
   return {
-    async stage(filePublicId: string, destinations: readonly Destination[], tx: Tx, orderPublicId?: string, correlationId?: string) {
+    async stage(
+      filePublicId: string, destinations: readonly Destination[], tx: Tx, orderPublicId?: string, correlationId?: string,
+      options?: { allowRequeueSkipped?: boolean },
+    ) {
       const now = clock.now();
       let queued = 0;
       for (const destination of destinations) {
@@ -205,13 +273,22 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         await tx.insert(storageFileCopies).values({ publicId: copyPublicId, filePublicId,
           connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion, createdAt: now, updatedAt: now })
           .onDuplicateKeyUpdate({ set: { id: sql`${storageFileCopies.id}` } });
-        const [stored] = await tx.select({ publicId: storageFileCopies.publicId }).from(storageFileCopies)
+        const [stored] = await tx.select({ id: storageFileCopies.id, publicId: storageFileCopies.publicId, state: storageFileCopies.state })
+          .from(storageFileCopies)
           .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
           .limit(1).for("update");
         if (!stored) throw new Error("STORAGE_COPY_ROW_UNAVAILABLE");
-        if (stored.publicId !== copyPublicId) continue; // Preserve any existing result and its bound generation.
-        const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId }, {
-          idempotencyKey: `${filePublicId}:${destination.publicId}`, maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
+        const isFresh = stored.publicId === copyPublicId;
+        if (!isFresh && !(options?.allowRequeueSkipped && stored.state === "skipped")) continue; // Preserve any existing result and its bound generation.
+        if (!isFresh) {
+          await tx.update(storageFileCopies).set({
+            state: "queued", attempts: 0, reasonCode: null, targetEnc: null, finishedAt: null,
+            destinationVersion: destination.destinationVersion, updatedAt: now,
+          }).where(eq(storageFileCopies.id, stored.id));
+        }
+        const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId: stored.publicId }, {
+          idempotencyKey: isFresh ? `${filePublicId}:${destination.publicId}` : `copy-now:${stored.publicId}:${now.getTime()}`,
+          maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
         }, tx);
         await recordCopyAttempt(deps, {
           phase: "queued", kind: "order_file", sourcePublicId: filePublicId, connectionPublicId: destination.publicId,

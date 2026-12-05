@@ -326,7 +326,47 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     init: orderFolders.init,
     ...createTrashCopies(deps, configuredAdapter),
     copies: createCopyLogService(deps),
-    orderCopies: createOrderCopies(deps, (publicId, tx, version) => assigned("order_files", publicId, tx, version)),
+    orderCopies: createOrderCopies(deps, (publicId, tx, version) => assigned("order_files", publicId, tx, version), {
+      async readFoldersOnlyDestinations(tx) {
+        let template: Awaited<ReturnType<typeof currentOrderFolderTemplate>>;
+        try {
+          template = await currentOrderFolderTemplate(tx);
+        } catch {
+          return [];
+        }
+        if (!template?.extraDestinations.length) return [];
+        const approvals = new Map(template.extraDestinations.map((x) => [x.connectionPublicId, x.destinationVersion]));
+        const rows = await tx.select({ connection: storageConnections, receiptConflict: receiptDriveConflict() })
+          .from(storageConnections)
+          .where(and(
+            eq(storageConnections.enabled, true),
+            inArray(storageConnections.kind, ["sharepoint", "onedrive"]),
+            inArray(storageConnections.publicId, [...approvals.keys()]),
+          ))
+          .orderBy(asc(storageConnections.publicId));
+        return rows
+          .filter(({ connection, receiptConflict }) =>
+            isMicrosoft(connection) &&
+            approvals.get(connection.publicId) === connection.destinationVersion &&
+            activeForPurpose(connection, "order_files", receiptConflict))
+          .map(({ connection }) => ({ publicId: connection.publicId, name: connection.name, provider: connection.kind }));
+      },
+      inspectOrderFiles: (liveFiles, orderPublicId, existingManagedKeys, tx) =>
+        fileSync.inspectOrderFiles(liveFiles, orderPublicId, existingManagedKeys, tx),
+      async stageCopyNow(filePublicId, orderPublicId, tx, correlationId) {
+        const managed = await fileSync.stageFileForCopyNow(filePublicId, orderPublicId, tx, correlationId);
+        if (managed.handled) return managed.queued;
+        const [assignment] = await tx.select().from(storageAssignments).where(eq(storageAssignments.purpose, "order_files")).for("update");
+        if (!assignment?.connectionPublicIds.length) return 0;
+        const destinations: Row[] = [];
+        for (const connId of [...new Set(assignment.connectionPublicIds)].sort()) {
+          const row = await find(connId, tx, true).catch(() => null);
+          if (row && activeForPurpose(row, "order_files")) destinations.push(row);
+        }
+        if (!destinations.length) return 0;
+        return copies.stage(filePublicId, destinations, tx, orderPublicId, correlationId, { allowRequeueSkipped: true });
+      },
+    }),
     fileSync,
     orderFolders: { ...orderFolders, ...createBulkOrderFolders(deps, orderFolders.stageForBulk) },
     orderFolderTemplate,
