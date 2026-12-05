@@ -3,23 +3,32 @@ import type { ModuleDeps } from "../../container.js";
 import { conflict, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { DbOrTx, OutboundMail, SessionPrincipal, Tx } from "../../core/types.js";
+import { loadMailPreviewLogo, readDeliveryMailBranding } from "../jobs/mailBranding.js";
 import type { MailTemplateStore, PublishedMailTemplate } from "../jobs/mailPorts.js";
+import { storeMailPreview } from "../jobs/mailPreviewStore.js";
 import { assertLiveMailAdminInTx, runMailTemplatesTx } from "./actorAuth.js";
+import { MailBrandingRenderError, renderBrandedMail } from "./brandLayout.js";
 import {
   computeMailTemplateContentHash,
+  DELIVERY_HTML_PREFIX,
+  DELIVERY_HTML_SUFFIX,
   extractTextPlaceholders,
+  inertPlainTextToDeliveryHtml,
   MAX_SUBJECT_LENGTH,
   MAX_TEMPLATE_VARS,
   parseAllowedTemplateUrl,
+  parseDeliveryBodyAst,
   plainTextToDeliveryHtml,
   projectInertMailPreviewHtml,
   renderMailTemplateVersion,
   sanitizeTemplateHtmlOnSave,
   substitutePlainText,
+  unwrapDeliveryHtmlDocument,
   validateSubjectTemplate,
   validateTextBodyTemplate,
   VAR_NAME_RE,
   wrapDeliveryHtmlDocument,
+  type MailAstNode,
 } from "./sanitizer.js";
 import {
   mailTemplates,
@@ -104,8 +113,12 @@ export interface MailTemplateDetailView extends MailTemplateSummaryView {
 export interface MailTemplatePreviewResult {
   subject: string;
   text: string;
-  /** Preview-only projected HTML stripped of links, images, and network/navigation attributes. */
+  /** Structure-only inert HTML fragment stripped of links, images, and network/navigation attributes. */
   previewHtml: string;
+  /** Session-bound 32-char base64url token served at `GET /api/mail/preview/<previewId>`. */
+  previewId: string;
+  /** True when the stored preview document includes the company-branded shell. */
+  brandingEnabled: boolean;
 }
 
 export interface AutomationTemplateOptionView {
@@ -1154,50 +1167,101 @@ export function createMailTemplatesService(deps: ModuleDeps) {
         sampleVars?: Readonly<Record<string, string>>;
       },
     ): Promise<MailTemplatePreviewResult> {
-      const normalizedVars = normalizeDeclaredVarsInput(input.declaredVars);
-      const prepared = prepareSanitizedContent({
-        format: input.format,
-        subject: input.subject,
-        bodyHtml: input.bodyHtml,
-        bodyText: input.bodyText,
-        deriveTextFromHtml: input.deriveTextFromHtml,
-        declaredVars: normalizedVars,
-      });
+      const { actor, rendered } = await runMailTemplatesTx(
+        deps,
+        principal,
+        { type: "mail_template" },
+        async (tx) => {
+          const liveActor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+          const normalizedVars = normalizeDeclaredVarsInput(input.declaredVars);
+          const prepared = prepareSanitizedContent({
+            format: input.format,
+            subject: input.subject,
+            bodyHtml: input.bodyHtml,
+            bodyText: input.bodyText,
+            deriveTextFromHtml: input.deriveTextFromHtml,
+            declaredVars: normalizedVars,
+          });
 
-      return runMailTemplatesTx(deps, principal, { type: "mail_template" }, async (tx) => {
-        await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+          const varsObj: Record<string, string> = {};
+          for (const spec of normalizedVars) {
+            const override = input.sampleVars?.[spec.name];
+            varsObj[spec.name] = override !== undefined && override !== "" ? override : spec.sampleValue;
+          }
 
-        const varsObj: Record<string, string> = {};
-        for (const spec of normalizedVars) {
-          const override = input.sampleVars?.[spec.name];
-          varsObj[spec.name] = override !== undefined && override !== "" ? override : spec.sampleValue;
+          // Ensure sample link variables fallback to a safe canonical URL if the user typed a non-URL sample
+          const hrefVars = prepared.format === "html" ? sanitizeTemplateHtmlOnSave(
+            prepared.bodyHtml ?? "",
+            new Set(normalizedVars.map((v) => v.name)),
+          ).hrefVars : [];
+          const lockedOrigin = getShippedSecurityMailOrigin(input.templateKey ?? "", deps.config.canonicalOrigin);
+          ensureMailSamples(varsObj, hrefVars, deps.config.canonicalOrigin, lockedOrigin);
+
+          const templateRendered = renderMailTemplateVersion({
+            format: prepared.format,
+            subjectTemplate: prepared.subject,
+            bodyHtmlTemplate: prepared.bodyHtml,
+            bodyTextTemplate: prepared.bodyText,
+            declaredVars: normalizedVars.map((v) => v.name),
+            vars: varsObj,
+            canonicalOrigin: deps.config.canonicalOrigin,
+            lockedOrigin,
+          });
+
+          return { actor: liveActor, rendered: templateRendered };
+        },
+      );
+
+      const now = deps.clock.now();
+      const inertBody = rendered.previewHtml ?? projectInertMailPreviewHtml(rendered.html);
+      const bareDocumentHtml = inertBody
+        ? wrapDeliveryHtmlDocument(inertBody)
+        : inertPlainTextToDeliveryHtml(rendered.text);
+
+      const templateLabel = input.templateKey ?? "mail_templates.preview";
+      const branding = await readDeliveryMailBranding(deps, { template: templateLabel });
+      let frameDocumentHtml = bareDocumentHtml;
+      let previewText = rendered.text;
+      let brandingEnabled = false;
+
+      if (branding?.enabled) {
+        try {
+          const branded = renderBrandedMail({
+            mode: "preview",
+            subject: rendered.subject,
+            html: rendered.html,
+            text: rendered.text,
+            branding,
+            canonicalOrigin: deps.config.canonicalOrigin,
+            logo: loadMailPreviewLogo(branding),
+            year: now.getUTCFullYear(),
+          });
+          frameDocumentHtml = branded.html;
+          previewText = branded.text;
+          brandingEnabled = true;
+        } catch (error) {
+          deps.logger.warn("mail.branding.fallback", {
+            template: templateLabel,
+            reasonCode:
+              error instanceof MailBrandingRenderError
+                ? error.reasonCode
+                : "MAIL_BRANDING_RENDER_FAILED",
+          });
         }
+      }
 
-        // Ensure sample link variables fallback to a safe canonical URL if the user typed a non-URL sample
-        const hrefVars = prepared.format === "html" ? sanitizeTemplateHtmlOnSave(
-          prepared.bodyHtml ?? "",
-          new Set(normalizedVars.map((v) => v.name)),
-        ).hrefVars : [];
-        const lockedOrigin = getShippedSecurityMailOrigin(input.templateKey ?? "", deps.config.canonicalOrigin);
-        ensureMailSamples(varsObj, hrefVars, deps.config.canonicalOrigin, lockedOrigin);
+      const previewId = storeMailPreview(
+        { userId: actor.userId, sessionId: principal.sessionId, now },
+        frameDocumentHtml,
+      );
 
-        const rendered = renderMailTemplateVersion({
-          format: prepared.format,
-          subjectTemplate: prepared.subject,
-          bodyHtmlTemplate: prepared.bodyHtml,
-          bodyTextTemplate: prepared.bodyText,
-          declaredVars: normalizedVars.map((v) => v.name),
-          vars: varsObj,
-          canonicalOrigin: deps.config.canonicalOrigin,
-          lockedOrigin,
-        });
-
-        return {
-          subject: rendered.subject,
-          text: rendered.text,
-          previewHtml: rendered.previewHtml ?? projectInertMailPreviewHtml(rendered.html),
-        };
-      });
+      return {
+        subject: rendered.subject,
+        text: previewText,
+        previewHtml: inertBody,
+        previewId,
+        brandingEnabled,
+      };
     },
 
     async sendTestToMe(
@@ -1323,11 +1387,17 @@ export function createMailTemplatesService(deps: ModuleDeps) {
   };
 }
 
-// Re-export helpers used in tests and automation action
+// Re-export helpers used in tests, branding layout, and automation action
 export {
+  DELIVERY_HTML_PREFIX,
+  DELIVERY_HTML_SUFFIX,
   extractTextPlaceholders,
+  inertPlainTextToDeliveryHtml,
+  parseDeliveryBodyAst,
   plainTextToDeliveryHtml,
   projectInertMailPreviewHtml,
   substitutePlainText,
+  unwrapDeliveryHtmlDocument,
   wrapDeliveryHtmlDocument,
+  type MailAstNode,
 };
