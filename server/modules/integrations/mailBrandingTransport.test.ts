@@ -39,7 +39,9 @@ import {
   GRAPH_SENDMAIL_MAX_JSON_BYTES,
   MAIL_EMBEDDED_LOGO_SRC,
   MAX_TRANSPORT_HTML_CHARS,
+  MAX_TRANSPORT_HTML_UTF8_BYTES,
   MAX_TRANSPORT_TEXT_CHARS,
+  SERVER_OWNED_HTML_APPENDIX_ALLOWANCE,
   validateOutboundMailParts,
 } from "./mailBrandingTransport.js";
 import {
@@ -1366,7 +1368,10 @@ describe("increment 14 D5 — SMTP & Microsoft Graph inline brand images, size c
       }),
     ).toEqual({ outcome: "accepted", safeDetail: "graph_accepted" });
 
-    // Case C: Payloads exceeding the explicit transport + appendix cap still fail closed
+    // Case C: Payloads exceeding the explicit transport + appendix cap (including multi-byte UTF-8 HTML within char limit) fail closed
+    expect(MAX_TRANSPORT_HTML_UTF8_BYTES).toBe(
+      MAX_RENDERED_HTML_BYTES + SERVER_OWNED_HTML_APPENDIX_ALLOWANCE,
+    );
     expect(
       validateOutboundMailParts({
         text: "T".repeat(MAX_TRANSPORT_TEXT_CHARS + 1),
@@ -1379,5 +1384,32 @@ describe("increment 14 D5 — SMTP & Microsoft Graph inline brand images, size c
         html: `<p>${"H".repeat(MAX_TRANSPORT_HTML_CHARS)}</p>`,
       }),
     ).toEqual({ ok: false, reason: "message_too_large" });
+    const multiByteHtmlOverByteCap = `<p>${"\u20ac".repeat(200_000)}</p>`;
+    expect(multiByteHtmlOverByteCap.length).toBeLessThan(MAX_TRANSPORT_HTML_CHARS);
+    expect(Buffer.byteLength(multiByteHtmlOverByteCap, "utf8")).toBeGreaterThan(
+      MAX_TRANSPORT_HTML_UTF8_BYTES,
+    );
+    expect(
+      validateOutboundMailParts({
+        text: "Body",
+        html: multiByteHtmlOverByteCap,
+      }),
+    ).toEqual({ ok: false, reason: "message_too_large" });
+
+    // Case D: Unicode casefold-expanding characters (`\u0130` -> 2 code units under `.toLowerCase()`) in `<title>` never shift raw-text close-tag offsets
+    const unicodeTitlePrefix = "\u0130".repeat(64);
+    expect(
+      validateOutboundMailParts({
+        text: "Body",
+        html: `<!doctype html><html><head><title>${unicodeTitlePrefix}</title><style>body{background:url('${MAIL_EMBEDDED_LOGO_SRC}')}</style></head><body><p>Body</p></body></html>`,
+      }),
+    ).toEqual({ ok: false, reason: "invalid_cid_reference" });
+    expect(
+      validateOutboundMailParts({
+        text: "Body",
+        html: `<!doctype html><html><head><TITLE>${unicodeTitlePrefix}</TITLE></head><body><img src="${MAIL_EMBEDDED_LOGO_SRC}" alt="ReadyPackets"><p>Body</p></body></html>`,
+        inlineImages: [makeInlineLogo()],
+      }).ok,
+    ).toBe(true);
   });
 });

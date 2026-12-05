@@ -36,16 +36,16 @@ export const GRAPH_SENDMAIL_MAX_JSON_BYTES = 4_000_000;
 export const MAIL_EMBEDDED_LOGO_SRC = `cid:${MAIL_LOGO_CID}`;
 
 /**
- * Explicit transport headrooms above template-renderer caps (`MAX_TEXT_BODY_LENGTH = 65_536`,
- * `MAX_RENDERED_HTML_BYTES = 512 KiB`) so pre-brand / fallback messages carrying bounded
+ * Explicit transport headrooms above template-renderer caps (`MAX_TEXT_BODY_LENGTH = 65_536` chars,
+ * `MAX_RENDERED_HTML_BYTES = 512 KiB` UTF-8 bytes) so pre-brand / fallback messages carrying bounded
  * server-owned appendices (`prependOrderContext` and `MailEngine.#customerReceiptLink` in
  * `jobs/mail.ts`) remain deliverable when branding is disabled or falls open.
  */
 export const SERVER_OWNED_TEXT_APPENDIX_ALLOWANCE = 8_192;
 export const SERVER_OWNED_HTML_APPENDIX_ALLOWANCE = 16_384;
 export const MAX_TRANSPORT_TEXT_CHARS = MAX_TEXT_BODY_LENGTH + SERVER_OWNED_TEXT_APPENDIX_ALLOWANCE;
-export const MAX_TRANSPORT_HTML_CHARS = MAX_RENDERED_HTML_BYTES + SERVER_OWNED_HTML_APPENDIX_ALLOWANCE;
-export const MAX_TRANSPORT_HTML_UTF8_BYTES = MAX_TRANSPORT_HTML_CHARS * 3;
+export const MAX_TRANSPORT_HTML_UTF8_BYTES = MAX_RENDERED_HTML_BYTES + SERVER_OWNED_HTML_APPENDIX_ALLOWANCE;
+export const MAX_TRANSPORT_HTML_CHARS = MAX_TRANSPORT_HTML_UTF8_BYTES;
 
 const TEXT_UTF8_MAX_BYTES = MAX_TRANSPORT_TEXT_CHARS * 4;
 const MAX_COMBINED_BINARY_ATTACHMENT_BYTES = RECEIPT_PDF_MAX_BYTES + MAX_MAIL_INLINE_IMAGE_BYTES;
@@ -358,27 +358,40 @@ function metaRefreshContainsCidUrl(rawValue: string): boolean {
 }
 
 function findRawTextCloseTag(html: string, fromIndex: number, tagName: "title" | "style"): number {
-  const needle = `</${tagName}`;
-  const lower = html.toLowerCase();
   let searchFrom = fromIndex;
-  while (searchFrom < lower.length) {
-    const idx = lower.indexOf(needle, searchFrom);
+  while (searchFrom < html.length) {
+    const idx = html.indexOf("</", searchFrom);
     if (idx === -1) return -1;
-    const after = idx + needle.length;
-    const nextCode = after < lower.length ? lower.charCodeAt(after) : 0;
-    if (isHtmlWhitespace(nextCode) || nextCode === 0x3e /* > */ || nextCode === 0x2f /* / */) {
-      return idx;
+    const nameStart = idx + 2;
+    const after = nameStart + tagName.length;
+    if (after > html.length) return -1;
+    let matched = true;
+    for (let k = 0; k < tagName.length; k += 1) {
+      const ch = html.charCodeAt(nameStart + k);
+      const folded = ch >= 0x41 && ch <= 0x5a ? ch + 0x20 : ch;
+      if (folded !== tagName.charCodeAt(k)) {
+        matched = false;
+        break;
+      }
     }
-    searchFrom = after;
+    if (matched) {
+      const nextCode = after < html.length ? html.charCodeAt(after) : 0;
+      if (isHtmlWhitespace(nextCode) || nextCode === 0x3e /* > */ || nextCode === 0x2f /* / */) {
+        return idx;
+      }
+    }
+    searchFrom = nameStart;
   }
   return -1;
 }
 
 /**
- * Inspects parsed HTML URL-bearing attributes, `srcset`, `<meta>` refresh directives, and CSS `url(...)` tokens
- * (never plain text nodes, `<title>` text, or path/query substrings of `https:` / `mailto:` URLs).
- * Accepts `cid:` if and only if it appears as a single `<img src="cid:logo@brand.readypackets">` attribute
- * outside conditional comments.
+ * Canonical-output transport guard scoped to trusted server-generated mail HTML (`sanitizer.ts`
+ * and `brandLayout.ts` — not a general untrusted-HTML sanitizer or browser-equivalent parser).
+ * Inspects URL-bearing HTML attributes, `srcset`, `<meta>` refresh directives, and CSS `url(...)`
+ * tokens while ignoring plain text nodes, `<title>` text, and path/query substrings of `https:` /
+ * `mailto:` URLs. Accepts `cid:` if and only if it appears as a single
+ * `<img src="cid:logo@brand.readypackets">` attribute outside conditional comments.
  */
 function inspectHtmlCidState(
   html: string,
@@ -585,12 +598,17 @@ export function validateOutboundMailParts(input: {
     return { ok: false, reason: "invalid_body" };
   }
 
+  if (
+    input.text.length > MAX_TRANSPORT_TEXT_CHARS ||
+    input.html.length > MAX_TRANSPORT_HTML_CHARS
+  ) {
+    return { ok: false, reason: "message_too_large" };
+  }
+
   const textBytes = Buffer.byteLength(input.text, "utf8");
   const htmlBytes = Buffer.byteLength(input.html, "utf8");
   if (
-    input.text.length > MAX_TRANSPORT_TEXT_CHARS ||
     textBytes > TEXT_UTF8_MAX_BYTES ||
-    input.html.length > MAX_TRANSPORT_HTML_CHARS ||
     htmlBytes > MAX_TRANSPORT_HTML_UTF8_BYTES
   ) {
     return { ok: false, reason: "message_too_large" };
