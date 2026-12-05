@@ -388,17 +388,17 @@ Owner's message 49 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| F1 | Word files over about 32 KB refused (DOCX check read past the 32,768-byte storage limit) | files_engineer | landed (`aa7730e`); 85 tests passed in five files (peer-reported); verification pending the lead |
-| F2 | Customer steps, Review and **Your files** list uploads across phases | orders_engineer, recovery_ops_engineer | landed (`0efde75`, `112f850`, `dab768f`); 21 + 51 tests passed (peer-reported); verification pending the lead |
-| F3 | Upload starts on choosing files; refused and unconfirmed files not counted as pending | recovery_ops_engineer | landed (`94d68b0`); 34 + 53 tests passed (peer-reported); verification pending the lead |
-| F4 | Staff uploads in the console File library and the customer's order files, with Download | recovery_ops_engineer | landed (`94d68b0`); verification pending the lead |
-| F5 | SharePoint copies routed to the phase folder from the folder plan, skipped files backfilled | integrations_engineer | commits on the branch (`619ce76`, `cd45507`, `a55e968`, `7b81151`); fault list and test results pending from the owner |
-| F6 | Console **SharePoint sync** tab shows uncopied files with reason and retry | integrations_engineer, recovery_ops_engineer | in progress |
-| Docs | CHANGELOG, this file, UPGRADE, go-live rows `FIL-07` onward, session log | platform_engineer | drafted |
+| F1 | Word files over about 32 KB refused (DOCX check read past the 32,768-byte storage limit) | files_engineer | landed (`aa7730e`); 85 tests passed in five files (peer-reported); lead-verified in Chromium, see below |
+| F2 | Customer steps, Review and **Your files** list uploads across phases | orders_engineer, recovery_ops_engineer | landed (`0efde75`, `112f850`, `dab768f`); 21 + 51 tests passed (peer-reported); lead-verified in Chromium, see below |
+| F3 | Upload starts on choosing files; refused and unconfirmed files not counted as pending | recovery_ops_engineer | landed (`94d68b0`); 34 + 53 tests passed (peer-reported); lead-verified in Chromium, see below |
+| F4 | Staff uploads in the console File library and the customer's order files, with Download | recovery_ops_engineer | landed (`94d68b0`); lead-verified in Chromium, see below |
+| F5 | SharePoint copies routed to the phase folder from the folder plan, skipped files backfilled | integrations_engineer | landed (`619ce76`, `c863f52`, `cd45507`, `a55e968`, `7b81151`); 90 storage tests passed (peer-reported), whole suite by the lead; Graph fake only |
+| F6 | Console **SharePoint sync** tab shows uncopied files with reason and retry | integrations_engineer, recovery_ops_engineer | in progress, second pull request |
+| Docs | CHANGELOG, this file, UPGRADE, go-live rows `FIL-07` onward, session log | platform_engineer, lead | done for the first pull request |
 
-Known limit: file records do not say who uploaded a file, so the customer's upload lists also include non-deliverable files staff marked visible to the customer.
+Staff uploads are told apart by `uploadedByTeam` on each listed file (`edbc4ab`, `15df650`, `22843e8`), so they appear under **Files from our team**.
 
-Verification: PENDING-LEAD.
+Verification (lead, at `22843e8` on a clean export): typecheck clean; eslint clean on the 26 changed TypeScript files; whole suite 296 files, 4059 passed, 4 todo; build; Chromium runs with synthetic data (customer steps, staff upload, customer download, phase change, 320 to 1920 px, light and dark). Security findings in `619ce76` closed by `c863f52` (re-reviewed); accessibility: axe 0 violations in 12 runs on `94d68b0`, follow-ups in `db30467`, `3966a51`, `22843e8`. Not verified: a real SharePoint tenant (Graph fake only), a screen reader, Safari and mobile browsers, a microphone recording, the owner's server. Details in the session log.
 
 ## Increment 14: company-branded e-mail
 

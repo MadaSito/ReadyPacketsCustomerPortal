@@ -198,8 +198,6 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 15: no migration
 
-<!-- platform_engineer DRAFT: no migration confirmed by files_engineer (aa7730e) and integrations_engineer (SharePoint routing and sync tab); recovery_ops_engineer and orders_engineer changed client code only; no migration file on the branch since e5fdb55. -->
-
 Increment 15 makes order files visible through the whole order flow. It has **no database migration**: SharePoint routing uses the phase and status already stored with each file at upload, and the existing copy tables. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
 
 - **No manual step.** Upgrade as for increment 14: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. There is nothing to configure.
