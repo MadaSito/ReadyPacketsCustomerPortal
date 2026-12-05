@@ -239,3 +239,38 @@ http_security_engineer (review).
   Do not describe the requests as anonymous or say that tracking is impossible.
 - **D8 (portable_ops_engineer):** Asset requests are not recorded as message opens. Negative tests
   must verify that the CORS and CORP grants only apply to the exact intended files.
+
+**A5 (accepted from the security first pass):**
+
+- D4 (jobs_engineer): brand the normal message and the redacted copy independently; each falls back to
+  its own already-sanitised original on failure. If masking fails the redacted copy is dropped as today,
+  never replaced by unredacted content. Explicit field projection for retained and captured content;
+  inline image bytes, receipt variables and the PDF never enter the redacted copy, retention or capture.
+  Capture HTML (A1) stays inside the existing encrypted dev-profile envelope with its role and TTL
+  guards: no new raw-HTML route, no DOM mount, no `srcdoc`.
+- D4 (jobs_engineer): preview is a POST mutation, so a candidate footer note or support address is never
+  in a URL; live `mail.manage` check on the mutation and on the GET route; `sendTest` goes only to the
+  caller's own verified address with live step-up and a rate limit.
+- D5 (integrations_engineer): fixed generated `cid`, file name and MIME type; exactly one bounded PNG
+  `Buffer`; the inline part is bound to the renderer's embedded mode (no `cid` image without the part
+  and no part without the `cid`); keep nodemailer `disableFileAccess` and `disableUrlAccess`; the Graph
+  final serialised size cap also applies to inline-only messages and to test sends; a missing optional
+  logo is resolved before the wire and does not change the existing unknown-outcome / no-retry behaviour.
+- D3 (ui_foundation_engineer): parse and validate the canonical origin with `URL` (https, bare origin);
+  on a non-https development origin emit no remote assets (wordmark text, no `@font-face`) rather than
+  failing delivery; derive the selected asset URLs internally from `shared/brand.ts` constants; fixed
+  encoded URLs in CSS; escape title, attributes and footer independently; the support address is a
+  simple `mailto:` with no header parameters; an explicit mode discriminant (`delivery` | `preview`)
+  rather than inferring inertness from the logo mode, so the preview is inert also when the logo is
+  missing, set to none, or branding is off; test strict re-parse of serialiser-produced `rel` attributes
+  including the receipt link.
+- D9 (audit_engineer): keep the existing settings audit behaviour (`value_changed` for object settings).
+  Do not add before/after footer text or the support address to audit or SIEM. This overrides the
+  "before/after values" wording in D9. Changed-field names without values are acceptable.
+- D12 (platform_engineer): wording for the linked logo and remote font: the URLs are the same for every
+  recipient and carry no message or recipient identifier, but the recipient's mail app still makes a
+  request to the portal that reveals its IP address and app details. Administrators who do not want that
+  choose embedded or none and switch off the remote font. Do not write "anonymous" or "no tracking
+  possible".
+- D8 (portable_ops_engineer): brand asset and mail font requests are not recorded as message opens;
+  negative tests show the CORS/CORP changes apply to the exact files only.
