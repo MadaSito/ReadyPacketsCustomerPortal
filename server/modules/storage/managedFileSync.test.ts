@@ -12,6 +12,7 @@ import { newRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { jobAttempts, jobRuns } from "../jobs/schema.js";
+import { orderFiles } from "../files/schema.js";
 import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
 import type { OrderChangeListener } from "../orders/orderService.js";
@@ -22,8 +23,8 @@ import { GraphTransportError } from "./adapters/graphDrivePort.js";
 import {
   canQueueManualOrderFileCopy,
   COPY_TRASHED,
+  COPY_UNSEALED_SKIPPED,
   ORDER_FILE_COPY_JOB,
-  storageCopyReason,
 } from "./fileCopies.js";
 import { createStorageModule, type StorageModule } from "./index.js";
 import {
@@ -31,10 +32,16 @@ import {
   COPY_ERROR_LOCATION_CHANGED_REASON,
   COPY_ERROR_REPLACED_REASON,
   COPY_ERROR_UNAVAILABLE_REASON,
+  COPY_ERROR_UNKNOWN_JOB_M365_REASON,
+  COPY_ERROR_UNKNOWN_JOB_REASON,
   COPY_ERROR_UNSEALED_REASON,
+  COPY_ERROR_UNSEALED_STAFF_ONLY_REASON,
   COPY_ERROR_VISIBILITY_CHANGED_REASON,
+  DESTINATION_CHANGED_ACTIONABLE_REASON,
+  DESTINATION_DISABLED_REASON,
   FOLDERS_ONLY_REASON,
   NO_DESTINATION_REASON,
+  UNSEALED_SKIPPED_ACTIONABLE_REASON,
   WAITING_CONVERSION_REASON,
 } from "./orderCopies.js";
 import { ENSURE_ORDER_FOLDERS_JOB } from "./orderFolders.js";
@@ -2181,14 +2188,14 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(notConnectedInv.items.find((i) => i.filePublicId === customerDoc)).toMatchObject({
       state: "failed",
       reasonCode: "STORAGE_CONNECTION_NOT_CONNECTED",
-      reason: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+      reason: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then reload this page to copy the file.",
       canCopyNow: false,
       canRetry: false,
     });
     expect(notConnectedInv.items.find((i) => i.filePublicId === staffDoc)).toMatchObject({
       state: "not_copied",
       reasonCode: "STORAGE_CONNECTION_NOT_CONNECTED",
-      reason: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+      reason: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then reload this page to copy the file.",
       canCopyNow: false,
       canRetry: false,
     });
@@ -2199,7 +2206,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       route: "order_files",
     })).rejects.toMatchObject({
       code: "CONFLICT",
-      message: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+      message: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then reload this page to copy the file.",
     });
 
     // 2. Unassigned connection: remove `unconnectedSharePoint` from `order_files` -> historical attempt shows `STORAGE_CONNECTION_UNASSIGNED`.
@@ -2224,7 +2231,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(disabledInv.items.find((i) => i.filePublicId === customerDoc)).toMatchObject({
       state: "not_copied",
       reasonCode: "STORAGE_CONNECTION_DISABLED",
-      reason: "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
+      reason: DESTINATION_DISABLED_REASON,
       canCopyNow: false,
     });
     await expect(caller(admin).copies.copyNow({
@@ -2234,7 +2241,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       route: "order_files",
     })).rejects.toMatchObject({
       code: "CONFLICT",
-      message: "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
+      message: DESTINATION_DISABLED_REASON,
     });
 
     // 4. Changed since upload (`STORAGE_DESTINATION_CHANGED`): stage upload attempt while connection has old generation, then bump `destinationVersion` & re-enable!
@@ -2252,7 +2259,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(changedInv.items.find((i) => i.filePublicId === customerDoc)).toMatchObject({
       state: "failed",
       reasonCode: "STORAGE_DESTINATION_CHANGED",
-      reason: storageCopyReason("STORAGE_DESTINATION_CHANGED", "sharepoint"),
+      reason: DESTINATION_CHANGED_ACTIONABLE_REASON,
       canCopyNow: true,
       canRetry: false,
     });
@@ -2458,6 +2465,16 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       ),
     }).where(eq(storageFileCopies.id, legacyCopy!.id));
 
+    const unsealedStaffSkipped = await addSourceFile({
+      displayName: "UnsealedStaffSkipped.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "staff_only",
+    });
+    syncEntries.push({ id: unsealedStaffSkipped });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(unsealedStaffSkipped, tx, { orderPublicId: orderId }));
+    await testDb.db.update(storageConnections).set({ enabled: false }).where(eq(storageConnections.publicId, routeAConn.publicId));
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toHaveLength(1);
+    await testDb.db.update(storageConnections).set({ enabled: true }).where(eq(storageConnections.publicId, routeAConn.publicId));
+    await testDb.db.update(storageFileCopies).set({ targetEnc: null }).where(eq(storageFileCopies.filePublicId, unsealedStaffSkipped));
+
     const forOrderView = await caller(admin).copies.forOrder({ orderPublicId: orderId });
     const unsealedFailedAttempt = forOrderView.items.find((i) => i.filePublicId === unsealedFailed)!;
     const legacyMissingVisAttempt = forOrderView.items.find((i) => i.filePublicId === legacyTargetWithoutVis)!;
@@ -2466,8 +2483,13 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
 
     const invUnsealed = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
     for (const id of [unsealedFailed, unsealedSkipped, legacyTargetWithoutVis]) {
-      expect(invUnsealed.items.find((i) => i.filePublicId === id)).toMatchObject({ canRetry: false, canCopyNow: false });
+      expect(invUnsealed.items.find((i) => i.filePublicId === id)).toMatchObject({ canRetry: false, canCopyNow: true });
     }
+    expect(invUnsealed.items.find((i) => i.filePublicId === unsealedStaffSkipped)).toMatchObject({
+      canRetry: false,
+      canCopyNow: false,
+      reason: COPY_ERROR_UNSEALED_STAFF_ONLY_REASON,
+    });
 
     await expect(caller(admin).copies.retryOrderFile({
       orderPublicId: orderId,
@@ -2479,10 +2501,26 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_REASON });
     await expect(caller(admin).copies.copyNow({
       orderPublicId: orderId,
+      filePublicId: unsealedStaffSkipped,
+      connectionPublicId: routeAConn.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_STAFF_ONLY_REASON });
+
+    // Customer-visible legacy unsealed row is accepted by `copyNow` as a fresh sealed intent (`new copyPublicId`).
+    const [oldUnsealedSkippedCopy] = await testDb.db.select().from(storageFileCopies)
+      .where(eq(storageFileCopies.filePublicId, unsealedSkipped));
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId,
       filePublicId: unsealedSkipped,
       connectionPublicId: routeAConn.publicId,
       route: "order_files",
-    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_REASON });
+    })).toEqual({ queued: true });
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+    const [freshSealedSkippedCopy] = await testDb.db.select().from(storageFileCopies)
+      .where(eq(storageFileCopies.filePublicId, unsealedSkipped));
+    expect(freshSealedSkippedCopy!.publicId).not.toBe(oldUnsealedSkippedCopy!.publicId);
+    expect(freshSealedSkippedCopy!.targetEnc).not.toBeNull();
+    expect(freshSealedSkippedCopy!.state).toBe("copied");
 
     // (1c) Automation-origin failure: keep automation correlation on customer-visible retry, and NEVER retarget as staff-only!
     const autoTightenedRouteA = await addSourceFile({
@@ -2637,14 +2675,15 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     const sealedSkippedA = await addSourceFile({ displayName: "SealedSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
     const corruptSkippedA = await addSourceFile({ displayName: "CorruptSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
     const corruptFailedA = await addSourceFile({ displayName: "CorruptFailedA.pdf", stageKey: "p0", visibility: "customer_visible" });
-    const unsealedSkippedA = await addSourceFile({ displayName: "UnsealedSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const unsealedCustomerSkippedA = await addSourceFile({ displayName: "UnsealedCustomerSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const unsealedStaffSkippedA = await addSourceFile({ displayName: "UnsealedStaffSkippedA.pdf", stageKey: "p0", visibility: "staff_only" });
     const histRunningSkippedA = await addSourceFile({ displayName: "HistRunningSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
     const histUnknownFailedA = await addSourceFile({ displayName: "HistUnknownFailedA.pdf", stageKey: "p0", visibility: "customer_visible" });
     const tightenedSkippedA = await addSourceFile({ displayName: "TightenedSkippedA.pdf", stageKey: "p0", visibility: "customer_visible" });
 
     const matrixIds = [
       freshCustomerA, freshStaffB, sealedFailedA, sealedSkippedA, corruptSkippedA,
-      corruptFailedA, unsealedSkippedA, histRunningSkippedA, histUnknownFailedA, tightenedSkippedA,
+      corruptFailedA, unsealedCustomerSkippedA, unsealedStaffSkippedA, histRunningSkippedA, histUnknownFailedA, tightenedSkippedA,
     ];
     Object.assign(h.services.files, {
       listOrderFilesForSync: async () => matrixIds.map((id) => {
@@ -2707,33 +2746,38 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     failPost = false;
 
     // Stage skipped rows by temporarily disabling `routeAConn` during worker execution!
-    for (const id of [sealedSkippedA, corruptSkippedA, unsealedSkippedA, histRunningSkippedA, tightenedSkippedA]) {
+    for (const id of [sealedSkippedA, corruptSkippedA, unsealedCustomerSkippedA, unsealedStaffSkippedA, histRunningSkippedA, tightenedSkippedA]) {
       await testDb.db.transaction((tx) => storage.stageOrderFile(id, tx, { orderPublicId: orderId }));
     }
     await testDb.db.update(storageConnections).set({ enabled: false }).where(eq(storageConnections.publicId, routeAConn.publicId));
     files.get(tightenedSkippedA)!.visibility = "staff_only";
-    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toHaveLength(5);
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toHaveLength(6);
     await testDb.db.update(storageConnections).set({ enabled: true }).where(eq(storageConnections.publicId, routeAConn.publicId));
 
-    // Mutate `corruptSkippedA`, `corruptFailedA`, and `unsealedSkippedA` targetEnc values.
+    // Mutate `corruptSkippedA`, `corruptFailedA`, `unsealedCustomerSkippedA`, and `unsealedStaffSkippedA` targetEnc values.
     for (const id of [corruptSkippedA, corruptFailedA]) {
       await testDb.db.update(storageFileCopies).set({ targetEnc: "corrupt-ciphertext" }).where(eq(storageFileCopies.filePublicId, id));
     }
-    await testDb.db.update(storageFileCopies).set({ targetEnc: null }).where(eq(storageFileCopies.filePublicId, unsealedSkippedA));
+    for (const id of [unsealedCustomerSkippedA, unsealedStaffSkippedA]) {
+      await testDb.db.update(storageFileCopies).set({ targetEnc: null }).where(eq(storageFileCopies.filePublicId, id));
+    }
 
     const parityView = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
-    expect(parityView.items).toHaveLength(10);
+    expect(parityView.items).toHaveLength(11);
 
     const byFile = new Map(parityView.items.map((r) => [r.filePublicId, r]));
     expect(byFile.get(freshCustomerA)).toMatchObject({ canCopyNow: true, canRetry: false });
     expect(byFile.get(freshStaffB)).toMatchObject({ canCopyNow: true, canRetry: false });
     expect(byFile.get(sealedFailedA)).toMatchObject({ canCopyNow: false, canRetry: true });
     expect(byFile.get(sealedSkippedA)).toMatchObject({ canCopyNow: true, canRetry: false });
-    for (const nonActionable of [corruptSkippedA, corruptFailedA, unsealedSkippedA, histRunningSkippedA, histUnknownFailedA, tightenedSkippedA]) {
+    expect(byFile.get(unsealedCustomerSkippedA)).toMatchObject({ canCopyNow: true, canRetry: false });
+    for (const nonActionable of [corruptSkippedA, corruptFailedA, unsealedStaffSkippedA, histRunningSkippedA, histUnknownFailedA, tightenedSkippedA]) {
       expect(byFile.get(nonActionable)).toMatchObject({ canCopyNow: false, canRetry: false });
     }
+    expect(byFile.get(unsealedStaffSkippedA)?.reason).toBe(COPY_ERROR_UNSEALED_STAFF_ONLY_REASON);
+    expect(byFile.get(histUnknownFailedA)?.reason).toBe(COPY_ERROR_UNKNOWN_JOB_M365_REASON);
 
-    // Specific cause checks distinguishing corrupt vs unsealed vs historical running vs historical unknown vs tightened visibility:
+    // Specific cause checks distinguishing corrupt vs unsealed staff-only vs historical running vs historical unknown vs tightened visibility:
     await expect(caller(admin).copies.copyNow({
       orderPublicId: orderId, filePublicId: corruptSkippedA, connectionPublicId: routeAConn.publicId, route: "order_files",
     })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
@@ -2741,19 +2785,20 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       orderPublicId: orderId, publicId: byFile.get(corruptFailedA)!.attemptPublicId!,
     })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
     await expect(caller(admin).copies.copyNow({
-      orderPublicId: orderId, filePublicId: unsealedSkippedA, connectionPublicId: routeAConn.publicId, route: "order_files",
-    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_REASON });
+      orderPublicId: orderId, filePublicId: unsealedStaffSkippedA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNSEALED_STAFF_ONLY_REASON });
     await expect(caller(admin).copies.copyNow({
       orderPublicId: orderId, filePublicId: histRunningSkippedA, connectionPublicId: routeAConn.publicId, route: "order_files",
     })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_IN_PROGRESS_REASON });
     await expect(caller(admin).copies.retryOrderFile({
       orderPublicId: orderId, publicId: byFile.get(histUnknownFailedA)!.attemptPublicId!,
-    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNKNOWN_JOB_REASON });
 
-    // Property assertion across ALL 10 rows in `parityView`:
+    // Property assertion across ALL 11 rows in `parityView`:
     // Every row `liveFiles` marks actionable (`canCopyNow` or `canRetry`) MUST be accepted by `copyNow` / `retryOrderFile`,
-    // and every row `liveFiles` marks non-actionable MUST be rejected with CONFLICT!
+    // every row `liveFiles` marks non-actionable MUST be rejected with CONFLICT, AND `reason` mentions `Copy now` iff `canCopyNow`!
     for (const row of parityView.items) {
+      expect(/copy now/iu.test(row.reason ?? "")).toBe(row.canCopyNow);
       if (row.canCopyNow) {
         expect(await caller(admin).copies.copyNow({
           orderPublicId: orderId,
@@ -2786,6 +2831,536 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
           role: row.role,
         })).rejects.toMatchObject({ code: "CONFLICT" });
       }
+    }
+  });
+
+  it("reproduces the live-QA 10-file pre-release unsealed + destination_version 1 -> 2 upgrade scenario and enforces fresh sealed Copy now vs staff-only fallback", async () => {
+    wireWorkflow({
+      phases: [{ key: "p0", label: "Phase 0: New Order Payment Received" }],
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" }],
+    });
+    const qaDrive = graph.addDrive("QA Order Files", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/QAOrderFiles");
+    graph.site.drives.push(qaDrive.id);
+    await storage.init?.();
+
+    // Create SharePoint connection WITHOUT credentials first (`destination_version = 1`), assigned to `order_files`.
+    const conn = await storage.connections.create(admin, {
+      kind: "sharepoint",
+      name: "SharePoint QA Live",
+      config: {
+        tenantId: "33333333-3333-4333-8333-333333333333",
+        clientId: "44444444-4444-4444-8444-444444444444",
+        siteUrl: graph.site.webUrl,
+        siteId: graph.site.id,
+        driveId: qaDrive.id,
+        driveName: "SharePoint QA Live",
+        rootFolderPath: "",
+      },
+    });
+    await testDb.db.update(storageConnections)
+      .set({ enabled: true, oauthConnected: false, credentialsEnc: null })
+      .where(eq(storageConnections.publicId, conn.publicId));
+    await storage.assignments.set(admin, {
+      purpose: "order_files",
+      connectionPublicIds: [conn.publicId],
+    });
+
+    // 10 pre-release unsealed files (8 customer-visible, 2 staff-only) + 1 sealed staff-only file from destination_version = 1.
+    const customerFileIds: string[] = [];
+    for (let i = 1; i <= 8; i++) {
+      customerFileIds.push(await addSourceFile({
+        displayName: `ZeusGreene-Packet-${i}.pdf`,
+        stageKey: "p0",
+        statusKey: "payment_received",
+        visibility: "customer_visible",
+      }));
+    }
+    const legacyStaffIds = [
+      await addSourceFile({ displayName: "ZeusGreene-InternalNote-1.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "staff_only" }),
+      await addSourceFile({ displayName: "ZeusGreene-InternalNote-2.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "staff_only" }),
+    ];
+    const sealedStaffId = await addSourceFile({
+      displayName: "ZeusGreene-SealedStaff.pdf", stageKey: "p0", statusKey: "payment_received", visibility: "staff_only",
+    });
+    const allIds = [...customerFileIds, ...legacyStaffIds, sealedStaffId];
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => allIds.map((id) => {
+        const src = files.get(id)!;
+        return {
+          filePublicId: id, displayName: src.displayName, contentType: src.contentType,
+          statusKey: src.statusKey, slotKey: null, stageKey: src.stageKey ?? null,
+          conversionState: null, sourceAvailable: true, createdAt: src.createdAt,
+        };
+      }),
+    });
+
+    // Simulate pre-release failed copy rows (`destination_version = 1`, `state = "failed"`, `targetEnc = null`) on the 10 legacy files,
+    // and a sealed failed row (`destination_version = 1`, `state = "failed"`) on `sealedStaffId`.
+    const oldCopyIds = new Map<string, string>();
+    const oldAttemptIds = new Map<string, string>();
+    for (const id of allIds) {
+      const copyPubId = ulid();
+      const jobPubId = ulid();
+      const attPubId = ulid();
+      oldCopyIds.set(id, copyPubId);
+      oldAttemptIds.set(id, attPubId);
+      const sealedTarget = id === sealedStaffId
+        ? h.deps.crypto.encrypt(
+            JSON.stringify({
+              path: ["Zeus Greene - 01J00000000000000000000042", "RP-A1B2-ZEUGRE-ICEQUEEN-001", "Phase 0 - New Order Payment Received"],
+              name: `${files.get(id)!.displayName.replace(/\.pdf$/u, "")} - ${id}.pdf`,
+              ownerUserId: 42,
+              visibility: "staff_only",
+            }),
+            `storage_file_copies.target_enc:${copyPubId}`,
+          )
+        : null;
+      await testDb.db.insert(jobRuns).values({
+        publicId: jobPubId, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: `legacy-${id}`,
+        allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+      });
+      await testDb.db.insert(storageFileCopies).values({
+        publicId: copyPubId, filePublicId: id, connectionPublicId: conn.publicId, destinationVersion: 1,
+        state: "failed", attempts: 1, reasonCode: "STORAGE_ASSIGNMENT_INACTIVE", targetEnc: sealedTarget,
+        createdAt: h.clock.now(), updatedAt: h.clock.now(), finishedAt: h.clock.now(),
+      });
+      await testDb.db.insert(storageCopyAttempts).values({
+        publicId: attPubId, kind: "order_file", sourcePublicId: id, orderPublicId: orderId,
+        connectionPublicId: conn.publicId, jobPublicId: jobPubId, attempt: 1,
+        state: "failed", errorCode: "STORAGE_ASSIGNMENT_INACTIVE",
+        createdAt: h.clock.now(), finishedAt: h.clock.now(),
+      });
+    }
+
+    // Phase 1 (before credentials): every row shows not-connected WITHOUT "Copy now", and no action is offered.
+    const beforeCreds = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(beforeCreds.items).toHaveLength(11);
+    for (const row of beforeCreds.items) {
+      expect(row).toMatchObject({
+        state: "failed",
+        reasonCode: "STORAGE_CONNECTION_NOT_CONNECTED",
+        reason: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then reload this page to copy the file.",
+        canCopyNow: false,
+        canRetry: false,
+      });
+      expect(/copy now/iu.test(row.reason ?? "")).toBe(false);
+    }
+
+    // Phase 2: Save credentials & enable connection (`destination_version` advances 1 -> 2), matching the admin wizard!
+    const currentConn = await storage.connections.get(admin, { publicId: conn.publicId });
+    const withSecret = await storage.connections.update(admin, {
+      publicId: conn.publicId,
+      expectedVersion: currentConn.version,
+      credentials: { clientSecret: graph.validSecret },
+    });
+    const testedConn = await storage.connections.test(admin, {
+      publicId: conn.publicId,
+      expectedVersion: withSecret.version,
+    });
+    const reenabledConn = await storage.connections.update(admin, {
+      publicId: conn.publicId,
+      expectedVersion: testedConn.version,
+      enabled: true,
+    });
+    expect(reenabledConn.enabled).toBe(true);
+    const [dbConnAfterSave] = await testDb.db.select().from(storageConnections).where(eq(storageConnections.publicId, conn.publicId));
+    expect(dbConnAfterSave!.destinationVersion).toBe(2);
+
+    const afterCreds = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(afterCreds.items).toHaveLength(11);
+    for (const row of afterCreds.items) {
+      expect(/copy now/iu.test(row.reason ?? "")).toBe(row.canCopyNow);
+    }
+
+    // All 8 legacy unsealed customer-visible rows + the 1 sealed staff-only row MUST offer Copy now!
+    for (const actionableId of [...customerFileIds, sealedStaffId]) {
+      const row = afterCreds.items.find((i) => i.filePublicId === actionableId)!;
+      expect(row).toMatchObject({
+        state: "failed",
+        reasonCode: "STORAGE_DESTINATION_CHANGED",
+        reason: DESTINATION_CHANGED_ACTIONABLE_REASON,
+        canCopyNow: true,
+        canRetry: false,
+      });
+      expect(await caller(admin).copies.copyNow({
+        orderPublicId: orderId,
+        filePublicId: actionableId,
+        connectionPublicId: conn.publicId,
+        route: "order_files",
+      })).toEqual({ queued: true });
+    }
+
+    // Both legacy unsealed staff-only rows MUST NOT be actionable and MUST show the exact ruled fallback reason!
+    for (const staffId of legacyStaffIds) {
+      const row = afterCreds.items.find((i) => i.filePublicId === staffId)!;
+      expect(row).toMatchObject({
+        state: "failed",
+        canCopyNow: false,
+        canRetry: false,
+        reason: COPY_ERROR_UNSEALED_STAFF_ONLY_REASON,
+      });
+      await expect(caller(admin).copies.copyNow({
+        orderPublicId: orderId,
+        filePublicId: staffId,
+        connectionPublicId: conn.publicId,
+        route: "order_files",
+      })).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: COPY_ERROR_UNSEALED_STAFF_ONLY_REASON,
+      });
+    }
+
+    // Run queued Copy now jobs -> all 9 actionable files copy to SharePoint with fresh sealed copy IDs at destination_version = 2,
+    // while old v1 attempts remain preserved in `storage_copy_attempts` history!
+    const runResults = await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    expect(runResults).toHaveLength(9);
+    expect(runResults.every((r) => r.outcome === "completed" && r.safeCounts?.files === 1)).toBe(true);
+
+    for (const actionableId of [...customerFileIds, sealedStaffId]) {
+      const [freshCopy] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, actionableId));
+      expect(freshCopy!.publicId).not.toBe(oldCopyIds.get(actionableId));
+      expect(freshCopy!.destinationVersion).toBe(2);
+      expect(freshCopy!.state).toBe("copied");
+      expect(freshCopy!.targetEnc).not.toBeNull();
+      const [preservedOldAttempt] = await testDb.db.select().from(storageCopyAttempts)
+        .where(eq(storageCopyAttempts.publicId, oldAttemptIds.get(actionableId)!));
+      expect(preservedOldAttempt).toMatchObject({
+        publicId: oldAttemptIds.get(actionableId),
+        state: "failed",
+        errorCode: "STORAGE_ASSIGNMENT_INACTIVE",
+      });
+    }
+  });
+
+  it("unblocks unknown jobs once acknowledged in Admin -> Jobs or once destination_version advances, and upholds the Copy now reason invariant across the full state matrix with zero read-path row locks", async () => {
+    wireWorkflow({
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Production" },
+      ],
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" },
+        { key: "production", label: "Production", customerLabel: "Production", kind: "active", phase: "p1" },
+      ],
+    });
+    const phaseDrive = graph.addDrive("Unknown Matrix Managed", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/UnknownMatrixManaged");
+    const phaseConn = await approve("phase_files", phaseDrive.id);
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync({ stageKey }: { stageKey: string }) {
+          if (stageKey === "p1") {
+            return {
+              key: "p1",
+              folders: DEFAULT_STAGE_FOLDERS,
+              fileSync: { originals: phaseConn.publicId, conversionStaging: null, intakeDelivery: phaseConn.publicId },
+            };
+          }
+          return null;
+        },
+      },
+    });
+    await storage.init?.();
+    const routeAConn = await createEnabled("SharePoint Matrix Route A");
+    await storage.assignments.set(admin, {
+      purpose: "order_files",
+      connectionPublicIds: [routeAConn.publicId],
+    });
+
+    // (d) Unknown job lifecycle on Route A (acknowledged path + destination_version bump path) and Route B (acknowledged path).
+    const unknownAckRouteA = await addSourceFile({ displayName: "UnknownAckA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const unknownDestBumpA = await addSourceFile({ displayName: "UnknownBumpA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const unknownAckRouteB = await addSourceFile({ displayName: "UnknownAckB.pdf", stageKey: "p1", statusKey: "production", visibility: "customer_visible" });
+    const unsealedWorkerSkipped = await addSourceFile({ displayName: "UnsealedWorkerSkipped.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const egressBlockedA = await addSourceFile({ displayName: "EgressBlockedA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const integrityMismatchA = await addSourceFile({ displayName: "IntegrityMismatchA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const convertingAudioA = await addSourceFile({
+      displayName: "Interview.webm", contentType: "audio/webm", stageKey: "p0", visibility: "customer_visible", conversionState: "converting",
+    });
+    const failedAudioA = await addSourceFile({
+      displayName: "BrokenAudio.webm", contentType: "audio/webm", stageKey: "p0", visibility: "customer_visible", conversionState: "failed",
+    });
+
+    const trackedIds = [
+      unknownAckRouteA, unknownDestBumpA, unknownAckRouteB, unsealedWorkerSkipped,
+      egressBlockedA, integrityMismatchA, convertingAudioA, failedAudioA,
+    ];
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => trackedIds.map((id) => {
+        const src = files.get(id)!;
+        return {
+          filePublicId: id, displayName: src.displayName, contentType: src.contentType,
+          statusKey: src.statusKey, slotKey: null, stageKey: src.stageKey ?? null,
+          conversionState: src.conversionState ?? null, sourceAvailable: true, createdAt: src.createdAt,
+        };
+      }),
+    });
+
+    // Seed unknown jobs on `unknownAckRouteA` & `unknownDestBumpA` (Route A) and `unknownAckRouteB` (Route B).
+    const unknownJobIdAckA = ulid();
+    const unknownJobIdBumpA = ulid();
+    for (const [fileId, jobId] of [[unknownAckRouteA, unknownJobIdAckA], [unknownDestBumpA, unknownJobIdBumpA]] as const) {
+      const copyPubId = ulid();
+      await testDb.db.insert(jobRuns).values({
+        publicId: jobId, type: ORDER_FILE_COPY_JOB, state: "unknown", correlationId: `unk-${fileId}`,
+        allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+      });
+      await testDb.db.insert(storageFileCopies).values({
+        publicId: copyPubId, filePublicId: fileId, connectionPublicId: routeAConn.publicId, destinationVersion: 1,
+        state: "failed", attempts: 1, reasonCode: "STORAGE_COPY_UNCERTAIN", targetEnc: null,
+        createdAt: h.clock.now(), updatedAt: h.clock.now(), finishedAt: h.clock.now(),
+      });
+      await testDb.db.insert(storageCopyAttempts).values({
+        publicId: ulid(), kind: "order_file", sourcePublicId: fileId, orderPublicId: orderId,
+        connectionPublicId: routeAConn.publicId, jobPublicId: jobId, attempt: 1,
+        state: "failed", errorCode: "STORAGE_COPY_UNCERTAIN",
+        createdAt: h.clock.now(), finishedAt: h.clock.now(),
+      });
+    }
+
+    const unknownJobIdAckB = ulid();
+    const managedCopyPubIdB = ulid();
+    await testDb.db.insert(jobRuns).values({
+      publicId: unknownJobIdAckB, type: copyJob, state: "unknown", correlationId: `unk-${unknownAckRouteB}`,
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+    });
+    await testDb.db.insert(storageManagedFileCopies).values({
+      publicId: managedCopyPubIdB, orderPublicId: orderId, sourcePublicId: unknownAckRouteB,
+      connectionPublicId: phaseConn.publicId, destinationVersion: 1, role: "originals",
+      state: "unknown", reasonCode: "STORAGE_FILE_SYNC_UNCERTAIN", jobPublicId: unknownJobIdAckB,
+      targetEnc: h.deps.crypto.encrypt(
+        JSON.stringify({
+          path: ["Zeus Greene - 01J00000000000000000000042", "RP-A1B2-ZEUGRE-ICEQUEEN-001", "Phase 1 - Production"],
+          name: `UnknownAckB - ${unknownAckRouteB}.pdf`,
+          ownerUserId: 42,
+          visibility: "customer_visible",
+        }),
+        `storage_managed_file_copies.target_enc:${managedCopyPubIdB}`,
+      ),
+      createdAt: h.clock.now(), updatedAt: h.clock.now(),
+    });
+
+    // Seed `unsealedWorkerSkipped` via actual worker upgrade gate (`COPY_UNSEALED_SKIPPED`) while temporarily superseded, then restore `currentVersion = true`!
+    h.jobs.enqueued.length = 0;
+    await testDb.db.transaction((tx) => storage.stageOrderFile(unsealedWorkerSkipped, tx, { orderPublicId: orderId }));
+    const [unsealedWorkerRow] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, unsealedWorkerSkipped));
+    await testDb.db.update(storageFileCopies).set({ targetEnc: null }).where(eq(storageFileCopies.id, unsealedWorkerRow!.id));
+    h.jobs.enqueued[0]!.payload = { copyPublicId: unsealedWorkerRow!.publicId };
+    files.get(unsealedWorkerSkipped)!.currentVersion = false;
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+    files.get(unsealedWorkerSkipped)!.currentVersion = true;
+
+    // Seed `egressBlockedA` (unsealed failed with `STORAGE_EGRESS_DENIED` -> Copy now actionable) and `integrityMismatchA` (`STORAGE_INTEGRITY_MISMATCH` -> NOT definitively unwritten -> non-actionable).
+    for (const [fileId, code] of [[egressBlockedA, "STORAGE_EGRESS_DENIED"], [integrityMismatchA, "STORAGE_INTEGRITY_MISMATCH"]] as const) {
+      const jobId = ulid();
+      await testDb.db.insert(jobRuns).values({
+        publicId: jobId, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: `seed-${fileId}`,
+        allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+      });
+      await testDb.db.insert(storageFileCopies).values({
+        publicId: ulid(), filePublicId: fileId, connectionPublicId: routeAConn.publicId, destinationVersion: 1,
+        state: "failed", attempts: 1, reasonCode: code, targetEnc: null,
+        createdAt: h.clock.now(), updatedAt: h.clock.now(), finishedAt: h.clock.now(),
+      });
+      await testDb.db.insert(storageCopyAttempts).values({
+        publicId: ulid(), kind: "order_file", sourcePublicId: fileId, orderPublicId: orderId,
+        connectionPublicId: routeAConn.publicId, jobPublicId: jobId, attempt: 1,
+        state: "failed", errorCode: code, createdAt: h.clock.now(), finishedAt: h.clock.now(),
+      });
+    }
+
+    // Step 1: While unknown jobs are unreconciled at destinationVersion = 1, they suppress Copy now & Retry with plain reason.
+    const view1 = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    for (const row of view1.items) {
+      expect(/copy now/iu.test(row.reason ?? "")).toBe(row.canCopyNow);
+      expect(/egress|preset/iu.test(row.reason ?? "")).toBe(false);
+      if (!row.canCopyNow && !row.canRetry && row.state !== "synced" && row.state !== "in_progress") {
+        expect((row.reason ?? "").length).toBeGreaterThan(15);
+      }
+    }
+    expect(view1.items.find((r) => r.filePublicId === unknownAckRouteA)).toMatchObject({
+      canCopyNow: false, canRetry: false, reason: COPY_ERROR_UNKNOWN_JOB_M365_REASON,
+    });
+    expect(view1.items.find((r) => r.filePublicId === unknownAckRouteB && r.role === "originals")).toMatchObject({
+      canCopyNow: false, canRetry: false, reason: COPY_ERROR_UNKNOWN_JOB_M365_REASON,
+    });
+    expect(view1.items.find((r) => r.filePublicId === unsealedWorkerSkipped)).toMatchObject({
+      canCopyNow: true, canRetry: false, reasonCode: COPY_UNSEALED_SKIPPED, reason: UNSEALED_SKIPPED_ACTIONABLE_REASON,
+    });
+    expect(view1.items.find((r) => r.filePublicId === egressBlockedA)).toMatchObject({
+      canCopyNow: true, canRetry: false,
+    });
+    expect(view1.items.find((r) => r.filePublicId === integrityMismatchA)).toMatchObject({
+      canCopyNow: false, canRetry: false,
+    });
+
+    // Also verify staff without `files.manage` (`auditor` with `orders.read_all` only) NEVER sees "Copy now" in any reason!
+    const readOnlyStaff = fakePrincipal({ userId: 77, role: "auditor" as SessionPrincipal["role"] });
+    if (ROLE_CAPABILITIES[readOnlyStaff.role]?.has("orders.read_all") && !ROLE_CAPABILITIES[readOnlyStaff.role]?.has("files.manage")) {
+      const readOnlyView = await caller(readOnlyStaff).copies.liveFiles({ orderPublicId: orderId }).catch(() => null);
+      if (readOnlyView) {
+        for (const row of readOnlyView.items) {
+          expect(/copy now/iu.test(row.reason ?? "")).toBe(row.canCopyNow);
+        }
+      }
+    }
+
+    // Step 2: Reconcile `unknownJobIdAckA` and `unknownJobIdAckB` (`reconciledAt = clock.now()`), leaving `unknownJobIdBumpA` unreconciled.
+    await testDb.db.update(jobRuns)
+      .set({ reconciledAt: h.clock.now() })
+      .where(eq(jobRuns.publicId, unknownJobIdAckA));
+    await testDb.db.update(jobRuns)
+      .set({ reconciledAt: h.clock.now() })
+      .where(eq(jobRuns.publicId, unknownJobIdAckB));
+
+    const view2 = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    for (const row of view2.items) {
+      expect(/copy now/iu.test(row.reason ?? "")).toBe(row.canCopyNow);
+    }
+    expect(view2.items.find((r) => r.filePublicId === unknownAckRouteA)).toMatchObject({ canCopyNow: true, canRetry: false });
+    expect(view2.items.find((r) => r.filePublicId === unknownAckRouteB && r.role === "originals")).toMatchObject({ canCopyNow: true, canRetry: false });
+    expect(view2.items.find((r) => r.filePublicId === unknownDestBumpA)).toMatchObject({
+      canCopyNow: false, canRetry: false, reason: COPY_ERROR_UNKNOWN_JOB_M365_REASON,
+    });
+
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: unknownAckRouteA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).toEqual({ queued: true });
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: unknownAckRouteB, connectionPublicId: phaseConn.publicId, route: "phase_files", role: "originals",
+    })).toEqual({ queued: true });
+
+    // Step 3: Bump `routeAConn.destinationVersion` 1 -> 2 after `unknownJobIdBumpA` finished -> unblocks `unknownDestBumpA`!
+    h.clock.advance(1000);
+    await testDb.db.update(storageConnections)
+      .set({ destinationVersion: 2 })
+      .where(eq(storageConnections.publicId, routeAConn.publicId));
+
+    const view3 = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    for (const row of view3.items) {
+      expect(/copy now/iu.test(row.reason ?? "")).toBe(row.canCopyNow);
+    }
+    expect(view3.items.find((r) => r.filePublicId === unknownDestBumpA)).toMatchObject({
+      canCopyNow: true, canRetry: false, reasonCode: "STORAGE_DESTINATION_CHANGED", reason: DESTINATION_CHANGED_ACTIONABLE_REASON,
+    });
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: unknownDestBumpA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).toEqual({ queued: true });
+
+    // Step 4: Verify against a real `order_files` MySQL schema that read-only `copies.forOrder` and `copies.liveFiles`
+    // use batched lock-free projections and invoke `getOrderFileCopySource` ZERO times!
+    const lockFreeDb = await createTestDb({ schema: { ...tables, orderFiles } });
+    try {
+      const lfH = createTestDeps({ db: lockFreeDb.db });
+      const lfStorage = createStorageModule(lfH.deps);
+      lfH.services.storageConnections = lfStorage;
+      lfStorage.registerAdapter("sharepoint", graphDriveDefinitions(graph).sharepoint);
+      const getSourceSpy = vi.fn(async () => {
+        throw new Error("getOrderFileCopySource MUST NOT be called on lock-free read paths");
+      });
+      const lfCustomerId = ulid();
+      const lfOrderId = ulid();
+      const lfFileId = ulid();
+      await lockFreeDb.db.insert(users).values({
+        id: 42, publicId: lfCustomerId, emailEnc: "synthetic", emailIndex: "b".repeat(64), nameEnc: "synthetic", role: "customer",
+      });
+      await lockFreeDb.db.insert(orders).values({
+        id: 1, publicId: lfOrderId, reference: orderRef, projectName: "Ice Queen", ownerUserId: 42,
+        workflowVersionId: 1, statusKey: "payment_received", subtotalMinor: 0, totalMinor: 0, currency: "USD",
+      });
+      await lockFreeDb.db.insert(orderFiles).values({
+        publicId: lfFileId, logicalPublicId: lfFileId, orderId: 1, orderPublicId: lfOrderId, ownerUserId: 42,
+        statusKey: "payment_received", stageKey: "p0", uploadedByUserId: 42, storageKey: "files/lf-1",
+        displayNameEnc: "synthetic", category: "supporting", visibility: "customer_visible",
+        byteSize: 128, sha256: "0".repeat(64), contentType: "application/pdf", extension: "pdf", version: 1,
+      });
+      const lfSource = folderPlanSourceOf({
+        phases: [{ key: "p0", label: "Phase 0: New Order Payment Received" }],
+        states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" }],
+      });
+      lfH.services.identity = {
+        sessions: { assertCurrent: async (p: SessionPrincipal) => ({ role: p.role, pendingSteps: [], stepUpAt: p.stepUpAt }) },
+        getUser: async () => ({ id: 42, publicId: lfCustomerId, status: "active", name: "Zeus Greene", customerRef }),
+      } as unknown as TestHarness["services"]["identity"];
+      lfH.services.orders = {
+        stages: { async getOrderStageFileSync() { return null; } },
+        registerChangeListener() {},
+        async assertCanReadOrder() { return {}; },
+        async getOrderRefByPublicId(pubId: string) {
+          return pubId === lfOrderId
+            ? { id: 1, publicId: lfOrderId, ownerUserId: 42, lockState: "none", reference: orderRef, name: "Ice Queen", workflowVersionId: 1, statusKey: "payment_received" }
+            : null;
+        },
+        async getOrderFolderPlanSource() { return lfSource; },
+        async getOrderFileFolderRouting() {
+          const owner = phaseOf(lfSource, { stageKey: "p0", statusKey: "payment_received" });
+          return {
+            slotTemplate: null, workflowTemplate: null,
+            phaseLabel: owner?.label ?? null, phaseKey: owner?.key ?? null,
+            phaseFolder: owner ? phaseFolderTemplateOf(lfSource, owner.key, "documents") : null,
+            source: lfSource,
+          };
+        },
+      } as unknown as TestHarness["services"]["orders"];
+      lfH.services.files = {
+        getOrderFileCopySource: getSourceSpy,
+        async listOrderFileCopyMetadata(_oid: string, ids: string[]) {
+          return ids.map((id) => ({ filePublicId: id, displayName: "ZeusPacket.pdf", sourceAvailable: true }));
+        },
+        async listOrderFilesForSync() {
+          return [{
+            filePublicId: lfFileId, displayName: "ZeusPacket.pdf", contentType: "application/pdf",
+            statusKey: "payment_received", slotKey: null, stageKey: "p0",
+            conversionState: null, sourceAvailable: true, createdAt: lfH.clock.now(),
+          }];
+        },
+      } as unknown as TestHarness["services"]["files"];
+      lfH.services.trash = createTrashRegistry();
+      await lfStorage.init?.();
+      const lfAdmin = fakePrincipal({ role: "admin", stepUpAt: lfH.clock.now() });
+      const lfConn = await lfStorage.connections.create(lfAdmin, {
+        kind: "sharepoint",
+        name: "Lock-free SharePoint",
+        config: {
+          tenantId: "33333333-3333-4333-8333-333333333333",
+          clientId: "44444444-4444-4444-8444-444444444444",
+          siteUrl: graph.site.webUrl,
+          siteId: graph.site.id,
+          driveId: graph.libraryDrive.id,
+          driveName: "Lock-free SharePoint",
+          rootFolderPath: "",
+        },
+        credentials: { clientSecret: graph.validSecret },
+      });
+      const lfTested = await lfStorage.connections.test(lfAdmin, { publicId: lfConn.publicId, expectedVersion: lfConn.version });
+      await lfStorage.connections.update(lfAdmin, { publicId: lfConn.publicId, expectedVersion: lfTested.version, enabled: true });
+      await lfStorage.assignments.set(lfAdmin, { purpose: "order_files", connectionPublicIds: [lfConn.publicId] });
+      const lfJobId = ulid();
+      await lockFreeDb.db.insert(jobRuns).values({
+        publicId: lfJobId, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: "lf-1",
+        allowRetry: false, attempt: 1, maxAttempts: 1, runAt: lfH.clock.now(),
+      });
+      await lockFreeDb.db.insert(storageFileCopies).values({
+        publicId: ulid(), filePublicId: lfFileId, connectionPublicId: lfConn.publicId, destinationVersion: 1,
+        state: "failed", attempts: 1, reasonCode: "STORAGE_ASSIGNMENT_INACTIVE", targetEnc: null,
+        createdAt: lfH.clock.now(), updatedAt: lfH.clock.now(), finishedAt: lfH.clock.now(),
+      });
+      await lockFreeDb.db.insert(storageCopyAttempts).values({
+        publicId: ulid(), kind: "order_file", sourcePublicId: lfFileId, orderPublicId: lfOrderId,
+        connectionPublicId: lfConn.publicId, jobPublicId: lfJobId, attempt: 1,
+        state: "failed", errorCode: "STORAGE_ASSIGNMENT_INACTIVE", createdAt: lfH.clock.now(), finishedAt: lfH.clock.now(),
+      });
+      const lfCaller = createCallerFactory(storageRouter)({
+        services: lfH.services, session: lfAdmin, request: newRequestContext("test"),
+        transport: { issue() {}, clear() {} },
+      });
+      const lfForOrder = await lfCaller.copies.forOrder({ orderPublicId: lfOrderId });
+      expect(lfForOrder.items).toHaveLength(1);
+      const lfLive = await lfCaller.copies.liveFiles({ orderPublicId: lfOrderId });
+      expect(lfLive.items).toHaveLength(1);
+      expect(lfLive.items[0]).toMatchObject({ filePublicId: lfFileId, canCopyNow: true, canRetry: false });
+      expect(getSourceSpy).not.toHaveBeenCalled();
+    } finally {
+      await lockFreeDb.cleanup();
     }
   });
 });

@@ -1,4 +1,5 @@
 import { buffer } from "node:stream/consumers";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrderFileFolderRouting } from "../orders/folders.js";
@@ -11,7 +12,7 @@ import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import { orders } from "../orders/schema.js";
 import { orderFilesCopyAction } from "./automation.js";
 import { StorageAdapterError, type StorageConnectionView } from "./contracts.js";
-import { registerFileCopies } from "./fileCopies.js";
+import { COPY_UNSEALED_SKIPPED, registerFileCopies } from "./fileCopies.js";
 import { createStorageModule, type StorageModule } from "./index.js";
 import { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots } from "./schema.js";
 
@@ -472,5 +473,62 @@ describe("fenced order-file copy jobs", () => {
     currentVersion = false;
     expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
     expect(adapterPuts).toHaveBeenCalledTimes(1);
+  });
+
+  it("gates pre-release unsealed queued jobs on live currentVersion + customer_visible and skips staff-only, superseded, or missing sources without sending", async () => {
+    const active = await create();
+    await module.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [active.publicId] });
+
+    async function enqueueLegacyUnsealedJob() {
+      h.jobs.enqueued.length = 0;
+      const { orderPublicId, filePublicId } = await stage();
+      const [copyRow] = await db.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, filePublicId));
+      await db.db.update(storageFileCopies)
+        .set({ targetEnc: null })
+        .where(eq(storageFileCopies.id, copyRow!.id));
+      // Simulate pre-release payload with only `{ copyPublicId }` (no `uploadOrigin`).
+      h.jobs.enqueued[0]!.payload = { copyPublicId: copyRow!.publicId };
+      return { orderPublicId, filePublicId, copyPublicId: copyRow!.publicId };
+    }
+
+    // (a) Customer-visible + currentVersion === true -> sent cleanly.
+    sourceVisibility = "customer_visible";
+    currentVersion = true;
+    sourceUnavailable = false;
+    const caseA = await enqueueLegacyUnsealedJob();
+    expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+    expect(adapterPuts).toHaveBeenCalledTimes(1);
+    const [sentRow] = await db.db.select().from(storageFileCopies).where(eq(storageFileCopies.publicId, caseA.copyPublicId));
+    expect(sentRow?.state).toBe("copied");
+
+    // (b) Tightened to `staff_only` -> does NOT send; ends row `skipped` with `COPY_UNSEALED_SKIPPED`.
+    adapterPuts.mockClear();
+    sourceVisibility = "customer_visible";
+    currentVersion = true;
+    const caseB = await enqueueLegacyUnsealedJob();
+    sourceVisibility = "staff_only";
+    expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+    expect(adapterPuts).not.toHaveBeenCalled();
+    const [staffSkippedRow] = await db.db.select().from(storageFileCopies).where(eq(storageFileCopies.publicId, caseB.copyPublicId));
+    expect(staffSkippedRow).toMatchObject({ state: "skipped", reasonCode: COPY_UNSEALED_SKIPPED });
+
+    // (c) Superseded (`currentVersion === false`) -> does NOT send; ends row `skipped` with `COPY_UNSEALED_SKIPPED`.
+    sourceVisibility = "customer_visible";
+    currentVersion = true;
+    const caseC = await enqueueLegacyUnsealedJob();
+    currentVersion = false;
+    expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+    expect(adapterPuts).not.toHaveBeenCalled();
+    const [supersededSkippedRow] = await db.db.select().from(storageFileCopies).where(eq(storageFileCopies.publicId, caseC.copyPublicId));
+    expect(supersededSkippedRow).toMatchObject({ state: "skipped", reasonCode: COPY_UNSEALED_SKIPPED });
+
+    // (d) Source gone -> does NOT send; ends row `skipped` with `STORAGE_COPY_SOURCE_INACTIVE`.
+    currentVersion = true;
+    const caseD = await enqueueLegacyUnsealedJob();
+    sourceUnavailable = true;
+    expect(await h.jobs.runAll(jobType)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+    expect(adapterPuts).not.toHaveBeenCalled();
+    const [goneSkippedRow] = await db.db.select().from(storageFileCopies).where(eq(storageFileCopies.publicId, caseD.copyPublicId));
+    expect(goneSkippedRow).toMatchObject({ state: "skipped", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
   });
 });

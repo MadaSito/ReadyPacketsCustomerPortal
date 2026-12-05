@@ -7,7 +7,7 @@ import type { ModuleDeps } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { ClaimedJob, JobResult, Tx } from "../../core/types.js";
-import { isAutomationOrigin } from "../audit/tap.js";
+import { AUTOMATION_ORIGIN_PREFIX, isAutomationOrigin } from "../audit/tap.js";
 import { jobRuns } from "../jobs/schema.js";
 import type { StorageModule } from "./contracts.js";
 import { copyAttemptPrivateAad, recordCopyAttempt } from "./copyLogWriter.js";
@@ -36,7 +36,8 @@ const remoteAad = (id: string) => `storage_file_copies.remote_id_enc:${id}`;
 export const COPY_OWNED = "STORAGE_COPY_PORTAL_CREATED";
 export const COPY_EXTERNAL = "STORAGE_COPY_EXTERNAL_REUSED";
 export const COPY_TRASHED = "STORAGE_COPY_ORDER_TRASHED";
-const localCopyStopped = new Set(["STORAGE_ASSIGNMENT_INACTIVE", "STORAGE_COPY_SOURCE_INACTIVE"]);
+export const COPY_UNSEALED_SKIPPED = "STORAGE_COPY_UNSEALED_SKIPPED";
+const localCopyStopped = new Set(["STORAGE_ASSIGNMENT_INACTIVE", "STORAGE_COPY_SOURCE_INACTIVE", COPY_UNSEALED_SKIPPED]);
 const retryable = new Set(["STORAGE_PROVIDER_RETRY", "STORAGE_LOCAL_READ_FAILED"]);
 const safeFailure = new Set([...retryable, ...localCopyStopped, "STORAGE_INTEGRITY_MISMATCH",
   "STORAGE_LOCAL_INTEGRITY_MISMATCH", "STORAGE_EGRESS_DENIED", "STORAGE_PROVIDER_DENIED", "STORAGE_PROVIDER_LIMIT",
@@ -117,9 +118,14 @@ export type CopyTargetMeta =
 
 export function readRouteACopyTargetMeta(
   crypto: ModuleDeps["crypto"],
-  copy: { publicId: string; targetEnc: string | null },
+  copy: {
+    publicId: string;
+    targetEnc: string | null;
+  },
 ): CopyTargetMeta {
-  if (!copy.targetEnc) return { status: "unsealed" };
+  if (!copy.targetEnc) {
+    return { status: "unsealed" };
+  }
   try {
     const parsed = storedTarget.parse(JSON.parse(crypto.decrypt(copy.targetEnc, targetAad(copy.publicId))));
     if ("pendingTarget" in parsed) {
@@ -138,6 +144,37 @@ export function readRouteACopyTargetMeta(
   } catch {
     return { status: "corrupt" };
   }
+}
+
+export const DEFINITIVELY_UNWRITTEN_ROUTE_A_CODES = new Set([
+  "STORAGE_COPY_SOURCE_INACTIVE",
+  "STORAGE_ASSIGNMENT_INACTIVE",
+  "STORAGE_LOCAL_READ_FAILED",
+  "STORAGE_LOCAL_INTEGRITY_MISMATCH",
+  "STORAGE_FOLDER_INVALID",
+  "STORAGE_EGRESS_DENIED",
+  "STORAGE_PROVIDER_DENIED",
+  "STORAGE_PROVIDER_LIMIT",
+  "STORAGE_PROVIDER_RETRY",
+  COPY_TRASHED,
+  COPY_UNSEALED_SKIPPED,
+]);
+
+export function isDefinitivelyUnwrittenRouteACopy(input: {
+  state: string | null | undefined;
+  hasRemoteId: boolean;
+  reasonCode: string | null | undefined;
+  hasReconciledUnknownJob: boolean;
+}): boolean {
+  if (input.hasRemoteId) return false;
+  if (input.state !== "failed" && input.state !== "skipped") return false;
+  if (input.reasonCode === "STORAGE_COPY_UNCERTAIN") {
+    return input.hasReconciledUnknownJob;
+  }
+  if (input.reasonCode === "STORAGE_INTEGRITY_MISMATCH" || input.reasonCode === "AUDIT_WRITE_FAILED") {
+    return false;
+  }
+  return input.reasonCode === null || input.reasonCode === undefined || DEFINITIVELY_UNWRITTEN_ROUTE_A_CODES.has(input.reasonCode);
 }
 
 export interface ManualOrderFileCopyEligibility {
@@ -173,7 +210,7 @@ export function canQueueManualOrderFileCopy(input: ManualOrderFileCopyEligibilit
   if (!input.targetAssigned || !input.connectionReady || !input.targetPathValid) return false;
   if (input.hasBlockingJob || !input.rowStateActionable) return false;
   if (input.priorAutomationOrigin && input.visibility === "staff_only") return false;
-  if (input.action === "retry" || input.existingTargetMeta.status !== "absent") {
+  if (input.action === "retry") {
     if (input.existingTargetMeta.status !== "sealed") return false;
     if (input.existingTargetMeta.invalidPath) return false;
     if (input.existingTargetMeta.automationOrigin && input.visibility === "staff_only") return false;
@@ -182,6 +219,25 @@ export function canQueueManualOrderFileCopy(input: ManualOrderFileCopyEligibilit
       input.existingTargetMeta.visibility !== input.visibility
     ) {
       return false;
+    }
+  } else if (input.existingTargetMeta.status !== "absent") {
+    if (input.existingTargetMeta.status === "corrupt") return false;
+    if (input.existingTargetMeta.status === "unsealed") {
+      if (input.visibility !== "customer_visible") return false;
+      if (
+        input.existingTargetMeta.ownerUserId !== undefined &&
+        input.existingTargetMeta.ownerUserId !== input.liveOwnerUserId
+      ) {
+        return false;
+      }
+    } else {
+      if (input.existingTargetMeta.automationOrigin && input.visibility === "staff_only") return false;
+      if (
+        input.existingTargetMeta.ownerUserId !== input.liveOwnerUserId ||
+        input.existingTargetMeta.visibility !== input.visibility
+      ) {
+        return false;
+      }
     }
   }
   if (input.visibility === "staff_only") {
@@ -208,18 +264,20 @@ export function storageCopyReason(reasonCode: string | null | undefined, provide
         : "Files can't be copied because uploads to this storage are switched off in Integrations → Outbound connections.";
     case "STORAGE_CONNECTION_NOT_CONNECTED":
       return microsoft
-        ? "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now."
-        : "This storage location is not connected. Connect it under Storage connections, then select Copy now.";
+        ? "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then reload this page to copy the file."
+        : "This storage location is not connected. Connect it under Storage connections, then reload this page to copy the file.";
     case "STORAGE_CONNECTION_DISABLED":
-      return "This storage location is turned off. Turn it on under Storage connections, then select Copy now.";
+      return "This storage location is turned off. Turn it on under Storage connections, then reload this page to copy the file.";
     case "STORAGE_CONNECTION_UNASSIGNED":
       return "This storage location is no longer assigned to order files. An administrator can assign one under Storage connections.";
     case "STORAGE_DESTINATION_CHANGED":
-      return "This storage location was changed after the file was uploaded. Select Copy now to copy it to the current location.";
+      return "This storage location was changed after the file was uploaded. Reload this page or upload the file again if needed.";
     case "STORAGE_ASSIGNMENT_INACTIVE":
       return "The storage location was removed, turned off or changed before this file was copied.";
     case "STORAGE_COPY_SOURCE_INACTIVE":
       return "This file was replaced or deleted, so it is no longer copied.";
+    case COPY_UNSEALED_SKIPPED:
+      return "This earlier queued copy had no recorded visibility and was skipped.";
     case "STORAGE_PROVIDER_RETRY":
       return "The storage service was busy or unavailable. Try again in a few minutes.";
     case "STORAGE_LOCAL_READ_FAILED":
@@ -287,6 +345,8 @@ export type StageTargetNowResult =
         | "disabled"
         | "visibility_changed"
         | "unsealed"
+        | "unsealed_staff_only"
+        | "unknown_job"
         | "destination_changed";
     };
 
@@ -345,15 +405,6 @@ export function registerFileCopies(
     }, tx);
   }
 
-  const terminalUnwrittenSkipped = new Set([
-    "STORAGE_COPY_SOURCE_INACTIVE",
-    "STORAGE_ASSIGNMENT_INACTIVE",
-    "STORAGE_LOCAL_READ_FAILED",
-    "STORAGE_LOCAL_INTEGRITY_MISMATCH",
-    "STORAGE_FOLDER_INVALID",
-    COPY_TRASHED,
-  ]);
-
   async function activeAttemptForCopy(tx: Tx, filePublicId: string, connectionPublicId: string) {
     const [latest] = await tx.select({
       jobPublicId: storageCopyAttempts.jobPublicId,
@@ -384,15 +435,28 @@ export function registerFileCopies(
     // only the original upload-time automatic job (`uploadOrigin: true` without automation correlation) is exempt from currentVersion.
     const exemptUploadJob = parsed.data.uploadOrigin === true && !isAutomationOrigin(job.correlationId);
     const automationJob = isAutomationOrigin(job.correlationId);
+    let unsealedUpgradeJob = !initial.targetEnc;
     const sourceInactive = () => new DomainError("NOT_FOUND", "STORAGE_COPY_SOURCE_INACTIVE", "The local copy source is not available.");
+    const unsealedSkipped = () => new DomainError("NOT_FOUND", COPY_UNSEALED_SKIPPED, "The unsealed copy could not run automatically.");
     async function assertSourceEligible(
       source: File,
       capturedVisibility: "customer_visible" | "staff_only" | undefined,
       tx: Tx,
     ) {
-      if (capturedVisibility && source.visibility !== capturedVisibility) throw sourceInactive();
+      if (!capturedVisibility) {
+        // Pre-upgrade queued jobs have no recorded visibility: treat as non-upload-origin with the live gate ON.
+        // Proceed only when the source is the current version AND currently customer_visible; otherwise skip with
+        // COPY_UNSEALED_SKIPPED so staff can start a fresh sealed intent via Copy now.
+        if (!source.currentVersion || source.visibility !== "customer_visible") {
+          throw unsealedSkipped();
+        }
+        if (isPhaseManagedByFileSync && await isPhaseManagedByFileSync(source, tx)) {
+          throw unsealedSkipped();
+        }
+        return;
+      }
+      if (source.visibility !== capturedVisibility) throw sourceInactive();
       if (exemptUploadJob) return;
-      if (!capturedVisibility) throw sourceInactive();
       if (!source.currentVersion) throw sourceInactive();
       if (automationJob && source.visibility !== "customer_visible") throw sourceInactive();
       if (source.visibility !== "customer_visible" && source.visibility !== "staff_only") throw sourceInactive();
@@ -431,18 +495,24 @@ export function registerFileCopies(
             throw sourceInactive();
           }
         }
+        unsealedUpgradeJob = !parsedStored?.visibility;
         await assertSourceEligible(source, parsedStored?.visibility, tx);
         let target: z.infer<typeof encryptedTarget>;
         let needsTargetWrite = false;
         try {
           if (parsedStored && !("pendingTarget" in parsedStored)) {
-            target = parsedStored;
+            if (parsedStored.visibility) {
+              target = parsedStored;
+            } else {
+              target = { ...parsedStored, visibility: "customer_visible" };
+              needsTargetWrite = true;
+            }
           } else {
             const resolved = await resolveRouteATarget(source, tx);
             if (!resolved) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
             target = parsedStored && "pendingTarget" in parsedStored
               ? { ...resolved, ownerUserId: parsedStored.ownerUserId, visibility: parsedStored.visibility }
-              : resolved;
+              : { ...resolved, visibility: "customer_visible" };
             needsTargetWrite = true;
           }
           if (!isResolvedOrderFileFolder(target.path) || !isResolvedOrderFileFolder([target.name])) throw new RangeError();
@@ -498,7 +568,7 @@ export function registerFileCopies(
               current.storageKey !== source.storageKey || current.sha256 !== source.sha256) {
             throw sourceInactive();
           }
-          await assertSourceEligible(current, target.visibility, tx);
+          await assertSourceEligible(current, unsealedUpgradeJob ? undefined : target.visibility, tx);
         },
       });
       const digestVerified = result.sha256 !== undefined || result.verifiedTransportDigest !== undefined;
@@ -676,18 +746,30 @@ export function registerFileCopies(
       const [stored] = await tx.select({
         id: storageFileCopies.id,
         publicId: storageFileCopies.publicId,
+        destinationVersion: storageFileCopies.destinationVersion,
         state: storageFileCopies.state,
         reasonCode: storageFileCopies.reasonCode,
         remoteIdEnc: storageFileCopies.remoteIdEnc,
         targetEnc: storageFileCopies.targetEnc,
+        createdAt: storageFileCopies.createdAt,
       }).from(storageFileCopies)
         .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
         .limit(1).for("update");
       if (!stored) return { ok: false, cause: "destination_changed" };
-      const attemptRows = await tx.select({
-        correlationId: storageCopyAttempts.correlationId,
-        jobCorrelationId: jobRuns.correlationId,
-        jobState: jobRuns.state,
+      const isFresh = stored.publicId === copyPublicId;
+      const autoPrefix = `${AUTOMATION_ORIGIN_PREFIX}%`;
+      const unknownBlocksCurrentClause = isFresh
+        ? sql`1 = 1`
+        : (stored.destinationVersion !== destination.destinationVersion
+          ? sql`1 = 0`
+          : (stored.destinationVersion <= 1
+            ? sql`1 = 1`
+            : sql`${storageCopyAttempts.createdAt} >= ${stored.createdAt}`));
+      const [hist] = await tx.select({
+        hasRunningOrQueuedJob: sql<number>`coalesce(max(case when ${jobRuns.state} in ('queued', 'running') or (${jobRuns.leaseUntil} is not null and ${jobRuns.leaseUntil} > ${now}) then 1 else 0 end), 0)`,
+        hasUnreconciledUnknownJob: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is null and (${unknownBlocksCurrentClause}) then 1 else 0 end), 0)`,
+        hasAnyUnknownJob: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' then 1 else 0 end), 0)`,
+        priorAutomationOrigin: sql<number>`coalesce(max(case when ${storageCopyAttempts.correlationId} like ${autoPrefix} or ${jobRuns.correlationId} like ${autoPrefix} then 1 else 0 end), 0)`,
       }).from(storageCopyAttempts)
         .leftJoin(jobRuns, eq(jobRuns.publicId, storageCopyAttempts.jobPublicId))
         .where(and(
@@ -695,47 +777,70 @@ export function registerFileCopies(
           eq(storageCopyAttempts.sourcePublicId, filePublicId),
           eq(storageCopyAttempts.connectionPublicId, destination.publicId),
         ));
-      const hasRunningOrQueuedJob = attemptRows.some((r) => r.jobState === "queued" || r.jobState === "running");
-      const hasUnknownJob = attemptRows.some((r) => r.jobState === "unknown");
-      const priorAutomationOrigin = attemptRows.some((r) => isAutomationOrigin(r.correlationId) || isAutomationOrigin(r.jobCorrelationId));
-      const isFresh = stored.publicId === copyPublicId;
+      const hasRunningOrQueuedJob = Number(hist?.hasRunningOrQueuedJob ?? 0) > 0;
+      const hasUnreconciledUnknownJob = Number(hist?.hasUnreconciledUnknownJob ?? 0) > 0;
+      const hasReconciledUnknownJob = Number(hist?.hasAnyUnknownJob ?? 0) > 0 && !hasUnreconciledUnknownJob && !hasRunningOrQueuedJob;
+      const priorAutomationOrigin = Number(hist?.priorAutomationOrigin ?? 0) > 0;
       const existingTargetMeta: CopyTargetMeta = isFresh ? { status: "absent" } : readRouteACopyTargetMeta(crypto, stored);
       if (!isFresh) {
         if (stored.state === "queued" || stored.state === "copying" || hasRunningOrQueuedJob) {
           return { ok: false, cause: "in_progress" };
         }
-        if (hasUnknownJob) {
-          return { ok: false, cause: "destination_changed" };
-        }
         if (existingTargetMeta.status === "corrupt") {
           return { ok: false, cause: "destination_changed" };
         }
-        if (existingTargetMeta.status !== "sealed") {
+        if (existingTargetMeta.status === "unsealed") {
+          if (source.visibility === "staff_only") {
+            return { ok: false, cause: "unsealed_staff_only" };
+          }
+          if (
+            source.visibility !== "customer_visible" ||
+            (existingTargetMeta.ownerUserId !== undefined && existingTargetMeta.ownerUserId !== source.ownerUserId)
+          ) {
+            return { ok: false, cause: "unsealed" };
+          }
+        } else if (existingTargetMeta.status === "sealed") {
+          if (
+            existingTargetMeta.ownerUserId !== source.ownerUserId ||
+            existingTargetMeta.visibility !== source.visibility ||
+            ((existingTargetMeta.automationOrigin === true || priorAutomationOrigin) && source.visibility === "staff_only")
+          ) {
+            return { ok: false, cause: "visibility_changed" };
+          }
+        } else {
           return { ok: false, cause: "unsealed" };
         }
-        if (
-          existingTargetMeta.ownerUserId !== source.ownerUserId ||
-          existingTargetMeta.visibility !== source.visibility ||
-          (priorAutomationOrigin && source.visibility === "staff_only")
-        ) {
+        if (priorAutomationOrigin && source.visibility === "staff_only") {
           return { ok: false, cause: "visibility_changed" };
         }
-        if (stored.state !== "skipped" || stored.remoteIdEnc !== null || !terminalUnwrittenSkipped.has(stored.reasonCode ?? "")) {
+        if (hasUnreconciledUnknownJob) {
+          return { ok: false, cause: "unknown_job" };
+        }
+        if (!isDefinitivelyUnwrittenRouteACopy({
+          state: stored.state,
+          hasRemoteId: stored.remoteIdEnc !== null,
+          reasonCode: stored.reasonCode,
+          hasReconciledUnknownJob,
+        })) {
           return { ok: false, cause: "destination_changed" };
         }
       } else {
         if (hasRunningOrQueuedJob) return { ok: false, cause: "in_progress" };
-        if (hasUnknownJob) return { ok: false, cause: "destination_changed" };
+        if (hasUnreconciledUnknownJob) {
+          await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
+          return { ok: false, cause: "unknown_job" };
+        }
         if (priorAutomationOrigin && source.visibility === "staff_only") {
           await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
           return { ok: false, cause: "visibility_changed" };
         }
       }
-      const rowStateActionable = isFresh || (
-        stored.state === "skipped" &&
-        stored.remoteIdEnc === null &&
-        terminalUnwrittenSkipped.has(stored.reasonCode ?? "")
-      );
+      const rowStateActionable = isFresh || isDefinitivelyUnwrittenRouteACopy({
+        state: stored.state,
+        hasRemoteId: stored.remoteIdEnc !== null,
+        reasonCode: stored.reasonCode,
+        hasReconciledUnknownJob,
+      });
       if (!canQueueManualOrderFileCopy({
         action: "copy_now",
         hasFilesManage: eligibility.hasFilesManage,
@@ -753,7 +858,7 @@ export function registerFileCopies(
         targetPathValid: true,
         existingTargetMeta,
         priorAutomationOrigin,
-        hasBlockingJob: hasRunningOrQueuedJob || hasUnknownJob,
+        hasBlockingJob: hasRunningOrQueuedJob || hasUnreconciledUnknownJob,
         rowStateActionable,
       })) {
         if (isFresh) await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
@@ -761,7 +866,10 @@ export function registerFileCopies(
       }
       if (!isFresh) {
         await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
-        copyPublicId = ulid(now.getTime());
+        let bump = now.getTime();
+        do {
+          copyPublicId = ulid(bump++);
+        } while (copyPublicId === stored.publicId);
         await tx.insert(storageFileCopies).values({
           publicId: copyPublicId, filePublicId,
           connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion,

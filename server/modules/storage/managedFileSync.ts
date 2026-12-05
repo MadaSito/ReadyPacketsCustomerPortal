@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
-import { folderKindOf, phaseOf, resolveRouteBFileCopyPath } from "../../../shared/orderFolderPlan.js";
+import { folderKindOf, phaseOf, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath } from "../../../shared/orderFolderPlan.js";
 import type { ManagedFileSyncRole, StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
@@ -80,8 +80,34 @@ export type StageManagedTargetNowResult =
         | "disabled"
         | "visibility_changed"
         | "unsealed"
+        | "unsealed_staff_only"
+        | "unknown_job"
         | "destination_changed";
     };
+
+const POTENTIALLY_WRITTEN_MANAGED_CODES = new Set([
+  "STORAGE_FILE_SYNC_INTEGRITY_MISMATCH",
+  "STORAGE_FILE_SYNC_REMOTE_PRESENT",
+  "STORAGE_FILE_SYNC_REMOTE_UNCONFIRMED",
+]);
+
+export function isDefinitivelyUnwrittenManagedCopy(input: {
+  state: string;
+  hasRemoteId: boolean;
+  reasonCode: string | null;
+  hasReconciledUnknownJob: boolean;
+}): boolean {
+  if (input.hasRemoteId) return false;
+  if (input.state !== "failed" && input.state !== "blocked" && input.state !== "unknown") return false;
+  if (
+    input.state === "unknown" ||
+    input.reasonCode === "STORAGE_FILE_SYNC_UNCERTAIN" ||
+    input.reasonCode === "STORAGE_FILE_SYNC_OUTCOME_UNKNOWN"
+  ) {
+    return input.hasReconciledUnknownJob;
+  }
+  return !POTENTIALLY_WRITTEN_MANAGED_CODES.has(input.reasonCode ?? "");
+}
 
 export function managedOrderRootNames(input: { orderReference: string; customerName: string; customerPublicId: string }) {
   return { customer: `${safeOrderFileFolderValue(input.customerName, 42)}-${input.customerPublicId}`,
@@ -711,38 +737,123 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       if (existingTargetMeta.status === "corrupt") {
         return { ok: false, cause: "destination_changed" };
       }
-      if (existingTargetMeta.status !== "sealed") {
-        return { ok: false, cause: "unsealed" };
-      }
-      const priorAutomationOrigin = existingTargetMeta.automationOrigin === true;
-      if (
-        existingTargetMeta.ownerUserId !== file.ownerUserId ||
-        existingTargetMeta.visibility !== file.visibility ||
-        (priorAutomationOrigin && file.visibility === "staff_only")
-      ) {
-        return { ok: false, cause: "visibility_changed" };
-      }
-      if (existingTargetMeta.invalidPath) {
-        return { ok: false, cause: "destination_changed" };
-      }
       if (existing.state === "queued" || existing.state === "copying") {
         return { ok: false, cause: "in_progress" };
       }
-      let hasUnknownJob = false;
+      const now = clock.now();
+      let hasRunningOrQueuedJob = false;
+      let hasUnreconciledUnknownJob = false;
+      let hasReconciledUnknownJob = false;
+      let sawUnknownState = existing.state === "unknown";
+      let jobIsAutomationOrigin = false;
       if (existing.jobPublicId) {
-        const [activeJob] = await tx.select({ state: jobRuns.state }).from(jobRuns)
-          .where(and(eq(jobRuns.publicId, existing.jobPublicId), inArray(jobRuns.state, ["queued", "running", "unknown"])))
+        const [jobRow] = await tx.select({
+          state: jobRuns.state,
+          leaseUntil: jobRuns.leaseUntil,
+          reconciledAt: jobRuns.reconciledAt,
+          correlationId: jobRuns.correlationId,
+        }).from(jobRuns)
+          .where(eq(jobRuns.publicId, existing.jobPublicId))
           .limit(1);
-        if (activeJob) {
-          if (activeJob.state === "unknown") hasUnknownJob = true;
-          else return { ok: false, cause: "in_progress" };
+        if (jobRow) {
+          jobIsAutomationOrigin = isAutomationOrigin(jobRow.correlationId);
+          if (jobRow.state === "queued" || jobRow.state === "running" || (jobRow.leaseUntil !== null && jobRow.leaseUntil > now)) {
+            hasRunningOrQueuedJob = true;
+          } else if (jobRow.state === "unknown") {
+            sawUnknownState = true;
+            if (jobRow.reconciledAt === null && existing.destinationVersion === locked.destinationVersion) {
+              hasUnreconciledUnknownJob = true;
+            } else {
+              hasReconciledUnknownJob = true;
+            }
+          }
+        } else if (existing.state === "unknown") {
+          if (existing.destinationVersion === locked.destinationVersion) {
+            hasUnreconciledUnknownJob = true;
+          } else {
+            hasReconciledUnknownJob = true;
+          }
+        }
+      } else if (existing.state === "unknown") {
+        if (existing.destinationVersion === locked.destinationVersion) {
+          hasUnreconciledUnknownJob = true;
+        } else {
+          hasReconciledUnknownJob = true;
         }
       }
-      const rowStateActionable = existing.remoteIdEnc === null &&
+      if (hasRunningOrQueuedJob) {
+        return { ok: false, cause: "in_progress" };
+      }
+      const priorAutomationOrigin =
+        (existingTargetMeta.status === "sealed" && existingTargetMeta.automationOrigin === true) || jobIsAutomationOrigin;
+      if (existingTargetMeta.status === "unsealed") {
+        if (file.visibility === "staff_only") {
+          return { ok: false, cause: "unsealed_staff_only" };
+        }
+        if (
+          file.visibility !== "customer_visible" ||
+          (existingTargetMeta.ownerUserId !== undefined && existingTargetMeta.ownerUserId !== file.ownerUserId)
+        ) {
+          return { ok: false, cause: "unsealed" };
+        }
+      } else if (existingTargetMeta.status === "sealed") {
+        if (
+          existingTargetMeta.ownerUserId !== file.ownerUserId ||
+          existingTargetMeta.visibility !== file.visibility ||
+          (priorAutomationOrigin && file.visibility === "staff_only")
+        ) {
+          return { ok: false, cause: "visibility_changed" };
+        }
+      } else {
+        return { ok: false, cause: "unsealed" };
+      }
+      if (priorAutomationOrigin && file.visibility === "staff_only") {
+        return { ok: false, cause: "visibility_changed" };
+      }
+      if (hasUnreconciledUnknownJob) {
+        return { ok: false, cause: "unknown_job" };
+      }
+      const canRetryExisting =
+        existingTargetMeta.status === "sealed" &&
+        !existingTargetMeta.invalidPath &&
+        existing.remoteIdEnc === null &&
         (existing.state === "failed" || existing.state === "blocked") &&
-        existing.destinationVersion === locked.destinationVersion;
+        existing.destinationVersion === locked.destinationVersion &&
+        canQueueManualOrderFileCopy({
+          action: "retry",
+          hasFilesManage: auth.hasFilesManage,
+          hasFilesReadAll: auth.hasFilesReadAll,
+          sourceAvailable: true,
+          currentVersion: file.currentVersion,
+          liveOwnerUserId: file.ownerUserId,
+          visibility: normalizedVisibility,
+          route: "phase_files",
+          role: targetSpec.role,
+          managedOwnsPhase: plannedAll.managedOwnsPhase,
+          allowedManagedRoles: plannedAll.allowedRoles,
+          targetAssigned,
+          connectionReady,
+          targetPathValid,
+          existingTargetMeta,
+          priorAutomationOrigin,
+          hasBlockingJob: false,
+          rowStateActionable: true,
+        });
+      if (canRetryExisting) {
+        const retryJobId = await queue(existing, tx, correlationId, false, 1, 0);
+        return { ok: true, jobId: retryJobId };
+      }
+      const rawExistingCode = sawUnknownState && !existing.reasonCode
+        ? "STORAGE_FILE_SYNC_UNCERTAIN"
+        : existing.reasonCode;
+      const copyNowRowActionable = isDefinitivelyUnwrittenManagedCopy({
+        state: existing.state,
+        hasRemoteId: existing.remoteIdEnc !== null,
+        reasonCode: rawExistingCode,
+        hasReconciledUnknownJob,
+      });
       if (!canQueueManualOrderFileCopy({
-        action: "retry",
+        action: "copy_now",
         hasFilesManage: auth.hasFilesManage,
         hasFilesReadAll: auth.hasFilesReadAll,
         sourceAvailable: true,
@@ -758,13 +869,24 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         targetPathValid,
         existingTargetMeta,
         priorAutomationOrigin,
-        hasBlockingJob: hasUnknownJob,
-        rowStateActionable,
+        hasBlockingJob: false,
+        rowStateActionable: copyNowRowActionable,
       })) {
         return { ok: false, cause: "destination_changed" };
       }
-      const retryJobId = await queue(existing, tx, correlationId, false, 1, 0);
-      return { ok: true, jobId: retryJobId };
+      await tx.delete(copies).where(eq(copies.id, existing.id));
+      const replacementJobId = await stageWithJob({
+        orderPublicId,
+        sourcePublicId: filePublicId,
+        role: targetSpec.role,
+        destination: locked,
+        target: entry.target,
+        correlationId,
+      }, tx);
+      if (!replacementJobId) {
+        return { ok: false, cause: "in_progress" };
+      }
+      return { ok: true, jobId: replacementJobId };
     },
     async inspectOrderFiles(
       liveFiles: readonly {
@@ -794,6 +916,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         currentVersion: boolean;
         allowedRoles: readonly PhaseRole[];
         targetPathValid: boolean;
+        routeATargetPathValid: boolean;
         activeTargets: TargetSummary[];
         waitingConversionTargets: ConversionTarget[];
         failedConversionTargets: ConversionTarget[];
@@ -870,7 +993,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             extension: r.extension,
             displayName: liveItem?.displayName ?? `${r.publicId}.${r.extension || "bin"}`,
             createdAt: liveItem?.createdAt ?? r.createdAt,
-            ownerUserId: orderOwner?.id ?? null,
+            ownerUserId: orderRef?.ownerUserId ?? orderOwner?.id ?? null,
             customerName: orderOwner?.name ?? null,
             customerPublicId: orderOwner?.publicId ?? null,
             customerReference: orderOwner ? (orderOwner.customerRef ?? orderOwner.publicId) : null,
@@ -879,26 +1002,26 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           });
         }
       } catch {
-        // Test harnesses without `order_files` schema fall back below.
-      }
-      for (const file of liveFiles) {
-        if (fileRoleAttrs.has(file.filePublicId)) continue;
-        const src = await services.files.getOrderFileCopySource(file.filePublicId, tx).catch(() => null);
-        if (src) {
-          fileRoleAttrs.set(file.filePublicId, {
-            visibility: src.visibility === "customer_visible" || src.visibility === "staff_only" ? src.visibility : null,
-            currentVersion: src.currentVersion,
-            derivative: src.derivative,
-            extension: src.extension,
-            displayName: src.displayName,
-            createdAt: src.createdAt,
-            ownerUserId: src.ownerUserId,
-            customerName: src.customerName,
-            customerPublicId: src.customerPublicId,
-            customerReference: src.customerReference,
-            orderReference: src.orderReference,
-            orderName: src.orderName,
-          });
+        // Isolated unit-test harnesses without `order_files` schema fall back below.
+        for (const file of liveFiles) {
+          if (fileRoleAttrs.has(file.filePublicId)) continue;
+          const src = await services.files.getOrderFileCopySource(file.filePublicId, tx).catch(() => null);
+          if (src) {
+            fileRoleAttrs.set(file.filePublicId, {
+              visibility: src.visibility === "customer_visible" || src.visibility === "staff_only" ? src.visibility : null,
+              currentVersion: src.currentVersion,
+              derivative: src.derivative,
+              extension: src.extension,
+              displayName: src.displayName,
+              createdAt: src.createdAt,
+              ownerUserId: src.ownerUserId,
+              customerName: src.customerName,
+              customerPublicId: src.customerPublicId,
+              customerReference: src.customerReference,
+              orderReference: src.orderReference,
+              orderName: src.orderName,
+            });
+          }
         }
       }
       for (const file of liveFiles) {
@@ -907,8 +1030,49 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         const attrs = fileRoleAttrs.get(file.filePublicId);
         const managedOwnsPhase = !!stagePlan && PHASE_ROLES.some((role) => validTarget(stagePlan.fileSync[role]) !== null);
         if (!stagePlan || !managedOwnsPhase) {
+          let routeATargetPathValid = false;
+          if (attrs && attrs.customerName && attrs.customerPublicId && attrs.orderReference) {
+            const kind = folderKindOf(file.contentType);
+            const routing = await services.orders.getOrderFileFolderRouting?.({
+              orderPublicId, statusKey: file.statusKey ?? "", slotKey: file.slotKey, stageKey: file.stageKey, kind,
+            }, tx).catch(() => null) ?? null;
+            const frozenRoot = routing?.source.format === 3 && attrs.ownerUserId
+              ? await getRoot({
+                  orderPublicId,
+                  orderReference: attrs.orderReference,
+                  customerName: attrs.customerName,
+                  customerPublicId: attrs.customerPublicId,
+                  ownerUserId: attrs.ownerUserId,
+                }, tx, false).catch(() => null)
+              : null;
+            const root = frozenRoot ?? managedOrderRootNames({
+              orderReference: attrs.orderReference,
+              customerName: attrs.customerName,
+              customerPublicId: attrs.customerPublicId,
+            });
+            const resolvedPath = resolveRouteAFileCopyPath(routing?.source ?? null, {
+              stageKey: file.stageKey,
+              statusKey: file.statusKey,
+              slotTemplate: routing?.slotTemplate,
+              workflowTemplate: routing?.workflowTemplate,
+              kind,
+            }, {
+              customer_ref: attrs.customerReference ?? attrs.customerPublicId,
+              order_ref: attrs.orderReference,
+              order_name: attrs.orderName ?? attrs.orderReference,
+              slot: file.slotKey ?? "unslotted",
+              yyyy: String(attrs.createdAt.getUTCFullYear()).padStart(4, "0"),
+              mm: String(attrs.createdAt.getUTCMonth() + 1).padStart(2, "0"),
+              customer_folder: root.customer,
+              order_number: root.order,
+            });
+            const ext = /^[a-z0-9]{1,12}$/u.test(attrs.extension) ? attrs.extension : "bin";
+            const basename = safeOrderFileFolderValue(attrs.displayName.replace(/\.[^.]*$/u, ""), 108);
+            const name = `${basename} - ${file.filePublicId}.${ext}`;
+            routeATargetPathValid = !!resolvedPath && isResolvedOrderFileFolder(resolvedPath) && isResolvedOrderFileFolder([name]);
+          }
           result.set(file.filePublicId, {
-            phaseLabel,
+            phaseLabel: phaseLabel ?? null,
             handled: false,
             managedOwnsPhase: false,
             ownerUserId: attrs?.ownerUserId ?? null,
@@ -916,6 +1080,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             currentVersion: attrs?.currentVersion ?? false,
             allowedRoles: [],
             targetPathValid: false,
+            routeATargetPathValid,
             activeTargets: [],
             waitingConversionTargets: [],
             failedConversionTargets: [],
@@ -998,6 +1163,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           currentVersion: attrs?.currentVersion ?? false,
           allowedRoles,
           targetPathValid,
+          routeATargetPathValid: false,
           activeTargets,
           waitingConversionTargets,
           failedConversionTargets,
