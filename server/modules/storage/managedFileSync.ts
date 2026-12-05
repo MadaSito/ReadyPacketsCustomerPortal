@@ -94,27 +94,33 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       .parse(JSON.parse(crypto.decrypt(r.rootEnc, rootAad(input.orderPublicId))));
     return frozen.ownerUserId === input.ownerUserId ? frozen : null;
   }
-  async function queue(row: Row, tx: Tx, correlationId?: string, inspect = false, tryNo = 1, delaySeconds = 0) {
+  async function queue(row: Row, tx: Tx, correlationId?: string, inspect = false, tryNo = 1, delaySeconds = 0): Promise<string> {
     const { jobId } = await jobs.enqueue(COPY_JOB, { publicId: row.publicId, inspect, tryNo }, {
       maxAttempts: 1, correlationId, ...(delaySeconds > 0 ? { runAt: new Date(clock.now().getTime() + delaySeconds * 1000) } : {}),
     }, tx);
     await tx.update(copies).set({ jobPublicId: jobId, updatedAt: clock.now(), ...(inspect ? {} :
       { state: "queued" as const, reasonCode: null, finishedAt: null }) }).where(eq(copies.id, row.id));
+    return jobId;
   }
-  async function stage(
+  async function stageWithJob(
     input: { orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection; target: Target; correlationId?: string },
     tx: Tx,
-  ): Promise<number> {
-    if (!isResolvedOrderFileFolder(input.target.path) || !isResolvedOrderFileFolder([input.target.name])) return 0;
+  ): Promise<string | null> {
+    if (!isResolvedOrderFileFolder(input.target.path) || !isResolvedOrderFileFolder([input.target.name])) return null;
     const publicId = ulid(clock.now().getTime());
     await tx.insert(copies).values({ publicId, orderPublicId: input.orderPublicId, sourcePublicId: input.sourcePublicId,
       connectionPublicId: input.destination.publicId, destinationVersion: input.destination.destinationVersion, role: input.role,
       targetEnc: crypto.encrypt(JSON.stringify(input.target), targetAad(publicId)), createdAt: clock.now(), updatedAt: clock.now(),
     }).onDuplicateKeyUpdate({ set: { id: sql`${copies.id}` } });
     const [row] = await tx.select().from(copies).where(eq(copies.publicId, publicId));
-    if (!row) return 0;
-    await queue(row, tx, input.correlationId);
-    return 1;
+    if (!row) return null;
+    return queue(row, tx, input.correlationId);
+  }
+  async function stage(
+    input: { orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection; target: Target; correlationId?: string },
+    tx: Tx,
+  ): Promise<number> {
+    return (await stageWithJob(input, tx)) ? 1 : 0;
   }
   function readTarget(row: Row) {
     return target.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
@@ -444,24 +450,59 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       return handled;
     },
     stageFileForAutomation: stagePlannedFile,
-    async stageFileForCopyNow(filePublicId: string, orderPublicId: string, tx: Tx, correlationId?: string): Promise<{ handled: boolean; queued: number }> {
-      const anyPlanned = await planStageIntents(filePublicId, orderPublicId, tx);
-      if (!anyPlanned.handled) return { handled: false, queued: 0 };
-      const resolved = await buildResolvedTargets(filePublicId, orderPublicId, tx, { requireReady: true, createRoot: true });
-      if (!resolved.handled || !resolved.entries.length) return { handled: true, queued: 0 };
-      const lockedConns = new Map<string, Connection>();
-      for (const connId of [...new Set(resolved.entries.map((e) => e.destination.publicId))].sort()) {
-        const conn = await getConnection(connId, tx, true);
-        if (conn && enabled(conn, "phase_files")) lockedConns.set(connId, conn);
+    async hasActiveStageTargets(filePublicId: string, orderPublicId: string, tx: Tx): Promise<boolean> {
+      return (await planStageIntents(filePublicId, orderPublicId, tx)).handled;
+    },
+    async stageFileTargetNow(
+      filePublicId: string,
+      orderPublicId: string,
+      targetSpec: { connectionPublicId: string; role: Exclude<ManagedFileSyncRole, "receipt"> },
+      tx: Tx,
+      correlationId?: string,
+    ): Promise<{ jobId: string } | null> {
+      const resolved = await buildResolvedTargets(filePublicId, orderPublicId, tx, {
+        requireReady: true,
+        connectionPublicId: targetSpec.connectionPublicId,
+        role: targetSpec.role,
+        createRoot: true,
+      });
+      if (!resolved.handled || resolved.entries.length !== 1) return null;
+      const entry = resolved.entries[0]!;
+      if (entry.target.invalidPath || entry.role !== targetSpec.role || entry.destination.publicId !== targetSpec.connectionPublicId) {
+        return null;
       }
-      let queued = 0;
-      for (const { role, destination, target: itemTarget } of resolved.entries) {
-        if (itemTarget.invalidPath) continue;
-        const locked = lockedConns.get(destination.publicId);
-        if (!locked || locked.destinationVersion !== destination.destinationVersion) continue;
-        queued += await stage({ orderPublicId, sourcePublicId: filePublicId, role, destination: locked, target: itemTarget, correlationId }, tx);
+      const locked = await getConnection(targetSpec.connectionPublicId, tx, true);
+      if (!locked || !enabled(locked, "phase_files") || locked.destinationVersion !== entry.destination.destinationVersion) {
+        return null;
       }
-      return { handled: true, queued };
+      const freshJobId = await stageWithJob({
+        orderPublicId,
+        sourcePublicId: filePublicId,
+        role: targetSpec.role,
+        destination: locked,
+        target: entry.target,
+        correlationId,
+      }, tx);
+      if (freshJobId) return { jobId: freshJobId };
+      const [existing] = await tx.select().from(copies)
+        .where(and(
+          eq(copies.sourcePublicId, filePublicId),
+          eq(copies.connectionPublicId, targetSpec.connectionPublicId),
+          eq(copies.role, targetSpec.role),
+        )).limit(1).for("update");
+      if (!existing || existing.orderPublicId !== orderPublicId || existing.remoteIdEnc !== null ||
+          (existing.state !== "failed" && existing.state !== "blocked") ||
+          existing.destinationVersion !== locked.destinationVersion) {
+        return null;
+      }
+      if (existing.jobPublicId) {
+        const [activeJob] = await tx.select({ id: jobRuns.id }).from(jobRuns)
+          .where(and(eq(jobRuns.publicId, existing.jobPublicId), inArray(jobRuns.state, ["queued", "running", "unknown"])))
+          .limit(1);
+        if (activeJob) return null;
+      }
+      const retryJobId = await queue(existing, tx, correlationId, false);
+      return { jobId: retryJobId };
     },
     async inspectOrderFiles(
       liveFiles: readonly {

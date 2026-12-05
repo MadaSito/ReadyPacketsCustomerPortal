@@ -1,5 +1,5 @@
 import type { Readable } from "node:stream";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
 import { folderKindOf, resolveRouteAFileCopyPath } from "../../../shared/orderFolderPlan.js";
@@ -8,6 +8,7 @@ import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { ClaimedJob, JobResult, Tx } from "../../core/types.js";
 import { isAutomationOrigin } from "../audit/tap.js";
+import { jobRuns } from "../jobs/schema.js";
 import type { StorageModule } from "./contracts.js";
 import { copyAttemptPrivateAad, recordCopyAttempt } from "./copyLogWriter.js";
 import { managedOrderRootNames } from "./managedFileSync.js";
@@ -116,12 +117,37 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
     }, tx);
   }
 
+  const terminalUnwrittenSkipped = new Set([
+    "STORAGE_COPY_SOURCE_INACTIVE",
+    "STORAGE_ASSIGNMENT_INACTIVE",
+    "STORAGE_LOCAL_READ_FAILED",
+    "STORAGE_LOCAL_INTEGRITY_MISMATCH",
+    "STORAGE_FOLDER_INVALID",
+    COPY_TRASHED,
+  ]);
+
+  async function activeAttemptForCopy(tx: Tx, filePublicId: string, connectionPublicId: string) {
+    const [latest] = await tx.select({
+      jobPublicId: storageCopyAttempts.jobPublicId,
+      orderPublicId: storageCopyAttempts.orderPublicId,
+    }).from(storageCopyAttempts)
+      .where(and(
+        eq(storageCopyAttempts.kind, "order_file"),
+        eq(storageCopyAttempts.sourcePublicId, filePublicId),
+        eq(storageCopyAttempts.connectionPublicId, connectionPublicId),
+      ))
+      .orderBy(desc(storageCopyAttempts.id))
+      .limit(1);
+    return latest ?? null;
+  }
+
   jobs.register(ORDER_FILE_COPY_JOB, async (job: Job): Promise<JobResult> => {
     const parsed = payload.safeParse(job.payload);
     if (!parsed.success) return { outcome: "failed", reasonCode: "STORAGE_COPY_INVALID_JOB", retryable: false };
-    const [row] = await db.select().from(storageFileCopies)
+    const [initial] = await db.select().from(storageFileCopies)
       .where(eq(storageFileCopies.publicId, parsed.data.copyPublicId)).limit(1);
-    if (!row || row.state === "copied" || row.state === "skipped") return { outcome: "completed" };
+    if (!initial || initial.state === "copied" || initial.state === "skipped") return { outcome: "completed" };
+    let row = initial;
     const attempt = {
       kind: "order_file" as const, sourcePublicId: row.filePublicId, connectionPublicId: row.connectionPublicId,
       jobPublicId: job.jobId, attempt: job.attempt, correlationId: job.correlationId,
@@ -135,9 +161,17 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
     try {
       const prepared = await currentTx(async (tx) => {
         await job.assertStillOwned(tx);
-        const [bound] = await tx.select({ orderPublicId: storageCopyAttempts.orderPublicId }).from(storageCopyAttempts)
-          .where(eq(storageCopyAttempts.jobPublicId, job.jobId)).orderBy(desc(storageCopyAttempts.attempt)).limit(1);
-        orderPublicId = bound?.orderPublicId ?? undefined;
+        const [locked] = await tx.select().from(storageFileCopies)
+          .where(eq(storageFileCopies.publicId, parsed.data.copyPublicId)).limit(1).for("update");
+        if (!locked || (locked.state !== "queued" && locked.state !== "copying")) {
+          return null;
+        }
+        const bound = await activeAttemptForCopy(tx, locked.filePublicId, locked.connectionPublicId);
+        if (!bound || bound.jobPublicId !== job.jobId) {
+          return null;
+        }
+        row = locked;
+        orderPublicId = bound.orderPublicId ?? undefined;
         const source = await deps.services.files.getOrderFileCopySource(row.filePublicId, tx);
         if (orderPublicId && orderPublicId !== source.orderPublicId) throw sourceInactive();
         orderPublicId = source.orderPublicId;
@@ -183,7 +217,7 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         }
         const [claimed] = await tx.update(storageFileCopies).set({ state: "copying", attempts: job.attempt, reasonCode: null,
           targetEnc: row.targetEnc ?? crypto.encrypt(JSON.stringify(target), targetAad(row.publicId)),
-          updatedAt: clock.now() }).where(and(eq(storageFileCopies.id, row.id), ne(storageFileCopies.state, "skipped")));
+          updatedAt: clock.now() }).where(and(eq(storageFileCopies.id, row.id), inArray(storageFileCopies.state, ["queued", "copying"])));
         if (!claimed.affectedRows) throw sourceInactive();
         await auditCopy(job, row, "attempted", orderPublicId, undefined, tx);
         await recordCopyAttempt(deps, {
@@ -193,6 +227,7 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         }, tx);
         return { source, target };
       });
+      if (!prepared) return { outcome: "completed" };
       const { source, target } = prepared;
       job.signal.throwIfAborted();
       const local = await storage.stat(source.storageKey).catch(() => {
@@ -209,6 +244,12 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         path: target.path, name: target.name, size: source.size, sha256: source.sha256, contentType: source.contentType,
         body, signal: job.signal, assertStillOwned: job.assertStillOwned, correlationId: job.correlationId,
         assertSourceCurrent: async (tx) => {
+          const [liveCopy] = await tx.select({ publicId: storageFileCopies.publicId, state: storageFileCopies.state })
+            .from(storageFileCopies).where(eq(storageFileCopies.id, row.id)).limit(1);
+          const bound = await activeAttemptForCopy(tx, row.filePublicId, row.connectionPublicId);
+          if (!liveCopy || liveCopy.publicId !== row.publicId || liveCopy.state !== "copying" || bound?.jobPublicId !== job.jobId) {
+            throw sourceInactive();
+          }
           const current = await deps.services.files.getOrderFileCopySource(row.filePublicId, tx);
           if (current.orderPublicId !== source.orderPublicId || current.ownerUserId !== source.ownerUserId ||
               current.storageKey !== source.storageKey || current.sha256 !== source.sha256 ||
@@ -220,10 +261,17 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
       const digestVerified = result.sha256 !== undefined || result.verifiedTransportDigest !== undefined;
       await currentTx(async (tx) => {
         await job.assertStillOwned(tx);
+        const [liveCopy] = await tx.select({ publicId: storageFileCopies.publicId, state: storageFileCopies.state })
+          .from(storageFileCopies).where(eq(storageFileCopies.id, row.id)).limit(1).for("update");
+        const bound = await activeAttemptForCopy(tx, row.filePublicId, row.connectionPublicId);
+        if (!liveCopy || liveCopy.publicId !== row.publicId || liveCopy.state !== "copying" || bound?.jobPublicId !== job.jobId) {
+          return;
+        }
         const now = clock.now();
         await tx.update(storageFileCopies).set({ state: "copied", remoteIdEnc: crypto.encrypt(result.remoteId, remoteAad(row.publicId)),
           digestVerified, reasonCode: result.reusedExisting ? COPY_EXTERNAL :
-            (row.attempts === 0 ? COPY_OWNED : null), updatedAt: now, finishedAt: now }).where(eq(storageFileCopies.id, row.id));
+            (row.attempts === 0 ? COPY_OWNED : null), updatedAt: now, finishedAt: now })
+          .where(and(eq(storageFileCopies.id, row.id), eq(storageFileCopies.state, "copying")));
         await auditCopy(job, row, "completed", orderPublicId, undefined, tx);
         const finalPath = result.targetPath && result.targetPath.length === target.path.length + 1 &&
           result.targetPath.every((segment) => segment.length > 0 && segment.length <= 255 &&
@@ -242,17 +290,25 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
       const code = error instanceof DomainError && safeFailure.has(error.reasonCode) ? error.reasonCode : "STORAGE_COPY_UNCERTAIN";
       const skipped = localCopyStopped.has(code);
       const willRetry = retryable.has(code) && job.attempt < ORDER_FILE_COPY_MAX_ATTEMPTS;
-      await currentTx(async (tx) => {
+      const recorded = await currentTx(async (tx) => {
         await job.assertStillOwned(tx);
+        const [liveCopy] = await tx.select({ publicId: storageFileCopies.publicId, state: storageFileCopies.state })
+          .from(storageFileCopies).where(eq(storageFileCopies.id, row.id)).limit(1).for("update");
+        const bound = await activeAttemptForCopy(tx, row.filePublicId, row.connectionPublicId);
+        if (!liveCopy || liveCopy.publicId !== row.publicId || (liveCopy.state !== "queued" && liveCopy.state !== "copying") || bound?.jobPublicId !== job.jobId) {
+          return false;
+        }
         const now = clock.now();
         await tx.update(storageFileCopies).set({ state: skipped ? "skipped" : willRetry ? "queued" : "failed",
           attempts: job.attempt, reasonCode: code, updatedAt: now, finishedAt: willRetry ? null : now })
-          .where(and(eq(storageFileCopies.id, row.id), ne(storageFileCopies.state, "skipped")));
+          .where(and(eq(storageFileCopies.id, row.id), inArray(storageFileCopies.state, ["queued", "copying"])));
         await auditCopy(job, row, skipped ? "refused" : code === "STORAGE_COPY_UNCERTAIN" ? "unknown" : "failed", orderPublicId, code, tx);
         await recordCopyAttempt(deps, {
           ...attempt, phase: "finished", result: skipped ? "not_written" : "failed", orderPublicId, errorCode: code, alreadyAudited: true,
         }, tx);
+        return true;
       });
+      if (!recorded) return { outcome: "completed" };
       if (skipped) return { outcome: "completed", safeCounts: { skipped: 1 } };
       if (code === "STORAGE_COPY_UNCERTAIN") return { outcome: "unknown", reasonCode: code };
       return { outcome: "failed", reasonCode: code, retryable: willRetry };
@@ -262,10 +318,7 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
   });
 
   return {
-    async stage(
-      filePublicId: string, destinations: readonly Destination[], tx: Tx, orderPublicId?: string, correlationId?: string,
-      options?: { allowRequeueSkipped?: boolean },
-    ) {
+    async stage(filePublicId: string, destinations: readonly Destination[], tx: Tx, orderPublicId?: string, correlationId?: string) {
       const now = clock.now();
       let queued = 0;
       for (const destination of destinations) {
@@ -273,22 +326,12 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         await tx.insert(storageFileCopies).values({ publicId: copyPublicId, filePublicId,
           connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion, createdAt: now, updatedAt: now })
           .onDuplicateKeyUpdate({ set: { id: sql`${storageFileCopies.id}` } });
-        const [stored] = await tx.select({ id: storageFileCopies.id, publicId: storageFileCopies.publicId, state: storageFileCopies.state })
-          .from(storageFileCopies)
+        const [stored] = await tx.select({ publicId: storageFileCopies.publicId }).from(storageFileCopies)
           .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
-          .limit(1).for("update");
-        if (!stored) throw new Error("STORAGE_COPY_ROW_UNAVAILABLE");
-        const isFresh = stored.publicId === copyPublicId;
-        if (!isFresh && !(options?.allowRequeueSkipped && stored.state === "skipped")) continue; // Preserve any existing result and its bound generation.
-        if (!isFresh) {
-          await tx.update(storageFileCopies).set({
-            state: "queued", attempts: 0, reasonCode: null, targetEnc: null, finishedAt: null,
-            destinationVersion: destination.destinationVersion, updatedAt: now,
-          }).where(eq(storageFileCopies.id, stored.id));
-        }
-        const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId: stored.publicId }, {
-          idempotencyKey: isFresh ? `${filePublicId}:${destination.publicId}` : `copy-now:${stored.publicId}:${now.getTime()}`,
-          maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
+          .limit(1);
+        if (stored?.publicId !== copyPublicId) continue; // Preserve any existing result and its bound generation.
+        const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId }, {
+          idempotencyKey: `${filePublicId}:${destination.publicId}`, maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
         }, tx);
         await recordCopyAttempt(deps, {
           phase: "queued", kind: "order_file", sourcePublicId: filePublicId, connectionPublicId: destination.publicId,
@@ -297,6 +340,58 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         queued += 1;
       }
       return queued;
+    },
+    async stageTargetNow(
+      filePublicId: string, destination: Destination, tx: Tx, orderPublicId: string, correlationId?: string,
+    ): Promise<{ jobId: string } | null> {
+      const now = clock.now();
+      let copyPublicId = ulid(now.getTime());
+      await tx.insert(storageFileCopies).values({
+        publicId: copyPublicId, filePublicId,
+        connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion,
+        createdAt: now, updatedAt: now,
+      }).onDuplicateKeyUpdate({ set: { id: sql`${storageFileCopies.id}` } });
+      const [stored] = await tx.select({
+        id: storageFileCopies.id,
+        publicId: storageFileCopies.publicId,
+        state: storageFileCopies.state,
+        reasonCode: storageFileCopies.reasonCode,
+        remoteIdEnc: storageFileCopies.remoteIdEnc,
+      }).from(storageFileCopies)
+        .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
+        .limit(1).for("update");
+      if (!stored) return null;
+      const isFresh = stored.publicId === copyPublicId;
+      if (!isFresh) {
+        if (stored.state !== "skipped" || stored.remoteIdEnc !== null || !terminalUnwrittenSkipped.has(stored.reasonCode ?? "")) {
+          return null;
+        }
+        const [activeJob] = await tx.select({ id: jobRuns.id }).from(storageCopyAttempts)
+          .innerJoin(jobRuns, eq(jobRuns.publicId, storageCopyAttempts.jobPublicId))
+          .where(and(
+            eq(storageCopyAttempts.kind, "order_file"),
+            eq(storageCopyAttempts.sourcePublicId, filePublicId),
+            eq(storageCopyAttempts.connectionPublicId, destination.publicId),
+            inArray(jobRuns.state, ["running", "unknown"]),
+          )).limit(1);
+        if (activeJob) return null;
+        await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
+        copyPublicId = ulid(now.getTime());
+        await tx.insert(storageFileCopies).values({
+          publicId: copyPublicId, filePublicId,
+          connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion,
+          createdAt: now, updatedAt: now,
+        });
+      }
+      const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId }, {
+        idempotencyKey: isFresh ? `${filePublicId}:${destination.publicId}` : `copy-now:${copyPublicId}`,
+        maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
+      }, tx);
+      await recordCopyAttempt(deps, {
+        phase: "queued", kind: "order_file", sourcePublicId: filePublicId, connectionPublicId: destination.publicId,
+        jobPublicId: jobId, attempt: 1, correlationId, orderPublicId,
+      }, tx);
+      return { jobId };
     },
   };
 }

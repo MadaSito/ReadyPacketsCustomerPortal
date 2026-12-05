@@ -353,18 +353,25 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       },
       inspectOrderFiles: (liveFiles, orderPublicId, existingManagedKeys, tx) =>
         fileSync.inspectOrderFiles(liveFiles, orderPublicId, existingManagedKeys, tx),
-      async stageCopyNow(filePublicId, orderPublicId, tx, correlationId) {
-        const managed = await fileSync.stageFileForCopyNow(filePublicId, orderPublicId, tx, correlationId);
-        if (managed.handled) return managed.queued;
-        const [assignment] = await tx.select().from(storageAssignments).where(eq(storageAssignments.purpose, "order_files")).for("update");
-        if (!assignment?.connectionPublicIds.length) return 0;
-        const destinations: Row[] = [];
-        for (const connId of [...new Set(assignment.connectionPublicIds)].sort()) {
-          const row = await find(connId, tx, true).catch(() => null);
-          if (row && activeForPurpose(row, "order_files")) destinations.push(row);
+      async stageTargetNow(target, tx, correlationId) {
+        if (target.route === "phase_files") {
+          if (!target.role) return null;
+          return fileSync.stageFileTargetNow(
+            target.filePublicId,
+            target.orderPublicId,
+            { connectionPublicId: target.connectionPublicId, role: target.role },
+            tx,
+            correlationId,
+          );
         }
-        if (!destinations.length) return 0;
-        return copies.stage(filePublicId, destinations, tx, orderPublicId, correlationId, { allowRequeueSkipped: true });
+        if (target.role !== null) return null;
+        if (await fileSync.hasActiveStageTargets(target.filePublicId, target.orderPublicId, tx)) return null;
+        const [assignment] = await tx.select().from(storageAssignments)
+          .where(eq(storageAssignments.purpose, "order_files")).for("update");
+        if (!assignment?.connectionPublicIds.includes(target.connectionPublicId)) return null;
+        const row = await find(target.connectionPublicId, tx, true).catch(() => null);
+        if (!row || !activeForPurpose(row, "order_files")) return null;
+        return copies.stageTargetNow(target.filePublicId, row, tx, target.orderPublicId, correlationId);
       },
     }),
     fileSync,

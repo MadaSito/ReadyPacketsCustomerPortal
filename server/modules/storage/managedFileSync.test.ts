@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ROLE_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { DEFAULT_STAGE_FILE_SYNC, DEFAULT_STAGE_FOLDERS } from "../../../shared/orderStageFileSync.js";
 import { folderPlanSourceOf, phaseOf, phaseFolderTemplateOf, resolveOrderFolderPlan, type FolderPlanDefinition, type OrderFolderPlanSource } from "../../../shared/orderFolderPlan.js";
 import type { OrderFolderTemplateNode } from "../../../shared/orderFolderTemplate.js";
@@ -18,7 +19,7 @@ import { createTrashRegistry, unfencedPurgeRunForTests } from "../trash/ports.js
 import { graphDriveDefinitions } from "./adapters/graphDrive.js";
 import { FakeGraph } from "./adapters/graphDriveFake.js";
 import { GraphTransportError } from "./adapters/graphDrivePort.js";
-import { ORDER_FILE_COPY_JOB } from "./fileCopies.js";
+import { COPY_TRASHED, ORDER_FILE_COPY_JOB } from "./fileCopies.js";
 import { createStorageModule, type StorageModule } from "./index.js";
 import { FOLDERS_ONLY_REASON, WAITING_CONVERSION_REASON } from "./orderCopies.js";
 import { ENSURE_ORDER_FOLDERS_JOB } from "./orderFolders.js";
@@ -1331,18 +1332,22 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     await h.jobs.runAll(copyJob);
     expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
 
-    const view = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    const forOrderView = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    expect(forOrderView.hasSharePoint).toBe(true);
+    expect(forOrderView.hasAssignedConnection).toBe(false);
+
+    const view = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
     expect(view.hasSharePoint).toBe(true);
     expect(view.hasAssignedConnection).toBe(false);
-    expect(view.fileSummary).toEqual({
+    expect(view.summary).toEqual({
       totalFiles: 2,
       copiedFiles: 0,
       inProgressFiles: 0,
       attentionFiles: 2,
       foldersOnlyConnections: 1,
     });
-    expect(view.fileStates).toHaveLength(2);
-    for (const row of view.fileStates ?? []) {
+    expect(view.items).toHaveLength(2);
+    for (const row of view.items) {
       expect(row).toMatchObject({
         route: "order_folders",
         connectionPublicId: foldersOnlyConn.publicId,
@@ -1355,12 +1360,17 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     }
 
     await expect(
-      caller(admin).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: docId }),
+      caller(admin).copies.copyNow({
+        orderPublicId: orderId,
+        filePublicId: docId,
+        connectionPublicId: foldersOnlyConn.publicId,
+        route: "order_files",
+      }),
     ).rejects.toMatchObject({ code: "CONFLICT", cause: { reasonCode: "COPY_RETRY_UNAVAILABLE" } });
     expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
   });
 
-  it("surfaces plain-language egress-preset and pending-conversion reasons, partial copy counts, and audited Retry / Copy now (R4, R5, R6, R7)", async () => {
+  it("surfaces plain-language egress-preset and pending-conversion reasons, enforces files.manage on liveFiles/copyNow, and audits Retry / Copy now without hashing under locks (R4, R5, R6, R7)", async () => {
     const derivedWorkflow: FolderPlanDefinition = {
       phases: [{ key: "p0", label: "Phase 0: New Order Payment Received" }],
       states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" }],
@@ -1418,16 +1428,16 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       }),
     });
 
-    // Sync tab reports "1 of 3 copied" (1 synced, 2 attention: 1 egress failure + 1 never copied).
-    const beforeFix = await caller(admin).copies.forOrder({ orderPublicId: orderId });
-    expect(beforeFix.fileSummary).toEqual({
+    // Sync tab liveFiles reports "1 of 3 copied" (1 synced, 2 attention: 1 egress failure + 1 never copied) with zero paths/keys/tenant names.
+    const beforeFix = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(beforeFix.summary).toEqual({
       totalFiles: 3,
       copiedFiles: 1,
       inProgressFiles: 0,
       attentionFiles: 2,
       foldersOnlyConnections: 0,
     });
-    const egressRow = beforeFix.fileStates?.find((r) => r.filePublicId === blockedUploadId);
+    const egressRow = beforeFix.items.find((r) => r.filePublicId === blockedUploadId);
     expect(egressRow).toMatchObject({
       state: "failed",
       reasonCode: "STORAGE_EGRESS_DENIED",
@@ -1437,33 +1447,74 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(egressRow?.reason).toContain("Microsoft Graph upload preset");
     expect(egressRow?.reason).toContain("folders can be created while file upload is blocked");
 
-    const notCopiedRow = beforeFix.fileStates?.find((r) => r.filePublicId === preAssignedId);
+    const notCopiedRow = beforeFix.items.find((r) => r.filePublicId === preAssignedId);
     expect(notCopiedRow).toMatchObject({
+      route: "order_files",
+      connectionPublicId: conn.publicId,
       state: "not_copied",
       canRetry: false,
       canCopyNow: true,
     });
-    const serializedStates = JSON.stringify(beforeFix.fileStates);
-    expect(serializedStates).not.toContain("targetPath");
-    expect(serializedStates).not.toContain("storageKey");
-    expect(serializedStates).not.toContain("contoso");
+    const serializedLiveFiles = JSON.stringify(beforeFix);
+    expect(serializedLiveFiles).not.toContain("targetPath");
+    expect(serializedLiveFiles).not.toContain("storageKey");
+    expect(serializedLiveFiles).not.toContain("contoso");
+    expect(serializedLiveFiles).not.toContain("Phase 0_ New Order Payment Received/");
 
+    // Router capability guards: 403 FORBIDDEN for customer sessions and for staff sessions without files.manage.
     await expect(
-      caller(fakePrincipal({ role: "customer" })).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: preAssignedId }),
+      caller(fakePrincipal({ role: "customer" })).copies.liveFiles({ orderPublicId: orderId }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      caller(fakePrincipal({ role: "customer" })).copies.copyNow({
+        orderPublicId: orderId, filePublicId: preAssignedId, connectionPublicId: conn.publicId, route: "order_files",
+      }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
 
-    // Re-enable upload preset: Retry the failed attempt + concurrent "Copy now" on the never-copied file.
+    const staffSet = ROLE_CAPABILITIES.staff as Set<Capability>;
+    const staffUser = fakePrincipal({ role: "staff" });
+    staffSet.delete("files.manage");
+    try {
+      await expect(
+        caller(staffUser).copies.liveFiles({ orderPublicId: orderId }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(
+        caller(staffUser).copies.copyNow({
+          orderPublicId: orderId, filePublicId: preAssignedId, connectionPublicId: conn.publicId, route: "order_files",
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    } finally {
+      staffSet.add("files.manage");
+    }
+
+    // Superseded file version (`currentVersion: false`) is refused by Copy now.
+    files.get(preAssignedId)!.currentVersion = false;
+    await expect(
+      caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: preAssignedId, connectionPublicId: conn.publicId, route: "order_files",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", cause: { reasonCode: "COPY_RETRY_UNAVAILABLE" } });
+    files.get(preAssignedId)!.currentVersion = true;
+
+    // Re-enable upload preset: Retry the failed attempt + concurrent "Copy now" on exact target without full-object hashing (`storage.stat`) during admission.
     h.services.jobAdmin = { canReplaceFailedOutboxJob: async () => true } as unknown as TestHarness["services"]["jobAdmin"];
     uploadBlocked = false;
+    const statSpy = vi.spyOn(h.storage, "stat");
     await expect(
       caller(admin).copies.retryOrderFile({ orderPublicId: orderId, publicId: egressRow!.attemptPublicId! }),
     ).resolves.toEqual({ queued: true });
 
     const [raceA, raceB] = await Promise.allSettled([
-      caller(admin).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: preAssignedId }),
-      caller(admin).copies.retryOrderFile({ orderPublicId: orderId, filePublicId: preAssignedId }),
+      caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: preAssignedId, connectionPublicId: conn.publicId, route: "order_files",
+      }),
+      caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: preAssignedId, connectionPublicId: conn.publicId, route: "order_files",
+      }),
     ]);
     expect([raceA.status, raceB.status].sort()).toEqual(["fulfilled", "rejected"]);
+    expect(statSpy).not.toHaveBeenCalled();
+    statSpy.mockRestore();
 
     expect(
       h.audit.named("order.file.copy.retry_queued").map((e) => e.resource?.publicId),
@@ -1475,8 +1526,8 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(graph.findByPath(graph.libraryDrive, [...phaseDir, `BlockedByEgress - ${blockedUploadId}.pdf`])?.folder).toBe(false);
     expect(graph.findByPath(graph.libraryDrive, [...phaseDir, `UploadedBeforeAssignment - ${preAssignedId}.pdf`])?.folder).toBe(false);
 
-    const afterFix = await caller(admin).copies.forOrder({ orderPublicId: orderId });
-    expect(afterFix.fileSummary).toEqual({
+    const afterFix = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(afterFix.summary).toEqual({
       totalFiles: 3,
       copiedFiles: 3,
       inProgressFiles: 0,
@@ -1492,14 +1543,64 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     liveIds.push(convertingAudioId);
     await testDb.db.transaction((tx) => storage.stageOrderFile(convertingAudioId, tx, { orderPublicId: orderId }));
     await h.jobs.runAll(ORDER_FILE_COPY_JOB);
-    const withConverting = await caller(admin).copies.forOrder({ orderPublicId: orderId });
-    expect(withConverting.fileSummary).toEqual({
+    const withConverting = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(withConverting.summary).toEqual({
       totalFiles: 4,
       copiedFiles: 3,
       inProgressFiles: 1,
       attentionFiles: 0,
       foldersOnlyConnections: 0,
     });
-    expect(withConverting.fileStates?.some((r) => r.filePublicId === convertingAudioId && r.state === "waiting_conversion" && r.reason === WAITING_CONVERSION_REASON)).toBe(true);
+    expect(withConverting.items.some((r) => r.filePublicId === convertingAudioId && r.state === "waiting_conversion" && r.reason === WAITING_CONVERSION_REASON)).toBe(true);
+  });
+
+  it("replaces trashed Route A copy intents with a distinct copyPublicId and fences stale pre-trash jobs from consuming Copy now (HIGH)", async () => {
+    wireWorkflow({
+      phases: [{ key: "p0", label: "Phase 0: New Order Payment Received" }],
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" }],
+    });
+    Object.assign(h.services.orders, { stages: { async getOrderStageFileSync() { return null; } } });
+    await storage.init?.();
+
+    const conn = await createEnabled("SharePoint Order Files");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [conn.publicId] });
+
+    const docId = await addSourceFile({ displayName: "RestoredOrderDoc.pdf", stageKey: null, statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(docId, tx, { orderPublicId: orderId }));
+    expect(h.jobs.enqueued).toHaveLength(1);
+    const stalePreTrashJob = h.jobs.enqueued.shift()!;
+    const [originalRow] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, docId));
+    expect(originalRow?.state).toBe("queued");
+
+    // Simulate order trash marking untouched queued copy as skipped (`COPY_TRASHED`) without canceling the queued outbox job, followed by restore.
+    await testDb.db.update(storageFileCopies)
+      .set({ state: "skipped", reasonCode: COPY_TRASHED, finishedAt: h.clock.now(), updatedAt: h.clock.now() })
+      .where(eq(storageFileCopies.id, originalRow!.id));
+
+    await expect(
+      caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: docId, connectionPublicId: conn.publicId, route: "order_files",
+      }),
+    ).resolves.toEqual({ queued: true });
+    expect(h.jobs.enqueued).toHaveLength(1);
+    const freshCopyNowJob = h.jobs.enqueued.shift()!;
+    const [replacedRow] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, docId));
+    expect(replacedRow?.publicId).not.toBe(originalRow!.publicId);
+    expect(replacedRow?.state).toBe("queued");
+
+    // Wake the stale pre-trash job FIRST (with old correlationId): it must no-op without uploading or touching the fresh copy row.
+    h.jobs.enqueued.push(stalePreTrashJob);
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed" }]);
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+    const [afterStaleJob] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, docId));
+    expect(afterStaleJob?.publicId).toBe(replacedRow!.publicId);
+    expect(afterStaleJob?.state).toBe("queued");
+
+    // Now run the fresh Copy now job: it uploads cleanly under the operator's request correlation.
+    h.jobs.enqueued.push(freshCopyNowJob);
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+    expect(
+      graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received", `RestoredOrderDoc - ${docId}.pdf`])?.folder,
+    ).toBe(false);
   });
 });

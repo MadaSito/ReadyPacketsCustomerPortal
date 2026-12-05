@@ -1,6 +1,6 @@
 import { adminProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { copyLogConnections, copyLogDetail, copyLogFilters, copyLogList } from "./copyLog.js";
-import { orderCopyList, orderCopyRetry } from "./orderCopies.js";
+import { orderCopyList, orderCopyNowInput, orderCopyRetry, orderLiveFilesInput } from "./orderCopies.js";
 import { orderFolderInput } from "./orderFolders.js";
 import { saveOrderFolderTemplateInput } from "./orderFolderTemplate.js";
 import { bulkRunInput, bulkStartInput } from "./orderFoldersBulk.js";
@@ -47,6 +47,10 @@ export const storageRouter = router({
   copies: router({
     forOrder: staffProcedure.use(requireCapability("orders.read_all")).input(orderCopyList)
       .query(({ ctx, input }) => ctx.services.storageConnections.orderCopies.forOrder(ctx.session, input)),
+    liveFiles: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "api" }).input(orderLiveFilesInput)
+      .query(({ ctx, input }) => ctx.services.storageConnections.orderCopies.liveFiles(ctx.session, input)),
+    copyNow: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderCopyNowInput)
+      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderCopies.copyNow(ctx.session, input, ctx.request.requestId)),
     retryOrderFile: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderCopyRetry)
       .mutation(({ ctx, input }) => ctx.services.storageConnections.orderCopies.retryOrderFile(ctx.session, input, ctx.request.requestId)),
     list: copyReader.input(copyLogList).query(({ ctx, input }) => ctx.services.storageConnections.copies.list(ctx.session, input)),
