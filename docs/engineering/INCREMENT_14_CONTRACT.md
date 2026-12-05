@@ -253,3 +253,10 @@ The hosted demo uses header-carried authentication which an iframe cannot send. 
 in a URL. Use the plain-text part returned by the preview mutation, with a note that the styled preview is
 available on the installed portal. The lead verifies the allowed path and blocked same-origin and
 cross-origin frame controls in Chromium.
+
+**A7 (A5 audit-copy inline logo exception):** The outgoing redacted copy to the verified audit
+mailbox may carry the same single bundled, public, allow-listed PNG as customer delivery in embedded
+mode, with the same fixed CID and transport validation. This supersedes only A5's prohibition on
+inline logo bytes in the outbound audit copy. Inline image bytes must never enter the retained
+content, development capture, or outbox payload. Receipt variables and the PDF must still never enter
+the redacted copy, and a masking failure still drops the copy.
