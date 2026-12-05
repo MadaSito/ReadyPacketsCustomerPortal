@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
+import {
+  HOSTED_PREVIEW_FALLBACK_NOTE,
+  isMailPreviewId,
+  MAIL_PREVIEW_MAX_AUTO_RENEWALS,
+  MAIL_PREVIEW_RENEW_AFTER_MS,
+  MAIL_PREVIEW_TTL_MS,
+  MailPreviewFrame,
+  mailPreviewSrc,
+} from "./index";
+
+const SAMPLE_ID_A = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+const SAMPLE_ID_B = "ZyXwVuTsRqPoNmLkJiHgFeDcBa987654";
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
+
+describe("mailPreviewSrc and isMailPreviewId", () => {
+  it("accepts only exact 32-character base64url preview identifiers", () => {
+    expect(isMailPreviewId(SAMPLE_ID_A)).toBe(true);
+    expect(mailPreviewSrc(SAMPLE_ID_A)).toBe(`/api/mail/preview/${SAMPLE_ID_A}`);
+
+    expect(isMailPreviewId("")).toBe(false);
+    expect(isMailPreviewId("short")).toBe(false);
+    expect(isMailPreviewId(`${SAMPLE_ID_A}x`)).toBe(false);
+    expect(isMailPreviewId("../etc/passwd0000000000000000000")).toBe(false);
+    expect(isMailPreviewId("AbCdEfGhIjKlMnOpQrStUvWxYz0123?a")).toBe(false);
+    expect(mailPreviewSrc("invalid")).toBeNull();
+    expect(mailPreviewSrc(null)).toBeNull();
+  });
+});
+
+describe("MailPreviewFrame", () => {
+  it("renders a sandboxed no-referrer iframe for a valid previewId, switches width and dark framing, and exposes keyboard plain text", async () => {
+    const user = userEvent.setup();
+    function Harness() {
+      const [phone, setPhone] = useState(true);
+      return (
+        <>
+          <button type="button" onClick={() => setPhone((v) => !v)}>Toggle layout</button>
+          <MailPreviewFrame
+            title="Live e-mail branding preview"
+            previewId={SAMPLE_ID_A}
+            text={"Hello Zeus Greene,\n\nOpen ReadyPackets"}
+            frameWidthPx={phone ? 360 : 640}
+            darkFraming={phone}
+            helperNote={phone ? "Gmail and Outlook display Arial or Helvetica." : undefined}
+            previewProfile={false}
+          />
+        </>
+      );
+    }
+    const { container } = renderUi(<Harness />);
+
+    const frame = screen.getByTitle("Live e-mail branding preview");
+    expect(frame.tagName).toBe("IFRAME");
+    expect(frame).toHaveAttribute("sandbox", "");
+    expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(frame).toHaveAttribute("src", `/api/mail/preview/${SAMPLE_ID_A}`);
+    expect(screen.getByText("Gmail and Outlook display Arial or Helvetica.")).toBeInTheDocument();
+
+    const framingWrapper = container.querySelector("[data-preview-framing]");
+    expect(framingWrapper).toHaveAttribute("data-preview-framing", "dark");
+    const widthWrapper = container.querySelector("[data-preview-width]");
+    expect(widthWrapper).toHaveStyle({ maxWidth: "360px" });
+
+    await user.click(screen.getByRole("button", { name: "Toggle layout" }));
+    expect(container.querySelector("[data-preview-framing]")).toHaveAttribute("data-preview-framing", "light");
+    expect(container.querySelector("[data-preview-width]")).toHaveStyle({ maxWidth: "640px" });
+
+    await user.click(screen.getByRole("tab", { name: "Plain text" }));
+    const plainRegion = screen.getByRole("region", { name: "Live e-mail branding preview, plain text" });
+    expect(plainRegion).toHaveAttribute("tabindex", "0");
+    expect(plainRegion).toHaveTextContent("Hello Zeus Greene,");
+    await expectNoAxeViolations(container);
+  });
+
+  it("renews previews proactively with a bounded count and shows Preview expired after TTL", () => {
+    vi.useFakeTimers();
+    const ids = [
+      SAMPLE_ID_A,
+      SAMPLE_ID_B,
+      "11111111111111111111111111111111",
+      "22222222222222222222222222222222",
+    ];
+    const onRenewSpy = vi.fn();
+
+    function Harness() {
+      const [index, setIndex] = useState(0);
+      return (
+        <MailPreviewFrame
+          title="Live e-mail branding preview"
+          previewId={ids[index]!}
+          text="Plain fallback"
+          previewProfile={false}
+          onRefresh={() => {
+            onRenewSpy();
+            setIndex((prev) => Math.min(prev + 1, ids.length - 1));
+          }}
+        />
+      );
+    }
+
+    renderUi(<Harness />);
+    expect(screen.getByTitle("Live e-mail branding preview")).toHaveAttribute(
+      "src",
+      `/api/mail/preview/${ids[0]}`,
+    );
+
+    for (let i = 1; i <= MAIL_PREVIEW_MAX_AUTO_RENEWALS; i++) {
+      act(() => {
+        vi.advanceTimersByTime(MAIL_PREVIEW_RENEW_AFTER_MS);
+      });
+      expect(onRenewSpy).toHaveBeenCalledTimes(i);
+      expect(screen.getByTitle("Live e-mail branding preview")).toHaveAttribute(
+        "src",
+        `/api/mail/preview/${ids[i]}`,
+      );
+    }
+
+    // Once the auto-renewal cap is reached, no further background refresh fires and the frame expires cleanly at TTL.
+    act(() => {
+      vi.advanceTimersByTime(MAIL_PREVIEW_TTL_MS);
+    });
+    expect(onRenewSpy).toHaveBeenCalledTimes(MAIL_PREVIEW_MAX_AUTO_RENEWALS);
+    expect(screen.queryByTitle("Live e-mail branding preview")).toBeNull();
+    expect(screen.getByText("Preview expired")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+    expect(onRenewSpy).toHaveBeenCalledTimes(MAIL_PREVIEW_MAX_AUTO_RENEWALS + 1);
+  });
+
+  it("skips the iframe and renders plain text plus the installed-portal note in the hosted preview profile", async () => {
+    const { container } = renderUi(
+      <MailPreviewFrame
+        title="Live e-mail branding preview"
+        previewId={SAMPLE_ID_A}
+        text={"Hello Zeus Greene,\n\nReady Packets Consulting LLC"}
+      />,
+      {
+        api: fakeAuthApi({
+          presentation: async () => ({
+            slides: [],
+            slideshow: { autoAdvance: false, intervalSeconds: 8 },
+            supportText: "",
+            announcement: null,
+            preview: true,
+          }),
+        }),
+      },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(HOSTED_PREVIEW_FALLBACK_NOTE)).toBeInTheDocument();
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+    const plainRegion = screen.getByRole("region", { name: "Live e-mail branding preview, plain text" });
+    expect(plainRegion).toHaveTextContent("Ready Packets Consulting LLC");
+    await expectNoAxeViolations(container);
+  });
+});
