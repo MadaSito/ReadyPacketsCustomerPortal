@@ -174,10 +174,30 @@ describe("header and logo", () => {
 });
 
 describe("canonical origin", () => {
-  it.each(["https://portal.example.test/", "https://portal.example.test/app", "https://u:p@portal.example.test", "javascript:alert(1)", "not a url", "ftp://portal.example.test"])(
+  it.each(["https://portal.example.test/", "https://portal.example.test/app", "https://portal.example.test?", "https://portal.example.test#", " https://portal.example.test", "https://portal.example.test\\x", "https://@portal.example.test", "https://u:p@portal.example.test", "javascript:alert(1)", "not a url", "ftp://portal.example.test"])(
     "rejects %s",
     (canonicalOrigin) => expectRenderError(() => renderBrandedMail(base({ canonicalOrigin })), "MAIL_BRANDING_RENDER_FAILED"),
   );
+
+  it.each([
+    ["https://PORTAL.Example.TEST", "https://portal.example.test"],
+    ["HTTPS://portal.example.test", "https://portal.example.test"],
+    ["https://portal.example.test:443", "https://portal.example.test"],
+    ["https://portal.example.test:8443", "https://portal.example.test:8443"],
+  ])("normalises the env-accepted spelling %s to %s for every asset and link", (canonicalOrigin, normalised) => {
+    const { html, text } = renderBrandedMail(base({ canonicalOrigin }));
+    expect(html.split(MAIL_SHELL_MARKER)).toHaveLength(2);
+    expect(dom(html).querySelector("img")!.getAttribute("src")).toBe(`${normalised}/${MAIL_BRAND_LOGO_PATHS.dark}`);
+    expect(html).toContain(`url('${normalised}/${MAIL_BRAND_FONT_PATHS[400]}')`);
+    expect(html).toContain(`href="${normalised}/"`);
+    expect(text.endsWith(`\n${normalised}/`)).toBe(true);
+    if (canonicalOrigin !== normalised) expect(html).not.toContain(canonicalOrigin);
+  });
+
+  it("normalises an http dev origin with an explicit default port and still emits no remote assets", () => {
+    const { html } = renderBrandedMail(base({ canonicalOrigin: "http://LOCALHOST:80" }));
+    expect(html).not.toMatch(/http:\/\/|@font-face/i);
+  });
 
   it("a non-https dev origin emits no remote assets and no portal link instead of failing", () => {
     const { html, text } = renderBrandedMail(base({ canonicalOrigin: "http://localhost:5173" }));

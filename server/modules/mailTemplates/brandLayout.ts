@@ -243,8 +243,13 @@ function parseOrigin(raw: string): OriginInfo {
   } catch {
     return fail();
   }
-  const bare = url.origin === raw && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
-  if (!bare) fail();
+  // Same bare-origin rule as server/config/env.ts (no path, query, fragment, credentials or trailing
+  // slash), but spellings env.ts accepts (upper-case host or scheme, explicit default port) are
+  // normalised through `url.origin` rather than rejected, so they never disable branding.
+  const bare =
+    /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#\s\\@]+$/.test(raw) &&
+    url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+  if (!bare || url.origin === "null") fail();
   if (url.protocol === "https:") return { origin: url.origin, remoteAllowed: true };
   if (url.protocol === "http:") return { origin: url.origin, remoteAllowed: false };
   return fail();
