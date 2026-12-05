@@ -18,13 +18,18 @@ import type {
 } from "./contracts.js";
 import { StorageAdapterError } from "./contracts.js";
 import { copyLogHealth, createCopyLogService } from "./copyLog.js";
-import { registerFileCopies } from "./fileCopies.js";
+import {
+  canQueueManualOrderFileCopy,
+  classifyInactiveConnectionReason,
+  isStorageConnectionAuthenticated,
+  registerFileCopies,
+} from "./fileCopies.js";
 import { createManagedFileSync, isManagedFileSyncTargetEnabled, managedOrderRootNames } from "./managedFileSync.js";
 import { createOrderCopies } from "./orderCopies.js";
 import { createOrderFolderTemplate, currentOrderFolderTemplate, isMicrosoft, orderFilesAssignmentJoin, receiptDriveConflict } from "./orderFolderTemplate.js";
 import { createOrderFolders, type OrderFolderDestination } from "./orderFolders.js";
 import { createBulkOrderFolders } from "./orderFoldersBulk.js";
-import { storageAssignments, storageConnections } from "./schema.js";
+import { storageAssignments, storageConnections, storageFileCopies } from "./schema.js";
 import { createTrashCopies } from "./trashCopies.js";
 import { copyMetadata, storageAssignment, storageCreate, storageGet, storageList, storagePublicId, storageTest, storageUpdate } from "./validation.js";
 
@@ -351,27 +356,79 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
             activeForPurpose(connection, "order_files", receiptConflict))
           .map(({ connection }) => ({ publicId: connection.publicId, name: connection.name, provider: connection.kind }));
       },
+      isOrderFilesDestinationReady: (row) =>
+        row.enabled &&
+        row.fileSyncMode !== "receipts" &&
+        providers.get(row.kind)?.purposes.includes("order_files") === true &&
+        isStorageConnectionAuthenticated(row),
+      isPhaseManaged: (filePublicId, orderPublicId, tx) => fileSync.isPhaseManaged(filePublicId, orderPublicId, tx),
+      async isRouteATargetPathValid(filePublicId, tx) {
+        const src = await deps.services.files.getOrderFileCopySource(filePublicId, tx).catch(() => null);
+        if (!src) return false;
+        return (await copies.resolveRouteATarget(src, tx)) !== null;
+      },
+      readRouteACopyTargetMeta: (copy) => copies.readCopyTargetMeta(copy),
+      verifyOrSealRouteATarget: (copy, source, tx) => copies.verifyOrSealTargetForRetry(copy, source, tx),
+      readManagedCopyTargetMeta: (copy) => fileSync.readCopyTargetMeta(copy),
       inspectOrderFiles: (liveFiles, orderPublicId, existingManagedKeys, tx) =>
         fileSync.inspectOrderFiles(liveFiles, orderPublicId, existingManagedKeys, tx),
       async stageTargetNow(target, tx, correlationId) {
         if (target.route === "phase_files") {
-          if (!target.role) return null;
+          if (!target.role) return { ok: false, cause: "destination_changed" };
           return fileSync.stageFileTargetNow(
-            target.filePublicId,
+            target.source.filePublicId,
             target.orderPublicId,
             { connectionPublicId: target.connectionPublicId, role: target.role },
+            { hasFilesManage: target.hasFilesManage, hasFilesReadAll: target.hasFilesReadAll },
             tx,
             correlationId,
           );
         }
-        if (target.role !== null) return null;
-        if (await fileSync.hasActiveStageTargets(target.filePublicId, target.orderPublicId, tx)) return null;
+        if (target.role !== null) return { ok: false, cause: "destination_changed" };
+        const managedOwnsPhase = await fileSync.isPhaseManaged(target.source.filePublicId, target.orderPublicId, tx);
+        if (managedOwnsPhase) return { ok: false, cause: "destination_changed" };
         const [assignment] = await tx.select().from(storageAssignments)
           .where(eq(storageAssignments.purpose, "order_files")).for("update");
-        if (!assignment?.connectionPublicIds.includes(target.connectionPublicId)) return null;
+        const targetAssigned = Boolean(assignment?.connectionPublicIds.includes(target.connectionPublicId));
         const row = await find(target.connectionPublicId, tx, true).catch(() => null);
-        if (!row || !activeForPurpose(row, "order_files")) return null;
-        return copies.stageTargetNow(target.filePublicId, row, tx, target.orderPublicId, correlationId);
+        if (!targetAssigned || !row) return { ok: false, cause: "destination_changed" };
+        const inactive = classifyInactiveConnectionReason({
+          connection: row,
+          assigned: true,
+          route: "order_files",
+        });
+        if (inactive === "STORAGE_CONNECTION_NOT_CONNECTED") {
+          return { ok: false, cause: isMicrosoft(row) ? "not_connected_m365" : "not_connected" };
+        }
+        if (inactive === "STORAGE_CONNECTION_DISABLED") {
+          return { ok: false, cause: "disabled" };
+        }
+        const connReady = activeForPurpose(row, "order_files") && isStorageConnectionAuthenticated(row);
+        const targetPathValid = (await copies.resolveRouteATarget(target.source, tx)) !== null;
+        const [existingCopy] = await tx.select().from(storageFileCopies).where(and(
+          eq(storageFileCopies.filePublicId, target.source.filePublicId),
+          eq(storageFileCopies.connectionPublicId, row.publicId),
+        )).limit(1);
+        const existingMeta = existingCopy ? copies.readCopyTargetMeta(existingCopy) : null;
+        const visibilityMatches = !existingMeta?.visibility || existingMeta.visibility === target.source.visibility;
+        if (!canQueueManualOrderFileCopy({
+          hasFilesManage: target.hasFilesManage,
+          hasFilesReadAll: target.hasFilesReadAll,
+          sourceAvailable: true,
+          currentVersion: target.source.currentVersion,
+          visibility: target.source.visibility,
+          route: "order_files",
+          role: null,
+          managedOwnsPhase,
+          allowedManagedRoles: [],
+          targetAssigned,
+          connectionReady: connReady,
+          targetPathValid,
+          rowActionable: visibilityMatches,
+        })) {
+          return { ok: false, cause: "destination_changed" };
+        }
+        return copies.stageTargetNow(target.source, row, tx, target.orderPublicId, correlationId);
       },
     }),
     fileSync,
@@ -602,7 +659,12 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       }, { isolationLevel: "read committed" });
     },
   };
-  const copies = registerFileCopies(deps, service, (file, tx) => fileSync.getRoot(file, tx, false));
+  const copies = registerFileCopies(
+    deps,
+    service,
+    (file, tx) => fileSync.getRoot(file, tx, false),
+    (file, tx) => fileSync.isPhaseManaged(file.filePublicId, file.orderPublicId, tx),
+  );
   const egress = () => deps.services.integrations.egress;
   service.registerAdapter("s3", s3Adapter(egress, clock));
   service.registerAdapter("azure_blob", azureBlobAdapter(egress, clock));

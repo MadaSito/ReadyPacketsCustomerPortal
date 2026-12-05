@@ -19,9 +19,22 @@ import { createTrashRegistry, unfencedPurgeRunForTests } from "../trash/ports.js
 import { graphDriveDefinitions } from "./adapters/graphDrive.js";
 import { FakeGraph } from "./adapters/graphDriveFake.js";
 import { GraphTransportError } from "./adapters/graphDrivePort.js";
-import { COPY_TRASHED, ORDER_FILE_COPY_JOB } from "./fileCopies.js";
+import {
+  canQueueManualOrderFileCopy,
+  COPY_TRASHED,
+  ORDER_FILE_COPY_JOB,
+  storageCopyReason,
+} from "./fileCopies.js";
 import { createStorageModule, type StorageModule } from "./index.js";
-import { FOLDERS_ONLY_REASON, WAITING_CONVERSION_REASON } from "./orderCopies.js";
+import {
+  COPY_ERROR_IN_PROGRESS_REASON,
+  COPY_ERROR_LOCATION_CHANGED_REASON,
+  COPY_ERROR_REPLACED_REASON,
+  COPY_ERROR_UNAVAILABLE_REASON,
+  FOLDERS_ONLY_REASON,
+  NO_DESTINATION_REASON,
+  WAITING_CONVERSION_REASON,
+} from "./orderCopies.js";
 import { ENSURE_ORDER_FOLDERS_JOB } from "./orderFolders.js";
 import { ENSURE_ORDER_FOLDERS_BULK_JOB } from "./orderFoldersBulk.js";
 import { storageRouter } from "./router.js";
@@ -1444,8 +1457,9 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       canRetry: true,
       canCopyNow: false,
     });
-    expect(egressRow?.reason).toContain("Microsoft Graph upload preset");
-    expect(egressRow?.reason).toContain("folders can be created while file upload is blocked");
+    expect(egressRow?.reason).toBe(
+      "Files can't be copied to Microsoft 365 because Microsoft 365 file uploads are switched off. An administrator can turn them on in Integrations → Outbound connections. Folders can still be created.",
+    );
 
     const notCopiedRow = beforeFix.items.find((r) => r.filePublicId === preAssignedId);
     expect(notCopiedRow).toMatchObject({
@@ -1732,13 +1746,64 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       expect(supersededAttempt).toMatchObject({
         state: "not_written",
         errorCode: "STORAGE_COPY_SOURCE_INACTIVE",
-        reason: "The local file was superseded, trashed, or is no longer eligible for transfer.",
+        reason: "This file was replaced or deleted, so it is no longer copied.",
       });
     } finally {
       txSpy.mockRestore();
     }
 
-    // 3. Route B (`phase_files`) manual Copy now also enforces currentVersion pre-wire and blocks with the plain-language reason.
+    // Restore unmodified getOrderFileCopySource after the pre-wire supersession hook.
+    Object.assign(h.services.files, { getOrderFileCopySource: origGetSource });
+
+    // 3. Route A replacement-job chain: Copy now fails retryably (`STORAGE_EGRESS_DENIED`) -> Route A Retry (`retryOrderFile`) -> newer version uploaded -> worker skips.
+    (graph as { supportsRawBody?: boolean }).supportsRawBody = false;
+    let blockUpload = true;
+    let blockCreateUploadSession = false;
+    graph.intercept(({ kind, method, path }) => {
+      if (blockCreateUploadSession && method === "POST" && path.includes("createUploadSession")) {
+        throw new GraphTransportError("EGRESS_DENIED", false);
+      }
+      if (blockUpload && kind === "upload" && method === "PUT") {
+        throw new GraphTransportError("EGRESS_DENIED", false);
+      }
+      return undefined;
+    });
+    const retryChainFileId = await addSourceFile({ displayName: "RetryChainDoc.pdf", stageKey: null, statusKey: "payment_received" });
+    await caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: retryChainFileId, connectionPublicId: conn.publicId, route: "order_files",
+    });
+    const copyNowJobId = h.jobs.enqueued.find((j) => j.type === ORDER_FILE_COPY_JOB)!.jobId;
+    for (let i = 0; i < 6; i++) await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    await testDb.db.insert(jobRuns).values({
+      publicId: copyNowJobId, type: ORDER_FILE_COPY_JOB, state: "failed", correlationId: "copy-now-req",
+      allowRetry: false, attempt: 6, maxAttempts: 6, runAt: h.clock.now(),
+    });
+    h.services.jobAdmin = { canReplaceFailedOutboxJob: async () => true } as unknown as TestHarness["services"]["jobAdmin"];
+    blockUpload = false;
+    const failedAttempt = (await caller(admin).copies.forOrder({ orderPublicId: orderId })).items.find(
+      (r) => r.filePublicId === retryChainFileId && r.errorCode === "STORAGE_EGRESS_DENIED",
+    );
+    expect(failedAttempt).toBeDefined();
+    await caller(admin).copies.retryOrderFile({ orderPublicId: orderId, publicId: failedAttempt!.publicId });
+    // Newer version uploaded after Route A Retry was queued -> replacement worker still skips!
+    files.get(retryChainFileId)!.currentVersion = false;
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+    expect(
+      graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received", `RetryChainDoc - ${retryChainFileId}.pdf`]),
+    ).toBeNull();
+    const [retryChainCopy] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, retryChainFileId));
+    expect(retryChainCopy).toMatchObject({ state: "skipped", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+
+    // 4. Upload-time automatic job remains exempt (`uploadOrigin: true` at the single upload enqueue site).
+    const uploadTimeId = await addSourceFile({ displayName: "OriginalUploadDoc.pdf", stageKey: null, statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(uploadTimeId, tx, { orderPublicId: orderId }));
+    files.get(uploadTimeId)!.currentVersion = false;
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+    expect(
+      graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received", `OriginalUploadDoc - ${uploadTimeId}.pdf`])?.folder,
+    ).toBe(false);
+
+    // 5. Route B (`phase_files`) preexisting unsealed failed/blocked row -> Copy now -> generic resync replaces job -> newer version uploaded -> worker still gated!
     const secondDrive = graph.addDrive("Phase Sync library", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/PhaseSync");
     const managedConn = await approve("phase_files", secondDrive.id);
     const stagePlan = {
@@ -1749,23 +1814,512 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     Object.assign(h.services.orders, {
       stages: { async getOrderStageFileSync({ stageKey }: { stageKey: string }) { return stageKey === "p0" ? stagePlan : null; } },
     });
-    const managedSupersededId = await addSourceFile({ displayName: "ManagedSuperseded.pdf", stageKey: "p0", statusKey: "payment_received" });
+    Object.assign(h.services.files, {
+      getOrderFileCopySource: origGetSource,
+      listOrderFilesForSync: async () => [],
+      listOrderFileCopyCandidates: async () => [],
+    });
+
+    // Step 5a: upload-time automatic staging creates an unsealed Route B row, which stops under blocked upload.
+    blockCreateUploadSession = true;
+    const managedUnsealedId = await addSourceFile({ displayName: "ManagedPreexistingUnsealed.pdf", stageKey: "p0", statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(managedUnsealedId, tx, { orderPublicId: orderId }));
+    const initialUploadManagedJobId = h.jobs.enqueued.find((j) => j.type === copyJob)!.jobId;
+    expect(await h.jobs.runAll(copyJob)).toEqual([
+      { outcome: "failed", reasonCode: "STORAGE_FILE_SYNC_EGRESS_DENIED", retryable: false },
+    ]);
+    await testDb.db.insert(jobRuns).values({
+      publicId: initialUploadManagedJobId, type: copyJob, state: "failed", correlationId: "upload-initial",
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+    });
+
+    // Step 5b: Copy now queues a retry on that preexisting unsealed row; let it stop once too so generic resync can replace the job.
     await caller(admin).copies.copyNow({
       orderPublicId: orderId,
-      filePublicId: managedSupersededId,
+      filePublicId: managedUnsealedId,
       connectionPublicId: managedConn.publicId,
       route: "phase_files",
       role: "originals",
     });
-    files.get(managedSupersededId)!.currentVersion = false;
+    const copyNowManagedJobId = h.jobs.enqueued.find((j) => j.type === copyJob)!.jobId;
+    expect(await h.jobs.runAll(copyJob)).toEqual([
+      { outcome: "failed", reasonCode: "STORAGE_FILE_SYNC_EGRESS_DENIED", retryable: false },
+    ]);
+    await testDb.db.insert(jobRuns).values({
+      publicId: copyNowManagedJobId, type: copyJob, state: "failed", correlationId: "copy-now-managed",
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+    });
+
+    // Step 5c: Generic resync replaces the job on the preexisting unsealed row; newer version is uploaded before worker runs -> still gated!
+    blockCreateUploadSession = false;
+    const resyncScope = { scope: "file" as const, orderPublicId: orderId, filePublicId: managedUnsealedId };
+    const preview = await storage.fileSync.previewResync(admin, resyncScope);
+    expect(preview.count).toBe(1);
+    expect(await storage.fileSync.resync(admin, { scope: resyncScope, previewToken: preview.previewToken }, "generic-resync")).toEqual({ queued: 1 });
+    files.get(managedUnsealedId)!.currentVersion = false;
     expect(await h.jobs.runAll(copyJob)).toEqual([
       { outcome: "failed", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE", retryable: false },
     ]);
     const managedView = await caller(admin).fileSync.forOrder({ orderPublicId: orderId });
-    expect(managedView.items.find((r) => r.sourcePublicId === managedSupersededId)).toMatchObject({
+    expect(managedView.items.find((r) => r.sourcePublicId === managedUnsealedId)).toMatchObject({
       state: "blocked",
       reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
-      reason: "The local file was superseded, trashed, or is no longer eligible for transfer.",
+      reason: "This file was replaced or deleted, so it is no longer copied.",
     });
+  });
+
+  it("enforces staff-only upload parity, files.read_all authorization, no Route A fallback when managed owns phase, and blocks tightened visibility", async () => {
+    wireWorkflow({
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Production" },
+        { key: "p2", label: "Phase 2: Intake Only" },
+      ],
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" },
+        { key: "production", label: "Production", customerLabel: "Production", kind: "active", phase: "p1" },
+        { key: "intake_only", label: "Intake Only", customerLabel: "Intake Only", kind: "active", phase: "p2" },
+      ],
+    });
+    const phaseDrive = graph.addDrive("Phase Originals", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/PhaseOriginals");
+    const intakeDrive = graph.addDrive("Phase Intake", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/PhaseIntake");
+    const originalsConn = await approve("phase_files", phaseDrive.id);
+    const intakeConn = await approve("phase_files", intakeDrive.id);
+    const routeAConn = await createEnabled("SharePoint Route A");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [routeAConn.publicId] });
+
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync({ stageKey }: { stageKey: string }) {
+          if (stageKey === "p1") {
+            return {
+              key: "p1",
+              folders: DEFAULT_STAGE_FOLDERS,
+              fileSync: { originals: originalsConn.publicId, conversionStaging: null, intakeDelivery: intakeConn.publicId },
+            };
+          }
+          if (stageKey === "p2") {
+            return {
+              key: "p2",
+              folders: DEFAULT_STAGE_FOLDERS,
+              fileSync: { originals: null, conversionStaging: null, intakeDelivery: intakeConn.publicId },
+            };
+          }
+          return { key: stageKey, folders: DEFAULT_STAGE_FOLDERS, fileSync: { ...DEFAULT_STAGE_FILE_SYNC } };
+        },
+      },
+    });
+    await storage.init?.();
+
+    const staffNoteRouteA = await addSourceFile({
+      displayName: "Ice Queen internal note.pdf",
+      stageKey: "p0",
+      statusKey: "payment_received",
+      visibility: "staff_only",
+    });
+    const staffNoteManaged = await addSourceFile({
+      displayName: "Production internal note.pdf",
+      stageKey: "p1",
+      statusKey: "production",
+      visibility: "staff_only",
+    });
+    const staffNoteIntakeOnlyPhase = await addSourceFile({
+      displayName: "Intake phase internal note.pdf",
+      stageKey: "p2",
+      statusKey: "intake_only",
+      visibility: "staff_only",
+    });
+    const tightenedDoc = await addSourceFile({
+      displayName: "CustomerDocLaterTightened.pdf",
+      stageKey: "p0",
+      statusKey: "payment_received",
+      visibility: "customer_visible",
+    });
+
+    const syncList = [staffNoteRouteA, staffNoteManaged, staffNoteIntakeOnlyPhase, tightenedDoc].map((id) => ({
+      filePublicId: id,
+      displayName: files.get(id)!.displayName,
+      contentType: files.get(id)!.contentType,
+      statusKey: files.get(id)!.statusKey ?? null,
+      slotKey: files.get(id)!.slotKey ?? null,
+      stageKey: files.get(id)!.stageKey ?? null,
+      conversionState: null,
+      sourceAvailable: true,
+      createdAt: h.clock.now(),
+    }));
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => syncList.map((f) => ({ ...f })),
+      listOrderFileCopyCandidates: async () => [tightenedDoc],
+    });
+
+    // 1. Direct unit check on shared predicate without `files.read_all`: staff-only is denied, customer-visible is allowed.
+    expect(canQueueManualOrderFileCopy({
+      hasFilesManage: true,
+      hasFilesReadAll: false,
+      sourceAvailable: true,
+      currentVersion: true,
+      visibility: "staff_only",
+      route: "order_files",
+      role: null,
+      managedOwnsPhase: false,
+      allowedManagedRoles: [],
+      targetAssigned: true,
+      connectionReady: true,
+      targetPathValid: true,
+      rowActionable: true,
+    })).toBe(false);
+
+    // 2. End-to-end check: a staff principal with `files.manage` + `orders.read_all` WITHOUT `files.read_all` cannot see or copy staff-only files.
+    const staffUser = fakePrincipal({ role: "staff", userId: 402 });
+    const staffCapSet = ROLE_CAPABILITIES.staff as Set<Capability>;
+    staffCapSet.delete("files.read_all");
+    try {
+      const restrictedInventory = await caller(staffUser).copies.liveFiles({ orderPublicId: orderId });
+      expect(restrictedInventory.items.map((i) => i.filePublicId)).toEqual([tightenedDoc]);
+      await expect(caller(staffUser).copies.copyNow({
+        orderPublicId: orderId,
+        filePublicId: staffNoteRouteA,
+        connectionPublicId: routeAConn.publicId,
+        route: "order_files",
+      })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    } finally {
+      staffCapSet.add("files.read_all");
+    }
+
+    // 3. With `files.manage` + `files.read_all`:
+    //    - Route A (`p0`, Do not transfer): staff-only file is Copy-now-able to `order_files`.
+    //    - Route B (`p1`, originals + intakeDelivery): staff-only file ONLY exposes `originals`, never `intakeDelivery`.
+    //    - Managed phase `p2` (`originals: null, intakeDelivery: intakeConn`): managed owns phase -> `route: "unassigned"`, `canCopyNow: false`, NO fallback to Route A!
+    const adminInventory = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(adminInventory.items.filter((i) => i.filePublicId === staffNoteRouteA)).toMatchObject([
+      { route: "order_files", connectionPublicId: routeAConn.publicId, canCopyNow: true, canRetry: false },
+    ]);
+    expect(adminInventory.items.filter((i) => i.filePublicId === staffNoteManaged)).toMatchObject([
+      { route: "phase_files", role: "originals", connectionPublicId: originalsConn.publicId, canCopyNow: true, canRetry: false },
+    ]);
+    expect(adminInventory.items.filter((i) => i.filePublicId === staffNoteIntakeOnlyPhase)).toMatchObject([
+      { route: "unassigned", role: null, connectionPublicId: null, state: "not_copied", reason: NO_DESTINATION_REASON, canCopyNow: false, canRetry: false },
+    ]);
+
+    // Reject staff-only Copy now to `intakeDelivery` AND reject fallback to Route A when managed routing owns `p2`.
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: staffNoteManaged,
+      connectionPublicId: intakeConn.publicId,
+      route: "phase_files",
+      role: "intakeDelivery",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: staffNoteIntakeOnlyPhase,
+      connectionPublicId: routeAConn.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+
+    // Accept staff-only Copy now on Route A (`order_files`) and Route B (`originals`), delivering to upload-equivalent folders!
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: staffNoteRouteA,
+      connectionPublicId: routeAConn.publicId,
+      route: "order_files",
+    })).toEqual({ queued: true });
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+    expect(
+      graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received", `Ice Queen internal note - ${staffNoteRouteA}.pdf`])?.folder,
+    ).toBe(false);
+
+    // Let Route B `originals` fail once first to verify bulk resync/automation skip staff-only, while per-file Retry succeeds!
+    let blockManagedOriginals = true;
+    graph.intercept(({ method }) => {
+      if (blockManagedOriginals && method === "POST") throw new GraphTransportError("EGRESS_DENIED", false);
+      return undefined;
+    });
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: staffNoteManaged,
+      connectionPublicId: originalsConn.publicId,
+      route: "phase_files",
+      role: "originals",
+    })).toEqual({ queued: true });
+    const failedManagedJobId = h.jobs.enqueued.find((j) => j.type === copyJob)!.jobId;
+    expect(await h.jobs.runAll(copyJob)).toEqual([
+      { outcome: "failed", reasonCode: "STORAGE_FILE_SYNC_EGRESS_DENIED", retryable: false },
+    ]);
+    await testDb.db.insert(jobRuns).values({
+      publicId: failedManagedJobId, type: copyJob, state: "failed", correlationId: "staff-managed-1",
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+    });
+    blockManagedOriginals = false;
+
+    // Bulk `previewResync` / `resync` and `stageOrderFilesForAutomation` must NOT touch `staff_only` rows!
+    const orderPreview = await storage.fileSync.previewResync(admin, { scope: "order", orderPublicId: orderId });
+    expect(orderPreview.count).toBe(0);
+    const autoManaged = await storage.fileSync.stageFileForAutomation(staffNoteManaged, orderId, testDb.db as never, {
+      correlationId: "automation:01J00000000000000000000001",
+    });
+    expect(autoManaged).toEqual({ handled: true, queued: 0 });
+
+    // Explicit per-file Retry (via `copyNow` on `originals`) succeeds!
+    const retryInv = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(retryInv.items.find((i) => i.filePublicId === staffNoteManaged)).toMatchObject({
+      state: "failed",
+      canRetry: true,
+      canCopyNow: false,
+    });
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: staffNoteManaged,
+      connectionPublicId: originalsConn.publicId,
+      route: "phase_files",
+      role: "originals",
+    })).toEqual({ queued: true });
+    expect(await h.jobs.runAll(copyJob)).toMatchObject([{ outcome: "completed" }]);
+    const expectedManagedFolder = [`Zeus Greene-${customerId}`, orderRef, "p1", "Docs"];
+    expect(
+      graph.findByPath(phaseDrive, [...expectedManagedFolder, `Production internal note - originals - ${staffNoteManaged}.pdf`])?.folder,
+    ).toBe(false);
+    // Upload-time parity check: an upload-time `staff_only` file on `p1` lands in the exact same folder and `originals` role, never `intakeDelivery`.
+    const staffUploadParity = await addSourceFile({
+      displayName: "UploadParityNote.pdf",
+      stageKey: "p1",
+      statusKey: "production",
+      visibility: "staff_only",
+    });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(staffUploadParity, tx, { orderPublicId: orderId }));
+    expect(await h.jobs.runAll(copyJob)).toMatchObject([{ outcome: "completed" }]);
+    expect(
+      graph.findByPath(phaseDrive, [...expectedManagedFolder, `UploadParityNote - originals - ${staffUploadParity}.pdf`])?.folder,
+    ).toBe(false);
+    expect([...intakeDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+
+    // 4. Visibility tightening (`customer_visible -> staff_only`) blocks prior customer-visible intent at worker preflight AND manual Retry!
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: tightenedDoc,
+      connectionPublicId: routeAConn.publicId,
+      route: "order_files",
+    })).toEqual({ queued: true });
+    files.get(tightenedDoc)!.visibility = "staff_only";
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+    const afterTightenInv = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(afterTightenInv.items.find((i) => i.filePublicId === tightenedDoc)).toMatchObject({
+      state: "failed",
+      reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
+      canRetry: false,
+      canCopyNow: false,
+    });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: tightenedDoc,
+      connectionPublicId: routeAConn.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+  });
+
+  it("reports specific connection cause codes/sentences, plain-language 409 messages, and guarantees every actionable liveFiles row is accepted by copyNow/retryOrderFile", async () => {
+    wireWorkflow({
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Production" },
+      ],
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" },
+        { key: "production", label: "Production", customerLabel: "Production", kind: "active", phase: "p1" },
+      ],
+    });
+    Object.assign(h.services.orders, { stages: { async getOrderStageFileSync() { return null; } } });
+    await storage.init?.();
+
+    // 1. Connection enabled in DB (`enabled = true`), not connected to Microsoft 365 (`oauthConnected = false, credentialsEnc = null`).
+    const unconnectedSharePoint = await createEnabled("Unconnected SharePoint");
+    await testDb.db.update(storageConnections)
+      .set({ enabled: true, oauthConnected: false, credentialsEnc: null })
+      .where(eq(storageConnections.publicId, unconnectedSharePoint.publicId));
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [unconnectedSharePoint.publicId] });
+
+    const customerDoc = await addSourceFile({ displayName: "OrderSummary.pdf", stageKey: null, statusKey: "payment_received", visibility: "customer_visible" });
+    const staffDoc = await addSourceFile({ displayName: "Ice Queen internal note.pdf", stageKey: null, statusKey: "payment_received", visibility: "staff_only" });
+    const supersededDoc = await addSourceFile({ displayName: "OldDraft.pdf", stageKey: null, statusKey: "payment_received", visibility: "customer_visible" });
+    const convertingAudio = await addSourceFile({
+      displayName: "IntakeVoice.m4a", contentType: "audio/mp4", extension: "m4a",
+      stageKey: null, statusKey: "payment_received", visibility: "customer_visible",
+    });
+
+    const syncList = [
+      { id: customerDoc, conversionState: null as string | null },
+      { id: staffDoc, conversionState: null },
+      { id: supersededDoc, conversionState: null },
+      { id: convertingAudio, conversionState: "converting" },
+    ];
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => syncList.map(({ id, conversionState }) => ({
+        filePublicId: id,
+        displayName: files.get(id)!.displayName,
+        contentType: files.get(id)!.contentType,
+        statusKey: files.get(id)!.statusKey ?? null,
+        slotKey: null,
+        stageKey: null,
+        conversionState,
+        sourceAvailable: true,
+        createdAt: h.clock.now(),
+      })),
+    });
+
+    // Stage upload-time attempt against the unconnected SharePoint connection -> skips with `STORAGE_ASSIGNMENT_INACTIVE`,
+    // which `liveFiles` classifies specifically as `STORAGE_CONNECTION_NOT_CONNECTED`!
+    await testDb.db.transaction((tx) => storage.stageOrderFile(customerDoc, tx, { orderPublicId: orderId }));
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+
+    const notConnectedInv = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(notConnectedInv.items.find((i) => i.filePublicId === customerDoc)).toMatchObject({
+      state: "failed",
+      reasonCode: "STORAGE_CONNECTION_NOT_CONNECTED",
+      reason: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+      canCopyNow: false,
+      canRetry: false,
+    });
+    expect(notConnectedInv.items.find((i) => i.filePublicId === staffDoc)).toMatchObject({
+      state: "not_copied",
+      reasonCode: "STORAGE_CONNECTION_NOT_CONNECTED",
+      reason: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+      canCopyNow: false,
+      canRetry: false,
+    });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: customerDoc,
+      connectionPublicId: unconnectedSharePoint.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now.",
+    });
+
+    // 2. Unassigned connection: remove `unconnectedSharePoint` from `order_files` -> historical attempt shows `STORAGE_CONNECTION_UNASSIGNED`.
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [] });
+    const unassignedInv = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(unassignedInv.items.find((i) => i.filePublicId === customerDoc)).toMatchObject({
+      state: "failed",
+      reasonCode: "STORAGE_CONNECTION_UNASSIGNED",
+      reason: "This storage location is no longer assigned to order files. An administrator can assign one under Storage connections.",
+      canCopyNow: false,
+      canRetry: false,
+    });
+
+    // 3. Disabled connection (`enabled = false`, valid credentials): shows `STORAGE_CONNECTION_DISABLED`.
+    const connectedSharePoint = await createEnabled("Connected SharePoint");
+    await testDb.db.update(storageConnections)
+      .set({ enabled: false })
+      .where(eq(storageConnections.publicId, connectedSharePoint.publicId));
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [connectedSharePoint.publicId] });
+
+    const disabledInv = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(disabledInv.items.find((i) => i.filePublicId === customerDoc)).toMatchObject({
+      state: "not_copied",
+      reasonCode: "STORAGE_CONNECTION_DISABLED",
+      reason: "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
+      canCopyNow: false,
+    });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: customerDoc,
+      connectionPublicId: connectedSharePoint.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "This storage location is turned off. Turn it on under Storage connections, then select Copy now.",
+    });
+
+    // 4. Changed since upload (`STORAGE_DESTINATION_CHANGED`): stage upload attempt while connection has old generation, then bump `destinationVersion` & re-enable!
+    await testDb.db.update(storageConnections)
+      .set({ enabled: true })
+      .where(eq(storageConnections.publicId, connectedSharePoint.publicId));
+    await testDb.db.transaction((tx) => storage.stageOrderFile(customerDoc, tx, { orderPublicId: orderId }));
+    // Bump destinationVersion before the upload job runs so the worker records `STORAGE_ASSIGNMENT_INACTIVE` with old generation.
+    await testDb.db.update(storageConnections)
+      .set({ destinationVersion: 2 })
+      .where(eq(storageConnections.publicId, connectedSharePoint.publicId));
+    expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+
+    const changedInv = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(changedInv.items.find((i) => i.filePublicId === customerDoc)).toMatchObject({
+      state: "failed",
+      reasonCode: "STORAGE_DESTINATION_CHANGED",
+      reason: storageCopyReason("STORAGE_DESTINATION_CHANGED", "sharepoint"),
+      canCopyNow: true,
+      canRetry: false,
+    });
+
+    // 5. Plain-language 409 messages (`replaced`, `unavailable`, `in_progress`, `location_changed`) + SHARED PREDICATE INVARIANT across mixed order!
+    files.get(supersededDoc)!.currentVersion = false;
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: supersededDoc,
+      connectionPublicId: connectedSharePoint.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_REPLACED_REASON });
+
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: ulid(),
+      connectionPublicId: connectedSharePoint.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNAVAILABLE_REASON });
+
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: customerDoc,
+      connectionPublicId: unconnectedSharePoint.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_LOCATION_CHANGED_REASON });
+
+    // Now configure Phase 1 on Route B too so `liveFiles` mixes Route A (`p0`) and Route B (`p1`) rows, and verify the invariant:
+    // EVERY row `liveFiles` marks `canCopyNow: true` is accepted by `copyNow`, and EVERY non-actionable row is refused!
+    const phaseDrive = graph.addDrive("Phase 1 Managed", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/Phase1Managed");
+    const phaseConn = await approve("phase_files", phaseDrive.id);
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync({ stageKey }: { stageKey: string }) {
+          if (stageKey === "p1") {
+            return {
+              key: "p1",
+              folders: DEFAULT_STAGE_FOLDERS,
+              fileSync: { originals: phaseConn.publicId, conversionStaging: null, intakeDelivery: phaseConn.publicId },
+            };
+          }
+          return null;
+        },
+      },
+    });
+    const managedStaffDoc = await addSourceFile({
+      displayName: "Phase1StaffNote.pdf", stageKey: "p1", statusKey: "production", visibility: "staff_only",
+    });
+    syncList.push({ id: managedStaffDoc, conversionState: null });
+
+    const mixedInventory = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    const actionableRows = mixedInventory.items.filter((row) => row.canCopyNow || row.canRetry);
+    expect(actionableRows.length).toBeGreaterThanOrEqual(4); // customerDoc, staffDoc, convertingAudio original, managedStaffDoc originals
+    expect(mixedInventory.items.find((r) => r.filePublicId === supersededDoc)?.canCopyNow).toBe(false);
+
+    for (const row of actionableRows) {
+      if (row.canCopyNow && row.connectionPublicId && (row.route === "order_files" || row.route === "phase_files")) {
+        const res = await caller(admin).copies.copyNow({
+          orderPublicId: orderId,
+          filePublicId: row.filePublicId,
+          connectionPublicId: row.connectionPublicId,
+          route: row.route,
+          role: row.role,
+        });
+        expect(res).toEqual({ queued: true });
+      }
+    }
+
+    // Calling `copyNow` a second time while the first job is still queued returns the plain-language `in_progress` 409!
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: customerDoc,
+      connectionPublicId: connectedSharePoint.publicId,
+      route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_IN_PROGRESS_REASON });
   });
 });

@@ -7,20 +7,37 @@ import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, notFound } from "../../core/errors.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import { isAutomationOrigin } from "../audit/tap.js";
+import { orderFiles } from "../files/schema.js";
 import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import type { StorageProviderKind } from "./contracts.js";
 import type { CopyState } from "./copyLogTypes.js";
 import { copyAttemptPrivateAad, recordCopyAttempt } from "./copyLogWriter.js";
-import { COPY_TRASHED, ORDER_FILE_COPY_JOB, ORDER_FILE_COPY_MAX_ATTEMPTS, safeManualCopyRetry, storageCopyReason } from "./fileCopies.js";
+import {
+  canQueueManualOrderFileCopy,
+  classifyInactiveConnectionReason,
+  COPY_TRASHED,
+  isStorageConnectionAuthenticated,
+  ORDER_FILE_COPY_JOB,
+  ORDER_FILE_COPY_MAX_ATTEMPTS,
+  safeManualCopyRetry,
+  storageCopyReason,
+  type SpecificInactiveConnectionCode,
+} from "./fileCopies.js";
+import type { StageManagedTargetNowResult } from "./managedFileSync.js";
 import { storageAssignments, storageConnections, storageCopyAttempts as attempt, storageFileCopies, storageManagedFileCopies } from "./schema.js";
 import { storagePublicId } from "./validation.js";
 
-export const FOLDERS_ONLY_REASON = "Not copied — no file destination is assigned (this connection creates folders only)";
-export const NO_DESTINATION_REASON = "Not copied — no file destination is assigned";
+export const FOLDERS_ONLY_REASON = "Not copied: this storage connection only creates folders, and no place to copy files has been set.";
+export const NO_DESTINATION_REASON = "Not copied: no storage location is set for this file.";
 export const WAITING_CONVERSION_REASON = "Waiting for audio conversion";
-export const READY_TO_COPY_REASON = "Not copied yet — click Copy now to send this file to the assigned destination.";
-export const DESTINATION_DISABLED_REASON = "Not copied — the assigned storage destination is disabled.";
-export const FAILED_CONVERSION_REASON = "Audio conversion failed before a converted copy could be transferred.";
+export const READY_TO_COPY_REASON = "Not copied yet. Select Copy now to send this file to its storage location.";
+export const DESTINATION_DISABLED_REASON = "This storage location is turned off. Turn it on under Storage connections, then select Copy now.";
+export const FAILED_CONVERSION_REASON = "Audio conversion failed, so there is no converted file to copy.";
+
+export const COPY_ERROR_REPLACED_REASON = "This file was replaced by a newer version. Reload the page to copy the current version.";
+export const COPY_ERROR_UNAVAILABLE_REASON = "This file is no longer available on this order. Reload the page and try again.";
+export const COPY_ERROR_IN_PROGRESS_REASON = "A copy of this file is already in progress. Reload the page to check its status.";
+export const COPY_ERROR_LOCATION_CHANGED_REASON = "The storage location for this file changed. Reload the page and try again.";
 
 const terminalUnwrittenSkipped = new Set([
   "STORAGE_COPY_SOURCE_INACTIVE",
@@ -83,12 +100,30 @@ export interface OrderFileSyncSummary {
   foldersOnlyConnections: number;
 }
 
+type CopySource = Awaited<ReturnType<ModuleDeps["services"]["files"]["getOrderFileCopySource"]>>;
+type RouteACopyRow = typeof storageFileCopies.$inferSelect;
+type ManagedCopyRow = typeof storageManagedFileCopies.$inferSelect;
+type ConnectionRow = typeof storageConnections.$inferSelect;
+
 export interface OrderCopiesHooks {
   readFoldersOnlyDestinations?(tx: Tx): Promise<{ publicId: string; name: string; provider: StorageProviderKind }[]>;
+  isOrderFilesDestinationReady?(row: Pick<ConnectionRow, "kind" | "enabled" | "credentialsEnc" | "oauthConnected" | "config" | "fileSyncMode">): boolean;
+  isPhaseManaged?(filePublicId: string, orderPublicId: string, tx: Tx): Promise<boolean>;
+  isRouteATargetPathValid?(filePublicId: string, tx: Tx): Promise<boolean>;
+  readRouteACopyTargetMeta?(copy: Pick<RouteACopyRow, "publicId" | "targetEnc">): {
+    visibility?: "customer_visible" | "staff_only";
+    ownerUserId: number;
+  } | null;
+  verifyOrSealRouteATarget?(copy: RouteACopyRow, source: CopySource, tx: Tx): Promise<"ok" | "visibility_changed" | "invalid_path">;
+  readManagedCopyTargetMeta?(copy: ManagedCopyRow): {
+    visibility: "staff_only" | "customer_visible" | null;
+    ownerUserId: number;
+    invalidPath: boolean;
+  } | null;
   inspectOrderFiles?(
     liveFiles: readonly {
-      filePublicId: string; contentType: string; statusKey: string | null;
-      slotKey: string | null; stageKey: string | null; conversionState: string | null;
+      filePublicId: string; displayName?: string; contentType: string; statusKey: string | null;
+      slotKey: string | null; stageKey: string | null; conversionState: string | null; createdAt?: Date;
     }[],
     orderPublicId: string,
     existingManagedKeys: ReadonlySet<string>,
@@ -96,21 +131,36 @@ export interface OrderCopiesHooks {
   ): Promise<Map<string, {
     phaseLabel: string | null;
     handled: boolean;
-    activeTargets: readonly { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind; ready: boolean }[];
-    waitingConversionTargets: readonly { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
-    failedConversionTargets: readonly { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
+    managedOwnsPhase: boolean;
+    visibility: "customer_visible" | "staff_only" | null;
+    currentVersion: boolean;
+    allowedRoles: readonly OrderLiveFileRole[];
+    targetPathValid: boolean;
+    activeTargets: readonly {
+      role: OrderLiveFileRole;
+      connectionPublicId: string;
+      connectionName: string;
+      provider: StorageProviderKind;
+      ready: boolean;
+      destinationVersion: number;
+      inactiveCode: SpecificInactiveConnectionCode | null;
+    }[];
+    waitingConversionTargets: readonly { role: OrderLiveFileRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
+    failedConversionTargets: readonly { role: OrderLiveFileRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
   }>>;
   stageTargetNow?(
     target: {
-      filePublicId: string;
+      source: CopySource;
       orderPublicId: string;
       connectionPublicId: string;
       route: "order_files" | "phase_files";
       role: OrderLiveFileRole | null;
+      hasFilesManage: boolean;
+      hasFilesReadAll: boolean;
     },
     tx: Tx,
     correlationId?: string,
-  ): Promise<{ jobId: string } | null>;
+  ): Promise<StageManagedTargetNowResult>;
 }
 
 type TransferState = CopyState | "copying";
@@ -187,6 +237,41 @@ export function createOrderCopies(
     const live = await services.identity.sessions.assertCurrent(principal, tx);
     if (live.role !== principal.role || live.pendingSteps.length || !hasAll(live.role)) throw denied();
     await services.orders.assertCanReadOrder(principal, orderPublicId, { tx });
+    return { live };
+  }
+  function throwCopyQueueFailure(cause: Exclude<StageManagedTargetNowResult, { ok: true }>["cause"]): never {
+    switch (cause) {
+      case "forbidden":
+        throw new DomainError("FORBIDDEN", "ORDER_COPY_DENIED", "You cannot access these order transfers.");
+      case "not_current":
+        throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_REPLACED_REASON);
+      case "unavailable":
+        throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_UNAVAILABLE_REASON);
+      case "in_progress":
+        throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_IN_PROGRESS_REASON);
+      case "not_connected_m365":
+        throw conflict("COPY_RETRY_UNAVAILABLE", storageCopyReason("STORAGE_CONNECTION_NOT_CONNECTED", "sharepoint")!);
+      case "not_connected":
+        throw conflict("COPY_RETRY_UNAVAILABLE", storageCopyReason("STORAGE_CONNECTION_NOT_CONNECTED", "s3")!);
+      case "disabled":
+        throw conflict("COPY_RETRY_UNAVAILABLE", storageCopyReason("STORAGE_CONNECTION_DISABLED")!);
+      case "destination_changed":
+        throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_LOCATION_CHANGED_REASON);
+    }
+  }
+  async function isOrderSourceAvailable(orderPublicId: string, tx: Tx): Promise<boolean> {
+    if (!services.orders.getOrderRefByPublicId) return true;
+    const orderRef = await services.orders.getOrderRefByPublicId(orderPublicId, tx).catch(() => null);
+    if (!orderRef) return true;
+    if (orderRef.lockState !== "none") return false;
+    if (!services.identity.getUser) return true;
+    const owner = await services.identity.getUser(orderRef.ownerUserId, { tx }).catch(() => null);
+    if (!owner) return true;
+    return owner.status === "active";
+  }
+  function isOrderFilesConnReady(row: Pick<ConnectionRow, "kind" | "enabled" | "credentialsEnc" | "oauthConnected" | "config" | "fileSyncMode">): boolean {
+    if (hooks?.isOrderFilesDestinationReady) return hooks.isOrderFilesDestinationReady(row);
+    return row.enabled && row.fileSyncMode !== "receipts" && isStorageConnectionAuthenticated(row);
   }
   function label(row: Row, column: "target_path" | "phase_label") {
     const text = column === "target_path" ? row.targetPathEnc : row.phaseLabelEnc;
@@ -223,12 +308,15 @@ export function createOrderCopies(
         const [assignment] = await tx.select({ ids: storageAssignments.connectionPublicIds }).from(storageAssignments)
           .where(eq(storageAssignments.purpose, "order_files")).limit(1);
         const ids = assignment?.ids ?? [];
-        const assigned = ids.length ? await tx.select({
-          publicId: storageConnections.publicId,
-          kind: storageConnections.kind,
-          enabled: storageConnections.enabled,
-        }).from(storageConnections).where(inArray(storageConnections.publicId, ids)) : [];
-        const enabled = new Set(assigned.filter((row) => row.enabled).map((row) => row.publicId));
+        const pageConnIds = [...new Set([...ids, ...page.map((r) => r.connectionPublicId)])];
+        const allConnRows = pageConnIds.length ? await tx.select().from(storageConnections)
+          .where(inArray(storageConnections.publicId, pageConnIds)) : [];
+        const connById = new Map(allConnRows.map((row) => [row.publicId, row]));
+        const assigned = ids.flatMap((id) => {
+          const foundConn = connById.get(id);
+          return foundConn ? [foundConn] : [];
+        });
+        const enabled = new Set(assigned.filter((row) => isOrderFilesConnReady(row)).map((row) => row.publicId));
         const assignedIds = new Set(assigned.map((row) => row.publicId));
         const foldersOnlyCandidates = await hooks?.readFoldersOnlyDestinations?.(tx) ?? [];
         const effectiveFoldersOnly = foldersOnlyCandidates.filter((dest) => !assignedIds.has(dest.publicId));
@@ -253,8 +341,16 @@ export function createOrderCopies(
           nextCursor: found.length > limit ? (page.at(-1)?.publicId ?? null) : null,
           items: page.map((row) => {
             const file = files.get(row.filePublicId);
+            const specificInactive = row.errorCode === "STORAGE_ASSIGNMENT_INACTIVE"
+              ? classifyInactiveConnectionReason({
+                  connection: connById.get(row.connectionPublicId),
+                  assigned: assignedIds.has(row.connectionPublicId),
+                  route: "order_files",
+                  recordedDestinationVersion: row.destinationVersion,
+                })
+              : null;
             const reason = row.state === "failed" || row.state === "not_written"
-              ? storageCopyReason(row.errorCode, row.provider)
+              ? storageCopyReason(specificInactive ?? row.errorCode, row.provider)
               : null;
             return {
               publicId: row.publicId, filePublicId: row.filePublicId, fileName: file?.displayName ?? null,
@@ -272,78 +368,145 @@ export function createOrderCopies(
     },
     liveFiles(principal: SessionPrincipal, input: z.infer<typeof orderLiveFilesInput>) {
       return db.transaction(async (tx) => {
-        await authorize(principal, input.orderPublicId, tx, ["orders.read_all", "files.manage"]);
+        const { live } = await authorize(principal, input.orderPublicId, tx, ["orders.read_all", "files.manage"]);
+        const hasFilesManage = roleHasCapability(principal.role, "files.manage") && roleHasCapability(live.role, "files.manage");
+        const hasFilesReadAll = roleHasCapability(principal.role, "files.read_all") && roleHasCapability(live.role, "files.read_all");
+        const orderAvailable = await isOrderSourceAvailable(input.orderPublicId, tx);
         const scope = latest(tx, input.orderPublicId);
         const [assignment] = await tx.select({ ids: storageAssignments.connectionPublicIds }).from(storageAssignments)
           .where(eq(storageAssignments.purpose, "order_files")).limit(1);
         const ids = assignment?.ids ?? [];
-        const assigned = ids.length ? await tx.select({
-          publicId: storageConnections.publicId,
-          name: storageConnections.name,
-          kind: storageConnections.kind,
-          enabled: storageConnections.enabled,
-        }).from(storageConnections).where(inArray(storageConnections.publicId, ids))
-          .orderBy(asc(storageConnections.publicId)) : [];
+        const assigned = ids.length
+          ? await tx.select().from(storageConnections).where(inArray(storageConnections.publicId, ids)).orderBy(asc(storageConnections.publicId))
+          : [];
         const assignedIds = new Set(assigned.map((row) => row.publicId));
         const foldersOnlyCandidates = await hooks?.readFoldersOnlyDestinations?.(tx) ?? [];
 
-        const liveFiles = await services.files.listOrderFilesForSync?.(input.orderPublicId, tx) ?? [];
-        const liveFileIds = liveFiles.map((f) => f.filePublicId);
-        const allAttempts = liveFileIds.length
-          ? await inventoryAttemptRows(tx).where(and(scope, inArray(attempt.sourcePublicId, liveFileIds)))
+        const rawLiveFiles = await services.files.listOrderFilesForSync?.(input.orderPublicId, tx) ?? [];
+        const rawLiveFileIds = rawLiveFiles.map((f) => f.filePublicId);
+        const allAttempts = rawLiveFileIds.length
+          ? await inventoryAttemptRows(tx).where(and(scope, inArray(attempt.sourcePublicId, rawLiveFileIds)))
           : [];
         const attemptMap = new Map(allAttempts.map((row) => [`${row.filePublicId}:${row.connectionPublicId}`, row]));
+        const latestAttemptByFile = new Map<string, InventoryAttemptRow>();
+        for (const row of allAttempts) {
+          const prev = latestAttemptByFile.get(row.filePublicId);
+          if (!prev || row.id > prev.id) latestAttemptByFile.set(row.filePublicId, row);
+        }
 
-        const managedRows = liveFileIds.length ? await tx.select({
-          publicId: storageManagedFileCopies.publicId,
-          sourcePublicId: storageManagedFileCopies.sourcePublicId,
-          connectionPublicId: storageManagedFileCopies.connectionPublicId,
+        const routeACopyRows = rawLiveFileIds.length
+          ? await tx.select().from(storageFileCopies).where(inArray(storageFileCopies.filePublicId, rawLiveFileIds))
+          : [];
+        const routeACopyMap = new Map(routeACopyRows.map((r) => [`${r.filePublicId}:${r.connectionPublicId}`, r]));
+
+        const managedRows = rawLiveFileIds.length ? await tx.select({
+          copy: storageManagedFileCopies,
           connectionName: storageConnections.name,
           provider: storageConnections.kind,
-          role: storageManagedFileCopies.role,
-          state: storageManagedFileCopies.state,
-          reasonCode: storageManagedFileCopies.reasonCode,
           hasRemoteId: sql<boolean>`${storageManagedFileCopies.remoteIdEnc} is not null`,
-          destinationVersion: storageManagedFileCopies.destinationVersion,
           activeDestinationVersion: storageConnections.destinationVersion,
           jobState: jobRuns.state,
-          updatedAt: storageManagedFileCopies.updatedAt,
         }).from(storageManagedFileCopies)
           .leftJoin(storageConnections, eq(storageConnections.publicId, storageManagedFileCopies.connectionPublicId))
           .leftJoin(jobRuns, eq(jobRuns.publicId, storageManagedFileCopies.jobPublicId))
           .where(and(
             eq(storageManagedFileCopies.orderPublicId, input.orderPublicId),
-            inArray(storageManagedFileCopies.sourcePublicId, liveFileIds),
+            inArray(storageManagedFileCopies.sourcePublicId, rawLiveFileIds),
             inArray(storageManagedFileCopies.role, ["originals", "conversionStaging", "intakeDelivery"]),
           )) : [];
+
+        const extraConnIds = new Set<string>([
+          ...allAttempts.map((a) => a.connectionPublicId),
+          ...managedRows.map((m) => m.copy.connectionPublicId),
+        ]);
+        for (const c of assigned) extraConnIds.delete(c.publicId);
+        const extraConns = extraConnIds.size
+          ? await tx.select().from(storageConnections).where(inArray(storageConnections.publicId, [...extraConnIds]))
+          : [];
+        const connMap = new Map<string, ConnectionRow>([
+          ...assigned.map((c) => [c.publicId, c] as const),
+          ...extraConns.map((c) => [c.publicId, c] as const),
+        ]);
 
         const managedConnectionIds = new Set<string>();
         const existingManagedKeys = new Set<string>();
         for (const m of managedRows) {
-          managedConnectionIds.add(m.connectionPublicId);
-          existingManagedKeys.add(`${m.sourcePublicId}:${m.connectionPublicId}:${m.role}`);
+          managedConnectionIds.add(m.copy.connectionPublicId);
+          existingManagedKeys.add(`${m.copy.sourcePublicId}:${m.copy.connectionPublicId}:${m.copy.role}`);
         }
         const managedByFile = new Map<string, typeof managedRows>();
         for (const m of managedRows) {
-          const list = managedByFile.get(m.sourcePublicId) ?? [];
+          const list = managedByFile.get(m.copy.sourcePublicId) ?? [];
           list.push(m);
-          managedByFile.set(m.sourcePublicId, list);
+          managedByFile.set(m.copy.sourcePublicId, list);
         }
 
         const inspectedByFile = hooks?.inspectOrderFiles
-          ? await hooks.inspectOrderFiles(liveFiles, input.orderPublicId, existingManagedKeys, tx)
+          ? await hooks.inspectOrderFiles(rawLiveFiles, input.orderPublicId, existingManagedKeys, tx)
           : new Map<string, {
               phaseLabel: string | null;
               handled: boolean;
-              activeTargets: readonly { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind; ready: boolean }[];
-              waitingConversionTargets: readonly { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
-              failedConversionTargets: readonly { role: ManagedFileSyncRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
+              managedOwnsPhase: boolean;
+              visibility: "customer_visible" | "staff_only" | null;
+              currentVersion: boolean;
+              allowedRoles: readonly OrderLiveFileRole[];
+              targetPathValid: boolean;
+              activeTargets: readonly {
+                role: OrderLiveFileRole;
+                connectionPublicId: string;
+                connectionName: string;
+                provider: StorageProviderKind;
+                ready: boolean;
+                destinationVersion: number;
+                inactiveCode: SpecificInactiveConnectionCode | null;
+              }[];
+              waitingConversionTargets: readonly { role: OrderLiveFileRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
+              failedConversionTargets: readonly { role: OrderLiveFileRole; connectionPublicId: string; connectionName: string; provider: StorageProviderKind }[];
             }>();
         for (const info of inspectedByFile.values()) {
           for (const t of info.activeTargets) managedConnectionIds.add(t.connectionPublicId);
           for (const t of info.waitingConversionTargets) managedConnectionIds.add(t.connectionPublicId);
           for (const t of info.failedConversionTargets) managedConnectionIds.add(t.connectionPublicId);
         }
+
+        // Fallback visibility/version lookup when inspectOrderFiles hook is omitted in standalone unit tests.
+        const fallbackVisibility = new Map<string, { visibility: "customer_visible" | "staff_only" | null; currentVersion: boolean }>();
+        if (!hooks?.inspectOrderFiles && rawLiveFileIds.length) {
+          try {
+            const attrRows = await tx.select({
+              publicId: orderFiles.publicId,
+              visibility: orderFiles.visibility,
+              supersededAt: orderFiles.supersededAt,
+              deletedAt: orderFiles.deletedAt,
+              purgedAt: orderFiles.purgedAt,
+            }).from(orderFiles).where(and(eq(orderFiles.orderPublicId, input.orderPublicId), inArray(orderFiles.publicId, rawLiveFileIds)));
+            for (const r of attrRows) {
+              fallbackVisibility.set(r.publicId, {
+                visibility: r.visibility === "customer_visible" || r.visibility === "staff_only" ? r.visibility : null,
+                currentVersion: r.supersededAt === null && r.deletedAt === null && r.purgedAt === null,
+              });
+            }
+          } catch {
+            // Test harnesses without `order_files` schema fall back below.
+          }
+          for (const id of rawLiveFileIds) {
+            if (fallbackVisibility.has(id)) continue;
+            const src = await services.files.getOrderFileCopySource(id, tx).catch(() => null);
+            if (src) {
+              fallbackVisibility.set(id, {
+                visibility: src.visibility === "customer_visible" || src.visibility === "staff_only" ? src.visibility : null,
+                currentVersion: src.currentVersion,
+              });
+            }
+          }
+        }
+
+        const liveFiles = rawLiveFiles.filter((file) => {
+          const vis = inspectedByFile.get(file.filePublicId)?.visibility ?? fallbackVisibility.get(file.filePublicId)?.visibility ?? null;
+          if (vis === "staff_only" && !hasFilesReadAll) return false;
+          return true;
+        });
+
         const foldersOnly = foldersOnlyCandidates.filter(
           (dest) => !assignedIds.has(dest.publicId) && !managedConnectionIds.has(dest.publicId),
         );
@@ -354,46 +517,85 @@ export function createOrderCopies(
         let attentionFiles = 0;
 
         for (const file of liveFiles) {
+          const fb = fallbackVisibility.get(file.filePublicId);
           const inspected = inspectedByFile.get(file.filePublicId) ?? {
-            phaseLabel: null, handled: false, activeTargets: [], waitingConversionTargets: [], failedConversionTargets: [],
+            phaseLabel: null,
+            handled: false,
+            managedOwnsPhase: false,
+            visibility: fb?.visibility ?? null,
+            currentVersion: fb?.currentVersion ?? false,
+            allowedRoles: [] as const,
+            targetPathValid: false,
+            activeTargets: [] as const,
+            waitingConversionTargets: [] as const,
+            failedConversionTargets: [] as const,
           };
+          const fileSourceAvailable = file.sourceAvailable && orderAvailable;
           const existingManaged = managedByFile.get(file.filePublicId) ?? [];
           const fileRows: OrderLiveFileSyncItem[] = [];
 
-          if (inspected.handled || inspected.waitingConversionTargets.length > 0 || inspected.failedConversionTargets.length > 0 || existingManaged.length > 0) {
+          if (inspected.handled || inspected.managedOwnsPhase || inspected.waitingConversionTargets.length > 0 || inspected.failedConversionTargets.length > 0 || existingManaged.length > 0) {
             const seenKeys = new Set<string>();
-            const readyManagedTargets = new Set(
-              inspected.activeTargets.filter((t) => t.ready).map((t) => `${t.connectionPublicId}:${t.role}`),
+            const activeTargetByKey = new Map(
+              inspected.activeTargets.map((t) => [`${t.connectionPublicId}:${t.role}`, t] as const),
             );
-            for (const m of existingManaged) {
+            for (const entry of existingManaged) {
+              const m = entry.copy;
               if (m.role === "receipt") continue;
-              const key = `${m.connectionPublicId}:${m.role}`;
+              const key = `${m.connectionPublicId}:${m.role}` as const;
               seenKeys.add(key);
-              const unknownJob = m.jobState === "unknown" || m.state === "unknown";
+              const unknownJob = entry.jobState === "unknown" || m.state === "unknown";
               const itemState: OrderLiveFileSyncItem["state"] = unknownJob ? "failed" :
                 m.state === "copied" ? "synced" :
                 (m.state === "queued" || m.state === "copying") ? "in_progress" : "failed";
-              const code = unknownJob && !m.reasonCode ? "STORAGE_FILE_SYNC_UNCERTAIN" : m.reasonCode;
-              const canRetryManaged = !unknownJob &&
-                !m.hasRemoteId &&
+              const rawCode = unknownJob && !m.reasonCode ? "STORAGE_FILE_SYNC_UNCERTAIN" : m.reasonCode;
+              const activeTarget = activeTargetByKey.get(key);
+              const specificInactive = itemState === "failed" && rawCode === "STORAGE_FILE_SYNC_TARGET_INACTIVE"
+                ? classifyInactiveConnectionReason({
+                    connection: connMap.get(m.connectionPublicId),
+                    assigned: activeTarget !== undefined,
+                    route: "phase_files",
+                    recordedDestinationVersion: m.destinationVersion,
+                  })
+                : null;
+              const effectiveCode = specificInactive ?? rawCode;
+              const targetMeta = hooks?.readManagedCopyTargetMeta ? hooks.readManagedCopyTargetMeta(m) : null;
+              const visibilityMatches = !hooks?.readManagedCopyTargetMeta ||
+                (targetMeta !== null && targetMeta.visibility === inspected.visibility && !targetMeta.invalidPath);
+              const rowActionable = !unknownJob &&
+                !entry.hasRemoteId &&
                 (m.state === "failed" || m.state === "blocked") &&
-                m.jobState !== "queued" &&
-                m.jobState !== "running" &&
-                m.destinationVersion === m.activeDestinationVersion &&
-                file.sourceAvailable &&
-                readyManagedTargets.has(key);
+                entry.jobState !== "queued" &&
+                entry.jobState !== "running" &&
+                m.destinationVersion === entry.activeDestinationVersion &&
+                visibilityMatches;
+              const canRetryManaged = canQueueManualOrderFileCopy({
+                hasFilesManage,
+                hasFilesReadAll,
+                sourceAvailable: fileSourceAvailable,
+                currentVersion: inspected.currentVersion,
+                visibility: inspected.visibility,
+                route: "phase_files",
+                role: m.role,
+                managedOwnsPhase: inspected.managedOwnsPhase,
+                allowedManagedRoles: inspected.allowedRoles,
+                targetAssigned: activeTarget !== undefined,
+                connectionReady: activeTarget?.ready === true,
+                targetPathValid: inspected.targetPathValid,
+                rowActionable,
+              });
               fileRows.push({
                 filePublicId: file.filePublicId,
                 fileName: file.displayName,
                 phase: inspected.phaseLabel,
                 connectionPublicId: m.connectionPublicId,
-                connectionName: m.connectionName ?? null,
-                provider: m.provider ?? "sharepoint",
+                connectionName: entry.connectionName ?? null,
+                provider: entry.provider ?? "sharepoint",
                 route: "phase_files",
                 role: m.role,
                 state: itemState,
-                reasonCode: code,
-                reason: itemState === "failed" ? storageCopyReason(code, m.provider ?? "sharepoint") : null,
+                reasonCode: effectiveCode,
+                reason: itemState === "failed" ? storageCopyReason(effectiveCode, entry.provider ?? "sharepoint") : null,
                 updatedAt: m.updatedAt,
                 attemptPublicId: null,
                 canRetry: canRetryManaged,
@@ -401,7 +603,23 @@ export function createOrderCopies(
               });
             }
             for (const target of inspected.activeTargets) {
-              if (target.role === "receipt" || seenKeys.has(`${target.connectionPublicId}:${target.role}`)) continue;
+              if (seenKeys.has(`${target.connectionPublicId}:${target.role}`)) continue;
+              const inactiveCode = target.ready ? null : (target.inactiveCode ?? "STORAGE_CONNECTION_DISABLED");
+              const canCopyNowManaged = canQueueManualOrderFileCopy({
+                hasFilesManage,
+                hasFilesReadAll,
+                sourceAvailable: fileSourceAvailable,
+                currentVersion: inspected.currentVersion,
+                visibility: inspected.visibility,
+                route: "phase_files",
+                role: target.role,
+                managedOwnsPhase: inspected.managedOwnsPhase,
+                allowedManagedRoles: inspected.allowedRoles,
+                targetAssigned: true,
+                connectionReady: target.ready,
+                targetPathValid: inspected.targetPathValid,
+                rowActionable: true,
+              });
               fileRows.push({
                 filePublicId: file.filePublicId,
                 fileName: file.displayName,
@@ -412,16 +630,16 @@ export function createOrderCopies(
                 route: "phase_files",
                 role: target.role,
                 state: "not_copied",
-                reasonCode: target.ready ? null : "STORAGE_CONNECTION_DISABLED",
-                reason: target.ready ? READY_TO_COPY_REASON : DESTINATION_DISABLED_REASON,
+                reasonCode: inactiveCode,
+                reason: target.ready ? READY_TO_COPY_REASON : storageCopyReason(inactiveCode, target.provider),
                 updatedAt: file.createdAt,
                 attemptPublicId: null,
                 canRetry: false,
-                canCopyNow: file.sourceAvailable && target.ready,
+                canCopyNow: canCopyNowManaged,
               });
             }
             for (const target of inspected.waitingConversionTargets) {
-              if (target.role === "receipt" || seenKeys.has(`${target.connectionPublicId}:${target.role}`)) continue;
+              if (seenKeys.has(`${target.connectionPublicId}:${target.role}`)) continue;
               fileRows.push({
                 filePublicId: file.filePublicId,
                 fileName: file.displayName,
@@ -441,7 +659,7 @@ export function createOrderCopies(
               });
             }
             for (const target of inspected.failedConversionTargets) {
-              if (target.role === "receipt" || seenKeys.has(`${target.connectionPublicId}:${target.role}`)) continue;
+              if (seenKeys.has(`${target.connectionPublicId}:${target.role}`)) continue;
               fileRows.push({
                 filePublicId: file.filePublicId,
                 fileName: file.displayName,
@@ -460,22 +678,99 @@ export function createOrderCopies(
                 canCopyNow: false,
               });
             }
+            if (fileRows.length === 0) {
+              // Managed routing owns this phase, and no destination is configured for this file's role (e.g. staff-only when originals is unset);
+              // never fall back to Route A (`order_files`).
+              fileRows.push({
+                filePublicId: file.filePublicId,
+                fileName: file.displayName,
+                phase: inspected.phaseLabel,
+                connectionPublicId: null,
+                connectionName: null,
+                provider: null,
+                route: "unassigned",
+                role: null,
+                state: "not_copied",
+                reasonCode: null,
+                reason: NO_DESTINATION_REASON,
+                updatedAt: file.createdAt,
+                attemptPublicId: null,
+                canRetry: false,
+                canCopyNow: false,
+              });
+            }
           } else if (assigned.length > 0) {
+            const routeAPathValid = fileSourceAvailable
+              ? (hooks?.isRouteATargetPathValid ? await hooks.isRouteATargetPathValid(file.filePublicId, tx) : true)
+              : false;
             for (const conn of assigned) {
+              const connReady = isOrderFilesConnReady(conn);
               const att = attemptMap.get(`${file.filePublicId}:${conn.publicId}`);
+              const existingCopy = routeACopyMap.get(`${file.filePublicId}:${conn.publicId}`);
+              const existingMeta = existingCopy && hooks?.readRouteACopyTargetMeta
+                ? hooks.readRouteACopyTargetMeta(existingCopy)
+                : null;
+              const visibilityMatches = !existingMeta?.visibility || existingMeta.visibility === inspected.visibility;
               if (att) {
                 const itemState: OrderLiveFileSyncItem["state"] =
                   att.state === "verified" || att.state === "written" ? "synced" :
                   att.state === "queued" || att.state === "copying" ? "in_progress" : "failed";
-                const retryOk = file.sourceAvailable && conn.enabled && retryCandidate(att);
-                const copyNowOk = !retryOk &&
-                  file.sourceAvailable &&
-                  conn.enabled &&
+                const specificInactive = itemState === "failed" && att.errorCode === "STORAGE_ASSIGNMENT_INACTIVE"
+                  ? classifyInactiveConnectionReason({
+                      connection: conn,
+                      assigned: true,
+                      route: "order_files",
+                      recordedDestinationVersion: att.destinationVersion,
+                    })
+                  : null;
+                const effectiveCode = specificInactive ?? att.errorCode;
+                const retryRowActionable = retryCandidate(att) &&
+                  att.copyState === "failed" &&
+                  att.copyReasonCode === att.errorCode &&
+                  visibilityMatches;
+                const retryOk = canQueueManualOrderFileCopy({
+                  hasFilesManage,
+                  hasFilesReadAll,
+                  sourceAvailable: fileSourceAvailable,
+                  currentVersion: inspected.currentVersion,
+                  visibility: inspected.visibility,
+                  route: "order_files",
+                  role: null,
+                  managedOwnsPhase: inspected.managedOwnsPhase,
+                  allowedManagedRoles: inspected.allowedRoles,
+                  targetAssigned: true,
+                  connectionReady: connReady,
+                  targetPathValid: routeAPathValid,
+                  rowActionable: retryRowActionable,
+                });
+                const copyNowRowActionable = !retryOk &&
+                  (!existingCopy || (
+                    existingCopy.state === "skipped" &&
+                    existingCopy.remoteIdEnc === null &&
+                    terminalUnwrittenSkipped.has(existingCopy.reasonCode ?? "") &&
+                    visibilityMatches
+                  )) &&
                   att.copyState === "skipped" &&
                   !att.copyHasRemoteId &&
                   terminalUnwrittenSkipped.has(att.copyReasonCode ?? "") &&
+                  att.jobState !== "queued" &&
                   att.jobState !== "running" &&
                   att.jobState !== "unknown";
+                const copyNowOk = canQueueManualOrderFileCopy({
+                  hasFilesManage,
+                  hasFilesReadAll,
+                  sourceAvailable: fileSourceAvailable,
+                  currentVersion: inspected.currentVersion,
+                  visibility: inspected.visibility,
+                  route: "order_files",
+                  role: null,
+                  managedOwnsPhase: inspected.managedOwnsPhase,
+                  allowedManagedRoles: inspected.allowedRoles,
+                  targetAssigned: true,
+                  connectionReady: connReady,
+                  targetPathValid: routeAPathValid,
+                  rowActionable: copyNowRowActionable,
+                });
                 fileRows.push({
                   filePublicId: file.filePublicId,
                   fileName: file.displayName,
@@ -486,14 +781,38 @@ export function createOrderCopies(
                   route: "order_files",
                   role: null,
                   state: itemState,
-                  reasonCode: att.errorCode,
-                  reason: itemState === "failed" ? storageCopyReason(att.errorCode, conn.kind) : null,
+                  reasonCode: effectiveCode,
+                  reason: itemState === "failed" ? storageCopyReason(effectiveCode, conn.kind) : null,
                   updatedAt: att.updatedAt,
                   attemptPublicId: att.publicId,
                   canRetry: retryOk,
                   canCopyNow: copyNowOk,
                 });
               } else {
+                const inactiveCode = connReady
+                  ? null
+                  : (classifyInactiveConnectionReason({ connection: conn, assigned: true, route: "order_files" }) ?? "STORAGE_CONNECTION_DISABLED");
+                const copyNowRowActionable = !existingCopy || (
+                  existingCopy.state === "skipped" &&
+                  existingCopy.remoteIdEnc === null &&
+                  terminalUnwrittenSkipped.has(existingCopy.reasonCode ?? "") &&
+                  visibilityMatches
+                );
+                const copyNowOk = canQueueManualOrderFileCopy({
+                  hasFilesManage,
+                  hasFilesReadAll,
+                  sourceAvailable: fileSourceAvailable,
+                  currentVersion: inspected.currentVersion,
+                  visibility: inspected.visibility,
+                  route: "order_files",
+                  role: null,
+                  managedOwnsPhase: inspected.managedOwnsPhase,
+                  allowedManagedRoles: inspected.allowedRoles,
+                  targetAssigned: true,
+                  connectionReady: connReady,
+                  targetPathValid: routeAPathValid,
+                  rowActionable: copyNowRowActionable,
+                });
                 fileRows.push({
                   filePublicId: file.filePublicId,
                   fileName: file.displayName,
@@ -504,12 +823,12 @@ export function createOrderCopies(
                   route: "order_files",
                   role: null,
                   state: "not_copied",
-                  reasonCode: conn.enabled ? null : "STORAGE_CONNECTION_DISABLED",
-                  reason: conn.enabled ? READY_TO_COPY_REASON : DESTINATION_DISABLED_REASON,
+                  reasonCode: inactiveCode,
+                  reason: connReady ? READY_TO_COPY_REASON : storageCopyReason(inactiveCode, conn.kind),
                   updatedAt: file.createdAt,
                   attemptPublicId: null,
                   canRetry: false,
-                  canCopyNow: file.sourceAvailable && conn.enabled,
+                  canCopyNow: copyNowOk,
                 });
               }
               if (file.conversionState === "converting") {
@@ -571,23 +890,44 @@ export function createOrderCopies(
               });
             }
           } else {
-            fileRows.push({
-              filePublicId: file.filePublicId,
-              fileName: file.displayName,
-              phase: inspected.phaseLabel,
-              connectionPublicId: null,
-              connectionName: null,
-              provider: null,
-              route: "unassigned",
-              role: null,
-              state: "not_copied",
-              reasonCode: null,
-              reason: NO_DESTINATION_REASON,
-              updatedAt: file.createdAt,
-              attemptPublicId: null,
-              canRetry: false,
-              canCopyNow: false,
-            });
+            const histAtt = latestAttemptByFile.get(file.filePublicId);
+            if (histAtt && histAtt.errorCode === "STORAGE_ASSIGNMENT_INACTIVE" && !assignedIds.has(histAtt.connectionPublicId)) {
+              fileRows.push({
+                filePublicId: file.filePublicId,
+                fileName: file.displayName,
+                phase: phaseLabelOnly(histAtt) ?? inspected.phaseLabel,
+                connectionPublicId: histAtt.connectionPublicId,
+                connectionName: histAtt.connectionName ?? null,
+                provider: histAtt.provider ?? null,
+                route: "order_files",
+                role: null,
+                state: "failed",
+                reasonCode: "STORAGE_CONNECTION_UNASSIGNED",
+                reason: storageCopyReason("STORAGE_CONNECTION_UNASSIGNED", histAtt.provider),
+                updatedAt: histAtt.updatedAt,
+                attemptPublicId: histAtt.publicId,
+                canRetry: false,
+                canCopyNow: false,
+              });
+            } else {
+              fileRows.push({
+                filePublicId: file.filePublicId,
+                fileName: file.displayName,
+                phase: inspected.phaseLabel,
+                connectionPublicId: null,
+                connectionName: null,
+                provider: null,
+                route: "unassigned",
+                role: null,
+                state: "not_copied",
+                reasonCode: null,
+                reason: NO_DESTINATION_REASON,
+                updatedAt: file.createdAt,
+                attemptPublicId: null,
+                canRetry: false,
+                canCopyNow: false,
+              });
+            }
           }
 
           items.push(...fileRows);
@@ -621,27 +961,45 @@ export function createOrderCopies(
     },
     copyNow(principal: SessionPrincipal, input: z.infer<typeof orderCopyNowInput>, requestId?: string) {
       return db.transaction(async (tx) => {
-        await authorize(principal, input.orderPublicId, tx, ["files.manage"]);
-        const unavailable = () => conflict("COPY_RETRY_UNAVAILABLE", "This copy attempt cannot be queued.");
-        if (isAutomationOrigin(requestId)) throw unavailable();
-        let source;
+        const { live } = await authorize(principal, input.orderPublicId, tx, ["files.manage"]);
+        const hasFilesManage = roleHasCapability(principal.role, "files.manage") && roleHasCapability(live.role, "files.manage");
+        const hasFilesReadAll = roleHasCapability(principal.role, "files.read_all") && roleHasCapability(live.role, "files.read_all");
+        if (isAutomationOrigin(requestId)) throwCopyQueueFailure("unavailable");
+        let source: CopySource | undefined;
         try {
           source = await services.files.getOrderFileCopySource(input.filePublicId, tx);
-          if (source.orderPublicId !== input.orderPublicId || source.visibility !== "customer_visible" || !source.currentVersion) throw unavailable();
+        } catch {
+          throwCopyQueueFailure("unavailable");
+        }
+        if (!source || source.orderPublicId !== input.orderPublicId) {
+          throwCopyQueueFailure("unavailable");
+        }
+        if (source.visibility === "staff_only" && !hasFilesReadAll) {
+          throwCopyQueueFailure("forbidden");
+        }
+        if (source.visibility !== "customer_visible" && source.visibility !== "staff_only") {
+          throwCopyQueueFailure("unavailable");
+        }
+        if (!source.currentVersion) {
+          throwCopyQueueFailure("not_current");
+        }
+        try {
           // Open to prove the local object exists without rehashing large content under row locks.
           // The worker independently verifies size and SHA-256 before trying any remote write.
           (await storage.get(source.storageKey)).destroy();
         } catch {
-          throw unavailable();
+          throwCopyQueueFailure("unavailable");
         }
         const staged = await hooks?.stageTargetNow?.({
-          filePublicId: source.filePublicId,
+          source,
           orderPublicId: input.orderPublicId,
           connectionPublicId: input.connectionPublicId,
           route: input.route,
           role: input.role ?? null,
-        }, tx, requestId) ?? null;
-        if (!staged) throw unavailable();
+          hasFilesManage,
+          hasFilesReadAll,
+        }, tx, requestId) ?? { ok: false as const, cause: "destination_changed" as const };
+        if (!staged.ok) throwCopyQueueFailure(staged.cause);
         await audit.record({
           category: "file", eventName: "order.file.copy.retry_queued", action: "retry", outcome: "completed",
           actor: { role: principal.role, userId: principal.userId }, orderPublicId: input.orderPublicId,
@@ -652,28 +1010,105 @@ export function createOrderCopies(
     },
     retryOrderFile(principal: SessionPrincipal, input: z.infer<typeof orderCopyRetry>, requestId?: string) {
       return db.transaction(async (tx) => {
-        await authorize(principal, input.orderPublicId, tx, ["files.manage"]);
-        const unavailable = () => conflict("COPY_RETRY_UNAVAILABLE", "This copy attempt cannot be retried.");
+        const { live } = await authorize(principal, input.orderPublicId, tx, ["files.manage"]);
+        const hasFilesManage = roleHasCapability(principal.role, "files.manage") && roleHasCapability(live.role, "files.manage");
+        const hasFilesReadAll = roleHasCapability(principal.role, "files.read_all") && roleHasCapability(live.role, "files.read_all");
         const scope = and(latest(tx, input.orderPublicId), eq(attempt.publicId, input.publicId));
         const [failed] = await rows(tx).where(scope).limit(1);
-        if (!failed || !retryCandidate(failed)) throw unavailable();
+        if (!failed) throwCopyQueueFailure("unavailable");
+        if (failed.jobState === "queued" || failed.jobState === "running" || failed.state === "queued" || failed.state === "copying") {
+          throwCopyQueueFailure("in_progress");
+        }
+        if (!retryCandidate(failed)) {
+          if (failed.destinationVersion !== failed.activeDestinationVersion) {
+            throwCopyQueueFailure("destination_changed");
+          }
+          throwCopyQueueFailure("unavailable");
+        }
         // Keep the original job lock ahead of the file and copy locks.
-        if (!await services.jobAdmin.canReplaceFailedOutboxJob(failed.jobPublicId, ORDER_FILE_COPY_JOB, tx)) throw unavailable();
-        let source;
+        if (!await services.jobAdmin.canReplaceFailedOutboxJob(failed.jobPublicId, ORDER_FILE_COPY_JOB, tx)) {
+          throwCopyQueueFailure("in_progress");
+        }
+        let source: CopySource | undefined;
         try {
           source = await services.files.getOrderFileCopySource(failed.filePublicId, tx);
-          if (source.orderPublicId !== input.orderPublicId) throw unavailable();
-          if (isAutomationOrigin(failed.correlationId) && (source.visibility !== "customer_visible" || !source.currentVersion)) throw unavailable();
+        } catch {
+          throwCopyQueueFailure("unavailable");
+        }
+        if (!source || source.orderPublicId !== input.orderPublicId) {
+          throwCopyQueueFailure("unavailable");
+        }
+        if (source.visibility === "staff_only" && !hasFilesReadAll) {
+          throwCopyQueueFailure("forbidden");
+        }
+        if (source.visibility !== "customer_visible" && source.visibility !== "staff_only") {
+          throwCopyQueueFailure("unavailable");
+        }
+        if (!source.currentVersion) {
+          throwCopyQueueFailure("not_current");
+        }
+        try {
           // Open to prove the local object exists without rehashing large content under the job/order locks.
           // The worker independently verifies size and SHA-256 before trying any remote write.
           (await storage.get(source.storageKey)).destroy();
-        } catch { throw unavailable(); }
+        } catch {
+          throwCopyQueueFailure("unavailable");
+        }
         const [copy] = await tx.select().from(storageFileCopies).where(and(eq(storageFileCopies.filePublicId, source.filePublicId),
           eq(storageFileCopies.connectionPublicId, failed.connectionPublicId))).limit(1).for("update");
         const [current] = await rows(tx).where(scope).limit(1);
-        if (!copy || copy.state !== "failed" || copy.reasonCode !== failed.errorCode || !current) throw unavailable();
-        await assertDestination(copy.connectionPublicId, tx, copy.destinationVersion);
-        const correlationId = isAutomationOrigin(failed.correlationId) ? (failed.correlationId ?? undefined) : requestId;
+        if (!copy || copy.state !== "failed" || copy.reasonCode !== failed.errorCode || !current) {
+          throwCopyQueueFailure("in_progress");
+        }
+        const managedOwnsPhase = hooks?.isPhaseManaged
+          ? await hooks.isPhaseManaged(source.filePublicId, input.orderPublicId, tx)
+          : false;
+        let connRow: ConnectionRow | undefined;
+        try {
+          await assertDestination(copy.connectionPublicId, tx, copy.destinationVersion);
+          [connRow] = await tx.select().from(storageConnections)
+            .where(eq(storageConnections.publicId, copy.connectionPublicId)).limit(1);
+        } catch {
+          const [latestConn] = await tx.select().from(storageConnections)
+            .where(eq(storageConnections.publicId, copy.connectionPublicId)).limit(1);
+          if (latestConn && !isStorageConnectionAuthenticated(latestConn)) {
+            throwCopyQueueFailure(
+              latestConn.kind === "sharepoint" || latestConn.kind === "onedrive" ? "not_connected_m365" : "not_connected",
+            );
+          }
+          if (latestConn && !latestConn.enabled) {
+            throwCopyQueueFailure("disabled");
+          }
+          throwCopyQueueFailure("destination_changed");
+        }
+        if (connRow && !isStorageConnectionAuthenticated(connRow)) {
+          throwCopyQueueFailure(
+            connRow.kind === "sharepoint" || connRow.kind === "onedrive" ? "not_connected_m365" : "not_connected",
+          );
+        }
+        const sealStatus = hooks?.verifyOrSealRouteATarget
+          ? await hooks.verifyOrSealRouteATarget(copy, source, tx)
+          : "ok";
+        if (!canQueueManualOrderFileCopy({
+          hasFilesManage,
+          hasFilesReadAll,
+          sourceAvailable: true,
+          currentVersion: source.currentVersion,
+          visibility: source.visibility,
+          route: "order_files",
+          role: null,
+          managedOwnsPhase,
+          allowedManagedRoles: [],
+          targetAssigned: true,
+          connectionReady: true,
+          targetPathValid: sealStatus === "ok",
+          rowActionable: sealStatus === "ok",
+        })) {
+          throwCopyQueueFailure("destination_changed");
+        }
+        const correlationId = source.visibility === "customer_visible" && isAutomationOrigin(failed.correlationId)
+          ? (failed.correlationId ?? undefined)
+          : requestId;
         const result = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId: copy.publicId }, {
           idempotencyKey: `manual-copy:${failed.publicId}`, maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
         }, tx);

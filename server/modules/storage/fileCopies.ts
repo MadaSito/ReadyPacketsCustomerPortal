@@ -17,9 +17,14 @@ import { copySegment, storagePublicId } from "./validation.js";
 
 export const ORDER_FILE_COPY_JOB = "storage.copy_order_file";
 export const ORDER_FILE_COPY_MAX_ATTEMPTS = 6;
-const payload = z.strictObject({ copyPublicId: storagePublicId, requireCurrentVersion: z.boolean().optional() });
-const encryptedTarget = z.strictObject({ path: z.array(copySegment).min(1).max(8), name: copySegment,
-  ownerUserId: z.number().int().positive(), phase: z.string().max(160).nullable().optional() });
+const payload = z.strictObject({ copyPublicId: storagePublicId, uploadOrigin: z.literal(true).optional() });
+const encryptedTarget = z.strictObject({
+  path: z.array(copySegment).min(1).max(8),
+  name: copySegment,
+  ownerUserId: z.number().int().positive(),
+  phase: z.string().max(160).nullable().optional(),
+  visibility: z.enum(["customer_visible", "staff_only"]).optional(),
+});
 const targetAad = (id: string) => `storage_file_copies.target_enc:${id}`;
 const remoteAad = (id: string) => `storage_file_copies.remote_id_enc:${id}`;
 export const COPY_OWNED = "STORAGE_COPY_PORTAL_CREATED";
@@ -33,6 +38,95 @@ const safeFailure = new Set([...retryable, ...localCopyStopped, "STORAGE_INTEGRI
 export const safeManualCopyRetry = new Set([...retryable, "STORAGE_LOCAL_INTEGRITY_MISMATCH", "STORAGE_EGRESS_DENIED",
   "STORAGE_FOLDER_INVALID", "STORAGE_PROVIDER_LIMIT"]);
 
+export type SpecificInactiveConnectionCode =
+  | "STORAGE_CONNECTION_UNASSIGNED"
+  | "STORAGE_CONNECTION_NOT_CONNECTED"
+  | "STORAGE_CONNECTION_DISABLED"
+  | "STORAGE_DESTINATION_CHANGED";
+
+export function isStorageConnectionAuthenticated(row: {
+  kind: string;
+  credentialsEnc: string | null;
+  oauthConnected: boolean;
+  config?: Record<string, unknown> | null;
+}): boolean {
+  if (!row.credentialsEnc) return false;
+  if ((row.kind === "dropbox" || row.kind === "google_drive") && row.config && "clientId" in row.config) {
+    return row.oauthConnected;
+  }
+  if ((row.kind === "sharepoint" || row.kind === "onedrive") && row.config) {
+    const cfg = row.config;
+    if (!cfg.tenantId || !cfg.clientId || !cfg.driveId) return false;
+    if (row.kind === "sharepoint" && !cfg.siteId) return false;
+  }
+  return true;
+}
+
+export function classifyInactiveConnectionReason(input: {
+  connection: {
+    kind: string;
+    enabled: boolean;
+    credentialsEnc: string | null;
+    oauthConnected: boolean;
+    destinationVersion: number;
+    config?: Record<string, unknown> | null;
+    fileSyncMode?: string | null;
+    fileSyncWriteTestVersion?: number | null;
+  } | null | undefined;
+  assigned: boolean;
+  route: "order_files" | "phase_files";
+  recordedDestinationVersion?: number | null;
+}): SpecificInactiveConnectionCode | null {
+  const { connection, assigned, route, recordedDestinationVersion } = input;
+  if (!connection || !assigned) return "STORAGE_CONNECTION_UNASSIGNED";
+  if (!isStorageConnectionAuthenticated(connection)) return "STORAGE_CONNECTION_NOT_CONNECTED";
+  if (!connection.enabled) return "STORAGE_CONNECTION_DISABLED";
+  if (recordedDestinationVersion != null && connection.destinationVersion !== recordedDestinationVersion) {
+    return "STORAGE_DESTINATION_CHANGED";
+  }
+  if (route === "phase_files" && (
+    connection.fileSyncMode !== "phase_files" ||
+    connection.fileSyncWriteTestVersion !== connection.destinationVersion
+  )) {
+    return "STORAGE_DESTINATION_CHANGED";
+  }
+  return null;
+}
+
+export interface ManualOrderFileCopyEligibility {
+  hasFilesManage: boolean;
+  hasFilesReadAll: boolean;
+  sourceAvailable: boolean;
+  currentVersion: boolean;
+  visibility: "customer_visible" | "staff_only" | null;
+  route: "order_files" | "phase_files";
+  role: "originals" | "conversionStaging" | "intakeDelivery" | null;
+  managedOwnsPhase: boolean;
+  allowedManagedRoles: readonly ("originals" | "conversionStaging" | "intakeDelivery")[];
+  targetAssigned: boolean;
+  connectionReady: boolean;
+  targetPathValid: boolean;
+  rowActionable: boolean;
+}
+
+/**
+ * Shared source + route + destination eligibility predicate used identically by `copies.liveFiles`
+ * and `copies.copyNow` / `copies.retryOrderFile` so no row is marked actionable if admission will refuse it.
+ */
+export function canQueueManualOrderFileCopy(input: ManualOrderFileCopyEligibility): boolean {
+  if (!input.hasFilesManage) return false;
+  if (!input.sourceAvailable || !input.currentVersion || !input.visibility) return false;
+  if (input.visibility === "staff_only" && !input.hasFilesReadAll) return false;
+  if (input.managedOwnsPhase) {
+    if (input.route !== "phase_files" || !input.role) return false;
+    if (input.visibility === "staff_only" && input.role !== "originals") return false;
+    if (!input.allowedManagedRoles.includes(input.role)) return false;
+  } else {
+    if (input.route !== "order_files" || input.role !== null) return false;
+  }
+  return input.targetAssigned && input.connectionReady && input.targetPathValid && input.rowActionable;
+}
+
 export function storageCopyReason(reasonCode: string | null | undefined, provider?: string | null): string | null {
   if (!reasonCode) return null;
   const microsoft = provider === "sharepoint" || provider === "onedrive";
@@ -40,61 +134,71 @@ export function storageCopyReason(reasonCode: string | null | undefined, provide
     case "STORAGE_EGRESS_DENIED":
     case "STORAGE_FILE_SYNC_EGRESS_DENIED":
       return microsoft || reasonCode === "STORAGE_FILE_SYNC_EGRESS_DENIED"
-        ? "Outbound file upload is blocked by network egress rules — enable the Microsoft Graph upload preset in Integrations → Egress (folders can be created while file upload is blocked)."
-        : "Outbound file upload is blocked by network egress rules in Integrations → Egress.";
+        ? "Files can't be copied to Microsoft 365 because Microsoft 365 file uploads are switched off. An administrator can turn them on in Integrations → Outbound connections. Folders can still be created."
+        : "Files can't be copied because uploads to this storage are switched off in Integrations → Outbound connections.";
+    case "STORAGE_CONNECTION_NOT_CONNECTED":
+      return microsoft
+        ? "This storage location is not connected to Microsoft 365. Connect it under Storage connections, then select Copy now."
+        : "This storage location is not connected. Connect it under Storage connections, then select Copy now.";
+    case "STORAGE_CONNECTION_DISABLED":
+      return "This storage location is turned off. Turn it on under Storage connections, then select Copy now.";
+    case "STORAGE_CONNECTION_UNASSIGNED":
+      return "This storage location is no longer assigned to order files. An administrator can assign one under Storage connections.";
+    case "STORAGE_DESTINATION_CHANGED":
+      return "This storage location was changed after the file was uploaded. Select Copy now to copy it to the current location.";
     case "STORAGE_ASSIGNMENT_INACTIVE":
-      return "The storage destination was unassigned, disabled, or reconfigured before this file could be copied.";
+      return "The storage location was removed, turned off or changed before this file was copied.";
     case "STORAGE_COPY_SOURCE_INACTIVE":
-      return "The local file was superseded, trashed, or is no longer eligible for transfer.";
+      return "This file was replaced or deleted, so it is no longer copied.";
     case "STORAGE_PROVIDER_RETRY":
-      return "The storage provider was temporarily unavailable or rate-limited while uploading this file.";
+      return "The storage service was busy or unavailable. Try again in a few minutes.";
     case "STORAGE_LOCAL_READ_FAILED":
-      return "The portal could not read the local file from storage.";
+      return "ReadyPackets couldn't read this file. Try again; if it keeps failing, contact support.";
     case "STORAGE_LOCAL_INTEGRITY_MISMATCH":
-      return "The local file failed its size or SHA-256 integrity check before upload.";
+      return "This file failed a safety check before copying. Try again; if it keeps failing, upload the file again.";
     case "STORAGE_INTEGRITY_MISMATCH":
     case "STORAGE_FILE_SYNC_INTEGRITY_MISMATCH":
-      return "The storage provider did not confirm the uploaded file's size or checksum.";
+      return "The storage service didn't confirm that the whole file arrived. Try again.";
     case "STORAGE_PROVIDER_DENIED":
-      return "The storage provider rejected the upload — check credentials, drive permissions, or path conflicts.";
+      return "The storage service refused the file. An administrator should check the storage connection's permissions, or whether a file with the same name already exists.";
     case "STORAGE_PROVIDER_LIMIT":
     case "STORAGE_FILE_SYNC_TOO_LARGE":
-      return "The file exceeds the storage provider's upload size limit.";
+      return "This file is larger than the storage service allows.";
     case "STORAGE_COPY_UNCERTAIN":
-      return "The upload was interrupted before completion could be confirmed; check the destination folder before retrying.";
+      return "The copy was interrupted, so we can't tell if it finished. Check the storage folder before you try again.";
     case "STORAGE_FOLDER_INVALID":
     case "STORAGE_FILE_SYNC_FOLDER_INVALID":
     case "STORAGE_FILE_SYNC_PATH_TOO_LONG":
     case "STORAGE_FILE_SYNC_INVALID_INPUT":
-      return "The target folder or file name could not be resolved into a valid destination path.";
+      return "The folder or file name isn't valid for this storage (it may be too long or contain characters that aren't allowed).";
     case "AUDIT_WRITE_FAILED":
-      return "The transfer stopped because its audit log record could not be written.";
+      return "The copy stopped because ReadyPackets couldn't record it in the activity log. Try again.";
     case "STORAGE_FILE_SYNC_REMOTE_PRESENT":
-      return "A different file already exists at this SharePoint path; the portal left it untouched.";
+      return "A different file with the same name is already in SharePoint. ReadyPackets left it unchanged.";
     case "STORAGE_FILE_SYNC_REMOTE_UNCONFIRMED":
-      return "SharePoint did not confirm whether a file already exists at this path; check the library before resyncing.";
+      return "SharePoint didn't confirm whether a file with this name already exists. Check the SharePoint folder before you copy again.";
     case "STORAGE_FILE_SYNC_UNCERTAIN":
     case "STORAGE_FILE_SYNC_OUTCOME_UNKNOWN":
-      return "The upload was interrupted before SharePoint confirmed completion; resync inspects the remote path before writing.";
+      return "The copy was interrupted before SharePoint confirmed it. Copying again checks SharePoint first, so nothing is overwritten.";
     case "STORAGE_FILE_SYNC_TARGET_INACTIVE":
-      return "The SharePoint destination was disabled or reconfigured before this transfer completed.";
+      return "The SharePoint location was turned off or changed before the copy finished.";
     case "STORAGE_FILE_SYNC_AUTH_FAILED":
     case "STORAGE_FILE_SYNC_NOT_CONFIGURED":
-      return "SharePoint authentication failed — reconnect or test the storage connection.";
+      return "ReadyPackets couldn't sign in to SharePoint. An administrator should reconnect or test the storage connection.";
     case "STORAGE_FILE_SYNC_DESTINATION_NOT_FOUND":
-      return "The configured SharePoint site, drive, or root folder could not be found.";
+      return "The SharePoint site, library or folder set for this connection couldn't be found.";
     case "STORAGE_FILE_SYNC_DESTINATION_DENIED":
-      return "SharePoint denied write access to the target library or folder.";
+      return "SharePoint didn't allow ReadyPackets to save files in this library or folder.";
     case "STORAGE_FILE_SYNC_DESTINATION_CONFLICT":
-      return "SharePoint reported a conflict at the target path.";
+      return "SharePoint reported a conflict with a file or folder at this location.";
     case "STORAGE_FILE_SYNC_RATE_LIMITED":
-      return "Microsoft Graph throttled the upload; retry or resync to try again.";
+      return "Microsoft 365 is limiting uploads right now. Try again in a few minutes.";
     case "STORAGE_FILE_SYNC_PROVIDER_UNAVAILABLE":
-      return "Microsoft Graph was temporarily unavailable while uploading this file.";
+      return "Microsoft 365 was temporarily unavailable. Try again in a few minutes.";
     case "STORAGE_FILE_SYNC_INVALID_JOB":
-      return "The background transfer job payload was invalid.";
+      return "The copy request was not valid. Try again; if it keeps failing, contact support.";
     default:
-      return "The file transfer could not be completed by the storage destination.";
+      return "The storage service couldn't complete the copy.";
   }
 }
 
@@ -102,11 +206,55 @@ type CopyRow = typeof storageFileCopies.$inferSelect;
 type Destination = { publicId: string; destinationVersion: number };
 type Job = ClaimedJob<z.infer<typeof payload>>;
 
+export type StageTargetNowResult =
+  | { ok: true; jobId: string }
+  | { ok: false; cause: "in_progress" | "not_connected_m365" | "not_connected" | "disabled" | "destination_changed" };
+
 type File = Awaited<ReturnType<ModuleDeps["services"]["files"]["getOrderFileCopySource"]>>;
-export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
-  readRoot: (file: File, tx: Tx) => Promise<{ customer: string; order: string } | null>) {
+export function registerFileCopies(
+  deps: ModuleDeps,
+  service: StorageModule,
+  readRoot: (file: File, tx: Tx) => Promise<{ customer: string; order: string } | null>,
+  isPhaseManagedByFileSync?: (file: File, tx: Tx) => Promise<boolean>,
+) {
   const { audit, clock, crypto, db, jobs, storage } = deps;
   const currentTx = <T>(run: (tx: Tx) => Promise<T>) => db.transaction(run, { isolationLevel: "read committed" });
+
+  async function resolveRouteATarget(source: File, tx: Tx): Promise<z.infer<typeof encryptedTarget> | null> {
+    const kind = folderKindOf(source.contentType);
+    const routing = await deps.services.orders.getOrderFileFolderRouting?.({
+      orderPublicId: source.orderPublicId, statusKey: source.statusKey ?? "", slotKey: source.slotKey, stageKey: source.stageKey, kind,
+    }, tx) ?? null;
+    const phase = routing?.phaseLabel?.slice(0, 160) ?? null;
+    const root = (routing?.source.format === 3 ? await readRoot(source, tx) : null) ?? managedOrderRootNames(source);
+    const path = resolveRouteAFileCopyPath(routing?.source ?? null, {
+      stageKey: source.stageKey,
+      statusKey: source.statusKey,
+      slotTemplate: routing?.slotTemplate,
+      workflowTemplate: routing?.workflowTemplate,
+      kind,
+    }, {
+      customer_ref: source.customerReference, order_ref: source.orderReference, order_name: source.orderName,
+      slot: source.slotKey ?? "unslotted",
+      yyyy: String(source.createdAt.getUTCFullYear()).padStart(4, "0"),
+      mm: String(source.createdAt.getUTCMonth() + 1).padStart(2, "0"),
+      customer_folder: root.customer, order_number: root.order,
+    });
+    if (!path) return null;
+    const extension = /^[a-z0-9]{1,12}$/u.test(source.extension) ? source.extension : "bin";
+    const basename = safeOrderFileFolderValue(source.displayName.replace(/\.[^.]*$/u, ""), 108);
+    const name = `${basename} - ${source.filePublicId}.${extension}`;
+    if (!isResolvedOrderFileFolder(path) || !isResolvedOrderFileFolder([name])) return null;
+    const capturedVisibility: "customer_visible" | "staff_only" | undefined =
+      source.visibility === "customer_visible" || source.visibility === "staff_only" ? source.visibility : undefined;
+    return {
+      path,
+      name,
+      ownerUserId: source.ownerUserId,
+      phase,
+      ...(capturedVisibility ? { visibility: capturedVisibility } : {}),
+    };
+  }
 
   function auditCopy(job: Job, row: CopyRow, outcome: "attempted" | "completed" | "failed" | "refused" | "unknown",
     orderPublicId: string | undefined, reasonCode: string | undefined, tx: Tx) {
@@ -152,10 +300,25 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
       kind: "order_file" as const, sourcePublicId: row.filePublicId, connectionPublicId: row.connectionPublicId,
       jobPublicId: job.jobId, attempt: job.attempt, correlationId: job.correlationId,
     };
-    const requireCurrentCustomerVisible = isAutomationOrigin(job.correlationId) || parsed.data.requireCurrentVersion === true;
-    const sourceInactiveForIntent = (source: { visibility: string; currentVersion: boolean }) =>
-      requireCurrentCustomerVisible && (source.visibility !== "customer_visible" || !source.currentVersion);
+    // Structural default: every staff/backfill/replacement job requires a current version and upload-equivalent visibility/routing;
+    // only the original upload-time automatic job (`uploadOrigin: true` without automation correlation) is exempt from currentVersion.
+    const exemptUploadJob = parsed.data.uploadOrigin === true && !isAutomationOrigin(job.correlationId);
+    const automationJob = isAutomationOrigin(job.correlationId);
     const sourceInactive = () => new DomainError("NOT_FOUND", "STORAGE_COPY_SOURCE_INACTIVE", "The local copy source is not available.");
+    async function assertSourceEligible(
+      source: File,
+      capturedVisibility: "customer_visible" | "staff_only" | undefined,
+      tx: Tx,
+    ) {
+      if (capturedVisibility && source.visibility !== capturedVisibility) throw sourceInactive();
+      if (exemptUploadJob) return;
+      if (!source.currentVersion) throw sourceInactive();
+      if (automationJob && source.visibility !== "customer_visible") throw sourceInactive();
+      if (source.visibility !== "customer_visible" && source.visibility !== "staff_only") throw sourceInactive();
+      if (source.visibility === "staff_only" && isPhaseManagedByFileSync && await isPhaseManagedByFileSync(source, tx)) {
+        throw sourceInactive();
+      }
+    }
     let orderPublicId: string | undefined;
     let body: Readable | undefined;
     try {
@@ -176,35 +339,24 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         orderPublicId = bound.orderPublicId ?? undefined;
         if (orderPublicId && orderPublicId !== source.orderPublicId) throw sourceInactive();
         orderPublicId = source.orderPublicId;
-        if (sourceInactiveForIntent(source)) throw sourceInactive();
+        const preTargetVisibility = row.targetEnc
+          ? (() => {
+              try {
+                return encryptedTarget.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId)))).visibility;
+              } catch {
+                return undefined;
+              }
+            })()
+          : undefined;
+        await assertSourceEligible(source, preTargetVisibility, tx);
         let target: z.infer<typeof encryptedTarget>;
         try {
           if (row.targetEnc) {
             target = encryptedTarget.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
           } else {
-            const kind = folderKindOf(source.contentType);
-            const routing = await deps.services.orders.getOrderFileFolderRouting?.({
-              orderPublicId: source.orderPublicId, statusKey: source.statusKey ?? "", slotKey: source.slotKey, stageKey: source.stageKey, kind,
-            }, tx) ?? null;
-            const phase = routing?.phaseLabel?.slice(0, 160) ?? null;
-            const root = (routing?.source.format === 3 ? await readRoot(source, tx) : null) ?? managedOrderRootNames(source);
-            const path = resolveRouteAFileCopyPath(routing?.source ?? null, {
-              stageKey: source.stageKey,
-              statusKey: source.statusKey,
-              slotTemplate: routing?.slotTemplate,
-              workflowTemplate: routing?.workflowTemplate,
-              kind,
-            }, {
-              customer_ref: source.customerReference, order_ref: source.orderReference, order_name: source.orderName,
-              slot: source.slotKey ?? "unslotted",
-              yyyy: String(source.createdAt.getUTCFullYear()).padStart(4, "0"),
-              mm: String(source.createdAt.getUTCMonth() + 1).padStart(2, "0"),
-              customer_folder: root.customer, order_number: root.order,
-            });
-            if (!path) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
-            const extension = /^[a-z0-9]{1,12}$/u.test(source.extension) ? source.extension : "bin";
-            const basename = safeOrderFileFolderValue(source.displayName.replace(/\.[^.]*$/u, ""), 108);
-            target = { path, name: `${basename} - ${source.filePublicId}.${extension}`, ownerUserId: source.ownerUserId, phase };
+            const resolved = await resolveRouteATarget(source, tx);
+            if (!resolved) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
+            target = resolved;
           }
           if (!isResolvedOrderFileFolder(target.path) || !isResolvedOrderFileFolder([target.name])) throw new RangeError();
         } catch (error) {
@@ -254,10 +406,10 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
             throw sourceInactive();
           }
           if (current.orderPublicId !== source.orderPublicId || current.ownerUserId !== source.ownerUserId ||
-              current.storageKey !== source.storageKey || current.sha256 !== source.sha256 ||
-              sourceInactiveForIntent(current)) {
+              current.storageKey !== source.storageKey || current.sha256 !== source.sha256) {
             throw sourceInactive();
           }
+          await assertSourceEligible(current, target.visibility, tx);
         },
       });
       const digestVerified = result.sha256 !== undefined || result.verifiedTransportDigest !== undefined;
@@ -333,7 +485,10 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
           .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
           .limit(1);
         if (stored?.publicId !== copyPublicId) continue; // Preserve any existing result and its bound generation.
-        const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId }, {
+        const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, {
+          copyPublicId,
+          ...(isAutomationOrigin(correlationId) ? {} : { uploadOrigin: true as const }),
+        }, {
           idempotencyKey: `${filePublicId}:${destination.publicId}`, maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
         }, tx);
         await recordCopyAttempt(deps, {
@@ -344,14 +499,55 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
       }
       return queued;
     },
+    resolveRouteATarget,
+    readCopyTargetMeta(copy: Pick<CopyRow, "publicId" | "targetEnc">): {
+      visibility?: "customer_visible" | "staff_only";
+      ownerUserId: number;
+    } | null {
+      if (!copy.targetEnc) return null;
+      try {
+        const parsed = encryptedTarget.parse(JSON.parse(crypto.decrypt(copy.targetEnc, targetAad(copy.publicId))));
+        return { visibility: parsed.visibility, ownerUserId: parsed.ownerUserId };
+      } catch {
+        return null;
+      }
+    },
+    async verifyOrSealTargetForRetry(copy: CopyRow, source: File, tx: Tx): Promise<"ok" | "visibility_changed" | "invalid_path"> {
+      if (copy.targetEnc) {
+        try {
+          const existing = encryptedTarget.parse(JSON.parse(crypto.decrypt(copy.targetEnc, targetAad(copy.publicId))));
+          if (existing.ownerUserId !== source.ownerUserId) return "visibility_changed";
+          if (existing.visibility && existing.visibility !== source.visibility) return "visibility_changed";
+          if (!existing.visibility && (source.visibility === "customer_visible" || source.visibility === "staff_only")) {
+            const sealed = { ...existing, visibility: source.visibility };
+            await tx.update(storageFileCopies).set({
+              targetEnc: crypto.encrypt(JSON.stringify(sealed), targetAad(copy.publicId)),
+            }).where(eq(storageFileCopies.id, copy.id));
+          }
+          return "ok";
+        } catch {
+          return "invalid_path";
+        }
+      }
+      const resolved = await resolveRouteATarget(source, tx);
+      if (!resolved) return "invalid_path";
+      await tx.update(storageFileCopies).set({
+        targetEnc: crypto.encrypt(JSON.stringify(resolved), targetAad(copy.publicId)),
+      }).where(eq(storageFileCopies.id, copy.id));
+      return "ok";
+    },
     async stageTargetNow(
-      filePublicId: string, destination: Destination, tx: Tx, orderPublicId: string, correlationId?: string,
-    ): Promise<{ jobId: string } | null> {
+      source: File, destination: Destination, tx: Tx, orderPublicId: string, correlationId?: string,
+    ): Promise<StageTargetNowResult> {
+      const target = await resolveRouteATarget(source, tx);
+      if (!target) return { ok: false, cause: "destination_changed" };
       const now = clock.now();
+      const filePublicId = source.filePublicId;
       let copyPublicId = ulid(now.getTime());
       await tx.insert(storageFileCopies).values({
         publicId: copyPublicId, filePublicId,
         connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion,
+        targetEnc: crypto.encrypt(JSON.stringify(target), targetAad(copyPublicId)),
         createdAt: now, updatedAt: now,
       }).onDuplicateKeyUpdate({ set: { id: sql`${storageFileCopies.id}` } });
       const [stored] = await tx.select({
@@ -363,30 +559,36 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
       }).from(storageFileCopies)
         .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
         .limit(1).for("update");
-      if (!stored) return null;
+      if (!stored) return { ok: false, cause: "destination_changed" };
       const isFresh = stored.publicId === copyPublicId;
       if (!isFresh) {
-        if (stored.state !== "skipped" || stored.remoteIdEnc !== null || !terminalUnwrittenSkipped.has(stored.reasonCode ?? "")) {
-          return null;
+        if (stored.state === "queued" || stored.state === "copying") {
+          return { ok: false, cause: "in_progress" };
         }
-        const [activeJob] = await tx.select({ id: jobRuns.id }).from(storageCopyAttempts)
+        if (stored.state !== "skipped" || stored.remoteIdEnc !== null || !terminalUnwrittenSkipped.has(stored.reasonCode ?? "")) {
+          return { ok: false, cause: "destination_changed" };
+        }
+        const [activeJob] = await tx.select({ state: jobRuns.state }).from(storageCopyAttempts)
           .innerJoin(jobRuns, eq(jobRuns.publicId, storageCopyAttempts.jobPublicId))
           .where(and(
             eq(storageCopyAttempts.kind, "order_file"),
             eq(storageCopyAttempts.sourcePublicId, filePublicId),
             eq(storageCopyAttempts.connectionPublicId, destination.publicId),
-            inArray(jobRuns.state, ["running", "unknown"]),
+            inArray(jobRuns.state, ["queued", "running", "unknown"]),
           )).limit(1);
-        if (activeJob) return null;
+        if (activeJob) {
+          return { ok: false, cause: activeJob.state === "unknown" ? "destination_changed" : "in_progress" };
+        }
         await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
         copyPublicId = ulid(now.getTime());
         await tx.insert(storageFileCopies).values({
           publicId: copyPublicId, filePublicId,
           connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion,
+          targetEnc: crypto.encrypt(JSON.stringify(target), targetAad(copyPublicId)),
           createdAt: now, updatedAt: now,
         });
       }
-      const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId, requireCurrentVersion: true }, {
+      const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId }, {
         idempotencyKey: isFresh ? `${filePublicId}:${destination.publicId}` : `copy-now:${copyPublicId}`,
         maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
       }, tx);
@@ -394,7 +596,7 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         phase: "queued", kind: "order_file", sourcePublicId: filePublicId, connectionPublicId: destination.publicId,
         jobPublicId: jobId, attempt: 1, correlationId, orderPublicId,
       }, tx);
-      return { jobId };
+      return { ok: true, jobId };
     },
   };
 }
