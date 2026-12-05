@@ -32,10 +32,25 @@ import { hasNoHeaderInjection } from "./settings.js";
 /** Microsoft Graph direct `POST /users/{id}/sendMail` JSON request cap (4 MB). */
 export const GRAPH_SENDMAIL_MAX_JSON_BYTES = 4_000_000;
 
-const TEXT_UTF8_MAX_BYTES = MAX_TEXT_BODY_LENGTH * 4;
+/** Exact `img[src]` attribute value emitted by `renderBrandedMail` in embedded-logo mode. */
+export const MAIL_EMBEDDED_LOGO_SRC = `cid:${MAIL_LOGO_CID}`;
+
+/**
+ * Explicit transport headrooms above template-renderer caps (`MAX_TEXT_BODY_LENGTH = 65_536`,
+ * `MAX_RENDERED_HTML_BYTES = 512 KiB`) so pre-brand / fallback messages carrying bounded
+ * server-owned appendices (`prependOrderContext` and `MailEngine.#customerReceiptLink` in
+ * `jobs/mail.ts`) remain deliverable when branding is disabled or falls open.
+ */
+export const SERVER_OWNED_TEXT_APPENDIX_ALLOWANCE = 8_192;
+export const SERVER_OWNED_HTML_APPENDIX_ALLOWANCE = 16_384;
+export const MAX_TRANSPORT_TEXT_CHARS = MAX_TEXT_BODY_LENGTH + SERVER_OWNED_TEXT_APPENDIX_ALLOWANCE;
+export const MAX_TRANSPORT_HTML_CHARS = MAX_RENDERED_HTML_BYTES + SERVER_OWNED_HTML_APPENDIX_ALLOWANCE;
+export const MAX_TRANSPORT_HTML_UTF8_BYTES = MAX_TRANSPORT_HTML_CHARS * 3;
+
+const TEXT_UTF8_MAX_BYTES = MAX_TRANSPORT_TEXT_CHARS * 4;
 const MAX_COMBINED_BINARY_ATTACHMENT_BYTES = RECEIPT_PDF_MAX_BYTES + MAX_MAIL_INLINE_IMAGE_BYTES;
 export const SMTP_MAX_RAW_MESSAGE_BYTES =
-  MAX_RENDERED_HTML_BYTES + TEXT_UTF8_MAX_BYTES + MAX_COMBINED_BINARY_ATTACHMENT_BYTES;
+  MAX_TRANSPORT_HTML_UTF8_BYTES + TEXT_UTF8_MAX_BYTES + MAX_COMBINED_BINARY_ATTACHMENT_BYTES;
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const PDF_SIGNATURE = Buffer.from("%PDF-", "ascii");
@@ -118,19 +133,446 @@ export function isValidBoundedInlinePng(buffer: Buffer): boolean {
   );
 }
 
-function inspectHtmlCidState(html: string): { valid: true; hasEmbeddedLogoCid: boolean } | { valid: false } {
-  const matches = Array.from(html.matchAll(/\bcid:([^\s"'<>)]*)/gi));
-  if (matches.length === 0) {
-    return { valid: true, hasEmbeddedLogoCid: false };
+const URL_BEARING_HTML_ATTRS: ReadonlySet<string> = new Set([
+  "src",
+  "href",
+  "xlink:href",
+  "action",
+  "formaction",
+  "data",
+  "poster",
+  "background",
+  "cite",
+  "longdesc",
+  "usemap",
+  "profile",
+  "codebase",
+  "archive",
+  "icon",
+  "manifest",
+  "ping",
+  "dynsrc",
+  "lowsrc",
+]);
+
+const NAMED_SCHEME_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  colon: ":",
+  tab: "\t",
+  newline: "\n",
+  quot: '"',
+  apos: "'",
+  lt: "<",
+  gt: ">",
+};
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isSchemeChar(code: number, first: boolean): boolean {
+  if (isAsciiAlpha(code)) return true;
+  if (first) return false;
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b /* + */ ||
+    code === 0x2d /* - */ ||
+    code === 0x2e /* . */
+  );
+}
+
+function isHtmlWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d;
+}
+
+/**
+ * Single-pass HTML character reference decoder (numeric decimal/hex with optional semicolon + common named entities)
+ * bounded to the prefix needed for URL scheme and CSS inspection.
+ */
+function decodeHtmlEntitiesBounded(raw: string, maxChars = 4096): string {
+  const limit = Math.min(raw.length, maxChars);
+  let out = "";
+  let i = 0;
+  while (i < limit) {
+    if (raw.charCodeAt(i) !== 0x26 /* & */) {
+      out += raw[i]!;
+      i += 1;
+      continue;
+    }
+    if (i + 2 < limit && raw.charCodeAt(i + 1) === 0x23 /* # */) {
+      const next = raw.charCodeAt(i + 2);
+      if (next === 0x78 /* x */ || next === 0x58 /* X */) {
+        let j = i + 3;
+        while (j < limit && j - (i + 3) < 6 && /[0-9a-fA-F]/.test(raw[j]!)) j += 1;
+        if (j > i + 3) {
+          const cp = Number.parseInt(raw.slice(i + 3, j), 16);
+          if (j < limit && raw.charCodeAt(j) === 0x3b /* ; */) j += 1;
+          out += cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "\ufffd";
+          i = j;
+          continue;
+        }
+      } else {
+        let j = i + 2;
+        while (j < limit && j - (i + 2) < 7 && raw.charCodeAt(j) >= 0x30 && raw.charCodeAt(j) <= 0x39) j += 1;
+        if (j > i + 2) {
+          const cp = Number.parseInt(raw.slice(i + 2, j), 10);
+          if (j < limit && raw.charCodeAt(j) === 0x3b /* ; */) j += 1;
+          out += cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "\ufffd";
+          i = j;
+          continue;
+        }
+      }
+    }
+    let semi = i + 1;
+    while (semi < limit && semi - (i + 1) < 12 && isAsciiAlpha(raw.charCodeAt(semi))) semi += 1;
+    if (semi > i + 1 && semi < limit && raw.charCodeAt(semi) === 0x3b /* ; */) {
+      const name = raw.slice(i + 1, semi).toLowerCase();
+      const replacement = NAMED_SCHEME_ENTITIES[name];
+      if (replacement !== undefined) {
+        out += replacement;
+        i = semi + 1;
+        continue;
+      }
+    }
+    out += "&";
+    i += 1;
   }
-  if (matches.length !== 1 || matches[0]?.[1] !== MAIL_LOGO_CID) {
-    return { valid: false };
+  return out;
+}
+
+/**
+ * Extracts the RFC 3986 URL scheme after HTML entity decoding and WHATWG C0/space stripping.
+ * Returns `null` when the value has no scheme before path/query/fragment delimiters.
+ */
+function extractNormalizedUrlScheme(rawValue: string): string | null {
+  const decoded = decodeHtmlEntitiesBounded(rawValue, 256);
+  let scheme = "";
+  for (let i = 0; i < decoded.length; i += 1) {
+    const code = decoded.charCodeAt(i);
+    if (code <= 0x20) continue;
+    if (code === 0x3a /* : */) {
+      return scheme.length > 0 ? scheme.toLowerCase() : null;
+    }
+    if (!isSchemeChar(code, scheme.length === 0) || scheme.length >= 16) {
+      return null;
+    }
+    scheme += decoded[i]!;
   }
-  const exactAttr = `src="cid:${MAIL_LOGO_CID}"`;
-  if (!html.includes(exactAttr)) {
-    return { valid: false };
+  return null;
+}
+
+function decodeCssEscapesAndComments(css: string): string {
+  let out = "";
+  let i = 0;
+  while (i < css.length) {
+    if (css.charCodeAt(i) === 0x2f /* / */ && css.charCodeAt(i + 1) === 0x2a /* * */) {
+      const end = css.indexOf("*/", i + 2);
+      i = end === -1 ? css.length : end + 2;
+      continue;
+    }
+    if (css.charCodeAt(i) === 0x5c /* \ */ && i + 1 < css.length) {
+      let j = i + 1;
+      while (j < css.length && j - (i + 1) < 6 && /[0-9a-fA-F]/.test(css[j]!)) j += 1;
+      if (j > i + 1) {
+        const cp = Number.parseInt(css.slice(i + 1, j), 16);
+        if (j < css.length && isHtmlWhitespace(css.charCodeAt(j))) j += 1;
+        out += cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "\ufffd";
+        i = j;
+        continue;
+      }
+      out += css[i + 1]!;
+      i += 2;
+      continue;
+    }
+    out += css[i]!;
+    i += 1;
   }
-  return { valid: true, hasEmbeddedLogoCid: true };
+  return out;
+}
+
+function cssContainsCidUrl(rawCss: string): boolean {
+  const css = decodeCssEscapesAndComments(rawCss);
+  const lower = css.toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const idx = lower.indexOf("url(", pos);
+    if (idx === -1) break;
+    const prev = idx > 0 ? lower.charCodeAt(idx - 1) : 0x20;
+    const prevIsIdent = isAsciiAlpha(prev) || (prev >= 0x30 && prev <= 0x39) || prev === 0x2d || prev === 0x5f;
+    let cur = idx + 4;
+    if (!prevIsIdent) {
+      while (cur < css.length && css.charCodeAt(cur) <= 0x20) cur += 1;
+      let argEnd = cur;
+      if (cur < css.length && (css[cur] === '"' || css[cur] === "'")) {
+        const quote = css[cur]!;
+        cur += 1;
+        argEnd = css.indexOf(quote, cur);
+        if (argEnd === -1) argEnd = css.length;
+      } else {
+        while (argEnd < css.length && css[argEnd] !== ")" && css.charCodeAt(argEnd) > 0x20) argEnd += 1;
+      }
+      if (extractNormalizedUrlScheme(css.slice(cur, argEnd)) === "cid") {
+        return true;
+      }
+    }
+    pos = idx + 4;
+  }
+  return false;
+}
+
+function trimLeadingAsciiControlsAndSpaces(value: string, alsoStripQuotes = false): string {
+  let idx = 0;
+  while (idx < value.length) {
+    const code = value.charCodeAt(idx);
+    if (code <= 0x20 || (alsoStripQuotes && (code === 0x22 /* " */ || code === 0x27 /* ' */))) {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  return idx === 0 ? value : value.slice(idx);
+}
+
+function srcsetContainsCidUrl(rawValue: string): boolean {
+  const candidates = rawValue.split(",");
+  for (const candidate of candidates) {
+    const trimmed = trimLeadingAsciiControlsAndSpaces(candidate);
+    let end = 0;
+    while (end < trimmed.length && trimmed.charCodeAt(end) > 0x20) end += 1;
+    if (end > 0 && extractNormalizedUrlScheme(trimmed.slice(0, end)) === "cid") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function metaRefreshContainsCidUrl(rawValue: string): boolean {
+  const decoded = decodeHtmlEntitiesBounded(rawValue, 512);
+  const semi = decoded.indexOf(";");
+  if (semi === -1) return false;
+  let rest = trimLeadingAsciiControlsAndSpaces(decoded.slice(semi + 1));
+  if (rest.slice(0, 4).toLowerCase() === "url=") {
+    rest = trimLeadingAsciiControlsAndSpaces(rest.slice(4), true);
+  }
+  return extractNormalizedUrlScheme(rest) === "cid";
+}
+
+function findRawTextCloseTag(html: string, fromIndex: number, tagName: "title" | "style"): number {
+  const needle = `</${tagName}`;
+  const lower = html.toLowerCase();
+  let searchFrom = fromIndex;
+  while (searchFrom < lower.length) {
+    const idx = lower.indexOf(needle, searchFrom);
+    if (idx === -1) return -1;
+    const after = idx + needle.length;
+    const nextCode = after < lower.length ? lower.charCodeAt(after) : 0;
+    if (isHtmlWhitespace(nextCode) || nextCode === 0x3e /* > */ || nextCode === 0x2f /* / */) {
+      return idx;
+    }
+    searchFrom = after;
+  }
+  return -1;
+}
+
+/**
+ * Inspects parsed HTML URL-bearing attributes, `srcset`, `<meta>` refresh directives, and CSS `url(...)` tokens
+ * (never plain text nodes, `<title>` text, or path/query substrings of `https:` / `mailto:` URLs).
+ * Accepts `cid:` if and only if it appears as a single `<img src="cid:logo@brand.readypackets">` attribute
+ * outside conditional comments.
+ */
+function inspectHtmlCidState(
+  html: string,
+  insideConditionalComment = false,
+): { valid: true; hasEmbeddedLogoCid: boolean } | { valid: false } {
+  let embeddedLogoCount = 0;
+  let i = 0;
+
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) break;
+
+    // HTML comment (`<!-- ... -->`), including MSO conditional comments (`<!--[if mso]>...<![endif]-->`)
+    if (html.slice(lt, lt + 4) === "<!--") {
+      const commentEnd = html.indexOf("-->", lt + 4);
+      const inner = commentEnd === -1 ? html.slice(lt + 4) : html.slice(lt + 4, commentEnd);
+      if (/^\[if\b/i.test(inner)) {
+        const openEnd = inner.indexOf("]>");
+        if (openEnd !== -1) {
+          const endifIdx = inner.toLowerCase().lastIndexOf("<![endif]");
+          const conditionalHtml = inner.slice(openEnd + 2, endifIdx === -1 ? inner.length : endifIdx);
+          const nested = inspectHtmlCidState(conditionalHtml, true);
+          if (!nested.valid || nested.hasEmbeddedLogoCid) {
+            return { valid: false };
+          }
+        }
+      }
+      if (commentEnd === -1) break;
+      i = commentEnd + 3;
+      continue;
+    }
+
+    const nextCode = lt + 1 < html.length ? html.charCodeAt(lt + 1) : 0;
+    // Declaration (`<!doctype ...>` / `<![endif]-->`) or processing instruction (`<?...?>`)
+    if (nextCode === 0x21 /* ! */ || nextCode === 0x3f /* ? */) {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) break;
+      i = gt + 1;
+      continue;
+    }
+
+    // Closing tag (`</...>`)
+    if (nextCode === 0x2f /* / */) {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) break;
+      i = gt + 1;
+      continue;
+    }
+
+    // Plain `<` in text (if not starting a tag name)
+    if (!isAsciiAlpha(nextCode)) {
+      i = lt + 1;
+      continue;
+    }
+
+    // Opening / self-closing element tag
+    let cur = lt + 1;
+    while (
+      cur < html.length &&
+      !isHtmlWhitespace(html.charCodeAt(cur)) &&
+      html.charCodeAt(cur) !== 0x3e /* > */ &&
+      html.charCodeAt(cur) !== 0x2f /* / */
+    ) {
+      cur += 1;
+    }
+    const tagName = html.slice(lt + 1, cur).toLowerCase();
+    let seenImgSrc = false;
+    let tagHasEmbeddedLogoSrc = false;
+    let selfClosing = false;
+
+    while (cur < html.length) {
+      while (cur < html.length && isHtmlWhitespace(html.charCodeAt(cur))) cur += 1;
+      if (cur >= html.length) break;
+      const ch = html.charCodeAt(cur);
+      if (ch === 0x3e /* > */) {
+        cur += 1;
+        break;
+      }
+      if (ch === 0x2f /* / */) {
+        selfClosing = true;
+        cur += 1;
+        if (cur < html.length && html.charCodeAt(cur) === 0x3e /* > */) {
+          cur += 1;
+          break;
+        }
+        continue;
+      }
+
+      // Attribute name
+      const attrStart = cur;
+      while (
+        cur < html.length &&
+        !isHtmlWhitespace(html.charCodeAt(cur)) &&
+        html.charCodeAt(cur) !== 0x3d /* = */ &&
+        html.charCodeAt(cur) !== 0x3e /* > */ &&
+        html.charCodeAt(cur) !== 0x2f /* / */
+      ) {
+        cur += 1;
+      }
+      const attrName = html.slice(attrStart, cur).toLowerCase();
+      while (cur < html.length && isHtmlWhitespace(html.charCodeAt(cur))) cur += 1;
+
+      let quoteChar: '"' | "'" | "" = "";
+      let quoteClosed = true;
+      let rawValue = "";
+      if (cur < html.length && html.charCodeAt(cur) === 0x3d /* = */) {
+        cur += 1;
+        while (cur < html.length && isHtmlWhitespace(html.charCodeAt(cur))) cur += 1;
+        if (cur < html.length) {
+          const q = html[cur]!;
+          if (q === '"' || q === "'") {
+            quoteChar = q;
+            cur += 1;
+            const endQuote = html.indexOf(q, cur);
+            if (endQuote === -1) {
+              quoteClosed = false;
+              rawValue = html.slice(cur);
+              cur = html.length;
+            } else {
+              rawValue = html.slice(cur, endQuote);
+              cur = endQuote + 1;
+            }
+          } else {
+            const valStart = cur;
+            while (
+              cur < html.length &&
+              !isHtmlWhitespace(html.charCodeAt(cur)) &&
+              html.charCodeAt(cur) !== 0x3e /* > */
+            ) {
+              cur += 1;
+            }
+            rawValue = html.slice(valStart, cur);
+          }
+        }
+      }
+
+      if (tagName === "img" && attrName === "src") {
+        if (seenImgSrc && (tagHasEmbeddedLogoSrc || extractNormalizedUrlScheme(rawValue) === "cid")) {
+          return { valid: false };
+        }
+        seenImgSrc = true;
+      }
+
+      if (attrName === "style") {
+        if (cssContainsCidUrl(decodeHtmlEntitiesBounded(rawValue, 8192))) {
+          return { valid: false };
+        }
+      } else if (attrName === "srcset" || attrName === "imagesrcset") {
+        if (srcsetContainsCidUrl(rawValue)) {
+          return { valid: false };
+        }
+      } else if (tagName === "meta" && attrName === "content") {
+        if (metaRefreshContainsCidUrl(rawValue)) {
+          return { valid: false };
+        }
+      } else if (URL_BEARING_HTML_ATTRS.has(attrName)) {
+        if (extractNormalizedUrlScheme(rawValue) === "cid") {
+          if (
+            insideConditionalComment ||
+            tagName !== "img" ||
+            attrName !== "src" ||
+            quoteChar !== '"' ||
+            !quoteClosed ||
+            rawValue !== MAIL_EMBEDDED_LOGO_SRC
+          ) {
+            return { valid: false };
+          }
+          tagHasEmbeddedLogoSrc = true;
+          embeddedLogoCount += 1;
+          if (embeddedLogoCount > 1) {
+            return { valid: false };
+          }
+        }
+      }
+    }
+
+    // Raw-text elements: `<title>` (plain text, e.g. escaped subject) and `<style>` (CSS rules)
+    if (!selfClosing && (tagName === "title" || tagName === "style")) {
+      const closeIdx = findRawTextCloseTag(html, cur, tagName);
+      const rawContent = closeIdx === -1 ? html.slice(cur) : html.slice(cur, closeIdx);
+      if (tagName === "style" && cssContainsCidUrl(rawContent)) {
+        return { valid: false };
+      }
+      if (closeIdx === -1) break;
+      const closeGt = html.indexOf(">", closeIdx + 2);
+      if (closeGt === -1) break;
+      i = closeGt + 1;
+      continue;
+    }
+
+    i = cur;
+  }
+
+  return { valid: true, hasEmbeddedLogoCid: embeddedLogoCount === 1 };
 }
 
 export function validateOutboundMailParts(input: {
@@ -146,9 +588,10 @@ export function validateOutboundMailParts(input: {
   const textBytes = Buffer.byteLength(input.text, "utf8");
   const htmlBytes = Buffer.byteLength(input.html, "utf8");
   if (
-    input.text.length > MAX_TEXT_BODY_LENGTH ||
+    input.text.length > MAX_TRANSPORT_TEXT_CHARS ||
     textBytes > TEXT_UTF8_MAX_BYTES ||
-    htmlBytes > MAX_RENDERED_HTML_BYTES
+    input.html.length > MAX_TRANSPORT_HTML_CHARS ||
+    htmlBytes > MAX_TRANSPORT_HTML_UTF8_BYTES
   ) {
     return { ok: false, reason: "message_too_large" };
   }

@@ -11,9 +11,16 @@ import { MAIL_BRAND_LOGO_PATHS } from "../../../shared/brand.js";
 import * as brandLogoModule from "../../core/brandLogo.js";
 import { loadAllowlistedBrandPng } from "../../core/brandLogo.js";
 import type { SessionPrincipal } from "../../core/types.js";
+import { brandMailContent } from "../jobs/mailBranding.js";
 import { MAX_MAIL_INLINE_IMAGE_BYTES, type MailInlineImage, type MailTransport } from "../jobs/mailPorts.js";
 import "../jobs/mailSettings.js";
 import { MAIL_LOGO_CID, MAIL_SHELL_MARKER } from "../mailTemplates/brandLayout.js";
+import {
+  MAX_RENDERED_HTML_BYTES,
+  MAX_TEXT_BODY_LENGTH,
+  escapeHtmlText,
+  wrapDeliveryHtmlDocument,
+} from "../mailTemplates/sanitizer.js";
 import { platformSettings } from "../platform/schema.js";
 import { createSettingsStore } from "../platform/settingsStore.js";
 import {
@@ -30,6 +37,9 @@ import {
 import {
   ALLOWLISTED_MAIL_LOGO_FILENAMES,
   GRAPH_SENDMAIL_MAX_JSON_BYTES,
+  MAIL_EMBEDDED_LOGO_SRC,
+  MAX_TRANSPORT_HTML_CHARS,
+  MAX_TRANSPORT_TEXT_CHARS,
   validateOutboundMailParts,
 } from "./mailBrandingTransport.js";
 import {
@@ -818,5 +828,556 @@ describe("increment 14 D5 — SMTP & Microsoft Graph inline brand images, size c
       reasonCode: "GRAPH_MAIL_PAYLOAD_TOO_LARGE",
     });
     expect(graphSendMailWireCalls).toBe(graphCallsBeforeCapChecks);
+  });
+
+  it("allows literal cid: and cid:logo@brand.readypackets in subject, names, body, footerNote, and https links with and without inline PNG on SMTP and Graph while rejecting wrong-tag, CSS, comment, entity, and foreign cid URLs", async () => {
+    const admin = makeStepUpAdmin(h);
+    let registeredGraphTransport: MailTransport | null = null;
+    const capturedSmtpMessages: SmtpTransportMessage[] = [];
+    const capturedGraphBodies: Array<Record<string, unknown>> = [];
+
+    const dnsMap = new Map<string, Array<{ address: string; family: 4 | 6 }>>([
+      ["smtp.public-mail.example", [{ address: "93.184.216.34", family: 4 }]],
+      ["login.microsoftonline.com", [{ address: "40.126.32.10", family: 4 }]],
+      ["graph.microsoft.com", [{ address: "20.190.159.2", family: 4 }]],
+    ]);
+
+    const mod = createIntegrationsModule(h.deps, {
+      egress: {
+        dnsLookup: async (host) => {
+          const hit = dnsMap.get(host);
+          if (!hit) throw new Error(`ENOTFOUND ${host}`);
+          return hit;
+        },
+        httpsRequester: async (_pinned, url, opts): Promise<EgressFetchResponse> => {
+          if (url.hostname === "login.microsoftonline.com") {
+            return {
+              status: 200,
+              headers: { "content-type": "application/json" },
+              body: Buffer.from(
+                JSON.stringify({ token_type: "Bearer", expires_in: 3600, access_token: SYNTHETIC_BEARER }),
+              ),
+            };
+          }
+          if (url.pathname.endsWith("/sendMail")) {
+            capturedGraphBodies.push(JSON.parse(String(opts.body)) as Record<string, unknown>);
+            return { status: 202, headers: {}, body: Buffer.alloc(0) };
+          }
+          return { status: 200, headers: {}, body: Buffer.from("{}") };
+        },
+      },
+      smtpTransportFactory: () => ({
+        sendMail: async (msg) => {
+          capturedSmtpMessages.push(msg);
+          return { accepted: [msg.to], rejected: [] };
+        },
+        close: () => {},
+      }),
+    });
+
+    h.services.integrations = mod;
+    (h.services as unknown as { jobAdmin: unknown }).jobAdmin = {
+      registerMailTransport(transport: MailTransport) {
+        registeredGraphTransport = transport;
+      },
+      async getMailSenderIdentity() {
+        return {
+          fromAddress: "shared-sender@readypackets.example",
+          fromName: `ReadyPackets CID:Desk (${MAIL_EMBEDDED_LOGO_SRC})`,
+          replyToAddress: "support@readypackets.example",
+        };
+      },
+    };
+    mod.init();
+
+    await h.deps.settings.set("jobs.mail.sender", {
+      fromAddress: "shared-sender@readypackets.example",
+      fromName: `ReadyPackets CID:Desk (${MAIL_EMBEDDED_LOGO_SRC})`,
+      replyToAddress: "support@readypackets.example",
+    });
+
+    await withTestRequest(
+      () =>
+        mod.smtp.updateConfig(admin, {
+          enabled: true,
+          host: "smtp.public-mail.example",
+          port: 587,
+          tlsMode: "starttls",
+          username: "smtp-user",
+          password: "synthetic-smtp-password-1234",
+          fromAddress: "shared-sender@readypackets.example",
+          fromName: `ReadyPackets CID:Desk (${MAIL_EMBEDDED_LOGO_SRC})`,
+        }),
+      admin,
+    );
+
+    await withTestRequest(
+      () =>
+        mod.graphAdmin.updateConfig(admin, {
+          enabled: true,
+          tenantId: TENANT_GUID,
+          clientId: CLIENT_GUID,
+          clientSecret: SYNTHETIC_GRAPH_SECRET,
+          senderMailbox: "shared-sender@readypackets.example",
+          enableEgressPreset: true,
+        }),
+      admin,
+    );
+
+    const graphTransport = registeredGraphTransport as MailTransport | null;
+    expect(graphTransport).not.toBeNull();
+
+    const senderWithLiteralCid = {
+      fromAddress: "shared-sender@readypackets.example",
+      fromName: `ReadyPackets CID:Desk (${MAIL_EMBEDDED_LOGO_SRC})`,
+      replyToAddress: "support@readypackets.example",
+    };
+
+    const subjectWithLiteralCid = `Order CID:9001 — ${MAIL_EMBEDDED_LOGO_SRC}`;
+    const httpsLinkWithLiteralCid =
+      `https://portal.readypackets.example/orders/cid:9001?ref=${MAIL_EMBEDDED_LOGO_SRC}&code=CID:42`;
+    const bodyTextWithLiteralCid = [
+      `Hello Cid: Avery (Project CID:North / ${MAIL_EMBEDDED_LOGO_SRC}),`,
+      `Your ticket cid:9001 and reference ${MAIL_EMBEDDED_LOGO_SRC} are ready.`,
+      httpsLinkWithLiteralCid,
+    ].join("\n\n");
+    const bodyHtmlWithLiteralCid = wrapDeliveryHtmlDocument(
+      [
+        `<p>Hello ${escapeHtmlText(`Cid: Avery (Project CID:North / ${MAIL_EMBEDDED_LOGO_SRC})`)}</p>`,
+        `<p>Reference <code>CID:9001</code> and literal <code>${escapeHtmlText(MAIL_EMBEDDED_LOGO_SRC)}</code>.</p>`,
+        `<p><a href="${escapeHtmlText(httpsLinkWithLiteralCid)}" data-rp-button="primary" rel="noopener noreferrer">Open cid:9001 (${escapeHtmlText(MAIL_EMBEDDED_LOGO_SRC)})</a></p>`,
+      ].join(""),
+    );
+    const footerWithLiteralCid = `Quote CID:42 or ${MAIL_EMBEDDED_LOGO_SRC} when contacting support.`;
+
+    // Positive 1: Unbranded mail containing literal `cid:` and `cid:logo@brand.readypackets` in subject, names, body, and https href
+    const unbranded = brandMailContent(
+      h.deps,
+      {
+        enabled: false,
+        headerStyle: "navy",
+        logoDelivery: "embedded",
+        accentColor: "#137568",
+        fontFamily: "brand",
+        loadWebFont: true,
+        showTagline: true,
+        showPortalLink: true,
+        supportEmail: "",
+        footerNote: footerWithLiteralCid,
+      },
+      {
+        subject: subjectWithLiteralCid,
+        text: bodyTextWithLiteralCid,
+        html: bodyHtmlWithLiteralCid,
+      },
+      { template: "orders.phase_update", correlationId: "corr-cid-unbranded" },
+    );
+    expect(
+      await mod.smtp.send({
+        sender: senderWithLiteralCid,
+        to: "customer@example.com",
+        ...unbranded,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted" });
+    expect(
+      await graphTransport!.send({
+        sender: senderWithLiteralCid,
+        to: "customer@example.com",
+        ...unbranded,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted", safeDetail: "graph_accepted" });
+
+    // Positive 2: Branded mail WITHOUT inline part (`linked` and `none`) containing literal `cid:` / `cid:logo@brand.readypackets` in subject/title, names, body, footerNote, and https href
+    for (const logoDelivery of ["linked", "none"] as const) {
+      const brandedNoInline = brandMailContent(
+        h.deps,
+        {
+          enabled: true,
+          headerStyle: "navy",
+          logoDelivery,
+          accentColor: "#137568",
+          fontFamily: "brand",
+          loadWebFont: true,
+          showTagline: true,
+          showPortalLink: true,
+          supportEmail: "support@readypackets.example",
+          footerNote: footerWithLiteralCid,
+        },
+        {
+          subject: subjectWithLiteralCid,
+          text: bodyTextWithLiteralCid,
+          html: bodyHtmlWithLiteralCid,
+        },
+        { template: `orders.phase_update`, correlationId: `corr-cid-${logoDelivery}` },
+      );
+      expect(brandedNoInline.html).toContain(MAIL_SHELL_MARKER);
+      expect("inlineImages" in brandedNoInline).toBe(false);
+      expect(
+        await mod.smtp.send({
+          sender: senderWithLiteralCid,
+          to: "customer@example.com",
+          ...brandedNoInline,
+          signal: new AbortController().signal,
+        }),
+      ).toEqual({ outcome: "accepted" });
+      expect(
+        await graphTransport!.send({
+          sender: senderWithLiteralCid,
+          to: "customer@example.com",
+          ...brandedNoInline,
+          signal: new AbortController().signal,
+        }),
+      ).toEqual({ outcome: "accepted", safeDetail: "graph_accepted" });
+    }
+
+    // Positive 3: Branded mail WITH embedded inline PNG + literal `cid:` / `cid:logo@brand.readypackets` in subject/title, names, body, footerNote, and https href
+    const brandedEmbedded = brandMailContent(
+      h.deps,
+      {
+        enabled: true,
+        headerStyle: "navy",
+        logoDelivery: "embedded",
+        accentColor: "#137568",
+        fontFamily: "brand",
+        loadWebFont: true,
+        showTagline: true,
+        showPortalLink: true,
+        supportEmail: "support@readypackets.example",
+        footerNote: footerWithLiteralCid,
+      },
+      {
+        subject: subjectWithLiteralCid,
+        text: bodyTextWithLiteralCid,
+        html: bodyHtmlWithLiteralCid,
+      },
+      { template: "orders.phase_update", correlationId: "corr-cid-embedded" },
+    );
+    expect(brandedEmbedded.inlineImages).toHaveLength(1);
+    expect(
+      await mod.smtp.send({
+        sender: senderWithLiteralCid,
+        to: "customer@example.com",
+        ...brandedEmbedded,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted" });
+    expect(
+      await graphTransport!.send({
+        sender: senderWithLiteralCid,
+        to: "customer@example.com",
+        ...brandedEmbedded,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted", safeDetail: "graph_accepted" });
+
+    // Positive 4: Connection tests (`smtp.sendTestMessage` and `graphAdmin.sendTestMessage`) succeed when saved `footerNote` contains `CID:` and `cid:logo@brand.readypackets` (both `linked` and `embedded`)
+    for (const logoDelivery of ["linked", "embedded"] as const) {
+      await h.deps.settings.set("jobs.mail.branding", {
+        enabled: true,
+        headerStyle: "navy",
+        logoDelivery,
+        accentColor: "#137568",
+        fontFamily: "brand",
+        loadWebFont: true,
+        showTagline: true,
+        showPortalLink: true,
+        supportEmail: "support@readypackets.example",
+        footerNote: footerWithLiteralCid,
+      });
+      const smtpTest = await withTestRequest(() => mod.smtp.sendTestMessage(admin), admin);
+      expect(smtpTest.outcome).toBe("accepted");
+      const graphTest = await withTestRequest(() => mod.graphAdmin.sendTestMessage(admin), admin);
+      expect(graphTest.outcome).toBe("accepted");
+    }
+
+    // Negative: Wrong tag, wrong attribute, CSS url(...), conditional comment, entity-obfuscated scheme, single-quoted/uppercase/duplicate src, and foreign cid values are rejected permanently
+    const invalidCidMarkupCases = [
+      `<a href="${MAIL_EMBEDDED_LOGO_SRC}">Download</a>`,
+      `<td background="${MAIL_EMBEDDED_LOGO_SRC}">Cell</td>`,
+      `<link rel="stylesheet" href="${MAIL_EMBEDDED_LOGO_SRC}">`,
+      `<object data="${MAIL_EMBEDDED_LOGO_SRC}"></object>`,
+      `<img srcset="${MAIL_EMBEDDED_LOGO_SRC} 2x" alt="Logo">`,
+      `<div style="background-image:url(${MAIL_EMBEDDED_LOGO_SRC})"></div>`,
+      `<style>body{background:url('${MAIL_EMBEDDED_LOGO_SRC}')}</style><p>Body</p>`,
+      `<!--[if mso]><img src="${MAIL_EMBEDDED_LOGO_SRC}"><![endif]--><p>Body</p>`,
+      `<img src="cid:foreign@brand.readypackets" alt="Logo">`,
+      `<img src="CID:${MAIL_LOGO_CID}" alt="Logo">`,
+      `<img src='${MAIL_EMBEDDED_LOGO_SRC}' alt="Logo">`,
+      `<img src="&#99;id:${MAIL_LOGO_CID}" alt="Logo">`,
+      `<img src="https://portal.readypackets.example/a.png" src="${MAIL_EMBEDDED_LOGO_SRC}" alt="Logo">`,
+    ];
+
+    for (const snippet of invalidCidMarkupCases) {
+      const badHtml = `<!doctype html><html><body>${snippet}</body></html>`;
+      expect(
+        validateOutboundMailParts({
+          text: "Body",
+          html: badHtml,
+          inlineImages: [makeInlineLogo()],
+        }),
+      ).toEqual({ ok: false, reason: "invalid_cid_reference" });
+      expect(
+        validateOutboundMailParts({
+          text: "Body",
+          html: badHtml,
+        }),
+      ).toEqual({ ok: false, reason: "invalid_cid_reference" });
+    }
+
+    expect(
+      await mod.smtp.send({
+        sender: senderWithLiteralCid,
+        to: "customer@example.com",
+        subject: "Wrong tag cid",
+        text: "Body",
+        html: `<!doctype html><html><body><a href="${MAIL_EMBEDDED_LOGO_SRC}">Link</a></body></html>`,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({
+      outcome: "rejected",
+      retryable: false,
+    });
+
+    expect(
+      await graphTransport!.send({
+        sender: senderWithLiteralCid,
+        to: "customer@example.com",
+        subject: "Foreign img src cid",
+        text: "Body",
+        html: `<!doctype html><html><body><img src="cid:foreign@brand.readypackets" alt="Logo"></body></html>`,
+        inlineImages: [makeInlineLogo()],
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({
+      outcome: "rejected",
+      retryable: false,
+      safeDetail: "graph_invalid_cid_reference",
+    });
+
+    // Escaped `<img src="cid:logo@brand.readypackets">` text in body does NOT count as a real `<img>` tag when `inlineImages` is supplied
+    const escapedImgTextHtml = wrapDeliveryHtmlDocument(
+      `<p>${escapeHtmlText(`<img src="${MAIL_EMBEDDED_LOGO_SRC}">`)}</p>`,
+    );
+    expect(
+      validateOutboundMailParts({
+        text: "Escaped tag text",
+        html: escapedImgTextHtml,
+        inlineImages: [makeInlineLogo()],
+      }),
+    ).toEqual({ ok: false, reason: "cid_inline_mismatch" });
+  });
+
+  it("delivers near-limit receipt and order-context messages exceeding template caps via server-owned appendices when branding is disabled or falls back on SMTP and Graph", async () => {
+    const admin = makeStepUpAdmin(h);
+    let registeredGraphTransport: MailTransport | null = null;
+    const warnSpy = vi.spyOn(h.deps.logger, "warn");
+
+    const dnsMap = new Map<string, Array<{ address: string; family: 4 | 6 }>>([
+      ["smtp.public-mail.example", [{ address: "93.184.216.34", family: 4 }]],
+      ["login.microsoftonline.com", [{ address: "40.126.32.10", family: 4 }]],
+      ["graph.microsoft.com", [{ address: "20.190.159.2", family: 4 }]],
+    ]);
+
+    const mod = createIntegrationsModule(h.deps, {
+      egress: {
+        dnsLookup: async (host) => {
+          const hit = dnsMap.get(host);
+          if (!hit) throw new Error(`ENOTFOUND ${host}`);
+          return hit;
+        },
+        httpsRequester: async (_pinned, url): Promise<EgressFetchResponse> => {
+          if (url.hostname === "login.microsoftonline.com") {
+            return {
+              status: 200,
+              headers: { "content-type": "application/json" },
+              body: Buffer.from(
+                JSON.stringify({ token_type: "Bearer", expires_in: 3600, access_token: SYNTHETIC_BEARER }),
+              ),
+            };
+          }
+          return { status: 202, headers: {}, body: Buffer.alloc(0) };
+        },
+      },
+      smtpTransportFactory: () => ({
+        sendMail: async (msg) => ({ accepted: [msg.to], rejected: [] }),
+        close: () => {},
+      }),
+    });
+
+    h.services.integrations = mod;
+    (h.services as unknown as { jobAdmin: unknown }).jobAdmin = {
+      registerMailTransport(transport: MailTransport) {
+        registeredGraphTransport = transport;
+      },
+      async getMailSenderIdentity() {
+        return {
+          fromAddress: "shared-sender@readypackets.example",
+          fromName: "ReadyPackets Notifications",
+          replyToAddress: "support@readypackets.example",
+        };
+      },
+    };
+    mod.init();
+
+    await withTestRequest(
+      () =>
+        mod.smtp.updateConfig(admin, {
+          enabled: true,
+          host: "smtp.public-mail.example",
+          port: 587,
+          tlsMode: "starttls",
+          username: "smtp-user",
+          password: "synthetic-smtp-password-1234",
+          fromAddress: "shared-sender@readypackets.example",
+          fromName: "ReadyPackets Notifications",
+        }),
+      admin,
+    );
+
+    await withTestRequest(
+      () =>
+        mod.graphAdmin.updateConfig(admin, {
+          enabled: true,
+          tenantId: TENANT_GUID,
+          clientId: CLIENT_GUID,
+          clientSecret: SYNTHETIC_GRAPH_SECRET,
+          senderMailbox: "shared-sender@readypackets.example",
+          enableEgressPreset: true,
+        }),
+      admin,
+    );
+
+    const graphTransport = registeredGraphTransport as MailTransport | null;
+    expect(graphTransport).not.toBeNull();
+
+    // Build a maximum-length template body (`MAX_TEXT_BODY_LENGTH = 65_536`, `html` right at `MAX_RENDERED_HTML_BYTES = 512 KiB`)
+    // and then append the server-owned order-context + customer-receipt portal footer (`jobs/mail.ts:139-157,542-554`).
+    const orderPrefixText = "Order Reference: ORD-2026-99001\nProject: Harbor Modernization Phase 4\n\n";
+    const templateTextAtCap = `${orderPrefixText}${"R".repeat(MAX_TEXT_BODY_LENGTH - orderPrefixText.length)}`;
+    expect(templateTextAtCap.length).toBe(MAX_TEXT_BODY_LENGTH);
+
+    const shellSample = wrapDeliveryHtmlDocument("<p></p>");
+    const innerPadLength = MAX_RENDERED_HTML_BYTES - Buffer.byteLength(shellSample, "utf8");
+    const templateHtmlAtCap = wrapDeliveryHtmlDocument(`<p>${"H".repeat(innerPadLength)}</p>`);
+    expect(Buffer.byteLength(templateHtmlAtCap, "utf8")).toBe(MAX_RENDERED_HTML_BYTES);
+
+    const receiptUrl = "https://portal.readypackets.example/invoices?tab=receipts";
+    const receiptDetail = "The PDF is attached. You can also download it in the portal.";
+    const receiptFooterHtml = `<p>${receiptDetail} <a href="${receiptUrl}" data-rp-button="primary" rel="noopener noreferrer">Open Receipts in ReadyPackets</a>.</p>`;
+    const appendedReceiptContent = {
+      subject: "Your ReadyPackets payment receipt",
+      text: `${templateTextAtCap}\n\n${receiptDetail}\nOpen Receipts in ReadyPackets:\n${receiptUrl}`,
+      html: templateHtmlAtCap.replace("</body></html>", `${receiptFooterHtml}</body></html>`),
+      attachments: [
+        {
+          filename: "receipt-ORD-2026-99001.pdf",
+          contentType: "application/pdf" as const,
+          content: Buffer.from("%PDF-1.7\nsynthetic customer payment receipt\n"),
+        },
+      ],
+    };
+    expect(appendedReceiptContent.text.length).toBeGreaterThan(MAX_TEXT_BODY_LENGTH);
+    expect(Buffer.byteLength(appendedReceiptContent.html, "utf8")).toBeGreaterThan(MAX_RENDERED_HTML_BYTES);
+
+    const sender = {
+      fromAddress: "shared-sender@readypackets.example",
+      fromName: "ReadyPackets Notifications",
+      replyToAddress: "support@readypackets.example",
+    };
+
+    // Case A: Branding disabled (`enabled: false`) -> delivers cleanly on both SMTP and Graph
+    const disabledPrepared = brandMailContent(
+      h.deps,
+      {
+        enabled: false,
+        headerStyle: "navy",
+        logoDelivery: "embedded",
+        accentColor: "#137568",
+        fontFamily: "brand",
+        loadWebFont: true,
+        showTagline: true,
+        showPortalLink: true,
+        supportEmail: "",
+        footerNote: "",
+      },
+      appendedReceiptContent,
+      { template: "orders.payment_receipt", correlationId: "corr-receipt-disabled" },
+    );
+    expect(
+      await mod.smtp.send({
+        sender,
+        to: "customer@example.com",
+        ...disabledPrepared,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted" });
+    expect(
+      await graphTransport!.send({
+        sender,
+        to: "customer@example.com",
+        ...disabledPrepared,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted", safeDetail: "graph_accepted" });
+
+    // Case B: Branding enabled with embedded logo -> `brandMailContent` falls open (`MAIL_BRANDING_TOO_LARGE`), drops `inlineImages`, and both SMTP and Graph deliver the unbranded receipt
+    warnSpy.mockClear();
+    const fallbackPrepared = brandMailContent(
+      h.deps,
+      {
+        enabled: true,
+        headerStyle: "navy",
+        logoDelivery: "embedded",
+        accentColor: "#137568",
+        fontFamily: "brand",
+        loadWebFont: true,
+        showTagline: true,
+        showPortalLink: true,
+        supportEmail: "support@readypackets.example",
+        footerNote: "Thank you for your business.",
+      },
+      appendedReceiptContent,
+      { template: "orders.payment_receipt", correlationId: "corr-receipt-fallback" },
+    );
+    expect("inlineImages" in fallbackPrepared).toBe(false);
+    expect(warnSpy).toHaveBeenCalledWith(
+      "mail.branding.fallback",
+      expect.objectContaining({
+        reasonCode: "MAIL_BRANDING_TOO_LARGE",
+        template: "orders.payment_receipt",
+      }),
+    );
+    expect(
+      await mod.smtp.send({
+        sender,
+        to: "customer@example.com",
+        ...fallbackPrepared,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted" });
+    expect(
+      await graphTransport!.send({
+        sender,
+        to: "customer@example.com",
+        ...fallbackPrepared,
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ outcome: "accepted", safeDetail: "graph_accepted" });
+
+    // Case C: Payloads exceeding the explicit transport + appendix cap still fail closed
+    expect(
+      validateOutboundMailParts({
+        text: "T".repeat(MAX_TRANSPORT_TEXT_CHARS + 1),
+        html: "<p>Body</p>",
+      }),
+    ).toEqual({ ok: false, reason: "message_too_large" });
+    expect(
+      validateOutboundMailParts({
+        text: "Body",
+        html: `<p>${"H".repeat(MAX_TRANSPORT_HTML_CHARS)}</p>`,
+      }),
+    ).toEqual({ ok: false, reason: "message_too_large" });
   });
 });
