@@ -16,6 +16,7 @@
  */
 import {
   DEFAULT_ORDER_FILE_FOLDER_TEMPLATE,
+  isOrderFileFolderTemplate,
   isResolvedOrderFileFolder,
   safeOrderFileFolderValue,
 } from "./orderFileFolder.js";
@@ -293,6 +294,68 @@ export function phaseFolderFor(
   const resolved = phaseFolder(phase, input.kind, values);
   if (!resolved || resolved.truncated || resolved.segments.length === 0) return null;
   return isResolvedOrderFileFolder(resolved.segments) ? resolved.segments : null;
+}
+
+/**
+ * Increment 15 (R1, R2): resolves the Route A (`order_files`) folder path for a file copy from the same folder plan
+ * source that pre-creates order folders (`stageKey` when present, else the phase containing `statusKey` in the pinned
+ * workflow, else the order folder root — never `unphased`). Returns `null` when a template or resolved phase folder is invalid.
+ */
+export function resolveRouteAFileCopyPath(
+  source: OrderFolderPlanSource | null,
+  input: {
+    stageKey?: string | null;
+    statusKey?: string | null;
+    slotTemplate?: string | null;
+    workflowTemplate?: string | null;
+    kind: OrderFolderKind;
+  },
+  values: OrderFolderPlanValues,
+): string[] | null {
+  const template = input.slotTemplate ?? (
+    input.workflowTemplate !== undefined
+      ? (input.workflowTemplate?.trim() || DEFAULT_ORDER_FILE_FOLDER_TEMPLATE)
+      : (source?.template ?? DEFAULT_ORDER_FILE_FOLDER_TEMPLATE)
+  );
+  if (!isOrderFileFolderTemplate(template)) return null;
+  const phase = source ? phaseOf(source, { stageKey: input.stageKey, statusKey: input.statusKey }) : null;
+  const validFull = (segments: string[]) => segments.length > 0 && segments.length <= ORDER_FOLDER_SEGMENTS_MAX && isResolvedOrderFileFolder(segments);
+  if (!template.includes("{phase}")) {
+    const resolved = safely(() => routeAPath(template, values, phase, null)) ?? null;
+    return resolved && !resolved.truncated && validFull(resolved.segments) ? resolved.segments : null;
+  }
+  if (phase) {
+    const folder = safely(() => phaseFolder(phase, input.kind, values)) ?? null;
+    if (!folder || folder.truncated || folder.segments.length === 0 || !isResolvedOrderFileFolder(folder.segments)) return null;
+    const resolved = safely(() => routeAPath(template, values, phase, folder)) ?? null;
+    return resolved && !resolved.truncated && validFull(resolved.segments) ? resolved.segments : null;
+  }
+  // R2: neither stageKey nor statusKey resolves to a phase -> order folder root (no `unphased`, no new subfolder).
+  const baseParts = orderFolderBaseOf(template).segments;
+  const rootParts = baseParts.length > 0 ? baseParts : template.split("/").filter((part) => !part.includes("{phase}"));
+  if (rootParts.length === 0) {
+    const fallback = [safeOrderFileFolderValue(values.order_ref)];
+    return validFull(fallback) ? fallback : null;
+  }
+  const resolved = safely(() => expandSegments(rootParts, values, null, ORDER_TOKENS)) ?? null;
+  return resolved && !resolved.truncated && validFull(resolved.segments) ? resolved.segments : null;
+}
+
+/**
+ * Increment 15 (R1): resolves the Route B (`phase_files`) folder path from the same `phaseFolder` expansion
+ * used by `resolveOrderFolderPlan(...).managed`, beneath the frozen `[customer, order]` root.
+ */
+export function resolveRouteBFileCopyPath(
+  frozenRoot: { customer: string; order: string },
+  stage: { key: string; label?: string; folders: Record<OrderFolderKind, string> },
+  kind: OrderFolderKind,
+  values: OrderFolderPlanValues,
+): string[] | null {
+  const phase: OrderFolderPlanPhase = { key: stage.key, label: stage.label ?? stage.key, statusKeys: [], literal: false, folders: stage.folders, fileSync: [] };
+  const folder = safely(() => phaseFolder(phase, kind, values)) ?? null;
+  if (!folder || folder.truncated || folder.segments.length === 0 || !isResolvedOrderFileFolder(folder.segments)) return null;
+  const full = [frozenRoot.customer, frozenRoot.order, ...folder.segments];
+  return full.length <= ORDER_FOLDER_SEGMENTS_MAX && isResolvedOrderFileFolder(full) ? full : null;
 }
 
 /** D1: resolves the whole plan. Never throws for one bad entry. */

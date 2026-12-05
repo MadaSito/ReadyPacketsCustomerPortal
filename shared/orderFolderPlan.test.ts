@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { resolveOrderFileFolderWithPhase } from "./orderFileFolder.js";
 import {
-  folderKindOf, folderPlanSourceOf, orderFolderBaseOf, routeAOrderAnchorOk, phaseFolderFor, phaseFolderTemplateOf, resolveOrderFolderPlan, routeASegmentCount,
+  folderKindOf, folderPlanSourceOf, orderFolderBaseOf, routeAOrderAnchorOk, phaseFolderFor, phaseFolderTemplateOf,
+  resolveOrderFolderPlan, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, routeASegmentCount,
   type FolderPlanDefinition,
 } from "./orderFolderPlan.js";
 
@@ -230,4 +231,75 @@ describe("increment 13 D2: default (template) folders", () => {
     expect(capped.managed[0]!.skippedInvalid).toBe(4 + 79 - 80);
   });
 });
+
+describe("file copy destination resolution from folder plan (increment 15, R1/R2)", () => {
+  const orderValues = {
+    customer_ref: "RPCUS-A1B2CJJG5",
+    order_ref: "RP-A1B2-ZEUGRE-ICEQUEEN-001",
+    order_name: "Ice Queen",
+    slot: "unslotted",
+    yyyy: "2026",
+    mm: "12",
+    customer_folder: "Zeus Greene-01J00000000000000000000001",
+    order_number: "RP-A1B2-ZEUGRE-ICEQUEEN-001",
+  };
+  const orderRoot = ["customers", "RPCUS-A1B2CJJG5", "orders", "RP-A1B2-ZEUGRE-ICEQUEEN-001"];
+
+  it("matches the pre-created folder for a derived seven-phase workflow with colon-separated phase labels", () => {
+    const derivedSeven: FolderPlanDefinition = {
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Intake Questionnaire" },
+        { key: "p2", label: "Phase 2: Document Review" },
+        { key: "p3", label: "Phase 3: Drafting" },
+        { key: "p4", label: "Phase 4: Quality Check" },
+        { key: "p5", label: "Phase 5: Final Delivery" },
+        { key: "p6", label: "Phase 6: Completed" },
+      ],
+      states: [
+        state("payment_received", "Payment Received", "initial", { phase: "p0" }),
+        state("questionnaire", "Questionnaire", "active", { phase: "p1" }),
+        state("doc_review", "Document Review", "active", { phase: "p2" }),
+        state("drafting", "Drafting", "active", { phase: "p3" }),
+        state("qa", "Quality Check", "active", { phase: "p4" }),
+        state("delivery", "Final Delivery", "active", { phase: "p5" }),
+        state("completed", "Completed", "terminal", { phase: "p6" }),
+      ],
+    };
+    const source = folderPlanSourceOf(derivedSeven);
+    const plan = resolveOrderFolderPlan(source, orderValues);
+    expect(plan.orderFiles).toHaveLength(7);
+    expect(plan.orderFiles[0]).toEqual([...orderRoot, "Phase 0_ New Order Payment Received"]);
+    // Unscoped upload resolved via recorded statusKey lands in the exact phase folder created by the plan.
+    expect(resolveRouteAFileCopyPath(source, { stageKey: null, statusKey: "payment_received", kind: "documents" }, orderValues))
+      .toEqual(plan.orderFiles[0]);
+    expect(resolveRouteAFileCopyPath(source, { stageKey: null, statusKey: "payment_received", kind: "audio" }, orderValues))
+      .toEqual(plan.orderFiles[0]);
+    // Explicit stageKey wins over statusKey when both are present (R2).
+    expect(resolveRouteAFileCopyPath(source, { stageKey: "p2", statusKey: "payment_received", kind: "documents" }, orderValues))
+      .toEqual(plan.orderFiles[2]);
+    // Neither stageKey nor statusKey resolves -> order folder root (no `unphased`, no new subfolder).
+    expect(resolveRouteAFileCopyPath(source, { stageKey: null, statusKey: "retired_status", kind: "documents" }, orderValues))
+      .toEqual(orderRoot);
+    expect(resolveRouteAFileCopyPath(source, { stageKey: null, statusKey: null, kind: "documents" }, orderValues))
+      .toEqual(orderRoot);
+  });
+
+  it("keeps format-3 document and audio subfolders consistent across Route A and Route B and fails closed on invalid folders", () => {
+    const source = folderPlanSourceOf(format3());
+    const plan = resolveOrderFolderPlan(source, orderValues);
+    expect(resolveRouteAFileCopyPath(source, { stageKey: null, statusKey: "new", kind: "documents" }, orderValues))
+      .toEqual([...orderRoot, "intake", "Docs"]);
+    expect(resolveRouteAFileCopyPath(source, { stageKey: "intake", statusKey: "new", kind: "audio" }, orderValues))
+      .toEqual([...orderRoot, "intake", "Audio"]);
+    const frozen = { customer: orderValues.customer_folder, order: orderValues.order_number };
+    expect(resolveRouteBFileCopyPath(frozen, { key: "intake", folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" } }, "documents", orderValues))
+      .toEqual([frozen.customer, frozen.order, ...plan.managed[0]!.paths[0]!]);
+    // Known phase with an invalid folder template fails closed (null) rather than falling back to root.
+    const badSource = folderPlanSourceOf(format3({}, [stage("intake", ["new"], { folders: { documents: "{unknown_token}", audio: "Audio" } })]));
+    expect(resolveRouteAFileCopyPath(badSource, { stageKey: "intake", statusKey: "new", kind: "documents" }, orderValues)).toBeNull();
+    expect(resolveRouteAFileCopyPath(source, { stageKey: "intake", statusKey: "new", slotTemplate: "escape/../private", kind: "documents" }, orderValues)).toBeNull();
+  });
+});
+
 

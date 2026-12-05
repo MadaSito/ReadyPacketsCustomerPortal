@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { isResolvedOrderFileFolder, resolveStageOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
+import { isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
+import { folderKindOf, resolveRouteBFileCopyPath } from "../../../shared/orderFolderPlan.js";
 import type { ManagedFileSyncRole, StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
@@ -96,15 +97,20 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     await tx.update(copies).set({ jobPublicId: jobId, updatedAt: clock.now(), ...(inspect ? {} :
       { state: "queued" as const, reasonCode: null, finishedAt: null }) }).where(eq(copies.id, row.id));
   }
-  async function stage(input: { orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection; target: Target }, tx: Tx) {
-    if (!isResolvedOrderFileFolder(input.target.path) || !isResolvedOrderFileFolder([input.target.name])) return;
+  async function stage(
+    input: { orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection; target: Target; correlationId?: string },
+    tx: Tx,
+  ): Promise<number> {
+    if (!isResolvedOrderFileFolder(input.target.path) || !isResolvedOrderFileFolder([input.target.name])) return 0;
     const publicId = ulid(clock.now().getTime());
     await tx.insert(copies).values({ publicId, orderPublicId: input.orderPublicId, sourcePublicId: input.sourcePublicId,
       connectionPublicId: input.destination.publicId, destinationVersion: input.destination.destinationVersion, role: input.role,
       targetEnc: crypto.encrypt(JSON.stringify(input.target), targetAad(publicId)), createdAt: clock.now(), updatedAt: clock.now(),
     }).onDuplicateKeyUpdate({ set: { id: sql`${copies.id}` } });
     const [row] = await tx.select().from(copies).where(eq(copies.publicId, publicId));
-    if (row) await queue(row, tx);
+    if (!row) return 0;
+    await queue(row, tx, input.correlationId);
+    return 1;
   }
   function readTarget(row: Row) {
     return target.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
@@ -243,6 +249,82 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
   }, { retrySafe: true });
   jobs.registerSchedule({ name: RECOVER_JOB, type: RECOVER_JOB, everyMs: 120_000 });
 
+  async function planStageIntents(
+    filePublicId: string,
+    orderPublicId: string,
+    tx: Tx,
+    options?: { connectionPublicId?: string; requireReady?: boolean },
+  ) {
+    const file = await services.files.getOrderFileCopySource(filePublicId, tx).catch((error: unknown) => {
+      if (error instanceof DomainError && error.reasonCode === "STORAGE_COPY_SOURCE_INACTIVE") return null;
+      throw error;
+    });
+    if (!file || file.orderPublicId !== orderPublicId) return { handled: false as const, entries: [] as const };
+    const kind = folderKindOf(file.contentType);
+    // Increment 15 (R2, R3b): stageKey when present; else the phase containing statusKey in the pinned workflow.
+    let resolvedStageKey = file.stageKey;
+    if (!resolvedStageKey) {
+      const routing = await services.orders.getOrderFileFolderRouting?.({
+        orderPublicId, statusKey: file.statusKey ?? "", slotKey: file.slotKey, stageKey: null, kind,
+      }, tx) ?? null;
+      resolvedStageKey = routing?.phaseKey ?? null;
+    }
+    if (!resolvedStageKey) return { handled: false as const, entries: [] as const };
+    const plan = await services.orders.stages.getOrderStageFileSync({ orderPublicId, stageKey: resolvedStageKey }, tx);
+    if (!plan) return { handled: false as const, entries: [] as const };
+    const roles = file.visibility === "staff_only" ? (["originals"] as const) :
+      file.derivative ? (["conversionStaging", "intakeDelivery"] as const) :
+      file.conversionState !== null ? (["originals"] as const) : (["originals", "intakeDelivery"] as const);
+    const filteredRoles = options?.connectionPublicId
+      ? roles.filter((role) => plan.fileSync[role] === options.connectionPublicId)
+      : roles;
+    const ids = [...new Set(filteredRoles.flatMap((role) => plan.fileSync[role] ? [plan.fileSync[role]] : []))];
+    // Increment 15 (R3a): "Do not transfer" on this phase must return handled=false so Route A (`order_files`) is not suppressed.
+    if (!ids.length) return { handled: false as const, entries: [] as const };
+    const destinations = await tx.select().from(connections).where(inArray(connections.publicId, ids));
+    const entries = filteredRoles.flatMap((role) => {
+      const destination = destinations.find((r) => r.publicId === plan.fileSync[role]);
+      if (!destination || (destination.kind !== "sharepoint" && destination.kind !== "onedrive") || destination.fileSyncMode !== "phase_files") return [];
+      if (options?.requireReady && !enabled(destination, "phase_files")) return [];
+      return [{ role, destination }];
+    });
+    if (!entries.length) return { handled: false as const, entries: [] as const };
+    return { handled: true as const, file, kind, plan, entries };
+  }
+
+  async function stagePlannedFile(
+    filePublicId: string,
+    orderPublicId: string,
+    tx: Tx,
+    options?: { connectionPublicId?: string; correlationId?: string },
+  ): Promise<{ handled: boolean; queued: number }> {
+    const planned = await planStageIntents(filePublicId, orderPublicId, tx, { connectionPublicId: options?.connectionPublicId });
+    if (!planned.handled) return { handled: false, queued: 0 };
+    const { file, kind, plan, entries } = planned;
+    const frozen = await getRoot(file, tx);
+    if (!frozen) return { handled: true, queued: 0 };
+    const resolvedPath = resolveRouteBFileCopyPath(frozen, plan, kind, {
+      customer_ref: file.customerReference, order_ref: file.orderReference, order_name: file.orderName,
+      slot: file.slotKey ?? "unslotted",
+      yyyy: String(file.createdAt.getUTCFullYear()).padStart(4, "0"),
+      mm: String(file.createdAt.getUTCMonth() + 1).padStart(2, "0"),
+      customer_folder: frozen.customer, order_number: frozen.order,
+    });
+    const path = resolvedPath ?? [frozen.customer, frozen.order];
+    const invalidPath = resolvedPath ? undefined : (true as const); // Display a blocked transfer; never send to this fallback path.
+    let queued = 0;
+    for (const { role, destination } of entries) {
+      const ext = /^[a-z0-9]{1,12}$/u.test(file.extension) ? file.extension : "bin";
+      const stem = safeOrderFileFolderValue(file.displayName.replace(/\.[^.]*$/u, ""), 75);
+      queued += await stage({
+        orderPublicId, sourcePublicId: filePublicId, role, destination, correlationId: options?.correlationId,
+        target: { path, name: `${stem} - ${role} - ${filePublicId}.${ext}`, ownerUserId: file.ownerUserId, visibility: file.visibility,
+          ...(invalidPath ? { invalidPath } : {}) },
+      }, tx);
+    }
+    return { handled: true, queued };
+  }
+
   async function summarize(tx: Tx, scope: Scope) {
     const condition = scope.scope === "target" ? eq(copies.connectionPublicId, scope.publicId) :
       and(eq(copies.orderPublicId, scope.orderPublicId), scope.scope === "file" ? eq(copies.sourcePublicId, scope.filePublicId) : undefined);
@@ -258,55 +340,53 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           ('STORAGE_FILE_SYNC_REMOTE_PRESENT', 'STORAGE_FILE_SYNC_REMOTE_UNCONFIRMED', 'STORAGE_COPY_SOURCE_INACTIVE')`))
       .orderBy(copies.id).limit(MAX_RESYNC + 1);
     const candidates = rows.slice(0, MAX_RESYNC);
-    const fingerprint = sha256(JSON.stringify([scope, candidates.map(({ copy }) => [copy.publicId, copy.jobPublicId, copy.state])]));
-    return { candidates, fingerprint, count: candidates.length, more: rows.length > MAX_RESYNC,
-      inspectOnly: candidates.filter(({ copy, jobState }) => copy.state === "unknown" || jobState === "unknown").length };
+    // Increment 15 (R5): order/file resync also picks up live files skipped before R3 fixes (no copy row yet).
+    const missing: { filePublicId: string; role: ManagedFileSyncRole; connectionPublicId: string }[] = [];
+    let hasMoreMissing = false;
+    if (scope.scope !== "target") {
+      const existingRows = await tx.select({
+        sourcePublicId: copies.sourcePublicId, connectionPublicId: copies.connectionPublicId, role: copies.role,
+      }).from(copies).where(eq(copies.orderPublicId, scope.orderPublicId));
+      const existingKeys = new Set(existingRows.map((r) => `${r.sourcePublicId}:${r.connectionPublicId}:${r.role}`));
+      const fileIds = scope.scope === "file" ? [scope.filePublicId] : (
+        (await services.files.listOrderFilesForSync?.(scope.orderPublicId, tx))?.filter((f) => f.sourceAvailable).map((f) => f.filePublicId) ??
+        (await services.files.listOrderFileCopyCandidates?.(scope.orderPublicId, tx) ?? [])
+      );
+      const room = Math.max(0, MAX_RESYNC - candidates.length);
+      for (const filePublicId of fileIds) {
+        const planned = await planStageIntents(filePublicId, scope.orderPublicId, tx, { requireReady: true });
+        if (!planned.handled) continue;
+        for (const { role, destination } of planned.entries) {
+          if (existingKeys.has(`${filePublicId}:${destination.publicId}:${role}`)) continue;
+          if (missing.length >= room) {
+            hasMoreMissing = true;
+            break;
+          }
+          missing.push({ filePublicId, role, connectionPublicId: destination.publicId });
+        }
+        if (hasMoreMissing) break;
+      }
+    }
+    const fingerprint = sha256(JSON.stringify([
+      scope,
+      candidates.map(({ copy }) => [copy.publicId, copy.jobPublicId, copy.state]),
+      missing.map((m) => [m.filePublicId, m.connectionPublicId, m.role]),
+    ]));
+    return {
+      candidates, missing, fingerprint,
+      count: candidates.length + missing.length,
+      more: rows.length > MAX_RESYNC || hasMoreMissing,
+      inspectOnly: candidates.filter(({ copy, jobState }) => copy.state === "unknown" || jobState === "unknown").length,
+    };
   }
 
   return {
     getRoot,
     async stageFile(filePublicId: string, orderPublicId: string, tx: Tx): Promise<boolean> {
-      const file = await services.files.getOrderFileCopySource(filePublicId, tx).catch((error: unknown) => {
-        if (error instanceof DomainError && error.reasonCode === "STORAGE_COPY_SOURCE_INACTIVE") return null;
-        throw error;
-      });
-      if (!file || file.orderPublicId !== orderPublicId || !file.stageKey) return false;
-      const plan = await services.orders.stages.getOrderStageFileSync({ orderPublicId, stageKey: file.stageKey }, tx);
-      if (!plan) return false;
-      const intents = file.visibility === "staff_only" ? (["originals"] as const) :
-        file.derivative ? (["conversionStaging", "intakeDelivery"] as const) :
-        file.conversionState !== null ? (["originals"] as const) : (["originals", "intakeDelivery"] as const);
-      const ids = intents.flatMap((role) => plan.fileSync[role] ? [plan.fileSync[role]] : []);
-      if (!ids.length) return true;
-      const frozen = await getRoot(file, tx);
-      if (!frozen) return true;
-      const destinations = await tx.select().from(connections).where(inArray(connections.publicId, ids));
-      const audio = /^(?:audio|video)\//u.test(file.contentType);
-      let path: string[];
-      let invalidPath: true | undefined;
-      try {
-        path = [frozen.customer, frozen.order, ...resolveStageOrderFileFolder(audio ? plan.folders.audio : plan.folders.documents, {
-          customer_ref: file.customerReference, order_ref: file.orderReference, order_name: file.orderName, phase: plan.key,
-          slot: file.slotKey ?? "unslotted", yyyy: String(file.createdAt.getUTCFullYear()), mm: String(file.createdAt.getUTCMonth() + 1).padStart(2, "0"),
-          phase_key: plan.key, order_number: frozen.order, customer_folder: frozen.customer,
-        })];
-        if (!isResolvedOrderFileFolder(path)) throw new RangeError("STORAGE_FILE_SYNC_FOLDER_INVALID");
-      } catch (error) {
-        if (!(error instanceof RangeError)) throw error;
-        path = [frozen.customer, frozen.order];
-        invalidPath = true; // Display a blocked transfer; never send to this fallback path.
-      }
-      for (const role of intents) {
-        const destination = destinations.find((r) => r.publicId === plan.fileSync[role]);
-        if (!destination || (destination.kind !== "sharepoint" && destination.kind !== "onedrive") || destination.fileSyncMode !== "phase_files") continue;
-        const ext = /^[a-z0-9]{1,12}$/u.test(file.extension) ? file.extension : "bin";
-        const stem = safeOrderFileFolderValue(file.displayName.replace(/\.[^.]*$/u, ""), 75);
-        await stage({ orderPublicId, sourcePublicId: filePublicId, role, destination,
-          target: { path, name: `${stem} - ${role} - ${filePublicId}.${ext}`, ownerUserId: file.ownerUserId, visibility: file.visibility,
-            ...(invalidPath ? { invalidPath } : {}) } }, tx);
-      }
-      return true;
+      const { handled } = await stagePlannedFile(filePublicId, orderPublicId, tx);
+      return handled;
     },
+    stageFileForAutomation: stagePlannedFile,
     async stageReceiptPdf(input: { receiptPublicId: string; orderPublicId: string }, tx: Tx) {
       const rows = await tx.select().from(connections).where(eq(connections.fileSyncMode, "receipts")).limit(2);
       const destination = rows[0];
@@ -467,7 +547,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       return transaction(async (tx) => {
         await assertCurrentStorageAdmin(deps, principal, tx);
         if (input.scope.scope !== "target") await services.orders.assertCanReadOrder(principal, input.scope.orderPublicId, { tx });
-        const { candidates, fingerprint } = await summarize(tx, input.scope);
+        const { candidates, missing, fingerprint } = await summarize(tx, input.scope);
         const proof = (() => {
           try { return previewProof.parse(JSON.parse(crypto.decrypt(input.previewToken, previewAad(principal.userId, principal.sessionId)))); }
           catch { return null; }
@@ -481,6 +561,12 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           if (!current || current.jobPublicId !== copy.jobPublicId || current.state !== copy.state) continue;
           await queue(copy, tx, correlationId, copy.state === "unknown" || jobState === "unknown");
           queued++;
+        }
+        if (input.scope.scope !== "target" && missing.length > 0) {
+          for (const filePublicId of new Set(missing.map((m) => m.filePublicId))) {
+            const staged = await stagePlannedFile(filePublicId, input.scope.orderPublicId, tx, { correlationId });
+            queued += staged.queued;
+          }
         }
         await auditAdmin(principal, "resync_requested", correlationId, tx, undefined, queued);
         return { queued };

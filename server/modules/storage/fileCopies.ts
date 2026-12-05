@@ -1,8 +1,8 @@
 import type { Readable } from "node:stream";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
-import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isResolvedOrderFileFolder, resolveOrderFileFolderWithPhase, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
-import { folderKindOf, phaseFolderFor } from "../../../shared/orderFolderPlan.js";
+import { isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
+import { folderKindOf, resolveRouteAFileCopyPath } from "../../../shared/orderFolderPlan.js";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -83,27 +83,25 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
             target = encryptedTarget.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
           } else {
             const kind = folderKindOf(source.contentType);
-            const routing = source.statusKey || source.stageKey ? await deps.services.orders.getOrderFileFolderRouting({
+            const routing = await deps.services.orders.getOrderFileFolderRouting?.({
               orderPublicId: source.orderPublicId, statusKey: source.statusKey ?? "", slotKey: source.slotKey, stageKey: source.stageKey, kind,
-            }, tx) : null;
+            }, tx) ?? null;
             const phase = routing?.phaseLabel?.slice(0, 160) ?? null;
-            const values = {
+            const root = (routing?.source.format === 3 ? await readRoot(source, tx) : null) ?? managedOrderRootNames(source);
+            const path = resolveRouteAFileCopyPath(routing?.source ?? null, {
+              stageKey: source.stageKey,
+              statusKey: source.statusKey,
+              slotTemplate: routing?.slotTemplate,
+              workflowTemplate: routing?.workflowTemplate,
+              kind,
+            }, {
               customer_ref: source.customerReference, order_ref: source.orderReference, order_name: source.orderName,
               slot: source.slotKey ?? "unslotted",
               yyyy: String(source.createdAt.getUTCFullYear()).padStart(4, "0"),
               mm: String(source.createdAt.getUTCMonth() + 1).padStart(2, "0"),
-            };
-            const template = routing?.slotTemplate ?? routing?.workflowTemplate ?? DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
-            let segments = ["unphased"];
-            if (template.includes("{phase}") && routing?.phaseKey) {
-              const root = (routing.source.format === 3 ? await readRoot(source, tx) : null) ?? managedOrderRootNames(source);
-              const resolved = phaseFolderFor(routing.source, { stageKey: source.stageKey, statusKey: source.statusKey, kind }, {
-                ...values, customer_folder: root.customer, order_number: root.order,
-              });
-              if (!resolved) throw new RangeError();
-              segments = resolved;
-            }
-            const path = resolveOrderFileFolderWithPhase(template, values, segments);
+              customer_folder: root.customer, order_number: root.order,
+            });
+            if (!path) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
             const extension = /^[a-z0-9]{1,12}$/u.test(source.extension) ? source.extension : "bin";
             const basename = safeOrderFileFolderValue(source.displayName.replace(/\.[^.]*$/u, ""), 108);
             target = { path, name: `${basename} - ${source.filePublicId}.${extension}`, ownerUserId: source.ownerUserId, phase };
