@@ -269,13 +269,10 @@ export function MailPreviewFrame({
               style={frameWidthPx ? { width: `${frameWidthPx}px` } : undefined}
               className={cn(frameWidthPx ? "mx-auto shrink-0" : "w-full min-w-0")}
             >
-              {/* Sandboxed preview documents can exceed the frame height; tabIndex=0 lets keyboard users scroll (WCAG 2.1.1). */}
               <iframe
                 ref={iframeRef}
                 key={previewId}
                 title={title}
-                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-                tabIndex={0}
                 sandbox=""
                 referrerPolicy="no-referrer"
                 src={src}

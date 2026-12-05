@@ -326,11 +326,11 @@ describe("MailPreviewFrame", () => {
       expect(statusNode.isConnected).toBe(true);
       expect(statusNode).toHaveTextContent("");
 
-      // F4: tabpanel has focus-visible ring and iframe is a keyboard tab stop (tabIndex=0)
+      // F4: tabpanel has focus-visible ring and iframe omits explicit tabIndex (focus target lives inside preview document)
       const panel = screen.getByRole("tabpanel", { name: "Message preview" });
       expect(panel.className).toContain("focus-visible:ring-2");
       const frame = screen.getByTitle("Live e-mail branding preview");
-      expect(frame).toHaveAttribute("tabindex", "0");
+      expect(frame).not.toHaveAttribute("tabindex");
 
       // Before overflow, no horizontal scroll region is exposed
       expect(
