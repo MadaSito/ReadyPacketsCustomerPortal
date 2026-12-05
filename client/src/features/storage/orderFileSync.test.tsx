@@ -320,8 +320,8 @@ function renderOrderSync({
 pageA11y(`${pagePath} (populated live files and transfers)`, async () => {
   renderOrderSync({ role: "admin", includeLabel: true });
   await screen.findByRole("heading", { level: 2, name: "SharePoint sync" });
-  await screen.findByRole("table", { name: "Live order files" });
-  await screen.findByRole("table", { name: "Order file transfers" });
+  await screen.findByRole("table", { name: "Files on this order" });
+  await screen.findByRole("table", { name: "Recent copy attempts" });
 });
 
 pageA11y(`${pagePath} (no storage connection assigned)`, async () => {
@@ -351,7 +351,7 @@ pageA11y(`${pagePath} (no storage connection assigned)`, async () => {
   await screen.findByRole("heading", { level: 3, name: "No storage connection is assigned" });
 });
 
-pageA11y(`${pagePath} (folders-only and egress-blocked callouts)`, async () => {
+pageA11y(`${pagePath} (folders-only and outbound-blocked callouts)`, async () => {
   renderOrderSync({
     role: "admin",
     onForOrder: () =>
@@ -400,8 +400,8 @@ pageA11y(`${pagePath} (folders-only and egress-blocked callouts)`, async () => {
         ],
       }),
   });
-  await screen.findByText("Connected storage creates folders only");
-  await screen.findByText("Outbound file upload is blocked by network egress rules");
+  await screen.findByText("Storage only creates folders for this order");
+  await screen.findByText("Files can't be copied to Microsoft 365 yet");
 });
 
 describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", () => {
@@ -441,7 +441,6 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       expect(screen.getByTestId("sync-tab-label")).toHaveTextContent("SharePoint sync (1 of 4 copied)");
     });
     expect(screen.getByRole("heading", { level: 2, name: "SharePoint sync" })).toBeInTheDocument();
-    // Shared query keys mean label + tab body reuse one initial fetch for each endpoint.
     expect(spRender.requests.filter((r) => r.route === "storage.copies.forOrder")).toHaveLength(1);
     expect(spRender.requests.filter((r) => r.route === "storage.copies.liveFiles")).toHaveLength(1);
     spRender.unmount();
@@ -494,7 +493,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     expect(screen.getByRole("heading", { level: 2, name: "File sync" })).toBeInTheDocument();
   });
 
-  it("shows 'SharePoint sync (0 of 2 copied)' and folders-only guidance when SharePoint is assigned only to Order folders (D4)", async () => {
+  it("shows 'SharePoint sync (0 of 2 copied)' and plain-language folders-only guidance when SharePoint is assigned only to Order folders (D4)", async () => {
     renderOrderSync({
       role: "admin",
       includeLabel: true,
@@ -558,28 +557,28 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     await waitFor(() => {
       expect(screen.getByTestId("sync-tab-label")).toHaveTextContent("SharePoint sync (0 of 2 copied)");
     });
-    expect(screen.getByText("Connected storage creates folders only")).toBeInTheDocument();
-    const liveTable = await screen.findByRole("table", { name: "Live order files" });
+    expect(screen.getByText("Storage only creates folders for this order")).toBeInTheDocument();
+    const liveTable = await screen.findByRole("table", { name: "Files on this order" });
     expect(
       within(liveTable).getAllByText(
-        "Not copied — no file destination is assigned (this connection creates folders only)",
+        "Not copied — no place to copy files has been chosen (this connection only creates folders).",
       ),
     ).toHaveLength(2);
     expect(within(liveTable).getAllByText("SharePoint · Folders only")).toHaveLength(2);
-      expect(within(liveTable).queryByRole("button", { name: /copy now for/iu })).toBeNull();
+    expect(within(liveTable).queryByRole("button", { name: /copy now:/iu })).toBeNull();
   });
 
-  it("renders summary cards, live files table + mobile cards, plain-language reasons (conversion, disabled, unassigned, egress), and wrapping monospace targetPath", async () => {
+  it("renders plain-language summary, live files table + mobile cards, plain-language reasons without egress/preset/Graph/system-of-record jargon, hidden file IDs, and wrapping monospace Saved to path", async () => {
     const richLiveItems: OrderLiveFileSyncItem[] = [
       {
         filePublicId: "01JD0000000000000000000061",
-        fileName: "zeus-greene-statement.ogg (converted copy)",
+        fileName: "zeus-greene-statement.ogg",
         phase: "Consultation",
         connectionPublicId: spConnId,
         connectionName: "Operations SharePoint Library",
         provider: "sharepoint",
-        route: "order_files",
-        role: null,
+        route: "phase_files",
+        role: "conversionStaging",
         state: "waiting_conversion",
         reasonCode: null,
         reason: "Waiting for audio conversion",
@@ -590,13 +589,13 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       },
       {
         filePublicId: "01JD0000000000000000000062",
-        fileName: "zeus-greene-corrupt.ogg (converted copy)",
+        fileName: "zeus-greene-corrupt.ogg",
         phase: "Consultation",
         connectionPublicId: spConnId,
         connectionName: "Operations SharePoint Library",
         provider: "sharepoint",
-        route: "order_files",
-        role: null,
+        route: "phase_files",
+        role: "intakeDelivery",
         state: "failed",
         reasonCode: "AUDIO_CONVERSION_FAILED",
         reason: "Audio conversion failed before a converted copy could be transferred.",
@@ -641,7 +640,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       },
       {
         filePublicId: "01JD0000000000000000000065",
-        fileName: "ice-queen-egress-blocked.pdf",
+        fileName: "ice-queen-outbound-blocked.pdf",
         phase: "Intake review",
         connectionPublicId: spConnId,
         connectionName: "Operations SharePoint Library",
@@ -659,7 +658,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       },
     ];
 
-    renderOrderSync({
+    const { container } = renderOrderSync({
       role: "admin",
       onLiveFiles: () => ({
         hasAssignedConnection: true,
@@ -676,44 +675,56 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     });
 
     const summaryRegion = await screen.findByRole("region", { name: "SharePoint sync summary" });
-    expect(within(summaryRegion).getByText("Live files")).toBeInTheDocument();
+    expect(within(summaryRegion).getByText("Files on this order")).toBeInTheDocument();
     expect(within(summaryRegion).getByText("5")).toBeInTheDocument();
     expect(within(summaryRegion).getByText("Copied")).toBeInTheDocument();
     expect(within(summaryRegion).getByText("In progress")).toBeInTheDocument();
     expect(within(summaryRegion).getByText("Needs attention")).toBeInTheDocument();
     expect(within(summaryRegion).getByText("4")).toBeInTheDocument();
 
-    expect(screen.getByText("Outbound file upload is blocked by network egress rules")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open Egress settings" })).toHaveAttribute(
-      "href",
-      "/admin/integrations/egress",
-    );
+    expect(screen.getByText("Files can't be copied to Microsoft 365 yet")).toBeInTheDocument();
+    const outboundLink = screen.getByRole("link", { name: "Open Outbound connections" });
+    expect(outboundLink).toHaveAttribute("href", "/admin/integrations/egress");
 
-    const liveTableRegion = screen.getByRole("region", { name: "Live order files table" });
+    const liveTableRegion = screen.getByRole("region", { name: "Files on this order table" });
     expect(liveTableRegion.className).toContain("hidden");
     expect(liveTableRegion.className).toContain("sm:block");
-    const liveTable = within(liveTableRegion).getByRole("table", { name: "Live order files" });
-    expect(within(liveTable).getByText("Waiting for conversion")).toBeInTheDocument();
-    expect(within(liveTable).getByText("Waiting for audio conversion")).toBeInTheDocument();
+    const liveTable = within(liveTableRegion).getByRole("table", { name: "Files on this order" });
+    expect(within(liveTable).getByRole("columnheader", { name: "Storage location" })).toBeInTheDocument();
+    expect(within(liveTable).getByText("Audio before conversion")).toBeInTheDocument();
+    expect(within(liveTable).getByText("Intake copy")).toBeInTheDocument();
+    expect(within(liveTable).getAllByText("SharePoint · Phase files")).toHaveLength(3);
+    expect(within(liveTable).getByText("No storage location set")).toBeInTheDocument();
+    expect(within(liveTable).getAllByText("Waiting for audio conversion")).toHaveLength(2);
     expect(
-      within(liveTable).getByText("Audio conversion failed before a converted copy could be transferred."),
+      within(liveTable).getByText("Audio conversion failed before a converted copy could be made."),
     ).toBeInTheDocument();
-    expect(
-      within(liveTable).getByText("Not copied — the assigned storage destination is disabled."),
-    ).toBeInTheDocument();
-    expect(within(liveTable).getByText("Not copied — no file destination is assigned")).toBeInTheDocument();
+    expect(within(liveTable).getByText("Not copied — this storage location is switched off.")).toBeInTheDocument();
+    expect(within(liveTable).getByText("Not copied — no storage location is set for files.")).toBeInTheDocument();
     expect(
       within(liveTable).getByText(
-        "Outbound file upload is blocked by network egress rules — enable the Microsoft Graph upload preset in Integrations → Egress (folders can be created while file upload is blocked).",
+        "Sending files to Microsoft 365 is switched off in Integrations → Outbound connections (folders can still be created).",
       ),
     ).toBeInTheDocument();
 
-    const liveCardList = screen.getByRole("list", { name: "Live order files" });
+    // Raw file IDs are kept out of visible staff text when a file name exists.
+    expect(screen.queryByText("01JD0000000000000000000061")).toBeNull();
+    // Staff-facing copy contains no forbidden technical terms.
+    const visibleCopy = container.textContent ?? "";
+    expect(visibleCopy).not.toMatch(/egress/iu);
+    expect(visibleCopy).not.toMatch(/preset/iu);
+    expect(visibleCopy).not.toMatch(/Microsoft Graph/iu);
+    expect(visibleCopy).not.toMatch(/system of record/iu);
+    expect(visibleCopy).not.toMatch(/Conversion staging/iu);
+    expect(visibleCopy).not.toMatch(/Target path/iu);
+
+    const liveCardList = screen.getByRole("list", { name: "Files on this order" });
     expect(liveCardList.className).toContain("sm:hidden");
     expect(within(liveCardList).getAllByRole("listitem")).toHaveLength(5);
 
-    const attemptTableRegion = screen.getByRole("region", { name: "Order file transfers table" });
-    const attemptTable = within(attemptTableRegion).getByRole("table", { name: "Order file transfers" });
+    const attemptTableRegion = screen.getByRole("region", { name: "Recent copy attempts table" });
+    const attemptTable = within(attemptTableRegion).getByRole("table", { name: "Recent copy attempts" });
+    expect(within(attemptTable).getByRole("columnheader", { name: "Saved to" })).toBeInTheDocument();
     const pathCode = within(attemptTable).getByText(
       "customers/ZEUS-GREENE/orders/RP-A1B2-ZEUGRE-ICEQUEEN-001/phase-01-intake/intake-summary-very-long-archived-document-name.pdf",
     );
@@ -723,7 +734,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     expect(pathCode.className).toContain("whitespace-normal");
   });
 
-  it("wires Copy now and Route B Retry to storage.copies.copyNow (exact target), Route A Retry to storage.copies.retryOrderFile, and retains focus when Copy now transitions to in_progress", async () => {
+  it("wires unique per-row Copy now and Retry buttons, announces each action once via toast, and retains focus when Copy now transitions to in_progress", async () => {
     const user = userEvent.setup();
     let copiedQueued = false;
     const phaseFailedItem: OrderLiveFileSyncItem = {
@@ -750,11 +761,11 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       onLiveFiles: () =>
         defaultLiveFiles({
           items: [
-            sampleLiveItems[2]!, // Route A failed with attemptPublicId === retryableFailedId
+            sampleLiveItems[2]!,
             copiedQueued
               ? { ...sampleLiveItems[3]!, state: "in_progress", reason: null, canCopyNow: false }
-              : sampleLiveItems[3]!, // Route A not_copied with canCopyNow === true
-            phaseFailedItem, // Route B failed with attemptPublicId === null, canRetry === true
+              : sampleLiveItems[3]!,
+            phaseFailedItem,
           ],
         }),
       onCopyNow: () => {
@@ -763,11 +774,13 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       },
     });
 
-    const liveTable = await screen.findByRole("table", { name: "Live order files" });
-    expect(screen.queryByRole("link", { name: "Open Egress settings" })).toBeNull();
+    const liveTable = await screen.findByRole("table", { name: "Files on this order" });
+    expect(screen.queryByRole("link", { name: "Open Outbound connections" })).toBeNull();
 
-    // 1. Copy now on uncopied Route A file -> calls storage.copies.copyNow with exact target and retains focus on row
-    const copyNowBtn = within(liveTable).getByRole("button", { name: "Copy now for ice-queen-brief.docx" });
+    // 1. Copy now on uncopied Route A file -> unique label with destination, single announcement, focus retained on row
+    const copyNowBtn = within(liveTable).getByRole("button", {
+      name: "Copy now: ice-queen-brief.docx to Operations SharePoint Library",
+    });
     copyNowBtn.focus();
     await user.click(copyNowBtn);
 
@@ -782,15 +795,19 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
         },
       });
     });
-    expect(await screen.findAllByText("Copy queued for ice-queen-brief.docx.")).not.toHaveLength(0);
+    expect(await screen.findAllByText("ice-queen-brief.docx will be copied shortly.")).toHaveLength(1);
     await waitFor(() => {
-      expect(within(liveTable).queryByRole("button", { name: "Copy now for ice-queen-brief.docx" })).toBeNull();
+      expect(
+        within(liveTable).queryByRole("button", {
+          name: "Copy now: ice-queen-brief.docx to Operations SharePoint Library",
+        }),
+      ).toBeNull();
     });
     expect(document.activeElement).not.toBe(document.body);
 
-    // 2. Retry on deterministic failed Route B row (attemptPublicId === null) -> calls storage.copies.copyNow with role
+    // 2. Retry on deterministic failed Route B row (attemptPublicId === null) -> unique label includes destination + role
     const routeBRetryBtn = within(liveTable).getByRole("button", {
-      name: "Retry sync for zeus-greene-intake-delivery.mp3",
+      name: "Retry: zeus-greene-intake-delivery.mp3 to Operations SharePoint Library (Intake copy)",
     });
     await user.click(routeBRetryBtn);
     await waitFor(() => {
@@ -808,7 +825,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
 
     // 3. Retry on failed Route A row (attemptPublicId !== null) -> calls storage.copies.retryOrderFile
     const routeARetryBtn = within(liveTable).getByRole("button", {
-      name: "Retry sync for signed-schedule.pdf",
+      name: "Retry: signed-schedule.pdf to Operations SharePoint Library",
     });
     await user.click(routeARetryBtn);
     await waitFor(() => {
@@ -817,10 +834,10 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
         input: { orderPublicId: orderId, publicId: retryableFailedId },
       });
     });
-    expect(await screen.findAllByText("Retry queued for signed-schedule.pdf.")).not.toHaveLength(0);
+    expect(await screen.findAllByText("signed-schedule.pdf will be copied again shortly.")).toHaveLength(1);
 
-    const attemptTable = screen.getByRole("table", { name: "Order file transfers" });
-    expect(within(attemptTable).getByText("Source unavailable")).toBeInTheDocument();
+    const attemptTable = screen.getByRole("table", { name: "Recent copy attempts" });
+    expect(within(attemptTable).getByText("Original file is no longer available")).toBeInTheDocument();
   });
 
   it("scopes 'Open Copy log' and '/admin/storage' links to admin capabilities and hides them from staff", async () => {
@@ -854,6 +871,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       "href",
       `/admin/storage/copies?orderPublicId=${encodeURIComponent(orderId)}`,
     );
+    expect(copyLogLink.querySelector(".lucide-external-link")).toBeNull();
     const storageAdminLink = screen.getByRole("link", { name: "Configure storage connections" });
     expect(storageAdminLink).toHaveAttribute("href", "/admin/storage");
     adminView.unmount();
@@ -874,7 +892,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     expect(screen.queryByRole("link", { name: "Configure storage connections" })).toBeNull();
   });
 
-  it("loads additional cursor pages when nextCursor is returned", async () => {
+  it("loads additional cursor pages when nextCursor is returned and renders 'Copied, checking' for written state", async () => {
     const user = userEvent.setup();
     const pageTwoItem: OrderFileSyncItem = {
       publicId: "01JD0000000000000000000099",
@@ -898,12 +916,13 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
           : defaultPage({ items: [sampleItems[0]!], nextCursor: cursorPageTwo }),
     });
 
-    const table = await screen.findByRole("table", { name: "Order file transfers" });
+    const table = await screen.findByRole("table", { name: "Recent copy attempts" });
     expect(within(table).queryByText("second-page-addendum.pdf")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: /load more/i }));
 
     expect(await within(table).findByText("second-page-addendum.pdf")).toBeInTheDocument();
+    expect(within(table).getByText("Copied, checking")).toBeInTheDocument();
     expect(requests).toContainEqual({
       route: "storage.copies.forOrder",
       input: expect.objectContaining({ orderPublicId: orderId, cursor: cursorPageTwo }),
