@@ -208,6 +208,7 @@ Increment 15 makes order files visible through the whole order flow. It has **no
   - Staff uploads appear in the console **File library** and, when customer-visible, in the customer's order files with **Download**.
   - SharePoint copies follow the order's folder plan into the phase folder. Files that were skipped before are backfilled into it.
 - **After the upgrade:** run the `FIL` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#files-and-audio), including `FIL-07` to `FIL-14`. If SharePoint is on, check the order's **SharePoint sync** tab for files not yet copied.
+- **Second pull request (SharePoint sync tab).** Adds no migration either; it uses the phase and status stored with each file and the existing copy tables.
 - **Rollback.** There is no migration to undo. The earlier version again refuses larger Word files and hides earlier uploads from the customer's later steps.
 
 ## Increment 14: no migration
