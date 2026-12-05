@@ -17,7 +17,7 @@ import { copySegment, storagePublicId } from "./validation.js";
 
 export const ORDER_FILE_COPY_JOB = "storage.copy_order_file";
 export const ORDER_FILE_COPY_MAX_ATTEMPTS = 6;
-const payload = z.strictObject({ copyPublicId: storagePublicId });
+const payload = z.strictObject({ copyPublicId: storagePublicId, requireCurrentVersion: z.boolean().optional() });
 const encryptedTarget = z.strictObject({ path: z.array(copySegment).min(1).max(8), name: copySegment,
   ownerUserId: z.number().int().positive(), phase: z.string().max(160).nullable().optional() });
 const targetAad = (id: string) => `storage_file_copies.target_enc:${id}`;
@@ -152,18 +152,20 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
       kind: "order_file" as const, sourcePublicId: row.filePublicId, connectionPublicId: row.connectionPublicId,
       jobPublicId: job.jobId, attempt: job.attempt, correlationId: job.correlationId,
     };
-    const automationOrigin = isAutomationOrigin(job.correlationId);
-    const automationSourceInactive = (source: { visibility: string; currentVersion: boolean }) =>
-      automationOrigin && (source.visibility !== "customer_visible" || !source.currentVersion);
+    const requireCurrentCustomerVisible = isAutomationOrigin(job.correlationId) || parsed.data.requireCurrentVersion === true;
+    const sourceInactiveForIntent = (source: { visibility: string; currentVersion: boolean }) =>
+      requireCurrentCustomerVisible && (source.visibility !== "customer_visible" || !source.currentVersion);
     const sourceInactive = () => new DomainError("NOT_FOUND", "STORAGE_COPY_SOURCE_INACTIVE", "The local copy source is not available.");
     let orderPublicId: string | undefined;
     let body: Readable | undefined;
     try {
       const prepared = await currentTx(async (tx) => {
         await job.assertStillOwned(tx);
+        // Canonical lock order (`job -> order/owner/file -> copy`) matches Copy now and trashCopies.
+        const source = await deps.services.files.getOrderFileCopySource(initial.filePublicId, tx);
         const [locked] = await tx.select().from(storageFileCopies)
           .where(eq(storageFileCopies.publicId, parsed.data.copyPublicId)).limit(1).for("update");
-        if (!locked || (locked.state !== "queued" && locked.state !== "copying")) {
+        if (!locked || locked.filePublicId !== initial.filePublicId || (locked.state !== "queued" && locked.state !== "copying")) {
           return null;
         }
         const bound = await activeAttemptForCopy(tx, locked.filePublicId, locked.connectionPublicId);
@@ -172,10 +174,9 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         }
         row = locked;
         orderPublicId = bound.orderPublicId ?? undefined;
-        const source = await deps.services.files.getOrderFileCopySource(row.filePublicId, tx);
         if (orderPublicId && orderPublicId !== source.orderPublicId) throw sourceInactive();
         orderPublicId = source.orderPublicId;
-        if (automationSourceInactive(source)) throw sourceInactive();
+        if (sourceInactiveForIntent(source)) throw sourceInactive();
         let target: z.infer<typeof encryptedTarget>;
         try {
           if (row.targetEnc) {
@@ -244,16 +245,17 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         path: target.path, name: target.name, size: source.size, sha256: source.sha256, contentType: source.contentType,
         body, signal: job.signal, assertStillOwned: job.assertStillOwned, correlationId: job.correlationId,
         assertSourceCurrent: async (tx) => {
+          // Canonical lock order (`job -> order/owner/file -> copy`) matches preflight, Copy now, and trashCopies.
+          const current = await deps.services.files.getOrderFileCopySource(initial.filePublicId, tx);
           const [liveCopy] = await tx.select({ publicId: storageFileCopies.publicId, state: storageFileCopies.state })
-            .from(storageFileCopies).where(eq(storageFileCopies.id, row.id)).limit(1);
+            .from(storageFileCopies).where(eq(storageFileCopies.id, row.id)).limit(1).for("update");
           const bound = await activeAttemptForCopy(tx, row.filePublicId, row.connectionPublicId);
           if (!liveCopy || liveCopy.publicId !== row.publicId || liveCopy.state !== "copying" || bound?.jobPublicId !== job.jobId) {
             throw sourceInactive();
           }
-          const current = await deps.services.files.getOrderFileCopySource(row.filePublicId, tx);
           if (current.orderPublicId !== source.orderPublicId || current.ownerUserId !== source.ownerUserId ||
               current.storageKey !== source.storageKey || current.sha256 !== source.sha256 ||
-              automationSourceInactive(current)) {
+              sourceInactiveForIntent(current)) {
             throw sourceInactive();
           }
         },
@@ -298,6 +300,7 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
         if (!liveCopy || liveCopy.publicId !== row.publicId || (liveCopy.state !== "queued" && liveCopy.state !== "copying") || bound?.jobPublicId !== job.jobId) {
           return false;
         }
+        orderPublicId = orderPublicId ?? bound.orderPublicId ?? undefined;
         const now = clock.now();
         await tx.update(storageFileCopies).set({ state: skipped ? "skipped" : willRetry ? "queued" : "failed",
           attempts: job.attempt, reasonCode: code, updatedAt: now, finishedAt: willRetry ? null : now })
@@ -383,7 +386,7 @@ export function registerFileCopies(deps: ModuleDeps, service: StorageModule,
           createdAt: now, updatedAt: now,
         });
       }
-      const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId }, {
+      const { jobId } = await jobs.enqueue(ORDER_FILE_COPY_JOB, { copyPublicId, requireCurrentVersion: true }, {
         idempotencyKey: isFresh ? `${filePublicId}:${destination.publicId}` : `copy-now:${copyPublicId}`,
         maxAttempts: ORDER_FILE_COPY_MAX_ATTEMPTS, correlationId,
       }, tx);

@@ -1461,7 +1461,11 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(serializedLiveFiles).not.toContain("contoso");
     expect(serializedLiveFiles).not.toContain("Phase 0_ New Order Payment Received/");
 
-    // Router capability guards: 403 FORBIDDEN for customer sessions and for staff sessions without files.manage.
+    // Router capability guards: 403 FORBIDDEN for customer sessions and for staff sessions without files.manage,
+    // and legacy copies.forOrder (`orders.read_all`) withholds targetPath when files.manage is absent.
+    const adminHistory = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+    expect(adminHistory.items.find((r) => r.filePublicId === copiedId)?.targetPath).toContain("Phase 0_ New Order Payment Received/");
+
     await expect(
       caller(fakePrincipal({ role: "customer" })).copies.liveFiles({ orderPublicId: orderId }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -1475,6 +1479,9 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     const staffUser = fakePrincipal({ role: "staff" });
     staffSet.delete("files.manage");
     try {
+      const restrictedHistory = await caller(staffUser).copies.forOrder({ orderPublicId: orderId });
+      expect(restrictedHistory.items.length).toBeGreaterThan(0);
+      expect(restrictedHistory.items.every((r) => r.targetPath === null)).toBe(true);
       await expect(
         caller(staffUser).copies.liveFiles({ orderPublicId: orderId }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -1602,5 +1609,163 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(
       graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received", `RestoredOrderDoc - ${docId}.pdf`])?.folder,
     ).toBe(false);
+  });
+
+  it("acquires source/order locks before copy FOR UPDATE everywhere and enforces current customer-visible version pre-wire on Copy now", async () => {
+    wireWorkflow({
+      phases: [{ key: "p0", label: "Phase 0: New Order Payment Received" }],
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" }],
+    });
+    Object.assign(h.services.orders, { stages: { async getOrderStageFileSync() { return null; } } });
+    await storage.init?.();
+
+    const conn = await createEnabled("SharePoint Order Files");
+    const docOkId = await addSourceFile({ displayName: "LockOrderDoc.pdf", stageKey: null, statusKey: "payment_received" });
+    const docSupersededId = await addSourceFile({ displayName: "SupersededPreWire.pdf", stageKey: null, statusKey: "payment_received" });
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [conn.publicId] });
+
+    // Record lock acquisition order `(source -> copy_for_update)` inside every DB transaction.
+    const txEvents = new WeakMap<object, ("source" | "copy_for_update")[]>();
+    const recordedTxSequences: ("source" | "copy_for_update")[][] = [];
+    const origGetSource = h.services.files.getOrderFileCopySource.bind(h.services.files);
+    let supersedeOnNextPreWire = false;
+    Object.assign(h.services.files, {
+      getOrderFileCopySource: async (id: string, tx?: unknown) => {
+        if (tx && typeof tx === "object") txEvents.get(tx)?.push("source");
+        if (id === docSupersededId && supersedeOnNextPreWire) {
+          files.get(docSupersededId)!.currentVersion = false;
+        }
+        return origGetSource(id, tx as never);
+      },
+    });
+
+    const origTransaction = h.deps.db.transaction.bind(h.deps.db);
+    const txSpy = vi.spyOn(h.deps.db, "transaction").mockImplementation((async (run: (tx: never) => Promise<unknown>, opts?: unknown) => {
+      return origTransaction(async (tx) => {
+        const seq: ("source" | "copy_for_update")[] = [];
+        recordedTxSequences.push(seq);
+        const origSelect = tx.select.bind(tx);
+        const proxyTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop !== "select") return Reflect.get(target, prop, receiver);
+            return (...selectArgs: Parameters<typeof origSelect>) => {
+              const builder = origSelect(...selectArgs);
+              const origFrom = builder.from.bind(builder);
+              builder.from = ((table: unknown) => {
+                const query = origFrom(table as never);
+                if (table === storageFileCopies && typeof query.for === "function") {
+                  const origFor = query.for.bind(query);
+                  query.for = ((strength: unknown, ...rest: unknown[]) => {
+                    const lockedQuery = origFor(strength as never, ...(rest as []));
+                    if (strength === "update") {
+                      const origThen = lockedQuery.then.bind(lockedQuery);
+                      lockedQuery.then = ((onFulfilled?: unknown, onRejected?: unknown) => {
+                        seq.push("copy_for_update");
+                        return origThen(onFulfilled as never, onRejected as never);
+                      }) as typeof lockedQuery.then;
+                    }
+                    return lockedQuery;
+                  }) as typeof query.for;
+                }
+                return query;
+              }) as typeof builder.from;
+              return builder;
+            };
+          },
+        });
+        txEvents.set(proxyTx as object, seq);
+        return run(proxyTx as never);
+      }, opts as never);
+    }) as typeof h.deps.db.transaction);
+
+    try {
+      // 1. Copy now + successful worker transfer: every transaction touching both acquires source/order BEFORE copy FOR UPDATE.
+      await caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: docOkId, connectionPublicId: conn.publicId, route: "order_files",
+      });
+      expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
+
+      const jointSequences = recordedTxSequences.filter((s) => s.includes("source") && s.includes("copy_for_update"));
+      // Admission (`copyNow`), worker preflight, and worker `beforeWrite` (`assertSourceCurrent`) must all acquire source -> copy_for_update.
+      expect(jointSequences.length).toBeGreaterThanOrEqual(3);
+      for (const seq of jointSequences) {
+        expect(seq.indexOf("source")).toBeLessThan(seq.indexOf("copy_for_update"));
+      }
+      for (const seq of recordedTxSequences) {
+        const copyIdx = seq.indexOf("copy_for_update");
+        const lastSourceIdx = seq.lastIndexOf("source");
+        if (copyIdx !== -1 && lastSourceIdx !== -1) {
+          expect(lastSourceIdx).toBeLessThan(copyIdx);
+        }
+      }
+
+      // 2. Manual Copy now enforces "current customer-visible version only" pre-wire too, marking superseded rows skipped with plain-language reason.
+      await caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: docSupersededId, connectionPublicId: conn.publicId, route: "order_files",
+      });
+      recordedTxSequences.length = 0;
+      // Let admission pass, then flip `currentVersion = false` during worker execution so pre-wire catches it.
+      let sourceReads = 0;
+      Object.assign(h.services.files, {
+        getOrderFileCopySource: async (id: string, tx?: unknown) => {
+          if (tx && typeof tx === "object") txEvents.get(tx)?.push("source");
+          if (id === docSupersededId) {
+            sourceReads += 1;
+            if (sourceReads >= 2) files.get(docSupersededId)!.currentVersion = false;
+          }
+          return origGetSource(id, tx as never);
+        },
+      });
+      supersedeOnNextPreWire = false;
+
+      expect(await h.jobs.runAll(ORDER_FILE_COPY_JOB)).toEqual([{ outcome: "completed", safeCounts: { skipped: 1 } }]);
+      expect(
+        graph.findByPath(graph.libraryDrive, [...orderRoot, "Phase 0_ New Order Payment Received", `SupersededPreWire - ${docSupersededId}.pdf`]),
+      ).toBeNull();
+      const [supersededCopy] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, docSupersededId));
+      expect(supersededCopy).toMatchObject({ state: "skipped", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+      // Failure write (`catch`) must NOT acquire late source/order locks.
+      expect(recordedTxSequences.at(-1)).toEqual(["copy_for_update"]);
+
+      const history = await caller(admin).copies.forOrder({ orderPublicId: orderId });
+      const supersededAttempt = history.items.find((r) => r.filePublicId === docSupersededId);
+      expect(supersededAttempt).toMatchObject({
+        state: "not_written",
+        errorCode: "STORAGE_COPY_SOURCE_INACTIVE",
+        reason: "The local file was superseded, trashed, or is no longer eligible for transfer.",
+      });
+    } finally {
+      txSpy.mockRestore();
+    }
+
+    // 3. Route B (`phase_files`) manual Copy now also enforces currentVersion pre-wire and blocks with the plain-language reason.
+    const secondDrive = graph.addDrive("Phase Sync library", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/PhaseSync");
+    const managedConn = await approve("phase_files", secondDrive.id);
+    const stagePlan = {
+      key: "p0",
+      folders: DEFAULT_STAGE_FOLDERS,
+      fileSync: { originals: managedConn.publicId, conversionStaging: null, intakeDelivery: null },
+    };
+    Object.assign(h.services.orders, {
+      stages: { async getOrderStageFileSync({ stageKey }: { stageKey: string }) { return stageKey === "p0" ? stagePlan : null; } },
+    });
+    const managedSupersededId = await addSourceFile({ displayName: "ManagedSuperseded.pdf", stageKey: "p0", statusKey: "payment_received" });
+    await caller(admin).copies.copyNow({
+      orderPublicId: orderId,
+      filePublicId: managedSupersededId,
+      connectionPublicId: managedConn.publicId,
+      route: "phase_files",
+      role: "originals",
+    });
+    files.get(managedSupersededId)!.currentVersion = false;
+    expect(await h.jobs.runAll(copyJob)).toEqual([
+      { outcome: "failed", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE", retryable: false },
+    ]);
+    const managedView = await caller(admin).fileSync.forOrder({ orderPublicId: orderId });
+    expect(managedView.items.find((r) => r.sourcePublicId === managedSupersededId)).toMatchObject({
+      state: "blocked",
+      reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
+      reason: "The local file was superseded, trashed, or is no longer eligible for transfer.",
+    });
   });
 });

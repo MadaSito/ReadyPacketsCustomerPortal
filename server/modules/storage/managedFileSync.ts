@@ -38,7 +38,12 @@ const MAX_TRIES = 5;
 const target = z.strictObject({ path: z.array(copySegment).min(1).max(8), name: copySegment, ownerUserId: z.number().int().positive(),
   visibility: z.enum(["staff_only", "customer_visible"]).nullable(), invalidPath: z.literal(true).optional(),
   automationOrigin: z.literal(true).optional() });
-const jobBody = z.strictObject({ publicId: storagePublicId, inspect: z.boolean(), tryNo: z.number().int().min(1).max(MAX_TRIES) });
+const jobBody = z.strictObject({
+  publicId: storagePublicId,
+  inspect: z.boolean(),
+  tryNo: z.number().int().min(1).max(MAX_TRIES),
+  requireCurrentVersion: z.boolean().optional(),
+});
 type Target = z.infer<typeof target>;
 const rootAad = (id: string) => `storage_managed_order_roots.root_enc:${id}`;
 const targetAad = (id: string) => `storage_managed_file_copies.target_enc:${id}`;
@@ -94,8 +99,12 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       .parse(JSON.parse(crypto.decrypt(r.rootEnc, rootAad(input.orderPublicId))));
     return frozen.ownerUserId === input.ownerUserId ? frozen : null;
   }
-  async function queue(row: Row, tx: Tx, correlationId?: string, inspect = false, tryNo = 1, delaySeconds = 0): Promise<string> {
-    const { jobId } = await jobs.enqueue(COPY_JOB, { publicId: row.publicId, inspect, tryNo }, {
+  async function queue(
+    row: Row, tx: Tx, correlationId?: string, inspect = false, tryNo = 1, delaySeconds = 0, requireCurrentVersion = false,
+  ): Promise<string> {
+    const { jobId } = await jobs.enqueue(COPY_JOB, {
+      publicId: row.publicId, inspect, tryNo, ...(requireCurrentVersion ? { requireCurrentVersion: true } : {}),
+    }, {
       maxAttempts: 1, correlationId, ...(delaySeconds > 0 ? { runAt: new Date(clock.now().getTime() + delaySeconds * 1000) } : {}),
     }, tx);
     await tx.update(copies).set({ jobPublicId: jobId, updatedAt: clock.now(), ...(inspect ? {} :
@@ -103,7 +112,10 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     return jobId;
   }
   async function stageWithJob(
-    input: { orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection; target: Target; correlationId?: string },
+    input: {
+      orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection;
+      target: Target; correlationId?: string; requireCurrentVersion?: boolean;
+    },
     tx: Tx,
   ): Promise<string | null> {
     if (!isResolvedOrderFileFolder(input.target.path) || !isResolvedOrderFileFolder([input.target.name])) return null;
@@ -114,7 +126,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     }).onDuplicateKeyUpdate({ set: { id: sql`${copies.id}` } });
     const [row] = await tx.select().from(copies).where(eq(copies.publicId, publicId));
     if (!row) return null;
-    return queue(row, tx, input.correlationId);
+    return queue(row, tx, input.correlationId, false, 1, 0, input.requireCurrentVersion === true);
   }
   async function stage(
     input: { orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection; target: Target; correlationId?: string },
@@ -125,7 +137,9 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
   function readTarget(row: Row) {
     return target.parse(JSON.parse(crypto.decrypt(row.targetEnc, targetAad(row.publicId))));
   }
-  async function readSource(row: Row, destination: Target, tx: Tx, jobCorrelationId?: string | null) {
+  async function readSource(
+    row: Row, destination: Target, tx: Tx, jobCorrelationId?: string | null, requireCurrentVersion = false,
+  ) {
     if (row.role === "receipt") {
       const order = await services.orders.getOrderRefByPublicId(row.orderPublicId, tx, { forUpdate: true });
       if (!order || order.lockState !== "none" || order.ownerUserId !== destination.ownerUserId) throw inactive();
@@ -136,10 +150,10 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       return { size: pdf.length, sha256: sha256(pdf), contentType: "application/pdf", pdf, storageKey: null } as const;
     }
     const file = await services.files.getOrderFileCopySource(row.sourcePublicId, tx);
-    const automationBound = destination.automationOrigin === true || isAutomationOrigin(jobCorrelationId);
+    const currentOnly = destination.automationOrigin === true || isAutomationOrigin(jobCorrelationId) || requireCurrentVersion;
     if (file.orderPublicId !== row.orderPublicId || file.ownerUserId !== destination.ownerUserId ||
         file.visibility !== destination.visibility ||
-        (automationBound && (file.visibility !== "customer_visible" || !file.currentVersion))) throw inactive();
+        (currentOnly && (file.visibility !== "customer_visible" || !file.currentVersion))) throw inactive();
     return { size: file.size, sha256: file.sha256, contentType: file.contentType, pdf: null, storageKey: file.storageKey } as const;
   }
   async function finish(row: Row, job: ClaimedJob, tx: Tx, state: Row["state"], reasonCode: string | null, remoteId?: string) {
@@ -166,7 +180,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
   jobs.register(COPY_JOB, async (job): Promise<JobResult> => {
     const parsed = jobBody.safeParse(job.payload);
     if (!parsed.success) return { outcome: "failed", reasonCode: "STORAGE_FILE_SYNC_INVALID_JOB", retryable: false };
-    const { publicId, inspect, tryNo } = parsed.data;
+    const { publicId, inspect, tryNo, requireCurrentVersion } = parsed.data;
     const [row] = await db.select().from(copies).where(eq(copies.publicId, publicId)).limit(1);
     if (!row || row.jobPublicId !== job.jobId || row.state === "copied" || row.reasonCode === "STORAGE_COPY_ORDER_TRASHED") {
       return { outcome: "completed" };
@@ -179,7 +193,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       const prepared = await transaction(async (tx) => {
         await job.assertStillOwned(tx);
         if (readOnly && !await services.orders.getOrderRefByPublicId(row.orderPublicId, tx, { forUpdate: true })) throw inactive();
-        const source = readOnly ? null : await readSource(row, destination, tx, job.correlationId);
+        const source = readOnly ? null : await readSource(row, destination, tx, job.correlationId, requireCurrentVersion === true);
         const connection = await assertDestination(row, tx);
         const [locked] = await tx.select().from(copies).where(eq(copies.id, row.id)).for("update");
         if (!locked || locked.jobPublicId !== job.jobId || locked.reasonCode === "STORAGE_COPY_ORDER_TRASHED") throw inactive();
@@ -201,7 +215,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       const beforeWrite = () => transaction(async (tx) => {
         job.signal.throwIfAborted();
         await job.assertStillOwned(tx);
-        const current = await readSource(row, destination, tx, job.correlationId);
+        const current = await readSource(row, destination, tx, job.correlationId, requireCurrentVersion === true);
         if (current.sha256 !== source.sha256 || current.size !== source.size || current.storageKey !== source.storageKey) throw inactive();
         await assertDestination(row, tx);
         const [locked] = await tx.select({ jobPublicId: copies.jobPublicId }).from(copies).where(eq(copies.id, row.id)).for("update");
@@ -234,7 +248,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         await job.assertStillOwned(tx);
         await finish(row, job, tx, state, code);
         if (retry) await queue(row, tx, job.correlationId, false, tryNo + 1,
-          Math.max(30 * 2 ** tryNo, providerDelay));
+          Math.max(30 * 2 ** tryNo, providerDelay), requireCurrentVersion === true);
         else if (uncertain && !readOnly) await queue(row, tx, job.correlationId, true, 1, 30);
       });
       if (!retry) await report(row, job, state, code);
@@ -465,6 +479,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         connectionPublicId: targetSpec.connectionPublicId,
         role: targetSpec.role,
         createRoot: true,
+        automationOrigin: true,
       });
       if (!resolved.handled || resolved.entries.length !== 1) return null;
       const entry = resolved.entries[0]!;
@@ -482,6 +497,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         destination: locked,
         target: entry.target,
         correlationId,
+        requireCurrentVersion: true,
       }, tx);
       if (freshJobId) return { jobId: freshJobId };
       const [existing] = await tx.select().from(copies)
@@ -501,7 +517,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           .limit(1);
         if (activeJob) return null;
       }
-      const retryJobId = await queue(existing, tx, correlationId, false);
+      const retryJobId = await queue(existing, tx, correlationId, false, 1, 0, true);
       return { jobId: retryJobId };
     },
     async inspectOrderFiles(

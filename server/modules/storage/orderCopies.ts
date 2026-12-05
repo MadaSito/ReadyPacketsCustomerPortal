@@ -259,7 +259,7 @@ export function createOrderCopies(
             return {
               publicId: row.publicId, filePublicId: row.filePublicId, fileName: file?.displayName ?? null,
               phase: file ? label(row, "phase_label") : null, state: row.state, connectionPublicId: row.connectionPublicId,
-              connectionName: row.connectionName, provider: row.provider, targetPath: file ? label(row, "target_path") : null,
+              connectionName: row.connectionName, provider: row.provider, targetPath: canManage && file ? label(row, "target_path") : null,
               ...(row.errorCode ? { errorCode: row.errorCode } : {}),
               ...(reason ? { reason } : {}),
               updatedAt: row.updatedAt,
@@ -627,7 +627,7 @@ export function createOrderCopies(
         let source;
         try {
           source = await services.files.getOrderFileCopySource(input.filePublicId, tx);
-          if (source.orderPublicId !== input.orderPublicId || !source.currentVersion) throw unavailable();
+          if (source.orderPublicId !== input.orderPublicId || source.visibility !== "customer_visible" || !source.currentVersion) throw unavailable();
           // Open to prove the local object exists without rehashing large content under row locks.
           // The worker independently verifies size and SHA-256 before trying any remote write.
           (await storage.get(source.storageKey)).destroy();
