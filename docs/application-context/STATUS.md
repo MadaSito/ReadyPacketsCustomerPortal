@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-05 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-05 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; `main` is at `fa4a186`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -384,7 +384,7 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 15: order files visible through the flow
 
-Owner's message 49 of 2026-12-05 ([session log](../session-logs/2026-12-05-session-02.md)). No migration ([UPGRADE](../operations/UPGRADE.md#increment-15-no-migration)). Work is on `fix/increment-15-order-files`.
+Owner's message 49 of 2026-12-05 ([session log](../session-logs/2026-12-05-session-02.md)). No migration ([UPGRADE](../operations/UPGRADE.md#increment-15-no-migration)). The first pull request (F1 to F5 and the docs) is PR #43, merged to `main` as `fa4a186` on 2026-12-05, with the code final at `22843e8`. F6 continues on `fix/increment-15-order-files` for a second pull request.
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
