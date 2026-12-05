@@ -954,7 +954,7 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
                       Storage location
                     </th>
                     <th scope="col" className="border-b border-line px-4 py-2.5 text-xs font-semibold tracking-wide text-muted uppercase">
-                      Saved to
+                      Folder and file name
                     </th>
                     <th scope="col" className="border-b border-line px-4 py-2.5 text-xs font-semibold tracking-wide text-muted uppercase">
                       Last update
@@ -1041,7 +1041,7 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
                         <dd className="min-w-0 break-words text-ink">{renderDestinationCell(row)}</dd>
                       </div>
                       <div className="contents">
-                        <dt className="text-muted">Saved to</dt>
+                        <dt className="text-muted">Folder and file name</dt>
                         <dd className="min-w-0 text-ink">
                           {row.targetPath ? (
                             <code className="block font-mono text-xs break-all whitespace-normal text-body">

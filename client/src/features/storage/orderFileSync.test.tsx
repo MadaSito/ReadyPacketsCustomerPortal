@@ -608,7 +608,7 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
     expect(within(liveTable).queryByRole("button", { name: /copy now:/iu })).toBeNull();
   });
 
-  it("renders plain-language summary, live files table + mobile cards, plain-language reasons without egress/preset/Graph/system-of-record jargon, hidden file IDs, and wrapping monospace Saved to path", async () => {
+  it("renders plain-language summary, live files table + mobile cards, plain-language reasons without egress/preset/Graph/system-of-record jargon, hidden file IDs, and wrapping monospace Folder and file name path", async () => {
     const richLiveItems: OrderLiveFileSyncItem[] = [
       {
         filePublicId: "01JD0000000000000000000061",
@@ -768,7 +768,11 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
 
     const attemptTableRegion = screen.getByRole("region", { name: "Recent copy attempts table" });
     const attemptTable = within(attemptTableRegion).getByRole("table", { name: "Recent copy attempts" });
-    expect(within(attemptTable).getByRole("columnheader", { name: "Saved to" })).toBeInTheDocument();
+    expect(within(attemptTable).getByRole("columnheader", { name: "Folder and file name" })).toBeInTheDocument();
+    expect(within(attemptTable).queryByRole("columnheader", { name: "Saved to" })).toBeNull();
+    const attemptCardList = screen.getByRole("list", { name: "Recent copy attempts" });
+    expect(within(attemptCardList).getAllByText("Folder and file name").length).toBeGreaterThan(0);
+    expect(within(attemptCardList).queryByText("Saved to")).toBeNull();
     const pathCode = within(attemptTable).getByText(
       "customers/ZEUS-GREENE/orders/RP-A1B2-ZEUGRE-ICEQUEEN-001/phase-01-intake/intake-summary-very-long-archived-document-name.pdf",
     );
