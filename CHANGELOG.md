@@ -7,8 +7,8 @@ procedure.
 
 ## Increment 14
 
-Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/session-logs/2026-12-05-session-01.md) and the [contract](docs/engineering/INCREMENT_14_CONTRACT.md), with amendments A1 to A5.
-<!-- DRAFT by platform_engineer. Only the items under "Landed" exist in code; "Planned" items are confirmed as they land. Verification wording is left for the lead. -->
+Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/session-logs/2026-12-05-session-01.md) and the [contract](docs/engineering/INCREMENT_14_CONTRACT.md), with amendments A1 to A6.
+<!-- DRAFT by platform_engineer. Amendments A1 to A6. Only the items under "Landed" exist in code; "Planned" items are confirmed as they land. Verification wording is left for the lead. -->
 
 Landed:
 - **Branding setting** `jobs.mail.branding` (`9fd1e37`): on/off, header style, logo delivery, accent colour (refused below 4.5:1 contrast against white), font, loading Inter, tagline, portal link, support address and a one-line footer note of up to 300 characters. Default on with the brand values. Changes need `mail.manage`. No database migration.
@@ -16,11 +16,12 @@ Landed:
 - **Branded layout** (`fa99049`): header band with the logo (or the wordmark text), white card, accent-coloured buttons and links, footer with the company name, tagline, note, support address, portal link and copyright; a signature block in the plain-text part.
 - **Branded delivery, preview and test** (`72c46c5`): every message is branded at the delivery point and falls back to the plain layout if branding fails (logged as `mail.branding.fallback`); a short-lived inert preview; **send a test to me** with the subject `[TEST] ReadyPackets e-mail branding`.
 - **Audit and SIEM** (`ae39969`): audit centre area **E-mail branding**; branding changes recorded without their values; `mail.branding.test_sent`; fallback and missing-logo warnings in the application log only.
+- **SMTP and Microsoft Graph** (`3a25edc`): both carry the embedded logo as an inline image when **Embedded** is chosen; the connection-test messages on **E-mail delivery** are branded with the saved settings and are sent plain if branding fails. Not verified against a real Microsoft 365 tenant.
+- **Assurance tests** (`8203aeb`, `229ef22`): branded delivery and authenticated preview journeys, and isolation probes for the new procedures.
 - **Mail fonts and logos** (`cdf5eed`, `b908073`, `483bd8e`): the versioned Inter files get long-lived caching and cross-origin access, the two mail logo files cross-origin image use only; nothing else changes. Installation checks confirm the files are packaged, and the web process logs a warning at startup if the mail logo is missing.
 - **Previews behind a proxy** (`78d6fdd`): the Nginx and Caddy examples keep preview IDs out of access logs; [deploy/README.md](deploy/README.md#mail-previews-behind-a-proxy) explains running several web processes.
 
 Planned (in progress on `feat/increment-14`):
-- **Every message branded, end to end.** The SMTP and Microsoft Graph connection tests and the inline embedded logo in both transports (D5), and a check across every template type, the audit copy and `[TEST]` sends (D11). Subjects do not change, and no template has to be edited.
 - **E-mail branding page** (`/admin/email-branding`, `mail.manage`) with a live inert preview and **send a test to me**. Saving needs step-up and is audited.
 - **Template editor preview** shows the branded layout, with no outbound links, remote images or remote fonts.
 - **Not in this increment:** logo upload, per-template opt-out, preheader text, translated layouts.
