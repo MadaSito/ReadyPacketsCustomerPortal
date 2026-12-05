@@ -98,7 +98,7 @@ export function PhaseUploadedFiles({ orderId, stageKey, intent, headingLevel = 5
   </div>;
 }
 
-function PhaseFileItems({ files, label, empty, include, orderId }: {
+export function PhaseFileItems({ files, label, empty, include, orderId }: {
   files: { data?: { pages: Array<{ items: FileRecord[] }> }; isPending: boolean; isError: boolean; hasNextPage: boolean;
     isFetchingNextPage: boolean; fetchNextPage: () => Promise<unknown>; refetch: () => Promise<unknown> };
   label: string; empty: string; include?: (file: FileRecord) => boolean; orderId?: string;
