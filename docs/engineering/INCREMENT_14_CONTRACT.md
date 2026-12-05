@@ -208,38 +208,6 @@ the security reviewer and lead notification. Owners: jobs_engineer (mutation, st
 engagement_engineer (template-preview integration), recovery_ops_engineer (shared client frame),
 http_security_engineer (review).
 
-**A5 (security first pass):**
-
-- **D4 (jobs_engineer):** Brand the normal message and redacted copy independently; each falls back to
-  its own already-sanitised original on failure. If masking fails, drop the redacted copy as before;
-  never substitute unredacted content. Explicitly project retained and captured fields; inline image
-  bytes, receipt variables and PDF never enter the redacted copy, retention or capture. The A1 capture
-  HTML remains in the existing encrypted development-profile envelope with role and TTL guards: no
-  new raw-HTML route, DOM mount or `srcdoc`. Preview is a POST mutation so candidate footer/support
-  values never enter a URL. Require live `mail.manage` on the mutation and GET route. SendTest goes
-  only to the caller's own verified address with live step-up and rate limiting.
-- **D5 (integrations_engineer):** Use a fixed generated CID, filename and MIME type and exactly one
-  bounded PNG Buffer. Bind the inline part to the renderer's embedded mode: no CID without a part and
-  no part without a CID. Keep Nodemailer's `disableFileAccess` and `disableUrlAccess`. Apply Graph's
-  final serialised size cap (in `service.ts`) to inline-only messages and test sends, too. Resolve a
-  missing optional logo before the wire without changing unknown-outcome/no-retry behaviour.
-- **D3 (ui_foundation_engineer):** Parse and validate the canonical origin using URL (HTTPS, bare
-  origin); on a non-HTTPS development origin, emit no remote assets (wordmark text, no `@font-face`)
-  without failing delivery. Derive URLs from shared brand constants, encode fixed CSS URLs, and
-  escape title, attributes and footer independently. Render the support address as a simple mailto
-  without header parameters. Use an explicit `delivery | preview` mode; preview remains inert even
-  if the logo is missing, none is selected, or branding is off. Test strict re-parsing of the
-  serialised `rel` attributes, including the receipt link.
-- **D9 (audit_engineer):** Keep `value_changed` for object settings. Do not add before/after footer
-  text or support addresses to audit or SIEM. This supersedes D9's before/after values wording.
-  Changed field names without values are acceptable if cheap.
-- **D12 (platform_engineer):** Linked logo and remote-font URLs are shared by all recipients and
-  have no message or recipient identifier. Mail apps that request them can still disclose IP and
-  app details. To avoid those requests, choose embedded or no logo and turn remote fonts off.
-  Do not describe the requests as anonymous or say that tracking is impossible.
-- **D8 (portable_ops_engineer):** Asset requests are not recorded as message opens. Negative tests
-  must verify that the CORS and CORP grants only apply to the exact intended files.
-
 **A5 (accepted from the security first pass):**
 
 - D4 (jobs_engineer): brand the normal message and the redacted copy independently; each falls back to
