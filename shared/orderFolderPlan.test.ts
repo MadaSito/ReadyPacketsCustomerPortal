@@ -301,5 +301,3 @@ describe("file copy destination resolution from folder plan (increment 15, R1/R2
     expect(resolveRouteAFileCopyPath(source, { stageKey: "intake", statusKey: "new", slotTemplate: "escape/../private", kind: "documents" }, orderValues)).toBeNull();
   });
 });
-
-

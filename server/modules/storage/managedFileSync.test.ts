@@ -1123,5 +1123,161 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect((await h.jobs.runAll(copyJob)).every((r) => r.outcome === "completed")).toBe(true);
     expect(graph.findByPath(graph.libraryDrive, [...frozenFolder, `AutomationBackfill - intakeDelivery - ${skippedAuto}.pdf`])).toMatchObject({ folder: false });
   });
-});
 
+  it("binds resync backfill previews to exact ready intents, target digests, destination generation, and the 100-item cap (HIGH-1, MEDIUM)", async () => {
+    const readyDest = await approve("phase_files");
+    const secondDrive = graph.addDrive("Secondary library", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/Secondary");
+    const unreadyDest = await approve("phase_files", secondDrive.id);
+    // Disable second destination after approval so only `originals -> readyDest` is ready.
+    const latestUnready = await storage.connections.get(admin, { publicId: unreadyDest.publicId });
+    await storage.connections.update(admin, { publicId: unreadyDest.publicId, expectedVersion: latestUnready.version, enabled: false });
+
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{
+        key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS,
+        fileSync: { originals: readyDest.publicId, conversionStaging: null, intakeDelivery: unreadyDest.publicId },
+      }],
+    });
+    let docFolder = "{phase_key}/Docs";
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync() {
+          return {
+            key: "intake",
+            folders: { documents: docFolder, audio: DEFAULT_STAGE_FOLDERS.audio },
+            fileSync: { originals: readyDest.publicId, conversionStaging: null, intakeDelivery: unreadyDest.publicId },
+          };
+        },
+      },
+    });
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => [...files.values()].map((f) => ({
+        filePublicId: f.filePublicId, displayName: f.displayName, contentType: f.contentType,
+        statusKey: f.statusKey, slotKey: f.slotKey, stageKey: f.stageKey, conversionState: f.conversionState,
+        sourceAvailable: true, createdAt: f.createdAt,
+      })),
+    });
+
+    const f1 = await addSourceFile({ displayName: "BoundTarget.pdf", stageKey: null, statusKey: "payment_received" });
+    const scope = { scope: "order", orderPublicId: orderId } as const;
+
+    // Preview sees only the 1 ready intent (`originals`), never the disabled `intakeDelivery` target.
+    const p1 = await storage.fileSync.previewResync(admin, scope);
+    expect(p1).toMatchObject({ count: 1, more: false, inspectOnly: 0 });
+
+    // Changing the resolved phase folder path under the same IDs invalidates the preview token.
+    docFolder = "{phase_key}/RenamedDocs";
+    await expect(storage.fileSync.resync(admin, { scope, previewToken: p1.previewToken }, "resync-path-changed"))
+      .rejects.toMatchObject({ reasonCode: "STORAGE_RESYNC_PREVIEW_STALE" });
+
+    // Rotating destination credentials / generation under the same publicId invalidates a fresh preview token.
+    const p2 = await storage.fileSync.previewResync(admin, scope);
+    const currentReady = await storage.connections.get(admin, { publicId: readyDest.publicId });
+    const rotated = await storage.connections.update(admin, {
+      publicId: readyDest.publicId, expectedVersion: currentReady.version, credentials: { clientSecret: graph.validSecret },
+    });
+    const tested = await storage.connections.test(admin, { publicId: readyDest.publicId, expectedVersion: rotated.version });
+    const reenabled = await storage.connections.update(admin, { publicId: readyDest.publicId, expectedVersion: tested.version, enabled: true });
+    await storage.fileSync.testTarget(admin, { publicId: readyDest.publicId, expectedVersion: reenabled.version }, "retest-ready");
+    await storage.fileSync.setTarget(admin, {
+      publicId: readyDest.publicId, expectedVersion: reenabled.version, mode: "phase_files", confirm: true,
+    }, "reapprove-ready");
+    await expect(storage.fileSync.resync(admin, { scope, previewToken: p2.previewToken }, "resync-gen-changed"))
+      .rejects.toMatchObject({ reasonCode: "STORAGE_RESYNC_PREVIEW_STALE" });
+
+    // Re-preview after reconfiguration stages ONLY `originals` on `readyDest` (never `unreadyDest`).
+    const p3 = await storage.fileSync.previewResync(admin, scope);
+    expect(await storage.fileSync.resync(admin, { scope, previewToken: p3.previewToken }, "resync-exact")).toEqual({ queued: 1 });
+    const stagedRows = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, f1));
+    expect(stagedRows.map((r) => [r.connectionPublicId, r.role])).toEqual([[readyDest.publicId, "originals"]]);
+    await h.jobs.runAll(copyJob);
+
+    // Cap test: 55 files x 2 ready roles = 110 missing intents -> preview & resync strictly cap at 100 (`more: true`).
+    const reenabledSecond = await storage.connections.get(admin, { publicId: unreadyDest.publicId });
+    await storage.connections.update(admin, { publicId: unreadyDest.publicId, expectedVersion: reenabledSecond.version, enabled: true });
+    for (let i = 0; i < 55; i++) {
+      await addSourceFile({ displayName: `Batch-${i}.pdf`, stageKey: null, statusKey: "payment_received" });
+    }
+    const cappedPreview = await storage.fileSync.previewResync(admin, scope);
+    expect(cappedPreview).toMatchObject({ count: 100, more: true });
+    expect(await storage.fileSync.resync(admin, { scope, previewToken: cappedPreview.previewToken }, "resync-cap"))
+      .toEqual({ queued: 100 });
+  });
+
+  it("enforces currentVersion and customer_visible for automation-origin Route B copies at stage, worker, and retry (HIGH-2)", async () => {
+    const dest = await approve("phase_files");
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{
+        key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS,
+        fileSync: { originals: dest.publicId, conversionStaging: null, intakeDelivery: null },
+      }],
+    });
+    plan = { key: "intake", folders: DEFAULT_STAGE_FOLDERS, fileSync: { originals: dest.publicId, conversionStaging: null, intakeDelivery: null } };
+
+    const supersededAtStage = await addSourceFile({ displayName: "OldVersion.pdf", currentVersion: false, visibility: "customer_visible" });
+    const staffOnlyAtStage = await addSourceFile({ displayName: "InternalNote.pdf", currentVersion: true, visibility: "staff_only" });
+    const liveAtStage = await addSourceFile({ displayName: "CurrentPacket.pdf", currentVersion: true, visibility: "customer_visible" });
+    Object.assign(h.services.files, {
+      listOrderFileCopyCandidates: async () => [supersededAtStage, staffOnlyAtStage, liveAtStage],
+    });
+
+    // Stage time: only `liveAtStage` is staged by automation; superseded and staff_only files are refused.
+    expect(await storage.stageOrderFilesForAutomation({
+      orderPublicId: orderId, signal: new AbortController().signal, assertStillOwned: async () => {}, correlationId: `automation:${ulid()}`,
+    })).toEqual({ queued: 1 });
+    expect((await testDb.db.select().from(storageManagedFileCopies)).map((r) => r.sourcePublicId)).toEqual([liveAtStage]);
+
+    // First attempt throttled (429), then the file is superseded (`currentVersion = false`) before retry/resync.
+    let throttle = true;
+    graph.intercept(({ kind, method }) => throttle && kind === "upload" && method === "PUT"
+      ? { status: 429, headers: { "retry-after": "60" }, body: null } : undefined);
+    await h.jobs.runAll(copyJob);
+    throttle = false;
+    files.get(liveAtStage)!.currentVersion = false;
+
+    // Worker blocks the superseded automation-origin file without uploading any bytes.
+    await h.jobs.runAll(copyJob);
+    const [blocked] = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, liveAtStage));
+    expect(blocked).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+
+    // Even a file-scoped operator resync with a non-automation correlationId preserves automation-origin currentVersion semantics.
+    const fileScope = { scope: "file", orderPublicId: orderId, filePublicId: liveAtStage } as const;
+    const retryPreview = await storage.fileSync.previewResync(admin, fileScope);
+    expect(retryPreview.count).toBe(1);
+    await storage.fileSync.resync(admin, { scope: fileScope, previewToken: retryPreview.previewToken }, "operator-resync-correlation");
+    await h.jobs.runAll(copyJob);
+    const [stillBlocked] = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, liveAtStage));
+    expect(stillBlocked).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+
+    // Also verify visibility-change and trashed/unavailable source mid-flight (`beforeWrite`) block wire upload.
+    const hiddenMidFlight = await addSourceFile({ displayName: "HiddenMidFlight.pdf", currentVersion: true, visibility: "customer_visible" });
+    const trashedMidFlight = await addSourceFile({ displayName: "TrashedMidFlight.pdf", currentVersion: true, visibility: "customer_visible" });
+    Object.assign(h.services.files, {
+      listOrderFileCopyCandidates: async () => [hiddenMidFlight, trashedMidFlight],
+    });
+    expect(await storage.stageOrderFilesForAutomation({
+      orderPublicId: orderId, signal: new AbortController().signal, assertStillOwned: async () => {}, correlationId: `automation:${ulid()}`,
+    })).toEqual({ queued: 2 });
+    files.get(hiddenMidFlight)!.visibility = "staff_only";
+    files.delete(trashedMidFlight);
+    Object.assign(h.services.files, {
+      getOrderFileCopySource: async (id: string) => {
+        const found = files.get(id);
+        if (!found) {
+          const { notFound } = await import("../../core/errors.js");
+          throw notFound("STORAGE_COPY_SOURCE_INACTIVE");
+        }
+        return found;
+      },
+    });
+    await h.jobs.runAll(copyJob);
+    const midRows = await testDb.db.select().from(storageManagedFileCopies);
+    expect(midRows.find((r) => r.sourcePublicId === hiddenMidFlight)).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect(midRows.find((r) => r.sourcePublicId === trashedMidFlight)).toMatchObject({ state: "blocked", reasonCode: "STORAGE_COPY_SOURCE_INACTIVE" });
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+  });
+});
