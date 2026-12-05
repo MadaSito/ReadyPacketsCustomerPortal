@@ -2,6 +2,7 @@
  * Typed tRPC bridge for `client/src/features/mail/**` (Package E).
  * Keeps `tc.sh` clean both before and after partner modules land their router additions.
  */
+import type { MailBranding } from "@shared/mailBranding";
 import type { UseMutationOptions, UseQueryOptions } from "@tanstack/react-query";
 import { useTRPC, useTRPCClient } from "@/lib/trpc";
 import type {
@@ -9,6 +10,9 @@ import type {
   GraphConnectionTestResult,
   GraphMailConfigView,
   GraphMailUpdateInput,
+  MailBrandingPreviewResult,
+  MailBrandingSample,
+  MailBrandingSendTestResult,
   MailTransportTestResult,
   PlatformSettingRow,
   SmtpConfigView,
@@ -48,6 +52,8 @@ export interface MailDirectClient {
   sendGraphTest(input: Record<string, never>): Promise<MailTransportTestResult>;
   requestAuditCopyVerification(): Promise<{ queued: boolean }>;
   confirmAuditCopyVerification(input: { code: string }): Promise<{ verified: boolean }>;
+  previewBranding(input: { branding: MailBranding; sample: MailBrandingSample }): Promise<MailBrandingPreviewResult>;
+  sendBrandingTest(input: { sample: MailBrandingSample }): Promise<MailBrandingSendTestResult>;
 }
 
 export function useMailTRPC(): MailTRPCProxy {
@@ -126,6 +132,14 @@ export function useMailClient(): MailDirectClient {
     };
     jobs: {
       mail: {
+        branding: {
+          preview: {
+            mutate(input: { branding: MailBranding; sample: MailBrandingSample }): Promise<MailBrandingPreviewResult>;
+          };
+          sendTest: {
+            mutate(input: { sample: MailBrandingSample }): Promise<MailBrandingSendTestResult>;
+          };
+        };
         auditCopy: {
           requestVerification: { mutate(): Promise<{ queued: boolean }> };
           confirmVerification: { mutate(input: { code: string }): Promise<{ verified: boolean }> };
@@ -143,5 +157,7 @@ export function useMailClient(): MailDirectClient {
     sendGraphTest: (input) => client.integrations.admin.graph.sendTest.mutate(input),
     requestAuditCopyVerification: () => client.jobs.mail.auditCopy.requestVerification.mutate(),
     confirmAuditCopyVerification: (input) => client.jobs.mail.auditCopy.confirmVerification.mutate(input),
+    previewBranding: (input) => client.jobs.mail.branding.preview.mutate(input),
+    sendBrandingTest: (input) => client.jobs.mail.branding.sendTest.mutate(input),
   };
 }
