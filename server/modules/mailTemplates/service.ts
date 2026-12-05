@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
+import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, OutboundMail, SessionPrincipal, Tx } from "../../core/types.js";
 import { loadMailPreviewLogo, readDeliveryMailBranding } from "../jobs/mailBranding.js";
 import type { MailTemplateStore, PublishedMailTemplate } from "../jobs/mailPorts.js";
@@ -1218,8 +1219,13 @@ export function createMailTemplatesService(deps: ModuleDeps) {
         ? wrapDeliveryHtmlDocument(inertBody)
         : inertPlainTextToDeliveryHtml(rendered.text);
 
-      const templateLabel = input.templateKey ?? "mail_templates.preview";
-      const branding = await readDeliveryMailBranding(deps, { template: templateLabel });
+      const templateLabel = "mail_templates.preview";
+      const requestCtx = getRequestContext();
+      const correlationId = requestCtx?.correlationId ?? requestCtx?.requestId;
+      const branding = await readDeliveryMailBranding(deps, {
+        correlationId,
+        template: templateLabel,
+      });
       let frameDocumentHtml = bareDocumentHtml;
       let previewText = rendered.text;
       let brandingEnabled = false;
@@ -1241,6 +1247,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
           brandingEnabled = true;
         } catch (error) {
           deps.logger.warn("mail.branding.fallback", {
+            correlationId,
             template: templateLabel,
             reasonCode:
               error instanceof MailBrandingRenderError

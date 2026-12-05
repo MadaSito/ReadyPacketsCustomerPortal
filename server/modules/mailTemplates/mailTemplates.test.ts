@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAIL_BRANDING_DEFAULT } from "../../../shared/mailBranding.js";
-import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
+import { createTestDeps, fakePrincipal, withTestRequest, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
 import { getRequestContext } from "../../core/requestContext.js";
@@ -658,13 +658,18 @@ describe("mailTemplates module (Package D)", () => {
       return originalGet(key, parse, fallback);
     };
     try {
-      const invalidPreview = await mod.preview(adminPrincipal, {
-        format: "html",
-        subject: "Fallback canary subject 90210",
-        bodyHtml: '<p><a href="https://portal.readypackets.test/orders">View order</a></p>',
-        deriveTextFromHtml: true,
-        declaredVars: [],
-      });
+      const invalidPreview = await withTestRequest(
+        () =>
+          mod.preview(adminPrincipal, {
+            templateKey: "custom.unverified_caller_key",
+            format: "html",
+            subject: "Fallback canary subject 90210",
+            bodyHtml: '<p><a href="https://portal.readypackets.test/orders">View order</a></p>',
+            deriveTextFromHtml: true,
+            declaredVars: [],
+          }),
+        adminPrincipal,
+      );
       expect(invalidPreview.brandingEnabled).toBe(false);
       const invalidHtml = readMailPreview(
         { userId: adminUserId, sessionId: adminPrincipal.sessionId, now },
@@ -677,25 +682,35 @@ describe("mailTemplates module (Package D)", () => {
       h.deps.settings.get = originalGet;
     }
 
-    const warnJson = JSON.stringify(warnSpy.mock.calls.filter(([msg]) => msg === "mail.branding.fallback"));
+    const fallbackCalls = warnSpy.mock.calls.filter(([msg]) => msg === "mail.branding.fallback");
+    const warnJson = JSON.stringify(fallbackCalls);
     expect(warnJson).toContain("MAIL_BRANDING_SETTING_INVALID");
+    expect(warnJson).toContain("mail_templates.preview");
+    expect(warnJson).not.toContain("custom.unverified_caller_key");
     expect(warnJson).not.toContain("90210");
+    expect(typeof (fallbackCalls[0]?.[1] as { correlationId?: unknown } | undefined)?.correlationId).toBe("string");
 
     // Valid setting whose branded text signature exceeds MAX_TEXT_BODY_LENGTH fails open via MailBrandingRenderError
     await h.deps.settings.set(MAIL_BRANDING.key, MAIL_BRANDING_DEFAULT);
     const nearLimitBody = `CanaryNearLimit7788 ${"x".repeat(65_500)}`;
-    const tooLargeBranded = await mod.preview(adminPrincipal, {
-      format: "text",
-      subject: "Near-limit text preview",
-      bodyText: nearLimitBody,
-      declaredVars: [],
-    });
+    const tooLargeBranded = await withTestRequest(
+      () =>
+        mod.preview(adminPrincipal, {
+          templateKey: "custom.unverified_caller_key",
+          format: "text",
+          subject: "Near-limit text preview",
+          bodyText: nearLimitBody,
+          declaredVars: [],
+        }),
+      adminPrincipal,
+    );
     expect(tooLargeBranded.brandingEnabled).toBe(false);
     expect(
       readMailPreview({ userId: adminUserId, sessionId: adminPrincipal.sessionId, now }, tooLargeBranded.previewId),
     ).not.toBeNull();
     const allFallbacks = JSON.stringify(warnSpy.mock.calls.filter(([msg]) => msg === "mail.branding.fallback"));
     expect(allFallbacks).toContain("MAIL_BRANDING_TOO_LARGE");
+    expect(allFallbacks).not.toContain("custom.unverified_caller_key");
     expect(allFallbacks).not.toContain("CanaryNearLimit7788");
     warnSpy.mockRestore();
   });
