@@ -75,12 +75,13 @@ export function examplePdf(extra = ""): Buffer {
   return tag(`${document}xref\n0 2\n0000000000 65535 f\n0000000009 00000 n\ntrailer\n<< /Root 1 0 R /Size 2 >>\nstartxref\n${document.length}\n%%EOF\n`);
 }
 
-export function exampleDocx(text = "Synthetic text", extraEntry?: string): Buffer {
+export function exampleDocx(text = "Synthetic text", extraEntry?: string, options: { comment?: string; extraEntries?: string[] } = {}): Buffer {
   const entries = [
     ["[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"],
     ["_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"],
     ["word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`],
     ...(extraEntry ? [[extraEntry, "synthetic"]] : []),
+    ...(options.extraEntries ?? []).map((name) => [name, "synthetic"]),
   ] as const;
   const local: Buffer[] = [];
   const directory: Buffer[] = [];
@@ -117,5 +118,7 @@ export function exampleDocx(text = "Synthetic text", extraEntry?: string): Buffe
   end.writeUInt16LE(entries.length, 10);
   end.writeUInt32LE(centralDirectory.length, 12);
   end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...local, centralDirectory, end]);
+  const comment = Buffer.from(options.comment ?? "", "ascii");
+  end.writeUInt16LE(comment.length, 20);
+  return Buffer.concat([...local, centralDirectory, end, comment]);
 }

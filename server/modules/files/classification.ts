@@ -368,11 +368,23 @@ async function framedAudio(reader: FileReader, size: number, extension: "aac" | 
   return frames > 0 && offset === size;
 }
 
+/** Assemble a bounded ZIP metadata window without exceeding LocalObjectStorage.inspect's range cap. */
+async function zipMetadata(read: FileReader, offset: number, length: number): Promise<Buffer> {
+  const maxRange = 32_768;
+  if (length <= maxRange) return read(offset, length);
+  const result = Buffer.alloc(length);
+  for (let cursor = 0; cursor < length; cursor += maxRange) {
+    const chunk = await read(offset + cursor, Math.min(maxRange, length - cursor));
+    chunk.copy(result, cursor);
+  }
+  return result;
+}
+
 /** Bounded, non-inflating ZIP envelope check; Word conversion stays in the browser. */
 async function docx(read: FileReader, size: number): Promise<boolean> {
   if (size > 10 * 1024 * 1024 || size < 22) return false;
   const tailOffset = Math.max(0, size - 65_557);
-  const tail = await read(tailOffset, size - tailOffset);
+  const tail = await zipMetadata(read, tailOffset, size - tailOffset);
   let end = tail.length - 22;
   while (end >= 0 && (tail.readUInt32LE(end) !== 0x06054b50 || tail.readUInt16LE(end + 20) !== tail.length - end - 22)) end--;
   if (end < 0 || tail.readUInt16LE(end + 4) || tail.readUInt16LE(end + 6)) return false;
@@ -381,7 +393,7 @@ async function docx(read: FileReader, size: number): Promise<boolean> {
   const directoryStart = tail.readUInt32LE(end + 16);
   if (tail.readUInt16LE(end + 8) !== count || !count || count > 2048 || directorySize > 1024 * 1024 ||
       directoryStart + directorySize !== tailOffset + end) return false;
-  const directory = await read(directoryStart, directorySize);
+  const directory = await zipMetadata(read, directoryStart, directorySize);
   const names = new Set<string>();
   const spans: { from: number; to: number }[] = [];
   let pos = 0;

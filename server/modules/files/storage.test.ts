@@ -6,6 +6,8 @@ import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { silentLogger } from "../../../tests/helpers/fakes.js";
+import { classifyFile, docxMime } from "./classification.js";
+import { exampleDocx } from "./fixtures.test-support.js";
 import { createObjectStorage, type LocalObjectStorage } from "./storage.js";
 
 let root: string;
@@ -18,6 +20,26 @@ beforeEach(async () => {
   storage = createObjectStorage({ config: { storageDir }, logger: silentLogger });
 });
 afterEach(() => rm(root, { recursive: true, force: true }));
+
+it.each([
+  ["213 KiB document", () => exampleDocx("a".repeat(213 * 1024 - exampleDocx("").length))],
+  ["EOCD with a comment", () => exampleDocx("a".repeat(40 * 1024), undefined, { comment: "synthetic comment" })],
+  ["full 65,557-byte tail", () => exampleDocx(undefined, undefined, { comment: "a".repeat(65_535) })],
+  ["central directory over 32 KiB", () => exampleDocx(undefined, undefined, {
+    extraEntries: Array.from({ length: 150 }, (_, i) => `synthetic/${"a".repeat(220)}-${i}.xml`),
+  })],
+] as const)("classifies a valid DOCX through capped storage: %s", async (label, fixture) => {
+  const data = fixture();
+  const eocd = data.lastIndexOf(Buffer.from("504b0506", "hex"));
+  if (label === "213 KiB document") expect(data.length).toBe(213 * 1024);
+  if (label === "EOCD with a comment") expect(data.readUInt16LE(eocd + 20)).toBeGreaterThan(0);
+  if (label === "full 65,557-byte tail") expect(data.length - eocd).toBe(65_557);
+  if (label === "central directory over 32 KiB") expect(data.readUInt32LE(eocd + 12)).toBeGreaterThan(32_768);
+  const key = storage.newKey("staging");
+  await storage.put(key, data);
+  await expect(storage.inspect(key, (read) => read(0, 32_769))).rejects.toMatchObject({ reasonCode: "INVALID_FILE_RANGE" });
+  await expect(storage.inspect(key, classifyFile)).resolves.toEqual({ extension: "docx", mime: docxMime });
+});
 
 it("writes restrictively, hashes, atomically moves, ranges, and deletes private bytes", async () => {
   const staging = storage.newKey("staging");
