@@ -382,6 +382,31 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 14: company-branded e-mail
+
+Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-session-01.md), [contract](../engineering/INCREMENT_14_CONTRACT.md)). No migration expected. Work is on `feat/increment-14`.
+
+| Decision | What | Owner | State |
+| --- | --- | --- | --- |
+| D1 | One branded layout at the single delivery point | lead | contract `b575867` |
+| D2 | Setting `jobs.mail.branding` (`shared/mailBranding.ts`) | jobs_engineer | landed (`9fd1e37`); verification pending the lead |
+| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | in progress |
+| D4 | Engine integration, fail open; preview and send-test procedures | jobs_engineer | inline image port and capture contract landed (`897e4e3`); engine, preview and send-test in progress |
+| D5 | SMTP and Graph inline logo; branded connection tests | integrations_engineer | in progress |
+| D6 | Admin page **E-mail branding**; template editor helper text | recovery_ops_engineer | in progress |
+| D7 | Template centre preview in the branded layout | engagement_engineer | in progress |
+| D8 | Font and brand image caching and CORS; logo startup check | portable_ops_engineer | in progress |
+| D9 | Audit, logging, SIEM catalogue | audit_engineer | in progress |
+| D10 | Security review | http_security_engineer | in progress |
+| D11 | Assurance tests | assurance_engineer | in progress |
+| D12 | Docs: ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, go-live rows `EML-*`, session log | platform_engineer | drafted from the contract |
+
+Contract amended: A1 (development capture keeps the HTML in the same encrypted envelope), A2 (only the versioned Inter files get CORS and CORP; the two mail logos get CORP only), A3 (exact delivery-envelope unwrap; the sanitizer is not relaxed), A4 (dedicated inert preview response with its own CSP, short-lived and bound to the session) and A5 (security first pass: independent branding and fallback for the redacted copy, preview as a POST, fixed inline image, origin checks, no footer text or support address in audit or SIEM).
+
+Verification: PENDING-LEAD.
+
+Follow-ups: custom logo upload; per-template opt-out; preheader text; localisation of the shell.
+
 ## Increment 13: default order folders
 
 Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-session-03.md), [contract](../engineering/INCREMENT_13_CONTRACT.md)). Migration `0013_increment_13`, additive only; 14 migrations applied after the upgrade. Nothing changes on upgrade. Work is on `feat/increment-13`.

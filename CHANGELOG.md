@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 14
+
+Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/session-logs/2026-12-05-session-01.md) and the [contract](docs/engineering/INCREMENT_14_CONTRACT.md), with amendments A1 to A5.
+<!-- DRAFT by platform_engineer. Only the items under "Landed" exist in code; "Planned" items are confirmed as they land. Verification wording is left for the lead. -->
+
+Landed:
+- **Branding setting** `jobs.mail.branding` (`9fd1e37`): on/off, header style, logo delivery, accent colour (refused below 4.5:1 contrast against white), font, loading Inter, tagline, portal link, support address and a one-line footer note of up to 300 characters. Default on with the brand values. Changes need `mail.manage`. No database migration.
+- **Inline image port and development capture contract** for the mail engine (`897e4e3`).
+
+Planned (in progress on `feat/increment-14`):
+- **Company-branded e-mail.** Every message the portal sends uses one branded layout: a header band with the ReadyPackets logo, a body card, styled buttons and a footer. It applies to built-in, overridden and custom templates, automation e-mails, receipts, policy notices, `[TEST]` sends, the audit copy and the SMTP and Microsoft Graph connection tests. Subjects do not change, and no template has to be edited. Branded by default after the upgrade.
+- **E-mail branding page** (`/admin/email-branding`, `mail.manage`) with a live inert preview and **send a test to me**. Saving needs step-up and is audited.
+- **Plain-text part** gains a short signature block.
+- **Never blocks mail.** If branding fails, the message is sent unbranded, as before, and a warning `mail.branding.fallback` is logged with a fixed reason code and no content.
+- **Template editor preview** shows the branded layout, with no outbound links, remote images or remote fonts.
+- **Mail fonts and logos.** The versioned Inter files and the two mail logo files are served with long-lived caching and the cross-origin headers mail apps need; nothing else on the portal changes.
+- **Not in this increment:** logo upload, per-template opt-out, preheader text, translated layouts.
+
 ## Increment 13
 
 Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/session-logs/2026-12-04-session-03.md) and the [contract](docs/engineering/INCREMENT_13_CONTRACT.md), with amendments A1 (storage rulings), A2 (security design review) and A3 (clarifications).
