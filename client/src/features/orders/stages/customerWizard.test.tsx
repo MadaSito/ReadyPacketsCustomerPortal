@@ -1,9 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as trpcModule from "@/lib/trpc";
 import { renderUi } from "@/ui/testing";
 import { CustomerPhaseWizard, hasFileActions } from "./CustomerPhaseWizard";
+import { useAddedAnnouncement } from "./OrderUploads";
 import type { WizardStage, WizardWorkspace } from "./wizardModel";
 
 /* ---- tRPC mock: every procedure path resolves through `handlers[path]` ---- */
@@ -267,6 +268,20 @@ describe("CustomerPhaseWizard", () => {
     expect(within(summary).getByText("Optional, not done")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Upload documents: files" })).toBeNull();
     expect(within(summary).queryByText("Team checklist.pdf")).toBeNull();
+  });
+
+  it("inc 15: files that arrive with a later page of the order list are not announced; a new upload is", () => {
+    const a = { publicId: "f1", displayName: "Ice Queen brief.pdf" };
+    const b = { publicId: "f2", displayName: "Stage One Notes.pdf" };
+    const c = { publicId: "f3", displayName: "Zeus Greene recording.mp3" };
+    const hook = renderHook(({ files, pages }) => useAddedAnnouncement(files, pages), { initialProps: { files: [a], pages: 1 } });
+    expect(hook.result.current).toBe("");
+    // Page 2 is read (orders with more than 100 files): its files are not new uploads.
+    hook.rerender({ files: [a, b], pages: 2 });
+    expect(hook.result.current).toBe("");
+    // An upload finishes and the same pages are read again: announced.
+    hook.rerender({ files: [a, b, c], pages: 2 });
+    expect(hook.result.current).toBe("Zeus Greene recording.mp3 was added to your files.");
   });
 
   it("inc 15: a staff deliverable shows Your files (and the Files tab link) even when the customer uploaded nothing", async () => {

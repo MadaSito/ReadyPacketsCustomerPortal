@@ -201,14 +201,14 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
         return (
           <div className="flex min-w-0 flex-col gap-4">
             {docSlots.length ? docSlots.map((s) => uploadPanel("document", s)) : uploadPanel("document", undefined)}
-            <StepUploadedFiles orderId={orderId} files={docFiles} label={UPLOADED_LABEL.documents} />
+            <StepUploadedFiles orderId={orderId} files={docFiles} pageCount={files.data?.pages.length ?? 0} label={UPLOADED_LABEL.documents} />
           </div>
         );
       case "audio":
         return (
           <div className="flex min-w-0 flex-col gap-4">
             {audioSlots.length ? audioSlots.map((s) => uploadPanel("audio", s)) : uploadPanel("audio", undefined)}
-            <StepUploadedFiles orderId={orderId} files={audioFiles} label={UPLOADED_LABEL.audio} />
+            <StepUploadedFiles orderId={orderId} files={audioFiles} pageCount={files.data?.pages.length ?? 0} label={UPLOADED_LABEL.audio} />
           </div>
         );
       case "review":

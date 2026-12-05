@@ -9,7 +9,7 @@
  * where it is (the upload form is not re-mounted); file names wrap at 320 px.
  */
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
 import { Link } from "wouter";
@@ -88,27 +88,36 @@ const staticList = (items: OrderFile[]) => ({
   fetchNextPage: () => Promise.resolve(), refetch: () => Promise.resolve(),
 });
 
-/** Politely announces a file that appeared in a list after the first render (an upload or recording finished). */
-function useAddedAnnouncement(files: readonly OrderFile[]): string {
+/**
+ * Politely announces a file that appeared in a list after the first render (an upload or recording finished).
+ * Files that only arrive because another page of the order list was read (`pageCount` changed) are not announced.
+ */
+export function useAddedAnnouncement(files: readonly Pick<OrderFile, "publicId" | "displayName">[], pageCount: number): string {
   const seen = useRef<Set<string> | null>(null);
+  const pagesSeen = useRef(pageCount);
   const [message, setMessage] = useState("");
   useEffect(() => {
     const ids = new Set(files.map((f) => f.publicId));
     const before = seen.current;
+    const morePages = pagesSeen.current !== pageCount;
     seen.current = ids;
-    if (!before) return;
+    pagesSeen.current = pageCount;
+    if (!before || morePages) return;
     const added = files.filter((f) => !before.has(f.publicId));
     if (!added.length) return;
     setMessage(added.length === 1 ? `${added[0]!.displayName} was added to your files.` : `${added.length} files were added to your files.`);
-  }, [files]);
+  }, [files, pageCount]);
   return message;
 }
 
 /** The files the customer uploaded for one step (this status), with Download / Listen, under the upload form. */
-export function StepUploadedFiles({ orderId, files, label, headingLevel = 5 }: {
-  orderId: string; files: OrderFile[]; label: string; headingLevel?: 4 | 5 | 6;
+export function StepUploadedFiles({ orderId, files, pageCount, label, headingLevel = 5 }: {
+  orderId: string; files: OrderFile[];
+  /** Pages of the order list read so far; files arriving with a new page are not announced as new uploads. */
+  pageCount: number;
+  label: string; headingLevel?: 4 | 5 | 6;
 }) {
-  const announcement = useAddedAnnouncement(files);
+  const announcement = useAddedAnnouncement(files, pageCount);
   const Heading = `h${headingLevel}` as const;
   return (
     <div className="grid min-w-0 gap-2" data-step-uploads="">
@@ -135,6 +144,7 @@ export function UploadedNames({ names, label }: { names: readonly string[]; labe
  * deliverables). Read-only; the Files tab has every order file.
  */
 export function OrderYourFiles({ orderId, headingLevel = 3 }: { orderId: string; headingLevel?: 2 | 3 | 4 }) {
+  const headingId = useId();
   const files = useOrderFiles(orderId);
   const items = (files.data?.pages ?? []).flatMap((p) => p.items as OrderFile[]);
   const phases = files.data?.pages[0]?.phases ?? [];
@@ -145,10 +155,10 @@ export function OrderYourFiles({ orderId, headingLevel = 3 }: { orderId: string;
   const Heading = `h${headingLevel}` as const;
   const Sub = `h${Math.min(6, headingLevel + 1)}` as "h3" | "h4" | "h5";
   return (
-    <section aria-label="Your files" className="mb-6 min-w-0" data-your-files="">
+    <section aria-labelledby={headingId} className="mb-6 min-w-0" data-your-files="">
       <Card>
         <div className="p-4 sm:p-6">
-        <Heading className="mb-1 text-base font-semibold text-ink">Your files</Heading>
+        <Heading id={headingId} className="mb-1 text-base font-semibold text-ink">Your files</Heading>
         <p className="mb-4 text-sm text-body">Documents and recordings you sent for this order, and files from our team. They stay here as your order moves on.</p>
         <div className="grid min-w-0 gap-4">
           {groups.map((g) => {
