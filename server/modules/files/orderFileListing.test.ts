@@ -12,6 +12,9 @@ import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { setHttpState } from "../../http/requestState.js";
+import { createAuditEmitter } from "../audit/emitter.js";
+import { auditEvents } from "../audit/schema.js";
+import { users } from "../identity/schema.js";
 import { createOrdersModule } from "../orders/index.js";
 import { orders, orderWorkflows, orderWorkflowVersions } from "../orders/schema.js";
 import { STANDARD_V3_DEFINITION } from "../orders/stageModel.js";
@@ -31,10 +34,11 @@ let customer: SessionPrincipal;
 let staff: SessionPrincipal;
 
 beforeAll(async () => {
-  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets } });
+  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets, auditEvents } });
   root = await mkdtemp(join(tmpdir(), "rp-order-file-list-"));
   h = createTestDeps({ db: db.db, config: { storageDir: root } });
   h.deps.storage = createObjectStorage(h.deps);
+  h.deps.audit = createAuditEmitter(h.deps);
   Object.assign(h.services, { identity: fakeIdentity(h, db.db), orders: createOrdersModule(h.deps), files: createFilesModule(h.deps) });
   customer = (await insertUser(h, db.db)).principal;
   staff = (await insertUser(h, db.db, { role: "staff" })).principal;
@@ -106,9 +110,9 @@ it.each([false, true])("publishes uploads to the order library for both roles (e
       expect(refused.body).toEqual({ reason: "STAGE_REQUIRED" });
     }
   }
-  const visible = (displayName: string) => ({
+  const visible = (displayName: string, uploadedByTeam = false) => ({
     displayName, statusKey, stageKey: explicit ? phase : null, groupStageKey: phase, slotKey: null,
-    category: "supporting", visibility: "customer_visible",
+    category: "supporting", visibility: "customer_visible", uploadedByTeam,
   }) as const;
   const expectInBoth = async (...items: Partial<ListedFile>[]) => {
     for (const actor of [customer, staff]) {
@@ -117,6 +121,7 @@ it.each([false, true])("publishes uploads to the order library for both roles (e
       expect(page.phases).toEqual(expect.arrayContaining([expect.objectContaining({ key: phase })]));
       expect(page.items).toHaveLength(items.length);
       expect(page.items).toEqual(expect.arrayContaining(items.map((item) => expect.objectContaining(item))));
+      for (const file of page.items) expect(file).not.toHaveProperty("uploadedByUserId");
     }
   };
 
@@ -129,7 +134,7 @@ it.each([false, true])("publishes uploads to the order library for both roles (e
   await expectInBoth(visible("customer.pdf"), { ...visible("captured.wav"), conversionState: "converting" });
   const staffUpload = await request(appFor(staff)).post(documentPath).attach("files", pdf, "staff.pdf").expect(200);
   expect(staffUpload.body.results).toMatchObject([{ outcome: "completed", file: { displayName: "staff.pdf" } }]);
-  const published = [visible("customer.pdf"), { ...visible("captured.wav"), conversionState: "converting" }, visible("staff.pdf")] as const;
+  const published = [visible("customer.pdf"), { ...visible("captured.wav"), conversionState: "converting" }, visible("staff.pdf", true)] as const;
   await expectInBoth(...published);
 
   // Different status in a later phase; the original documents and recording stay in the order-wide library.
@@ -143,6 +148,15 @@ it.each([false, true])("publishes uploads to the order library for both roles (e
   }
 
   if (!explicit) {
+    // Changing the account role after publication does not change provenance.
+    await db.db.update(users).set({ role: "customer" }).where(eq(users.id, staff.userId));
+    try {
+      expect((await as(customer).list(listInput)).items).toEqual(expect.arrayContaining([
+        expect.objectContaining(visible("staff.pdf", true)),
+      ]));
+    } finally {
+      await db.db.update(users).set({ role: "staff" }).where(eq(users.id, staff.userId));
+    }
     const word = exampleDocx("a".repeat(213 * 1024 - exampleDocx("").length));
     const accepted = await request(appFor(customer)).post(documentPath).attach("files", word, "supporting.docx").expect(200);
     expect(accepted.body.results).toMatchObject([{ outcome: "completed", file: { displayName: "supporting.docx", size: 213 * 1024 } }]);

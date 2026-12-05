@@ -10,6 +10,7 @@ import type { AuditEventInput, ClaimedJob, DbOrTx, JobResult, ModuleLifecycle, S
 import { roleHasCapability, type Capability } from "../../../shared/capabilities.js";
 import { stageKeySchema, type StageUploadIntent } from "../../../shared/workflowStages.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
+import { auditEvents } from "../audit/schema.js";
 import { registerAutomationTrigger } from "../automations/contracts.js";
 import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
@@ -154,7 +155,7 @@ export interface FilesModule extends ModuleLifecycle {
   openDocumentForEditing(principal: SessionPrincipal, locator: DocumentLocator): Promise<Download>;
   beginEditedVersion(principal: SessionPrincipal, locator: DocumentLocator): Promise<UploadAuthorization>;
   saveEditedVersion(principal: SessionPrincipal, upload: UploadAuthorization, staged: StagedUpload): Promise<FileRecord>;
-  list(principal: SessionPrincipal, orderPublicId: string, options: ListOptions): Promise<Page<FileRecord> & {
+  list(principal: SessionPrincipal, orderPublicId: string, options: ListOptions): Promise<Page<FileRecord & { uploadedByTeam: boolean }> & {
     canUpload: boolean; uploadPolicy: UploadPolicy | null; uploadSlots: { statusKey: string; slots: FileUploadSlot[] } | null;
     audio: { enabled: boolean; maxMinutes: number } | null;
     phases: FilePhase[];
@@ -616,6 +617,19 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       stageUploadsRequired: stages?.format === 3,
       canArchiveOrder: principal.role === "admin" && roleHasCapability(principal.role, "files.archive.order"),
     };
+  }
+
+  async function teamUploadIds(orderPublicId: string, items: readonly FileRecord[], tx: Tx): Promise<Set<string | null>> {
+    // The durable upload event captures the acting role at publication. Converted audio inherits the original's provenance.
+    // Never infer team provenance from a user's current role, ownership, or a category chosen by the uploader.
+    const sourceIds = [...new Set(items.map((file) => file.derivedFromPublicId ?? file.publicId))];
+    if (!sourceIds.length) return new Set();
+    const rows = await tx.select({ fileId: auditEvents.resourcePublicId }).from(auditEvents).where(and(
+      eq(auditEvents.orderPublicId, orderPublicId), eq(auditEvents.resourceType, "file"),
+      eq(auditEvents.eventName, "file.uploaded"), eq(auditEvents.outcome, "completed"), eq(auditEvents.durability, "durable"),
+      inArray(auditEvents.resourcePublicId, sourceIds), inArray(auditEvents.actorRole, ["staff", "admin"]),
+    ));
+    return new Set(rows.map(({ fileId }) => fileId));
   }
 
   async function classifyObject(info: StoredObjectInfo, displayName: string, options: FileRules) {
@@ -1540,7 +1554,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const [slots, policy, audio] = page.canUpload ? await Promise.all([
           deps.services.orders.getFileUploadSlots(principal, orderPublicId, tx), rules(tx), audioRules(tx),
         ]) : [null, null, null];
-        return { ...page, uploadSlots: slots ?? null, uploadPolicy: policy ? publicPolicy(policy) : null,
+        const teamIds = await teamUploadIds(orderPublicId, page.items, tx);
+        const items = page.items.map((file) => ({ ...file, uploadedByTeam: teamIds.has(file.derivedFromPublicId ?? file.publicId) }));
+        return { ...page, items, uploadSlots: slots ?? null, uploadPolicy: policy ? publicPolicy(policy) : null,
           audio: audio ? { enabled: audio.enabled, maxMinutes: audio.maxMinutes } : null };
       });
     },
