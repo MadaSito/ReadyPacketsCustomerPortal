@@ -193,6 +193,8 @@ step "proxy error log holds no request target, query string or header value"
 docker stop readypackets-web-1 >/dev/null
 expect "upstream down" "$(web -o /dev/null -w '%{http_code}' -H 'X-Probe: header-canary-7f3a' \
     "$origin/path-canary-91c2?token=query-canary-55d1")" 502
+expect "preview upstream down" "$(web -o /dev/null -w '%{http_code}' \
+    "$origin/api/mail/preview/preview-canary-00000000000000000")" 502
 sleep 1
 docker logs readypackets-caddy-1 > "$work/caddy.log" 2>&1
 grep -q '"status":502' "$work/caddy.log" || fail "the proxy did not record the upstream failure"

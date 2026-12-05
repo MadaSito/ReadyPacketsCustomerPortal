@@ -305,6 +305,7 @@ sign_in
 
 step 'Nginx logs hold no request target, query string or header value'
 web -o /dev/null -H 'X-Probe: header-canary-7f3a' "$origin/path-canary-91c2?token=query-canary-55d1" || true
+web -o /dev/null "$origin/api/mail/preview/preview-canary-00000000000000000"
 sleep 1
 grep -q '"edge_request_id"' /var/log/nginx/readypackets-access.log || fail 'the Nginx access log recorded nothing'
 ! grep -rqs 'canary' /var/log/nginx || fail 'the Nginx logs contain request data'

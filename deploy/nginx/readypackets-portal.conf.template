@@ -37,7 +37,8 @@ map $http_host $rp_my_authority_ok {
     @RP_HOST@ 1;
     @RP_HOST@:443 1;
 }
-# Never log request paths/queries, Referer, cookies, or credentials. The app logs safe route templates.
+# Never log request paths/queries, Referer, cookies, or credentials. This also keeps IDs from
+# /api/mail/preview/<id> out of access logs. The app logs safe route templates.
 # The format is only defined here; snippets/readypackets-edge.conf selects it for every server block.
 log_format rp_json escape=json '{"time":"$time_iso8601","edge_request_id":"$request_id","request_id":"$upstream_http_x_request_id","method":"$request_method","status":$status,"bytes":$body_bytes_sent,"duration_s":$request_time}';
 server {
@@ -71,7 +72,6 @@ server {
     location ~* ^/(?:api/identity/(?:sso/callback/?$|saml(?:/|$))|api/storage/oauth/callback(?:/|$)|api/(?:webhooks/inbound|payments/(?:webhooks|return))(?:/|$)) {
         return 404;
     }
-    # Keep upstream Cache-Control/CORP/CORS for /brand/ and /fonts/. Do not add blanket grants.
     location / {
         return 308 https://@RP_HOST@$request_uri;
     }
@@ -213,6 +213,9 @@ server {
         proxy_cache off;
         proxy_pass http://127.0.0.1:5000;
     }
+    # Keep upstream Cache-Control/CORP/CORS for /brand/ and /fonts/. Do not add blanket grants.
+    # Mail previews are process-local. If adding backends, keep the preview POST and
+    # GET /api/mail/preview/<id> on the same web process via admin-session affinity. Do not cache.
     location / {
         proxy_pass http://127.0.0.1:5000;
     }
