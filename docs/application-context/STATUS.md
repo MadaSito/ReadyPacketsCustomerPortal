@@ -390,18 +390,18 @@ Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 | --- | --- | --- | --- |
 | D1 | One branded layout at the single delivery point | lead | contract `b575867` |
 | D2 | Setting `jobs.mail.branding` (`shared/mailBranding.ts`) | jobs_engineer | landed (`9fd1e37`); verification pending the lead |
-| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | landed (`fa99049`; sample script `bb77737`); verification pending the lead |
+| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | landed (`fa99049`, origin fix `d40f22f`; sample script `bb77737`); verification pending the lead |
 | D4 | Engine integration, fail open; preview and send-test procedures | jobs_engineer | landed (`897e4e3` inline image port and capture contract, `72c46c5` branding, preview and test delivery); follow-up in progress; verification pending the lead |
-| D5 | SMTP and Graph inline logo; branded connection tests | integrations_engineer | landed (`3a25edc`); not verified against a real Microsoft 365 tenant or a real mail server; verification pending the lead |
-| D6 | Admin page **E-mail branding**; template editor helper text | recovery_ops_engineer | in progress |
-| D7 | Template centre preview in the branded layout | engagement_engineer | in progress |
+| D5 | SMTP and Graph inline logo; branded connection tests | integrations_engineer | landed (`3a25edc`, cid scope fix `9b3df68`); not verified against a real Microsoft 365 tenant or a real mail server; verification pending the lead |
+| D6 | Admin page **E-mail branding**; template editor helper text | recovery_ops_engineer | landed (`27d2390` preview frame, `8938525` page, `1f67536` template editor); verification pending the lead |
+| D7 | Template centre preview in the branded layout | engagement_engineer | landed (`adff841` envelope helpers, `6bbdb3d`, `2f7d003`); verification pending the lead |
 | D8 | Font and brand image caching and CORS; logo startup check; preview behind a proxy | portable_ops_engineer | landed (`cdf5eed` asset headers, `b908073` packaged asset check and startup warning, `483bd8e`, `78d6fdd` preview IDs out of proxy logs); live CI pending; verification pending the lead |
 | D9 | Audit, logging, SIEM catalogue | audit_engineer | landed (`ae39969`); verification pending the lead |
 | D10 | Security review | http_security_engineer | in progress |
 | D11 | Assurance tests | assurance_engineer | landed (`8203aeb` delivery and preview journeys, `229ef22` isolation probes); results pending the lead |
-| D12 | Docs: ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, go-live rows `EML-*`, session log | platform_engineer | drafted from the contract |
+| D12 | Docs: ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, go-live rows `EML-*`, session log | platform_engineer | updated to the owners' labels |
 
-Contract amended: A1 (development capture keeps the HTML in the same encrypted envelope), A2 (only the versioned Inter files get CORS and CORP; the two mail logos get CORP only), A3 (exact delivery-envelope unwrap; the sanitizer is not relaxed), A4 (dedicated inert preview response with its own CSP, short-lived and bound to the session) A5 (security first pass: independent branding and fallback for the redacted copy, preview as a POST, fixed inline image, origin checks, no footer text or support address in audit or SIEM) and A6 (the portal page allows exactly one frame source, `<canonical origin>/api/mail/preview/`; the hosted demo shows the plain-text preview only).
+Contract amended: A1 (development capture keeps the HTML in the same encrypted envelope), A2 (only the versioned Inter files get CORS and CORP; the two mail logos get CORP only), A3 (exact delivery-envelope unwrap; the sanitizer is not relaxed), A4 (dedicated inert preview response with its own CSP, short-lived and bound to the session) A5 (security first pass: independent branding and fallback for the redacted copy, preview as a POST, fixed inline image, origin checks, no footer text or support address in audit or SIEM) A6 (the portal page allows exactly one frame source, `<canonical origin>/api/mail/preview/`; the hosted demo shows the plain-text preview only) and A7 (`501a4a1`: the outgoing audit copy may carry the same inline logo; inline bytes never stored).
 
 Verification: PENDING-LEAD.
 

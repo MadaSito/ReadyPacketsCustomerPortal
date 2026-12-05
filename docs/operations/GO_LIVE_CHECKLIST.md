@@ -371,13 +371,13 @@ For MAIL-09A through MAIL-09P, use two different mail clients (for example, desk
 
 ## Company-branded e-mail
 
-<!-- DRAFT by platform_engineer from INCREMENT_14_CONTRACT.md (b575867) and A1–A5. Planned: these rows can be run once increment 14 lands. PENDING-OWNER: recovery_ops_engineer (page labels). -->
+<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; page labels from recovery_ops_engineer (8938525). -->
 
 Use a test mailbox in each mail app. Use synthetic data only.
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |
-| EML-01 | Blocker | `/admin/email-branding`: check the page opens and branding is on. Choose **Send a test to me**. | The page shows the saved settings and a preview; a `[TEST]` message arrives. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-01 | Blocker | `/admin/email-branding`: check the page opens and branding is on. Choose **Send a test to me**. | The page shows **Branding on** and a live preview; the page confirms **Test e-mail queued**; a message `[TEST] ReadyPackets e-mail branding` arrives. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-02 | Blocker | Open the test message in Gmail (web and phone app). | Navy header with the logo (after allowing images), white card, teal button, footer; text in Helvetica or Arial; nothing cut off on the phone. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-03 | Blocker | Open the test message in Outlook for Windows (classic desktop app). | Same layout, lined up; the button is a coloured box with readable text. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-04 | Important | Open the test message in Apple Mail on a Mac or on an iPhone. | Same layout, in Inter if web fonts are loaded. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
@@ -385,7 +385,7 @@ Use a test mailbox in each mail app. Use synthetic data only.
 | EML-06 | Important | Turn on dark mode in the phone's mail app and open the test message. | Logo, text and button stay readable. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-07 | Blocker | Repeat `MAIL-02` (password reset) and `MAIL-03` (receipt with PDF). | Both arrive branded, with an unchanged subject; the receipt still has its PDF; the reset link works. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-08 | Important | In an app that can show the source or plain text, view the plain-text part of a test message. | The original text followed by a signature after a `-- ` line. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
-| EML-09 | Important | Change the accent colour to a very light colour, such as `#CCCCCC`. | The page refuses it and explains the contrast; nothing is saved. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-09 | Important | Change the accent colour to a very light colour, such as `#CCCCCC`. | The page shows the contrast below 4.5:1 and "Choose a colour with at least 4.5:1 contrast against white."; nothing is saved. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-10 | Important | On **E-mail delivery**, run the SMTP (or Microsoft Graph) connection test. | The test message arrives branded. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-11 | Important | Open `/admin/audit`, set **Area** to **E-mail branding**. | The setting change (`platform.setting.changed`, setting `jobs.mail.branding`) and the test send (`mail.branding.test_sent`) are listed; neither shows the footer note, the support address or old and new values. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-12 | Optional-if-enabled | Only with more than one web process or a custom proxy: open the preview on `/admin/email-branding` several times, then read the proxy access log. | The preview loads every time; the log shows no preview ID (see [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy)). | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
