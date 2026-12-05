@@ -346,7 +346,7 @@ describe("private file admission and authorization", () => {
       const result = await request(appFor(owner)).post(`/api/files/upload/${orderPublicId}?statusKey=intake&slotKey=voice_evidence&source=recording`)
         .field("transcript", "Synthetic audio transcript").attach("files", exampleWav(8000), "source.wav").expect(200);
       const id = result.body.results[0].file.publicId as string;
-      expect(stageOrderFile).not.toHaveBeenCalled();
+      expect(stageOrderFile).toHaveBeenCalledExactlyOnceWith(id, expect.anything(), { orderPublicId });
       await t.db.transaction(async (tx) => {
         await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, id)).resolves.toEqual([]);
       });
@@ -389,7 +389,7 @@ describe("private file admission and authorization", () => {
         items: [expect.objectContaining({ publicId: derived.publicId })],
       });
       expect(stageOrderFile.mock.calls.map(([publicId]) => publicId).filter((publicId) => publicId === derived.publicId)).toHaveLength(1);
-      expect(stageOrderFile.mock.calls.map(([publicId]) => publicId)).not.toContain(id);
+      expect(stageOrderFile.mock.calls.map(([publicId]) => publicId).filter((publicId) => publicId === id)).toHaveLength(1);
       expect(found.items.find((item) => item.publicId === id)).toMatchObject({ extension: "wav", conversionState: "converted" });
       await expect(files.list(owner, orderPublicId, { preferConvertedAudio: true })).resolves.toMatchObject({ items: [expect.objectContaining({ publicId: derived.publicId })] });
       await t.db.transaction(async (tx) => {
@@ -426,14 +426,16 @@ describe("private file admission and authorization", () => {
       h.services.storageConnections = { stageOrderFile } as unknown as TestHarness["services"]["storageConnections"];
       expect(await files.health?.()).toContainEqual(expect.objectContaining({ component: "files.audio", state: "degraded" }));
       const original = await add(owner);
-      expect(stageOrderFile).not.toHaveBeenCalled();
+      expect(stageOrderFile).toHaveBeenCalledExactlyOnceWith(original.publicId, expect.anything(), { orderPublicId });
       await expect(h.jobs.runAll("files.audio_conversion")).resolves.toEqual([
         { outcome: "failed", reasonCode: "AUDIO_CONVERSION_UNAVAILABLE", retryable: false },
       ]);
       const list = await files.list(owner, orderPublicId, {});
       expect(list.items).toHaveLength(1);
       expect(list.items[0]).toMatchObject({ publicId: original.publicId, conversionState: "failed", conversionReason: "AUDIO_CONVERSION_UNAVAILABLE" });
-      expect(stageOrderFile).toHaveBeenCalledExactlyOnceWith(original.publicId, expect.anything(), { orderPublicId });
+      // Terminal failure reoffers the original through the same idempotent storage hook.
+      expect(stageOrderFile).toHaveBeenCalledTimes(2);
+      expect(stageOrderFile).toHaveBeenLastCalledWith(original.publicId, expect.anything(), { orderPublicId });
       await t.db.transaction(async (tx) => {
         await expect(files.getOrderFileCopySource(original.publicId, tx)).resolves.toMatchObject({ displayName: expect.stringContaining("(unconverted)") });
         await expect(files.listOrderFileCopyCandidates(orderPublicId, tx)).resolves.toEqual([original.publicId]);

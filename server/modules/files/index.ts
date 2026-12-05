@@ -1507,10 +1507,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             durationMs, replyBranch: edit?.replyBranch });
           placementAttempted = true;
           await storage.move(staged.info.key, storageKey);
-          if (!convert) await deps.services.storageConnections?.stageOrderFile(file.publicId, tx, { orderPublicId: order.publicId });
+          await deps.services.storageConnections?.stageOrderFile(file.publicId, tx, { orderPublicId: order.publicId });
           if (convert) {
-            if (stage && effective.phaseLimits) await deps.services.storageConnections?.stageOrderFile(file.publicId, tx,
-              { orderPublicId: order.publicId, managedOnly: true });
             const jobMinutes = effective.maxAudioSeconds ? Math.ceil(effective.maxAudioSeconds / 60) : slot?.maxMinutes;
             await deps.jobs.enqueue(audioJob, { filePublicId: file.publicId, ...(jobMinutes ? { taskMaxMinutes: jobMinutes } : {}) }, {
               maxAttempts: maxAudioJobAttempts, idempotencyKey: `file-audio:${file.publicId}`, correlationId: getRequestContext()?.correlationId,
