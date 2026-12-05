@@ -172,3 +172,70 @@ Owner platform_engineer.
 alongside it in the same encrypted capture envelope, with the same profile and access guards. Old captures
 can omit HTML. Receipt capture still uses only the synthetic placeholder, branded when enabled, with no
 PDF, receipt data or inline image bytes.
+
+**A2 (D8, public mail assets):** The real bundled filenames `/fonts/inter-{400,600,700}-v2026101502.woff2`
+are immutable and have `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`.
+The existing unversioned portal fonts keep revalidation and their existing access policy. Only the two
+versioned 500×150 horizontal mail PNGs get `Cross-Origin-Resource-Policy: cross-origin` for direct
+cross-site image display; they do not get CORS. Keep the OFL license beside the fonts. The mail renderer
+and server use the shared paths from `shared/brand.ts`. Do not widen API, HTML, missing-resource or other
+static responses.
+
+**A3 (D3, delivery envelope):** The strict parser rejects the delivery envelope's `<head>` and
+`<meta>`; do not relax the sanitizer. Export the exact prefix and suffix constants used by
+`wrapDeliveryHtmlDocument` from `sanitizer.ts` alongside `unwrapDeliveryHtmlDocument(html): string | null`.
+Unwrap by exact string prefix/suffix match, not by a relaxed regex. The renderer unwraps and strictly
+parses the body as a fragment; an envelope mismatch throws so the engine can fall back to the original
+safe content. Engine additions (the order-context block and receipt paragraph) must leave the envelope
+byte-exact. Test that an ordinary built-in customer message is branded rather than silently falling
+back. Owners: ui_foundation_engineer (renderer), engagement_engineer (sanitizer exports), jobs_engineer
+(engine additions).
+
+**A4 (D6/D7, dedicated inert preview response):** The page's inherited `style-src 'self'` blocks the
+inline styles in `srcdoc`, and the existing frame policy blocks data PNGs. Do not weaken the page CSP or
+feed delivery documents into `srcdoc`. Use the same dedicated preview response for the branding page and
+the template editor. An authenticated `mail.manage` mutation renders an inert document with no link
+targets, remote fonts or network resources. The only image is a bounded data PNG from the bundled
+allow-listed file. Keep the document in a small in-process store bound to the signed-in user and
+session, with a short TTL (about 60 seconds), small per-user and global caps, and a document size cap.
+Return an unguessable preview ID. The iframe loads `GET <preview path>/<id>` with the same session and
+capability checks. The response is `Content-Type: text/html`, `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`, with its own CSP:
+`sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`.
+Keep `sandbox=""` and `referrerPolicy="no-referrer"` on the iframe. An expired ID shows a short “Preview expired”
+note and the page re-requests it. A stateless variant requires the same guarantees and agreement with
+the security reviewer and lead notification. Owners: jobs_engineer (mutation, store and GET route),
+engagement_engineer (template-preview integration), recovery_ops_engineer (shared client frame),
+http_security_engineer (review).
+
+**A5 (security first pass):**
+
+- **D4 (jobs_engineer):** Brand the normal message and redacted copy independently; each falls back to
+  its own already-sanitised original on failure. If masking fails, drop the redacted copy as before;
+  never substitute unredacted content. Explicitly project retained and captured fields; inline image
+  bytes, receipt variables and PDF never enter the redacted copy, retention or capture. The A1 capture
+  HTML remains in the existing encrypted development-profile envelope with role and TTL guards: no
+  new raw-HTML route, DOM mount or `srcdoc`. Preview is a POST mutation so candidate footer/support
+  values never enter a URL. Require live `mail.manage` on the mutation and GET route. SendTest goes
+  only to the caller's own verified address with live step-up and rate limiting.
+- **D5 (integrations_engineer):** Use a fixed generated CID, filename and MIME type and exactly one
+  bounded PNG Buffer. Bind the inline part to the renderer's embedded mode: no CID without a part and
+  no part without a CID. Keep Nodemailer's `disableFileAccess` and `disableUrlAccess`. Apply Graph's
+  final serialised size cap (in `service.ts`) to inline-only messages and test sends, too. Resolve a
+  missing optional logo before the wire without changing unknown-outcome/no-retry behaviour.
+- **D3 (ui_foundation_engineer):** Parse and validate the canonical origin using URL (HTTPS, bare
+  origin); on a non-HTTPS development origin, emit no remote assets (wordmark text, no `@font-face`)
+  without failing delivery. Derive URLs from shared brand constants, encode fixed CSS URLs, and
+  escape title, attributes and footer independently. Render the support address as a simple mailto
+  without header parameters. Use an explicit `delivery | preview` mode; preview remains inert even
+  if the logo is missing, none is selected, or branding is off. Test strict re-parsing of the
+  serialised `rel` attributes, including the receipt link.
+- **D9 (audit_engineer):** Keep `value_changed` for object settings. Do not add before/after footer
+  text or support addresses to audit or SIEM. This supersedes D9's before/after values wording.
+  Changed field names without values are acceptable if cheap.
+- **D12 (platform_engineer):** Linked logo and remote-font URLs are shared by all recipients and
+  have no message or recipient identifier. Mail apps that request them can still disclose IP and
+  app details. To avoid those requests, choose embedded or no logo and turn remote fonts off.
+  Do not describe the requests as anonymous or say that tracking is impossible.
+- **D8 (portable_ops_engineer):** Asset requests are not recorded as message opens. Negative tests
+  must verify that the CORS and CORP grants only apply to the exact intended files.

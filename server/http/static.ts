@@ -2,12 +2,17 @@ import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, relative, resolve, sep } from "node:path";
 import express, { type Express } from "express";
+import { MAIL_BRAND_FONT_PATHS, MAIL_BRAND_LOGO_PATHS } from "../../shared/brand.js";
 import { getHttpState } from "./requestState.js";
 import { isNavigation } from "./edge.js";
 
 const HASHED_ASSET = /^(?:.+\/)?assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i;
 /** Brand artwork carries its package version in the file name (`-v2026101502`); new artwork gets a new name. */
 const VERSIONED_BRAND_ASSET = /^brand\/[a-z0-9-]+-v\d{10}\.(?:png|svg|ico)$/;
+const MAIL_FONTS: ReadonlySet<string> = new Set(Object.values(MAIL_BRAND_FONT_PATHS));
+const MAIL_LOGOS: ReadonlySet<string> = new Set(Object.values(MAIL_BRAND_LOGO_PATHS));
+const IMMUTABLE = "public, max-age=31536000, immutable";
+const MAIL_ASSET_HEADERS = ["Cache-Control", "Cross-Origin-Resource-Policy", "Access-Control-Allow-Origin"] as const;
 const NEVER_SPA = /^\/(?:api|assets|brand|fonts|healthz|readyz|\.well-known)(?:\/|$)/i;
 const MAIL_TEMPLATE_EDITOR = "/admin/email-templates/";
 const DOTTED_MAIL_KEY = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/u;
@@ -68,10 +73,16 @@ export function registerStatic(
       const relative = file.slice(root.length + 1).split(sep).join("/");
       if (relative === "sw.js") res.setHeader("Service-Worker-Allowed", "/");
       if (res.getHeader("Cache-Control") === "no-store") return;
-      // Only build-generated assets are immutable. The service worker, manifest
-      // and other fixed filenames must be revalidated.
-      if (HASHED_ASSET.test(relative) || VERSIONED_BRAND_ASSET.test(relative)) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      // Match the exact public URL AND the resolved static file. Encoded or other aliases do not gain grants.
+      const canonical = res.req.path === `/${relative}`;
+      const mailFont = canonical && MAIL_FONTS.has(relative);
+      // Only versioned assets are immutable. The service worker, manifest and legacy font names revalidate.
+      if (HASHED_ASSET.test(relative) || VERSIONED_BRAND_ASSET.test(relative) || mailFont) res.setHeader("Cache-Control", IMMUTABLE);
       else res.setHeader("Cache-Control", "no-cache");
+      if (mailFont || (canonical && MAIL_LOGOS.has(relative))) {
+        res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+        if (mailFont) res.setHeader("Access-Control-Allow-Origin", "*");
+      }
     },
   });
 
@@ -87,7 +98,18 @@ export function registerStatic(
     if (/\.html?$/i.test(decoded) || NEVER_SPA.test(req.path) && !/^\/(?:assets|brand|fonts)(?:\/|$)/.test(req.path)) {
       return next();
     }
-    return serve(req, res, next);
+    // send can reject a static response after setHeaders (for example 416 / failed preconditions).
+    const urlPath = req.path.slice(1);
+    if (!MAIL_FONTS.has(urlPath) && !MAIL_LOGOS.has(urlPath)) return serve(req, res, next);
+    const initialHeaders = MAIL_ASSET_HEADERS.map((name) => res.getHeader(name));
+    return serve(req, res, (error?: unknown) => {
+      if (error && !res.headersSent) MAIL_ASSET_HEADERS.forEach((name, i) => {
+        const existing = initialHeaders[i];
+        if (existing === undefined) res.removeHeader(name);
+        else res.setHeader(name, existing);
+      });
+      next(error);
+    });
   });
 
   app.use(async (req, res, next) => {
