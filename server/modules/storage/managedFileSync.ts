@@ -23,6 +23,7 @@ import {
   storageCopyReason,
   type CopyTargetMeta,
   type SpecificInactiveConnectionCode,
+  type StagedCopyIntentAuditLink,
 } from "./fileCopies.js";
 import { storageAssignments, storageConnections as connections, storageManagedFileCopies as copies, storageManagedOrderRoots as roots } from "./schema.js";
 import { copySegment, storagePublicId, storageTest } from "./validation.js";
@@ -67,7 +68,7 @@ const liveCopyOrder = () => sql`exists (select 1 from ${orders} where ${orders.p
 const enabled = isManagedFileSyncTargetEnabled;
 
 export type StageManagedTargetNowResult =
-  | { ok: true; jobId: string }
+  | ({ ok: true } & StagedCopyIntentAuditLink)
   | {
       ok: false;
       cause:
@@ -91,11 +92,18 @@ const POTENTIALLY_WRITTEN_MANAGED_CODES = new Set([
   "STORAGE_FILE_SYNC_REMOTE_UNCONFIRMED",
 ]);
 
-export function isDefinitivelyUnwrittenManagedCopy(input: {
+/**
+ * True when a terminal Route B row has no recorded remote item (`hasRemoteId === false`) and either:
+ * - stopped at a pre-write stage (outside `POTENTIALLY_WRITTEN_MANAGED_CODES` and uncertain outcomes), or
+ * - ended in an uncertain outcome (`unknown`, `STORAGE_FILE_SYNC_UNCERTAIN`, `STORAGE_FILE_SYNC_OUTCOME_UNKNOWN`)
+ *   and has administrator clearance (`jobs.admin.acknowledgeUnknown` or an exact destination-generation advance).
+ *   That clearance is an administrator attestation of accepted uncertainty, not proof that no remote file was written.
+ */
+export function canStartFreshManagedCopy(input: {
   state: string;
   hasRemoteId: boolean;
   reasonCode: string | null;
-  hasReconciledUnknownJob: boolean;
+  hasOperatorClearanceForUncertain: boolean;
 }): boolean {
   if (input.hasRemoteId) return false;
   if (input.state !== "failed" && input.state !== "blocked" && input.state !== "unknown") return false;
@@ -104,7 +112,7 @@ export function isDefinitivelyUnwrittenManagedCopy(input: {
     input.reasonCode === "STORAGE_FILE_SYNC_UNCERTAIN" ||
     input.reasonCode === "STORAGE_FILE_SYNC_OUTCOME_UNKNOWN"
   ) {
-    return input.hasReconciledUnknownJob;
+    return input.hasOperatorClearanceForUncertain;
   }
   return !POTENTIALLY_WRITTEN_MANAGED_CODES.has(input.reasonCode ?? "");
 }
@@ -164,19 +172,25 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
   async function stageWithJob(
     input: {
       orderPublicId: string; sourcePublicId: string; role: ManagedFileSyncRole; destination: Connection;
-      target: Target; correlationId?: string; uploadOrigin?: boolean;
+      target: Target; correlationId?: string; uploadOrigin?: boolean; avoidPublicId?: string;
     },
     tx: Tx,
-  ): Promise<string | null> {
+  ): Promise<{ copyPublicId: string; jobId: string } | null> {
     if (!isResolvedOrderFileFolder(input.target.path) || !isResolvedOrderFileFolder([input.target.name])) return null;
-    const publicId = ulid(clock.now().getTime());
+    const now = clock.now();
+    let bump = now.getTime();
+    let publicId: string;
+    do {
+      publicId = ulid(bump++);
+    } while (publicId === input.avoidPublicId);
     await tx.insert(copies).values({ publicId, orderPublicId: input.orderPublicId, sourcePublicId: input.sourcePublicId,
       connectionPublicId: input.destination.publicId, destinationVersion: input.destination.destinationVersion, role: input.role,
-      targetEnc: crypto.encrypt(JSON.stringify(input.target), targetAad(publicId)), createdAt: clock.now(), updatedAt: clock.now(),
+      targetEnc: crypto.encrypt(JSON.stringify(input.target), targetAad(publicId)), createdAt: now, updatedAt: now,
     }).onDuplicateKeyUpdate({ set: { id: sql`${copies.id}` } });
     const [row] = await tx.select().from(copies).where(eq(copies.publicId, publicId));
     if (!row) return null;
-    return queue(row, tx, input.correlationId, false, 1, 0, input.uploadOrigin === true);
+    const jobId = await queue(row, tx, input.correlationId, false, 1, 0, input.uploadOrigin === true);
+    return { copyPublicId: publicId, jobId };
   }
   async function stage(
     input: {
@@ -715,7 +729,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       }) || !entry || !locked) {
         return { ok: false, cause: "destination_changed" };
       }
-      const freshJobId = await stageWithJob({
+      const fresh = await stageWithJob({
         orderPublicId,
         sourcePublicId: filePublicId,
         role: targetSpec.role,
@@ -723,7 +737,17 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         target: entry.target,
         correlationId,
       }, tx);
-      if (freshJobId) return { ok: true, jobId: freshJobId };
+      if (fresh) {
+        return {
+          ok: true,
+          jobId: fresh.jobId,
+          newCopyPublicId: fresh.copyPublicId,
+          destinationVersion: locked.destinationVersion,
+          replacedCopyPublicId: null,
+          replacedJobPublicId: null,
+          replacedDestinationVersion: null,
+        };
+      }
       const [existing] = await tx.select().from(copies)
         .where(and(
           eq(copies.sourcePublicId, filePublicId),
@@ -743,7 +767,9 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       const now = clock.now();
       let hasRunningOrQueuedJob = false;
       let hasUnreconciledUnknownJob = false;
-      let hasReconciledUnknownJob = false;
+      // Administrator attestation (`jobs.admin.acknowledgeUnknown` or an exact destination-generation advance),
+      // not proof that the remote folder is empty.
+      let hasOperatorClearanceForUncertain = false;
       let sawUnknownState = existing.state === "unknown";
       let jobIsAutomationOrigin = false;
       if (existing.jobPublicId) {
@@ -764,21 +790,21 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             if (jobRow.reconciledAt === null && existing.destinationVersion === locked.destinationVersion) {
               hasUnreconciledUnknownJob = true;
             } else {
-              hasReconciledUnknownJob = true;
+              hasOperatorClearanceForUncertain = true;
             }
           }
         } else if (existing.state === "unknown") {
           if (existing.destinationVersion === locked.destinationVersion) {
             hasUnreconciledUnknownJob = true;
           } else {
-            hasReconciledUnknownJob = true;
+            hasOperatorClearanceForUncertain = true;
           }
         }
       } else if (existing.state === "unknown") {
         if (existing.destinationVersion === locked.destinationVersion) {
           hasUnreconciledUnknownJob = true;
         } else {
-          hasReconciledUnknownJob = true;
+          hasOperatorClearanceForUncertain = true;
         }
       }
       if (hasRunningOrQueuedJob) {
@@ -840,17 +866,26 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           rowStateActionable: true,
         });
       if (canRetryExisting) {
+        const previousJobPublicId = existing.jobPublicId ?? null;
         const retryJobId = await queue(existing, tx, correlationId, false, 1, 0);
-        return { ok: true, jobId: retryJobId };
+        return {
+          ok: true,
+          jobId: retryJobId,
+          newCopyPublicId: existing.publicId,
+          destinationVersion: locked.destinationVersion,
+          replacedCopyPublicId: null,
+          replacedJobPublicId: previousJobPublicId,
+          replacedDestinationVersion: null,
+        };
       }
       const rawExistingCode = sawUnknownState && !existing.reasonCode
         ? "STORAGE_FILE_SYNC_UNCERTAIN"
         : existing.reasonCode;
-      const copyNowRowActionable = isDefinitivelyUnwrittenManagedCopy({
+      const copyNowRowActionable = canStartFreshManagedCopy({
         state: existing.state,
         hasRemoteId: existing.remoteIdEnc !== null,
         reasonCode: rawExistingCode,
-        hasReconciledUnknownJob,
+        hasOperatorClearanceForUncertain,
       });
       if (!canQueueManualOrderFileCopy({
         action: "copy_now",
@@ -874,19 +909,31 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       })) {
         return { ok: false, cause: "destination_changed" };
       }
+      const replacedCopyPublicId = existing.publicId;
+      const replacedJobPublicId = existing.jobPublicId ?? null;
+      const replacedDestinationVersion = existing.destinationVersion;
       await tx.delete(copies).where(eq(copies.id, existing.id));
-      const replacementJobId = await stageWithJob({
+      const replacement = await stageWithJob({
         orderPublicId,
         sourcePublicId: filePublicId,
         role: targetSpec.role,
         destination: locked,
         target: entry.target,
         correlationId,
+        avoidPublicId: replacedCopyPublicId,
       }, tx);
-      if (!replacementJobId) {
+      if (!replacement) {
         return { ok: false, cause: "in_progress" };
       }
-      return { ok: true, jobId: replacementJobId };
+      return {
+        ok: true,
+        jobId: replacement.jobId,
+        newCopyPublicId: replacement.copyPublicId,
+        destinationVersion: locked.destinationVersion,
+        replacedCopyPublicId,
+        replacedJobPublicId,
+        replacedDestinationVersion,
+      };
     },
     async inspectOrderFiles(
       liveFiles: readonly {

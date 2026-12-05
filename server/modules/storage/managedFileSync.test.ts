@@ -11,6 +11,7 @@ import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
+import { buildEnvelope } from "../audit/envelope.js";
 import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import { orderFiles } from "../files/schema.js";
 import { users } from "../identity/schema.js";
@@ -3229,8 +3230,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       orderPublicId: orderId, filePublicId: unknownAckRouteB, connectionPublicId: phaseConn.publicId, route: "phase_files", role: "originals",
     })).toEqual({ queued: true });
 
-    // Step 3: Bump `routeAConn.destinationVersion` 1 -> 2 after `unknownJobIdBumpA` finished -> unblocks `unknownDestBumpA`!
-    h.clock.advance(1000);
+    // Step 3: Bump `routeAConn.destinationVersion` 1 -> 2 at the same frozen clock instant after `unknownJobIdBumpA` finished -> unblocks `unknownDestBumpA`!
     await testDb.db.update(storageConnections)
       .set({ destinationVersion: 2 })
       .where(eq(storageConnections.publicId, routeAConn.publicId));
@@ -3362,5 +3362,288 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     } finally {
       await lockFreeDb.cleanup();
     }
+  });
+
+  it("records durable intent_replaced audit crosslink atomically on Route B and Route A replacements and seals exact generation watermarks without clock advance", async () => {
+    const orderRef = "RP-A1B2-ZEUGRE-ICEQUEEN-001";
+    wireWorkflow({
+      phases: [
+        { key: "p0", label: "Phase 0: New Order Payment Received" },
+        { key: "p1", label: "Phase 1: Production" },
+      ],
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial", phase: "p0" },
+        { key: "production", label: "Production", customerLabel: "Production", kind: "active", phase: "p1" },
+      ],
+    });
+    const phaseDrive = graph.addDrive("Audit Phase Drive", "documentLibrary", "https://contoso.sharepoint.com/sites/Ops/AuditPhaseDrive");
+    const phaseConn = await approve("phase_files", phaseDrive.id);
+    Object.assign(h.services.orders, {
+      stages: {
+        async getOrderStageFileSync({ stageKey }: { stageKey: string }) {
+          if (stageKey === "p1") {
+            return {
+              key: "p1",
+              folders: DEFAULT_STAGE_FOLDERS,
+              fileSync: { originals: phaseConn.publicId, conversionStaging: null, intakeDelivery: null },
+            };
+          }
+          return null;
+        },
+      },
+    });
+    await storage.init?.();
+    const routeAConn = await createEnabled("Audit Route A SharePoint");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [routeAConn.publicId] });
+
+    const freshFileA = await addSourceFile({ displayName: "FreshRouteA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const replaceFileA = await addSourceFile({ displayName: "ReplaceRouteA.pdf", stageKey: "p0", visibility: "customer_visible" });
+    const replaceFileB = await addSourceFile({ displayName: "ReplaceRouteB.pdf", stageKey: "p1", statusKey: "production", visibility: "customer_visible" });
+    const allIds = [freshFileA, replaceFileA, replaceFileB];
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => allIds.map((id) => {
+        const src = files.get(id)!;
+        return {
+          filePublicId: id, displayName: src.displayName, contentType: src.contentType,
+          statusKey: src.statusKey, slotKey: null, stageKey: src.stageKey ?? null,
+          conversionState: null, sourceAvailable: true, createdAt: src.createdAt,
+        };
+      }),
+    });
+
+    // Seed Route A copy (`destinationVersion = 1`) with an UNRECONCILED `unknown` job at the frozen clock instant.
+    const oldCopyIdA = ulid();
+    const oldJobIdA = ulid();
+    await testDb.db.insert(jobRuns).values({
+      publicId: oldJobIdA, type: ORDER_FILE_COPY_JOB, state: "unknown", correlationId: "unk-gen1-a",
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(),
+    });
+    await testDb.db.insert(storageFileCopies).values({
+      publicId: oldCopyIdA, filePublicId: replaceFileA, connectionPublicId: routeAConn.publicId, destinationVersion: 1,
+      state: "failed", attempts: 1, reasonCode: "STORAGE_COPY_UNCERTAIN",
+      targetEnc: h.deps.crypto.encrypt(
+        JSON.stringify({
+          path: ["Zeus Greene - 01J00000000000000000000042", orderRef, "Phase 0 - New Order Payment Received"],
+          name: `ReplaceRouteA - ${replaceFileA}.pdf`,
+          ownerUserId: 42,
+          visibility: "customer_visible",
+        }),
+        `storage_file_copies.target_enc:${oldCopyIdA}`,
+      ),
+      createdAt: h.clock.now(), updatedAt: h.clock.now(), finishedAt: h.clock.now(),
+    });
+    await testDb.db.insert(storageCopyAttempts).values({
+      publicId: ulid(), kind: "order_file", sourcePublicId: replaceFileA, orderPublicId: orderId,
+      connectionPublicId: routeAConn.publicId, jobPublicId: oldJobIdA, attempt: 1,
+      state: "failed", errorCode: "STORAGE_COPY_UNCERTAIN",
+      createdAt: h.clock.now(), finishedAt: h.clock.now(),
+    });
+
+    // Seed Route B copy (`destinationVersion = 1`) with an acknowledged `unknown` job.
+    const oldCopyIdB = ulid();
+    const oldJobIdB = ulid();
+    await testDb.db.insert(jobRuns).values({
+      publicId: oldJobIdB, type: copyJob, state: "unknown", correlationId: "unk-gen1-b",
+      allowRetry: false, attempt: 1, maxAttempts: 1, runAt: h.clock.now(), reconciledAt: h.clock.now(),
+    });
+    await testDb.db.insert(storageManagedFileCopies).values({
+      publicId: oldCopyIdB, orderPublicId: orderId, sourcePublicId: replaceFileB,
+      connectionPublicId: phaseConn.publicId, destinationVersion: 1, role: "originals",
+      state: "unknown", reasonCode: "STORAGE_FILE_SYNC_UNCERTAIN", jobPublicId: oldJobIdB,
+      targetEnc: h.deps.crypto.encrypt(
+        JSON.stringify({
+          path: ["Zeus Greene-01J00000000000000000000042", orderRef, "Phase 1 - Production"],
+          name: `ReplaceRouteB - originals - ${replaceFileB}.pdf`,
+          ownerUserId: 42,
+          visibility: "customer_visible",
+        }),
+        `storage_managed_file_copies.target_enc:${oldCopyIdB}`,
+      ),
+      createdAt: h.clock.now(), updatedAt: h.clock.now(),
+    });
+
+    // Advance `routeAConn.destinationVersion` 1 -> 2 WITHOUT advancing `h.clock` (0 ms elapsed!).
+    await testDb.db.update(storageConnections)
+      .set({ destinationVersion: 2 })
+      .where(eq(storageConnections.publicId, routeAConn.publicId));
+
+    // 1. Fail-closed atomicity: if durable audit fails inside `copyNow`, the transaction rolls back and NEITHER old copy row is deleted!
+    h.audit.failRecords = true;
+    try {
+      await expect(caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: replaceFileB, connectionPublicId: phaseConn.publicId, route: "phase_files", role: "originals",
+      })).rejects.toThrow();
+      await expect(caller(admin).copies.copyNow({
+        orderPublicId: orderId, filePublicId: replaceFileA, connectionPublicId: routeAConn.publicId, route: "order_files",
+      })).rejects.toThrow();
+    } finally {
+      h.audit.failRecords = false;
+    }
+    const [preservedB] = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, replaceFileB));
+    const [preservedA] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, replaceFileA));
+    expect(preservedB?.publicId).toBe(oldCopyIdB);
+    expect(preservedA?.publicId).toBe(oldCopyIdA);
+
+    // 2. First-time Copy now (`freshFileA`) emits `retry_queued` (with `replaced_copy_public_id: "none"`) and NO `intent_replaced`.
+    h.audit.events.length = 0;
+    h.audit.recordedInTx.length = 0;
+    const reqFresh = newRequestContext("http");
+    reqFresh.correlationId = "corr-fresh-route-a";
+    const callerWithReq = (req: ReturnType<typeof newRequestContext>) =>
+      createCallerFactory(storageRouter)({ services: h.services, session: admin, request: req, transport: { issue() {}, clear() {} } });
+    expect(await callerWithReq(reqFresh).copies.copyNow({
+      orderPublicId: orderId, filePublicId: freshFileA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).toEqual({ queued: true });
+    expect(h.audit.events.filter((e) => e.eventName === "order.file.copy.intent_replaced")).toHaveLength(0);
+    expect(h.audit.events.find((e) => e.eventName === "order.file.copy.retry_queued")?.attributes).toMatchObject({
+      replaced_copy_public_id: "none",
+      replaced_job_public_id: "none",
+      destination_version: 2,
+      previous_destination_version: null,
+      route: "order_files",
+      role: "none",
+    });
+
+    // 3. Route B replacement (`replaceFileB`) emits durable `order.file.copy.intent_replaced` in the same tx with `oldCopyIdB -> newCopyIdB`.
+    h.audit.events.length = 0;
+    h.audit.recordedInTx.length = 0;
+    const reqB = newRequestContext("http");
+    expect(await callerWithReq(reqB).copies.copyNow({
+      orderPublicId: orderId, filePublicId: replaceFileB, connectionPublicId: phaseConn.publicId, route: "phase_files", role: "originals",
+    })).toEqual({ queued: true });
+
+    const [newManagedRowB] = await testDb.db.select().from(storageManagedFileCopies).where(eq(storageManagedFileCopies.sourcePublicId, replaceFileB));
+    expect(newManagedRowB).toBeDefined();
+    expect(newManagedRowB!.publicId).not.toBe(oldCopyIdB);
+
+    const replacedIdxB = h.audit.events.findIndex((e) => e.eventName === "order.file.copy.intent_replaced");
+    expect(replacedIdxB).toBeGreaterThanOrEqual(0);
+    expect(h.audit.recordedInTx[replacedIdxB]).toBe(true);
+    const replacedEvtB = h.audit.events[replacedIdxB]!;
+    expect(replacedEvtB).toMatchObject({
+      category: "file",
+      eventName: "order.file.copy.intent_replaced",
+      action: "replace",
+      outcome: "completed",
+      actor: { role: "admin", userId: admin.userId },
+      orderPublicId: orderId,
+      resource: { type: "file", publicId: replaceFileB },
+      jobId: newManagedRowB!.jobPublicId,
+      correlationId: reqB.requestId,
+      attributes: {
+        replaced_copy_public_id: oldCopyIdB,
+        new_copy_public_id: newManagedRowB!.publicId,
+        replaced_job_public_id: oldJobIdB,
+        new_job_public_id: newManagedRowB!.jobPublicId,
+        connection_public_id: phaseConn.publicId,
+        destination_version: 1,
+        previous_destination_version: 1,
+        route: "phase_files",
+        role: "originals",
+      },
+    });
+    const envB = buildEnvelope(replacedEvtB, {
+      config: { serviceName: "readypackets", installationId: "inst_test", releaseRef: "test", deploymentProfile: "self_hosted" },
+      crypto: h.deps.crypto,
+      request: reqB,
+      eventId: ulid(),
+      observedAt: h.clock.now(),
+      durability: "durable",
+    });
+    expect(envB.dropped_attributes).toBe(0);
+    expect(envB.attributes).toMatchObject(replacedEvtB.attributes!);
+
+    // 4. Route A replacement (`replaceFileA`, `destinationVersion` 1 -> 2 at 0 ms frozen clock!) emits durable `intent_replaced`
+    // AND seals exact `generationFloorAttemptId` so the unreconciled gen-1 unknown attempt does NOT block gen 2 even at identical `createdAt`!
+    h.audit.events.length = 0;
+    h.audit.recordedInTx.length = 0;
+    const reqA = newRequestContext("http");
+    expect(await callerWithReq(reqA).copies.copyNow({
+      orderPublicId: orderId, filePublicId: replaceFileA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).toEqual({ queued: true });
+
+    const [newRouteARow] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, replaceFileA));
+    expect(newRouteARow).toBeDefined();
+    expect(newRouteARow!.publicId).not.toBe(oldCopyIdA);
+    expect(newRouteARow!.destinationVersion).toBe(2);
+
+    const replacedIdxA = h.audit.events.findIndex((e) => e.eventName === "order.file.copy.intent_replaced");
+    expect(replacedIdxA).toBeGreaterThanOrEqual(0);
+    expect(h.audit.recordedInTx[replacedIdxA]).toBe(true);
+    const replacedEvtA = h.audit.events[replacedIdxA]!;
+    expect(replacedEvtA).toMatchObject({
+      category: "file",
+      eventName: "order.file.copy.intent_replaced",
+      action: "replace",
+      outcome: "completed",
+      actor: { role: "admin", userId: admin.userId },
+      orderPublicId: orderId,
+      resource: { type: "file", publicId: replaceFileA },
+      correlationId: reqA.requestId,
+      attributes: {
+        replaced_copy_public_id: oldCopyIdA,
+        new_copy_public_id: newRouteARow!.publicId,
+        replaced_job_public_id: oldJobIdA,
+        new_job_public_id: replacedEvtA.jobId,
+        connection_public_id: routeAConn.publicId,
+        destination_version: 2,
+        previous_destination_version: 1,
+        route: "order_files",
+        role: "none",
+      },
+    });
+    const envA = buildEnvelope(replacedEvtA, {
+      config: { serviceName: "readypackets", installationId: "inst_test", releaseRef: "test", deploymentProfile: "self_hosted" },
+      crypto: h.deps.crypto,
+      request: reqA,
+      eventId: ulid(),
+      observedAt: h.clock.now(),
+      durability: "durable",
+    });
+    expect(envA.dropped_attributes).toBe(0);
+    expect(envA.attributes).toMatchObject(replacedEvtA.attributes!);
+
+    // Still at the EXACT SAME frozen clock instant: mark the new gen-2 job as `unknown` (`reconciledAt = null`) -> MUST block gen 2!
+    const gen2JobId = replacedEvtA.jobId!;
+    await testDb.db.insert(jobRuns).values({
+      publicId: gen2JobId,
+      type: ORDER_FILE_COPY_JOB,
+      state: "unknown",
+      correlationId: reqA.requestId,
+      allowRetry: false,
+      attempt: 1,
+      maxAttempts: 1,
+      runAt: h.clock.now(),
+    });
+    await testDb.db.update(storageFileCopies)
+      .set({ state: "failed", reasonCode: "STORAGE_COPY_UNCERTAIN", finishedAt: h.clock.now() })
+      .where(eq(storageFileCopies.id, newRouteARow!.id));
+    await testDb.db.update(storageCopyAttempts)
+      .set({ state: "failed", errorCode: "STORAGE_COPY_UNCERTAIN", finishedAt: h.clock.now() })
+      .where(eq(storageCopyAttempts.jobPublicId, gen2JobId));
+
+    const blockedAtGen2 = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(blockedAtGen2.items.find((r) => r.filePublicId === replaceFileA)).toMatchObject({
+      canCopyNow: false,
+      canRetry: false,
+      reason: COPY_ERROR_UNKNOWN_JOB_M365_REASON,
+    });
+    await expect(caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: replaceFileA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNKNOWN_JOB_REASON });
+
+    // Reconcile ONLY the gen-2 unknown job (`gen2JobId`), leaving `oldJobIdA` (gen 1) unreconciled at the same frozen timestamp!
+    // Exact `generationFloorAttemptId` watermark means `oldJobIdA` (gen 1) does NOT falsely re-block gen 2!
+    await testDb.db.update(jobRuns)
+      .set({ reconciledAt: h.clock.now() })
+      .where(eq(jobRuns.publicId, gen2JobId));
+    const clearedAtGen2 = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(clearedAtGen2.items.find((r) => r.filePublicId === replaceFileA)).toMatchObject({
+      canCopyNow: true,
+      canRetry: false,
+    });
+    expect(await caller(admin).copies.copyNow({
+      orderPublicId: orderId, filePublicId: replaceFileA, connectionPublicId: routeAConn.publicId, route: "order_files",
+    })).toEqual({ queued: true });
   });
 });

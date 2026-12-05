@@ -14,9 +14,9 @@ import type { CopyState } from "./copyLogTypes.js";
 import { copyAttemptPrivateAad, recordCopyAttempt } from "./copyLogWriter.js";
 import {
   canQueueManualOrderFileCopy,
+  canStartFreshRouteACopy,
   classifyInactiveConnectionReason,
   COPY_UNSEALED_SKIPPED,
-  isDefinitivelyUnwrittenRouteACopy,
   isStorageConnectionAuthenticated,
   ORDER_FILE_COPY_JOB,
   ORDER_FILE_COPY_MAX_ATTEMPTS,
@@ -26,7 +26,7 @@ import {
   type CopyTargetMeta,
   type SpecificInactiveConnectionCode,
 } from "./fileCopies.js";
-import { isDefinitivelyUnwrittenManagedCopy, type StageManagedTargetNowResult } from "./managedFileSync.js";
+import { canStartFreshManagedCopy, type StageManagedTargetNowResult } from "./managedFileSync.js";
 import { storageAssignments, storageConnections, storageCopyAttempts as attempt, storageFileCopies, storageManagedFileCopies } from "./schema.js";
 import { storagePublicId } from "./validation.js";
 
@@ -263,18 +263,17 @@ export function createOrderCopies(
         throw conflict("COPY_RETRY_UNAVAILABLE", COPY_ERROR_LOCATION_CHANGED_REASON);
     }
   }
-  type AttemptHistory = {
+  type RawAttemptHistory = {
     hasRunningOrQueuedJob: boolean;
-    hasUnreconciledUnknownJob: boolean;
-    hasReconciledUnknownJob: boolean;
-    hasBlockingJob: boolean;
+    maxUnreconciledUnknownAttemptId: number;
+    maxReconciledUnknownAttemptId: number;
     priorAutomationOrigin: boolean;
   };
   async function readAttemptHistory(
     filePublicIds: readonly string[],
     tx: Tx,
-  ): Promise<Map<string, AttemptHistory>> {
-    const out = new Map<string, AttemptHistory>();
+  ): Promise<Map<string, RawAttemptHistory>> {
+    const out = new Map<string, RawAttemptHistory>();
     if (!filePublicIds.length) return out;
     const now = clock.now();
     const autoPrefix = `${AUTOMATION_ORIGIN_PREFIX}%`;
@@ -282,31 +281,55 @@ export function createOrderCopies(
       filePublicId: attempt.sourcePublicId,
       connectionPublicId: attempt.connectionPublicId,
       hasRunningOrQueuedJob: sql<number>`coalesce(max(case when ${jobRuns.state} in ('queued', 'running') or (${jobRuns.leaseUntil} is not null and ${jobRuns.leaseUntil} > ${now}) then 1 else 0 end), 0)`,
-      hasUnreconciledUnknownJob: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is null and (${storageFileCopies.id} is null or (${storageFileCopies.destinationVersion} = ${storageConnections.destinationVersion} and (${storageFileCopies.destinationVersion} <= 1 or ${attempt.createdAt} >= ${storageFileCopies.createdAt}))) then 1 else 0 end), 0)`,
-      hasAnyUnknownJob: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' then 1 else 0 end), 0)`,
+      maxUnreconciledUnknownAttemptId: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is null then ${attempt.id} else 0 end), 0)`,
+      maxReconciledUnknownAttemptId: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is not null then ${attempt.id} else 0 end), 0)`,
       priorAutomationOrigin: sql<number>`coalesce(max(case when ${attempt.correlationId} like ${autoPrefix} or ${jobRuns.correlationId} like ${autoPrefix} then 1 else 0 end), 0)`,
     }).from(attempt)
       .leftJoin(jobRuns, eq(jobRuns.publicId, attempt.jobPublicId))
-      .leftJoin(storageConnections, eq(storageConnections.publicId, attempt.connectionPublicId))
-      .leftJoin(storageFileCopies, and(
-        eq(storageFileCopies.filePublicId, attempt.sourcePublicId),
-        eq(storageFileCopies.connectionPublicId, attempt.connectionPublicId),
-      ))
       .where(and(eq(attempt.kind, "order_file"), inArray(attempt.sourcePublicId, [...filePublicIds])))
       .groupBy(attempt.sourcePublicId, attempt.connectionPublicId);
     for (const r of histRows) {
-      const hasRunningOrQueuedJob = Number(r.hasRunningOrQueuedJob) > 0;
-      const hasUnreconciledUnknownJob = Number(r.hasUnreconciledUnknownJob) > 0;
-      const hasReconciledUnknownJob = Number(r.hasAnyUnknownJob) > 0 && !hasUnreconciledUnknownJob && !hasRunningOrQueuedJob;
       out.set(`${r.filePublicId}:${r.connectionPublicId}`, {
-        hasRunningOrQueuedJob,
-        hasUnreconciledUnknownJob,
-        hasReconciledUnknownJob,
-        hasBlockingJob: hasRunningOrQueuedJob || hasUnreconciledUnknownJob,
+        hasRunningOrQueuedJob: Number(r.hasRunningOrQueuedJob) > 0,
+        maxUnreconciledUnknownAttemptId: Number(r.maxUnreconciledUnknownAttemptId),
+        maxReconciledUnknownAttemptId: Number(r.maxReconciledUnknownAttemptId),
         priorAutomationOrigin: Number(r.priorAutomationOrigin) > 0,
       });
     }
     return out;
+  }
+  function evaluateRouteAAttemptHistory(
+    hist: RawAttemptHistory | undefined,
+    existingCopy: { destinationVersion: number } | null | undefined,
+    existingTargetMeta: CopyTargetMeta,
+    activeDestinationVersion: number | null,
+  ) {
+    const floorAttemptId = existingCopy && existingTargetMeta.status === "sealed"
+      ? (existingTargetMeta.generationFloorAttemptId ?? 0)
+      : 0;
+    const hasRunningOrQueuedJob = hist?.hasRunningOrQueuedJob === true;
+    const maxUnreconciledUnknownAttemptId = hist?.maxUnreconciledUnknownAttemptId ?? 0;
+    const maxReconciledUnknownAttemptId = hist?.maxReconciledUnknownAttemptId ?? 0;
+    const destinationAdvanced = Boolean(
+      existingCopy && activeDestinationVersion !== null && existingCopy.destinationVersion !== activeDestinationVersion,
+    );
+    const hasUnreconciledUnknownJob = maxUnreconciledUnknownAttemptId > 0 && (
+      !existingCopy ||
+      activeDestinationVersion === null ||
+      (!destinationAdvanced && maxUnreconciledUnknownAttemptId > floorAttemptId)
+    );
+    // Administrator attestation (`jobs.admin.acknowledgeUnknown` in the current generation, or an exact
+    // destination-generation advance past the uncertain copy), not proof that the remote folder is empty.
+    const hasOperatorClearanceForUncertain = !hasRunningOrQueuedJob && !hasUnreconciledUnknownJob && (
+      destinationAdvanced || maxReconciledUnknownAttemptId > floorAttemptId
+    );
+    return {
+      hasRunningOrQueuedJob,
+      hasUnreconciledUnknownJob,
+      hasOperatorClearanceForUncertain,
+      hasBlockingJob: hasRunningOrQueuedJob || hasUnreconciledUnknownJob,
+      priorAutomationOrigin: hist?.priorAutomationOrigin === true,
+    };
   }
   type FileCopyAttributes = {
     ownerUserId: number | null;
@@ -560,6 +583,12 @@ export function createOrderCopies(
               ? (hooks?.readRouteACopyTargetMeta ? hooks.readRouteACopyTargetMeta(copyRow) : readRouteACopyTargetMeta(crypto, copyRow))
               : { status: "absent" };
             const hist = pageHistory.get(`${row.filePublicId}:${row.connectionPublicId}`);
+            const evaluatedHist = evaluateRouteAAttemptHistory(
+              hist,
+              copyRow ?? null,
+              targetMeta,
+              row.activeDestinationVersion,
+            );
             const specificInactive = row.errorCode === "STORAGE_ASSIGNMENT_INACTIVE"
               ? classifyInactiveConnectionReason({
                   connection: connById.get(row.connectionPublicId),
@@ -580,8 +609,8 @@ export function createOrderCopies(
               liveOwnerUserId: src?.ownerUserId ?? null,
               visibility: src?.visibility ?? null,
               existingTargetMeta: targetMeta,
-              priorAutomationOrigin: hist?.priorAutomationOrigin === true,
-              hasBlockingJob: hist?.hasBlockingJob === true,
+              priorAutomationOrigin: evaluatedHist.priorAutomationOrigin,
+              hasBlockingJob: evaluatedHist.hasBlockingJob,
               route: "order_files",
               role: null,
               managedOwnsPhase: false,
@@ -774,7 +803,9 @@ export function createOrderCopies(
               const hasRunningOrQueuedJob = entry.jobState === "queued" || entry.jobState === "running" ||
                 (entry.jobLeaseUntil !== null && entry.jobLeaseUntil > now);
               const hasUnreconciledUnknownJob = unknownJob && entry.jobReconciledAt === null && !destinationChanged;
-              const hasReconciledUnknownJob = unknownJob && !hasUnreconciledUnknownJob && !hasRunningOrQueuedJob;
+              // Administrator attestation (`jobs.admin.acknowledgeUnknown` or destination-generation advance),
+              // not proof that the remote folder is empty.
+              const hasOperatorClearanceForUncertain = unknownJob && !hasUnreconciledUnknownJob && !hasRunningOrQueuedJob;
               const existingTargetMeta: CopyTargetMeta = hooks?.readManagedCopyTargetMeta
                 ? hooks.readManagedCopyTargetMeta(m)
                 : (inspected.ownerUserId !== null && inspected.visibility !== null
@@ -807,11 +838,11 @@ export function createOrderCopies(
                 rowStateActionable: retryRowStateActionable,
               });
               const copyNowRowStateActionable = !canRetryManaged &&
-                isDefinitivelyUnwrittenManagedCopy({
+                canStartFreshManagedCopy({
                   state: m.state,
                   reasonCode: rawCode,
                   hasRemoteId: Boolean(entry.hasRemoteId),
-                  hasReconciledUnknownJob,
+                  hasOperatorClearanceForUncertain,
                 });
               const canCopyNowManaged = canQueueManualOrderFileCopy({
                 action: "copy_now",
@@ -1026,11 +1057,17 @@ export function createOrderCopies(
               const existingTargetMeta: CopyTargetMeta = existingCopy
                 ? (hooks?.readRouteACopyTargetMeta ? hooks.readRouteACopyTargetMeta(existingCopy) : readRouteACopyTargetMeta(crypto, existingCopy))
                 : { status: "absent" };
-              const hasRunningOrQueuedJob = hist?.hasRunningOrQueuedJob === true;
-              const hasUnreconciledUnknownJob = hist?.hasUnreconciledUnknownJob === true;
-              const hasReconciledUnknownJob = hist?.hasReconciledUnknownJob === true;
-              const hasBlockingJob = hist?.hasBlockingJob === true;
-              const priorAutomationOrigin = hist?.priorAutomationOrigin === true;
+              const evaluatedHist = evaluateRouteAAttemptHistory(
+                hist,
+                existingCopy ?? null,
+                existingTargetMeta,
+                conn.destinationVersion,
+              );
+              const hasRunningOrQueuedJob = evaluatedHist.hasRunningOrQueuedJob;
+              const hasUnreconciledUnknownJob = evaluatedHist.hasUnreconciledUnknownJob;
+              const hasOperatorClearanceForUncertain = evaluatedHist.hasOperatorClearanceForUncertain;
+              const hasBlockingJob = evaluatedHist.hasBlockingJob;
+              const priorAutomationOrigin = evaluatedHist.priorAutomationOrigin;
               if (att) {
                 const itemState: OrderLiveFileSyncItem["state"] =
                   att.state === "verified" || att.state === "written" ? "synced" :
@@ -1061,17 +1098,17 @@ export function createOrderCopies(
                   rowStateActionable: retryRowStateActionable,
                 });
                 const copyNowRowStateActionable = !retryOk &&
-                  (!existingCopy || isDefinitivelyUnwrittenRouteACopy({
+                  (!existingCopy || canStartFreshRouteACopy({
                     state: existingCopy.state,
                     reasonCode: existingCopy.reasonCode,
                     hasRemoteId: existingCopy.remoteIdEnc !== null,
-                    hasReconciledUnknownJob,
+                    hasOperatorClearanceForUncertain,
                   })) &&
-                  (att.copyState === null || isDefinitivelyUnwrittenRouteACopy({
+                  (att.copyState === null || canStartFreshRouteACopy({
                     state: att.copyState,
                     reasonCode: att.copyReasonCode ?? att.errorCode,
                     hasRemoteId: Boolean(att.copyHasRemoteId),
-                    hasReconciledUnknownJob,
+                    hasOperatorClearanceForUncertain,
                   }));
                 const copyNowOk = canQueueManualOrderFileCopy({
                   action: "copy_now",
@@ -1149,11 +1186,11 @@ export function createOrderCopies(
                 const inactiveCode = connReady
                   ? null
                   : (classifyInactiveConnectionReason({ connection: conn, assigned: true, route: "order_files" }) ?? "STORAGE_CONNECTION_DISABLED");
-                const copyNowRowStateActionable = !existingCopy || isDefinitivelyUnwrittenRouteACopy({
+                const copyNowRowStateActionable = !existingCopy || canStartFreshRouteACopy({
                   state: existingCopy.state,
                   reasonCode: existingCopy.reasonCode,
                   hasRemoteId: existingCopy.remoteIdEnc !== null,
-                  hasReconciledUnknownJob,
+                  hasOperatorClearanceForUncertain,
                 });
                 const copyNowOk = canQueueManualOrderFileCopy({
                   action: "copy_now",
@@ -1384,10 +1421,44 @@ export function createOrderCopies(
           hasFilesReadAll,
         }, tx, requestId) ?? { ok: false as const, cause: "destination_changed" as const };
         if (!staged.ok) throwCopyQueueFailure(staged.cause);
+        if (staged.replacedCopyPublicId !== null) {
+          await audit.record({
+            category: "file",
+            eventName: "order.file.copy.intent_replaced",
+            action: "replace",
+            outcome: "completed",
+            actor: { role: principal.role, userId: principal.userId },
+            orderPublicId: input.orderPublicId,
+            resource: { type: "file", publicId: source.filePublicId },
+            jobId: staged.jobId,
+            correlationId: requestId,
+            attributes: {
+              replaced_copy_public_id: staged.replacedCopyPublicId,
+              new_copy_public_id: staged.newCopyPublicId,
+              replaced_job_public_id: staged.replacedJobPublicId ?? "none",
+              new_job_public_id: staged.jobId,
+              connection_public_id: input.connectionPublicId,
+              destination_version: staged.destinationVersion,
+              previous_destination_version: staged.replacedDestinationVersion,
+              route: input.route,
+              role: input.role ?? "none",
+            },
+          }, tx);
+        }
         await audit.record({
           category: "file", eventName: "order.file.copy.retry_queued", action: "retry", outcome: "completed",
           actor: { role: principal.role, userId: principal.userId }, orderPublicId: input.orderPublicId,
           resource: { type: "file", publicId: source.filePublicId }, jobId: staged.jobId, correlationId: requestId,
+          attributes: {
+            new_copy_public_id: staged.newCopyPublicId,
+            replaced_copy_public_id: staged.replacedCopyPublicId ?? "none",
+            replaced_job_public_id: staged.replacedJobPublicId ?? "none",
+            connection_public_id: input.connectionPublicId,
+            destination_version: staged.destinationVersion,
+            previous_destination_version: staged.replacedDestinationVersion,
+            route: input.route,
+            role: input.role ?? "none",
+          },
         }, tx);
         return { queued: true };
       }, { isolationLevel: "read committed" });
@@ -1446,15 +1517,21 @@ export function createOrderCopies(
         }
         const histMap = await readAttemptHistory([source.filePublicId], tx);
         const hist = histMap.get(`${source.filePublicId}:${failed.connectionPublicId}`);
-        if (hist?.hasRunningOrQueuedJob) {
-          throwCopyQueueFailure("in_progress");
-        }
-        if (hist?.hasUnreconciledUnknownJob) {
-          throwCopyQueueFailure("unknown_job");
-        }
         const existingTargetMeta: CopyTargetMeta = hooks?.readRouteACopyTargetMeta
           ? hooks.readRouteACopyTargetMeta(copy)
           : readRouteACopyTargetMeta(crypto, copy);
+        const evaluatedHist = evaluateRouteAAttemptHistory(
+          hist,
+          copy,
+          existingTargetMeta,
+          failed.activeDestinationVersion,
+        );
+        if (evaluatedHist.hasRunningOrQueuedJob) {
+          throwCopyQueueFailure("in_progress");
+        }
+        if (evaluatedHist.hasUnreconciledUnknownJob) {
+          throwCopyQueueFailure("unknown_job");
+        }
         if (existingTargetMeta.status === "absent" || existingTargetMeta.status === "unsealed") {
           throwCopyQueueFailure("unsealed");
         }
@@ -1464,7 +1541,7 @@ export function createOrderCopies(
         if (existingTargetMeta.ownerUserId !== source.ownerUserId || existingTargetMeta.visibility !== source.visibility) {
           throwCopyQueueFailure("visibility_changed");
         }
-        const priorAutomationOrigin = isAutomationOrigin(failed.correlationId) || hist?.priorAutomationOrigin === true;
+        const priorAutomationOrigin = isAutomationOrigin(failed.correlationId) || evaluatedHist.priorAutomationOrigin;
         if (priorAutomationOrigin && source.visibility === "staff_only") {
           throwCopyQueueFailure("visibility_changed");
         }
@@ -1516,7 +1593,7 @@ export function createOrderCopies(
           visibility: source.visibility,
           existingTargetMeta,
           priorAutomationOrigin,
-          hasBlockingJob: hist?.hasBlockingJob === true,
+          hasBlockingJob: evaluatedHist.hasBlockingJob,
           route: "order_files",
           role: null,
           managedOwnsPhase,

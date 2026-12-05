@@ -24,6 +24,7 @@ const encryptedTarget = z.strictObject({
   ownerUserId: z.number().int().positive(),
   phase: z.string().max(160).nullable().optional(),
   visibility: z.enum(["customer_visible", "staff_only"]).optional(),
+  generationFloorAttemptId: z.number().int().nonnegative().optional(),
 });
 const pendingTarget = z.strictObject({
   pendingTarget: z.literal(true),
@@ -114,6 +115,7 @@ export type CopyTargetMeta =
       visibility: "customer_visible" | "staff_only";
       invalidPath?: boolean;
       automationOrigin?: boolean;
+      generationFloorAttemptId?: number;
     };
 
 export function readRouteACopyTargetMeta(
@@ -140,6 +142,9 @@ export function readRouteACopyTargetMeta(
       ownerUserId: parsed.ownerUserId,
       visibility: parsed.visibility,
       invalidPath: !pathValid,
+      ...(parsed.generationFloorAttemptId !== undefined
+        ? { generationFloorAttemptId: parsed.generationFloorAttemptId }
+        : {}),
     };
   } catch {
     return { status: "corrupt" };
@@ -160,16 +165,23 @@ export const DEFINITIVELY_UNWRITTEN_ROUTE_A_CODES = new Set([
   COPY_UNSEALED_SKIPPED,
 ]);
 
-export function isDefinitivelyUnwrittenRouteACopy(input: {
+/**
+ * True when a terminal Route A row has no recorded remote item (`hasRemoteId === false`) and either:
+ * - stopped at a pre-write stage (`DEFINITIVELY_UNWRITTEN_ROUTE_A_CODES` or null), or
+ * - ended `STORAGE_COPY_UNCERTAIN` and has administrator clearance (`jobs.admin.acknowledgeUnknown`
+ *   or an exact destination-generation advance). That clearance is an administrator attestation of
+ *   accepted uncertainty, not proof that no remote file was written.
+ */
+export function canStartFreshRouteACopy(input: {
   state: string | null | undefined;
   hasRemoteId: boolean;
   reasonCode: string | null | undefined;
-  hasReconciledUnknownJob: boolean;
+  hasOperatorClearanceForUncertain: boolean;
 }): boolean {
   if (input.hasRemoteId) return false;
   if (input.state !== "failed" && input.state !== "skipped") return false;
   if (input.reasonCode === "STORAGE_COPY_UNCERTAIN") {
-    return input.hasReconciledUnknownJob;
+    return input.hasOperatorClearanceForUncertain;
   }
   if (input.reasonCode === "STORAGE_INTEGRITY_MISMATCH" || input.reasonCode === "AUDIT_WRITE_FAILED") {
     return false;
@@ -334,8 +346,17 @@ type CopyRow = typeof storageFileCopies.$inferSelect;
 type Destination = { publicId: string; destinationVersion: number };
 type Job = ClaimedJob<z.infer<typeof payload>>;
 
+export interface StagedCopyIntentAuditLink {
+  jobId: string;
+  newCopyPublicId: string;
+  destinationVersion: number;
+  replacedCopyPublicId: string | null;
+  replacedJobPublicId: string | null;
+  replacedDestinationVersion: number | null;
+}
+
 export type StageTargetNowResult =
-  | { ok: true; jobId: string }
+  | ({ ok: true } & StagedCopyIntentAuditLink)
   | {
       ok: false;
       cause:
@@ -751,24 +772,21 @@ export function registerFileCopies(
         reasonCode: storageFileCopies.reasonCode,
         remoteIdEnc: storageFileCopies.remoteIdEnc,
         targetEnc: storageFileCopies.targetEnc,
-        createdAt: storageFileCopies.createdAt,
       }).from(storageFileCopies)
         .where(and(eq(storageFileCopies.filePublicId, filePublicId), eq(storageFileCopies.connectionPublicId, destination.publicId)))
         .limit(1).for("update");
       if (!stored) return { ok: false, cause: "destination_changed" };
       const isFresh = stored.publicId === copyPublicId;
+      const existingTargetMeta: CopyTargetMeta = isFresh ? { status: "absent" } : readRouteACopyTargetMeta(crypto, stored);
+      const floorAttemptId = !isFresh && existingTargetMeta.status === "sealed"
+        ? (existingTargetMeta.generationFloorAttemptId ?? 0)
+        : 0;
       const autoPrefix = `${AUTOMATION_ORIGIN_PREFIX}%`;
-      const unknownBlocksCurrentClause = isFresh
-        ? sql`1 = 1`
-        : (stored.destinationVersion !== destination.destinationVersion
-          ? sql`1 = 0`
-          : (stored.destinationVersion <= 1
-            ? sql`1 = 1`
-            : sql`${storageCopyAttempts.createdAt} >= ${stored.createdAt}`));
       const [hist] = await tx.select({
+        maxAttemptId: sql<number>`coalesce(max(${storageCopyAttempts.id}), 0)`,
         hasRunningOrQueuedJob: sql<number>`coalesce(max(case when ${jobRuns.state} in ('queued', 'running') or (${jobRuns.leaseUntil} is not null and ${jobRuns.leaseUntil} > ${now}) then 1 else 0 end), 0)`,
-        hasUnreconciledUnknownJob: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is null and (${unknownBlocksCurrentClause}) then 1 else 0 end), 0)`,
-        hasAnyUnknownJob: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' then 1 else 0 end), 0)`,
+        maxUnreconciledUnknownAttemptId: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is null then ${storageCopyAttempts.id} else 0 end), 0)`,
+        maxReconciledUnknownAttemptId: sql<number>`coalesce(max(case when ${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is not null then ${storageCopyAttempts.id} else 0 end), 0)`,
         priorAutomationOrigin: sql<number>`coalesce(max(case when ${storageCopyAttempts.correlationId} like ${autoPrefix} or ${jobRuns.correlationId} like ${autoPrefix} then 1 else 0 end), 0)`,
       }).from(storageCopyAttempts)
         .leftJoin(jobRuns, eq(jobRuns.publicId, storageCopyAttempts.jobPublicId))
@@ -777,11 +795,20 @@ export function registerFileCopies(
           eq(storageCopyAttempts.sourcePublicId, filePublicId),
           eq(storageCopyAttempts.connectionPublicId, destination.publicId),
         ));
+      const maxAttemptId = Number(hist?.maxAttemptId ?? 0);
+      const maxUnreconciledUnknownAttemptId = Number(hist?.maxUnreconciledUnknownAttemptId ?? 0);
+      const maxReconciledUnknownAttemptId = Number(hist?.maxReconciledUnknownAttemptId ?? 0);
       const hasRunningOrQueuedJob = Number(hist?.hasRunningOrQueuedJob ?? 0) > 0;
-      const hasUnreconciledUnknownJob = Number(hist?.hasUnreconciledUnknownJob ?? 0) > 0;
-      const hasReconciledUnknownJob = Number(hist?.hasAnyUnknownJob ?? 0) > 0 && !hasUnreconciledUnknownJob && !hasRunningOrQueuedJob;
+      const destinationAdvanced = !isFresh && stored.destinationVersion !== destination.destinationVersion;
+      const hasUnreconciledUnknownJob = maxUnreconciledUnknownAttemptId > 0 && (
+        isFresh || (!destinationAdvanced && maxUnreconciledUnknownAttemptId > floorAttemptId)
+      );
+      // Administrator attestation (`jobs.admin.acknowledgeUnknown` in the current generation, or an exact
+      // destination-generation advance past the uncertain copy), not proof that the remote folder is empty.
+      const hasOperatorClearanceForUncertain = !hasRunningOrQueuedJob && !hasUnreconciledUnknownJob && (
+        destinationAdvanced || maxReconciledUnknownAttemptId > floorAttemptId
+      );
       const priorAutomationOrigin = Number(hist?.priorAutomationOrigin ?? 0) > 0;
-      const existingTargetMeta: CopyTargetMeta = isFresh ? { status: "absent" } : readRouteACopyTargetMeta(crypto, stored);
       if (!isFresh) {
         if (stored.state === "queued" || stored.state === "copying" || hasRunningOrQueuedJob) {
           return { ok: false, cause: "in_progress" };
@@ -816,11 +843,11 @@ export function registerFileCopies(
         if (hasUnreconciledUnknownJob) {
           return { ok: false, cause: "unknown_job" };
         }
-        if (!isDefinitivelyUnwrittenRouteACopy({
+        if (!canStartFreshRouteACopy({
           state: stored.state,
           hasRemoteId: stored.remoteIdEnc !== null,
           reasonCode: stored.reasonCode,
-          hasReconciledUnknownJob,
+          hasOperatorClearanceForUncertain,
         })) {
           return { ok: false, cause: "destination_changed" };
         }
@@ -835,11 +862,11 @@ export function registerFileCopies(
           return { ok: false, cause: "visibility_changed" };
         }
       }
-      const rowStateActionable = isFresh || isDefinitivelyUnwrittenRouteACopy({
+      const rowStateActionable = isFresh || canStartFreshRouteACopy({
         state: stored.state,
         hasRemoteId: stored.remoteIdEnc !== null,
         reasonCode: stored.reasonCode,
-        hasReconciledUnknownJob,
+        hasOperatorClearanceForUncertain,
       });
       if (!canQueueManualOrderFileCopy({
         action: "copy_now",
@@ -864,7 +891,20 @@ export function registerFileCopies(
         if (isFresh) await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
         return { ok: false, cause: "destination_changed" };
       }
+      let replacedCopyPublicId: string | null = null;
+      let replacedJobPublicId: string | null = null;
+      let replacedDestinationVersion: number | null = null;
       if (!isFresh) {
+        const previousAttempt = await activeAttemptForCopy(tx, filePublicId, destination.publicId);
+        replacedCopyPublicId = stored.publicId;
+        replacedJobPublicId = previousAttempt?.jobPublicId ?? null;
+        replacedDestinationVersion = stored.destinationVersion;
+        const nextFloorAttemptId = stored.destinationVersion !== destination.destinationVersion
+          ? maxAttemptId
+          : floorAttemptId;
+        const sealedTarget: z.infer<typeof encryptedTarget> = nextFloorAttemptId > 0
+          ? { ...target, generationFloorAttemptId: nextFloorAttemptId }
+          : target;
         await tx.delete(storageFileCopies).where(eq(storageFileCopies.id, stored.id));
         let bump = now.getTime();
         do {
@@ -873,7 +913,7 @@ export function registerFileCopies(
         await tx.insert(storageFileCopies).values({
           publicId: copyPublicId, filePublicId,
           connectionPublicId: destination.publicId, destinationVersion: destination.destinationVersion,
-          targetEnc: crypto.encrypt(JSON.stringify(target), targetAad(copyPublicId)),
+          targetEnc: crypto.encrypt(JSON.stringify(sealedTarget), targetAad(copyPublicId)),
           createdAt: now, updatedAt: now,
         });
       }
@@ -885,7 +925,15 @@ export function registerFileCopies(
         phase: "queued", kind: "order_file", sourcePublicId: filePublicId, connectionPublicId: destination.publicId,
         jobPublicId: jobId, attempt: 1, correlationId, orderPublicId,
       }, tx);
-      return { ok: true, jobId };
+      return {
+        ok: true,
+        jobId,
+        newCopyPublicId: copyPublicId,
+        destinationVersion: destination.destinationVersion,
+        replacedCopyPublicId,
+        replacedJobPublicId,
+        replacedDestinationVersion,
+      };
     },
   };
 }
