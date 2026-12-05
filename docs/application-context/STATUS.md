@@ -382,6 +382,23 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 15: order files visible through the flow
+
+Owner's message 49 of 2026-12-05 ([session log](../session-logs/2026-12-05-session-02.md)). No migration expected (to be confirmed). Work is on `fix/increment-15-order-files`.
+
+| Item | What | Owner | State |
+| --- | --- | --- | --- |
+| F1 | Word files over about 32 KB refused (DOCX check read past the 32,768-byte storage limit) | files_engineer | landed (`aa7730e`); 85 tests passed in five files (peer-reported); verification pending the lead |
+| F2 | Customer steps, Review and **Your files** list uploads across phases | orders_engineer, recovery_ops_engineer | landed (`0efde75`, `112f850`, `dab768f`); 21 + 51 tests passed (peer-reported); verification pending the lead |
+| F3 | Upload starts on choosing files; refused files not counted as pending | recovery_ops_engineer | in progress |
+| F4 | Staff uploads in the console File library and the customer's order files, with Download | recovery_ops_engineer | in progress |
+| F5 | SharePoint copies routed to the phase folder; sync tab shows uncopied files with reason and retry | integrations_engineer | in progress |
+| Docs | CHANGELOG, this file, UPGRADE, go-live rows `FIL-07` onward, session log | platform_engineer | drafted |
+
+Known limit: file records do not say who uploaded a file, so the customer's upload lists also include non-deliverable files staff marked visible to the customer.
+
+Verification: PENDING-LEAD.
+
 ## Increment 14: company-branded e-mail
 
 Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-session-01.md), [contract](../engineering/INCREMENT_14_CONTRACT.md)). No migration expected. Work is on `feat/increment-14`.
