@@ -395,7 +395,7 @@ Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 | D5 | SMTP and Graph inline logo; branded connection tests | integrations_engineer | in progress |
 | D6 | Admin page **E-mail branding**; template editor helper text | recovery_ops_engineer | in progress |
 | D7 | Template centre preview in the branded layout | engagement_engineer | in progress |
-| D8 | Font and brand image caching and CORS; logo startup check | portable_ops_engineer | in progress |
+| D8 | Font and brand image caching and CORS; logo startup check; preview behind a proxy | portable_ops_engineer | landed (`cdf5eed` asset headers, `b908073` packaged asset check and startup warning, `483bd8e`, `78d6fdd` preview IDs out of proxy logs); live CI pending; verification pending the lead |
 | D9 | Audit, logging, SIEM catalogue | audit_engineer | in progress |
 | D10 | Security review | http_security_engineer | in progress |
 | D11 | Assurance tests | assurance_engineer | in progress |

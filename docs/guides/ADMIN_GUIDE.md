@@ -656,6 +656,7 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 
 - **Preview.** The page shows a live preview of your unsaved changes, with example content for the synthetic customer Zeus Greene (`RPCUS-A1B2CJJG5`, project `Ice Queen`). You can switch between example messages, a phone or desktop width, and a dark background.
 - **Send a test to me.** Sends an example message with the saved settings to your own address. Its subject starts with `[TEST]`. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre.
+- **Behind a proxy.** The preview is kept for a short time in the web process that made it. If you run more than one web process behind a proxy, send all requests from one admin session to the same process, do not cache previews, and keep preview addresses out of proxy logs. See [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy). The shipped installations use one web process and need nothing.
 - **E-mail templates.** The template preview now shows the branded layout too. It stays inert: no outside links, images or fonts are loaded.
 
 ### If branding fails

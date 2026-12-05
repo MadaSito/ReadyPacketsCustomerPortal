@@ -388,6 +388,7 @@ Use a test mailbox in each mail app. Use synthetic data only.
 | EML-09 | Important | Change the accent colour to a very light colour, such as `#CCCCCC`. | The page refuses it and explains the contrast; nothing is saved. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-10 | Important | On **E-mail delivery**, run the SMTP (or Microsoft Graph) connection test. | The test message arrives branded. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | EML-11 | Important | Open `/admin/audit` and filter for the branding change and the test. | The setting change and the test send are recorded; neither entry shows the footer note or the support address. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-12 | Optional-if-enabled | Only with more than one web process or a custom proxy: open the preview on `/admin/email-branding` several times, then read the proxy access log. | The preview loads every time; the log shows no preview ID (see [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy)). | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
 ## Trash, restore, and retention
 
