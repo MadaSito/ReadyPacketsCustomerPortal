@@ -614,7 +614,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## E-mail branding
 
-<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A6. Page labels from recovery_ops_engineer (27d2390, 8938525, 1f67536), read against EmailBrandingPage.tsx; layout from ui_foundation_engineer (fa99049); audit from audit_engineer (ae39969). -->
+<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. Page labels from recovery_ops_engineer (27d2390, 8938525, 1f67536, ae295f3, b275b3e, bf6d054, 43df9c2, 51aa767), read against EmailBrandingPage.tsx; layout from ui_foundation_engineer (fa99049); audit from audit_engineer (ae39969). -->
 
 Every e-mail the portal sends uses the same company-branded layout: the ReadyPackets logo in a header band, the message in a white card, buttons in the accent colour, and a footer with the company name. This covers every message: sign-up and password e-mails, order and invoice notices, receipts, policy notices, automation e-mails, template tests and the connection tests on **E-mail delivery**. You do not have to edit any template, and subjects do not change.
 
@@ -664,6 +664,8 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 - **Discard changes** asks "Discard unsaved changes?" (**Keep editing** or **Discard changes**).
 - **Reset all to brand defaults** asks "Reset all to brand defaults?" and, with **Reset to brand defaults**, saves the defaults: dark navy header, linked logo, `#137568`, Inter, tagline and portal link on, no support address or footer note.
 - Leaving with unsaved changes asks "Leave without saving?" (**Stay on page** or **Leave page**). While you have unsaved changes, the page reminds you that test messages use the saved branding.
+- **Settings changed in another session.** If another administrator saves e-mail branding while you are editing, the page says so and your save is refused, so your older draft cannot overwrite their change. Choose **Discard changes** to load the latest settings, then make your changes again.
+- **Stored branding settings need attention.** Shown if the saved setting cannot be read. Mail is sent in the plain layout until you save valid settings.
 
 ### What mail apps do
 
@@ -677,16 +679,17 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 
 - **Live preview.** Shows your unsaved changes with example content for the synthetic customer Zeus Greene (`RPCUS-A1B2CJJG5`, project `Ice Queen`).
   - **Sample message**: **Notice**, **Action button** or **Long update**.
-  - **Preview width**: **Desktop (640 px)** or **Phone (360 px)**.
+  - **Preview width**: **Desktop (640 px)** or **Phone (360 px)**. On screens narrower than 768 px it starts at the phone width.
   - **Dark background framing** shows the message against a dark backdrop.
   - Tabs **Branded HTML** and **Plain text**; **Refresh preview** reloads it.
+  - **Keyboard.** The preview can be reached with Tab and scrolled with the arrow keys. When it renews, the keyboard focus stays where it was.
   - The note under it says: "Gmail and Outlook do not load web fonts and will display Arial or Helvetica in place of Inter."
-  - The preview is kept only briefly. When it has expired, the page shows **Preview expired**; choose **Refresh preview**.
+  - The preview is kept only briefly. When it has expired, the page shows **Preview expired** ("Refresh the preview to load a new frame."); choose **Refresh preview**.
   - If your step-up has expired, the page shows **Verification required for live preview**; choose **Verify identity**.
   - On the hosted demo, only the **Plain text** preview is shown, with the note "The styled preview is available on the installed portal."
-- **Send a test to me.** Sends an example message with the saved settings to your own address, with the subject `[TEST] ReadyPackets e-mail branding`. The page confirms **Test e-mail queued**. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre as `mail.branding.test_sent`, with no content.
+- **Send a test to me.** Sends an example message with the saved settings to your own address, with the subject `[TEST] ReadyPackets e-mail branding`. The page confirms **Test e-mail queued** ("Queued using your saved e-mail branding settings."). Queued means the message has entered the outgoing queue, not that it was delivered. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre as `mail.branding.test_sent` (queued, not delivered), with no content.
 - **Behind a proxy.** The preview is kept for a short time in the web process that made it. If you run more than one web process behind a proxy, send all requests from one admin session to the same process, do not cache previews, and keep preview addresses out of proxy logs. See [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy). The shipped installations use one web process and need nothing.
-- **E-mail templates.** **Preview with sample data** in the template editor shows the message inside your branding, with the note "Shown inside your active ReadyPackets e-mail branding (configure header, colours, font, and footer in E-mail branding)." When branding is off it says "E-mail branding is currently turned off; showing unbranded message HTML." The preview stays inert: scripts, link targets and network requests are disabled.
+- **E-mail templates.** **Preview with sample data** in the template editor shows the message inside your branding, with the note "Shown inside your active ReadyPackets e-mail branding (configure header, colours, font, and footer in E-mail branding)." When branding is off it says "E-mail branding is currently turned off; showing unbranded message HTML." Plain-text templates also get an **HTML preview** tab next to **Plain text**, with the note "Plain-text templates are delivered wrapped in your active ReadyPackets e-mail branding alongside the plain-text part (configure in E-mail branding)." The preview stays inert: scripts, link targets and network requests are disabled.
 
 ### If branding fails
 

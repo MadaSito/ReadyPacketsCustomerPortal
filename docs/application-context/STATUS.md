@@ -403,6 +403,8 @@ Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 
 Contract amended: A1 (development capture keeps the HTML in the same encrypted envelope), A2 (only the versioned Inter files get CORS and CORP; the two mail logos get CORP only), A3 (exact delivery-envelope unwrap; the sanitizer is not relaxed), A4 (dedicated inert preview response with its own CSP, short-lived and bound to the session) A5 (security first pass: independent branding and fallback for the redacted copy, preview as a POST, fixed inline image, origin checks, no footer text or support address in audit or SIEM) A6 (the portal page allows exactly one frame source, `<canonical origin>/api/mail/preview/`; the hosted demo shows the plain-text preview only) and A7 (`501a4a1`: the outgoing audit copy may carry the same inline logo; inline bytes never stored).
 
+Final behaviour (code frozen at `51aa767`): `8eb2379` keeps the button in previews on non-https test origins; `ae295f3`, `b275b3e`, `bf6d054`, `43df9c2`, `51aa767` (accessibility and security review): focus kept on preview renewal, quiet announcements, stale-draft protection with the warning **Settings changed in another session**, a real 640 px preview, phone width by default under 768 px, keyboard-scrollable preview, branded HTML preview for plain-text templates; `4942092` one named keyboard focus target in every preview document; `e852390` audit wording (`mail.branding.test_sent` means queued); `ea74b2a` transport size cap in UTF-8 bytes; `d772c5e` test fixture. No migration (14 applied).
+
 Verification: PENDING-LEAD.
 
 Follow-ups: custom logo upload; per-template opt-out; preheader text; localisation of the shell.

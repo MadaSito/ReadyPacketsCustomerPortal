@@ -196,6 +196,25 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 14: no migration
+
+<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. -->
+
+Increment 14 brands every outgoing e-mail with the ReadyPackets logo, colours and font. It has **no database migration**: the setting lives in the settings registry. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
+
+- **No manual step.** Upgrade as for increment 13: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. There is nothing to configure.
+- **What changes on upgrade.** Branding is on by default, so every outgoing message is branded as soon as the upgrade finishes, with the brand defaults: dark navy header, logo linked from the portal, accent `#137568`, Inter font, tagline and portal link shown. Subjects and templates do not change.
+- **The linked logo needs HTTPS.** With the default **Link from portal**, mail apps load the logo from the portal's public HTTPS address, so the portal must be reachable over HTTPS from the internet for the logo to show. If it is not, choose **Attach inline (CID)** or **Wordmark text only**. On an installation reached over plain `http://`, the layout shows the wordmark text instead of a linked logo, loads no web font and has no portal link.
+- **After the upgrade:**
+  1. Open **Integrations → E-mail branding** and check the preview.
+  2. Choose **Send a test to me**.
+  3. Run the `EML` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#company-branded-e-mail).
+
+  See [E-mail branding](../guides/ADMIN_GUIDE.md#e-mail-branding).
+- **To switch it off.** On **Integrations → E-mail branding**, turn off **Brand outgoing e-mails** and choose **Save changes** (step-up). Messages are then sent in the plain layout used before increment 14.
+- **More than one web process.** Only if you run several web processes behind a proxy: see [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy).
+- **Rollback.** There is no migration to undo. The earlier version sends mail in its plain layout.
+
 ## Increment 13 and migration `0013`
 
 <!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Migration details confirmed by portable_ops_engineer (d7c9de9). -->

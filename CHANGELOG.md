@@ -10,6 +10,8 @@ procedure.
 Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/session-logs/2026-12-05-session-01.md) and the [contract](docs/engineering/INCREMENT_14_CONTRACT.md), with amendments A1 to A7.
 <!-- platform_engineer: commits and labels confirmed by the owners (see STATUS.md, increment 14). Verification wording is left for the lead. -->
 
+- **No database migration.** After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`). See [UPGRADE.md](docs/operations/UPGRADE.md#increment-14-no-migration).
+- **What changes on upgrade:** branding is on by default, so every outgoing message is branded as soon as the upgrade finishes; turn off at **Integrations → E-mail branding**.
 - **Branding setting** `jobs.mail.branding` (`9fd1e37`): on/off, header style, logo delivery, accent colour (refused below 4.5:1 contrast against white), font, loading Inter, tagline, portal link, support address and a one-line footer note of up to 300 characters. Default on with the brand values. Changes need `mail.manage`. No database migration.
 - **Inline image port and development capture contract** for the mail engine (`897e4e3`).
 - **Branded layout** (`fa99049`): header band with the logo (or the wordmark text), white card, accent-coloured buttons and links, footer with the company name, tagline, note, support address, portal link and copyright; a signature block in the plain-text part.
@@ -21,6 +23,14 @@ Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/se
 - **E-mail branding page** (`27d2390`, `8938525`): **Integrations → E-mail branding** (`/admin/email-branding`, `mail.manage`) with header style, logo delivery, accent colour with a live contrast check, font, footer, a live inert preview (phone and desktop widths, dark background, plain-text tab), **Send a test to me** and **Reset all to brand defaults**. Saving needs step-up.
 - **Template editor preview** (`6bbdb3d`, `2f7d003`, `1f67536`): **Preview with sample data** shows the message inside the active branding, still inert.
 - **Previews behind a proxy** (`78d6fdd`): the Nginx and Caddy examples keep preview IDs out of access logs; [deploy/README.md](deploy/README.md#mail-previews-behind-a-proxy) explains running several web processes.
+- **Preview on test installations** (`8eb2379`): the preview keeps the branded button when the portal is reached over plain `http://`.
+- **Accessibility and security review fixes** on the branding page and template editor (`ae295f3`, `b275b3e`, `bf6d054`, `43df9c2`, `51aa767`): focus is kept when the preview renews; quieter screen-reader announcements; a warning, **Settings changed in another session**, when someone else saved first, so a stale draft cannot overwrite their change; a real 640 px desktop preview; phone width by default on screens narrower than 768 px; the preview can be scrolled with the keyboard; plain-text templates get a branded HTML preview.
+- **One keyboard focus target in every preview document** (`4942092`).
+- **Audit wording** (`e852390`): `mail.branding.test_sent` means the test was queued, not delivered.
+- **Transport size cap in UTF-8 bytes** (`ea74b2a`).
+- **Test fixture** for the static header tests (`d772c5e`).
+- **Verification:** PENDING-LEAD.
+- **PR and merge commit:** PENDING-LEAD.
 - **Not in this increment:** logo upload, per-template opt-out, preheader text, translated layouts.
 
 ## Increment 13
