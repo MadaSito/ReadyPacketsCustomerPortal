@@ -16,13 +16,15 @@
  * - No layout or background images, no hidden text or preheader, no tracking pixel, and no
  *   per-recipient URL anywhere in the shell. Linked assets use the same URL for every recipient.
  * - `mode: "preview"` is inert: no `href`, no remote image, no remote font, only a validated
- *   `data:image/png;base64,` logo; its inertness never depends on the logo choice (A5).
+ *   `data:image/png;base64,` logo; its inertness never depends on the logo choice (A5). It also
+ *   wraps the shell in the single keyboard focus target from `previewDocument.ts` (F4).
  *
  * Never logs. Every failure throws `MailBrandingRenderError` with a fixed, content-free message;
  * the delivery engine then falls back to the unbranded original.
  */
 import { BRAND, MAIL_BRAND_FONT_PATHS, MAIL_BRAND_LOGO_PATHS } from "../../../shared/brand.js";
 import { contrastRatio, mailAccentIssue, type MailBranding } from "../../../shared/mailBranding.js";
+import { MAIL_PREVIEW_FOCUS_CLOSE, MAIL_PREVIEW_FOCUS_CSS, MAIL_PREVIEW_FOCUS_OPEN } from "./previewDocument.js";
 import {
   MAX_RENDERED_HTML_BYTES,
   MAX_TEXT_BODY_LENGTH,
@@ -569,7 +571,7 @@ function renderUnchecked(input: RenderBrandedMailInput): RenderBrandedMailResult
   if (!bodyHtml) fail();
 
   const webFont = !preview && origin.remoteAllowed && branding.fontFamily === "brand" && branding.loadWebFont;
-  const css = `${webFont ? fontFaceCss(origin.origin) : ""}${BASE_CSS}${DARK_CSS}${SMALL_CSS}`;
+  const css = `${webFont ? fontFaceCss(origin.origin) : ""}${BASE_CSS}${DARK_CSS}${SMALL_CSS}${preview ? MAIL_PREVIEW_FOCUS_CSS : ""}`;
   const head =
     '<head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -582,6 +584,7 @@ function renderUnchecked(input: RenderBrandedMailInput): RenderBrandedMailResult
   const html =
     `<!doctype html><html lang="en" dir="ltr">${head}` +
     `<body class="rp-bg"${attr(s.body)}>` +
+    (preview ? MAIL_PREVIEW_FOCUS_OPEN : "") +
     `<table role="presentation" ${MAIL_SHELL_MARKER} class="rp-bg" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="${c.surfaceSoft}"${attr(s.outer)}>` +
     `<tr><td class="rp-outer" align="center"${attr(s.outerCell)}>` +
     '<!--[if mso]><table role="presentation" width="600" align="center" border="0" cellpadding="0" cellspacing="0"><tr><td><![endif]-->' +
@@ -591,7 +594,9 @@ function renderUnchecked(input: RenderBrandedMailInput): RenderBrandedMailResult
     footerHtml(s, branding, origin, preview, year) +
     "</table>" +
     "<!--[if mso]></td></tr></table><![endif]-->" +
-    "</td></tr></table></body></html>";
+    "</td></tr></table>" +
+    (preview ? MAIL_PREVIEW_FOCUS_CLOSE : "") +
+    "</body></html>";
 
   const text = textSignature(input.text, branding, origin);
   if (Buffer.byteLength(html, "utf8") > MAX_RENDERED_HTML_BYTES || text.length > MAX_TEXT_BODY_LENGTH) {

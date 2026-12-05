@@ -15,6 +15,7 @@ import {
 import { MAIL_BRAND_LOGO_PATHS } from "../../../shared/brand.js";
 import { MAIL_BRANDING_DEFAULT, type MailBranding } from "../../../shared/mailBranding.js";
 import { MAIL_LOGO_CID, brandedMailStyleValues, renderBrandedMail, type BrandedLogo } from "./brandLayout.js";
+import { MAIL_PREVIEW_FOCUS_OPEN } from "./previewDocument.js";
 
 interface JsdomModule {
   JSDOM: new (html: string) => { window: { document: Document } };
@@ -502,9 +503,18 @@ describe("branded mail layout (Increment 14 D3) invariants under fuzzed bodies a
     expect(html).not.toMatch(/<script/i);
     const { document } = new JSDOM(html).window;
     expect(document.querySelectorAll("[data-rp-mail-shell]")).toHaveLength(1);
+    // F4: preview documents have exactly one keyboard focus target, the body's only child; delivery has none.
+    const focusTargets = Array.from(document.querySelectorAll("[tabindex]"));
+    expect(focusTargets).toHaveLength(preview ? 1 : 0);
+    const focusWrapper = preview ? focusTargets[0]! : null;
+    if (focusWrapper) {
+      expect(focusWrapper.outerHTML.slice(0, focusWrapper.outerHTML.indexOf(">") + 1)).toBe(MAIL_PREVIEW_FOCUS_OPEN);
+      expect(focusWrapper.parentElement).toBe(document.body);
+      expect(document.body.children).toHaveLength(1);
+    }
     for (const el of Array.from(document.querySelectorAll("*"))) {
       const tag = el.tagName.toLowerCase();
-      expect(SHELL_TAGS.has(tag), `unexpected <${tag}>`).toBe(true);
+      expect(SHELL_TAGS.has(tag) || el === focusWrapper, `unexpected <${tag}>`).toBe(true);
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
         expect(name.startsWith("on"), `event handler ${name}`).toBe(false);

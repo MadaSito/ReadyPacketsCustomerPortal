@@ -8,6 +8,7 @@ import type { MailBranding } from "../../../shared/mailBranding.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { TRASH_JOB_RETENTION_CLEANUP } from "../trash/jobNames.js";
 import { renderBrandedMail } from "../mailTemplates/brandLayout.js";
+import { wrapInertPreviewFallbackDocument } from "../mailTemplates/previewDocument.js";
 import { inertPlainTextToDeliveryHtml, projectInertMailPreviewHtml, wrapDeliveryHtmlDocument } from "../mailTemplates/sanitizer.js";
 import { createCustomerMaintenance } from "./customerMaintenance.js";
 import { allowsMailCapture, mailAudit, mailEngineFor } from "./mail.js";
@@ -405,7 +406,10 @@ export function createJobsAdmin(deps: ModuleDeps) {
       const canonicalOrigin = deps.config.canonicalOrigin;
       const content = brandingSample(sample, canonicalOrigin, { preview: true });
       const inert = projectInertMailPreviewHtml(content.html);
-      const bare = { html: inert ? wrapDeliveryHtmlDocument(inert) : inertPlainTextToDeliveryHtml(content.text), text: content.text };
+      const bare = {
+        html: wrapInertPreviewFallbackDocument(inert ? wrapDeliveryHtmlDocument(inert) : inertPlainTextToDeliveryHtml(content.text)),
+        text: content.text,
+      };
       let rendered = bare;
       if (branding.enabled) {
         try {

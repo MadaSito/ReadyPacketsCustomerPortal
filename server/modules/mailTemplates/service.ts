@@ -9,6 +9,7 @@ import type { MailTemplateStore, PublishedMailTemplate } from "../jobs/mailPorts
 import { storeMailPreview } from "../jobs/mailPreviewStore.js";
 import { assertLiveMailAdminInTx, runMailTemplatesTx } from "./actorAuth.js";
 import { MailBrandingRenderError, renderBrandedMail } from "./brandLayout.js";
+import { wrapInertPreviewFallbackDocument } from "./previewDocument.js";
 import {
   computeMailTemplateContentHash,
   DELIVERY_HTML_PREFIX,
@@ -1226,7 +1227,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
         correlationId,
         template: templateLabel,
       });
-      let frameDocumentHtml = bareDocumentHtml;
+      let frameDocumentHtml = wrapInertPreviewFallbackDocument(bareDocumentHtml);
       let previewText = rendered.text;
       let brandingEnabled = false;
 
