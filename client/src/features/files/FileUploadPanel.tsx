@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { Mic, Upload } from "lucide-react";
+import { useLocation } from "wouter";
 import type { FileCategory, FileRecord, FileUploadSlot, FileVisibility, UploadIntent, UploadPolicy } from "@server/modules/files/index";
 import { apiUrl } from "@/lib/runtime";
 import { AgreementDialog, type AgreementSignatureMode } from "@/lib/agreementGate";
@@ -193,24 +194,82 @@ export interface FileUploadPanelProps {
   onChanged: () => void | Promise<void>;
 }
 
-type PendingNavigation =
-  | { kind: "history"; method: "pushState" | "replaceState"; data: unknown; url: string }
-  | { kind: "popstate"; url: string };
+type QueuedLeaveGuard = {
+  clear: () => void;
+  getCurrentPath: () => string;
+  prompt: (dest: string) => void;
+};
+
+const queuedLeaveGuards = new Map<symbol, QueuedLeaveGuard>();
+let removeGlobalLeaveListeners: (() => void) | null = null;
+
+function syncGlobalLeaveListeners(): void {
+  if (queuedLeaveGuards.size === 0) {
+    removeGlobalLeaveListeners?.();
+    removeGlobalLeaveListeners = null;
+    return;
+  }
+  if (removeGlobalLeaveListeners) return;
+
+  const onBeforeUnload = (event: BeforeUnloadEvent) => {
+    event.preventDefault();
+    event.returnValue = "";
+  };
+
+  const onDocumentClick = (event: MouseEvent) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const anchor = target?.closest("a[href]");
+    if (!(anchor instanceof HTMLAnchorElement)) return;
+    if (anchor.target && anchor.target !== "_self") return;
+    if (anchor.hasAttribute("download")) return;
+    const rawHref = anchor.getAttribute("href");
+    if (!rawHref || rawHref.charAt(0) === "#") return;
+    let url: URL;
+    try {
+      url = new URL(rawHref, window.location.origin);
+    } catch {
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (url.origin !== window.location.origin) return;
+    const dest = `${url.pathname}${url.search}${url.hash}`;
+    const [firstGuard] = queuedLeaveGuards.values();
+    if (!firstGuard) return;
+    if (dest === firstGuard.getCurrentPath()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    firstGuard.prompt(dest);
+  };
+
+  window.addEventListener("beforeunload", onBeforeUnload);
+  document.addEventListener("click", onDocumentClick, true);
+  removeGlobalLeaveListeners = () => {
+    window.removeEventListener("beforeunload", onBeforeUnload);
+    document.removeEventListener("click", onDocumentClick, true);
+  };
+}
+
+type PostUploadFocusTarget =
+  | { kind: "retry"; index: number }
+  | { kind: "staffConfirm" };
 
 export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, phase, maxSeconds,
   disabled = false, launchRecording = false, onPendingChange, onUploaded, onChanged }: FileUploadPanelProps) {
+  const [currentLocationPath, navigate] = useLocation();
   const hintId = useId();
+  const staffCalloutId = `${hintId}-not-uploaded`;
   const captureId = useId();
   const recordButton = useRef<HTMLButtonElement>(null);
   const checkButton = useRef<HTMLButtonElement>(null);
   const uploadButton = useRef<HTMLButtonElement>(null);
   const clearButton = useRef<HTMLButtonElement>(null);
+  const retryButtonsRef = useRef<Map<number, HTMLButtonElement>>(new Map());
   const dropzoneWrapRef = useRef<HTMLDivElement>(null);
-  const restoreUploadFocus = useRef(false);
+  const postUploadFocusRef = useRef<PostUploadFocusTarget | null>(null);
   const restoreCustomerFocusRef = useRef<HTMLElement | null>(null);
   const focusUploadSelectionRef = useRef(false);
-  const allowLeaveRef = useRef(false);
-  const historyMethodsRef = useRef<{ origPush: History["pushState"]; origReplace: History["replaceState"] } | null>(null);
   const transcriptInput = useRef<HTMLTextAreaElement>(null);
   const [category, setCategory] = useState<FileCategory>(replace?.category ?? "supporting");
   const [visibility, setVisibility] = useState<FileVisibility>(replace?.visibility ?? "customer_visible");
@@ -219,7 +278,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
   const [results, setResults] = useState<UploadOutcome[]>([]);
   const [agreement, setAgreement] = useState<PendingAgreement | null>(null);
   const [activeUpload, setActiveUpload] = useState<number[]>([]);
-  const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
+  const [pendingLeaveHref, setPendingLeaveHref] = useState<string | null>(null);
   const running = activeUpload.length > 0;
   const [message, setMessage] = useState<string | null>(null);
   const [transcript, setTranscript] = useState("");
@@ -266,84 +325,39 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
     return () => window.cancelAnimationFrame(frame);
   }, [selection]);
 
-  useEffect(() => {
-    if (!hasQueuedStaffFiles) return;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [hasQueuedStaffFiles]);
-
-  useEffect(() => {
-    if (!hasQueuedStaffFiles) {
-      historyMethodsRef.current = null;
-      return;
-    }
-    const guardHref = window.location.href;
-    const prevPush = window.history.pushState;
-    const prevReplace = window.history.replaceState;
-    const origPush = prevPush.bind(window.history);
-    const origReplace = prevReplace.bind(window.history);
-    historyMethodsRef.current = { origPush, origReplace };
-    const intercept = (method: "pushState" | "replaceState") =>
-      (data: unknown, unused: string, url?: string | URL | null): void => {
-        if (allowLeaveRef.current || url === undefined || url === null) {
-          (method === "pushState" ? origPush : origReplace)(data, unused, url);
-          return;
-        }
-        const target = new URL(String(url), window.location.href);
-        const current = new URL(window.location.href);
-        if (target.pathname === current.pathname && target.search === current.search && target.hash === current.hash) {
-          (method === "pushState" ? origPush : origReplace)(data, unused, url);
-          return;
-        }
-        setPendingNavigation({ kind: "history", method, data, url: target.href });
-      };
-    window.history.pushState = intercept("pushState");
-    window.history.replaceState = intercept("replaceState");
-    const onPopState = () => {
-      if (allowLeaveRef.current) return;
-      const nextHref = window.location.href;
-      if (nextHref === guardHref) return;
-      allowLeaveRef.current = true;
-      origPush(null, "", guardHref);
-      allowLeaveRef.current = false;
-      setPendingNavigation({ kind: "popstate", url: nextHref });
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => {
-      window.history.pushState = prevPush;
-      window.history.replaceState = prevReplace;
-      window.removeEventListener("popstate", onPopState);
-      historyMethodsRef.current = null;
-    };
-  }, [hasQueuedStaffFiles]);
-
-  function confirmLeave() {
-    const nav = pendingNavigation;
-    setPendingNavigation(null);
-    if (!nav) return;
-    allowLeaveRef.current = true;
-    const previousHref = window.location.href;
-    const methods = historyMethodsRef.current;
+  const clearQueuedSelection = useEffectEvent(() => {
     setSelection([]);
     setResults([]);
     setMessage(null);
     setTranscript("");
-    if (nav.kind === "history") {
-      const fn = methods ? (nav.method === "pushState" ? methods.origPush : methods.origReplace) : window.history[nav.method].bind(window.history);
-      fn(nav.data, "", nav.url);
-    } else {
-      const fn = methods ? methods.origPush : window.history.pushState.bind(window.history);
-      fn(null, "", nav.url);
+    setPendingLeaveHref(null);
+  });
+  const getCurrentPath = useEffectEvent(() => {
+    const windowFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    return windowFull !== "/" ? windowFull : currentLocationPath;
+  });
+  const promptLeave = useEffectEvent((dest: string) => {
+    setPendingLeaveHref(dest);
+  });
+
+  useEffect(() => {
+    if (!hasQueuedStaffFiles) return;
+    const token = Symbol("staff-queued-files");
+    queuedLeaveGuards.set(token, { clear: clearQueuedSelection, getCurrentPath, prompt: promptLeave });
+    syncGlobalLeaveListeners();
+    return () => {
+      queuedLeaveGuards.delete(token);
+      syncGlobalLeaveListeners();
+    };
+  }, [hasQueuedStaffFiles]);
+
+  function confirmLeave() {
+    const dest = pendingLeaveHref;
+    setPendingLeaveHref(null);
+    for (const guard of [...queuedLeaveGuards.values()]) {
+      guard.clear();
     }
-    window.dispatchEvent(new PopStateEvent("popstate"));
-    if (new URL(nav.url, previousHref).hash !== new URL(previousHref).hash) {
-      window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: previousHref, newURL: nav.url }));
-    }
-    queueMicrotask(() => { allowLeaveRef.current = false; });
+    if (dest) navigate(dest);
   }
 
   function choose(files: File[], isRecording = false) {
@@ -414,6 +428,14 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
     const currentSelection = overrideFiles ?? selection;
     const isRec = overrideRecording ?? recording;
     if (!indices.length || running || disabled) return;
+    if (!postUploadFocusRef.current) {
+      const retryIndex = indices.length === 1 ? indices[0] : undefined;
+      if (retryIndex !== undefined && retryButtonsRef.current.get(retryIndex) === document.activeElement) {
+        postUploadFocusRef.current = { kind: "retry", index: retryIndex };
+      } else if (staff && document.activeElement === uploadButton.current) {
+        postUploadFocusRef.current = { kind: "staffConfirm" };
+      }
+    }
     setActiveUpload(indices);
     setMessage(null);
     setAgreement(null);
@@ -482,7 +504,6 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
       setMessage("The connection ended before the uploads were confirmed. Reload the file list before retrying.");
       update(indices.map((index) => ({ index, outcome: "unknown", message: "The connection ended before the upload was confirmed. Try again." })));
     } finally {
-      if (staff) restoreUploadFocus.current = document.activeElement === uploadButton.current;
       setActiveUpload([]);
       if (completedFiles.length && !staff) setTranscript("");
       if (completedFiles.length) onUploaded?.(completedFiles);
@@ -492,28 +513,57 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
 
   const accept = extensions.flatMap((ext) => ext === "jpg" ? [".jpg", ".jpeg"] : [`.${ext}`]).join(",");
   const finished = selection.length > 0 && results.length === selection.length && !running;
+  const confirmedCount = results.filter((result) => result.outcome === "completed").length;
   const refusedCount = results.filter((result) => result.outcome === "refused").length;
+  const unknownCount = results.filter((result) => result.outcome === "unknown").length;
   const effectiveVisibility = slot ? "customer_visible" : replace ? replace.visibility : visibility;
   const effectiveVisibilityLabel = visibilityLabels[effectiveVisibility];
   const showStaffUploadButton = staff && (running || queuedIndices.length > 0);
   const baseHint = `Approved formats: ${extensions.map((ext) => ext.toUpperCase()).join(", ")}. Up to ${maxFiles} per upload.`;
-  const dropzoneHint = staff ? baseHint : `${baseHint} Files upload as soon as you choose them.`;
+  const dropzoneHint = staff
+    ? `${baseHint} Selected files are not uploaded until you confirm.`
+    : `${baseHint} Files upload as soon as you choose them.`;
+  const finishedDetail = [
+    ...(refusedCount > 0 ? [`${refusedCount} ${refusedCount === 1 ? "file was" : "files were"} refused — check the reason shown below.`] : []),
+    ...(unknownCount > 0 ? [`${unknownCount} ${unknownCount === 1 ? "file" : "files"} could not be confirmed — use Try again below.`] : []),
+  ].join(" ");
+  const statusAnnouncement = running
+    ? "Sending and validating selected files…"
+    : agreement
+      ? "Accept the order agreement before uploading or recording."
+      : hasQueuedStaffFiles
+        ? queuedIndices.length === 1
+          ? `Not uploaded yet. ${selection[queuedIndices[0]!]!.name} is selected and waiting for your confirmation.`
+          : `Not uploaded yet. ${queuedIndices.length} files are selected and waiting for your confirmation.`
+        : message ?? "";
   useEffect(() => {
-    if (!showStaffUploadButton && restoreUploadFocus.current &&
-        (document.activeElement === document.body || document.activeElement === null)) {
-      clearButton.current?.focus();
-    }
-    if (!running) {
-      restoreUploadFocus.current = false;
-      const target = restoreCustomerFocusRef.current;
-      if (!staff && target?.isConnected) {
-        const hiddenInput = dropzoneWrapRef.current?.querySelector("input[type='file']");
-        if (document.activeElement === document.body || document.activeElement === null || document.activeElement === hiddenInput) {
-          target.focus();
-        }
+    if (running) return;
+    const focusTarget = postUploadFocusRef.current;
+    postUploadFocusRef.current = null;
+    const active = document.activeElement;
+    const hiddenInput = dropzoneWrapRef.current?.querySelector("input[type='file']");
+    const focusDropped = active === document.body || active === null || active === hiddenInput;
+
+    if (focusTarget?.kind === "retry") {
+      const retryButton = retryButtonsRef.current.get(focusTarget.index);
+      if (retryButton?.isConnected) {
+        if (focusDropped) retryButton.focus();
+      } else if (focusDropped) {
+        (uploadButton.current ?? clearButton.current)?.focus();
       }
       restoreCustomerFocusRef.current = null;
+      return;
     }
+
+    if (focusTarget?.kind === "staffConfirm" && !showStaffUploadButton && focusDropped) {
+      clearButton.current?.focus();
+    }
+
+    const customerTarget = restoreCustomerFocusRef.current;
+    if (!staff && customerTarget?.isConnected && focusDropped) {
+      customerTarget.focus();
+    }
+    restoreCustomerFocusRef.current = null;
   }, [running, showStaffUploadButton, staff]);
   return (
     <div className="grid min-w-0 gap-4">
@@ -532,7 +582,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
         <Textarea ref={transcriptInput} value={transcript} disabled={running || disabled} maxLength={4000} onChange={(event) => setTranscript(event.target.value)} rows={3} />
       </Field> : null}
       {canPick && extensions.length ? <div ref={dropzoneWrapRef} className="min-w-0"><FileDropzone onFiles={choose} accept={accept} multiple={maxFiles !== 1} maxSize={policy.maxFileBytes}
-        disabled={running || disabled} label={replace ? "Choose replacement file" : "Choose files"}
+        busy={running} disabled={disabled} announceSelection={false} label={replace ? "Choose replacement file" : "Choose files"}
         hint={dropzoneHint} /></div> :
         canPick ? <Callout tone="warning" title="Uploads paused">No file formats are enabled. Existing files remain available to authorized readers.</Callout> : null}
       {canRecord ? <div className="flex flex-wrap gap-2">
@@ -573,9 +623,9 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
         <p id={`${captureId}-hint`} className="text-sm text-body">Some devices open a file picker instead. The server checks the selected file and enforces the task’s recording limits.</p>
       </div> : null}
       {!canPick && !canRecord ? <Callout tone="info" title="Recording unavailable">This task requires a recording, but browser recording is disabled or no audio formats are enabled.</Callout> : null}
-      {message ? <Callout tone="warning" title="Upload notice" live="polite">{message}</Callout> : null}
+      {message ? <Callout tone="warning" title="Upload notice">{message}</Callout> : null}
       {!message && finished && refusedCount > 0 && !agreement ? (
-        <Callout tone="warning" title={refusedCount === 1 ? "File not uploaded" : `${refusedCount} files not uploaded`} live="polite">
+        <Callout tone="warning" title={refusedCount === 1 ? "File not uploaded" : `${refusedCount} files not uploaded`}>
           Check the reason shown beside {refusedCount === 1 ? "the refused file" : "each refused file"} below.
         </Callout>
       ) : null}
@@ -600,7 +650,13 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge state={inFlight ? "running" : result?.outcome ?? "queued"} />
-                {canRetry ? <Button size="sm" variant="secondary" disabled={running || disabled} onClick={() => { void upload([index]); }}>Try again</Button> : null}
+                {canRetry ? <Button ref={(el) => {
+                  if (el) retryButtonsRef.current.set(index, el);
+                  else retryButtonsRef.current.delete(index);
+                }} size="sm" variant="secondary" disabled={running || disabled} onClick={() => {
+                  postUploadFocusRef.current = { kind: "retry", index };
+                  void upload([index]);
+                }}>Try again</Button> : null}
               </div>
             </li>;
           })}
@@ -609,14 +665,21 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
           <Textarea ref={transcriptInput} value={transcript} disabled={running || finished} maxLength={4000} onChange={(event) => setTranscript(event.target.value)} rows={3} />
         </Field> : null}
         {hasQueuedStaffFiles ? (
-          <Callout tone="warning" title="Not uploaded yet" live="polite">
-            {queuedIndices.length === 1
-              ? `${selection[queuedIndices[0]!]!.name} is selected and waiting for your confirmation. Review the category and visibility, then select the upload button below.`
-              : `${queuedIndices.length} files are selected and waiting for your confirmation. Review the category and visibility, then select the upload button below.`}
-          </Callout>
+          <div id={staffCalloutId}>
+            <Callout tone="warning" title="Not uploaded yet">
+              {queuedIndices.length === 1
+                ? `${selection[queuedIndices[0]!]!.name} is selected and waiting for your confirmation. Review the category and visibility, then select the upload button below.`
+                : `${queuedIndices.length} files are selected and waiting for your confirmation. Review the category and visibility, then select the upload button below.`}
+            </Callout>
+          </div>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          {showStaffUploadButton ? <Button ref={uploadButton} leadingIcon={<Upload aria-hidden />} onClick={() => { void upload(queuedIndices); }}
+          {showStaffUploadButton ? <Button ref={uploadButton} leadingIcon={<Upload aria-hidden />}
+            aria-describedby={hasQueuedStaffFiles ? staffCalloutId : undefined}
+            onClick={() => {
+              postUploadFocusRef.current = { kind: "staffConfirm" };
+              void upload(queuedIndices);
+            }}
             disabled={disabled || !extensions.length} loading={running}>
             {replace
               ? `Upload new version as ${effectiveVisibilityLabel}`
@@ -625,16 +688,21 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
           <Button ref={clearButton} variant="ghost" disabled={running} onClick={() => choose([])}>{finished ? "Clear results" : "Clear selection"}</Button>
         </div>
       </> : null}
-      {running ? <div className="grid gap-1" role="status" aria-live="polite">
+      {running ? <div className="grid gap-1">
         <span id={hintId} className="text-sm text-body">Sending and validating selected files…</span>
         <progress className="w-full accent-action" aria-labelledby={hintId} />
       </div> : null}
-      {finished ? <p role="status" aria-live="polite" className="text-sm text-body">
-        {results.filter((result) => result.outcome === "completed").length} of {selection.length} uploads confirmed.
-      </p> : null}
+      <div role="status" aria-live="polite" aria-atomic="true" className={finished ? "text-sm text-body" : "sr-only"}>
+        {finished ? (
+          <>
+            <span>{confirmedCount} of {selection.length} uploads confirmed.</span>
+            {finishedDetail ? <span className="sr-only"> {finishedDetail}</span> : null}
+          </>
+        ) : statusAnnouncement}
+      </div>
       <ConfirmDialog
-        open={!!pendingNavigation}
-        onOpenChange={(open) => { if (!open) setPendingNavigation(null); }}
+        open={pendingLeaveHref !== null}
+        onOpenChange={(open) => { if (!open) setPendingLeaveHref(null); }}
         title="Leave without uploading?"
         description="You have selected files that have not been uploaded yet. Leaving this tab or page will discard your selection."
         confirmLabel="Discard selection and leave"

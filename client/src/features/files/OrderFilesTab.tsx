@@ -20,8 +20,9 @@ import { saveFileBlob } from "./fileDownload";
 import { audioFileExtensions } from "./recordingDevice";
 
 type Props = { orderId: string; area: "customer" | "console" };
-type FileAction = { file: FileRecord; kind: "remove" | "restore" | "visibility" };
-type LibraryGroup = { category: string; visibility: string; items: FileRecord[] };
+type LibraryFileRecord = FileRecord & { uploadedByTeam?: boolean };
+type FileAction = { file: LibraryFileRecord; kind: "remove" | "restore" | "visibility" };
+type LibraryGroup = { category: string; visibility: string; items: LibraryFileRecord[] };
 
 const ORDER_FILE_LIBRARY_LIMIT = 100;
 const MAX_AUTO_UPLOAD_PAGES = 10;
@@ -92,7 +93,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
     if (record.deletedAt && !(consoleArea && trash)) return [];
     if (record.supersededAt && !versions) return [];
     const fallbackGroupStage = record.groupStageKey ?? record.stageKey ?? first?.currentStageKey ?? null;
-    return [{ ...record, groupStageKey: fallbackGroupStage }];
+    return [{ ...record, groupStageKey: fallbackGroupStage, uploadedByTeam: consoleArea }];
   }) : [];
   const rows = fallbackUploadedRows.length ? [...loadedRows, ...fallbackUploadedRows] : loadedRows;
   const uploadPhase = phases.find((phase) => phase.key === (uploadPhaseKey || first?.currentStageKey)) ?? phases.at(-1);
@@ -149,7 +150,9 @@ export default function OrderFilesTab({ orderId, area }: Props) {
         : el.getAttribute("data-file-name") === target.displayName,
     );
     const preferred = matching.find((el) => el.getClientRects().length > 0) ?? matching[0] ?? container;
-    preferred.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    const prefersReducedMotion = typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    preferred.scrollIntoView?.({ behavior: prefersReducedMotion ? "auto" : "smooth", block: "center" });
     preferred.focus({ preventScroll: true });
   }
 
@@ -227,8 +230,8 @@ export default function OrderFilesTab({ orderId, area }: Props) {
     }
   }
 
-  function fileTable(items: FileRecord[], caption: string) {
-    return <DataTable<FileRecord>
+  function fileTable(items: LibraryFileRecord[], caption: string) {
+    return <DataTable<LibraryFileRecord>
               caption={caption}
               rowKey={(file) => file.publicId}
               rows={list.isPending ? undefined : items} loading={list.isPending} error={list.error} onRetry={() => { void list.refetch(); }}
@@ -264,7 +267,8 @@ export default function OrderFilesTab({ orderId, area }: Props) {
               rowActions={(file) => {
                 const canReplace = canChange && !!policy?.extensions.length && !file.deletedAt && !file.supersededAt && !file.derivedFromPublicId &&
                   (!first?.stageUploadsRequired || !!file.stageKey) &&
-                  (consoleArea || file.category !== "deliverable") && (!file.slotKey || (!!slots?.slots.some((slot) => slot.key === file.slotKey) && file.statusKey === slots?.statusKey));
+                  (consoleArea || (file.category !== "deliverable" && file.uploadedByTeam !== true)) &&
+                  (!file.slotKey || (!!slots?.slots.some((slot) => slot.key === file.slotKey) && file.statusKey === slots?.statusKey));
                 const staffActions = consoleArea && canChange && !file.derivedFromPublicId;
                 return <div className="flex flex-wrap items-center gap-1">
                   {!file.deletedAt ? <Button size="sm" variant="secondary" leadingIcon={<Download aria-hidden />} aria-disabled={!!downloading || undefined}
@@ -348,7 +352,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
             </div>
           </Callout>
         ) : null}
-        <div id="order-file-library" ref={librarySectionRef} tabIndex={-1} className="min-w-0 outline-none">
+        <div id="order-file-library" ref={librarySectionRef} tabIndex={-1} className="min-w-0 rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-action">
           <Card title="File library" headingLevel={3} description="Current versions appear by default. Include previous versions to see file history."
             actions={consoleArea && first?.canArchiveOrder ? <OrderArchiveAction orderId={orderId} /> : undefined}>
             <div className="grid min-w-0 gap-3">

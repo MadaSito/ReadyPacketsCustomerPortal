@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Link } from "wouter";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileRecord, UploadPolicy } from "@server/modules/files/index";
 import type * as transportModule from "@/lib/sessionTransport";
@@ -161,7 +163,7 @@ describe("file upload", () => {
     expect((init.body as FormData).get("transcript")).toBe("Synthetic statement for Zeus Greene");
   });
 
-  it("shows immediate customer upload progress, plain-language refusal reasons without retry, and keeps focus where it was", async () => {
+  it("shows immediate customer upload progress, plain-language refusal reasons without retry, single polite status, and aria-disabled focus retention (A1, A2, D1, D3)", async () => {
     const changed = vi.fn();
     const user = userEvent.setup();
     let complete: (value: Response) => void = () => {};
@@ -169,11 +171,19 @@ describe("file upload", () => {
     const { container } = renderUi(<FileUploadPanel orderId={orderId} staff={false} policy={policy} onChanged={changed} />);
     await expectNoAxeViolations(container);
     expect(screen.queryByLabelText("Visibility")).not.toBeInTheDocument();
+    const panelRoot = container.firstElementChild as HTMLElement;
+    const initialLiveRegions = panelRoot.querySelectorAll('[aria-live="polite"]');
+    expect(initialLiveRegions).toHaveLength(1);
+    expect(initialLiveRegions[0]).toHaveTextContent("");
     const chooseButton = screen.getByRole("button", { name: "Choose files" });
     chooseButton.focus();
     const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
     await user.upload(input, [new File(["synthetic"], "audio.wav"), new File(["synthetic"], "document.pdf")]);
+    expect(screen.queryByText(/file\(s\) selected\./u)).not.toBeInTheDocument();
+    expect(chooseButton).toHaveAttribute("aria-disabled", "true");
+    expect(chooseButton).not.toBeDisabled();
     expect(await screen.findByRole("progressbar", { name: "Sending and validating selected files…" })).not.toHaveAttribute("value");
+    expect(panelRoot.querySelectorAll('[aria-live="polite"]')).toHaveLength(1);
     complete(new Response(JSON.stringify({ results: [
       { index: 0, outcome: "completed" },
       { index: 1, outcome: "refused", reason: "UNMAPPED_REASON_CODE", message: "The requested byte range is invalid." },
@@ -182,31 +192,55 @@ describe("file upload", () => {
     expect(screen.getByText(UNKNOWN_FILE_REFUSAL)).toBeInTheDocument();
     expect(screen.queryByText("The requested byte range is invalid.")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(chooseButton).not.toHaveAttribute("aria-disabled");
     await waitFor(() => expect(chooseButton).toHaveFocus());
     expect(changed).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`/api/files/upload/${orderId}?`),
       expect.objectContaining({ method: "POST", body: expect.any(FormData) }));
   });
 
-  it("keeps a lost connection unknown with Try again, and reports pendingCount as zero when nothing is queued or in flight (F2)", async () => {
+  it("keeps a lost connection unknown with Try again, restores focus across customer and staff retries, and reports pendingCount as zero (F2, A3, A4)", async () => {
     const user = userEvent.setup();
     const pending = vi.fn();
     fetchMock
       .mockRejectedValueOnce(new Error("synthetic transport interruption"))
+      .mockRejectedValueOnce(new Error("synthetic transport interruption"))
       .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] })));
-    const { container } = renderUi(<FileUploadPanel orderId={orderId} staff policy={policy} onPendingChange={pending} onChanged={vi.fn()} />);
+    const { container, unmount } = renderUi(<FileUploadPanel orderId={orderId} staff policy={policy} onPendingChange={pending} onChanged={vi.fn()} />);
+    expect(screen.getByText(/Selected files are not uploaded until you confirm\./u)).toBeInTheDocument();
     await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "audio.wav"));
     expect(screen.getByText("Not uploaded yet")).toBeInTheDocument();
     const confirmBtn = screen.getByRole("button", { name: "Upload 1 file as Customer-visible" });
+    expect(confirmBtn).toHaveAccessibleDescription(/Not uploaded yet/u);
     await waitFor(() => expect(confirmBtn).toHaveFocus());
     await waitFor(() => expect(pending).toHaveBeenLastCalledWith(1));
     await user.click(confirmBtn);
     expect(await screen.findByText("Unknown outcome")).toBeInTheDocument();
     expect(screen.getByText("0 of 1 uploads confirmed.")).toBeInTheDocument();
     await waitFor(() => expect(pending).toHaveBeenLastCalledWith(0));
-    await user.click(screen.getByRole("button", { name: "Try again" }));
+    const staffRetry = screen.getByRole("button", { name: "Try again" });
+    await user.click(staffRetry);
+    const staffRetryAgain = await screen.findByRole("button", { name: "Try again" });
+    await waitFor(() => expect(staffRetryAgain).toHaveFocus());
+    await user.click(staffRetryAgain);
     expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clear results" })).toHaveFocus());
     await waitFor(() => expect(pending).toHaveBeenLastCalledWith(0));
+    unmount();
+
+    fetchMock
+      .mockRejectedValueOnce(new Error("synthetic customer transport drop"))
+      .mockRejectedValueOnce(new Error("synthetic customer transport drop"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] })));
+    const customerRender = renderUi(<FileUploadPanel orderId={orderId} staff={false} policy={policy} onChanged={vi.fn()} />);
+    await user.upload(customerRender.container.querySelector("input[type=file]")!, new File(["synthetic"], "zeus-greene.pdf", { type: "application/pdf" }));
+    const customerRetry = await screen.findByRole("button", { name: "Try again" });
+    await user.click(customerRetry);
+    const customerRetryAgain = await screen.findByRole("button", { name: "Try again" });
+    await waitFor(() => expect(customerRetryAgain).toHaveFocus());
+    await user.click(customerRetryAgain);
+    expect(await screen.findByText("1 of 1 uploads confirmed.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clear results" })).toHaveFocus());
   });
 
   it("uses the device capture control for a recording-only task and uploads immediately when captured", async () => {
@@ -295,12 +329,20 @@ describe("file upload", () => {
     expect((fetchMock.mock.calls[1]![1].body as FormData).getAll("files")).toEqual([expect.objectContaining({ name: "second.pdf" })]);
   });
 
-  it("guards staff queued files on beforeunload and in-app navigation, and labels the confirmation button by count and visibility (D2)", async () => {
+  it("guards staff queued files on beforeunload and in-app link clicks (cancel then confirm), without history monkey-patching (D2, S1)", async () => {
+    const origPushState = window.history.pushState;
+    const origReplaceState = window.history.replaceState;
     const user = userEvent.setup();
-    const { container } = renderUi(<FileUploadPanel orderId={orderId} staff policy={policy} onChanged={vi.fn()} />, {
-      path: `/console/orders/${orderId}/files`,
-    });
-    await user.upload(container.querySelector("input[type=file]")!, new File(["synthetic"], "ice-queen-packet.pdf", { type: "application/pdf" }));
+    const { container, location } = renderUi(
+      <div>
+        <Link href={`/console/orders/${orderId}/phases`}>Phases tab</Link>
+        <FileUploadPanel orderId={orderId} staff policy={policy} onChanged={vi.fn()} />
+      </div>,
+      { path: `/console/orders/${orderId}/files` },
+    );
+    await user.upload(container.querySelector<HTMLInputElement>("input[type=file]")!, new File(["synthetic"], "ice-queen-packet.pdf", { type: "application/pdf" }));
+    expect(window.history.pushState).toBe(origPushState);
+    expect(window.history.replaceState).toBe(origReplaceState);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByText("Not uploaded yet")).toBeInTheDocument();
     const uploadBtn = screen.getByRole("button", { name: "Upload 1 file as Customer-visible" });
@@ -313,19 +355,63 @@ describe("file upload", () => {
     window.dispatchEvent(unloadEvent);
     expect(unloadEvent.defaultPrevented).toBe(true);
 
-    const beforePath = window.location.pathname;
-    window.history.pushState(null, "", `/console/orders/${orderId}/phases`);
-    expect(window.location.pathname).toBe(beforePath);
+    const beforePath = location.history.at(-1);
+    await user.click(screen.getByRole("link", { name: "Phases tab" }));
+    expect(location.history.at(-1)).toBe(beforePath);
     const leaveDialog = await screen.findByRole("alertdialog", { name: "Leave without uploading?" });
     await expectNoAxeViolations(leaveDialog);
     await user.click(within(leaveDialog).getByRole("button", { name: "Stay on page" }));
-    expect(window.location.pathname).toBe(beforePath);
+    expect(location.history.at(-1)).toBe(beforePath);
     expect(screen.getByRole("button", { name: "Upload 1 file as Staff only" })).toBeInTheDocument();
 
-    window.history.pushState(null, "", `/console/orders/${orderId}/phases`);
+    await user.click(screen.getByRole("link", { name: "Phases tab" }));
     const confirmLeaveDialog = await screen.findByRole("alertdialog", { name: "Leave without uploading?" });
     await user.click(within(confirmLeaveDialog).getByRole("button", { name: "Discard selection and leave" }));
-    await waitFor(() => expect(window.location.pathname).toBe(`/console/orders/${orderId}/phases`));
+    await waitFor(() => expect(location.history.at(-1)).toBe(`/console/orders/${orderId}/phases`));
+
+    const unloadAfterLeave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadAfterLeave);
+    expect(unloadAfterLeave.defaultPrevented).toBe(false);
+  });
+
+  it("coordinates leave protection safely across two mounted staff panels and cleans up listeners when nothing is queued (S1)", async () => {
+    function DualPanels() {
+      const [showFirst, setShowFirst] = useState(true);
+      return (
+        <div>
+          <Link href={`/console/orders/${orderId}/sync`}>SharePoint sync tab</Link>
+          <button type="button" onClick={() => setShowFirst(false)}>Close first panel</button>
+          {showFirst ? <div data-testid="panel-a"><FileUploadPanel orderId={orderId} staff policy={policy} onChanged={vi.fn()} /></div> : null}
+          <div data-testid="panel-b"><FileUploadPanel orderId={orderId} staff policy={policy} onChanged={vi.fn()} /></div>
+        </div>
+      );
+    }
+    const user = userEvent.setup();
+    const { location } = renderUi(<DualPanels />, { path: `/console/orders/${orderId}/files` });
+    const panelAInput = screen.getByTestId("panel-a").querySelector<HTMLInputElement>("input[type=file]")!;
+    const panelBInput = screen.getByTestId("panel-b").querySelector<HTMLInputElement>("input[type=file]")!;
+    await user.upload(panelAInput, new File(["synthetic"], "zeus-greene-a.pdf", { type: "application/pdf" }));
+    await user.upload(panelBInput, new File(["synthetic"], "zeus-greene-b.pdf", { type: "application/pdf" }));
+
+    await user.click(screen.getByRole("link", { name: "SharePoint sync tab" }));
+    const dialogs = await screen.findAllByRole("alertdialog", { name: "Leave without uploading?" });
+    expect(dialogs).toHaveLength(1);
+    await user.click(within(dialogs[0]!).getByRole("button", { name: "Stay on page" }));
+    expect(location.history.at(-1)).toBe(`/console/orders/${orderId}/files`);
+
+    await user.click(screen.getByRole("button", { name: "Close first panel" }));
+    const unloadStillQueued = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadStillQueued);
+    expect(unloadStillQueued.defaultPrevented).toBe(true);
+
+    await user.click(screen.getByRole("link", { name: "SharePoint sync tab" }));
+    const secondDialog = await screen.findByRole("alertdialog", { name: "Leave without uploading?" });
+    await user.click(within(secondDialog).getByRole("button", { name: "Discard selection and leave" }));
+    await waitFor(() => expect(location.history.at(-1)).toBe(`/console/orders/${orderId}/sync`));
+
+    const unloadCleared = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadCleared);
+    expect(unloadCleared.defaultPrevented).toBe(false);
   });
 });
 
@@ -427,10 +513,21 @@ describe("order file tab", () => {
     expect(download).toHaveFocus();
   });
 
-  it("shows the uploaded audio list and launches the same ticket-based playback as the order library", async () => {
-    const file = { ...sample, displayName: "Recorded evidence.webm", contentType: "audio/webm", extension: "webm" };
+  it("shows the uploaded audio list, excludes uploadedByTeam staff files, and launches the same ticket-based playback as the order library", async () => {
+    const file = { ...sample, displayName: "Recorded evidence.webm", contentType: "audio/webm", extension: "webm", uploadedByTeam: false };
+    const teamUploadedAudio = {
+      ...sample,
+      publicId: `01JTEST${"6".repeat(19)}`,
+      logicalPublicId: `01JTEST${"6".repeat(19)}`,
+      displayName: "Staff guidance.webm",
+      contentType: "audio/webm",
+      extension: "webm",
+      category: "supporting" as const,
+      visibility: "customer_visible" as const,
+      uploadedByTeam: true,
+    };
     const grantPublicId = `${sample.publicId.slice(0, -1)}4`;
-    view.mockResolvedValue({ items: [file, { ...sample, displayName: "Staff note.wav", contentType: "audio/wav", visibility: "staff_only" }],
+    view.mockResolvedValue({ items: [file, teamUploadedAudio, { ...sample, displayName: "Staff note.wav", contentType: "audio/wav", visibility: "staff_only" }],
       nextCursor: null, canUpload: false, uploadPolicy: null });
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ grantPublicId })));
     const user = userEvent.setup();
@@ -438,6 +535,7 @@ describe("order file tab", () => {
     expect(screen.getByRole("heading", { level: 5, name: "Uploaded in this phase" })).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: `Listen to ${file.displayName}` }));
     expect(screen.queryByText("Staff note.wav")).not.toBeInTheDocument();
+    expect(screen.queryByText("Staff guidance.webm")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Load audio and transcript" }));
     expect(await screen.findByLabelText(`Play ${file.displayName}`)).toHaveAttribute("src", expect.stringContaining(`/api/files/playback/${grantPublicId}`));
   });
@@ -552,14 +650,42 @@ describe("order file tab", () => {
 
     expect(await screen.findByText("Uploaded — now in File library")).toBeInTheDocument();
     expect(await screen.findAllByText(staffUpload.displayName)).not.toHaveLength(0);
-    const jumpLink = screen.getByRole("link", { name: `View ${staffUpload.displayName} in File library` });
-    await user.click(jumpLink);
-    expect(document.activeElement).toHaveAttribute("data-file-row", staffUpload.publicId);
+    const libraryEl = container.querySelector("#order-file-library")!;
+    expect(libraryEl.className).toContain("focus-visible:ring-2");
+    expect(libraryEl.className).toContain("focus-visible:ring-action");
+
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    const scrollCalls: ScrollIntoViewOptions[] = [];
+    const targetRow = container.querySelector<HTMLElement>(`[data-file-row="${staffUpload.publicId}"]`)!;
+    targetRow.scrollIntoView = (opts?: boolean | ScrollIntoViewOptions) => {
+      if (opts && typeof opts === "object") scrollCalls.push(opts);
+    };
+    try {
+      const jumpLink = screen.getByRole("link", { name: `View ${staffUpload.displayName} in File library` });
+      await user.click(jumpLink);
+      expect(document.activeElement).toHaveAttribute("data-file-row", staffUpload.publicId);
+      expect(scrollCalls).toContainEqual({ behavior: "auto", block: "center" });
+    } finally {
+      Object.defineProperty(window, "matchMedia", { configurable: true, value: origMatchMedia });
+    }
     await expectNoAxeViolations(container);
   });
 
-  it("shows customer-visible staff deliverables on the customer Files tab with Download and shares the 100-item query key (F3)", async () => {
-    const staffDeliverable: FileRecord = {
+  it("shows customer-visible staff deliverables and team supporting files on the customer Files tab with Download without replace actions, and shares the 100-item query key (F3)", async () => {
+    const staffDeliverable: FileRecord & { uploadedByTeam: boolean } = {
       ...sample,
       publicId: `01JTEST${"8".repeat(19)}`,
       logicalPublicId: `01JTEST${"8".repeat(19)}`,
@@ -567,9 +693,20 @@ describe("order file tab", () => {
       visibility: "customer_visible",
       groupStageKey: "phase_1",
       displayName: "Ice-Queen-Zeus-Greene-Deliverable.pdf",
+      uploadedByTeam: true,
+    };
+    const staffSupporting: FileRecord & { uploadedByTeam: boolean } = {
+      ...sample,
+      publicId: `01JTEST${"5".repeat(19)}`,
+      logicalPublicId: `01JTEST${"5".repeat(19)}`,
+      category: "supporting",
+      visibility: "customer_visible",
+      groupStageKey: "phase_1",
+      displayName: "Ice-Queen-Zeus-Greene-Staff-Guide.pdf",
+      uploadedByTeam: true,
     };
     view.mockResolvedValue({
-      items: [staffDeliverable],
+      items: [staffDeliverable, staffSupporting],
       nextCursor: null,
       canUpload: true,
       uploadPolicy: policy,
@@ -580,6 +717,8 @@ describe("order file tab", () => {
     });
     const { container } = renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
     expect(await screen.findAllByRole("button", { name: `Download ${staffDeliverable.displayName}` })).not.toHaveLength(0);
+    expect(screen.getAllByRole("button", { name: `Download ${staffSupporting.displayName}` })).not.toHaveLength(0);
+    expect(screen.queryByRole("button", { name: `Actions for ${staffSupporting.displayName}` })).not.toBeInTheDocument();
     expect(view).toHaveBeenCalledWith({ orderId, limit: 100 }, null);
     await expectNoAxeViolations(container);
   });
