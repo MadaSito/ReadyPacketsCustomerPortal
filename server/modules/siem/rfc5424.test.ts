@@ -1274,4 +1274,22 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(failed.safe_counts).toEqual({ scanned: 120, staged: 7 });
     expect(JSON.stringify([updated, requested, failed])).not.toContain("Zeus Greene");
   });
+
+  it("maps Increment 14 e-mail branding events: setting saves forward key, version and value_changed only; test sends forward nothing", () => {
+    for (const name of ["platform.setting.changed", "platform.feature.changed", "mail.branding.test_sent"]) {
+      expect(findSiemCatalogueEntry(name)).toMatchObject({ eventName: name, increment: "14", forwardable: true });
+    }
+    expect(findSiemCatalogueEntry("mail.branding.test_sent")).toMatchObject({ category: "job", resourceType: "mail", forwardedAttributes: [], forwardedSafeCounts: [] });
+    const saved = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "admin", event_name: "platform.setting.changed", action: "update", outcome: "completed", resource_type: "platform_setting" }),
+      attributes: { setting_key: "jobs.mail.branding", version: 3, value_changed: true, old_value: "Ice Queen footer", new_value: "Zeus Greene", footer_note: "Zeus Greene", support_email: "zeus.greene@example.test" },
+    });
+    expect(saved.attributes).toEqual({ setting_key: "jobs.mail.branding", version: 3, value_changed: true });
+    const test = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "job", event_name: "mail.branding.test_sent", action: "create", outcome: "completed", resource_type: "mail" }),
+      attributes: { mail_public_id: "01JEMAIL000000000000000001", subject: "[TEST] Zeus Greene", recipient: "zeus.greene@example.test" },
+    });
+    expect(test.attributes).toEqual({});
+    expect(JSON.stringify([saved, test])).not.toMatch(/Zeus Greene|Ice Queen|example\.test|01JEMAIL/);
+  });
 });

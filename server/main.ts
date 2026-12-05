@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { ConfigError, loadConfig } from "./config/env.js";
 import { createContainer } from "./container.js";
+import { warnIfMailBrandLogosUnavailable } from "./core/mailBrandAssets.js";
 import { createApp } from "./http/app.js";
 
 async function main(): Promise<void> {
@@ -35,6 +36,7 @@ async function main(): Promise<void> {
         existsSync(path.join(dir, "index.html")),
       ) ??
       path.resolve(import.meta.dirname, "../public");
+    warnIfMailBrandLogosUnavailable(log, staticDir);
     const app = createApp(services, { staticDir });
     const server = app.listen(config.port, config.host, () => {
       log.info("http listening", { host: config.host, port: config.port, profile: config.deploymentProfile });

@@ -66,7 +66,11 @@ export function Tabs({ items, value, defaultValue, onValueChange, label, classNa
         ))}
       </RTabs.List>
       {items.map((item) => (
-        <RTabs.Content key={item.value} value={item.value} className="pt-4 outline-none">
+        <RTabs.Content
+          key={item.value}
+          value={item.value}
+          className="rounded-sm pt-4 outline-none focus-visible:ring-2 focus-visible:ring-action"
+        >
           {item.content}
         </RTabs.Content>
       ))}

@@ -14,7 +14,7 @@ export type { WorkerHandle } from "./worker.js";
 export type { OutboxJobDisposition } from "./admin.js";
 export type { CustomerAccessStatus } from "./customerMaintenance.js";
 export type {
-  MailSenderIdentity, MailTemplateStore, MailTransport, MailTransportKey, MailTransportMessage,
+  MailInlineImage, MailSenderIdentity, MailTemplateStore, MailTransport, MailTransportKey, MailTransportMessage,
   MailTransportResult, PublishedMailTemplate,
 } from "./mailPorts.js";
 export { REFUND_NOTICE_TEMPLATE_KEY, REFUND_RECONCILE_JOB, registerRefundReconciliation } from "./refundSupport.js";

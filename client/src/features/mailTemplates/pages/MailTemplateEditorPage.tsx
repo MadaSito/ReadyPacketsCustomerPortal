@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, Plus, RotateCcw, Send, Trash2 } from "lucide-react";
+import { Eye, Plus, RotateCcw, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "wouter";
+import { MailPreviewFrame } from "@/lib/mailPreview";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import {
   Badge,
@@ -16,8 +17,8 @@ import {
   EmptyState,
   ErrorState,
   Field,
-  InertMailPreview,
   Input,
+  isStepUpRequired,
   PageHeader,
   RadioGroup,
   RichTextEditor,
@@ -93,7 +94,33 @@ export default function MailTemplateEditorPage() {
   const publishMut = useMutation(trpc.mailTemplates.publish.mutationOptions());
   const resetMut = useMutation(trpc.mailTemplates.resetToDefault.mutationOptions());
   const restoreMut = useMutation(trpc.mailTemplates.restoreVersion.mutationOptions());
-  const previewMut = useMutation(trpc.mailTemplates.preview.mutationOptions());
+  const [lastPreviewEntry, setLastPreviewEntry] = useState<{
+    forKey: string;
+    data: {
+      subject: string;
+      text: string;
+      previewHtml?: string;
+      previewId?: string | null;
+      brandingEnabled?: boolean;
+    };
+  } | null>(null);
+
+  const previewMut = useMutation(
+    trpc.mailTemplates.preview.mutationOptions({
+      onSuccess: (res) => {
+        setLastPreviewEntry({
+          forKey: templateKey,
+          data: res as {
+            subject: string;
+            text: string;
+            previewHtml?: string;
+            previewId?: string | null;
+            brandingEnabled?: boolean;
+          },
+        });
+      },
+    }),
+  );
   const sendTestMut = useMutation(trpc.mailTemplates.sendTestToMe.mutationOptions());
 
   const [name, setName] = useState("");
@@ -207,6 +234,16 @@ export default function MailTemplateEditorPage() {
       declaredVars,
       sampleVars,
     });
+  };
+
+  const handleVerifyForPreview = async () => {
+    try {
+      await stepUp.request({ reason: "Loading the e-mail template preview requires verification." });
+      handleRefreshPreview();
+    } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
+      toast.show({ title: "Could not verify identity", description: errorMessage(err), tone: "danger" });
+    }
   };
 
   const handleSaveDraft = async () => {
@@ -471,9 +508,32 @@ export default function MailTemplateEditorPage() {
     },
   ];
 
-  const previewSubject = previewMut.data?.subject ?? subject;
-  const previewText = previewMut.data?.text ?? bodyText;
-  const previewHtml = format === "html" ? previewMut.data?.previewHtml : undefined;
+  const cachedPreview =
+    lastPreviewEntry && lastPreviewEntry.forKey === templateKey
+      ? lastPreviewEntry.data
+      : undefined;
+  const previewData =
+    (previewMut.data as
+      | {
+          subject: string;
+          text: string;
+          previewHtml?: string;
+          previewId?: string | null;
+          brandingEnabled?: boolean;
+        }
+      | undefined) ?? cachedPreview;
+  const previewSubject = previewData?.subject ?? subject;
+  const previewText = previewData?.text ?? bodyText;
+  const previewHtml = previewData?.previewHtml;
+  const previewId = previewData?.previewId ?? null;
+  const previewBrandingNote =
+    previewData?.brandingEnabled === false
+      ? format === "text"
+        ? "E-mail branding is currently turned off; plain-text templates are sent with unbranded HTML alongside the plain-text part."
+        : "E-mail branding is currently turned off; showing unbranded message HTML."
+      : format === "text"
+        ? "Plain-text templates are delivered wrapped in your active ReadyPackets e-mail branding alongside the plain-text part (configure in E-mail branding)."
+        : "Shown inside your active ReadyPackets e-mail branding (configure header, colours, font, and footer in E-mail branding).";
 
   return (
     <>
@@ -752,7 +812,7 @@ export default function MailTemplateEditorPage() {
                 <div>
                   <h2 className="text-lg font-semibold text-ink">Preview with sample data</h2>
                   <p className="text-sm text-muted">
-                    Rendered in an isolated sandboxed frame with no scripts, images, or outbound links.
+                    Rendered in an isolated sandboxed frame. Scripts, link targets, and network requests are disabled.
                   </p>
                 </div>
                 <Button
@@ -789,11 +849,38 @@ export default function MailTemplateEditorPage() {
                 <span className="break-words text-body">{previewSubject || "—"}</span>
               </div>
 
-              <InertMailPreview
+              {previewMut.isError ? (
+                isStepUpRequired(previewMut.error) ? (
+                  <Callout tone="info" live="polite" title="Verification required for live preview">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span>Confirm your password and authentication code to load the live preview.</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        leadingIcon={<ShieldCheck className="size-4" aria-hidden="true" />}
+                        onClick={() => void handleVerifyForPreview()}
+                      >
+                        Verify identity
+                      </Button>
+                    </div>
+                  </Callout>
+                ) : (
+                  <Callout tone="danger" live="polite" title="Preview unavailable">
+                    {errorMessage(previewMut.error, "Preview could not be generated.")}
+                  </Callout>
+                )
+              ) : null}
+
+              <MailPreviewFrame
                 title={`Preview of ${data.name}`}
-                html={previewHtml}
+                previewId={previewId}
+                fallbackHtml={previewHtml}
                 text={previewText || "No plain-text preview yet."}
                 height="md"
+                loading={previewMut.isPending}
+                onRefresh={handleRefreshPreview}
+                helperNote={previewBrandingNote}
               />
             </Card>
           </div>

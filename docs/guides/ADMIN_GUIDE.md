@@ -36,6 +36,7 @@ TLS, upgrades, and go-live checks are in the [deployment profiles](../../deploy/
 - [Installing as an app (PWA)](#installing-as-an-app-pwa)
 - [Search engines](#search-engines)
 - [Feature status summary](#feature-status-summary)
+- [E-mail branding](#e-mail-branding)
 - [Welcome wizard](#welcome-wizard)
 - [Default order folders](#default-order-folders)
 - [Order folders in Microsoft 365](#order-folders-in-microsoft-365)
@@ -610,6 +611,100 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
   - the account is not suspended;
   - the feature in use is on at `/admin/settings/features`.
   Then look up the request's correlation ID in the audit centre.
+
+## E-mail branding
+
+<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. Page labels from recovery_ops_engineer (27d2390, 8938525, 1f67536, ae295f3, b275b3e, bf6d054, 43df9c2, 51aa767), read against EmailBrandingPage.tsx; layout from ui_foundation_engineer (fa99049); audit from audit_engineer (ae39969). -->
+
+Every e-mail the portal sends uses the same company-branded layout: the ReadyPackets logo in a header band, the message in a white card, buttons in the accent colour, and a footer with the company name. This covers every message: sign-up and password e-mails, order and invoice notices, receipts, policy notices, automation e-mails, template tests and the connection tests on **E-mail delivery**. You do not have to edit any template, and subjects do not change.
+
+Branding is **on after the upgrade**, with the brand defaults. You only need this page to change how it looks.
+
+### Where
+
+**Integrations → E-mail branding** (`/admin/email-branding`), also linked from **E-mail delivery**. You need `mail.manage`. The page says: "Apply the ReadyPackets logo, brand colours, font, and footer to every outgoing e-mail message." A badge shows **Branding on** or **Branding off**, and the header links to **E-mail delivery**, **E-mail templates** and **Send a test to me**.
+
+**Save changes** asks you to verify it's you and shows "E-mail branding saved". Each change is recorded in the audit centre as `platform.setting.changed` for `jobs.mail.branding`. The entry says that the value changed and gives the setting's version; it does not record the old or new values or which options changed, so your footer note and support address never reach the audit log or your SIEM. To find these entries, open the audit centre and set **Area** to **E-mail branding** (it shows the last 30 days at most).
+
+### The options
+
+- **Company branding → Brand outgoing e-mails.** On by default. Turn it off only as a temporary fallback: messages are then sent as plain HTML without the header, accent styling or footer. While the switch is off in your unsaved changes, the page warns **Branding is turned off in this draft**.
+- **Header and logo → Header style.**
+  - **Dark navy header** (the default): a navy band with the light-on-dark logo. It holds its contrast in light and dark mail apps.
+  - **Light white header**: a white band with the dark-on-light logo and a thin teal line under it.
+  The logos are the approved brand files and cannot be recoloured or replaced here.
+- **Header and logo → Logo delivery.**
+  - **Link from portal** (the default): the smallest message. Mail apps that show remote images load the logo from your portal.
+  - **Attach inline (CID)**: the logo travels inside the message and shows without contacting the portal. The page says it adds about 15 KB to each message.
+  - **Wordmark text only**: no image; the band shows "ReadyPackets™" as text.
+  With images blocked, the band still shows its colour and the name "ReadyPackets".
+
+  The logo address is the same for every recipient and carries no message or recipient identifier. Even so, when the recipient's mail app loads it, the app makes a request to your portal that reveals the reader's IP address and details of the mail app. If you do not want that, choose **Attach inline (CID)** or **Wordmark text only**, and switch off **Load Inter from the portal for mail apps that support it**.
+- **Accent colour.** Used for buttons and links. Type a six-digit colour such as `#137568` (the default) or choose one with the swatch. The page shows "Contrast against white: …:1" as you type. A colour below 4.5:1 is refused with "Choose a colour with at least 4.5:1 contrast against white." **Reset to brand colour** puts the default back.
+- **Typography → Body and heading font.**
+  - **Brand font stack (Inter)** (the default): Inter where the mail app supports it, otherwise Helvetica Neue, Helvetica or Arial.
+  - **System sans-serif stack**: Helvetica Neue, Helvetica or Arial everywhere, with no web font.
+  **Load Inter from the portal for mail apps that support it** applies to the brand stack only. Like the linked logo, the font address is the same for everyone, but loading it makes a request to your portal that reveals the reader's IP address and mail app. Turn it off to avoid font requests.
+- **Footer.** The company name and the copyright line always appear. You choose:
+  - **Show company tagline**;
+  - **Show customer portal link**;
+  - **Support e-mail address** (optional, shown as a link);
+  - **Footer note** (optional, one line, up to 300 characters, with a counter).
+
+  The footer shows, in this order:
+  1. **Ready Packets Consulting LLC**;
+  2. the tagline "Your Business, Professionally Packeted!™", if shown;
+  3. your footer note, if set;
+  4. "Questions? Email" and the support address as a link, if set;
+  5. "Open the ReadyPackets portal", linking to the portal, if shown;
+  6. "© <year> Ready Packets Consulting LLC. All rights reserved."
+- **Portal address.** The layout uses the portal's public HTTPS address. On a test installation reached over plain `http://`, the band shows the wordmark text instead of a linked logo, no web font is loaded and there is no portal link; an inline logo still shows.
+
+**Other buttons.**
+- **Discard changes** asks "Discard unsaved changes?" (**Keep editing** or **Discard changes**).
+- **Reset all to brand defaults** asks "Reset all to brand defaults?" and, with **Reset to brand defaults**, saves the defaults: dark navy header, linked logo, `#137568`, Inter, tagline and portal link on, no support address or footer note.
+- Leaving with unsaved changes asks "Leave without saving?" (**Stay on page** or **Leave page**). While you have unsaved changes, the page reminds you that test messages use the saved branding.
+- **Settings changed in another session.** If another administrator saves e-mail branding while you are editing, the page says so and your save is refused, so your older draft cannot overwrite their change. Choose **Discard changes** to load the latest settings, then make your changes again.
+- **Stored branding settings need attention.** Shown if the saved setting cannot be read. Mail is sent in the plain layout until you save valid settings.
+
+### What mail apps do
+
+- **Fonts.** Apple Mail, iPhone Mail, Thunderbird and Samsung Email can show Inter. Gmail, Yahoo and Outlook show Helvetica or Arial instead. The layout is designed to look right either way.
+- **Images.** Some apps block images until the reader allows them. With **Linked**, the band still reads as ReadyPackets. Loading a linked logo or the web font is a request to your portal (see **Logo delivery** above).
+- **Dark mode.** Some apps recolour messages. The navy header holds up best in both modes.
+- **Outlook for Windows.** It draws messages with Word's engine. The layout uses tables so it still lines up.
+- **Plain text.** Every message also has a plain-text version. After the original text it gets a blank line, a `-- ` line and a short signature: the company name, then the tagline, your note, "Questions? Email" with the support address, and the portal address, as set on the page. The plain text has no copyright line.
+
+### Preview and test
+
+- **Live preview.** Shows your unsaved changes with example content for the synthetic customer Zeus Greene (`RPCUS-A1B2CJJG5`, project `Ice Queen`).
+  - **Sample message**: **Notice**, **Action button** or **Long update**.
+  - **Preview width**: **Desktop (640 px)** or **Phone (360 px)**. On screens narrower than 768 px it starts at the phone width.
+  - **Dark background framing** shows the message against a dark backdrop.
+  - Tabs **Branded HTML** and **Plain text**; **Refresh preview** reloads it.
+  - **Keyboard.** The preview can be reached with Tab and scrolled with the arrow keys. When it renews, the keyboard focus stays where it was.
+  - The note under it says: "Gmail and Outlook do not load web fonts and will display Arial or Helvetica in place of Inter."
+  - The preview is kept only briefly. When it has expired, the page shows **Preview expired** ("Refresh the preview to load a new frame."); choose **Refresh preview**.
+  - If your step-up has expired, the page shows **Verification required for live preview**; choose **Verify identity**.
+  - On the hosted demo, only the **Plain text** preview is shown, with the note "The styled preview is available on the installed portal."
+- **Send a test to me.** Sends an example message with the saved settings to your own address, with the subject `[TEST] ReadyPackets e-mail branding`. The page confirms **Test e-mail queued** ("Queued using your saved e-mail branding settings."). Queued means the message has entered the outgoing queue, not that it was delivered. It goes only to your own verified address, needs a fresh step-up, is rate limited and is recorded in the audit centre as `mail.branding.test_sent` (queued, not delivered), with no content.
+- **Behind a proxy.** The preview is kept for a short time in the web process that made it. If you run more than one web process behind a proxy, send all requests from one admin session to the same process, do not cache previews, and keep preview addresses out of proxy logs. See [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy). The shipped installations use one web process and need nothing.
+- **E-mail templates.** **Preview with sample data** in the template editor shows the message inside your branding, with the note "Shown inside your active ReadyPackets e-mail branding (configure header, colours, font, and footer in E-mail branding)." When branding is off it says "E-mail branding is currently turned off; showing unbranded message HTML." Plain-text templates also get an **HTML preview** tab next to **Plain text**, with the note "Plain-text templates are delivered wrapped in your active ReadyPackets e-mail branding alongside the plain-text part (configure in E-mail branding)." The preview stays inert: scripts, link targets and network requests are disabled.
+
+### If branding fails
+
+Mail is never held back by branding. If a message cannot be branded, it is sent in the plain layout, exactly as before, and a warning `mail.branding.fallback` is logged with a reason code. It appears in the logs only; the mail centre does not mark the message. The log never holds the message text, the address or your footer note.
+
+| Reason code | What it means |
+| --- | --- |
+| `MAIL_BRANDING_RENDER_FAILED` | The branded layout could not be built for this message. |
+| `MAIL_BRANDING_TOO_LARGE` | The branded message would be larger than the mail size limit. |
+| `MAIL_BRANDING_LOGO_UNAVAILABLE` | The embedded logo file could not be read; the linked logo is used instead. |
+| `MAIL_BRANDING_SETTING_INVALID` | The saved branding setting could not be read. |
+
+Each warning holds only the mail ID, the correlation ID, the template key and the reason code. Separately, if the mail logo file is missing when the portal starts, the log shows `mail.branding.assets_unavailable` with `MAIL_BRANDING_LOGO_UNAVAILABLE`; mail is still sent.
+
+Check your messages after setting up branding with the go-live rows `EML-01` onward in the [go-live checklist](../operations/GO_LIVE_CHECKLIST.md#company-branded-e-mail).
 
 ## Welcome wizard
 
@@ -1542,6 +1637,7 @@ These features are off until you configure them, because they can lock people ou
 | Production pipeline payload signing (increment 07) | generate a signing secret first | Production pipeline (`/admin/integrations/production`) |
 | Egress presets for Stripe and Microsoft Graph (increment 07) | one-click presets | Integrations → Egress (`/admin/integrations/egress`) |
 | Microsoft 365 file sync and receipts to Microsoft 365 (increment 07) | approve a destination; the phase selectors default to "Do not transfer" | File sync (`/admin/storage/file-sync`) and the phase editor |
+| E-mail branding (increment 14) | on after the upgrade with the brand defaults; changing it needs `mail.manage` and step-up | **E-mail branding** (`/admin/email-branding`) |
 | Welcome wizard (increment 12) | off after the upgrade; `onboarding.manage`; publish and **Enabled** need step-up; automation steps need **Enable automations engine** | Operations → Welcome wizard (`/admin/onboarding`); see [Welcome wizard](#welcome-wizard) |
 | Order folders in Microsoft 365 (increment 11) | none needed; applies when an order has a SharePoint or OneDrive destination; **Create folders now** needs `files.manage` | Order page → **SharePoint sync** (or **File sync**) tab; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365) |
 | Default order folders (increment 13) | none needed; the list is empty until you save folders; saving and starting **Create folders for existing orders** need `storage.manage` and step-up | **Integrations → Order folders** (`/admin/storage/order-folders`); see [Default order folders](#default-order-folders) |

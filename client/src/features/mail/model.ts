@@ -2,9 +2,30 @@
  * Client-side domain types, validation rules, and human-friendly status labels
  * for Package E: E-mail delivery administration (`client/src/features/mail/**`).
  */
+import {
+  MAIL_BRANDING_DEFAULT,
+  mailAccentIssue,
+  mailBrandingSchema,
+  type MailBranding,
+} from "@shared/mailBranding";
 import type { Tone } from "@/ui";
 
 export const EMAIL_DELIVERY_PATH = "/admin/email-delivery" as const;
+export const EMAIL_BRANDING_PATH = "/admin/email-branding" as const;
+
+export type MailBrandingSample = "notice" | "button" | "long";
+
+export interface MailBrandingPreviewResult {
+  previewId: string;
+  text: string;
+}
+
+export interface MailBrandingSendTestResult {
+  queued: boolean;
+}
+
+export type MailBrandingFieldKey = "accentColor" | "supportEmail" | "footerNote";
+export type MailBrandingFieldErrors = Partial<Record<MailBrandingFieldKey, string>>;
 
 export type MailTransportKey = "smtp" | "graph";
 export type MailSecondaryTransportKey = "none" | MailTransportKey;
@@ -18,6 +39,7 @@ export const MAIL_SETTING_KEYS = {
   auditCopy: "jobs.mail.audit_copy",
   retainContent: "jobs.mail.retain_content",
   retentionDays: "jobs.mail.retention_days",
+  branding: "jobs.mail.branding",
 } as const;
 
 export interface MailSenderSetting {
@@ -245,4 +267,90 @@ export function readRetentionSettings(rows: readonly PlatformSettingRow[]): {
       ? daysRow.value
       : 30;
   return { retainRow, daysRow, retainContent, retentionDays };
+}
+
+export function readBrandingSetting(rows: readonly PlatformSettingRow[]): {
+  row?: PlatformSettingRow;
+  value: MailBranding;
+  invalidStored: boolean;
+} {
+  const row = rows.find((item) => item.key === MAIL_SETTING_KEYS.branding);
+  if (!row) {
+    return { row: undefined, value: { ...MAIL_BRANDING_DEFAULT }, invalidStored: false };
+  }
+  const parsed = mailBrandingSchema.safeParse(row.value);
+  if (!parsed.success) {
+    return {
+      row,
+      value: { ...MAIL_BRANDING_DEFAULT },
+      invalidStored: true,
+    };
+  }
+  return {
+    row,
+    value: parsed.data,
+    invalidStored: Boolean(row.invalidStored),
+  };
+}
+
+export function areMailBrandingEqual(a: MailBranding, b: MailBranding): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.headerStyle === b.headerStyle &&
+    a.logoDelivery === b.logoDelivery &&
+    a.accentColor.trim().toUpperCase() === b.accentColor.trim().toUpperCase() &&
+    a.fontFamily === b.fontFamily &&
+    a.loadWebFont === b.loadWebFont &&
+    a.showTagline === b.showTagline &&
+    a.showPortalLink === b.showPortalLink &&
+    a.supportEmail.trim() === b.supportEmail.trim() &&
+    a.footerNote === b.footerNote
+  );
+}
+
+export function validateMailBrandingDraft(
+  draft: MailBranding,
+): { ok: true; value: MailBranding } | { ok: false; errors: MailBrandingFieldErrors } {
+  const candidate = {
+    ...draft,
+    accentColor: draft.accentColor.trim(),
+    supportEmail: draft.supportEmail.trim(),
+    footerNote: draft.footerNote.normalize("NFC"),
+  };
+  const errors: MailBrandingFieldErrors = {};
+
+  const accentMessage = mailAccentIssue(candidate.accentColor);
+  if (accentMessage) {
+    errors.accentColor = accentMessage;
+  }
+
+  const supportCheck = mailBrandingSchema.shape.supportEmail.safeParse(candidate.supportEmail);
+  if (!supportCheck.success) {
+    errors.supportEmail = "Enter a valid support e-mail address (up to 254 characters) or leave blank.";
+  }
+
+  const noteCheck = mailBrandingSchema.shape.footerNote.safeParse(candidate.footerNote);
+  if (!noteCheck.success) {
+    errors.footerNote =
+      candidate.footerNote.length > 300
+        ? "Footer note must be 300 characters or fewer."
+        : "Enter a single line without control characters.";
+  }
+
+  if (errors.accentColor || errors.supportEmail || errors.footerNote) {
+    return { ok: false, errors };
+  }
+
+  const parsed = mailBrandingSchema.safeParse(candidate);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      const field = issue.path[0];
+      if (field === "accentColor" || field === "supportEmail" || field === "footerNote") {
+        errors[field] = issue.message;
+      }
+    }
+    return { ok: false, errors };
+  }
+
+  return { ok: true, value: parsed.data };
 }

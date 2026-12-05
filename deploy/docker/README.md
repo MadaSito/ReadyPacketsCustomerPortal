@@ -53,6 +53,10 @@ If Docker is already installed, step 2 can be `bash deploy/docker/rp-docker.sh u
 
 ## What runs
 
+The image includes the complete Vite `dist/public` tree at `/opt/readypackets/dist/public`, including both versioned mail logos and the versioned Inter fonts and license. Keep these paths readable by the runtime user (UID/GID `10001`) and preserve upstream asset cache and cross-origin headers through Caddy. See [public mail brand assets](../README.md#public-mail-brand-assets) for header checks and mail-client privacy implications.
+
+The Compose stack has one web process. If adapting it to multiple web replicas, keep both requests for each [mail preview](../README.md#mail-previews-behind-a-proxy) on the same process via admin-session affinity, and keep preview IDs out of any custom proxy access logs.
+
 | Service | Role | Reachable from |
 | --- | --- | --- |
 | `caddy` | TLS and HTTP entry point; obtains and renews the certificate | the internet, ports 80 and 443 |

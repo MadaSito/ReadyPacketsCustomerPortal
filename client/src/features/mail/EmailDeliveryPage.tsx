@@ -33,6 +33,7 @@ import {
 } from "@/ui";
 import { useMailClient, useMailTRPC } from "./api";
 import {
+  EMAIL_BRANDING_PATH,
   hasControlChars,
   isValidEmailAddress,
   isValidEntraGuid,
@@ -636,6 +637,9 @@ export default function EmailDeliveryPage() {
             </Button>
             <Button asChild variant="secondary" size="sm">
               <Link href="/admin/email-templates">E-mail templates</Link>
+            </Button>
+            <Button asChild variant="secondary" size="sm">
+              <Link href={EMAIL_BRANDING_PATH}>E-mail branding</Link>
             </Button>
           </div>
         }

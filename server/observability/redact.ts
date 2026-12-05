@@ -10,12 +10,15 @@
  * Control characters (CR/LF/U+2028/U+2029/ESC/C0/C1) are neutralised so a value cannot forge a log line.
  */
 
-/** Key names whose values are never emitted. `sessionId`/`sessionRef` (public identifiers) are allowed. */
+/**
+ * Key names whose values are never emitted. `sessionId`/`sessionRef` (public identifiers) are allowed. Increment 14:
+ * e-mail branding footer text, the support address and rendered mail bodies (`html`, `htmlBody`, `textContent`) too.
+ */
 const PROMOTION_CODE_FIELD = String.raw`(?:promo(?:tion(?:al)?)?|discount|coupon|voucher)[ _-]*codes?(?:[ _-]*(?:raw|value|plaintext|ciphertext|enc|encrypted))?`;
 // Keep public IDs and labels searchable, and leave generic `code` available for diagnostic codes.
 const PROMOTION_CODE_KEY = new RegExp(`^promo$|${PROMOTION_CODE_FIELD}$`, "i");
 export const SENSITIVE_KEY = new RegExp(
-  String.raw`pass(word|phrase|wd)?|secret|token|cookie|authori[sz]ation|^auth$|otp|totp|mfa_?code|recovery|credential|private|signature|api_?key|apikey|session(?!_?(id|ref|count)s?$)|csrf|bearer|salt|seed|dsn|connection_?string|database_?url|iban|card_?number|ssn|${PROMOTION_CODE_KEY.source}`,
+  String.raw`pass(word|phrase|wd)?|secret|token|cookie|authori[sz]ation|^auth$|otp|totp|mfa_?code|recovery|credential|private|signature|api_?key|apikey|session(?!_?(id|ref|count)s?$)|csrf|bearer|salt|seed|dsn|connection_?string|database_?url|iban|card_?number|ssn|footer_?note|support_?e_?mail|^html$|^(html|text)_?(body|content)$|${PROMOTION_CODE_KEY.source}`,
   "i",
 );
 

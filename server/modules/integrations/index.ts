@@ -43,6 +43,7 @@ import {
   createGraphModuleRuntime,
   createGraphTokenCache,
   GraphApiError,
+  type CreateGraphModuleRuntimeOptions,
   type GraphAdminService,
   type GraphClient,
   type GraphConfigView,
@@ -72,6 +73,7 @@ import {
   type SmtpSendResult,
   type SmtpService,
   type SmtpTestResult,
+  type SmtpTransportAttachment,
   type SmtpTransportFactory,
   type UpdateSmtpConfigInput,
 } from "./smtp.js";
@@ -211,6 +213,7 @@ export {
   type AnalyticsService,
   type ControlledResendReason,
   type CreateEgressRuleInput,
+  type CreateGraphModuleRuntimeOptions,
   type CreateWebhookInboundEndpointInput,
   type CreateWebhookSubscriptionInput,
   type EgressAllowlistRuleView,
@@ -281,6 +284,7 @@ export {
   type SmtpSendResult,
   type SmtpService,
   type SmtpTestResult,
+  type SmtpTransportAttachment,
   type SmtpTransportFactory,
   type StripeConfigView,
   type StripeService,
@@ -330,6 +334,7 @@ export interface ProviderRegistry {
 export interface IntegrationsModuleOptions {
   egress?: EgressPolicyOptions;
   smtpTransportFactory?: SmtpTransportFactory;
+  graph?: CreateGraphModuleRuntimeOptions;
 }
 
 export interface IntegrationsModule extends Omit<ModuleLifecycle, "health"> {
@@ -757,7 +762,7 @@ export function createIntegrationsModule(
   const egress = createEgressPolicy(deps, options.egress);
   const smtp = createSmtpService(deps, egress, checks, options.smtpTransportFactory);
   const graphTokenCache = createGraphTokenCache(egress, deps.clock);
-  const graphRuntime = createGraphModuleRuntime(deps, egress, checks, graphTokenCache);
+  const graphRuntime = createGraphModuleRuntime(deps, egress, checks, graphTokenCache, options.graph);
   const analytics = createAnalyticsService(deps);
   const stripe = createStripeService(deps, checks);
   const production = createProductionWebhookService(deps, egress, checks);

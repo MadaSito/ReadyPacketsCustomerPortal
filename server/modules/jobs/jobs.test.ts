@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAIL_BRANDING_DEFAULT } from "../../../shared/mailBranding.js";
 import { conflict, forbidden } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import { getRequestContext, newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
@@ -10,6 +11,8 @@ import { createAuditEmitter } from "../audit/emitter.js";
 import { auditEvents } from "../audit/schema.js";
 import { IDENTITY_MAIL_TEMPLATES } from "../identity/mail.js";
 import { users } from "../identity/schema.js";
+import * as brandLayout from "../mailTemplates/brandLayout.js";
+import { wrapDeliveryHtmlDocument } from "../mailTemplates/sanitizer.js";
 import { orderReferences, orders } from "../orders/schema.js";
 import { TRASH_JOB_RETENTION_CLEANUP } from "../trash/jobNames.js";
 import { unfencedPurgeRunForTests } from "../trash/ports.js";
@@ -17,9 +20,10 @@ import { createJobsAdmin } from "./admin.js";
 import { customerMaintenanceNotice } from "./customerMaintenance.js";
 import { createJobsModule } from "./index.js";
 import { MAIL_CAPTURE, mailEngineFor, type SmtpDeliveryResult } from "./mail.js";
+import { loadMailPreviewLogo } from "./mailBranding.js";
 import { createMailTrashGuard, createMailTrashParticipant } from "./mailTrash.js";
 import type { MailTransportMessage } from "./mailPorts.js";
-import { MAIL_AUDIT_COPY, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER } from "./mailSettings.js";
+import { MAIL_AUDIT_COPY, MAIL_BRANDING, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER } from "./mailSettings.js";
 import { enqueuePolicyNoticeMail, policyNoticeMailKey, registerPolicyNoticeJobs } from "./policyNoticeJobs.js";
 import { createJobQueue, createMailer, engineFor, ensureMaintenanceGate, JOB_TYPE, MAINTENANCE_ID } from "./queue.js";
 import { enqueuePaymentReceipt, PAYMENT_RECEIPT_TEMPLATE, RECEIPT_PDF_MAX_BYTES } from "./receiptMail.js";
@@ -800,6 +804,110 @@ describe("MySQL transactional mail outbox", () => {
     return { send, findRecipient };
   }
 
+  it.each([false, true])("brands shipped mail and keeps the audit copy independent (copy fallback: %s)", async (fallback) => {
+    const f = fixture();
+    const { send } = setDelivery(f, "accepted");
+    const auditTo = "audit@example.test";
+    await f.h.settings.set(MAIL_BRANDING.key, { ...MAIL_BRANDING_DEFAULT, logoDelivery: "embedded" });
+    await f.h.settings.set(MAIL_RETAIN_CONTENT.key, true);
+    await f.h.settings.set(MAIL_AUDIT_COPY.key, { enabled: true, address: auditTo });
+    await t.db.insert(mailAuditVerification).values({
+      id: 1, addressHash: f.h.deps.crypto.blindIndex(auditTo, "mail.audit_copy.address"), verifiedAt: f.h.clock.now(),
+    });
+    await enqueuePaymentReceipt(f.mailer, { ...receiptInput, projectName: "Ice Queen" });
+    const renderBrandedMail = brandLayout.renderBrandedMail;
+    const renderer = fallback ? vi.spyOn(brandLayout, "renderBrandedMail").mockImplementation((message) => {
+      if (message.text.includes("[REDACTED]")) throw new Error("Synthetic masked renderer failure");
+      return renderBrandedMail(message);
+    }) : undefined;
+    try {
+      await f.engine.execute((await f.engine.claim())!);
+    } finally {
+      renderer?.mockRestore();
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+    const [recipient, copy] = send.mock.calls.map(([message]) => message);
+    for (const message of fallback ? [recipient] : [recipient, copy]) {
+      expect(message?.html).toContain(brandLayout.MAIL_SHELL_MARKER);
+      expect(message?.html).toContain(`cid:${brandLayout.MAIL_LOGO_CID}`);
+      expect(message?.text).toContain("Ready Packets Consulting LLC");
+      expect(message?.inlineImages).toEqual([expect.objectContaining({
+        cid: brandLayout.MAIL_LOGO_CID, contentType: "image/png", content: expect.any(Buffer),
+      })]);
+    }
+    expect(recipient?.attachments).toHaveLength(1);
+    expect(recipient?.html).toContain("Open Receipts in ReadyPackets");
+    expect(copy?.attachments).toBeUndefined();
+    if (fallback) {
+      expect(copy?.html).not.toContain(brandLayout.MAIL_SHELL_MARKER);
+      expect(copy?.inlineImages).toBeUndefined();
+    }
+    expect(copy?.html).not.toMatch(/Ice Queen|RPR-2026-000032|tab=receipts/);
+    const [row] = await t.db.select().from(mailOutbox);
+    const retained = await f.admin.mailContent(f.operator, row!.publicId);
+    expect(retained.html).toBe(copy?.html);
+    expect(retained).not.toHaveProperty("inlineImages");
+  });
+
+  it("sends the original HTML and text byte-for-byte when disabled or when the renderer throws", async () => {
+    const f = fixture();
+    const { send } = setDelivery(f, "accepted");
+    const key = "custom.synthetic";
+    const html = wrapDeliveryHtmlDocument("<p>Synthetic test only.</p>");
+    const bare = { html, text: "Synthetic test only.", subject: "Synthetic subject" };
+    f.mail.registerMailTemplateStore({ resolve: async (requested) => requested === key
+      ? { key, vars: [], render: () => bare } : null });
+    const warn = vi.spyOn(f.h.deps.logger, "warn");
+    const renderer = vi.spyOn(brandLayout, "renderBrandedMail");
+    try {
+      await f.h.settings.set(MAIL_BRANDING.key, { ...MAIL_BRANDING_DEFAULT, enabled: false });
+      await f.mailer.enqueue({ ...input, template: key, vars: {}, idempotencyKey: "branding-off" });
+      await f.engine.execute((await f.engine.claim())!);
+      expect(renderer).not.toHaveBeenCalled();
+      await f.h.settings.set(MAIL_BRANDING.key, { ...MAIL_BRANDING_DEFAULT, logoDelivery: "embedded" });
+      renderer.mockImplementationOnce(() => { throw new Error("Synthetic failure with private details"); });
+      await f.mailer.enqueue({ ...input, template: key, vars: {}, idempotencyKey: "branding-throws" });
+      await f.engine.execute((await f.engine.claim())!);
+      const [first, second] = send.mock.calls.map(([message]) => message);
+      for (const message of [first, second]) {
+        expect({ html: message?.html, text: message?.text, subject: message?.subject }).toEqual(bare);
+        expect(message?.inlineImages).toBeUndefined();
+      }
+      expect(warn).toHaveBeenCalledWith("mail.branding.fallback", {
+        mailId: expect.any(String), correlationId: expect.any(String), template: key, reasonCode: "MAIL_BRANDING_RENDER_FAILED",
+      });
+    } finally {
+      warn.mockRestore();
+      renderer.mockRestore();
+    }
+  });
+
+  it("allows an inert same-session preview and scopes a rate-limited test send to the verified caller", async () => {
+    const f = fixture();
+    const { send, findRecipient } = setDelivery(f, "accepted");
+    const getUser = vi.fn(async () => ({ role: "admin", status: "active", emailVerified: false }));
+    f.h.services.identity.getUser = getUser as unknown as typeof f.h.services.identity.getUser;
+    const result = await f.admin.previewMailBranding(f.operator, MAIL_BRANDING_DEFAULT, "button");
+    const preview = await f.admin.readMailBrandingPreview(f.operator, result.previewId);
+    expect(preview).toContain(brandLayout.MAIL_SHELL_MARKER);
+    expect(preview).toContain("data:image/png;base64,");
+    expect(preview).not.toMatch(/href=|@font-face|https?:\/\//u);
+    expect(await f.admin.readMailBrandingPreview({ ...f.operator, sessionId: ulid() }, result.previewId)).toBeNull();
+    await expect(f.admin.sendMailBrandingTest(f.operator, "button")).rejects.toMatchObject({ reasonCode: "MAIL_TEST_RECIPIENT_UNAVAILABLE" });
+    getUser.mockResolvedValue({ role: "admin", status: "active", emailVerified: true });
+    f.h.rateLimiter.blocked.add(`expensive:mail.branding.send_test:${f.operator.userId}`);
+    await expect(f.admin.sendMailBrandingTest(f.operator, "button")).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    f.h.rateLimiter.blocked.clear();
+    await expect(f.admin.sendMailBrandingTest(f.operator, "button")).resolves.toEqual({ queued: true });
+    await f.engine.execute((await f.engine.claim())!);
+    expect(findRecipient).toHaveBeenCalledWith(f.operator.userId);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      to: "current@example.test", subject: "[TEST] ReadyPackets e-mail branding", html: expect.stringContaining(brandLayout.MAIL_SHELL_MARKER),
+    });
+    expect(f.h.audit.named("mail.branding.test_sent")).toHaveLength(1);
+  });
+
   it("delivers branded activation mail even if the recipient's stored name contains an off-origin URL", async () => {
     const f = fixture();
     const { send, findRecipient } = setDelivery(f, "accepted");
@@ -811,7 +919,10 @@ describe("MySQL transactional mail outbox", () => {
     await f.engine.execute((await f.engine.claim())!);
     const delivered = send.mock.calls[0]?.[0];
     expect(delivered?.html).toContain(`href="${link}"`);
-    expect(delivered?.html.match(/<a /gu)).toHaveLength(1);
+    expect(delivered?.html).toContain(brandLayout.MAIL_SHELL_MARKER);
+    expect(Array.from(delivered?.html.matchAll(/<a\s[^>]*\bhref="([^"]+)"/gu) ?? [], ([, href]) => href)).toEqual([
+      link, `${f.h.deps.config.canonicalOrigin}/`,
+    ]);
     expect(delivered?.html).toContain("https://outside.example.test/name?a=1&amp;b=2");
     expect(delivered?.text).toContain(name);
     expect(delivered?.text.split("\n")).toContain(link);
@@ -1049,7 +1160,7 @@ describe("MySQL transactional mail outbox", () => {
     await f.mailer.enqueue({ template: key, to: { userId: 22 }, vars: { [greetingVar]: "Zeus Greene" }, idempotencyKey: "greeting-test" });
     await f.engine.execute((await f.engine.claim())!);
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      text: `Name: ${expected}`, html: expect.stringContaining(`Name: ${html}`),
+      text: expect.stringContaining(`Name: ${expected}\n\n`), html: expect.stringContaining(`Name: ${html}`),
     }));
   });
 
@@ -1140,7 +1251,33 @@ describe("MySQL transactional mail outbox", () => {
     const [row] = await t.db.select().from(mailOutbox);
     expect(row).toMatchObject({ state: "captured", payloadEnc: null });
     const capture = await f.admin.capture(f.operator, row!.publicId);
-    expect(JSON.stringify(capture)).not.toMatch(/attachments|PRIVATE-RECEIPT|RPR-2026-000032/);
+    expect(capture.text).toBe("Receipt attachment omitted from development capture.");
+    expect(capture.html).toContain(brandLayout.MAIL_SHELL_MARKER);
+    expect(JSON.stringify(capture)).not.toMatch(/attachments|inlineImages|PRIVATE-RECEIPT|RPR-2026-000032|tab=receipts/);
+  });
+
+  it("stores only the CID reference, not the embedded PNG, in the encrypted development capture", async () => {
+    const f = fixture({ config: { deploymentProfile: "development" } });
+    const { send } = setDelivery(f, "accepted");
+    const branding = { ...MAIL_BRANDING_DEFAULT, logoDelivery: "embedded" as const };
+    const logo = loadMailPreviewLogo(branding);
+    if (logo.mode !== "data") throw new Error("The bundled mail logo is unavailable");
+    const pngBase64 = logo.dataUri.slice("data:image/png;base64,".length);
+    const png = Buffer.from(pngBase64, "base64");
+    await f.h.settings.set(MAIL_CAPTURE.key, true);
+    await f.h.settings.set(MAIL_BRANDING.key, branding);
+    await f.mailer.enqueue(input);
+    await f.engine.execute((await f.engine.claim())!);
+    expect(send).not.toHaveBeenCalled();
+    const [row] = await t.db.select().from(mailOutbox);
+    expect(row).toMatchObject({ state: "captured", payloadEnc: null, captureEnc: expect.any(String) });
+    const envelope = f.h.deps.crypto.decrypt(row!.captureEnc!, `mail_outbox.capture_enc:${row!.publicId}`);
+    const captured = JSON.parse(envelope);
+    expect(captured.html).toContain(`cid:${brandLayout.MAIL_LOGO_CID}`);
+    expect(captured).not.toHaveProperty("inlineImages");
+    expect(envelope).not.toContain("data:image/png");
+    expect(envelope).not.toContain(pngBase64);
+    expect(envelope).not.toContain(JSON.stringify(png));
   });
 
   it("sends an oversized receipt as a portal-only email with a safe link even after template customization", async () => {

@@ -235,6 +235,7 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
 
 /** Explicit allowlist of boolean/null flag keys permitted in external audit projections. */
 export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "value_changed",
   "publishable",
   "require_repeat",
   "automations_globally_enabled",

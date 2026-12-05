@@ -25,6 +25,7 @@ import { getRequestContext, newRequestContext, runWithRequestContext, setRequest
 import type { AuditEventInput, RateLimitCategory } from "../core/types.js";
 import { createSamlAcsHandler } from "../modules/identity/http.js";
 import * as integrationHttp from "../modules/integrations/http.js";
+import { createMailPreviewHandler } from "../modules/jobs/mailPreviewHttp.js";
 import { createInboundWebhooksHttpRouter } from "../modules/integrations/webhooks/http.js";
 import { createPaymentReturnHttpRouter, createPaymentWebhooksHttpRouter } from "../modules/payments/http.js";
 import { createPublicApiHttpRouter } from "../modules/publicApi/http.js";
@@ -32,7 +33,7 @@ import {
   ANONYMOUS_CSRF_MAX_AGE_MS, deriveSessionCsrfToken, isAnonymousCsrfToken,
   issueAnonymousCsrfToken, matchesSessionCsrfToken, secureEqual,
 } from "../security/csrf.js";
-import { applySecurityHeaders, newCspNonce, setAnalyticsCsp, type AnalyticsCspPolicy } from "../security/headers.js";
+import { applySecurityHeaders, newCspNonce, setPageCsp, type AnalyticsCspPolicy } from "../security/headers.js";
 import { rateLimitAddress } from "../security/rateLimitAddress.js";
 import { createTrpcContext } from "../trpc/context.js";
 import { appRouter } from "../trpc/root.js";
@@ -477,6 +478,7 @@ export function createApp(services: Services, options: AppOptions = {}): Express
   }));
 
   // 9. Raw module routes and an explicit API fallback; no API request reaches the SPA.
+  app.get(/^\/api\/mail\/preview\/[A-Za-z0-9_-]{32}$/, createMailPreviewHandler(services));
   app.use("/api", options.moduleRouter ?? createModuleHttpRouter(services), () => { throw notFound(); });
 
   // 10. Liveness intentionally avoids database and session stores.
@@ -497,23 +499,23 @@ export function createApp(services: Services, options: AppOptions = {}): Express
     res.type("text/plain").send("User-agent: *\nDisallow: /\n");
   });
   if (options.staticDir) {
-    app.use(async (req, res, next) => {
-      const { session, cspNonce } = getHttpState(req);
-      if (!session && ANALYTICS_CSP_PATHS.has(req.path) && isNavigation(req)) {
-        const integrations = services.integrations as (typeof services.integrations & {
-          analyticsCsp?: (path: string) => Promise<AnalyticsCspPolicy | null>;
-        }) | undefined;
-        try {
-          const policy = await integrations?.analyticsCsp?.(req.path);
-          if (policy) setAnalyticsCsp(res, cspNonce, preview, policy);
-        } catch {
-          services.logger.warn("http analytics CSP policy unavailable");
-        }
-      }
-      next();
-    });
     registerStatic(app, options.staticDir, publicPaths,
-      (key) => services.jobAdmin?.getBuiltinMailTemplates().some((template) => template.key === key) ?? false);
+      (key) => services.jobAdmin?.getBuiltinMailTemplates().some((template) => template.key === key) ?? false,
+      async (req, res) => {
+        const { session, cspNonce } = getHttpState(req);
+        let policy: AnalyticsCspPolicy | null | undefined;
+        if (!session && ANALYTICS_CSP_PATHS.has(req.path)) {
+          const integrations = services.integrations as (typeof services.integrations & {
+            analyticsCsp?: (path: string) => Promise<AnalyticsCspPolicy | null>;
+          }) | undefined;
+          try {
+            policy = await integrations?.analyticsCsp?.(req.path);
+          } catch {
+            services.logger.warn("http analytics CSP policy unavailable");
+          }
+        }
+        setPageCsp(res, cspNonce, preview, canonical, policy);
+      });
   }
   app.use(() => { throw notFound(); });
 

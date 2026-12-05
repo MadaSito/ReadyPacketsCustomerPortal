@@ -18,6 +18,12 @@ import { isSecretConfigured, readSecret, readSetting, writeSetting } from "../..
 import { flagKey } from "../../platform/settingsRegistry.js";
 import { assertAdminStepUpAnyInTx, assertAdminStepUpAnyPreflight } from "../authz.js";
 import type { EgressPolicy } from "../egress.js";
+import {
+  GRAPH_SENDMAIL_MAX_JSON_BYTES,
+  prepareBrandedConnectionTestMail,
+  toGraphFileAttachments,
+  validateOutboundMailParts,
+} from "../mailBrandingTransport.js";
 import type { ProviderChecksStore } from "../providerChecks.js";
 import {
   extractSecretLast4,
@@ -197,12 +203,19 @@ export interface GraphModuleRuntime {
   ): GraphClient;
 }
 
+export interface CreateGraphModuleRuntimeOptions {
+  /** Test-only override for Microsoft Graph's 4 MB `/sendMail` serialised JSON cap. */
+  maxSendMailJsonBytes?: number;
+}
+
 export function createGraphModuleRuntime(
   deps: ModuleDeps,
   egress: EgressPolicy,
   checks: ProviderChecksStore,
   tokenCache: GraphTokenCache,
+  runtimeOptions?: CreateGraphModuleRuntimeOptions,
 ): GraphModuleRuntime {
+  const maxSendMailJsonBytes = runtimeOptions?.maxSendMailJsonBytes ?? GRAPH_SENDMAIL_MAX_JSON_BYTES;
   async function getGraphEgressPresetStates(): Promise<{
     graphEnabled: boolean;
     uploadEnabled: boolean;
@@ -393,8 +406,10 @@ export function createGraphModuleRuntime(
     text: string,
     html: string,
     attachments?: MailTransportMessage["attachments"],
+    inlineImages?: MailTransportMessage["inlineImages"],
   ) {
     const useHtml = html.trim().length > 0;
+    const graphAttachments = toGraphFileAttachments(attachments, inlineImages);
     return {
       message: {
         subject,
@@ -420,12 +435,7 @@ export function createGraphModuleRuntime(
             },
           },
         ],
-        ...(attachments ? { attachments: attachments.map(({ filename, contentType, content }) => ({
-          "@odata.type": "#microsoft.graph.fileAttachment",
-          name: filename,
-          contentType,
-          contentBytes: content.toString("base64"),
-        })) } : {}),
+        ...(graphAttachments ? { attachments: graphAttachments } : {}),
       },
       saveToSentItems: false,
     };
@@ -786,6 +796,11 @@ export function createGraphModuleRuntime(
         };
       });
 
+      const preparedTestMail = await prepareBrandedConnectionTestMail(deps, {
+        template: "integration.graph.test",
+        subject: "ReadyPackets Portal — Microsoft Graph Mail Verification",
+        text: "This is a synthetic administrative test message verifying ReadyPackets outbound mail via Microsoft Graph.",
+      });
       const testClient = createGraphClientFromResolver(egress, tokenCache, async () => creds);
       let outcome: "accepted" | "rejected" | "unknown";
       let reasonCode: string;
@@ -796,25 +811,33 @@ export function createGraphModuleRuntime(
           mailbox,
           sender,
           recipientAddress,
-          "ReadyPackets Portal — Microsoft Graph Mail Verification",
-          "This is a synthetic administrative test message verifying ReadyPackets outbound mail via Microsoft Graph.",
-          "<p>This is a synthetic administrative test message verifying ReadyPackets outbound mail via Microsoft Graph.</p>",
+          preparedTestMail.subject,
+          preparedTestMail.text,
+          preparedTestMail.html,
+          undefined,
+          preparedTestMail.inlineImages,
         );
-        const res = await testClient.request({
-          method: "POST",
-          path: `/users/${encodeURIComponent(mailbox)}/sendMail`,
-          body,
-        });
-        if (res.status === 202) {
-          outcome = "accepted";
-          reasonCode = "GRAPH_MAIL_ACCEPTED";
-          safeMessage =
-            "Microsoft Graph accepted the test message (HTTP 202) to your administrator address over verified TLS (transport acceptance, not inbox delivery proof).";
+        if (Buffer.byteLength(JSON.stringify(body), "utf8") > maxSendMailJsonBytes) {
+          outcome = "rejected";
+          reasonCode = "GRAPH_MAIL_PAYLOAD_TOO_LARGE";
+          safeMessage = "The Microsoft Graph test message exceeded the 4 MB request size limit.";
         } else {
-          outcome = "unknown";
-          reasonCode = "GRAPH_UNEXPECTED_STATUS";
-          safeMessage =
-            "Microsoft Graph returned an unexpected non-202 response status; delivery outcome is unknown.";
+          const res = await testClient.request({
+            method: "POST",
+            path: `/users/${encodeURIComponent(mailbox)}/sendMail`,
+            body,
+          });
+          if (res.status === 202) {
+            outcome = "accepted";
+            reasonCode = "GRAPH_MAIL_ACCEPTED";
+            safeMessage =
+              "Microsoft Graph accepted the test message (HTTP 202) to your administrator address over verified TLS (transport acceptance, not inbox delivery proof).";
+          } else {
+            outcome = "unknown";
+            reasonCode = "GRAPH_UNEXPECTED_STATUS";
+            safeMessage =
+              "Microsoft Graph returned an unexpected non-202 response status; delivery outcome is unknown.";
+          }
         }
       } catch (error) {
         const classified = classifyGraphSendError(error);
@@ -1249,6 +1272,15 @@ export function createGraphModuleRuntime(
         return { outcome: "rejected", retryable: false, safeDetail: "graph_invalid_headers" };
       }
 
+      const validatedParts = validateOutboundMailParts(message);
+      if (!validatedParts.ok) {
+        return {
+          outcome: "rejected",
+          retryable: false,
+          safeDetail: `graph_${validatedParts.reason}`,
+        };
+      }
+
       const [enabled, cfg, secret, presetEnabled] = await Promise.all([
         readIntegrationFlag(deps.settings, INTEGRATIONS_GRAPH_FLAG),
         readSetting(deps.settings, INTEGRATIONS_GRAPH_CONFIG),
@@ -1281,9 +1313,10 @@ export function createGraphModuleRuntime(
           message.subject,
           message.text,
           message.html,
-          message.attachments,
+          validatedParts.attachments,
+          validatedParts.inlineImages,
         );
-        if (message.attachments && Buffer.byteLength(JSON.stringify(body)) > 4_000_000) {
+        if (Buffer.byteLength(JSON.stringify(body), "utf8") > maxSendMailJsonBytes) {
           return { outcome: "rejected", retryable: true, safeDetail: "graph_mail_payload_too_large" };
         }
         const res = await scopedClient.request({

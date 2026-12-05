@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAIL_BRANDING_DEFAULT } from "../../../shared/mailBranding.js";
+import { createTestDeps, fakePrincipal, withTestRequest, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
 import { getRequestContext } from "../../core/requestContext.js";
@@ -11,9 +12,19 @@ import { IDENTITY_MAIL_TEMPLATES } from "../identity/mail.js";
 import { users } from "../identity/schema.js";
 import { ORDER_PHASE_UPDATE_TEMPLATE } from "../jobs/mail.js";
 import type { MailTemplateStore } from "../jobs/mailPorts.js";
+import { isMailPreviewId, readMailPreview } from "../jobs/mailPreviewStore.js";
+import { MAIL_BRANDING } from "../jobs/mailSettings.js";
 import { registerOrderMailTemplates } from "../orders/mail.js";
 import { SEND_TEMPLATE_AUTOMATION_ACTION } from "./automationAction.js";
+import { MAIL_SHELL_MARKER } from "./brandLayout.js";
 import { createMailTemplatesModule, type MailTemplatesModule } from "./index.js";
+import {
+  DELIVERY_HTML_PREFIX,
+  DELIVERY_HTML_SUFFIX,
+  parseDeliveryBodyAst,
+  unwrapDeliveryHtmlDocument,
+  wrapDeliveryHtmlDocument,
+} from "./sanitizer.js";
 import { mailTemplates, mailTemplateVersions } from "./schema.js";
 
 let tdb: TestDb;
@@ -135,10 +146,17 @@ describe("mailTemplates module (Package D)", () => {
     const url = "https://portal.readypackets.test/orders/demo?x=1&y=2";
     expect(test.html).toBe(live.html);
     expect(test.text).toBe(live.text);
-    expect(preview.text).toBe(test.text);
+    expect(preview.brandingEnabled).toBe(true);
+    expect(preview.text).toContain(test.text);
+    expect(preview.text).toContain("\n-- \nReady Packets Consulting LLC");
     expect(preview.text.split("\n")).toContain(url);
     expect(preview.previewHtml).not.toContain("href=");
     expect(test.html).toContain(`href="${url.replaceAll("&", "&amp;")}"`);
+
+    await h.deps.settings.set(MAIL_BRANDING.key, { ...MAIL_BRANDING_DEFAULT, enabled: false });
+    const unbrandedPreview = await mod.preview(adminPrincipal, { templateKey, ...content });
+    expect(unbrandedPreview.brandingEnabled).toBe(false);
+    expect(unbrandedPreview.text).toBe(test.text);
   });
   it("limits phase actions to the approved contracts and compatible published custom mail", async () => {
     async function create(templateKey: string, name: string, variable: string, sensitive = false) {
@@ -512,5 +530,188 @@ describe("mailTemplates module (Package D)", () => {
       outcome: "failed",
       reasonCode: "SENSITIVE_TEMPLATE_FORBIDDEN_IN_AUTOMATION",
     });
+  });
+
+  it("enforces exact delivery envelope unwrap and strict body AST parsing (A3)", () => {
+    const wrapped = wrapDeliveryHtmlDocument("<p>Hello <strong>Zeus Greene</strong>.</p>");
+    expect(wrapped).toBe(`${DELIVERY_HTML_PREFIX}<p>Hello <strong>Zeus Greene</strong>.</p>${DELIVERY_HTML_SUFFIX}`);
+    const body = unwrapDeliveryHtmlDocument(wrapped);
+    expect(body).toBe("<p>Hello <strong>Zeus Greene</strong>.</p>");
+    expect(parseDeliveryBodyAst(body!)).toHaveLength(1);
+
+    // Full delivery wrapper with <head>/<meta> is rejected by strict body AST parser
+    expect(() => parseDeliveryBodyAst(wrapped)).toThrow();
+
+    // Non-matching or truncated envelopes return null without regex fallback
+    expect(unwrapDeliveryHtmlDocument("<p>Bare fragment</p>")).toBeNull();
+    expect(unwrapDeliveryHtmlDocument(` ${wrapped}`)).toBeNull();
+    expect(unwrapDeliveryHtmlDocument(`${wrapped} `)).toBeNull();
+    expect(unwrapDeliveryHtmlDocument(DELIVERY_HTML_PREFIX)).toBeNull();
+  });
+
+  it("stores session-bound inert branded and unbranded previews and fails open without content leaks (D7 / A4)", async () => {
+    await h.deps.settings.set(MAIL_BRANDING.key, {
+      ...MAIL_BRANDING_DEFAULT,
+      enabled: true,
+      headerStyle: "light",
+      logoDelivery: "linked",
+      accentColor: "#137568",
+      fontFamily: "brand",
+      loadWebFont: true,
+      showTagline: true,
+      showPortalLink: true,
+      supportEmail: "branding-help@example.test",
+      footerNote: "Synthetic preview canary <tag>",
+    });
+
+    const preview = await mod.preview(adminPrincipal, {
+      templateKey: "orders.phase_update",
+      format: "html",
+      subject: "Update on {{reference}}",
+      bodyHtml:
+        '<p>Hello,</p><p><img src="https://portal.readypackets.test/brand/sample.png" alt="Diagram"></p><p><a href="{{link}}" data-rp-button="primary">Open order</a> and <a href="mailto:team@example.test">contact us</a>.</p>',
+      deriveTextFromHtml: true,
+      declaredVars: [
+        { name: "reference", label: "Reference", required: true, sampleValue: "RP-A1B2-ZEUGRE-ICEQUE-001" },
+        { name: "link", label: "Order link", required: true, sampleValue: "https://portal.readypackets.test/orders/01J9SYNTHETIC" },
+      ],
+    });
+
+    expect(preview.brandingEnabled).toBe(true);
+    expect(isMailPreviewId(preview.previewId)).toBe(true);
+    // previewHtml stays a structure-only fragment (never a full delivery document)
+    expect(preview.previewHtml).not.toContain("<!doctype html>");
+    expect(preview.previewHtml).not.toContain("href=");
+
+    const now = h.clock.now();
+    const frameHtml = readMailPreview(
+      { userId: adminUserId, sessionId: adminPrincipal.sessionId, now },
+      preview.previewId,
+    );
+    expect(frameHtml).not.toBeNull();
+    expect(frameHtml!).toContain(MAIL_SHELL_MARKER);
+    expect(frameHtml!).toContain('src="data:image/png;base64,');
+    expect(frameHtml!).toContain("Synthetic preview canary &lt;tag&gt;");
+    expect(frameHtml!).toContain("[Image: Diagram]");
+    expect(frameHtml!).toContain("branding-help@example.test");
+    expect(frameHtml!).toContain("Open the ReadyPackets portal");
+    expect(frameHtml!).not.toContain("<a ");
+    expect(/\bhref\s*=|@font-face|(?:src|url)\s*[=(]\s*["']?https?:/iu.test(frameHtml!)).toBe(false);
+
+    // Bound strictly to the exact creating user and session
+    expect(
+      readMailPreview({ userId: adminUserId, sessionId: "sess_other_synthetic_00000001", now }, preview.previewId),
+    ).toBeNull();
+    expect(
+      readMailPreview({ userId: staffUserId, sessionId: adminPrincipal.sessionId, now }, preview.previewId),
+    ).toBeNull();
+
+    // logoDelivery: "none" omits the data PNG and renders the wordmark while remaining inert
+    await h.deps.settings.set(MAIL_BRANDING.key, {
+      ...MAIL_BRANDING_DEFAULT,
+      enabled: true,
+      logoDelivery: "none",
+    });
+    const wordmarkPreview = await mod.preview(adminPrincipal, {
+      format: "text",
+      subject: "Plain text notice",
+      bodyText: "Visit https://portal.readypackets.test/orders for details.",
+      declaredVars: [],
+    });
+    expect(wordmarkPreview.brandingEnabled).toBe(true);
+    const wordmarkHtml = readMailPreview(
+      { userId: adminUserId, sessionId: adminPrincipal.sessionId, now },
+      wordmarkPreview.previewId,
+    );
+    expect(wordmarkHtml).not.toBeNull();
+    expect(wordmarkHtml!).toContain(MAIL_SHELL_MARKER);
+    expect(wordmarkHtml!).toContain("ReadyPackets");
+    expect(/<img\b|<a\s|\bhref\s*=|@font-face/iu.test(wordmarkHtml!)).toBe(false);
+
+    // Disabled branding stores the wrapped inert unbranded document without the branded shell
+    await h.deps.settings.set(MAIL_BRANDING.key, {
+      ...MAIL_BRANDING_DEFAULT,
+      enabled: false,
+      footerNote: "Secret disabled canary 90210",
+    });
+    const disabledPreview = await mod.preview(adminPrincipal, {
+      format: "html",
+      subject: "Disabled canary subject 90210",
+      bodyHtml: '<p><a href="https://portal.readypackets.test/orders">View order</a></p>',
+      deriveTextFromHtml: true,
+      declaredVars: [],
+    });
+    expect(disabledPreview.brandingEnabled).toBe(false);
+    const disabledHtml = readMailPreview(
+      { userId: adminUserId, sessionId: adminPrincipal.sessionId, now },
+      disabledPreview.previewId,
+    );
+    expect(disabledHtml).not.toBeNull();
+    expect(disabledHtml!).not.toContain(MAIL_SHELL_MARKER);
+    expect(/\bhref\s*=|<a\s|@font-face/iu.test(disabledHtml!)).toBe(false);
+
+    // Corrupted settings read logs MAIL_BRANDING_SETTING_INVALID without content and still stores an inert document
+    const warnSpy = vi.spyOn(h.deps.logger, "warn");
+    const originalGet = h.deps.settings.get.bind(h.deps.settings);
+    h.deps.settings.get = async <T>(key: string, parse: (raw: unknown) => T, fallback: T) => {
+      if (key === MAIL_BRANDING.key) throw new Error("Corrupted branding canary 90210");
+      return originalGet(key, parse, fallback);
+    };
+    try {
+      const invalidPreview = await withTestRequest(
+        () =>
+          mod.preview(adminPrincipal, {
+            templateKey: "custom.unverified_caller_key",
+            format: "html",
+            subject: "Fallback canary subject 90210",
+            bodyHtml: '<p><a href="https://portal.readypackets.test/orders">View order</a></p>',
+            deriveTextFromHtml: true,
+            declaredVars: [],
+          }),
+        adminPrincipal,
+      );
+      expect(invalidPreview.brandingEnabled).toBe(false);
+      const invalidHtml = readMailPreview(
+        { userId: adminUserId, sessionId: adminPrincipal.sessionId, now },
+        invalidPreview.previewId,
+      );
+      expect(invalidHtml).not.toBeNull();
+      expect(invalidHtml!).not.toContain(MAIL_SHELL_MARKER);
+      expect(/\bhref\s*=|<a\s|@font-face/iu.test(invalidHtml!)).toBe(false);
+    } finally {
+      h.deps.settings.get = originalGet;
+    }
+
+    const fallbackCalls = warnSpy.mock.calls.filter(([msg]) => msg === "mail.branding.fallback");
+    const warnJson = JSON.stringify(fallbackCalls);
+    expect(warnJson).toContain("MAIL_BRANDING_SETTING_INVALID");
+    expect(warnJson).toContain("mail_templates.preview");
+    expect(warnJson).not.toContain("custom.unverified_caller_key");
+    expect(warnJson).not.toContain("90210");
+    expect(typeof (fallbackCalls[0]?.[1] as { correlationId?: unknown } | undefined)?.correlationId).toBe("string");
+
+    // Valid setting whose branded text signature exceeds MAX_TEXT_BODY_LENGTH fails open via MailBrandingRenderError
+    await h.deps.settings.set(MAIL_BRANDING.key, MAIL_BRANDING_DEFAULT);
+    const nearLimitBody = `CanaryNearLimit7788 ${"x".repeat(65_500)}`;
+    const tooLargeBranded = await withTestRequest(
+      () =>
+        mod.preview(adminPrincipal, {
+          templateKey: "custom.unverified_caller_key",
+          format: "text",
+          subject: "Near-limit text preview",
+          bodyText: nearLimitBody,
+          declaredVars: [],
+        }),
+      adminPrincipal,
+    );
+    expect(tooLargeBranded.brandingEnabled).toBe(false);
+    expect(
+      readMailPreview({ userId: adminUserId, sessionId: adminPrincipal.sessionId, now }, tooLargeBranded.previewId),
+    ).not.toBeNull();
+    const allFallbacks = JSON.stringify(warnSpy.mock.calls.filter(([msg]) => msg === "mail.branding.fallback"));
+    expect(allFallbacks).toContain("MAIL_BRANDING_TOO_LARGE");
+    expect(allFallbacks).not.toContain("custom.unverified_caller_key");
+    expect(allFallbacks).not.toContain("CanaryNearLimit7788");
+    warnSpy.mockRestore();
   });
 });

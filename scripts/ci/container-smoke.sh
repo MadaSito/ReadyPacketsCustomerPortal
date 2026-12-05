@@ -11,6 +11,8 @@ ci_scripts_dir=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")
 source "$ci_scripts_dir/assert-release-migrations.sh"
 # shellcheck source=scripts/ci/assert-workflow-import-edge.sh
 source "$ci_scripts_dir/assert-workflow-import-edge.sh"
+# shellcheck source=scripts/ci/assert-mail-brand-assets.sh
+source "$ci_scripts_dir/assert-mail-brand-assets.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -56,6 +58,9 @@ for asset in sw.js manifest.webmanifest offline.html; do
         offline.html) grep -q "You're offline" "$work/pwa.body" || fail 'offline document missing' ;;
     esac
 done
+
+step "packaged mail brand assets through Caddy"
+assert_mail_brand_assets "$origin" "$work"
 
 step "plain HTTP is redirected, callback paths are refused, unknown names are refused"
 expect "redirect" "$(plain -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/sign-in)" "308 https://localhost/sign-in"
@@ -188,6 +193,8 @@ step "proxy error log holds no request target, query string or header value"
 docker stop readypackets-web-1 >/dev/null
 expect "upstream down" "$(web -o /dev/null -w '%{http_code}' -H 'X-Probe: header-canary-7f3a' \
     "$origin/path-canary-91c2?token=query-canary-55d1")" 502
+expect "preview upstream down" "$(web -o /dev/null -w '%{http_code}' \
+    "$origin/api/mail/preview/preview-canary-00000000000000000")" 502
 sleep 1
 docker logs readypackets-caddy-1 > "$work/caddy.log" 2>&1
 grep -q '"status":502' "$work/caddy.log" || fail "the proxy did not record the upstream failure"

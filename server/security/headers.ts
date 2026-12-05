@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Response } from "express";
 import type { PreviewProfile } from "../http/previewProfile.js";
+import { MAIL_PREVIEW_PATH } from "../modules/jobs/mailPreviewStore.js";
 
 export interface AnalyticsCspPolicy {
   scriptSrc?: readonly string[];
@@ -23,17 +24,28 @@ function exactHttpsOrigins(values: readonly string[] | undefined): string[] {
   }))];
 }
 
-function contentSecurityPolicy(nonce: string, preview: PreviewProfile, analytics?: AnalyticsCspPolicy | null): string {
+function previewFrameDirective(canonical: URL): string {
+  // URL accepts some reg-name characters that are not valid in a CSP host source.
+  if ((canonical.protocol !== "https:" && canonical.protocol !== "http:") ||
+      !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$/u.test(canonical.hostname)) return "frame-src 'none'";
+  return `frame-src ${canonical.origin}${MAIL_PREVIEW_PATH}/`;
+}
+
+function contentSecurityPolicy(nonce: string, preview: PreviewProfile, page?: {
+  canonical: URL;
+  analytics?: AnalyticsCspPolicy | null;
+}): string {
   return [
     "default-src 'none'",
-    ["script-src 'self'", `'nonce-${nonce}'`, ...exactHttpsOrigins(analytics?.scriptSrc)].join(" "),
+    ["script-src 'self'", `'nonce-${nonce}'`, ...exactHttpsOrigins(page?.analytics?.scriptSrc)].join(" "),
     "style-src 'self'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
-    ["connect-src 'self'", ...exactHttpsOrigins(analytics?.connectSrc)].join(" "),
+    ["connect-src 'self'", ...exactHttpsOrigins(page?.analytics?.connectSrc)].join(" "),
     "media-src 'self' blob:",
     "manifest-src 'self'",
     "worker-src 'self'",
+    ...(page ? [previewFrameDirective(page.canonical)] : []),
     ...(preview ? [] : ["frame-ancestors 'none'"]),
     "base-uri 'none'",
     "form-action 'self'",
@@ -61,7 +73,9 @@ export function applySecurityHeaders(
   if (options.noStore) res.setHeader("Cache-Control", "no-store");
 }
 
-/** Rebuild only the original strict CSP with the two validated analytics additions. */
-export function setAnalyticsCsp(res: Response, nonce: string, preview: PreviewProfile, policy: AnalyticsCspPolicy): void {
-  res.setHeader("Content-Security-Policy", contentSecurityPolicy(nonce, preview, policy));
+/** Only the SPA shell may frame the fixed canonical mail preview subtree. */
+export function setPageCsp(res: Response, nonce: string, preview: PreviewProfile, canonical: URL,
+  analytics?: AnalyticsCspPolicy | null,
+): void {
+  res.setHeader("Content-Security-Policy", contentSecurityPolicy(nonce, preview, { canonical, analytics }));
 }

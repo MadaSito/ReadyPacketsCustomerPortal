@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAIL_BRANDING_DEFAULT, mailBrandingSchema, type MailBranding } from "../../../shared/mailBranding.js";
 import { defineSetting } from "../platform/settingsRegistry.js";
 
 export const HEADER_CONTROL = /[\p{Cc}\u2028\u2029]/u;
@@ -12,6 +13,15 @@ const mailSetting = {
   writeCapability: "mail.manage",
   managedBy: { href: "/admin/email-delivery", label: "E-mail delivery" },
 } as const;
+
+export const MAIL_BRANDING = defineSetting<MailBranding>({
+  ...mailSetting, key: "jobs.mail.branding", label: "E-mail branding",
+  description: "Company logo, colours, font and footer used for outgoing messages.",
+  managedBy: { href: "/admin/email-branding", label: "E-mail branding" },
+  exportable: true,
+  schema: mailBrandingSchema,
+  default: MAIL_BRANDING_DEFAULT,
+});
 
 export const MAIL_SENDER = defineSetting({
   ...mailSetting, key: "jobs.mail.sender", label: "Sender identity",

@@ -87,3 +87,15 @@ export const BRAND_PILLARS = [
   { name: "Clarity", detail: "Complex business needs translated into actionable documents." },
   { name: "Momentum", detail: "We exist to help businesses move \u2014 fast and with confidence." },
 ] as const;
+
+/** Review filename changes with deployment smoke checks; never overwrite bytes at an immutable URL. */
+const MAIL_FONT_VERSION = "v2026101502";
+export const MAIL_BRAND_FONT_PATHS = {
+  400: `fonts/inter-400-${MAIL_FONT_VERSION}.woff2`,
+  600: `fonts/inter-600-${MAIL_FONT_VERSION}.woff2`,
+  700: `fonts/inter-700-${MAIL_FONT_VERSION}.woff2`,
+} as const;
+export const MAIL_BRAND_LOGO_PATHS = {
+  light: BRAND_ASSETS.light.horizontalPng500.path,
+  dark: BRAND_ASSETS.dark.horizontalPng500.path,
+} as const;

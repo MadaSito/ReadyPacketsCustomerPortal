@@ -18,6 +18,8 @@ ci_scripts_dir=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")
 source "$ci_scripts_dir/assert-release-migrations.sh"
 # shellcheck source=scripts/ci/assert-workflow-import-edge.sh
 source "$ci_scripts_dir/assert-workflow-import-edge.sh"
+# shellcheck source=scripts/ci/assert-mail-brand-assets.sh
+source "$ci_scripts_dir/assert-mail-brand-assets.sh"
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -92,6 +94,9 @@ for asset in sw.js manifest.webmanifest offline.html; do
     esac
 done
 expect 'verified certificate' "$(web -o /dev/null -w '%{ssl_verify_result}' "$origin/readyz")" 0
+
+step 'packaged mail brand assets through Nginx'
+assert_mail_brand_assets "$origin" "$work"
 
 step 'plain HTTP is redirected; unknown names, IP addresses and other ports are refused'
 expect 'redirect' "$(web -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host/sign-in?next=%2Forders")" \
@@ -300,6 +305,7 @@ sign_in
 
 step 'Nginx logs hold no request target, query string or header value'
 web -o /dev/null -H 'X-Probe: header-canary-7f3a' "$origin/path-canary-91c2?token=query-canary-55d1" || true
+web -o /dev/null "$origin/api/mail/preview/preview-canary-00000000000000000"
 sleep 1
 grep -q '"edge_request_id"' /var/log/nginx/readypackets-access.log || fail 'the Nginx access log recorded nothing'
 ! grep -rqs 'canary' /var/log/nginx || fail 'the Nginx logs contain request data'

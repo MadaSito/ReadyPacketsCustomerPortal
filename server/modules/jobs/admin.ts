@@ -4,10 +4,17 @@ import { conflict, DomainError, forbidden, notFound, validation } from "../../co
 import { ULID_PATTERN } from "../../core/ids.js";
 import type { DbOrTx, ModuleHealth, SessionPrincipal, Tx } from "../../core/types.js";
 import { roleHasCapability, STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
+import type { MailBranding } from "../../../shared/mailBranding.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { TRASH_JOB_RETENTION_CLEANUP } from "../trash/jobNames.js";
+import { renderBrandedMail } from "../mailTemplates/brandLayout.js";
+import { wrapInertPreviewFallbackDocument } from "../mailTemplates/previewDocument.js";
+import { inertPlainTextToDeliveryHtml, projectInertMailPreviewHtml, wrapDeliveryHtmlDocument } from "../mailTemplates/sanitizer.js";
 import { createCustomerMaintenance } from "./customerMaintenance.js";
 import { allowsMailCapture, mailAudit, mailEngineFor } from "./mail.js";
+import { loadMailPreviewLogo } from "./mailBranding.js";
+import { brandingSample, type MailBrandingSample } from "./mailBrandingSamples.js";
+import { readMailPreview, storeMailPreview } from "./mailPreviewStore.js";
 import { readPolicyNoticeMailStates } from "./policyNoticeJobs.js";
 import { engineFor, ensureMaintenanceGate, gateDraining, jobAudit, MAINTENANCE_ID } from "./queue.js";
 import { type JOB_STATES, jobAttempts, jobMaintenance, jobRuns, type MAIL_STATES, mailAttempts, mailManualResends, mailOutbox, mailTransportAttempts } from "./schema.js";
@@ -100,8 +107,8 @@ export function createJobsAdmin(deps: ModuleDeps) {
     }
   }
 
-  async function assertCurrentAdminActor(principal: SessionPrincipal | null,
-    capability: "mail.manage" | "mail.content.read" | "maintenance.manage", tx: Tx) {
+  type LiveCapability = "mail.manage" | "mail.content.read" | "maintenance.manage" | "jobs.mail.capture";
+  async function assertCurrentAdminActor(principal: SessionPrincipal | null, capability: LiveCapability, tx: Tx) {
     const sessions = deps.services.identity?.sessions;
     if (!principal || !sessions?.assertCurrent) throw forbidden("ACTOR_UNVERIFIABLE");
     const current = await sessions.assertCurrent(principal, tx);
@@ -115,7 +122,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
     }
   }
 
-  async function withCurrentAdminActor<T>(principal: SessionPrincipal | null, capability: "mail.manage" | "mail.content.read" | "maintenance.manage",
+  async function withCurrentAdminActor<T>(principal: SessionPrincipal | null, capability: LiveCapability,
     run: (tx: Tx) => Promise<T>,
   ): Promise<T> {
     let denied = false;
@@ -382,7 +389,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
     },
     async capture(principal: SessionPrincipal | null, publicId: string) {
       await authorize(principal, "jobs.mail.capture");
-      return db.transaction((tx) => mailer().viewCapture(tx, publicId));
+      return withCurrentAdminActor(principal, "jobs.mail.capture", (tx) => mailer().viewCapture(tx, publicId));
     },
     async mailContent(principal: SessionPrincipal | null, publicId: string) {
       await authorize(principal, "mail.content.read");
@@ -391,6 +398,51 @@ export function createJobsAdmin(deps: ModuleDeps) {
     async auditCopyStatus(principal: SessionPrincipal | null) {
       await authorize(principal, "mail.manage");
       return mailer().auditCopyStatus();
+    },
+    async previewMailBranding(principal: SessionPrincipal, branding: MailBranding, sample: MailBrandingSample) {
+      await authorize(principal, "mail.manage");
+      await withCurrentAdminActor(principal, "mail.manage", async () => undefined);
+      const now = clock.now();
+      const canonicalOrigin = deps.config.canonicalOrigin;
+      const content = brandingSample(sample, canonicalOrigin, { preview: true });
+      const inert = projectInertMailPreviewHtml(content.html);
+      const bare = {
+        html: wrapInertPreviewFallbackDocument(inert ? wrapDeliveryHtmlDocument(inert) : inertPlainTextToDeliveryHtml(content.text)),
+        text: content.text,
+      };
+      let rendered = bare;
+      if (branding.enabled) {
+        try {
+          rendered = renderBrandedMail({
+            ...content, branding, canonicalOrigin, year: now.getUTCFullYear(),
+            logo: loadMailPreviewLogo(branding), mode: "preview",
+          });
+        } catch { /* The independently inert preview is safe on layout failure. */ }
+      }
+      const previewId = storeMailPreview({ userId: principal.userId, sessionId: principal.sessionId, now }, rendered.html);
+      return { previewId, text: rendered.text };
+    },
+    async readMailBrandingPreview(principal: SessionPrincipal, previewId: string) {
+      await authorize(principal, "mail.manage");
+      return withCurrentAdminActor(principal, "mail.manage", async () => readMailPreview({
+        userId: principal.userId, sessionId: principal.sessionId, now: clock.now(),
+      }, previewId));
+    },
+    async sendMailBrandingTest(principal: SessionPrincipal, sample: MailBrandingSample) {
+      await authorize(principal, "mail.manage");
+      const limit = await deps.rateLimiter.consume("expensive", `mail.branding.send_test:${principal.userId}`, 1);
+      if (!limit.allowed) throw new DomainError("RATE_LIMITED", "MAIL_TEST_RATE_LIMITED", "Wait before sending another test e-mail.", {
+        retryAfterSeconds: limit.retryAfterSeconds,
+      });
+      await ensureMaintenanceGate(deps);
+      return withCurrentAdminActor(principal, "mail.manage", async (tx) => {
+        if (await gateDraining(tx)) throw new DomainError("MAINTENANCE", "PORTAL_DRAINING", activeMessage);
+        const recipient = await deps.services.identity.getUser(principal.userId, { tx });
+        if (!recipient || recipient.role !== "admin" || recipient.status !== "active" || recipient.emailVerified !== true) {
+          throw new DomainError("FORBIDDEN", "MAIL_TEST_RECIPIENT_UNAVAILABLE", "Confirm your account e-mail address before sending a test.");
+        }
+        return mailer().enqueueBrandingTest(principal, sample, tx);
+      });
     },
     async requestAuditCopyVerification(principal: SessionPrincipal | null) {
       await authorize(principal, "mail.manage");

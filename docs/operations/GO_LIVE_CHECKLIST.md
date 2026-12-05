@@ -369,6 +369,27 @@ For MAIL-09A through MAIL-09P, use two different mail clients (for example, desk
 | MAIL-09O | Important | In `/admin/email-templates/orders.confirmed` (**Order confirmation**), set **Sample: Action or portal URL** to the isolated portal's full HTTPS sign-in URL. Click **Send test to me**; don't publish. In Client A, open the `[TEST]` message → **View order**. | The configured portal sign-in page opens. This verifies the template's link, not a checkout trigger. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | MAIL-09P | Important | Client B: open the same `[TEST]` order confirmation → **View order**. | The configured portal sign-in page opens. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
+## Company-branded e-mail
+
+<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; page labels from recovery_ops_engineer (8938525). -->
+
+Use a test mailbox in each mail app. Use synthetic data only.
+
+| ID | Priority | Where and what to do | Expected | Result / evidence / tester |
+| --- | --- | --- | --- | --- |
+| EML-01 | Blocker | `/admin/email-branding`: check the page opens and branding is on. Choose **Send a test to me**. | The page shows **Branding on** and a live preview; the page confirms **Test e-mail queued**; a message `[TEST] ReadyPackets e-mail branding` arrives. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-02 | Blocker | Open the test message in Gmail (web and phone app). | Navy header with the logo (after allowing images), white card, teal button, footer; text in Helvetica or Arial; nothing cut off on the phone. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-03 | Blocker | Open the test message in Outlook for Windows (classic desktop app). | Same layout, lined up; the button is a coloured box with readable text. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-04 | Important | Open the test message in Apple Mail on a Mac or on an iPhone. | Same layout, in Inter if web fonts are loaded. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-05 | Blocker | In one app, block remote images and open a fresh test message. | The header band still shows its colour and reads as ReadyPackets; the text and button are readable. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-06 | Important | Turn on dark mode in the phone's mail app and open the test message. | Logo, text and button stay readable. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-07 | Blocker | Repeat `MAIL-02` (password reset) and `MAIL-03` (receipt with PDF). | Both arrive branded, with an unchanged subject; the receipt still has its PDF; the reset link works. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-08 | Important | In an app that can show the source or plain text, view the plain-text part of a test message. | The original text followed by a signature after a `-- ` line. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-09 | Important | Change the accent colour to a very light colour, such as `#CCCCCC`. | The page shows the contrast below 4.5:1 and "Choose a colour with at least 4.5:1 contrast against white."; nothing is saved. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-10 | Important | On **E-mail delivery**, run the SMTP (or Microsoft Graph) connection test. | The test message arrives branded. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-11 | Important | Open `/admin/audit`, set **Area** to **E-mail branding**. | The setting change (`platform.setting.changed`, setting `jobs.mail.branding`) and the test send (`mail.branding.test_sent`) are listed; neither shows the footer note, the support address or old and new values. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| EML-12 | Optional-if-enabled | Only with more than one web process or a custom proxy: open the preview on `/admin/email-branding` several times, then read the proxy access log. | The preview loads every time; the log shows no preview ID (see [Mail previews behind a proxy](../../deploy/README.md#mail-previews-behind-a-proxy)). | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+
 ## Trash, restore, and retention
 
 Run these destructive checks on an isolated installation on your server using only disposable synthetic records. Prepare an order with an issued paid invoice and receipt, a second order with an issued unpaid invoice, and a different customer with an order and a paid invoice and receipt. Record their synthetic references before moving anything. Use an approved test payment or synthetic recorded payment, never a real charge. Backups, delivered mail, Stripe, external SharePoint copies and SIEM copies are outside the purge.
@@ -522,6 +543,7 @@ To verify that the MFA prompt actually appears, start each purge and retention c
 | Order folders in Microsoft 365 | ___ | ___ | ___ | ___ |
 | Default order folders | ___ | ___ | ___ | ___ |
 | Mail | ___ | ___ | ___ | ___ |
+| Company-branded e-mail | ___ | ___ | ___ | ___ |
 | Trash, restore, and retention | ___ | ___ | ___ | ___ |
 | Staff console | ___ | ___ | ___ | ___ |
 | Audit, logging, and SIEM | ___ | ___ | ___ | ___ |

@@ -27,6 +27,7 @@ import { storageCopyAttempts } from "../../server/modules/storage/schema.js";
 import { appRouter } from "../../server/trpc/root.js";
 import { adminProcedure, protectedProcedure, staffProcedure, STEP_UP_MAX_AGE_MS } from "../../server/trpc/trpc.js";
 import type { OnboardingAdminGetResult, OnboardingDraftStep, OnboardingRunnerDeclineResult, OnboardingRunnerState } from "../../shared/onboardingWizard.js";
+import { MAIL_BRANDING_DEFAULT } from "../../shared/mailBranding.js";
 import {
   Browser, bootstrapAdmin, createSystem, enrolTotp, nextTotpStep, registerCustomer, seedProduct, stepUp, STRONG_PASSWORD, totpCode,
   type ReadyAdmin, type ReadyCustomer, type System, type TrpcResult,
@@ -119,6 +120,11 @@ function probes(): Record<string, Probe> {
   const noticeAudience = () => ({ ...notice(), confirmedCount: policyNoticePending });
   const enforcementTarget = () => ({ userPublicId: o.customerPublicId, versionPublicId: o.enforcementVersionId });
   return {
+    // Increment 14: a customer cannot create a preview frame or enqueue a branded test message.
+    "jobs.mail.branding.preview": {
+      kind: "mutation", input: () => ({ branding: MAIL_BRANDING_DEFAULT, sample: "button" }), denial: consoleOnly,
+    },
+    "jobs.mail.branding.sendTest": { kind: "mutation", input: () => ({ sample: "button" }), denial: consoleOnly },
     // Increment 13: console-only settings and bulk writes; the extended order view still has its staff guard.
     "storage.orderFolderTemplate.get": { kind: "query", input: () => undefined, denial: consoleOnly },
     "storage.orderFolderTemplate.save": {

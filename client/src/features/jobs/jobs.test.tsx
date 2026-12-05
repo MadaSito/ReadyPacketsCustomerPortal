@@ -151,7 +151,8 @@ describe("Jobs administration pages", () => {
 
   it("reveals captured mail only on request and keeps it out of the mutation cache", async () => {
     const user = userEvent.setup();
-    const load = vi.fn(() => ({ to: "preview@example.test", subject: "Preview", text: "<a>Example preview text</a>" }));
+    const html = '<p><a href="https://example.test">Synthetic delivery source</a></p>';
+    const load = vi.fn(() => ({ to: "preview@example.test", subject: "Preview", text: "<a>Example preview text</a>", html }));
     const view = renderConsole(<MailPage />, {
       "jobs.admin.listMail": () => ({
         items: [{ publicId: mailId, template: "test.captured", state: "captured", canViewCapture: true, updatedAt: date }],
@@ -166,6 +167,7 @@ describe("Jobs administration pages", () => {
     const dialog = await screen.findByRole("dialog", { name: "Captured mail" });
     expect(load).toHaveBeenCalledWith({ publicId: mailId });
     expect(within(dialog).getByText("<a>Example preview text</a>")).toBeInTheDocument();
+    expect(within(dialog).getByText(html)).toBeInTheDocument();
     expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
     expect(view.queryClient.getMutationCache().getAll()).toHaveLength(0);
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));

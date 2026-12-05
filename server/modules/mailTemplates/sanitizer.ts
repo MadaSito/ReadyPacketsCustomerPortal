@@ -231,6 +231,8 @@ type AstNode =
       children: AstNode[];
     };
 
+export type MailAstNode = AstNode;
+
 export function escapeHtmlText(value: string): string {
   return value.replace(/[&<>"']/g, (ch) => {
     switch (ch) {
@@ -1455,8 +1457,30 @@ export function validateTextBodyTemplate(
   return { text: normalized, referencedVars };
 }
 
+export const DELIVERY_HTML_PREFIX = '<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body>';
+export const DELIVERY_HTML_SUFFIX = "</body></html>";
+
 export function wrapDeliveryHtmlDocument(sanitizedBodyHtml: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body>${sanitizedBodyHtml}</body></html>`;
+  return `${DELIVERY_HTML_PREFIX}${sanitizedBodyHtml}${DELIVERY_HTML_SUFFIX}`;
+}
+
+export function unwrapDeliveryHtmlDocument(html: string): string | null {
+  if (
+    html.length < DELIVERY_HTML_PREFIX.length + DELIVERY_HTML_SUFFIX.length ||
+    !html.startsWith(DELIVERY_HTML_PREFIX) ||
+    !html.endsWith(DELIVERY_HTML_SUFFIX)
+  ) {
+    return null;
+  }
+  return html.slice(DELIVERY_HTML_PREFIX.length, html.length - DELIVERY_HTML_SUFFIX.length);
+}
+
+/** Strict re-parse of an already-sanitised delivery BODY (no `<head>`, no placeholders). */
+export function parseDeliveryBodyAst(bodyHtml: string): readonly MailAstNode[] {
+  return parseHtmlToAst(bodyHtml, {
+    mode: "strict",
+    allowPlaceholders: false,
+  }).roots;
 }
 
 export function plainTextToDeliveryHtml(renderedText: string, lockedOrigin?: string): string {

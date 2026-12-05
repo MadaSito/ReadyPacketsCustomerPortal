@@ -131,11 +131,18 @@ export interface SetEgressPresetInput {
 
 ### 1.2 Microsoft Graph Core & Graph Mail (`services.integrations.graph`, `services.integrations.graphAdmin`, `services.integrations.createScopedGraphClient`)
 
-Single Microsoft Graph client implementation (`server/modules/integrations/graph/**`) shared exclusively by Graph Mail, SharePoint document libraries / list sync, and OneDrive for Business. Unchanged from Increment 03.
+Single Microsoft Graph client implementation (`server/modules/integrations/graph/**`) shared exclusively by Graph Mail, SharePoint document libraries / list sync, and OneDrive for Business.
+
+- **Increment 14 D5 / A5 (Branded Mail & Inline Logo Attachments)**:
+  - `MailTransport.send` accepts optional `inlineImages?: readonly MailInlineImage[]` (at most one bounded `image/png` `Buffer` `<= 64 KiB` with PNG + `IHDR` signature, fixed `cid: "logo@brand.readypackets"`, and allowlisted `MAIL_BRAND_LOGO_PATHS` basename), mapped to `#microsoft.graph.fileAttachment` with `isInline: true` and `contentId: "logo@brand.readypackets"` alongside any regular receipt PDF attachment; `message.attachments` is omitted when neither is present.
+  - Enforces bidirectional binding strictly on URL-bearing HTML attributes (`<img src="cid:logo@brand.readypackets">` vs `inlineImages`; literal `cid:` text in subjects, names, body copy, footers, or `https:`/`mailto:` link targets is never blocked), preserves explicit transport headroom (`SERVER_OWNED_TEXT_APPENDIX_ALLOWANCE`, `SERVER_OWNED_HTML_APPENDIX_ALLOWANCE`) for server-owned order-context and customer-receipt appendices when branding is disabled or falls open, and enforces Microsoft Graph's `4_000_000`-byte serialised JSON cap (`GRAPH_SENDMAIL_MAX_JSON_BYTES`) unconditionally across all `MailTransport.send` messages (including inline-only messages) and `graphAdmin.sendTestMessage` before wire I/O.
+  - `graphAdmin.sendTestMessage` renders its wrapped delivery HTML through `jobs.mail.branding` (`prepareBrandedConnectionTestMail`), failing open before wire I/O without changing post-wire `unknown` / no-retry semantics.
 
 ### 1.3 Outbound SMTP Transport (`services.integrations.smtp`)
 
-Unchanged from Increment 03.
+- **Increment 14 D5 / A5 (Branded Mail & Inline Logo Attachments)**:
+  - `SmtpSendInput` accepts optional `inlineImages?: readonly MailInlineImage[]` under the same single-PNG `<= 64 KiB`, fixed-CID, allowlisted-basename, and bidirectional HTML `cid:` binding invariants as Graph, mapped to Nodemailer `attachments` with `cid: "logo@brand.readypackets"`, `contentDisposition: "inline"`, `contentType: "image/png"`, and `Buffer` `content` while keeping `disableFileAccess: true` and `disableUrlAccess: true`.
+  - `smtp.sendTestMessage` renders its wrapped delivery HTML through `jobs.mail.branding` (`prepareBrandedConnectionTestMail`), failing open before dialing SMTP without changing post-wire `unknown` / no-retry semantics.
 
 ### 1.4 Provider Registry & Health (`services.integrations.providers`)
 

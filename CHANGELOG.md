@@ -5,6 +5,34 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 14
+
+Requested by the owner on 2026-12-05 (message 46). See the [session log](docs/session-logs/2026-12-05-session-01.md) and the [contract](docs/engineering/INCREMENT_14_CONTRACT.md), with amendments A1 to A7.
+<!-- platform_engineer: commits and labels confirmed by the owners (see STATUS.md, increment 14). Verification wording is left for the lead. -->
+
+- **No database migration.** After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`). See [UPGRADE.md](docs/operations/UPGRADE.md#increment-14-no-migration).
+- **What changes on upgrade:** branding is on by default, so every outgoing message is branded as soon as the upgrade finishes; turn off at **Integrations → E-mail branding**.
+- **Branding setting** `jobs.mail.branding` (`9fd1e37`): on/off, header style, logo delivery, accent colour (refused below 4.5:1 contrast against white), font, loading Inter, tagline, portal link, support address and a one-line footer note of up to 300 characters. Default on with the brand values. Changes need `mail.manage`. No database migration.
+- **Inline image port and development capture contract** for the mail engine (`897e4e3`).
+- **Branded layout** (`fa99049`): header band with the logo (or the wordmark text), white card, accent-coloured buttons and links, footer with the company name, tagline, note, support address, portal link and copyright; a signature block in the plain-text part.
+- **Branded delivery, preview and test** (`72c46c5`): every message is branded at the delivery point and falls back to the plain layout if branding fails (logged as `mail.branding.fallback`); a short-lived inert preview; **send a test to me** with the subject `[TEST] ReadyPackets e-mail branding`.
+- **Audit and SIEM** (`ae39969`): audit centre area **E-mail branding**; branding changes recorded without their values; `mail.branding.test_sent`; fallback and missing-logo warnings in the application log only.
+- **SMTP and Microsoft Graph** (`3a25edc`): both carry the embedded logo as an inline image when **Attach inline (CID)** is chosen; the connection-test messages on **E-mail delivery** are branded with the saved settings and are sent plain if branding fails. Not verified against a real Microsoft 365 tenant.
+- **Assurance tests** (`8203aeb`, `229ef22`): branded delivery and authenticated preview journeys, and isolation probes for the new procedures.
+- **Mail fonts and logos** (`cdf5eed`, `b908073`, `483bd8e`): the versioned Inter files get long-lived caching and cross-origin access, the two mail logo files cross-origin image use only; nothing else changes. Installation checks confirm the files are packaged, and the web process logs a warning at startup if the mail logo is missing.
+- **E-mail branding page** (`27d2390`, `8938525`): **Integrations → E-mail branding** (`/admin/email-branding`, `mail.manage`) with header style, logo delivery, accent colour with a live contrast check, font, footer, a live inert preview (phone and desktop widths, dark background, plain-text tab), **Send a test to me** and **Reset all to brand defaults**. Saving needs step-up.
+- **Template editor preview** (`6bbdb3d`, `2f7d003`, `1f67536`): **Preview with sample data** shows the message inside the active branding, still inert.
+- **Previews behind a proxy** (`78d6fdd`): the Nginx and Caddy examples keep preview IDs out of access logs; [deploy/README.md](deploy/README.md#mail-previews-behind-a-proxy) explains running several web processes.
+- **Preview on test installations** (`8eb2379`): the preview keeps the branded button when the portal is reached over plain `http://`.
+- **Accessibility and security review fixes** on the branding page and template editor (`ae295f3`, `b275b3e`, `bf6d054`, `43df9c2`, `51aa767`): focus is kept when the preview renews; quieter screen-reader announcements; a warning, **Settings changed in another session**, when someone else saved first, so a stale draft cannot overwrite their change; a real 640 px desktop preview; phone width by default on screens narrower than 768 px; the preview can be scrolled with the keyboard; plain-text templates get a branded HTML preview.
+- **One keyboard focus target in every preview document** (`4942092`).
+- **Audit wording** (`e852390`): `mail.branding.test_sent` means the test was queued, not delivered.
+- **Transport size cap in UTF-8 bytes** (`ea74b2a`).
+- **Test fixture** for the static header tests (`d772c5e`).
+- **Verification:** Lead-verified at `51aa767` (code freeze): typecheck clean; ESLint clean on the changed files; full `vitest run`: 294 files, 4030 tests passed, 4 todo; `pnpm build` exit 0; live Chromium check on a QA copy served over `https` of delivered `[TEST]` and password-reset messages (logo, Inter, button, footer, 320 to 1280 px, light and dark), all logo and header options, branding off, the **E-mail branding** page (preview frame restrictions, contrast refusal, conflict protection, keyboard reach, 320 to 1920 px) and the template editor preview for HTML and plain-text templates. Source security review clear at `51aa767` (no tests or browser run by the reviewer). Not verified: real mail applications (go-live rows `EML-01` to `EML-08`), a real SMTP relay or Microsoft 365 tenant, a screen reader, Firefox and Safari, a native or Docker installation. Details in the [session log](docs/session-logs/2026-12-05-session-01.md#verification).
+- **PR and merge commit:** PENDING-LEAD.
+- **Not in this increment:** logo upload, per-template opt-out, preheader text, translated layouts.
+
 ## Increment 13
 
 Requested by the owner on 2026-12-04 (message 44). See the [session log](docs/session-logs/2026-12-04-session-03.md) and the [contract](docs/engineering/INCREMENT_13_CONTRACT.md), with amendments A1 (storage rulings), A2 (security design review) and A3 (clarifications).
