@@ -348,7 +348,8 @@ describe("private file admission and authorization", () => {
       const id = result.body.results[0].file.publicId as string;
       expect(stageOrderFile).toHaveBeenCalledExactlyOnceWith(id, expect.anything(), { orderPublicId });
       await t.db.transaction(async (tx) => {
-        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, id)).resolves.toEqual([]);
+        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, id)).resolves.toEqual([id]);
+        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx)).resolves.toEqual([id]);
       });
       expect(gateActions).toEqual([{ action: "record", statusKey: "intake" }, { action: "record", statusKey: "intake" }]);
       expect(h.audit.named("file.uploaded")).toContainEqual(expect.objectContaining({
@@ -393,14 +394,17 @@ describe("private file admission and authorization", () => {
       expect(found.items.find((item) => item.publicId === id)).toMatchObject({ extension: "wav", conversionState: "converted" });
       await expect(files.list(owner, orderPublicId, { preferConvertedAudio: true })).resolves.toMatchObject({ items: [expect.objectContaining({ publicId: derived.publicId })] });
       await t.db.transaction(async (tx) => {
-        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, id)).resolves.toEqual([derived.publicId]);
-        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx)).resolves.toEqual([derived.publicId]);
+        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, id)).resolves.toEqual([id, derived.publicId]);
+        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx)).resolves.toEqual([id, derived.publicId].sort());
         await expect(files.listOrderFileCopyMetadata(orderPublicId, [id, derived.publicId], tx)).resolves.toEqual(
           expect.arrayContaining([
             expect.objectContaining({ filePublicId: id, displayName: expect.stringContaining("(unconverted)") }),
             expect.objectContaining({ filePublicId: derived.publicId, displayName: expect.stringContaining("(WebM)") }),
           ]),
         );
+        await tx.update(orderFiles).set({ deletedAt: h.clock.now() }).where(eq(orderFiles.publicId, derived.publicId));
+        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, id)).resolves.toEqual([id]);
+        await tx.update(orderFiles).set({ deletedAt: null }).where(eq(orderFiles.publicId, derived.publicId));
       });
       await expect(files.countFilesInSlot(orderId, "voice_evidence")).resolves.toBe(1);
       await expect(files.remove(staff, derived.publicId)).rejects.toMatchObject({ reasonCode: "AUDIO_DERIVATIVE_READ_ONLY" });
@@ -462,6 +466,11 @@ describe("private file admission and authorization", () => {
       await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, latest.publicId)).resolves.toEqual([latest.publicId]);
       await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, first.publicId)).resolves.toBeNull();
       await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, privateFile.publicId)).resolves.toBeNull();
+      for (const reason of ["AUDIO_SOURCE_INTEGRITY", "FILE_BYTES_UNAVAILABLE"]) {
+        await tx.update(orderFiles).set({ conversionReason: reason }).where(eq(orderFiles.publicId, latest.publicId));
+        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx)).resolves.toEqual([]);
+        await expect(files.listOrderFileCopyCandidates(orderPublicId, tx, latest.publicId)).resolves.toBeNull();
+      }
     });
   });
 

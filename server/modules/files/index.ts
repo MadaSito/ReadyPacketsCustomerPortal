@@ -1920,15 +1920,14 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const [file] = await tx.select({ state: orderFiles.conversionState, reason: orderFiles.conversionReason }).from(orderFiles)
           .where(and(scope, eq(orderFiles.publicId, filePublicId))).limit(1);
         if (!file) return null;
-        if (file.state === "converting") return []; // The conversion worker stages the first copy.
         if (file.reason === "AUDIO_SOURCE_INTEGRITY" || file.reason === "FILE_BYTES_UNAVAILABLE") return null;
         if (file.state !== "converted") return [filePublicId];
         const [derivative] = await tx.select({ publicId: orderFiles.publicId }).from(orderFiles)
           .where(and(scope, eq(orderFiles.derivedFromPublicId, filePublicId))).limit(1);
-        return derivative ? [derivative.publicId] : null;
+        return derivative ? [filePublicId, derivative.publicId] : [filePublicId];
       }
       const rows = await tx.select({ publicId: orderFiles.publicId }).from(orderFiles)
-        .where(and(scope, sql`(${orderFiles.conversionState} IS NULL OR ${orderFiles.conversionState} = 'failed')`,
+        .where(and(scope,
           sql`(${orderFiles.conversionReason} IS NULL OR ${orderFiles.conversionReason} NOT IN ('AUDIO_SOURCE_INTEGRITY', 'FILE_BYTES_UNAVAILABLE'))`))
         .orderBy(orderFiles.publicId).limit(51);
       return rows.map(({ publicId }) => publicId);
