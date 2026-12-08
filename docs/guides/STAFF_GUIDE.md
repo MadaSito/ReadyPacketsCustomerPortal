@@ -58,9 +58,10 @@ Staff cannot manage staff accounts, catalog imports or bundle rules, settings, t
 
 **Available** — `/admin/customers` and `/admin/customers/:customerId`.
 
-- Search and filter customers by name, email, reference or status.
-- The detail page shows the summary, **Reference history** (current and retired customer references) and extra
+- Search and filter customers by exact e-mail address, customer ID, the start of a name, or status. A retired customer ID still finds the customer.
+- The detail page shows the summary, **Customer ID history** (current and retired customer IDs) and extra
   sections.
+- **Customer IDs** (from increment 16) look like `RPCUS-JOHSMIT-F8DU0JR2`: part of the customer's first and last name and 8 random characters. They contain part of the name, so treat them as personal data. See the [Admin guide](ADMIN_GUIDE.md#customer-ids-increment-16).
 - Creating customers, resending invitations, suspending or deactivating accounts, changing references and signing out
   a customer's sessions are **administrator** actions (`customers.manage`, `customers.reference.change`,
   `sessions.revoke_any`). Staff can see these records but cannot change them.

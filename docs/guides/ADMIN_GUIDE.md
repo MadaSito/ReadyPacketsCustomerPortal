@@ -969,7 +969,7 @@ This is where you build the folder list: "Literal folder names created inside ea
   - A connection that is disabled or removed is simply left out.
 - **Nothing selected.** If no connection would receive the folders, you see **No storage connection will receive folders**, with a pointer to **Storage connections**.
 
-**Inside each order's folder.** The page says: "Inside each order's folder, for example customers/RPCUS-A1B2CJJG5/orders/RP-000123 — a workflow's own storage folder setting changes this." So `Stage One/Notes` becomes `customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes`. On phase file sync connections they go inside the order's folder there, next to the phase folders.
+**Inside each order's folder.** The page says: "Inside each order's folder, for example customers/RPCUS-ZEUGREE-A1B2C3D4/orders/RP-000123 — a workflow's own storage folder setting changes this." So `Stage One/Notes` becomes `customers/RPCUS-A1B2CJJG5/orders/RP-000123/Stage One/Notes`. On phase file sync connections they go inside the order's folder there, next to the phase folders.
 
 **Keep `{order_ref}` in the workflow's storage folder.** The order's own folder is found from the workflow's **Default storage folder**: the part before `{phase}`, which must contain `{order_ref}`. `{order_name}` is not enough, because names can repeat. Use the safe pattern `customers/{customer_ref}/orders/{order_ref}/{phase}`. The order reference must also fit in a folder name unchanged; if it would be shortened or altered, it counts as missing. If a workflow's storage folder has no `{order_ref}` there:
 - **Connections assigned to order files** get no default folders for orders on that workflow. Their phase folders are created as before.
@@ -1680,10 +1680,60 @@ short-lived and checked again when the action is applied. If you cancel, nothing
 
 **Available** — `/admin/customers`, `/admin/customers/:customerId`.
 
-- **Create a customer**: enter email, name and an optional customer reference. The customer receives an invitation
+- **Create a customer**: enter email, name and an optional **Customer ID**. Leave it blank to get one in the standard format (see [Customer IDs](#customer-ids-increment-16)). The customer receives an invitation
   (72-hour link).
 - **Resend invitation**, **suspend**, **deactivate** or **reactivate**, each with a reason code.
-- **Change customer reference** (step-up). Retired references are kept in **Reference history** and never reused.
+- **Change customer ID** (step-up). Retired IDs are kept in **Customer ID history** and never reused.
+- **Convert all to standard IDs**: see [Convert all customers at once](#convert-all-customers-at-once).
+
+### Customer IDs (increment 16)
+
+<!-- DRAFT by platform_engineer. Labels from 9349c52 (ui_foundation_engineer); rules from 7f0c9f9 and e708de4 (identity_engineer). PENDING: storage, invoice, webhook, API, log-masking and deletion details until those owners' commits exist. -->
+
+**The standard format.** A new customer gets a customer ID built like this:
+
+- `RPCUS-`;
+- the first 3 letters of the first name and the first 4 of the last name;
+- a hyphen and 8 random letters or digits.
+
+For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The 8 random characters are different every time, and no ID is ever given twice.
+
+- **Accents and symbols.** Accents are removed and only `A`–`Z` and `0`–`9` are kept, as in order numbers: José gives `JOS`, and a hyphen in a name is dropped. Letters outside `A`–`Z` (for example a name written in another alphabet) count as missing.
+- **Short or missing names.** A name part that is too short, or missing, is filled with `X`: "Li Wu" gives `RPCUS-LIXWUXX-…`, a customer with no last name gives, for example, `RPCUS-ZEUXXXX-…`, and a customer with no usable name gives `RPCUS-XXXXXXX-…`.
+- **One name field.** When a customer has a single name field, the first word is the first name and the last word the last name; middle words are not used. The preferred name is never used.
+- **The ID never changes by itself.** Changing a customer's name later does not change the ID.
+- **Typing your own.** On the create form and in **Change customer ID** you can still type an ID: 3–32 letters, digits or single hyphens. It does not have to follow the standard format. The portable import keeps the IDs it brings in.
+- **Existing customers** keep their current ID until an administrator changes it, one at a time or all at once (below).
+- **Order numbers** use the last 4 characters of the customer ID. For a new customer such as Zeus Greene (`RPCUS-ZEUGREE-A1B2C3D4`), that is `C3D4`, so the first `Ice Queen` order would be `RP-C3D4-ZEUGRE-ICEQUE-001`.
+
+**Privacy: the customer ID now contains part of the customer's name.** Treat it as personal data whenever you share it, for example in a screenshot, an e-mail or a support ticket.
+
+#### Give one customer a standard ID
+
+1. Open the customer's page and choose **Change customer ID**.
+2. Choose **Generate from name**. You are asked to verify your identity first. The new ID is filled in, built from the customer's current first and last name: "New customer ID filled in: … Check it, then select Change customer ID."
+3. Check the ID, or type your own instead.
+4. Choose **Change customer ID**. You may be asked to verify again ("Changing a customer ID needs verification."). The page shows **Customer ID changed**.
+
+Nothing is saved until step 4; generating an ID reserves nothing. If no ID can be generated, the dialog says "Couldn't generate a customer ID. Try again, or type one yourself."
+
+#### Convert all customers at once
+
+On **Customers**, administrators who can change customer IDs see **Convert all to standard IDs**.
+
+1. Choose **Convert all to standard IDs**. The dialog **Convert all customers to the standard customer ID format** first counts the customers, for example: "12 customers will get a new customer ID. 3 already use the standard format. 1 has no name on file and will be left as is."
+2. Read **Before you continue:**. Old customer IDs are retired for good; order numbers already issued, existing orders' SharePoint or OneDrive folders and receipts and invoices already issued keep the old ID; outside systems that receive order updates see the new ID on new orders. It cannot be undone in one step.
+3. Type `CONVERT` in **Type CONVERT to confirm**, then choose **Convert N customers**.
+4. Verify your identity when asked ("Converting customer IDs needs verification."). The customers are converted in batches; the dialog shows "Converted X of Y." Keep the window open. **Stop after this batch** stops safely.
+5. At the end the dialog says **All done** with "N customers now use the standard customer ID format." If it stopped early or some customers could not be converted, choose **Continue** to carry on; you can also change those customers one at a time from their pages.
+
+What is converted and what is not:
+
+- **Converted:** every customer whose ID is not yet in the standard format, built from the current first and last name. This includes suspended, deactivated and invited customers, and customers in Trash that can still be restored.
+- **Not converted:** customers who already have a standard ID (even if their name has changed since), and accounts whose name was erased by a permanent deletion or by retention.
+- **Recorded:** each change is in the customer's **Customer ID history** and in the audit log with the reason `FORMAT_STANDARDISED`, and each run adds one summary event with counts only.
+- **Safe to repeat.** If two administrators press it at once, or a run is interrupted, run it again: customers already converted are skipped.
+- **Nothing converts at upgrade.** Customers change only when an administrator uses this button or **Change customer ID**.
 - **Sign out sessions**: revokes every session for that customer (step-up).
 - **Credentials** tab: see [Credential administration](#credential-administration).
 

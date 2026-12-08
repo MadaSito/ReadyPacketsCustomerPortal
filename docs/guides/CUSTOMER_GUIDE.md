@@ -279,6 +279,8 @@ The first time you sign in, we may show you a few welcome screens before you rea
 
 ## Privacy and analytics
 
+**Your customer ID (from increment 16).** New customers get a customer ID made of `RPCUS-`, the first three letters of your first name, the first four of your last name and eight random letters or digits, for example `RPCUS-JOHSMIT-F8DU0JR2`. Because it contains part of your name, share it only with people who need it. It does not change if you change your name. If you already had a customer ID, ReadyPackets may replace it with one in this format; your existing order numbers stay the same.
+
 **Order numbers (from increment 08).** New order numbers are built from part of your customer ID, the first three letters of your first and last name, and the first six letters of your project name, for example `RP-JJG5-ZEUGRE-ICEQUE-001`. They appear on your orders, invoices, receipts and e-mails.
 
 - Analytics (Microsoft Clarity and PostHog) are off by default. If ReadyPackets turns them on, they run only on the
