@@ -14,7 +14,9 @@ import { createCallerFactory } from "../../trpc/trpc.js";
 import { buildEnvelope } from "../audit/envelope.js";
 import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import { orderFiles } from "../files/schema.js";
-import { users } from "../identity/schema.js";
+import { createIdentityModule } from "../identity/index.js";
+import { customerRefHistory, customerRefReservations, users } from "../identity/schema.js";
+import { eraseCustomerRefsInTx } from "../identity/users.js";
 import { orders } from "../orders/schema.js";
 import type { OrderChangeListener } from "../orders/orderService.js";
 import { createTrashRegistry, unfencedPurgeRunForTests } from "../trash/ports.js";
@@ -47,6 +49,7 @@ import {
 } from "./orderCopies.js";
 import { ENSURE_ORDER_FOLDERS_JOB } from "./orderFolders.js";
 import { ENSURE_ORDER_FOLDERS_BULK_JOB } from "./orderFoldersBulk.js";
+import { resolveOrderStorageCustomerRef } from "./orderCustomerRef.js";
 import { storageRouter } from "./router.js";
 import { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies,
   storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderRuns, storageOrderFolderSets, storageOrderFolderTemplates } from "./schema.js";
@@ -65,7 +68,7 @@ const emit = vi.fn();
 const resolve = vi.fn();
 const tables = { storageAssignments, storageConnections, storageCopyAttempts, storageFileCopies,
   storageManagedFileCopies, storageManagedOrderRoots, storageOrderFolderRuns, storageOrderFolderSets, storageOrderFolderTemplates,
-  jobAttempts, jobRuns, orders, users };
+  jobAttempts, jobRuns, customerRefHistory, customerRefReservations, orders, users };
 let files: Map<string, Awaited<ReturnType<TestHarness["services"]["files"]["getOrderFileCopySource"]>>>;
 
 beforeAll(async () => { testDb = await createTestDb({ schema: tables }); });
@@ -3645,5 +3648,855 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(await caller(admin).copies.copyNow({
       orderPublicId: orderId, filePublicId: replaceFileA, connectionPublicId: routeAConn.publicId, route: "order_files",
     })).toEqual({ queued: true });
+  });
+});
+
+describe("Increment 16 (R1-R3): historical customer_ref at order creation across Route A, Route B, orderFolders, Copy now, Retry, and liveFiles", () => {
+  it("resolves every R3 history matrix case via identity.customerRefAt (no history, one change after, multiple before/after, same-timestamp <= at tie, null fallback, and post-purge erased: refusal)", async () => {
+    const idHarness = createTestDeps({ db: testDb.db });
+    idHarness.deps.crypto = h.deps.crypto;
+    const realIdentity = createIdentityModule(idHarness.deps);
+
+    const user1PublicId = ulid();
+    await testDb.db.insert(users).values({
+      id: 701,
+      publicId: user1PublicId,
+      emailEnc: "synthetic",
+      emailIndex: "1".repeat(64),
+      nameEnc: "synthetic",
+      role: "customer",
+      customerRef: "RPCUS-LEGACY701",
+    });
+
+    // 1. No history -> unchanged behaviour, byte-identical to users.customer_ref
+    const t0 = new Date("2026-01-10T12:00:00.000Z");
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-LEGACY701" },
+        t0,
+      ),
+    ).toBe("RPCUS-LEGACY701");
+
+    // 2. One change after the order -> order created at t0 keeps RPCUS-LEGACY701
+    const t1 = new Date("2026-02-01T12:00:00.000Z");
+    await testDb.db.insert(customerRefReservations).values([
+      { reference: "RPCUS-LEGACY701", userId: 701, createdAt: t0, retiredAt: t1 },
+      { reference: "RPCUS-ZEUSGRE-11111111", userId: 701, createdAt: t1 },
+    ]);
+    await testDb.db.insert(customerRefHistory).values({
+      userId: 701,
+      previousReference: "RPCUS-LEGACY701",
+      newReference: "RPCUS-ZEUSGRE-11111111",
+      changedByUserId: 1,
+      reasonCode: "FORMAT_STANDARDISED",
+      changedAt: t1,
+    });
+    await testDb.db.update(users).set({ customerRef: "RPCUS-ZEUSGRE-11111111" }).where(eq(users.id, 701));
+
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-11111111" },
+        t0,
+      ),
+    ).toBe("RPCUS-LEGACY701");
+
+    // 3. Several changes before and after + 4. Same-second / same-millisecond (`<= at` rule)
+    const t2 = new Date("2026-03-01T12:00:00.000Z");
+    const t3 = new Date("2026-04-01T12:00:00.000Z");
+    const t4 = new Date("2026-05-01T12:00:00.000Z");
+    await testDb.db.insert(customerRefHistory).values([
+      {
+        userId: 701,
+        previousReference: "RPCUS-ZEUSGRE-11111111",
+        newReference: "RPCUS-ZEUSGRE-22222222",
+        changedByUserId: 1,
+        reasonCode: "ADMIN_CHANGE",
+        changedAt: t2,
+      },
+      {
+        userId: 701,
+        previousReference: "RPCUS-ZEUSGRE-22222222",
+        newReference: "RPCUS-ZEUSGRE-33333333",
+        changedByUserId: 1,
+        reasonCode: "ADMIN_CHANGE",
+        changedAt: t3,
+      },
+      {
+        userId: 701,
+        previousReference: "RPCUS-ZEUSGRE-33333333",
+        newReference: "RPCUS-ZEUSGRE-44444444",
+        changedByUserId: 1,
+        reasonCode: "ADMIN_CHANGE",
+        changedAt: t4,
+      },
+    ]);
+    await testDb.db.update(users).set({ customerRef: "RPCUS-ZEUSGRE-44444444" }).where(eq(users.id, 701));
+
+    // Between t2 and t3 -> picks latest <= at (RPCUS-ZEUSGRE-22222222)
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-44444444" },
+        new Date("2026-03-15T00:00:00.000Z"),
+      ),
+    ).toBe("RPCUS-ZEUSGRE-22222222");
+
+    // Exact same timestamp as t3 -> `<= at` picks newReference (RPCUS-ZEUSGRE-33333333)
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-44444444" },
+        new Date(t3.getTime()),
+      ),
+    ).toBe("RPCUS-ZEUSGRE-33333333");
+
+    // 5. Customer with null ID (both currently null and null at creation then assigned later)
+    const nullUserPublicId = ulid();
+    await testDb.db.insert(users).values({
+      id: 702,
+      publicId: nullUserPublicId,
+      emailEnc: "synthetic",
+      emailIndex: "2".repeat(64),
+      nameEnc: "synthetic",
+      role: "customer",
+      customerRef: null,
+    });
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 702, publicId: nullUserPublicId, customerRef: null },
+        t0,
+      ),
+    ).toBe(nullUserPublicId);
+
+    // Assign an ID at t2 (previous_reference: null): order created at t0 STILL falls back to publicId!
+    await testDb.db.insert(customerRefHistory).values({
+      userId: 702,
+      previousReference: null,
+      newReference: "RPCUS-NULLUSR-99999999",
+      changedByUserId: 1,
+      reasonCode: "ADMIN_CHANGE",
+      changedAt: t2,
+    });
+    await testDb.db.update(users).set({ customerRef: "RPCUS-NULLUSR-99999999" }).where(eq(users.id, 702));
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 702, publicId: nullUserPublicId, customerRef: "RPCUS-NULLUSR-99999999" },
+        t0,
+      ),
+    ).toBe(nullUserPublicId);
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 702, publicId: nullUserPublicId, customerRef: "RPCUS-NULLUSR-99999999" },
+        t3,
+      ),
+    ).toBe("RPCUS-NULLUSR-99999999");
+
+    // 6. Post-purge `eraseCustomerRefsInTx` -> customerRefAt returns `erased:...`; helper returns null ("customer deleted")
+    await testDb.db.transaction((tx) => eraseCustomerRefsInTx(h.deps.crypto, tx, 701, h.clock.now()));
+    const rawErasedAtT0 = await realIdentity.customerRefAt(701, t0);
+    expect(rawErasedAtT0?.startsWith("erased:")).toBe(true);
+    const [purgedUserRow] = await testDb.db.select().from(users).where(eq(users.id, 701));
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: null },
+        t0,
+      ),
+    ).toBeNull();
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: purgedUserRow!.customerRef },
+        t4,
+      ),
+    ).toBeNull();
+  });
+
+  it("preserves old folder tree, plan hash, Copy now, Retry, and sync tab state after conversion on Route A + extra library + Route B {customer_ref}, routes new orders to new ID, and handles reassignment", async () => {
+    const idHarness = createTestDeps({ db: testDb.db });
+    idHarness.deps.crypto = h.deps.crypto;
+    const realIdentity = createIdentityModule(idHarness.deps);
+
+    const owner1Id = 42;
+    const owner1PublicId = customerId;
+    const legacyRef = "RPCUS-A1B2CJJG5";
+    const convertedRef = "RPCUS-ZEUSGRE-F8DU0JR2";
+    const oldOrderId = orderId;
+    const oldOrderRef = "RP-A1B2-ZEUGRE-OLD-001";
+    const oldOrderCreatedAt = new Date("2026-02-10T10:00:00.000Z");
+
+    const newOrderPublicId = ulid();
+    const newOrderRef = "RP-ZEUS-ZEUGRE-NEW-002";
+    const conversionAt = new Date("2026-06-01T12:00:00.000Z");
+    const newOrderCreatedAt = new Date("2026-06-02T09:00:00.000Z");
+
+    await testDb.db.update(users).set({ customerRef: legacyRef }).where(eq(users.id, owner1Id));
+    await testDb.db.insert(customerRefReservations).values({
+      reference: legacyRef,
+      userId: owner1Id,
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    });
+    await testDb.db
+      .update(orders)
+      .set({ reference: oldOrderRef, projectName: "Ice Queen", createdAt: oldOrderCreatedAt })
+      .where(eq(orders.publicId, oldOrderId));
+
+    // Configure extra library drive + Route B drive so Route A, extra order_folders, and Route B {customer_ref} are all active
+    const extraDrive = graph.addDrive("Extra Order Folders Library", "documentLibrary", `${graph.site.webUrl}/Extra`);
+    graph.site.drives.push(extraDrive.id);
+    const extraDriveId = extraDrive.id;
+    const routeBDrive = graph.addDrive("Route B Phase Files", "documentLibrary", `${graph.site.webUrl}/RouteB`);
+    graph.site.drives.push(routeBDrive.id);
+    const routeBDriveId = routeBDrive.id;
+
+    const routeAConn = await createEnabled("Route A SharePoint");
+    const extraConn = await createEnabled("Extra Order Folders Library", extraDriveId);
+    const routeBConn = await approve("phase_files", routeBDriveId);
+
+    const wfDef: FolderPlanDefinition = {
+      states: [
+        { key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" },
+        { key: "in_prod", label: "In Production", customerLabel: "In Production", kind: "active" },
+      ],
+      stages: [
+        {
+          key: "p0",
+          staffLabel: "Phase 0 Intake",
+          statusKeys: ["payment_received"],
+          folders: DEFAULT_STAGE_FOLDERS,
+          fileSync: { ...DEFAULT_STAGE_FILE_SYNC },
+        },
+        {
+          key: "p1",
+          staffLabel: "Phase 1 Production",
+          statusKeys: ["in_prod"],
+          folders: { documents: "{customer_ref}/Docs", audio: "{customer_ref}/Audio" },
+          fileSync: {
+            originals: routeBConn.publicId,
+            conversionStaging: null,
+            intakeDelivery: null,
+          },
+        },
+      ],
+    };
+    const wfSource = folderPlanSourceOf(wfDef);
+    wfSource.template = "customers/{customer_ref}/orders/{order_ref}/{phase}";
+
+    const orderRegistry = new Map<
+      string,
+      { id: number; publicId: string; ownerUserId: number; reference: string; name: string; createdAt: Date }
+    >();
+    const [oldOrderRow] = await testDb.db.select().from(orders).where(eq(orders.publicId, oldOrderId));
+    orderRegistry.set(oldOrderId, {
+      id: oldOrderRow!.id,
+      publicId: oldOrderId,
+      ownerUserId: owner1Id,
+      reference: oldOrderRef,
+      name: "Ice Queen",
+      createdAt: oldOrderCreatedAt,
+    });
+
+    const userNames = new Map<number, string>([[owner1Id, "Zeus Greene"]]);
+    let changeListener: OrderChangeListener | undefined;
+    h.services.trash = createTrashRegistry();
+
+    Object.assign(h.services.identity, {
+      customerRefAt: realIdentity.customerRefAt,
+      async getUser(userId: number) {
+        const [u] = await testDb.db.select().from(users).where(eq(users.id, userId));
+        if (!u) return null;
+        return {
+          id: u.id,
+          publicId: u.publicId,
+          status: "active",
+          name: userNames.get(u.id) ?? "Zeus Greene",
+          customerRef: u.customerRef,
+        };
+      },
+    });
+
+    Object.assign(h.services.orders, {
+      registerChangeListener: (listener: OrderChangeListener) => {
+        changeListener = listener;
+      },
+      async getOrderRefByPublicId(pubId: string) {
+        const o = orderRegistry.get(pubId);
+        return o
+          ? {
+              id: o.id,
+              publicId: o.publicId,
+              ownerUserId: o.ownerUserId,
+              lockState: "none" as const,
+              reference: o.reference,
+              name: o.name,
+              workflowVersionId: 1,
+              statusKey: "payment_received",
+              createdAt: o.createdAt,
+            }
+          : null;
+      },
+      async getOrderFolderPlanSource() {
+        return wfSource;
+      },
+      async getOrderFileFolderRouting(input: { statusKey: string; stageKey?: string | null; kind?: "documents" | "audio" }) {
+        const ph = phaseOf(wfSource, { stageKey: input.stageKey ?? null, statusKey: input.statusKey });
+        return {
+          slotTemplate: null,
+          workflowTemplate: wfDef.storageFolder ?? null,
+          phaseLabel: ph?.label ?? null,
+          phaseKey: ph?.key ?? null,
+          phaseFolder: ph ? phaseFolderTemplateOf(wfSource, ph.key, input.kind ?? "documents") : null,
+          source: wfSource,
+        };
+      },
+      stages: {
+        async getOrderStageFileSync({ stageKey }: { stageKey: string }) {
+          if (stageKey === "p1") {
+            return {
+              key: "p1",
+              folders: { documents: "{customer_ref}/Docs", audio: "{customer_ref}/Audio" },
+              fileSync: { originals: routeBConn.publicId, conversionStaging: null, intakeDelivery: null },
+            };
+          }
+          return null;
+        },
+        async getOrderStageFileSyncBatch() {
+          return new Map([
+            [
+              "p1",
+              {
+                key: "p1",
+                folders: { documents: "{customer_ref}/Docs", audio: "{customer_ref}/Audio" },
+                fileSync: { originals: routeBConn.publicId, conversionStaging: null, intakeDelivery: null },
+              },
+            ],
+          ]);
+        },
+      },
+    });
+
+    // Dynamic `files.getOrderFileCopySource` + `listOrderFilesForSync` using the real `resolveOrderStorageCustomerRef`
+    const fileRecords = new Map<
+      string,
+      {
+        filePublicId: string;
+        orderPublicId: string;
+        displayName: string;
+        statusKey: string;
+        stageKey: string | null;
+        storageKey: string;
+        size: number;
+        sha256: string;
+        createdAt: Date;
+      }
+    >();
+    h.services.files = {
+      async getOrderFileCopySource(filePubId: string, tx?: unknown) {
+        const rec = fileRecords.get(filePubId);
+        if (!rec) throw new Error("missing file");
+        const ord = orderRegistry.get(rec.orderPublicId)!;
+        const ownerView = await h.services.identity.getUser(ord.ownerUserId);
+        if (!ownerView) throw new Error("missing owner");
+        const resolvedRef = await resolveOrderStorageCustomerRef(
+          h.services.identity,
+          ownerView,
+          ord.createdAt,
+          tx as never,
+        );
+        if (!resolvedRef) throw new Error("owner erased");
+        return {
+          filePublicId: rec.filePublicId,
+          customerName: ownerView.name,
+          customerPublicId: ownerView.publicId,
+          customerReference: resolvedRef,
+          orderPublicId: ord.publicId,
+          orderReference: ord.reference,
+          orderName: ord.name,
+          ownerUserId: ownerView.id,
+          visibility: "customer_visible" as const,
+          currentVersion: true,
+          contentType: "application/pdf",
+          displayName: rec.displayName,
+          extension: "pdf",
+          statusKey: rec.statusKey,
+          stageKey: rec.stageKey,
+          slotKey: null,
+          derivative: false,
+          conversionState: null,
+          createdAt: rec.createdAt,
+          storageKey: rec.storageKey,
+          size: rec.size,
+          sha256: rec.sha256,
+        };
+      },
+      async listOrderFileCopyMetadata(_oid: string, ids: string[]) {
+        return ids.flatMap((id) => {
+          const rec = fileRecords.get(id);
+          return rec ? [{ filePublicId: id, displayName: rec.displayName, sourceAvailable: true }] : [];
+        });
+      },
+      async listOrderFilesForSync(oid: string) {
+        const ord = orderRegistry.get(oid);
+        const ownerView = ord ? await h.services.identity.getUser(ord.ownerUserId) : null;
+        const resolvedRef =
+          ord && ownerView
+            ? await resolveOrderStorageCustomerRef(h.services.identity, ownerView, ord.createdAt)
+            : null;
+        return [...fileRecords.values()]
+          .filter((r) => r.orderPublicId === oid)
+          .map((r) => ({
+            filePublicId: r.filePublicId,
+            displayName: r.displayName,
+            contentType: "application/pdf",
+            statusKey: r.statusKey,
+            slotKey: null,
+            stageKey: r.stageKey,
+            conversionState: null,
+            sourceAvailable: resolvedRef !== null,
+            createdAt: r.createdAt,
+          }));
+      },
+    } as unknown as TestHarness["services"]["files"];
+
+    async function insertOrderFile(opts: {
+      orderPubId: string;
+      displayName: string;
+      statusKey: string;
+      stageKey: string | null;
+    }) {
+      const ord = orderRegistry.get(opts.orderPubId)!;
+      const fId = ulid();
+      const saved = await h.storage.put(h.storage.newKey("files"), Buffer.from(`bytes-${opts.displayName}`));
+      const now = h.clock.now();
+      fileRecords.set(fId, {
+        filePublicId: fId,
+        orderPublicId: ord.publicId,
+        displayName: opts.displayName,
+        statusKey: opts.statusKey,
+        stageKey: opts.stageKey,
+        storageKey: saved.key,
+        size: saved.size,
+        sha256: saved.sha256,
+        createdAt: now,
+      });
+      return fId;
+    }
+
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [routeAConn.publicId] });
+    // Approve template for extra library (`order_folders`)
+    const tmplInfo = await caller(admin).orderFolderTemplate.get();
+    const extraDestVer = tmplInfo.connections.find((c) => c.publicId === extraConn.publicId)!.destinationVersion;
+    await caller(admin).orderFolderTemplate.save({
+      expectedVersion: tmplInfo.version,
+      folders: [{ name: "Archive", children: [] }],
+      extraConnectionPublicIds: [extraConn.publicId],
+      expectedExtraDestinationVersions: [{ connectionPublicId: extraConn.publicId, destinationVersion: extraDestVer }],
+    });
+    await storage.init?.();
+
+    // Ensure folders for Old Order 1 BEFORE conversion
+    await testDb.db.transaction((tx) => changeListener!({ kind: "created", orderId: oldOrderRow!.id, orderPublicId: oldOrderId }, tx));
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+
+    const setsBefore = await testDb.db.select().from(storageOrderFolderSets).where(eq(storageOrderFolderSets.orderPublicId, oldOrderId));
+    expect(setsBefore.length).toBeGreaterThanOrEqual(2);
+    const planHashesBefore = new Map(setsBefore.map((s) => [s.connectionPublicId, s.planHash]));
+
+    // Verify folders created under OLD customer ID on both Route A and Extra Library
+    expect(
+      graph.findByPath(graph.libraryDrive, ["customers", legacyRef, "orders", oldOrderRef, "p0", "Docs"]),
+    ).toMatchObject({ folder: true });
+    expect(
+      graph.findByPath(extraDrive, ["customers", legacyRef, "orders", oldOrderRef]),
+    ).toMatchObject({ folder: true });
+
+    // Stage one Route A file + one Route B file that FAIL before conversion (so we test Retry after conversion!)
+    const retryRouteAFile = await insertOrderFile({
+      orderPubId: oldOrderId,
+      displayName: "RetryRouteA.pdf",
+      statusKey: "payment_received",
+      stageKey: "p0",
+    });
+    const retryRouteBFile = await insertOrderFile({
+      orderPubId: oldOrderId,
+      displayName: "RetryRouteB.pdf",
+      statusKey: "in_prod",
+      stageKey: "p1",
+    });
+    // Also insert an uncopied Route A file before conversion so we test `Copy now` after conversion!
+    const copyNowRouteAFile = await insertOrderFile({
+      orderPubId: oldOrderId,
+      displayName: "CopyNowRouteA.pdf",
+      statusKey: "payment_received",
+      stageKey: "p0",
+    });
+
+    h.services.jobAdmin = { canReplaceFailedOutboxJob: async () => true } as unknown as TestHarness["services"]["jobAdmin"];
+    (graph as { supportsRawBody?: boolean }).supportsRawBody = false;
+    let failUploads = true;
+    graph.intercept(({ path }) => {
+      if (failUploads && path.endsWith("/createUploadSession")) {
+        throw new GraphTransportError("EGRESS_DENIED", false);
+      }
+      return undefined;
+    });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(retryRouteAFile, tx, { orderPublicId: oldOrderId }));
+    await testDb.db.transaction((tx) => storage.stageOrderFile(retryRouteBFile, tx, { orderPublicId: oldOrderId }));
+    for (let i = 0; i < 6; i++) {
+      await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+      await h.jobs.runAll(copyJob);
+    }
+    const attRowsA = await testDb.db
+      .select({ jobPublicId: storageCopyAttempts.jobPublicId })
+      .from(storageCopyAttempts)
+      .where(eq(storageCopyAttempts.sourcePublicId, retryRouteAFile));
+    const managedRowsB = await testDb.db
+      .select({ jobPublicId: storageManagedFileCopies.jobPublicId })
+      .from(storageManagedFileCopies)
+      .where(eq(storageManagedFileCopies.sourcePublicId, retryRouteBFile));
+    const insertedJobIds = new Set<string>();
+    for (const { jobPublicId } of attRowsA) {
+      if (jobPublicId && !insertedJobIds.has(jobPublicId)) {
+        insertedJobIds.add(jobPublicId);
+        await testDb.db.insert(jobRuns).values({
+          publicId: jobPublicId,
+          type: ORDER_FILE_COPY_JOB,
+          state: "failed",
+          correlationId: "synthetic-inc16-fail-a",
+          allowRetry: false,
+          attempt: 6,
+          maxAttempts: 6,
+          runAt: h.clock.now(),
+        });
+      }
+    }
+    for (const { jobPublicId } of managedRowsB) {
+      if (jobPublicId && !insertedJobIds.has(jobPublicId)) {
+        insertedJobIds.add(jobPublicId);
+        await testDb.db.insert(jobRuns).values({
+          publicId: jobPublicId,
+          type: copyJob,
+          state: "failed",
+          correlationId: "synthetic-inc16-fail-b",
+          allowRetry: false,
+          attempt: 6,
+          maxAttempts: 6,
+          runAt: h.clock.now(),
+        });
+      }
+    }
+    failUploads = false;
+
+    // Simulate bulk customer ID conversion (`FORMAT_STANDARDISED`) at `conversionAt`
+    await testDb.db
+      .update(customerRefReservations)
+      .set({ retiredAt: conversionAt })
+      .where(eq(customerRefReservations.reference, legacyRef));
+    await testDb.db.insert(customerRefReservations).values({
+      reference: convertedRef,
+      userId: owner1Id,
+      createdAt: conversionAt,
+    });
+    await testDb.db.insert(customerRefHistory).values({
+      userId: owner1Id,
+      previousReference: legacyRef,
+      newReference: convertedRef,
+      changedByUserId: 1,
+      reasonCode: "FORMAT_STANDARDISED",
+      changedAt: conversionAt,
+    });
+    await testDb.db.update(users).set({ customerRef: convertedRef }).where(eq(users.id, owner1Id));
+
+    // R3.8: Re-running `ensure_order_folders` on Old Order 1 after conversion keeps the EXACT SAME plan hash
+    // and creates NO second folder tree under `convertedRef`!
+    await testDb.db.transaction((tx) => changeListener!({ kind: "updated", orderId: oldOrderRow!.id, orderPublicId: oldOrderId }, tx));
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+
+    const setsAfter = await testDb.db.select().from(storageOrderFolderSets).where(eq(storageOrderFolderSets.orderPublicId, oldOrderId));
+    for (const s of setsAfter) {
+      expect(s.planHash).toBe(planHashesBefore.get(s.connectionPublicId));
+    }
+    expect(graph.findByPath(graph.libraryDrive, ["customers", convertedRef])).toBeNull();
+    expect(graph.findByPath(graph.drives.get(extraDriveId)!, ["customers", convertedRef])).toBeNull();
+
+    // R3.9: Sync tab (`copies.liveFiles`) on Old Order 1 after conversion shows NO false "destination changed"!
+    const syncTabAfterConv = await caller(admin).copies.liveFiles({ orderPublicId: oldOrderId });
+    for (const item of syncTabAfterConv.items) {
+      expect(item.reason).not.toBe(DESTINATION_CHANGED_ACTIONABLE_REASON);
+      expect(item.reason).not.toBe(COPY_ERROR_LOCATION_CHANGED_REASON);
+    }
+    const retryRowA = syncTabAfterConv.items.find((i) => i.filePublicId === retryRouteAFile)!;
+    const retryRowB = syncTabAfterConv.items.find((i) => i.filePublicId === retryRouteBFile)!;
+    const copyNowRowA = syncTabAfterConv.items.find((i) => i.filePublicId === copyNowRouteAFile)!;
+    expect(retryRowA).toMatchObject({ state: "failed", canRetry: true });
+    expect(retryRowB).toMatchObject({ state: "failed", canRetry: true });
+    expect(copyNowRowA.canCopyNow).toBe(true);
+
+    // Retry on BOTH Route A and Route B + Copy now on Route A + brand-new upload on Old Order 1 ALL stay in `legacyRef`!
+    expect(retryRowA.attemptPublicId).toBeTruthy();
+    expect(
+      await caller(admin).copies.retryOrderFile({
+        orderPublicId: oldOrderId,
+        publicId: retryRowA.attemptPublicId!,
+      }),
+    ).toEqual({ queued: true });
+    expect(
+      await caller(admin).copies.copyNow({
+        orderPublicId: oldOrderId,
+        filePublicId: retryRouteBFile,
+        connectionPublicId: routeBConn.publicId,
+        route: "phase_files",
+        role: retryRowB.role,
+      }),
+    ).toEqual({ queued: true });
+    expect(
+      await caller(admin).copies.copyNow({
+        orderPublicId: oldOrderId,
+        filePublicId: copyNowRouteAFile,
+        connectionPublicId: routeAConn.publicId,
+        route: "order_files",
+      }),
+    ).toEqual({ queued: true });
+
+    const postConvUploadOldOrder = await insertOrderFile({
+      orderPubId: oldOrderId,
+      displayName: "UploadedAfterConvOldOrder.pdf",
+      statusKey: "payment_received",
+      stageKey: "p0",
+    });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(postConvUploadOldOrder, tx, { orderPublicId: oldOrderId }));
+
+    await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    await h.jobs.runAll(copyJob);
+
+    expect(
+      graph.findByPath(graph.libraryDrive, [
+        "customers",
+        legacyRef,
+        "orders",
+        oldOrderRef,
+        "p0",
+        "Docs",
+        `RetryRouteA - ${retryRouteAFile}.pdf`,
+      ]),
+    ).toMatchObject({ folder: false });
+    expect(
+      graph.findByPath(graph.libraryDrive, [
+        "customers",
+        legacyRef,
+        "orders",
+        oldOrderRef,
+        "p0",
+        "Docs",
+        `CopyNowRouteA - ${copyNowRouteAFile}.pdf`,
+      ]),
+    ).toMatchObject({ folder: false });
+    expect(
+      graph.findByPath(graph.libraryDrive, [
+        "customers",
+        legacyRef,
+        "orders",
+        oldOrderRef,
+        "p0",
+        "Docs",
+        `UploadedAfterConvOldOrder - ${postConvUploadOldOrder}.pdf`,
+      ]),
+    ).toMatchObject({ folder: false });
+    expect(
+      graph.findByPath(routeBDrive, [
+        `Zeus Greene-${owner1PublicId}`,
+        oldOrderRef,
+        legacyRef,
+        "Docs",
+        `RetryRouteB - originals - ${retryRouteBFile}.pdf`,
+      ]),
+    ).toMatchObject({ folder: false });
+    // Still ZERO folders under `convertedRef` for Old Order 1!
+    expect(graph.findByPath(graph.libraryDrive, ["customers", convertedRef])).toBeNull();
+    expect(
+      graph.findByPath(routeBDrive, [`Zeus Greene-${owner1PublicId}`, oldOrderRef, convertedRef]),
+    ).toBeNull();
+
+    // R3.7: Bulk conversion then NEW Order 2 (`createdAt = newOrderCreatedAt > conversionAt`) -> uses `convertedRef`!
+    await testDb.db.insert(orders).values({
+      publicId: newOrderPublicId,
+      reference: newOrderRef,
+      projectName: "Thunderbolt",
+      ownerUserId: owner1Id,
+      workflowVersionId: 1,
+      statusKey: "payment_received",
+      subtotalMinor: 0,
+      totalMinor: 0,
+      currency: "USD",
+      createdAt: newOrderCreatedAt,
+    });
+    const [newOrderRow] = await testDb.db.select().from(orders).where(eq(orders.publicId, newOrderPublicId));
+    orderRegistry.set(newOrderPublicId, {
+      id: newOrderRow!.id,
+      publicId: newOrderPublicId,
+      ownerUserId: owner1Id,
+      reference: newOrderRef,
+      name: "Thunderbolt",
+      createdAt: newOrderCreatedAt,
+    });
+
+    await testDb.db.transaction((tx) =>
+      changeListener!({ kind: "created", orderId: newOrderRow!.id, orderPublicId: newOrderPublicId }, tx),
+    );
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+
+    const newOrderRouteAFile = await insertOrderFile({
+      orderPubId: newOrderPublicId,
+      displayName: "NewOrderIntake.pdf",
+      statusKey: "payment_received",
+      stageKey: "p0",
+    });
+    const newOrderRouteBFile = await insertOrderFile({
+      orderPubId: newOrderPublicId,
+      displayName: "NewOrderProd.pdf",
+      statusKey: "in_prod",
+      stageKey: "p1",
+    });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(newOrderRouteAFile, tx, { orderPublicId: newOrderPublicId }));
+    await testDb.db.transaction((tx) => storage.stageOrderFile(newOrderRouteBFile, tx, { orderPublicId: newOrderPublicId }));
+    await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+    await h.jobs.runAll(copyJob);
+
+    expect(
+      graph.findByPath(graph.libraryDrive, [
+        "customers",
+        convertedRef,
+        "orders",
+        newOrderRef,
+        "p0",
+        "Docs",
+        `NewOrderIntake - ${newOrderRouteAFile}.pdf`,
+      ]),
+    ).toMatchObject({ folder: false });
+    expect(
+      graph.findByPath(routeBDrive, [
+        `Zeus Greene-${owner1PublicId}`,
+        newOrderRef,
+        convertedRef,
+        "Docs",
+        `NewOrderProd - originals - ${newOrderRouteBFile}.pdf`,
+      ]),
+    ).toMatchObject({ folder: false });
+
+    // R3.6: Reassigned order uses NEW owner's ID as of `oldOrderCreatedAt`, and preserves `ownerUserId` invalidation!
+    const owner2Id = 84;
+    const owner2PublicId = ulid();
+    const owner2AtOldCreation = "RPCUS-OWNER2OLD";
+    const owner2Current = "RPCUS-ATHENAP-88888888";
+    userNames.set(owner2Id, "Athena Pallas");
+    await testDb.db.insert(users).values({
+      id: owner2Id,
+      publicId: owner2PublicId,
+      emailEnc: "synthetic",
+      emailIndex: "8".repeat(64),
+      nameEnc: "synthetic",
+      role: "customer",
+      customerRef: owner2Current,
+    });
+    await testDb.db.insert(customerRefHistory).values({
+      userId: owner2Id,
+      previousReference: owner2AtOldCreation,
+      newReference: owner2Current,
+      changedByUserId: 1,
+      reasonCode: "FORMAT_STANDARDISED",
+      changedAt: conversionAt,
+    });
+
+    // Reassign Old Order 1 to owner2
+    await testDb.db.update(orders).set({ ownerUserId: owner2Id }).where(eq(orders.publicId, oldOrderId));
+    orderRegistry.get(oldOrderId)!.ownerUserId = owner2Id;
+
+    // Existing copies from owner1 keep today's `ownerUserId` invalidation (`canRetry: false, canCopyNow: false`)!
+    const reassignedSyncTab = await caller(admin).copies.liveFiles({ orderPublicId: oldOrderId });
+    const reassignedFileRow = reassignedSyncTab.items.find((i) => i.filePublicId === retryRouteAFile)!;
+    expect(reassignedFileRow.canRetry).toBe(false);
+    expect(reassignedFileRow.canCopyNow).toBe(false);
+    await expect(
+      caller(admin).copies.copyNow({
+        orderPublicId: oldOrderId,
+        filePublicId: retryRouteAFile,
+        connectionPublicId: routeAConn.publicId,
+        route: "order_files",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // Folder provisioning + fresh file upload on the reassigned order resolve to owner2's ID as of `oldOrderCreatedAt` (`RPCUS-OWNER2OLD`), NOT `owner2Current`!
+    await testDb.db.transaction((tx) => changeListener!({ kind: "updated", orderId: oldOrderRow!.id, orderPublicId: oldOrderId }, tx));
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+
+    const reassignedUploadFile = await insertOrderFile({
+      orderPubId: oldOrderId,
+      displayName: "AfterReassign.pdf",
+      statusKey: "payment_received",
+      stageKey: "p0",
+    });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(reassignedUploadFile, tx, { orderPublicId: oldOrderId }));
+    await h.jobs.runAll(ORDER_FILE_COPY_JOB);
+
+    expect(
+      graph.findByPath(graph.libraryDrive, [
+        "customers",
+        owner2AtOldCreation,
+        "orders",
+        oldOrderRef,
+        "p0",
+        "Docs",
+        `AfterReassign - ${reassignedUploadFile}.pdf`,
+      ]),
+    ).toMatchObject({ folder: false });
+    expect(
+      graph.findByPath(extraDrive, ["customers", owner2AtOldCreation, "orders", oldOrderRef]),
+    ).toMatchObject({ folder: true });
+    expect(graph.findByPath(graph.libraryDrive, ["customers", owner2Current])).toBeNull();
+    expect(graph.findByPath(extraDrive, ["customers", owner2Current])).toBeNull();
+
+    // Post-purge (b90a0f4): `eraseCustomerRefsInTx` sets `users.customer_ref = null` while `customerRefAt`
+    // returns `erased:<base32>`. Folder provisioning must never build a path from `erased:...`, and sync/Copy now
+    // must refuse with a plain reason.
+    const purgeNow = h.clock.now();
+    await testDb.db.transaction(async (tx) => {
+      await eraseCustomerRefsInTx(h.deps.crypto, tx, owner2Id, purgeNow);
+      await tx.update(users).set({ purgedAt: purgeNow }).where(eq(users.id, owner2Id));
+    });
+    const erasedToken = await realIdentity.customerRefAt(owner2Id, oldOrderCreatedAt);
+    expect(erasedToken?.startsWith("erased:")).toBe(true);
+
+    const purgedUploadFile = await insertOrderFile({
+      orderPubId: oldOrderId,
+      displayName: "PurgedOwner",
+      statusKey: "payment_received",
+      stageKey: "p0",
+    });
+    await testDb.db.transaction((tx) => changeListener!({ kind: "updated", orderId: oldOrderRow!.id, orderPublicId: oldOrderId }, tx));
+    await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
+
+    const syncAfterPurge = await caller(admin).copies.liveFiles({ orderPublicId: oldOrderId });
+    const purgedRow = syncAfterPurge.items.find((i) => i.filePublicId === purgedUploadFile)!;
+    expect(purgedRow.canCopyNow).toBe(false);
+    expect(purgedRow.canRetry).toBe(false);
+    expect(purgedRow.reason).toBe(
+      "This file is no longer available in ReadyPackets. Upload the file again if a copy is still needed.",
+    );
+    await expect(
+      caller(admin).copies.copyNow({
+        orderPublicId: oldOrderId,
+        filePublicId: purgedUploadFile,
+        connectionPublicId: routeAConn.publicId,
+        route: "order_files",
+        role: null,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNAVAILABLE_REASON });
+    expect(graph.findByPath(graph.libraryDrive, ["customers", erasedToken!])).toBeNull();
+    expect(graph.findByPath(extraDrive, ["customers", erasedToken!])).toBeNull();
   });
 });

@@ -25,6 +25,7 @@ import {
 } from "./fileCopies.js";
 import { createManagedFileSync, isManagedFileSyncTargetEnabled, managedOrderRootNames } from "./managedFileSync.js";
 import { createOrderCopies } from "./orderCopies.js";
+import { resolveOrderStorageCustomerRef } from "./orderCustomerRef.js";
 import { createOrderFolderTemplate, currentOrderFolderTemplate, isMicrosoft, orderFilesAssignmentJoin, receiptDriveConflict } from "./orderFolderTemplate.js";
 import { createOrderFolders, type OrderFolderDestination } from "./orderFolders.js";
 import { createBulkOrderFolders } from "./orderFoldersBulk.js";
@@ -225,7 +226,9 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       customerPublicId: owner.publicId, ownerUserId: owner.id };
     const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0) : null;
     const root = frozen ?? managedOrderRootNames(rootInput);
-    const values = { customer_ref: owner.customerRef ?? owner.publicId, order_ref: order.reference,
+    const customerRef = await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx);
+    if (!customerRef) return null;
+    const values = { customer_ref: customerRef, order_ref: order.reference,
       order_name: order.name, customer_folder: root.customer, order_number: root.order };
     let extraRoot: string[] | null = null;
     if (extra.length && routeAOrderAnchorOk(source, values)) {

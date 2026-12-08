@@ -25,6 +25,7 @@ import {
   type SpecificInactiveConnectionCode,
   type StagedCopyIntentAuditLink,
 } from "./fileCopies.js";
+import { resolveOrderStorageCustomerRef } from "./orderCustomerRef.js";
 import { storageAssignments, storageConnections as connections, storageManagedFileCopies as copies, storageManagedOrderRoots as roots } from "./schema.js";
 import { copySegment, storagePublicId, storageTest } from "./validation.js";
 
@@ -1018,7 +1019,11 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       };
       const fileRoleAttrs = new Map<string, FileAttrs>();
       const orderRef = await services.orders.getOrderRefByPublicId?.(orderPublicId, tx).catch(() => null) ?? null;
-      const orderOwner = orderRef ? (await services.identity.getUser?.(orderRef.ownerUserId, { tx }).catch(() => null) ?? null) : null;
+      const rawOrderOwner = orderRef ? (await services.identity.getUser?.(orderRef.ownerUserId, { tx }).catch(() => null) ?? null) : null;
+      const orderCustomerReference = rawOrderOwner && rawOrderOwner.status === "active"
+        ? await resolveOrderStorageCustomerRef(services.identity, rawOrderOwner, orderRef?.createdAt, tx)
+        : null;
+      const orderOwner = rawOrderOwner && orderCustomerReference !== null ? rawOrderOwner : null;
       const liveFilesById = new Map(liveFiles.map((f) => [f.filePublicId, f]));
       try {
         const attrRows = await tx.select({
@@ -1043,7 +1048,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             ownerUserId: orderRef?.ownerUserId ?? orderOwner?.id ?? null,
             customerName: orderOwner?.name ?? null,
             customerPublicId: orderOwner?.publicId ?? null,
-            customerReference: orderOwner ? (orderOwner.customerRef ?? orderOwner.publicId) : null,
+            customerReference: orderCustomerReference,
             orderReference: orderRef?.reference ?? null,
             orderName: orderRef?.name ?? null,
           });

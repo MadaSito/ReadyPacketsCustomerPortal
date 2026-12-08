@@ -1097,4 +1097,61 @@ describe("portable classification and backup traversal", () => {
     const collected = await t.db.transaction((tx) => files.backupFiles(tx, { limit: 10 }));
     expect(collected.items[0]).toMatchObject({ sha256: stagedObject.sha256, storageKey: input.destinationKey });
   });
+
+  it("Increment 16 (R1-R2): getOrderFileCopySource resolves customerReference at order.createdAt, preserves null-to-publicId fallback, and refuses erased tokens", async () => {
+    const saved = await add();
+    const orderCreatedAt = new Date("2026-06-15T10:30:00.000Z");
+
+    const origGetOrderRefById = h.services.orders.getOrderRefById.bind(h.services.orders);
+    h.services.orders.getOrderRefById = async (id, tx, options) => {
+      const base = await origGetOrderRefById(id, tx, options);
+      return base ? { ...base, createdAt: orderCreatedAt } : null;
+    };
+
+    let refAtResult: string | null = "RPCUS-OLD123456";
+    let currentOwnerRef: string | null = "RPCUS-SYNTHET-F8DU0JR2";
+    const refAtCalls: Array<{ userId: number; at: Date }> = [];
+    h.services.identity.getUser = async (userId: number) =>
+      userId === orderOwner.userId
+        ? ({
+            id: userId,
+            publicId: orderOwner.userPublicId,
+            name: "Synthetic customer",
+            customerRef: currentOwnerRef,
+            status: "active",
+          } as Awaited<ReturnType<typeof h.services.identity.getUser>>)
+        : null;
+    h.services.identity.customerRefAt = async (userId: number, at: Date) => {
+      refAtCalls.push({ userId, at });
+      return refAtResult;
+    };
+
+    // 1. Historical customer ID at order creation wins over converted current customerRef
+    const historicalSource = await t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx));
+    expect(historicalSource.customerReference).toBe("RPCUS-OLD123456");
+    expect(refAtCalls).toEqual([{ userId: orderOwner.userId, at: orderCreatedAt }]);
+
+    // 2. Null historical customer ID falls back to owner.publicId even when current customerRef is non-null
+    refAtResult = null;
+    const nullFallbackSource = await t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx));
+    expect(nullFallbackSource.customerReference).toBe(orderOwner.userPublicId);
+
+    // 3. Post-purge `erased:` token is treated as customer deleted (STORAGE_COPY_SOURCE_INACTIVE)
+    refAtResult = "erased:abcdefghijklmnopqrstuvwxy";
+    await expect(
+      t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx)),
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
+    });
+
+    refAtResult = "RPCUS-OLD123456";
+    currentOwnerRef = "erased:abcdefghijklmnopqrstuvwxy";
+    await expect(
+      t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx)),
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
+    });
+  });
 });

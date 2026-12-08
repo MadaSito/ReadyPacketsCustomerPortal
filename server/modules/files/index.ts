@@ -17,6 +17,7 @@ import { orders } from "../orders/schema.js";
 import { liveOrderIdPredicate } from "../orders/trashGate.js";
 import { readSetting, writeSetting } from "../platform/settingsRegistry.js";
 import type { PublicApiProviders } from "../publicApi/ports.js";
+import { resolveOrderStorageCustomerRef } from "../storage/orderCustomerRef.js";
 import { acceptsDeclaredType, allowedExtensions, audioExtensions, classifyFile, displayExtension, documentExtensions, docxMime, sanitizeDisplayName, type FileClassification, type FileExtension } from "./classification.js";
 import { audioJob, AudioConversionError, convertAudio, maxAudioOutputBytes, measureTaskAudio, probeAudioBinary } from "./audio.js";
 import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
@@ -1900,11 +1901,13 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       const row = await findSource(true);
       if (!owner || owner.status !== "active" || row.orderId !== order.id || row.orderPublicId !== order.publicId ||
           row.ownerUserId !== owner.id || row.deletedAt || row.purgedAt) throw unavailable();
+      const customerReference = await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx);
+      if (!customerReference) throw unavailable();
       return {
         storageKey: row.storageKey, size: row.byteSize, sha256: row.sha256, contentType: row.contentType,
         displayName: copyDisplayName(row), extension: row.extension, visibility: row.visibility,
         currentVersion: row.supersededAt === null, ownerUserId: owner.id,
-        customerName: owner.name, customerReference: owner.customerRef ?? owner.publicId,
+        customerName: owner.name, customerReference,
         customerPublicId: owner.publicId, orderReference: order.reference, orderPublicId: order.publicId, orderName: order.name,
         filePublicId: row.publicId, statusKey: row.statusKey, slotKey: row.slotKey, stageKey: row.stageKey,
         derivative: row.derivedFromPublicId !== null, conversionState: row.conversionState, createdAt: row.createdAt,
@@ -1918,7 +1921,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       const order = await deps.services.orders.getOrderRefByPublicId(orderPublicId, tx);
       if (!order) return [];
       const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
-      const canCopy = owner?.status === "active" && order.lockState === "none";
+      const resolvedRef = owner?.status === "active"
+        ? await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx)
+        : null;
+      const canCopy = resolvedRef !== null && order.lockState === "none";
       const rows = await tx.select({
         publicId: orderFiles.publicId, displayNameEnc: orderFiles.displayNameEnc, statusKey: orderFiles.statusKey, stageKey: orderFiles.stageKey,
         slotKey: orderFiles.slotKey, deletedAt: orderFiles.deletedAt, purgedAt: orderFiles.purgedAt,
@@ -1934,7 +1940,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       const order = await deps.services.orders.getOrderRefByPublicId(orderPublicId, tx);
       if (!order) return [];
       const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
-      const canCopy = owner?.status === "active" && order.lockState === "none";
+      const resolvedRef = owner?.status === "active"
+        ? await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx)
+        : null;
+      const canCopy = resolvedRef !== null && order.lockState === "none";
       const rows = await tx.select({
         publicId: orderFiles.publicId, displayNameEnc: orderFiles.displayNameEnc, contentType: orderFiles.contentType,
         extension: orderFiles.extension, statusKey: orderFiles.statusKey, slotKey: orderFiles.slotKey, stageKey: orderFiles.stageKey,
@@ -1955,6 +1964,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       if (!order || order.lockState !== "none") return null;
       const owner = await deps.services.identity.getUser(order.ownerUserId, { tx, forUpdate: true });
       if (!owner || owner.status !== "active") return null;
+      if ((await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx)) === null) return null;
       const scope = and(eq(orderFiles.orderId, order.id), eq(orderFiles.orderPublicId, order.publicId),
         eq(orderFiles.ownerUserId, order.ownerUserId), isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt),
         eq(orderFiles.visibility, "customer_visible"), isNull(orderFiles.supersededAt));
