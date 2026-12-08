@@ -1292,4 +1292,151 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(test.attributes).toEqual({});
     expect(JSON.stringify([saved, test])).not.toMatch(/Zeus Greene|Ice Queen|example\.test|01JEMAIL/);
   });
+
+  it("enforces Increment 16 generated customer ID redaction safety net across plain values, nested values, keys, legacy 9-char IDs, and order numbers", () => {
+    // 1. Plain values: top-level ID fields mask the 7-char name segment (`RPCUS-[name]-<RAND8>`),
+    //    open-vocabulary string attributes carrying a generated ID are dropped, and re-sanitisation is idempotent.
+    const plainProjected = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "admin.customer.reference_changed",
+        action: "update",
+        outcome: "completed",
+        reason_code: "RPCUS-ZEUGREE-A1B2C3D4",
+        correlation_id: "RPCUS-ZEUGREE-A1B2C3D4",
+        parent_correlation_id: "rekey:rpcus-zeugree-a1b2c3d4/batch.1",
+        job_id: "prefix_twenty_chars_RPCUS-ZEUGREE-A1B2C3D4",
+        package_id: "evil[name]injection",
+        import_id: "RPCUS-4111111-11111111-1",
+        release_ref: "401cf89abcdef0123456789abcdef0123456789a",
+      }),
+      attributes: {
+        reason_code: "RPCUS-ZEUGREE-A1B2C3D4",
+        status_key: "rpcus-zeugree-a1b2c3d4",
+        target: "customer/rpcus-zeugree-a1b2c3d4",
+        alert_source: "err_twenty_five_chars_rpcus-zeugree-a1b2c3d4",
+        stage_key: "intake_review",
+      },
+      safe_counts: {
+        converted: 3,
+        failed: 0,
+        skipped_concurrent: 1,
+        remaining: 2,
+        batch_limit: 50,
+        more: 1,
+      },
+    });
+
+    expect(plainProjected.reason_code).toBe("RPCUS-[name]-A1B2C3D4");
+    expect(plainProjected.correlation_id).toBe("RPCUS-[name]-A1B2C3D4");
+    expect(plainProjected.parent_correlation_id).toBe("rekey:rpcus-[name]-a1b2c3d4/batch.1");
+    expect(plainProjected.job_id).toBeNull();
+    expect(plainProjected.package_id).toBeNull();
+    expect(plainProjected.import_id).toBeNull();
+    expect(plainProjected.release_ref).toBe("401cf89abcdef0123456789abcdef0123456789a");
+    expect(plainProjected.attributes).toEqual({ stage_key: "intake_review" });
+    expect(plainProjected.dropped_attributes).toBe(4);
+    expect(plainProjected.safe_counts).toEqual({
+      converted: 3,
+      failed: 0,
+      skipped_concurrent: 1,
+      remaining: 2,
+      batch_limit: 50,
+      more: 1,
+    });
+
+    // Idempotent second pass preserves masked `RPCUS-[name]-<RAND8>` correlation tokens without dropping them.
+    const secondPass = sanitizeProjectedEvent(plainProjected);
+    expect(secondPass).toEqual(plainProjected);
+
+    // Wire serialization across all 4 SIEM formats preserves random suffix `A1B2C3D4` and never leaks `ZEUGREE`.
+    const syslog = formatRfc5424Message(plainProjected, { enterpriseNumber: 55555, sdIdName: "rp" });
+    const jsonl = formatJsonlRecord(plainProjected).toString("utf8");
+    const cef = formatCefSyslogFrame(plainProjected).syslogText;
+    const otlp = formatOtlpLogsPayload([plainProjected]).toString("utf8");
+    expect(syslog.text).toContain('reason="RPCUS-[name\\]-A1B2C3D4"');
+    for (const wire of [syslog.text, jsonl, cef, otlp]) {
+      expect(wire).not.toMatch(/ZEUGREE|zeugree/);
+      expect(wire).toContain("A1B2C3D4");
+    }
+
+    // 2. Nested values: nested objects and arrays inside `attributes` / `safe_counts` carrying generated customer IDs are dropped.
+    const nestedInput = {
+      ...sampleEvent({ category: "admin", event_name: "admin.customer.reference_changed" }),
+      attributes: {
+        stage_key: { current: "RPCUS-ZEUGREE-A1B2C3D4", lower: "rpcus-zeugree-a1b2c3d4" } as unknown as string,
+        status_key: ["RPCUS-ZEUGREE-A1B2C3D4"] as unknown as string,
+        nested_payload: { deep: { customer_ref: "RPCUS-ZEUGREE-A1B2C3D4" } } as unknown as string,
+      },
+      safe_counts: {
+        converted: { ref: "RPCUS-ZEUGREE-A1B2C3D4" } as unknown as number,
+      },
+    };
+    const nestedProjected = sanitizeProjectedEvent(nestedInput);
+    expect(nestedProjected.attributes).toEqual({});
+    expect(nestedProjected.safe_counts).toEqual({});
+    expect(nestedProjected.dropped_attributes).toBe(4);
+    expect(JSON.stringify(nestedProjected)).not.toMatch(/ZEUGREE|zeugree|A1B2C3D4/);
+
+    // 3. Keys: dynamic attribute or metric keys built from a generated customer ID are dropped.
+    const keyProjected = sanitizeProjectedEvent({
+      ...sampleEvent({ category: "admin", event_name: "admin.customer.reference_changed" }),
+      attributes: {
+        "RPCUS-ZEUGREE-A1B2C3D4": true,
+        "rpcus-zeugree-a1b2c3d4": "active",
+        "ref_rpcus-zeugree-a1b2c3d4": 1,
+      },
+      safe_counts: {
+        "deleted_rpcus-zeugree-a1b2c3d4": 1,
+        "RPCUS-ZEUGREE-A1B2C3D4": 2,
+        deleted_orders: 4,
+      },
+    });
+    expect(keyProjected.attributes).toEqual({});
+    expect(keyProjected.safe_counts).toEqual({ deleted_orders: 4 });
+    expect(keyProjected.dropped_attributes).toBe(5);
+    expect(JSON.stringify(keyProjected)).not.toMatch(/ZEUGREE|zeugree|A1B2C3D4/);
+
+    // 4. Old 9-character customer IDs (`RPCUS-` + 9 chars, no name letters) remain untouched.
+    const legacyProjected = sanitizeProjectedEvent({
+      ...sampleEvent({
+        correlation_id: "RPCUS-A1B2CJJG5",
+        parent_correlation_id: "legacy:rpcus-a1b2cjjg5",
+        reason_code: "RPCUS-A1B2CJJG5",
+      }),
+      attributes: {
+        reason_code: "RPCUS-A1B2CJJG5",
+        status_key: "rpcus-a1b2cjjg5",
+      },
+    });
+    expect(legacyProjected.correlation_id).toBe("RPCUS-A1B2CJJG5");
+    expect(legacyProjected.parent_correlation_id).toBe("legacy:rpcus-a1b2cjjg5");
+    expect(legacyProjected.reason_code).toBe("RPCUS-A1B2CJJG5");
+    expect(legacyProjected.attributes).toEqual({
+      reason_code: "RPCUS-A1B2CJJG5",
+      status_key: "rpcus-a1b2cjjg5",
+    });
+    expect(legacyProjected.dropped_attributes).toBe(0);
+
+    // 5. Order numbers (`RP-...`) remain untouched.
+    const orderProjected = sanitizeProjectedEvent({
+      ...sampleEvent({
+        correlation_id: "RP-ICE-0001",
+        package_id: "RP-JJG5-ZEUGRE-ICEQUE-001",
+        reason_code: "RP-ICE-0001",
+      }),
+      attributes: {
+        reason_code: "RP-ICE-0001",
+        status_key: "rp-ice-0001",
+      },
+    });
+    expect(orderProjected.correlation_id).toBe("RP-ICE-0001");
+    expect(orderProjected.package_id).toBe("RP-JJG5-ZEUGRE-ICEQUE-001");
+    expect(orderProjected.reason_code).toBe("RP-ICE-0001");
+    expect(orderProjected.attributes).toEqual({
+      reason_code: "RP-ICE-0001",
+      status_key: "rp-ice-0001",
+    });
+    expect(orderProjected.dropped_attributes).toBe(0);
+  });
 });
