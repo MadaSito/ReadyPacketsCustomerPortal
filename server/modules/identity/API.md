@@ -591,3 +591,28 @@ The client guard then hosts those two steps on `/welcome`, which is also canonic
 - `reserveRef`, `isCustomerRefAvailable` (used by sign-up, suggest, the bulk conversion, changeReference and import planning) and `isCustomerRefOwnedBy` also match the token. An erased customer's ID can never be issued again.
 - After a purge, `customerRefAt` returns the token, including for a customer who never changed ID (taken from the reservation table). Callers must treat a value starting with `erased:` as "customer deleted" and never use it in a path, folder name or payload.
 - Kept by decision: issued invoices and receipts keep `customer_ref_snapshot` after a purge, like the rest of those retained legal records. Existing SharePoint/OneDrive folder names are not changed.
+
+### Order customer-ID anchor (increment 16)
+
+`orders.owner_ref_history_id` (column owned by orders, migration 0014) pins an order to one customer ID without comparing timestamps:
+- NULL: an order from before the anchor existed. The timestamp rule `customerRefAt(owner, createdAt)` applies.
+- 0: the owner had no `customer_ref_history` row when the order was anchored.
+- N > 0: the id of the owner's latest history row at that moment.
+
+Every history writer holds the owner's users row FOR UPDATE, so under that lock a larger history id always means a later change.
+
+Internal methods (never on tRPC):
+- `users.orderOwnerRefInTx(tx, userId)` → `{ role, status, firstName, lastName, preferredName, customerRef, refHistoryId }`.
+  - It locks the owner's users row FOR UPDATE, then reads the latest history id (`ORDER BY id DESC LIMIT 1 FOR SHARE`). Both are current reads: the order-number stem and the anchor come from one committed state.
+  - Callers that already hold the row FOR UPDATE take no new lock.
+  - It covers live accounts only: trashed, purging or purged gives NOT_FOUND `USER_NOT_FOUND`. The caller re-checks role and status from the result.
+  - Use it at the start of order creation (before other row locks, except an add-on's group-root lock, which comes first: order rows → users rows) and in reassignment (after the target row lock, writing owner and anchor in one UPDATE).
+- `users.refHistoryIdAtInTx(tx, userId, at)` → `number | null`: the anchor that reproduces the timestamp rule at `at`. Use it for add-ons whose group root has a NULL anchor; call it while holding the owner row.
+  - It returns the latest row with changed_at ≤ at. Otherwise it returns 0 when the earliest row by date is also the earliest by id. Otherwise it returns the row that set the ID the timestamp rule answers.
+  - `null` means no anchor can reproduce the timestamp rule: refuse.
+- `customerRefForOrder(userId, { refHistoryId?, createdAt? }, { tx? })` → `string | null`.
+  - N > 0: that exact row of this owner. A missing row, another owner's row or a malformed value gives CONFLICT `ORDER_REF_ANCHOR_INVALID` (fail closed). Callers treat it like an erased owner: build no folder path, refuse copying, never break a page.
+  - 0: the earliest row's previous ID, else the current ID.
+  - NULL: the timestamp rule.
+  - An erased owner (purge started or done) always gets an `erased:` value, never plaintext and never null; this check comes before any anchor error.
+  - An unknown owner gives NOT_FOUND. Otherwise `null` means the owner has no customer ID.

@@ -946,6 +946,162 @@ describe("identity module (MySQL)", () => {
       }
     });
 
+    describe("increment 16: order customer-ID anchor", () => {
+      const tx = <T,>(fn: (t: Tx) => Promise<T>) => db.db.transaction(fn);
+      async function setup() {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        const u = await makeUser();
+        const change = async (ref: string) => identity.admin.changeReference(principal, u.publicId, ref, (await userRow(u.id)).version, "CORRECTION");
+        return { principal, u, change };
+      }
+      const uniq = (p: string) => `${p}${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+      it("create → change → create in the same frozen millisecond: old ID, then new ID; clock going backwards changes nothing", async () => {
+        const { u, change } = await setup();
+        const c0 = (await userRow(u.id)).customerRef!;
+        const base = h.clock.now().getTime();
+        h.clock.set(new Date(base + 2_000));
+        const first = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(first).toMatchObject({ customerRef: c0, refHistoryId: 0, role: "customer", status: "active", firstName: "Synthetic" });
+        const c1 = uniq("NEWA");
+        await change(c1); // same millisecond as the first order
+        const second = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(second.customerRef).toBe(c1);
+        expect(second.refHistoryId).toBeGreaterThan(0);
+        const at = h.clock.now();
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: first.refHistoryId, createdAt: at })).toBe(c0);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: second.refHistoryId, createdAt: at })).toBe(c1);
+        // A later change stamped EARLIER than both orders (clock stepped back) does not move either order.
+        h.clock.set(new Date(base + 1_000));
+        const c2 = uniq("NEWB");
+        await change(c2);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: first.refHistoryId, createdAt: at })).toBe(c0);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: second.refHistoryId, createdAt: at })).toBe(c1);
+        const third = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(third.refHistoryId).toBeGreaterThan(second.refHistoryId);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: third.refHistoryId, createdAt: h.clock.now() })).toBe(c2);
+        // Pre-release order (NULL): the timestamp rule, unchanged.
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: null, createdAt: at })).toBe(await identity.admin.customerRefAt(u.id, at));
+      });
+
+      it("the owner lock orders a concurrent ID change after an order that read its anchor first", async () => {
+        const { u, change } = await setup();
+        const c0 = (await userRow(u.id)).customerRef!;
+        let releaseOrder!: () => void;
+        const hold = new Promise<void>((resolve) => (releaseOrder = resolve));
+        let anchored!: (v: number) => void;
+        const anchoredP = new Promise<number>((resolve) => (anchored = resolve));
+        const events: string[] = [];
+        const order = tx(async (t) => {
+          const ref = await identity.users.orderOwnerRefInTx(t, u.id);
+          anchored(ref.refHistoryId);
+          await hold;
+          events.push("order-commit");
+          return ref;
+        });
+        const anchor = await anchoredP;
+        const c1 = uniq("RACE");
+        const changing = change(c1).then(() => events.push("change-commit"));
+        await new Promise((r) => setTimeout(r, 300));
+        expect(events).toEqual([]); // the change waits on the owner row
+        releaseOrder();
+        const ref = await order;
+        await changing;
+        expect(events).toEqual(["order-commit", "change-commit"]);
+        expect(ref.customerRef).toBe(c0);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: anchor })).toBe(c0);
+      });
+
+      it("fails closed on a foreign, missing or malformed anchor; unknown owner is NOT_FOUND", async () => {
+        const { u, change } = await setup();
+        const other = await makeUser();
+        await change(uniq("OWN"));
+        const own = (await tx((t) => identity.users.orderOwnerRefInTx(t, u.id))).refHistoryId;
+        await expect(identity.customerRefForOrder(other.id, { refHistoryId: own })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(u.id, { refHistoryId: own + 1_000_000 })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(u.id, { refHistoryId: -1 })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(u.id, { refHistoryId: 1.5 })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(99_999_999, { refHistoryId: 0 })).rejects.toMatchObject({ reasonCode: "USER_NOT_FOUND" });
+      });
+
+      it("refHistoryIdAtInTx reproduces the timestamp rule, and answers null only when no anchor can", async () => {
+        const { u, change } = await setup();
+        const c0 = (await userRow(u.id)).customerRef!;
+        const base = h.clock.now().getTime();
+        h.clock.set(new Date(base + 10_000));
+        await change(uniq("AT1"));
+        h.clock.set(new Date(base + 20_000));
+        await change(uniq("AT2"));
+        for (const at of [base + 5_000, base + 10_000, base + 15_000, base + 30_000].map((x) => new Date(x))) {
+          const anchorAt = await tx(async (t) => {
+            await identity.users.orderOwnerRefInTx(t, u.id);
+            return identity.users.refHistoryIdAtInTx(t, u.id, at);
+          });
+          expect(anchorAt).not.toBeNull();
+          expect(await identity.customerRefForOrder(u.id, { refHistoryId: anchorAt })).toBe(await identity.admin.customerRefAt(u.id, at));
+        }
+        expect(await identity.admin.customerRefAt(u.id, new Date(base + 5_000))).toBe(c0);
+        // Dates running backwards against ids (legacy/skewed data): reproduced through the row that set the ID...
+        const skew = await makeUser();
+        const s0 = (await userRow(skew.id)).customerRef!;
+        await db.db.insert(customerRefHistory).values([
+          { userId: skew.id, previousReference: s0, newReference: "SKEWA1", changedByUserId: null, reasonCode: "CORRECTION", changedAt: new Date("2026-12-08T10:00:00.000Z") },
+          { userId: skew.id, previousReference: "SKEWA1", newReference: "SKEWA2", changedByUserId: null, reasonCode: "CORRECTION", changedAt: new Date("2026-12-08T09:00:00.000Z") },
+        ]);
+        const early = new Date("2026-12-08T08:00:00.000Z");
+        const skewAnchor = await tx(async (t) => {
+          await identity.users.orderOwnerRefInTx(t, skew.id);
+          return identity.users.refHistoryIdAtInTx(t, skew.id, early);
+        });
+        expect(skewAnchor).toBeGreaterThan(0);
+        expect(await identity.customerRefForOrder(skew.id, { refHistoryId: skewAnchor })).toBe(await identity.admin.customerRefAt(skew.id, early));
+        // ...and null when no row set that ID.
+        const amb = await makeUser();
+        await db.db.insert(customerRefHistory).values([
+          { userId: amb.id, previousReference: "AMBX0", newReference: "AMBX1", changedByUserId: null, reasonCode: "IMPORTED", changedAt: new Date("2026-12-08T10:00:00.000Z") },
+          { userId: amb.id, previousReference: "AMBY0", newReference: "AMBY1", changedByUserId: null, reasonCode: "CORRECTION", changedAt: new Date("2026-12-08T09:00:00.000Z") },
+        ]);
+        expect(await tx(async (t) => identity.users.refHistoryIdAtInTx(t, amb.id, early))).toBeNull();
+      });
+
+      it("bulk conversion moves new orders only; purge answers an erased value in every branch", async () => {
+        const { principal, u } = await setup();
+        const legacyRef = uniq("BLK");
+        await identity.admin.changeReference(principal, u.publicId, legacyRef, (await userRow(u.id)).version, "CORRECTION");
+        const before = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        let cursor: string | null = null;
+        for (let i = 0; i < 1000; i += 1) {
+          const out = await identity.admin.standardiseReferencesRun(principal, { limit: 100, cursor });
+          if (out.done) break;
+          cursor = out.nextCursor;
+        }
+        const after = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(after.customerRef).toMatch(/^RPCUS-SYNPERS-/);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: before.refHistoryId })).toBe(legacyRef);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: after.refHistoryId })).toBe(after.customerRef);
+
+        const fresh = await makeUser(); // no history rows: anchor 0 with no rows
+        const freshRef = (await userRow(fresh.id)).customerRef!;
+        for (const [user, anchors] of [
+          [u, [{ refHistoryId: before.refHistoryId }, { refHistoryId: 0 }, { refHistoryId: null, createdAt: h.clock.now() }]],
+          [fresh, [{ refHistoryId: 0 }, { refHistoryId: null }]],
+        ] as const) {
+          await tx((t) => identity.eraseCustomerRefsInTx(t, user.id));
+          await db.db.update(users).set({ purgedAt: h.clock.now(), statusReasonCode: "PURGED" }).where(eq(users.id, user.id));
+          for (const a of anchors) {
+            const v = await identity.customerRefForOrder(user.id, a);
+            expect(v).toMatch(/^erased:[a-z2-7]{25}$/);
+          }
+        }
+        expect(await identity.customerRefForOrder(fresh.id, { refHistoryId: 0 })).toBe(customerRefErasureToken(h.deps.crypto, freshRef));
+        // An erased owner wins over a foreign anchor (tombstone first, no error).
+        expect(await identity.customerRefForOrder(fresh.id, { refHistoryId: before.refHistoryId })).toMatch(/^erased:/);
+        // A trashed / tombstoned owner cannot be anchored for a new order.
+        await expect(tx((t) => identity.users.orderOwnerRefInTx(t, fresh.id))).rejects.toMatchObject({ reasonCode: "USER_NOT_FOUND" });
+      });
+    });
+
     describe("increment 16: standardiseReferences (convert all customers)", () => {
       const legacy = () => `LEG${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
       async function setLegacy(principal: SessionPrincipal, userId: number, publicId: string): Promise<string> {

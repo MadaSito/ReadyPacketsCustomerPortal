@@ -23,6 +23,7 @@ import { createSessionService, type IssuedSession, type SessionListItem, type Se
 import { createSignInSignals, type SignInSignals } from "./signals.js";
 import { createTokenService } from "./tokens.js";
 import { createTransitionService } from "./transitions.js";
+import { createOrderRefService, type OrderOwnerRef } from "./orderRef.js";
 import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
 import { isTrashedUserInTx, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
@@ -76,6 +77,12 @@ export interface IdentityModule extends ModuleLifecycle {
    * current users.customer_ref). Lets an existing order keep its storage folder after an ID change. Caller authorizes.
    */
   customerRefAt(userId: number, at: Date, opts?: { tx?: DbOrTx }): Promise<string | null>;
+  /**
+   * Increment 16 (internal; orders/storage): the customer ID of an order from its anchor (orders.owner_ref_history_id)
+   * and createdAt. N > 0 exact owner row (else CONFLICT ORDER_REF_ANCHOR_INVALID); 0 earliest previous / current; NULL
+   * timestamp rule. Erased owner → always an `erased:` value. Unknown owner → NOT_FOUND. Caller authorizes.
+   */
+  customerRefForOrder(userId: number, anchor: { refHistoryId?: number | null; createdAt?: Date }, opts?: { tx?: DbOrTx }): Promise<string | null>;
   /** Increment 16 (read-only): true iff `reference` is or was reserved for `userId` (current or retired). */
   isCustomerRefOwnedBy(userId: number, reference: string, opts?: { tx?: DbOrTx }): Promise<boolean>;
   verifyPassword(userId: number, password: string, opts?: { tx?: Tx }): Promise<boolean>;
@@ -178,6 +185,10 @@ export interface IdentityModule extends ModuleLifecycle {
   /** D1 port (orders). Name parts (derived when not stored) + customer reference. No lock, no audit. Unknown user → NOT_FOUND USER_NOT_FOUND. */
   users: {
     namePartsInTx(tx: DbOrTx, userId: number): Promise<{ firstName: string; lastName: string; preferredName: string | null; customerRef: string | null }>;
+    /** Increment 16: owner row FOR UPDATE + latest history id FOR SHARE (one current read) for order creation/reassignment. */
+    orderOwnerRefInTx(tx: Tx, userId: number): Promise<OrderOwnerRef>;
+    /** Increment 16: anchor equal to the timestamp rule at `at` (add-ons of pre-anchor roots). Hold the owner row first. */
+    refHistoryIdAtInTx(tx: Tx, userId: number, at: Date): Promise<number | null>;
     /**
      * Increment 09 (D2.5): true when the account is in the trash or a tombstone. Plain read: false for live or unknown ids.
      * `{ lock: "share" }` (mutation consumers, Tx only): locking current read held to commit; unknown → true (fail closed).
@@ -212,6 +223,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
   const auth = createAuthService(internals);
   const credentials = createCredentialService(internals);
   const admin = createAdminService(internals, auth);
+  const orderRef = createOrderRefService(deps, repo, admin.customerRefAt);
   const breakGlass = createBreakGlassService(internals);
   const sso = createSsoService({ deps, repo, sessions, transitions, auth, gates, signInLog, authorizeInTx: admin.authorizeInTx });
   const centre = createSessionCentre({ deps, sessions, policy: sessionPolicy, authorizeInTx: admin.authorizeInTx });
@@ -295,6 +307,8 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
         const parts = namePartsOf(deps.crypto, row);
         return { firstName: parts.firstName, lastName: parts.lastName, preferredName: parts.preferredName, customerRef: row.customerRef ?? null };
       },
+      orderOwnerRefInTx: orderRef.orderOwnerRefInTx,
+      refHistoryIdAtInTx: orderRef.refHistoryIdAtInTx,
       isTrashedInTx: (tx, userId, opts) => isTrashedUserInTx(tx, userId, opts),
       lockGoneInTx: (tx, userIds) => lockGoneUsersInTx(tx, userIds),
     },
@@ -305,6 +319,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
     searchCustomers: admin.searchCustomers,
     findCustomerIds: admin.findCustomerIds,
     customerRefAt: admin.customerRefAt,
+    customerRefForOrder: orderRef.customerRefForOrder,
     isCustomerRefOwnedBy: admin.isCustomerRefOwnedBy,
     async endSessionInTx(tx, sessionId, reason, opts) {
       if (!END_REASON.test(reason)) throw validation("REASON_INVALID", "A valid reason is required.");
