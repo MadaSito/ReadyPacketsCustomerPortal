@@ -1688,7 +1688,7 @@ short-lived and checked again when the action is applied. If you cancel, nothing
 
 ### Customer IDs (increment 16)
 
-<!-- DRAFT by platform_engineer. Labels from 9349c52 (ui_foundation_engineer); rules from 7f0c9f9 and e708de4 (identity_engineer). PENDING: storage, invoice, webhook, API, log-masking and deletion details until those owners' commits exist. -->
+<!-- platform_engineer: Labels from 9349c52 (ui_foundation_engineer); rules from 7f0c9f9 and e708de4 (identity_engineer). PENDING: storage, invoice, webhook, API, log-masking and deletion details until those owners' commits exist. -->
 
 **The standard format.** A new customer gets a customer ID built like this:
 

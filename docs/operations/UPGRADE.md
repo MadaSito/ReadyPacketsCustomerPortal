@@ -198,7 +198,7 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 16 and migration `0014`
 
-<!-- DRAFT by platform_engineer. Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->
+<!-- platform_engineer: Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->
 
 Increment 16 builds new customer IDs from the customer's name. It has **one database migration**, `0014_increment_16` (at `d3c587f`), with one additive statement: `ALTER TABLE orders ADD owner_ref_history_id bigint unsigned`. The column is nullable, with no backfill, no index and no foreign key. It records which customer ID applies to each order and holds no ID text. The customer ID columns already hold 32 characters, so the new 22-character IDs need no change there. After the upgrade, 15 migrations are recorded as applied (`0000` to `0014`).
 
@@ -208,7 +208,7 @@ Increment 16 builds new customer IDs from the customer's name. It has **one data
 - **Nothing is converted at upgrade.** Existing customers are converted only when an administrator chooses to, either one customer at a time or all at once from the console; see [Customers](../guides/ADMIN_GUIDE.md#customers). Order numbers already issued keep their old customer part.
 - **Don't run old and new server processes side by side.** Increment 16 changes how a permanent-deletion retry is checked (`ef2f85e`). A retry started before the upgrade is still accepted after it, but only against the run already in progress, and its record is upgraded to the new form. The drain step of `deploy/upgrade.sh` already covers this: typing `DRAINED` stops `readypackets-portal.service` and `readypackets-worker.service` before the new release starts. Don't start an old process again after the upgrade.
 - **After the upgrade:** run the `CID` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#customer-ids).
-- **Rollback.** Don't drop the new column by hand. The earlier version does not use it, and orders it creates leave it empty, so they follow the date rule after you upgrade again. IDs already given in the new format are kept; the earlier version's check for customer IDs (3 to 32 characters) accepts them, and it again gives new customers `RPCUS-` plus nine random characters.
+- **Rollback** (not tested). Don't drop the new column by hand. The earlier version does not use it, and orders it creates leave it empty, so they follow the date rule after you upgrade again. IDs already given in the new format are kept; the earlier version's check for customer IDs (3 to 32 characters) accepts them, and it again gives new customers `RPCUS-` plus nine random characters.
 
 ## Increment 15: no migration
 

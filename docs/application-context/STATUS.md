@@ -386,21 +386,27 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 Owner's messages 50 and 51 of 2026-12-08 ([session log](../session-logs/2026-12-08-session-01.md)). Migration `0014_increment_16` (`d3c587f`): one additive column, `orders.owner_ref_history_id`; 15 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-16-and-migration-0014)). Work is on `feat/increment-16-customer-id-format`.
 
-<!-- DRAFT by platform_engineer. PENDING-OWNER: identity_engineer and ui_foundation_engineer (commits, labels, tests). Verification is recorded by the lead. -->
+<!-- platform_engineer: commits from git log; verification as recorded by the lead. Final code: 068e324. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| C1 | New customers get `RPCUS-` + 3 + 4 name characters + `-` + 8 random characters (for example `RPCUS-JOHSMIT-F8DU0JR2`); frozen once assigned | identity_engineer | in progress |
-| C2 | `identity.admin.customers.suggestReference`: candidate ID from the current name, nothing reserved or changed; saved through the existing change of customer ID | identity_engineer | in progress |
-| C3 | Console: generate from name in the change of customer ID; wording says "customer ID" | ui_foundation_engineer | in progress |
-| C4 | CI native upgrade check expects `RPCUS-POSCUST-` + 8 for "Post-Upgrade Customer" | platform_engineer | landed (`310d136`); not yet run in CI |
-| C5 | Convert all customers to the standard ID format (`standardiseReferences.preview` and `.run`, batches, step-up, `CONVERT`; owner's message 51) | identity_engineer, ui_foundation_engineer | in progress |
+| C1 | New customers get `RPCUS-` + 3 + 4 name characters + `-` + 8 random characters (for example `RPCUS-JOHSMIT-F8DU0JR2`); frozen once assigned | identity_engineer | landed (`7f0c9f9`, `b2496b4`); lead-verified in Chromium |
+| C2 | `identity.admin.customers.suggestReference`: candidate ID from the current name, nothing reserved or changed; saved through the existing change of customer ID | identity_engineer | landed (`7f0c9f9`, `8581033`) |
+| C3 | Console: generate from name in the change of customer ID; wording says "customer ID" | ui_foundation_engineer | landed (`9349c52`, `675c2c8`) |
+| C4 | CI native upgrade check expects `RPCUS-POSCUST-` + 8 for "Post-Upgrade Customer" | platform_engineer | landed (`310d136`, `e48c4a4`, which also checks migration 0014 and the new column); not yet run in CI |
+| C5 | Convert all customers to the standard ID format (`standardiseReferences.preview` and `.run`, batches, step-up, `CONVERT`; owner's message 51) | identity_engineer, ui_foundation_engineer | landed (`e708de4`, `8581033`, `c77710c`, `5a70d35`); lead-verified in Chromium |
 | C6 | Each order records its customer ID (`orders.owner_ref_history_id`, migration 0014) and storage/files resolve through it; erased or unconfirmed → no folder path, copies refused | orders_engineer, identity_engineer, integrations_engineer | landed (`d3c587f`, `a790b7e`, `31a7a28`, `d9180f8`; earlier `df0cfa4`, `e5521b0`); `d9180f8` not yet reviewed |
-| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, PRODUCTION_WEBHOOKS, UPGRADE, guides, go-live `CID` rows, session log | platform_engineer | drafting |
+| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, PRODUCTION_WEBHOOKS, UPGRADE, guides, go-live `CID` rows, session log | platform_engineer | done for the release pull request |
 
 Existing customers keep their IDs; their order numbers and storage folders do not change. The ID now contains part of the customer's name and is treated as personal data.
 
-Verification: recorded by the lead.
+| C7 | Permanent deletion: customer ID replaced by a keyed one-way token and never reissued; dialog says the customer ID is removed | identity_engineer, recovery_ops_engineer, audit_engineer | landed (`2d132bf`, `77242bc`, `46792a9`, `ef2f85e`, `068e324`) |
+| C8 | Logs, audit and SIEM hide the name part of a standard customer ID | siem_engineer | landed (`b403d33`, `4a51812`, `e22dfff`, `cac7a66`) |
+
+Verification:
+- **Lead-verified** (clean exports, sandbox, synthetic data, Chromium): typecheck, eslint and build at `d9180f8` and the final `068e324`; whole suite at `d9180f8` 4,143 passed, 1 failed (`mailTemplates.test.tsx`, not touched, passed 3 of 3 alone; treated as a timing flake), 4 todo; migration 0014 on a QA database with 25 orders; new customer, **Convert all**, planned folder paths before and after an ID change, permanent deletion of a customer with no orders; axe 0 violations at 1440 and 320 px. Details in the [session log](../session-logs/2026-12-08-session-01.md#verification).
+- **Peer-reported:** each module's tests, mutation checks by orders_engineer, shellcheck on the CI script, and http_security_engineer's review (no open High or Medium; source inspection only).
+- **Not verified:** a real Microsoft 365 tenant, the staff webhook preview in a browser, permanent deletion of a customer with orders in a browser, two server processes at once, the native install CI run, Safari, iOS, Android, screen readers, the owner's server, the rollback note.
 
 ## Increment 15: order files visible through the flow
 
