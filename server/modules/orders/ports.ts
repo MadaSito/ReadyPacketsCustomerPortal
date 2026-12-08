@@ -71,6 +71,38 @@ export async function namePartsInTx(services: Services, tx: DbOrTx, userId: numb
   return { firstName: tokens[0] ?? "", lastName: tokens.length > 1 ? tokens[tokens.length - 1]! : "", preferredName: null, customerRef: user.customerRef };
 }
 
+/** Increment 16: name parts plus the owner's customer-ID anchor, from ONE locked read (identity's orderOwnerRefInTx). */
+export interface OrderOwnerRef extends NameParts {
+  /** 0 = no customer_ref_history row; N = latest row id; null = identity has no anchor port (pre-release rule). */
+  refHistoryId: number | null;
+}
+
+/**
+ * Increment 16 (B): `identity.users.orderOwnerRefInTx` — locks the owner's users row FOR UPDATE and reads the latest
+ * history id (current reads), so the reference stem and the anchor agree. Without that port (older identity module)
+ * the name parts come from `namePartsInTx` and the anchor is null (the order keeps the pre-release timestamp rule).
+ */
+export async function orderOwnerRefInTx(services: Services, tx: Tx, userId: number): Promise<OrderOwnerRef> {
+  const users = ((services as Partial<Services>).identity as { users?: unknown } | undefined)?.users;
+  const fn = method<(tx: Tx, userId: number) => Promise<NameParts & { refHistoryId: number }>>(users, "orderOwnerRefInTx");
+  if (fn) {
+    const ref = await fn(tx, userId);
+    return { firstName: ref.firstName, lastName: ref.lastName, preferredName: ref.preferredName, customerRef: ref.customerRef, refHistoryId: ref.refHistoryId };
+  }
+  return { ...(await namePartsInTx(services, tx, userId)), refHistoryId: null };
+}
+
+/**
+ * Increment 16: the anchor equivalent to the legacy rule at `at` (identity's refHistoryIdAtInTx; call only while the
+ * owner's row is held). number = anchor; null = no anchor gives exactly the legacy answer (caller refuses);
+ * undefined = identity has no such port (caller keeps the pre-release NULL anchor).
+ */
+export async function refHistoryIdAtInTx(services: Services, tx: Tx, userId: number, at: Date): Promise<number | null | undefined> {
+  const users = ((services as Partial<Services>).identity as { users?: unknown } | undefined)?.users;
+  const fn = method<(tx: Tx, userId: number, at: Date) => Promise<number | null>>(users, "refHistoryIdAtInTx");
+  return fn ? fn(tx, userId, at) : undefined;
+}
+
 export function filesPort(services: Services): FilesPort {
   const fn = method<FilesPort["reassignOrderFiles"]>((services as Partial<Services>).files, "reassignOrderFiles");
   if (!fn) throw unavailable("FILES_UNAVAILABLE");

@@ -77,6 +77,11 @@ export interface OrderRef {
   workflowVersionId: number;
   /** Increment 16: when the order was created (resolves `{customer_ref}` as of that time); optional for test fakes. */
   createdAt?: Date;
+  /**
+   * Increment 16: the owner's customer-ID anchor (orders.owner_ref_history_id) for identity's customerRefForOrder.
+   * NULL = pre-release order (resolve by createdAt); 0 = no history row at the time; N = that history row's id.
+   */
+  ownerRefHistoryId?: number | null;
 }
 
 export type AccessibleOrderIds = { all: true } | { all: false; orderIds: number[]; truncated: boolean };
