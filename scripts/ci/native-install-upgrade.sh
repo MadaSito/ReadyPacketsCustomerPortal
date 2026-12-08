@@ -331,6 +331,7 @@ step 'verifying post-upgrade sign-in, MFA, Maintenance clear, pre-upgrade order 
 python3 - "$origin" "$ca_cert" "$admin_email" "$work/permanent.password" "$work/state.json" <<'PY'
 import http.cookiejar
 import json
+import re
 import ssl
 import sys
 import urllib.error
@@ -434,17 +435,19 @@ loaded_order = trpc_query("orders.admin.get", {"orderId": state["orderPublicId"]
 assert loaded_order["reference"] == state["orderReference"], f"order mismatch: {loaded_order}"
 assert loaded_order["projectName"] == "Pre-Upgrade Order", f"order projectName mismatch: {loaded_order}"
 
-# Newly created customers continue to use RPCUS- plus nine characters 0-9 A-Z.
+# Newly created customers get the increment 16 customer ID: RPCUS- + NAME7 + "-" + RAND8 (22 characters).
+# NAME7 = first 3 of the folded first name + first 4 of the folded last name, padded with X.
+# "Post-Upgrade Customer" is split into first "Post-Upgrade" and last "Customer"; folding drops the
+# hyphen, so NAME7 is "POS" + "CUST". RAND8 is 8 random characters 0-9 A-Z.
+# The pre-upgrade customer above keeps its earlier ID (checked by the customerRef comparison).
 new_customer = trpc_mutate(
     "identity.admin.customers.create",
     {"email": f"customer.after@{origin.removeprefix('https://')}", "name": "Post-Upgrade Customer"},
 )
 new_ref = new_customer["customerRef"]
-assert (
-    new_ref.startswith("RPCUS-")
-    and len(new_ref) == 15
-    and all(ch in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" for ch in new_ref[6:])
-), f"unexpected post-upgrade customer reference: {new_customer}"
+assert re.fullmatch(r"RPCUS-POSCUST-[0-9A-Z]{8}", new_ref) and len(new_ref) == 22, (
+    f"unexpected post-upgrade customer ID: {new_customer}"
+)
 
 # Existing Increment 03 surfaces still respond after migrating.
 backups = trpc_query("backup.admin.list", {"limit": 10})
