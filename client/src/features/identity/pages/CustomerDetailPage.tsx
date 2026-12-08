@@ -1,6 +1,6 @@
 /** /admin/customers/:customerId — customer summary, lifecycle actions, reference history and CUSTOMER_TABS. */
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useLocation, useParams } from "wouter";
 import { CUSTOMER_TABS } from "@/app/registry";
 import { useSession } from "@/lib/session";
@@ -75,7 +75,7 @@ export default function CustomerDetailPage() {
       ? [{ label: "Resend invitation", onSelect: () => void run(() => resend.mutateAsync({ customerId }), "Invitation sent").then((r) => setPreviewLink(r?.previewLink)).catch(() => undefined) }]
       : []),
     { label: "Edit name", onSelect: () => setNameOpen(true) },
-    { label: "Change reference", onSelect: () => setReferenceOpen(true) },
+    { label: "Change customer ID", onSelect: () => setReferenceOpen(true) },
     { label: "Sign out all sessions", onSelect: () => setRevokeOpen(true), disabled: activeSessions === 0 },
     "separator" as const,
     ...(customer.status === "active" || customer.status === "pending_activation"
@@ -107,7 +107,7 @@ export default function CustomerDetailPage() {
                 { label: "Preferred name", value: customer.preferredName ?? "—" },
                 { label: "E-mail address", value: <EmailLink email={customer.email} /> },
                 { label: "E-mail verified", value: customer.emailVerified ? "Yes" : "Not yet" },
-                { label: "Customer reference", value: customer.customerRef ?? "—" },
+                { label: "Customer ID", value: customer.customerRef ? <span className="font-mono [overflow-wrap:anywhere]">{customer.customerRef}</span> : "—" },
                 { label: "Created", value: <DateTime value={customer.createdAt} format="datetime" /> },
                 { label: "Password set", value: customer.hasPassword ? "Yes" : "No" },
                 { label: "Active sessions", value: String(activeSessions) },
@@ -116,17 +116,17 @@ export default function CustomerDetailPage() {
               ]}
             />
           </Card>
-          <Card title="Reference history" flush>
+          <Card title="Customer ID history" flush>
             <DataTable<HistoryRow>
-              caption="Customer reference history"
+              caption="Customer ID history"
               rows={referenceHistory}
               rowKey={(row) => `${row.newReference}-${String(row.changedAt)}`}
               columns={[
-                { key: "newReference", header: "Reference", primary: true, cell: (row) => row.newReference },
-                { key: "previous", header: "Previous", cell: (row) => row.previousReference ?? "—" },
+                { key: "newReference", header: "Customer ID", primary: true, cell: (row) => <span className="font-mono [overflow-wrap:anywhere]">{row.newReference}</span> },
+                { key: "previous", header: "Previous", cell: (row) => (row.previousReference ? <span className="font-mono [overflow-wrap:anywhere]">{row.previousReference}</span> : "—") },
                 { key: "changedAt", header: "Changed", cell: (row) => <DateTime value={row.changedAt} format="date" /> },
               ]}
-              empty={<p className="p-4 text-sm text-muted">No reference changes.</p>}
+              empty={<p className="p-4 text-sm text-muted">No customer ID changes.</p>}
             />
           </Card>
         </div>
@@ -206,25 +206,56 @@ export default function CustomerDetailPage() {
   );
 }
 
-function ReferenceDialog({ open, onOpenChange, customerId, current, version, onChanged }: {
+/** Plain-language hint for the "New customer ID" field (Increment 16 standard format). */
+export const CUSTOMER_ID_FORMAT_HINT =
+  "Standard format: RPCUS, the first 3 letters of the first name and the first 4 of the last name, then 8 random letters or digits, for example RPCUS-JOHSMIT-F8DU0JR2. " +
+  "You can also type your own: 3–32 letters, digits or single hyphens. Order numbers already issued do not change. Orders that already exist keep their current folders in SharePoint or OneDrive. Only new orders get folders named with the new ID.";
+export const GENERATE_CUSTOMER_ID_LABEL = "Generate from name";
+export const GENERATE_CUSTOMER_ID_FAILED = "Couldn't generate a customer ID. Try again, or type one yourself.";
+
+/**
+ * Change a customer's ID (step-up, audited server-side). "Generate from name" asks the server for a candidate in the
+ * standard format built from the customer's stored name; it reserves and changes nothing, and fills the field so the
+ * administrator can still edit it before pressing "Change customer ID". WCAG 2.2: the result is announced through one
+ * persistent polite status region (4.1.3); focus stays on the button (aria-disabled while loading, 2.4.3).
+ */
+export function ReferenceDialog({ open, onOpenChange, customerId, current, version, onChanged }: {
   open: boolean; onOpenChange: (open: boolean) => void; customerId: string; current: string | null; version: number; onChanged: () => void;
 }) {
   const trpc = useTRPC();
   const toast = useToast();
   const stepUp = useStepUp();
   const change = useMutation(trpc.identity.admin.customers.changeReference.mutationOptions());
+  const suggest = useMutation(trpc.identity.admin.customers.suggestReference.mutationOptions());
   const [reference, setReference] = useState("");
   const [reason, setReason] = useState(REFERENCE_REASONS[0]!.value);
   const [error, setError] = useState<string>();
-  const close = () => { setReference(""); setError(undefined); onOpenChange(false); };
+  const [generated, setGenerated] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const requestRef = useRef(0);
+  const close = () => { requestRef.current += 1; setReference(""); setError(undefined); setGenerated(null); onOpenChange(false); };
+  const onGenerate = async () => {
+    if (suggest.isPending) return;
+    const request = ++requestRef.current;
+    setGenerated(null);
+    try {
+      const { reference: next } = await stepUp.run(() => suggest.mutateAsync({ customerId }), { reason: "Creating a customer ID needs verification." });
+      if (request !== requestRef.current) return;
+      setReference(next);
+      setError(undefined);
+      setGenerated({ tone: "ok", text: `New customer ID filled in: ${next}. Check it, then select Change customer ID.` });
+    } catch (err) {
+      if (request !== requestRef.current || err instanceof StepUpCancelledError) return;
+      setGenerated({ tone: "error", text: GENERATE_CUSTOMER_ID_FAILED });
+    }
+  };
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!reference.trim()) return setError("Enter the new reference.");
+    if (!reference.trim()) return setError("Enter the new customer ID.");
     try {
       await stepUp.run(() => change.mutateAsync({ customerId, newReference: reference.trim(), expectedVersion: version, reasonCode: reason }), {
-        reason: "Changing a customer reference needs verification.",
+        reason: "Changing a customer ID needs verification.",
       });
-      toast.show({ tone: "success", title: "Reference changed" });
+      toast.show({ tone: "success", title: "Customer ID changed" });
       onChanged();
       close();
     } catch (err) {
@@ -233,18 +264,29 @@ function ReferenceDialog({ open, onOpenChange, customerId, current, version, onC
     }
   };
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())} title="Change customer reference"
-      description={`Current reference: ${current ?? "none"}. The old reference is retired permanently and can never be reused.`}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())} title="Change customer ID"
+      description={`Current customer ID: ${current ?? "none"}. The old customer ID is retired permanently and can never be reused.`}>
       <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
-        <Field label="New reference" required error={error} hint="3–32 letters, digits or single hyphens.">
-          <Input value={reference} onChange={(e) => setReference(e.target.value.toUpperCase())} autoComplete="off" maxLength={32} />
-        </Field>
+        <div className="flex min-w-0 flex-col gap-2">
+          <Field label="New customer ID" required error={error} hint={CUSTOMER_ID_FORMAT_HINT}>
+            <Input value={reference} onChange={(e) => { setReference(e.target.value.toUpperCase()); setGenerated(null); }} autoComplete="off" maxLength={32}
+              spellCheck={false} className="font-mono" />
+          </Field>
+          <div className="flex min-w-0 flex-col items-start gap-1.5">
+            <Button type="button" variant="secondary" size="sm" loading={suggest.isPending} onClick={() => void onGenerate()}>
+              {GENERATE_CUSTOMER_ID_LABEL}
+            </Button>
+            <p role="status" aria-live="polite" className={generated?.tone === "error" ? "text-sm font-medium break-words text-danger" : "text-sm break-words text-muted"}>
+              {generated?.text ?? ""}
+            </p>
+          </div>
+        </div>
         <Field label="Reason">
           <Select options={REFERENCE_REASONS} value={reason} onChange={(e) => setReason(e.target.value)} />
         </Field>
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <Button variant="secondary" onClick={close}>Cancel</Button>
-          <Button type="submit" loading={change.isPending}>Change reference</Button>
+          <Button type="submit" loading={change.isPending}>Change customer ID</Button>
         </div>
       </form>
     </Dialog>
