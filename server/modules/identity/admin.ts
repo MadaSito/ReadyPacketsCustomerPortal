@@ -16,7 +16,7 @@ import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
 import { liveUserPredicate } from "./live.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
-import { emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
+import { customerRefErasureTokens, emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
 
 export interface CustomerListItem {
   publicId: string;
@@ -494,12 +494,15 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       const [row] = await db.select({ ref: users.customerRef }).from(users).where(eq(users.id, userId)).limit(1);
       return row?.ref ?? null;
     },
-    /** Increment 16 (internal, read-only): true iff `reference` is (or was) reserved for this user. Caller authorizes. */
+    /**
+     * Increment 16 (internal, read-only): true iff `reference` is (or was) reserved for this user, including after a
+     * purge replaced it with its erasure token. Caller authorizes.
+     */
     async isCustomerRefOwnedBy(userId: number, reference: string, opts: { tx?: DbOrTx } = {}): Promise<boolean> {
       const [row] = await (opts.tx ?? deps.db)
         .select({ id: customerRefReservations.id })
         .from(customerRefReservations)
-        .where(and(eq(customerRefReservations.userId, userId), eq(customerRefReservations.reference, reference)))
+        .where(and(eq(customerRefReservations.userId, userId), inArray(customerRefReservations.reference, [reference, ...customerRefErasureTokens(deps.crypto, reference)])))
         .limit(1);
       return row !== undefined;
     },
@@ -634,16 +637,18 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 100);
       // Step-up and both capabilities are re-validated from persisted state before any work (and again per customer).
       await deps.db.transaction((tx) => authorizeInTx(tx, principal, ["customers.read_all", "customers.reference.change"]));
-      // One run at a time per database: a second administrator waits (bounded) for the first batch, then finds those
-      // customers already converted. A wait that times out converts nothing and is not an error.
+      // One run at a time per server process (in-memory single-flight flag, time bounded): a second caller gets
+      // CONFLICT STANDARDISE_BUSY at once. No database lock and no pinned connection. Runs on separate processes stay
+      // safe through the per-customer row lock and the reservation table.
       const after = decodeCursor(input.cursor);
       return withStandardiseLock(() => standardiseBatch(principal, limit, after));
     },
 
     /**
      * Increment 16: a candidate `RPCUS-NAME7-RAND8` from the customer's CURRENT stored first and last name, for
-     * converting an existing customer one at a time. Reserves nothing and changes nothing (no audit row): the admin
-     * submits it through changeReference (step-up, audit, history). A new random part on every call.
+     * converting an existing customer one at a time. Reserves nothing and changes nothing; writes one name-free audit
+     * event (admin.customer.reference_suggested). Needs customers.read_all + customers.reference.change and a fresh
+     * step-up. The admin submits it through changeReference (audit, history). A new random part on every call.
      */
     async suggestReference(principal: SessionPrincipal, publicId: string): Promise<{ reference: string }> {
       // The candidate reveals name letters: the caller must also be allowed to read customers' names.

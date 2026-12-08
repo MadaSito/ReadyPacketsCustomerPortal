@@ -23,7 +23,7 @@ import { createSessionService, type IssuedSession, type SessionListItem, type Se
 import { createSignInSignals, type SignInSignals } from "./signals.js";
 import { createTokenService } from "./tokens.js";
 import { createTransitionService } from "./transitions.js";
-import { createUserRepo, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
+import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
 import { isTrashedUserInTx, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
 import { createIdentityTrash, type IdentityTrash } from "./trash.js";
@@ -93,6 +93,11 @@ export interface IdentityModule extends ModuleLifecycle {
     opts: { tx: Tx; reason: "bootstrap_admin" | "demo_seed" },
   ): Promise<{ userId: number; publicId: string; customerRef: string | null }>;
   isCustomerRefAvailable(reference: string, tx?: DbOrTx): Promise<boolean>;
+  /**
+   * Increment 16, purge only (call in the purge transaction): replaces this user's customer IDs (reservations,
+   * history, users row) with keyed erasure tokens (`erased:…`); the old IDs can never be issued again. Idempotent.
+   */
+  eraseCustomerRefsInTx(tx: Tx, userId: number): Promise<{ reservations: number; history: number; current: number }>;
   /** Break-glass (assurance): active local admins with verified e-mail + password, FOR UPDATE, ascending id. */
   listLocalAdministratorCandidates(tx: Tx, options?: { lock?: boolean }): Promise<number[]>;
   /** Host recovery only (ops; never tRPC/HTTP). See API.md "Break-glass". */
@@ -257,6 +262,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
     hasActiveAdministrator: () => repo.hasActiveAdministrator(),
     provisionLocalAccount: auth.provisionLocalAccount,
     isCustomerRefAvailable: (reference, tx) => repo.isCustomerRefAvailable(reference, tx),
+    eraseCustomerRefsInTx: (tx, userId) => eraseCustomerRefsInTx(deps.crypto, tx, userId, deps.clock.now()),
     listLocalAdministratorCandidates: breakGlass.listLocalAdministratorCandidates,
     recoverLocalAdministratorPassword: breakGlass.recoverLocalAdministratorPassword,
     sessions: {

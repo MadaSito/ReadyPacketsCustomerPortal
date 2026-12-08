@@ -17,7 +17,8 @@ import { newRequestContext } from "../../core/requestContext.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { PASSWORD_RESET_JOB } from "./auth.js";
 import { identityRouter } from "./router.js";
-import { deriveNameParts } from "./normalize.js";
+import { CUSTOMER_REF_PATTERN, deriveNameParts } from "./normalize.js";
+import { customerRefErasureToken } from "./users.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
 import { createPasswordHasher } from "./password/hasher.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, users, userSessions } from "./schema.js";
@@ -874,6 +875,48 @@ describe("identity module (MySQL)", () => {
       const viaRouter = await caller(principal).admin.customers.suggestReference({ customerId: customer.publicId });
       expect(viaRouter.reference).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
       expect(JSON.stringify(h.audit.events)).not.toMatch(/Synthetic|Person/i);
+    });
+
+    it("increment 16 erasure: a purged customer's IDs become keyed tokens and can never be issued again", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const u = await makeUser();
+      const first = (await userRow(u.id)).customerRef!;
+      const second = `ERA${Date.now().toString(36).toUpperCase()}`;
+      await identity.admin.changeReference(principal, u.publicId, second, (await userRow(u.id)).version, "CORRECTION");
+
+      // Token shape: stable, distinct per ID, case-insensitive input, fits varchar(32), never a customer ID.
+      const t1 = customerRefErasureToken(h.deps.crypto, first);
+      expect(customerRefErasureToken(h.deps.crypto, first)).toBe(t1);
+      expect(customerRefErasureToken(h.deps.crypto, first.toLowerCase())).toBe(t1);
+      expect(customerRefErasureToken(h.deps.crypto, second)).not.toBe(t1);
+      expect(t1).toMatch(/^erased:[a-z2-7]{25}$/);
+      expect(t1).toHaveLength(32);
+      expect(CUSTOMER_REF_PATTERN.test(t1)).toBe(false);
+      expect(CUSTOMER_REF_PATTERN.test(t1.toUpperCase())).toBe(false);
+
+      const counts = await db.db.transaction((tx) => identity.eraseCustomerRefsInTx(tx, u.id));
+      expect(counts).toEqual({ reservations: 2, history: 1, current: 1 }); // sign-up writes no history row; the change wrote one
+      expect(await db.db.transaction((tx) => identity.eraseCustomerRefsInTx(tx, u.id))).toEqual({ reservations: 0, history: 0, current: 0 }); // idempotent
+
+      // No plaintext ID remains for that user.
+      const reservations = await db.db.select().from(customerRefReservations).where(eq(customerRefReservations.userId, u.id));
+      const history = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+      const stored = JSON.stringify({ reservations, history, current: (await userRow(u.id)).customerRef });
+      expect(stored).not.toContain(first);
+      expect(stored).not.toContain(second);
+      expect(reservations.every((r) => r.retiredAt !== null && r.reference.startsWith("erased:"))).toBe(true);
+      expect(history.every((r) => r.newReference.startsWith("erased:") && (r.previousReference === null || r.previousReference.startsWith("erased:")))).toBe(true);
+
+      // The old IDs can't be reserved again: probe, typed changeReference, ownership still recognised.
+      expect(await identity.isCustomerRefAvailable(first)).toBe(false);
+      expect(await identity.isCustomerRefAvailable(second)).toBe(false);
+      const other = await makeUser();
+      await expect(identity.admin.changeReference(principal, other.publicId, second, (await userRow(other.id)).version, "CORRECTION")).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
+      expect((await db.db.select().from(customerRefReservations).where(eq(customerRefReservations.userId, other.id))).some((r) => r.reference === second)).toBe(false);
+      expect(await identity.admin.isCustomerRefOwnedBy(u.id, second)).toBe(true);
+      expect(await identity.admin.isCustomerRefOwnedBy(other.id, second)).toBe(false);
+      expect(JSON.stringify(h.audit.events)).not.toContain("erased:");
     });
 
     describe("increment 16: standardiseReferences (convert all customers)", () => {
