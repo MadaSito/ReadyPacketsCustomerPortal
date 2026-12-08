@@ -187,11 +187,13 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
   async function authorizeInTx(
     tx: Tx,
     principal: SessionPrincipal,
-    capability: Capability,
+    /** One capability, or several that must ALL be granted (checked under the same single sorted lock). */
+    capability: Capability | readonly Capability[],
     targetPublicId?: string,
     /** Increment 16: `includeTrashed` also finds a target in the trash (restorable); tombstones never. */
     opts: { includeTrashed?: boolean } = {},
   ): Promise<UserRow | null> {
+    const capabilities: readonly Capability[] = typeof capability === "string" ? [capability] : capability;
     let targetId: number | null = null;
     if (targetPublicId !== undefined) {
       const visible = opts.includeTrashed ? isNull(users.purgedAt) : liveUserPredicate();
@@ -207,9 +209,9 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     const reason =
       current.pendingSteps.length > 0
         ? "ACCOUNT_STEPS_PENDING"
-        : !roleHasCapability(current.role, capability)
+        : !capabilities.every((c) => roleHasCapability(current.role, c))
           ? "CAPABILITY_NOT_GRANTED"
-          : STEP_UP_CAPABILITIES.has(capability) && !(stepUpAge >= 0 && stepUpAge <= STEP_UP_MAX_AGE_MS)
+          : capabilities.some((c) => STEP_UP_CAPABILITIES.has(c)) && !(stepUpAge >= 0 && stepUpAge <= STEP_UP_MAX_AGE_MS)
             ? "STEP_UP_REQUIRED"
             : null;
     if (reason) {
@@ -232,20 +234,23 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
   }
 
   /**
-   * Increment 16: one bulk run at a time per database (MySQL named lock on a dedicated connection, not waited for,
-   * always released). A second caller gets CONFLICT STANDARDISE_BUSY. Correctness never depends on it (every row is
-   * re-checked under its row lock); it bounds work.
+   * Increment 16: a cheap single-flight guard (one bulk run at a time in this process, bounded to 5 minutes so a stuck
+   * call cannot block the button forever). It is NOT a correctness mechanism and holds no database connection:
+   * every customer is re-checked under its own row lock, so overlapping runs (other processes) are still safe.
    */
+  let standardiseRunningSince: number | null = null;
   async function withStandardiseLock<T>(work: () => Promise<T>): Promise<T> {
-    return deps.db.transaction(async (lockTx) => {
-      const [rows] = (await lockTx.execute(sql`SELECT GET_LOCK(CONCAT('rp.identity.ref_standardise.', DATABASE()), 0) AS got`)) as unknown as [{ got: number | null }[]];
-      if (Number(rows[0]?.got) !== 1) throw conflict("STANDARDISE_BUSY", "A conversion is already running. Try again in a moment.");
-      try {
-        return await work();
-      } finally {
-        await lockTx.execute(sql`SELECT RELEASE_LOCK(CONCAT('rp.identity.ref_standardise.', DATABASE()))`);
-      }
-    });
+    const now = deps.clock.now().getTime();
+    if (standardiseRunningSince !== null && now - standardiseRunningSince < 5 * 60_000) {
+      throw conflict("STANDARDISE_BUSY", "A conversion is already running. Try again in a moment.");
+    }
+    const mine = now;
+    standardiseRunningSince = mine;
+    try {
+      return await work();
+    } finally {
+      if (standardiseRunningSince === mine) standardiseRunningSince = null;
+    }
   }
 
   /**
@@ -268,7 +273,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         try {
           const done = await deps.db.transaction(async (tx) => {
             // Same canonical lock order as changeReference: actor and target rows in one FOR UPDATE, ordered by id.
-            const row = await authorizeInTx(tx, principal, "customers.reference.change", publicId, { includeTrashed: true }).catch((error: unknown) => {
+            const row = await authorizeInTx(tx, principal, ["customers.read_all", "customers.reference.change"], publicId, { includeTrashed: true }).catch((error: unknown) => {
               if (error instanceof DomainError && error.reasonCode === "USER_NOT_FOUND") return null; // purged meanwhile
               throw error;
             });
@@ -324,7 +329,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     return { customerRef: newReference, version: row.version + 1 };
   }
 
-  async function loadTarget(tx: Tx, principal: SessionPrincipal, capability: Capability, publicId: string, roles: readonly UserRole[]): Promise<UserRow> {
+  async function loadTarget(tx: Tx, principal: SessionPrincipal, capability: Capability | readonly Capability[], publicId: string, roles: readonly UserRole[]): Promise<UserRow> {
     const row = await authorizeInTx(tx, principal, capability, publicId);
     if (!row || !roles.includes(row.role)) throw notFound("USER_NOT_FOUND");
     return row;
@@ -628,10 +633,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       await require(principal, "customers.reference.change", "identity.admin.customers.standardiseReferences.run");
       const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 100);
       // Step-up and both capabilities are re-validated from persisted state before any work (and again per customer).
-      await deps.db.transaction(async (tx) => {
-        await authorizeInTx(tx, principal, "customers.read_all");
-        await authorizeInTx(tx, principal, "customers.reference.change");
-      });
+      await deps.db.transaction((tx) => authorizeInTx(tx, principal, ["customers.read_all", "customers.reference.change"]));
       // One run at a time per database: a second administrator waits (bounded) for the first batch, then finds those
       // customers already converted. A wait that times out converts nothing and is not an error.
       const after = decodeCursor(input.cursor);
@@ -648,8 +650,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       await require(principal, "customers.read_all", "identity.admin.customers.suggestReference");
       await require(principal, "customers.reference.change", "identity.admin.customers.suggestReference");
       return deps.db.transaction(async (tx) => {
-        await authorizeInTx(tx, principal, "customers.read_all");
-        const row = await loadTarget(tx, principal, "customers.reference.change", publicId, ["customer"]);
+        // Both capabilities under the ONE canonical sorted actor+target lock (no separate actor-only lock first).
+        const row = await loadTarget(tx, principal, ["customers.read_all", "customers.reference.change"], publicId, ["customer"]);
         const names = namePartsOf(deps.crypto, row);
         for (let attempt = 0; attempt < 6; attempt += 1) {
           const reference = generateCustomerRef(names);

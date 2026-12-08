@@ -49,8 +49,8 @@ describe("identity module (MySQL)", () => {
   /** Users the fake break-glass policy refuses to let lose access (assurance owns the real rules). */
   const breakGlassBlocked = new Set<number>();
 
-  function build(config: Partial<AppConfig> = {}) {
-    h = createTestDeps({ db: db.db, config });
+  function build(config: Partial<AppConfig> = {}, dbOverride?: TestDb["db"]) {
+    h = createTestDeps({ db: dbOverride ?? db.db, config });
     assurance = new Map();
     h.services.assurance = {
       getAssuranceState: async (userId: number) => {
@@ -819,6 +819,21 @@ describe("identity module (MySQL)", () => {
       expect(JSON.stringify(h.audit.events)).not.toMatch(/Synthetic|Person|Zeus|Greene/i);
     });
 
+    it("increment 16: suggestReference and changeReference by the same administrator on an older customer do not deadlock", async () => {
+      const target = await makeUser(); // lower id than the admin below
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const runs = await Promise.allSettled(
+        Array.from({ length: 6 }, (_, i) =>
+          i % 2 === 0
+            ? identity.admin.suggestReference(principal, target.publicId)
+            : (async () => identity.admin.changeReference(principal, target.publicId, `LOCK${i}${Date.now().toString(36).toUpperCase()}`, (await userRow(target.id)).version, "CORRECTION"))(),
+        ),
+      );
+      for (const r of runs) if (r.status === "rejected") expect((r.reason as DomainError).reasonCode).toBe("STALE_VERSION");
+      expect(runs.filter((r, i) => i % 2 === 0 && r.status === "fulfilled")).toHaveLength(3);
+    });
+
     it("increment 16: an exact retired customer ID still finds the customer in the customers search", async () => {
       const admin = await makeUser({ role: "admin" });
       const customer = await makeUser();
@@ -1013,6 +1028,55 @@ describe("identity module (MySQL)", () => {
         await drain(principal);
         for (const u of targets) expect((await userRow(u.id)).customerRef).toMatch(/^RPCUS-SYNPERS-/);
       });
+
+      it("overlapping runs from two server processes (no shared guard) never double-convert or fail", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const admin2 = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        const p2 = (await session(admin2.email, { stepUp: true })).principal;
+        await drain(principal);
+        const targets: Array<{ id: number; publicId: string }> = [];
+        for (let i = 0; i < 8; i += 1) targets.push(await makeUser());
+        for (const u of targets) await setLegacy(principal, u.id, u.publicId);
+        // A second process: its own harness, module and in-memory guard, same database.
+        const h2 = createTestDeps({ db: db.db });
+        h2.clock.set(h.clock.now());
+        h2.services.assurance = h.services.assurance;
+        const other = createIdentityModule(h2.deps);
+        h2.services.identity = other;
+        const [a, b] = await Promise.all([
+          identity.admin.standardiseReferencesRun(principal, { limit: 50 }),
+          other.admin.standardiseReferencesRun(p2, { limit: 50 }),
+        ]);
+        expect(a.failed + b.failed).toBe(0);
+        expect(a.converted + b.converted).toBe(8);
+        for (const u of targets) {
+          const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+          expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toHaveLength(1);
+        }
+      });
+
+      it("runs the whole conversion (and suggest/preview) with a database pool of ONE connection", async () => {
+        const { default: mysql } = await import("mysql2/promise");
+        const { drizzle } = await import("drizzle-orm/mysql2");
+        const pool1 = mysql.createPool({ uri: db.url, connectionLimit: 1, timezone: "Z", supportBigNumbers: true, charset: "utf8mb4" });
+        try {
+          build({}, drizzle(pool1, { mode: "default" }) as unknown as TestDb["db"]);
+          const admin = await makeUser({ role: "admin" });
+          const { principal } = await session(admin.email, { stepUp: true });
+          const u = await makeUser();
+          await setLegacy(principal, u.id, u.publicId);
+          const timed = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pool starvation")), 15_000))]);
+          await timed(identity.admin.standardiseReferencesPreview(principal));
+          await timed(identity.admin.suggestReference(principal, u.publicId));
+          const out = await timed(drain(principal));
+          expect(out.failed).toBe(0);
+          expect((await userRow(u.id)).customerRef).toMatch(/^RPCUS-SYNPERS-/);
+        } finally {
+          await pool1.end();
+          build();
+        }
+      }, 60_000);
 
       it("customerRefAt and isCustomerRefOwnedBy follow the history", async () => {
         const admin = await makeUser({ role: "admin" });
