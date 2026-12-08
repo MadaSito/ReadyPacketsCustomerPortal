@@ -115,8 +115,12 @@ Contract: `docs/engineering/INCREMENT_03_CONTRACT.md`; decisions: ADRs 0024–00
   same page). **SharePoint order sync** is at `/admin/sharepoint-sync`.
 - **Off-site backups**: verified `.rpbk` archives are copied to the connections assigned to `backups`; the
   3-2-1 card counts real verified copies only. The backup key never leaves the host.
-- **Customer reference**: `RPCUS-` + nine characters (0-9, A-Z) from the OS random source
-  (`generateCustomerRef()` in `server/modules/identity/users.ts`).
+- **Customer ID** (from increment 16): `RPCUS-` + first 3 characters of the first name + first 4 of the
+  last name (folded as for order numbers, padded with `X`) + `-` + 8 characters (0-9, A-Z) from the OS random
+  source, for example `RPCUS-JOHSMIT-F8DU0JR2` (`generateCustomerRef()` in `server/modules/identity/users.ts`).
+  Frozen once assigned; existing customers keep their earlier `RPCUS-` + nine or `RP-` + seven IDs. An
+  administrator can convert one customer with `identity.admin.customers.suggestReference` and the existing
+  change of customer ID. Typed and imported IDs stay free-form. The ID contains name fragments: personal data.
 - **Capabilities added**: `mail.manage`, `mail.content.read`, `automations.read`, `automations.manage`,
   `storage.manage`, `identity.sso.manage`.
 - **Client API facades**: features that type their own API facade must add it to

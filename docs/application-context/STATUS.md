@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-05 (increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-08 (increment 16, customer ID built from the name, in progress on `feat/increment-16-customer-id-format`; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,24 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 16: customer ID built from the name
+
+Owner's message 50 of 2026-12-08 ([session log](../session-logs/2026-12-08-session-01.md)). No migration ([UPGRADE](../operations/UPGRADE.md#increment-16-no-migration)). Work is on `feat/increment-16-customer-id-format`.
+
+<!-- DRAFT by platform_engineer. PENDING-OWNER: identity_engineer and ui_foundation_engineer (commits, labels, tests). Verification is recorded by the lead. -->
+
+| Item | What | Owner | State |
+| --- | --- | --- | --- |
+| C1 | New customers get `RPCUS-` + 3 + 4 name characters + `-` + 8 random characters (for example `RPCUS-JOHSMIT-F8DU0JR2`); frozen once assigned | identity_engineer | in progress |
+| C2 | `identity.admin.customers.suggestReference`: candidate ID from the current name, nothing reserved or changed; saved through the existing change of customer ID | identity_engineer | in progress |
+| C3 | Console: generate from name in the change of customer ID; wording says "customer ID" | ui_foundation_engineer | in progress |
+| C4 | CI native upgrade check expects `RPCUS-POSCUST-` + 8 for "Post-Upgrade Customer" | platform_engineer | landed (`310d136`); not yet run in CI |
+| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, PRODUCTION_WEBHOOKS, UPGRADE, guides, go-live `CID` rows, session log | platform_engineer | drafting |
+
+Existing customers keep their IDs; their order numbers and storage folders do not change. The ID now contains part of the customer's name and is treated as personal data.
+
+Verification: recorded by the lead.
 
 ## Increment 15: order files visible through the flow
 

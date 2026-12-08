@@ -196,6 +196,18 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 16: no migration
+
+<!-- DRAFT by platform_engineer. No migration per the lead's contract (customer ID columns hold 32 characters; the existing check accepts the new shape). PENDING-OWNER: identity_engineer to confirm on the final commit. -->
+
+Increment 16 builds new customer IDs from the customer's name. It has **no database migration**: the customer ID columns already hold 32 characters, and the new 22-character IDs fit the existing check. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
+
+- **No manual step.** Upgrade as for increment 15: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. There is nothing to configure.
+- **What changes on upgrade.** Customers created after the upgrade get IDs such as `RPCUS-JOHSMIT-F8DU0JR2`. Existing customers keep their IDs; nothing is renumbered. Their order numbers and their SharePoint or OneDrive folders stay as they are.
+- **Converting a customer** is optional and done one customer at a time by an administrator; see [Customers](../guides/ADMIN_GUIDE.md#customers).
+- **After the upgrade:** run the `CID` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#customer-ids).
+- **Rollback.** There is no migration to undo. IDs already given in the new format are kept; the earlier version's check for customer IDs (3 to 32 characters) accepts them, and it again gives new customers `RPCUS-` plus nine random characters.
+
 ## Increment 15: no migration
 
 Increment 15 makes order files visible through the whole order flow. It has **no database migration**: SharePoint routing uses the phase and status already stored with each file at upload, and the existing copy tables. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
