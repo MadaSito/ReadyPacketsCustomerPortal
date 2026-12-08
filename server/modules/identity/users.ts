@@ -173,7 +173,7 @@ export function createUserRepo(deps: ModuleDeps) {
       const [reserved] = await db(tx)
         .select({ id: customerRefReservations.id })
         .from(customerRefReservations)
-        .where(inArray(customerRefReservations.reference, [reference, ...customerRefErasureTokens(deps.crypto, reference)]))
+        .where(inArray(customerRefReservations.reference, [reference, customerRefErasureToken(deps.crypto, reference)]))
         .limit(1);
       if (reserved) return false;
       const [current] = await db(tx).select({ id: users.id }).from(users).where(eq(users.customerRef, reference)).limit(1);
@@ -193,7 +193,7 @@ export function createUserRepo(deps: ModuleDeps) {
       const [erased] = await tx
         .select({ id: customerRefReservations.id })
         .from(customerRefReservations)
-        .where(inArray(customerRefReservations.reference, customerRefErasureTokens(deps.crypto, reference)))
+        .where(eq(customerRefReservations.reference, customerRefErasureToken(deps.crypto, reference)))
         .limit(1)
         .for("share");
       if (erased) {
@@ -215,10 +215,12 @@ export type UserRepo = ReturnType<typeof createUserRepo>;
 /**
  * Erasure tokens (increment 16, purge). A customer ID contains letters from the name, so a purged customer's ID must
  * not stay in plaintext, yet it must never be issued again. The purge replaces every stored copy with
- * `erased:` + 25 lowercase base32 characters (125 bits) of HMAC-SHA-256 under the blind-index key, purpose
- * `identity.customer_ref.erased` (domain separated from every other blind index). Keyed and one-way: without the
- * key a token cannot be tested against guesses. 32 characters, fits varchar(32). The `:` and lower case can never
- * match CUSTOMER_REF_PATTERN or an upper-cased typed ID, so a token is never mistaken for a customer ID.
+ * `erased:` + 25 lowercase base32 characters (125 bits) of the installation pseudonym HMAC, purpose
+ * `identity.customer_ref.erased` (domain separated). The pseudonym root lives for the lifetime of the installation
+ * and is independent of data-key and blind-index rotations (as protection/signInBans.ts), so a token keeps matching
+ * after any index-key rotation; tokens cannot be re-keyed from stored data. Keyed and one-way: without the key a
+ * token cannot be tested against guesses. 32 characters, fits varchar(32). The `:` and lower case can never match
+ * CUSTOMER_REF_PATTERN or an upper-cased typed ID, so a token is never mistaken for a customer ID.
  */
 export const CUSTOMER_REF_ERASED_PREFIX = "erased:";
 const CUSTOMER_REF_ERASED_PURPOSE = "identity.customer_ref.erased";
@@ -230,17 +232,10 @@ function erasureTokenFromMac(hex: string): string {
   for (let i = 0; i < 125; i += 5) out += BASE32[parseInt(bits.slice(i, i + 5), 2)]!;
   return out;
 }
-const erasureInput = (reference: string) => reference.trim().toUpperCase();
 
-/** The erasure token written now (current blind-index key). Stable for a given ID and key. */
+/** The erasure token of a customer ID (case-insensitive input). Stable for the lifetime of the installation. */
 export function customerRefErasureToken(crypto: FieldCrypto, reference: string): string {
-  return erasureTokenFromMac(crypto.blindIndex(erasureInput(reference), CUSTOMER_REF_ERASED_PURPOSE));
-}
-/** Every token a probe must match (current and, during a key rotation, previous key). */
-export function customerRefErasureTokens(crypto: FieldCrypto, reference: string): string[] {
-  const rotator = crypto as FieldCrypto & { blindIndexCandidates?: (value: string, purpose: string) => string[] };
-  if (typeof rotator.blindIndexCandidates !== "function") return [customerRefErasureToken(crypto, reference)];
-  return rotator.blindIndexCandidates(erasureInput(reference), CUSTOMER_REF_ERASED_PURPOSE).map(erasureTokenFromMac);
+  return erasureTokenFromMac(crypto.pseudonym(reference.trim().toUpperCase(), CUSTOMER_REF_ERASED_PURPOSE));
 }
 export function isCustomerRefErasureToken(value: string | null | undefined): boolean {
   return typeof value === "string" && value.startsWith(CUSTOMER_REF_ERASED_PREFIX);

@@ -16,7 +16,7 @@ import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
 import { liveUserPredicate } from "./live.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
-import { customerRefErasureTokens, emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
+import { customerRefErasureToken, emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
 
 export interface CustomerListItem {
   publicId: string;
@@ -502,7 +502,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       const [row] = await (opts.tx ?? deps.db)
         .select({ id: customerRefReservations.id })
         .from(customerRefReservations)
-        .where(and(eq(customerRefReservations.userId, userId), inArray(customerRefReservations.reference, [reference, ...customerRefErasureTokens(deps.crypto, reference)])))
+        .where(and(eq(customerRefReservations.userId, userId), inArray(customerRefReservations.reference, [reference, customerRefErasureToken(deps.crypto, reference)])))
         .limit(1);
       return row !== undefined;
     },

@@ -917,6 +917,23 @@ describe("identity module (MySQL)", () => {
       expect(await identity.admin.isCustomerRefOwnedBy(u.id, second)).toBe(true);
       expect(await identity.admin.isCustomerRefOwnedBy(other.id, second)).toBe(false);
       expect(JSON.stringify(h.audit.events)).not.toContain("erased:");
+
+      // Rotate the blind-index key and then remove the old one: the erased ID is still refused (token is lifetime-stable).
+      const { createFieldCrypto } = await import("../../security/fieldCrypto.js");
+      const { randomBytes } = await import("node:crypto");
+      const newIndex = randomBytes(32).toString("base64");
+      for (const rotated of [createFieldCrypto({ ...h.deps.config, indexKey: newIndex, previousIndexKey: h.deps.config.indexKey }), createFieldCrypto({ ...h.deps.config, indexKey: newIndex })]) {
+        expect(customerRefErasureToken(rotated, second)).toBe(customerRefErasureToken(h.deps.crypto, second));
+        const h2 = createTestDeps({ db: db.db });
+        h2.services.assurance = h.services.assurance;
+        const after = createIdentityModule({ ...h2.deps, crypto: rotated });
+        expect(await after.isCustomerRefAvailable(first)).toBe(false);
+        expect(await after.isCustomerRefAvailable(second)).toBe(false);
+        expect(await after.admin.isCustomerRefOwnedBy(u.id, second)).toBe(true);
+        h2.services.identity = after;
+        h2.clock.set(h.clock.now());
+        await expect(after.admin.changeReference(principal, other.publicId, second, (await userRow(other.id)).version, "CORRECTION")).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
+      }
     });
 
     describe("increment 16: standardiseReferences (convert all customers)", () => {
