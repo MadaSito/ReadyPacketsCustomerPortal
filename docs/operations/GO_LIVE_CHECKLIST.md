@@ -74,7 +74,7 @@ Run these 15 checks, marking the results in the main worksheet below. For Stripe
 
 ## Customer IDs
 
-<!-- DRAFT by platform_engineer (increment 16). Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from df0cfa4, e5521b0 and cb38491; Trash "Deleted account" from 46792a9. -->
+<!-- DRAFT by platform_engineer (increment 16). Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from d3c587f and d9180f8 (earlier df0cfa4, e5521b0) and cb38491; Trash "Deleted account" from 46792a9. -->
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |

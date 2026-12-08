@@ -395,6 +395,7 @@ Owner's messages 50 and 51 of 2026-12-08 ([session log](../session-logs/2026-12-
 | C3 | Console: generate from name in the change of customer ID; wording says "customer ID" | ui_foundation_engineer | in progress |
 | C4 | CI native upgrade check expects `RPCUS-POSCUST-` + 8 for "Post-Upgrade Customer" | platform_engineer | landed (`310d136`); not yet run in CI |
 | C5 | Convert all customers to the standard ID format (`standardiseReferences.preview` and `.run`, batches, step-up, `CONVERT`; owner's message 51) | identity_engineer, ui_foundation_engineer | in progress |
+| C6 | Each order records its customer ID (`orders.owner_ref_history_id`, migration 0014) and storage/files resolve through it; erased or unconfirmed → no folder path, copies refused | orders_engineer, identity_engineer, integrations_engineer | landed (`d3c587f`, `a790b7e`, `31a7a28`, `d9180f8`; earlier `df0cfa4`, `e5521b0`); `d9180f8` not yet reviewed |
 | Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, PRODUCTION_WEBHOOKS, UPGRADE, guides, go-live `CID` rows, session log | platform_engineer | drafting |
 
 Existing customers keep their IDs; their order numbers and storage folders do not change. The ID now contains part of the customer's name and is treated as personal data.
