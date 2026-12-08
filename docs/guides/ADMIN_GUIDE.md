@@ -692,7 +692,7 @@ Branding is **on after the upgrade**, with the brand defaults. You only need thi
 
 ### Preview and test
 
-- **Live preview.** Shows your unsaved changes with example content for the synthetic customer Zeus Greene (`RPCUS-A1B2CJJG5`, project `Ice Queen`).
+- **Live preview.** Shows your unsaved changes with example content for the synthetic customer Zeus Greene (`RPCUS-ZEUGREE-A1B2C3D4`, project `Ice Queen`).
   - **Sample message**: **Notice**, **Action button** or **Long update**.
   - **Preview width**: **Desktop (640 px)** or **Phone (360 px)**. On screens narrower than 768 px it starts at the phone width.
   - **Dark background framing** shows the message against a dark backdrop.
@@ -1713,7 +1713,7 @@ For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The
 - **Old IDs are never reused.** A retired ID stays in the customer's **Customer ID history** and still finds the customer in search. After a permanent deletion, the portal keeps only a one-way token in place of the customer's IDs, so those IDs can never be issued again either.
 - **Kept after a deletion or an ID change.** Issued invoices and receipts keep the customer ID they were issued with, even after the customer is permanently deleted, like the rest of those retained records. SharePoint and OneDrive folder names already created are not changed by a deletion or an ID change.
 - **The pseudonym key must never be rotated.** It is what recognises the deleted customers' IDs; see the [key runbook](../../scripts/ops/keys/RUNBOOK.md).
-- **Logs hide the name part.** Application logs show a standard customer ID as `RPCUS-[name]-` followed by its last 8 characters, for example `RPCUS-[name]-F8DU0JR2`, so you can still match entries for one customer. Old-format IDs such as `RPCUS-A1B2CJJG5` and order numbers are not changed. In the audit log, a free-text detail that contains a standard customer ID is left out of the event.
+- **Logs hide the name part.** Application logs show a standard customer ID as `RPCUS-[name]-` followed by its last 8 characters, for example `RPCUS-[name]-F8DU0JR2`, so you can still match entries for one customer. Old-format IDs such as `RPCUS-A1B2CJJG5` and order numbers are not changed. If the last 8 characters run into what looks like a card number, the card part is hidden too (`RPCUS-[name]-[redacted:card]`); e-mail addresses and long tokens are hidden first, as before. In the audit log, a free-text detail that contains a standard customer ID is left out of the event.
 - **Don't type customer IDs into alert text.** If the title or text of an operational dashboard alert contains a standard customer ID, the alert is refused. This includes text you type into the **Operations: Create operational dashboard alert** automation action. Leave the customer ID out of alert titles and text.
 
 #### Give one customer a standard ID
@@ -1742,6 +1742,41 @@ What is converted and what is not:
 - **Recorded:** each change is in the customer's **Customer ID history** and in the audit log with the reason `FORMAT_STANDARDISED`, and each run adds one summary event with counts only.
 - **Safe to repeat.** Customers already converted are skipped, so a run that was interrupted can simply be started again. If another administrator is already converting, the dialog says "A conversion is already running. Wait for it to finish, then check the list."
 - **Nothing converts at upgrade.** Customers change only when an administrator uses this button or **Change customer ID**.
+
+#### What changes when a customer ID changes
+
+This applies to **Change customer ID** and to **Convert all customers at once**. Nothing is moved or renamed outside the portal.
+
+- **Existing orders keep the old ID for their files.** An order keeps using the customer ID its customer had when the order was created. A new upload, **Copy now**, a retried copy and live files for that order all go to the order's existing SharePoint or OneDrive folder, named with the old ID. Orders created after the change use the new ID.
+- **Order numbers don't change.** Issued order numbers keep the 4 characters they were built from. New orders use the last 4 characters of the new ID.
+- **Issued invoices and receipts keep the old ID.** They show the customer ID they were issued with. Draft invoices, the policy acceptance log and its CSV show the current ID.
+- **SharePoint order list.** The `RpCustomerRef` column shows the current customer ID after that order's next sync.
+- **Production webhooks.** An order whose Phase I (`P101`) message was already sent keeps the ID it was sent with, on the later phase messages and when you resend, redeliver or retry. Orders whose `P101` has not been sent yet send the new ID. Make sure the production system accepts a new customer ID for a customer it already knows. If the sent ID was never this customer's (for example after the order was reassigned), a resend is refused with "Original Phase I (P101) payload bytes no longer match current customer or pipeline metadata; start a new order workflow or restore the original values."
+- **Webhook previews.** Staff see a standard customer ID with the name part hidden, as `RPCUS-•••••••-` and the last 8 characters. Administrators see the full ID; the message that is actually sent is unchanged.
+- **Public API.** In `GET /api/v1/customers`, the `id` field stays the same and `customerRef` shows the current customer ID.
+- **History.** The old ID stays in **Customer ID history**, still finds the customer in search and is never given to anyone else.
+
+#### Where the customer ID leaves the portal
+
+A standard customer ID contains part of the customer's name, so it is personal data wherever it goes. It leaves the portal in:
+
+- SharePoint and OneDrive folder names (`customers/<customer ID>/…`) and the `RpCustomerRef` column of the SharePoint order list;
+- production webhook messages (`customer_id`);
+- the public API (`customerRef` in `/api/v1/customers`);
+- invoices and receipts, including printed or downloaded copies;
+- order numbers, which contain its last 4 characters (random, not from the name).
+
+Mention it in your privacy notice before go-live, and don't paste customer IDs into tickets, chats or alert text when another reference will do.
+
+#### After a permanent deletion
+
+- **Trash.** In **Trash**, the **Customer ID** column of that customer's orders shows "Deleted account".
+- **Folders.** No new folder is ever built for that customer. **Copy now** and live files are no longer offered for their orders. Folders that already exist keep their names.
+- **SharePoint order list.** The `RpCustomerRef` column is left empty on the next sync.
+- **Production webhooks.** Resending, redelivering or retrying a message for that customer's orders is refused, because the account is no longer active.
+- **Public API.** `/api/v1/customers/{id}` returns 404.
+- **Retained records.** Issued invoices and receipts keep the customer ID they were issued with.
+- **Open item.** Purge-run records for an order keep that order's number permanently. This has been the case since increment 08 and is not changed in increment 16.
 - **Sign out sessions**: revokes every session for that customer (step-up).
 - **Credentials** tab: see [Credential administration](#credential-administration).
 

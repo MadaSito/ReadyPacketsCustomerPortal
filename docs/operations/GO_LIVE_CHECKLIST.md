@@ -74,7 +74,7 @@ Run these 15 checks, marking the results in the main worksheet below. For Stripe
 
 ## Customer IDs
 
-<!-- DRAFT by platform_engineer (increment 16). Labels from 9349c52; rules from 7f0c9f9 and e708de4. Storage-folder rows follow when integrations_engineer's commits land. -->
+<!-- DRAFT by platform_engineer (increment 16). Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from df0cfa4, e5521b0 and cb38491; Trash "Deleted account" from 46792a9. -->
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |
@@ -86,6 +86,9 @@ Run these 15 checks, marking the results in the main worksheet below. For Stripe
 | CID-06 | Blocker | Open a synthetic customer with an earlier-format ID → **Change customer ID** → **Generate from name** (verify) → **Change customer ID**. | The new ID has the standard shape built from the current name; **Customer ID changed** appears; **Customer ID history** lists the old ID; the old ID still finds the customer in search. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | CID-07 | Blocker | `/admin/customers` → **Convert all to standard IDs**: check the counts, type `CONVERT`, choose **Convert N customers** and verify. Run it a second time. | The first run ends with **All done**. Customers already in the standard format and erased accounts are unchanged. The audit log shows `admin.customer.reference_changed` with `FORMAT_STANDARDISED` and one `admin.customer.references_standardised` summary. The second run shows **Every customer already uses the standard format**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | CID-08 | Important | As an administrator without the right to change customer IDs, open `/admin/customers`. | **Convert all to standard IDs** is not shown, and the customer page offers no **Change customer ID**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-09 | Blocker | With SharePoint or OneDrive connected, take a synthetic customer with an existing order (for example `RP-000123`) and a folder for it. Change the customer's ID (**Change customer ID** → **Generate from name**, or **Convert all**). Then upload a file to that old order and use **Copy now** on it. | The file lands in the order's existing folder, named with the old customer ID. No folder is renamed or moved, and no new folder with the new ID is created for that order. The order number is unchanged. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-10 | Blocker | After CID-09, place a new order for the same customer and upload a file. | The new order's folder uses the new customer ID, and its order number uses the last 4 characters of the new ID. When the old order is next synced to the SharePoint list, its `RpCustomerRef` column shows the new ID. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-11 | Important | Permanently delete a synthetic customer who has an order in Trash and an issued invoice (Trash → delete permanently). | In **Trash**, the order's **Customer ID** column shows "Deleted account". **Copy now** is no longer offered for their orders, no new folder is created, and existing folders keep their names. The issued invoice still shows the customer ID it was issued with. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
 ## Catalogue and ordering
 
