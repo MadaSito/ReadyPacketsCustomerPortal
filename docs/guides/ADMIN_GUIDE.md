@@ -1708,6 +1708,10 @@ For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The
 
 **Privacy: the customer ID now contains part of the customer's name.** Treat it as personal data whenever you share it, for example in a screenshot, an e-mail or a support ticket.
 
+- **Old IDs are never reused.** A retired ID stays in the customer's **Customer ID history** and still finds the customer in search. After a permanent deletion, the portal keeps only a one-way token in place of the customer's IDs, so those IDs can never be issued again either.
+- **Kept after a deletion or an ID change.** Issued invoices and receipts keep the customer ID they were issued with, even after the customer is permanently deleted, like the rest of those retained records. SharePoint and OneDrive folder names already created are not changed by a deletion or an ID change.
+- **The pseudonym key must never be rotated.** It is what recognises the deleted customers' IDs; see the [key runbook](../../scripts/ops/keys/RUNBOOK.md).
+
 #### Give one customer a standard ID
 
 1. Open the customer's page and choose **Change customer ID**.
@@ -1725,14 +1729,14 @@ On **Customers**, administrators who can change customer IDs see **Convert all t
 2. Read **Before you continue:**. Old customer IDs are retired for good; order numbers already issued, existing orders' SharePoint or OneDrive folders and receipts and invoices already issued keep the old ID; outside systems that receive order updates see the new ID on new orders. It cannot be undone in one step.
 3. Type `CONVERT` in **Type CONVERT to confirm**, then choose **Convert N customers**.
 4. Verify your identity when asked ("Converting customer IDs needs verification."). The customers are converted in batches; the dialog shows "Converted X of Y." Keep the window open. **Stop after this batch** stops safely.
-5. At the end the dialog says **All done** with "N customers now use the standard customer ID format." If it stopped early or some customers could not be converted, choose **Continue** to carry on; you can also change those customers one at a time from their pages.
+5. At the end the dialog says **All done**, for example "12 customers now have a new customer ID." If some customers still have an old-format ID, it says **Finished, with some problems**; you can try again, or change them one at a time from each customer's page. If you stopped it (**Stopped**), if verification was cancelled (**Verification was cancelled**) or if it stopped by itself (**The conversion stopped early**), choose **Continue** to convert the rest.
 
 What is converted and what is not:
 
 - **Converted:** every customer whose ID is not yet in the standard format, built from the current first and last name. This includes suspended, deactivated and invited customers, and customers in Trash that can still be restored.
 - **Not converted:** customers who already have a standard ID (even if their name has changed since), and accounts whose name was erased by a permanent deletion or by retention.
 - **Recorded:** each change is in the customer's **Customer ID history** and in the audit log with the reason `FORMAT_STANDARDISED`, and each run adds one summary event with counts only.
-- **Safe to repeat.** If two administrators press it at once, or a run is interrupted, run it again: customers already converted are skipped.
+- **Safe to repeat.** Customers already converted are skipped, so a run that was interrupted can simply be started again. If another administrator is already converting, the dialog says "A conversion is already running. Wait for it to finish, then check the list."
 - **Nothing converts at upgrade.** Customers change only when an administrator uses this button or **Change customer ID**.
 - **Sign out sessions**: revokes every session for that customer (step-up).
 - **Credentials** tab: see [Credential administration](#credential-administration).
