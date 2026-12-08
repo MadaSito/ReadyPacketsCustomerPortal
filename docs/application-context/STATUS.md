@@ -384,7 +384,7 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 16: customer ID built from the name
 
-Owner's message 50 of 2026-12-08 ([session log](../session-logs/2026-12-08-session-01.md)). No migration ([UPGRADE](../operations/UPGRADE.md#increment-16-no-migration)). Work is on `feat/increment-16-customer-id-format`.
+Owner's messages 50 and 51 of 2026-12-08 ([session log](../session-logs/2026-12-08-session-01.md)). No migration ([UPGRADE](../operations/UPGRADE.md#increment-16-no-migration)). Work is on `feat/increment-16-customer-id-format`.
 
 <!-- DRAFT by platform_engineer. PENDING-OWNER: identity_engineer and ui_foundation_engineer (commits, labels, tests). Verification is recorded by the lead. -->
 
@@ -394,6 +394,7 @@ Owner's message 50 of 2026-12-08 ([session log](../session-logs/2026-12-08-sessi
 | C2 | `identity.admin.customers.suggestReference`: candidate ID from the current name, nothing reserved or changed; saved through the existing change of customer ID | identity_engineer | in progress |
 | C3 | Console: generate from name in the change of customer ID; wording says "customer ID" | ui_foundation_engineer | in progress |
 | C4 | CI native upgrade check expects `RPCUS-POSCUST-` + 8 for "Post-Upgrade Customer" | platform_engineer | landed (`310d136`); not yet run in CI |
+| C5 | Convert all customers to the standard ID format (`standardiseReferences.preview` and `.run`, batches, step-up, `CONVERT`; owner's message 51) | identity_engineer, ui_foundation_engineer | in progress |
 | Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, PRODUCTION_WEBHOOKS, UPGRADE, guides, go-live `CID` rows, session log | platform_engineer | drafting |
 
 Existing customers keep their IDs; their order numbers and storage folders do not change. The ID now contains part of the customer's name and is treated as personal data.

@@ -204,7 +204,7 @@ Increment 16 builds new customer IDs from the customer's name. It has **no datab
 
 - **No manual step.** Upgrade as for increment 15: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. There is nothing to configure.
 - **What changes on upgrade.** Customers created after the upgrade get IDs such as `RPCUS-JOHSMIT-F8DU0JR2`. Existing customers keep their IDs; nothing is renumbered. Their order numbers and their SharePoint or OneDrive folders stay as they are.
-- **Converting a customer** is optional and done one customer at a time by an administrator; see [Customers](../guides/ADMIN_GUIDE.md#customers).
+- **Nothing is converted at upgrade.** Existing customers are converted only when an administrator chooses to, either one customer at a time or all at once from the console; see [Customers](../guides/ADMIN_GUIDE.md#customers). Order numbers already issued keep their old customer part.
 - **After the upgrade:** run the `CID` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#customer-ids).
 - **Rollback.** There is no migration to undo. IDs already given in the new format are kept; the earlier version's check for customer IDs (3 to 32 characters) accepts them, and it again gives new customers `RPCUS-` plus nine random characters.
 
