@@ -6,6 +6,7 @@ import type { ModuleDeps } from "../../container.js";
 import type { DbOrTx, FieldCrypto, Tx } from "../../core/types.js";
 import { conflict } from "../../core/errors.js";
 import { randomBytes } from "node:crypto";
+import { CUSTOMER_REF_ALPHABET, CUSTOMER_REF_RANDOM_LENGTH, buildCustomerRef } from "../../../shared/customerRef.js";
 import type { AuthMethod, UserRole } from "../../../shared/domain.js";
 import { deriveNameParts, fullNameOf, greetingNameOf, namePrefixes, normalizeEmail, type NameParts } from "./normalize.js";
 import { customerRefReservations, users, type UserRow, type UserStatus } from "./schema.js";
@@ -199,30 +200,36 @@ export function createUserRepo(deps: ModuleDeps) {
 }
 export type UserRepo = ReturnType<typeof createUserRepo>;
 
-const REF_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-export const CUSTOMER_REF_PREFIX = "RPCUS-";
-const REF_LENGTH = 9;
 /** Largest multiple of 36 that fits in a byte; bytes at or above it are discarded so every character is equally likely. */
 const REF_REJECT_FROM = 252;
 
-/**
- * Generated customer IDs: `RPCUS-` + 9 characters from 0-9 and A-Z (36^9, about 1.0e14 values, ~46.5 bits).
- * Every character comes from the operating system's cryptographic random source with rejection sampling
- * (no modulo bias). Nothing is derived from a counter, a timestamp or the account, so one ID says nothing
- * about the next. Uniqueness is enforced by the reservation table; the caller retries on a collision.
- */
-export function generateCustomerRef(): string {
-  let out = CUSTOMER_REF_PREFIX;
-  let produced = 0;
-  while (produced < REF_LENGTH) {
+export { CUSTOMER_REF_PREFIX, GENERATED_CUSTOMER_REF_PATTERN, customerRefNamePart, foldCustomerRefPart } from "../../../shared/customerRef.js";
+
+/** RAND8: 8 characters 0-9 A-Z from the OS cryptographic random source, rejection sampled (no modulo bias). */
+export function customerRefRandomPart(): string {
+  let out = "";
+  while (out.length < CUSTOMER_REF_RANDOM_LENGTH) {
     for (const byte of randomBytes(16)) {
       if (byte >= REF_REJECT_FROM) continue;
-      out += REF_ALPHABET[byte % 36]!;
-      produced += 1;
-      if (produced === REF_LENGTH) break;
+      out += CUSTOMER_REF_ALPHABET[byte % 36]!;
+      if (out.length === CUSTOMER_REF_RANDOM_LENGTH) break;
     }
   }
   return out;
+}
+
+/**
+ * Increment 16: generated customer IDs are `RPCUS-` + NAME7 + `-` + RAND8 (22 characters), e.g.
+ * `RPCUS-JOHSMIT-F8DU0JR2` for John Smithsonville (see shared/customerRef.ts).
+ * - NAME7 is first 3 + first 4 folded characters of the first and last name, so the ID contains letters from the
+ *   customer's name and is NOT free of personal data. Treat it like a name in logs: callers never log name values,
+ *   and the ID is frozen once assigned (a later rename never changes it).
+ * - RAND8 is 36^8 (about 2.8e12 values, ~41.4 bits) from the OS cryptographic random source with rejection sampling;
+ *   it is not derived from a counter, a timestamp or the account. Uniqueness of the whole ID is enforced by the
+ *   reservation table; the caller retries on a collision.
+ */
+export function generateCustomerRef(parts: { firstName?: string | null; lastName?: string | null }): string {
+  return buildCustomerRef(parts, customerRefRandomPart());
 }
 
 export function isDuplicate(error: unknown): boolean {

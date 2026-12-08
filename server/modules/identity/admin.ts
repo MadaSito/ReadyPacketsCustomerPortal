@@ -3,20 +3,20 @@
  * Every method re-checks the capability server-side (defence in depth behind the router guards) and every
  * mutation is audited inside its transaction (audit failure ⇒ no write).
  */
-import { and, asc, desc, eq, gt, gte, inArray, like, lt, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, like, lt, or, type SQL } from "drizzle-orm";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { roleHasCapability, STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import type { UserRole } from "../../../shared/domain.js";
 import type { AuthInternals, AuthService } from "./auth.js";
-import { namePrefixes, normalizeEmail, normalizeName, type NameInput, type NameParts } from "./normalize.js";
+import { CUSTOMER_REF_PATTERN, namePrefixes, normalizeEmail, normalizeName, type NameInput, type NameParts } from "./normalize.js";
 import type { ApiCaller, ApiListQuery, ApiPage, CustomerDto } from "../publicApi/ports.js";
-import { customerRefHistory, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
+import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
 import { liveUserPredicate } from "./live.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
-import { emailIndexOf, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
+import { emailIndexOf, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
 
 export interface CustomerListItem {
   publicId: string;
@@ -92,13 +92,29 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     };
   }
 
-  /** Search conditions (documented strategy): exact e-mail via blind index; reference prefix; name-token prefix. */
-  function searchCondition(query: string): { where: SQL | undefined; nameFilter?: (name: string) => boolean } {
+  /**
+   * Search conditions (documented strategy): exact e-mail via blind index; reference prefix; name-token prefix.
+   * Increment 16: an exact RETIRED customer ID (e.g. the ID before "convert to the standard format") also finds the
+   * customer, through the indexed, permanent `customer_ref_reservations` row (exact match only, no prefix).
+   * `keep(row)` is the post-filter for name matches that the blind prefix index over-selects.
+   */
+  async function searchCondition(query: string, tx?: DbOrTx): Promise<{ where: SQL | undefined; keep: (row: { id: number; name: () => string; customerRef: string | null }) => boolean }> {
     const q = query.normalize("NFC").trim();
-    if (q.includes("@")) return { where: eq(users.emailIndex, emailIndexOf(deps.crypto, normalizeEmail(q))) };
+    const all = () => true;
+    if (q.includes("@")) return { where: eq(users.emailIndex, emailIndexOf(deps.crypto, normalizeEmail(q))), keep: all };
     const conditions: SQL[] = [];
     const upper = q.toUpperCase();
     if (/^[A-Z0-9-]{1,32}$/.test(upper)) conditions.push(like(users.customerRef, `${escapeLike(upper)}%`));
+    const retired = new Set<number>();
+    if (CUSTOMER_REF_PATTERN.test(upper)) {
+      const rows = await (tx ?? deps.db)
+        .select({ userId: customerRefReservations.userId })
+        .from(customerRefReservations)
+        .where(and(eq(customerRefReservations.reference, upper), isNotNull(customerRefReservations.retiredAt)))
+        .limit(1);
+      for (const row of rows) retired.add(row.userId);
+      if (retired.size > 0) conditions.push(inArray(users.id, [...retired]));
+    }
     const lowered = normalizeName(q).toLowerCase();
     const prefix = namePrefixes(lowered).first;
     let nameFilter: ((name: string) => boolean) | undefined;
@@ -108,8 +124,12 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       const needle = lowered.split(" ")[0] ?? lowered;
       nameFilter = (name) => normalizeName(name).toLowerCase().split(" ").some((token) => token.startsWith(needle));
     }
-    if (conditions.length === 0) return { where: eq(users.id, -1) };
-    return { where: or(...conditions), ...(nameFilter ? { nameFilter } : {}) };
+    if (conditions.length === 0) return { where: eq(users.id, -1), keep: all };
+    const keep = nameFilter
+      ? (row: { id: number; name: () => string; customerRef: string | null }) =>
+          retired.has(row.id) || (row.customerRef ?? "").startsWith(upper) || nameFilter(row.name())
+      : all;
+    return { where: or(...conditions), keep };
   }
 
   async function listUsers(
@@ -121,11 +141,11 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     const conditions: (SQL | undefined)[] = [inArray(users.role, [...roles]), liveUserPredicate()];
     if (input.status) conditions.push(eq(users.status, input.status));
     if (after !== null) conditions.push(lt(users.id, after));
-    let nameFilter: ((name: string) => boolean) | undefined;
+    let keep: (row: { id: number; name: () => string; customerRef: string | null }) => boolean = () => true;
     if (input.query && input.query.trim().length > 0) {
-      const search = searchCondition(input.query);
+      const search = await searchCondition(input.query);
       conditions.push(search.where);
-      nameFilter = search.nameFilter;
+      keep = search.keep;
     }
     const rows = await deps.db
       .select()
@@ -134,10 +154,10 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       .orderBy(desc(users.id))
       .limit(limit + 1);
     const page = rows.slice(0, limit);
-    const upper = input.query?.trim().toUpperCase() ?? "";
     const items = page
-      .map(listItem)
-      .filter((item) => !nameFilter || nameFilter(item.name) || (item.customerRef ?? "").startsWith(upper));
+      .map((row) => ({ row, item: listItem(row) }))
+      .filter(({ row, item }) => keep({ id: row.id, name: () => item.name, customerRef: item.customerRef }))
+      .map(({ item }) => item);
     return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!.id) : null };
   }
 
@@ -273,17 +293,19 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       }
       if (query.updatedSince) conditions.push(gte(users.updatedAt, query.updatedSince));
       if (after !== null) conditions.push(lt(users.id, after));
-      let nameFilter: ((name: string) => boolean) | undefined;
+      let keep: (row: { id: number; name: () => string; customerRef: string | null }) => boolean = () => true;
       const search = query.filter.search?.slice(0, 100);
       if (search && search.trim()) {
-        const found = searchCondition(search);
+        const found = await searchCondition(search);
         conditions.push(found.where);
-        nameFilter = found.nameFilter;
+        keep = found.keep;
       }
       const rows = await deps.db.select().from(users).where(and(...conditions)).orderBy(desc(users.id)).limit(limit + 1);
       const page = rows.slice(0, limit);
-      const upper = search?.trim().toUpperCase() ?? "";
-      const items = page.map(customerDto).filter((item) => !nameFilter || nameFilter(item.displayName) || (item.customerRef ?? "").startsWith(upper));
+      const items = page
+        .map((row) => ({ row, item: customerDto(row) }))
+        .filter(({ row, item }) => keep({ id: row.id, name: () => item.displayName, customerRef: item.customerRef }))
+        .map(({ item }) => item);
       await auditApiRead(caller, "api.customer.listed", items.length);
       return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!.id) : null };
     },
@@ -304,7 +326,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     async findCustomerIds(query: string, opts: { status?: UserStatus; limit?: number; tx?: DbOrTx } = {}): Promise<number[]> {
       const limit = Math.min(Math.max(opts.limit ?? 500, 1), 500);
       if (!query.trim()) return [];
-      const search = searchCondition(query.slice(0, 100));
+      const search = await searchCondition(query.slice(0, 100), opts.tx);
       const conditions: (SQL | undefined)[] = [eq(users.role, "customer"), liveUserPredicate(), search.where, opts.status ? eq(users.status, opts.status) : undefined];
       const rows = await (opts.tx ?? deps.db)
         .select({ id: users.id, publicId: users.publicId, nameEnc: users.nameEnc, customerRef: users.customerRef })
@@ -312,10 +334,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         .where(and(...conditions))
         .orderBy(desc(users.id))
         .limit(limit);
-      const upper = query.trim().toUpperCase();
-      const nameFilter = search.nameFilter;
       return rows
-        .filter((r) => !nameFilter || (r.customerRef ?? "").startsWith(upper) || nameFilter(deps.crypto.decrypt(r.nameEnc, nameAad(r.publicId))))
+        .filter((r) => search.keep({ id: r.id, name: () => deps.crypto.decrypt(r.nameEnc, nameAad(r.publicId)), customerRef: r.customerRef }))
         .map((r) => r.id);
     },
     /** Internal (SSO service): the same in-tx actor guard as every admin mutation. Not on tRPC. */
@@ -425,6 +445,24 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       });
     },
 
+    /**
+     * Increment 16: a candidate `RPCUS-NAME7-RAND8` from the customer's CURRENT stored first and last name, for
+     * converting an existing customer one at a time. Reserves nothing and changes nothing (no audit row): the admin
+     * submits it through changeReference (step-up, audit, history). A new random part on every call.
+     */
+    async suggestReference(principal: SessionPrincipal, publicId: string): Promise<{ reference: string }> {
+      await require(principal, "customers.reference.change", "identity.admin.customers.suggestReference");
+      return deps.db.transaction(async (tx) => {
+        const row = await loadTarget(tx, principal, "customers.reference.change", publicId, ["customer"]);
+        const names = namePartsOf(deps.crypto, row);
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const reference = generateCustomerRef(names);
+          if (await repo.isCustomerRefAvailable(reference, tx)) return { reference };
+        }
+        throw new DomainError("UNAVAILABLE", "REFERENCE_GENERATION_FAILED", "A customer ID could not be generated. Please try again.");
+      });
+    },
+
     async revokeUserSessions(principal: SessionPrincipal, publicId: string) {
       await require(principal, "sessions.revoke_any", "identity.admin.users.revokeSessions");
       return deps.db.transaction(async (tx) => {
@@ -495,7 +533,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         }
         if (row.role === "admin") await deps.services.assurance.assertLocalAdministratorMayLoseAccess(tx, row.id);
         let customerRef = row.customerRef;
-        if (role === "customer" && !customerRef) customerRef = await auth.claimNewRef(tx, row.id);
+        if (role === "customer" && !customerRef) customerRef = await auth.claimNewRef(tx, row.id, namePartsOf(deps.crypto, row));
         await tx.update(users).set({ role, customerRef, version: row.version + 1 }).where(eq(users.id, row.id));
         // A privilege change invalidates every existing session of the target (re-authentication with MFA).
         const revoked = await sessions.revokeAllForUser(row.id, { reason: "role_changed", tx });

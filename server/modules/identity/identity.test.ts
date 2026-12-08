@@ -717,7 +717,7 @@ describe("identity module (MySQL)", () => {
       const admin = await makeUser({ role: "admin" });
       const { principal } = await session(admin.email, { stepUp: true });
       const created = await identity.admin.createCustomer(principal, { email: `cust${Date.now()}@example.test`, nameParts: partsOf("Cara Customer") });
-      expect(created.customerRef).toMatch(/^RPCUS-[0-9A-Z]{9}$/);
+      expect(created.customerRef).toMatch(/^RPCUS-CARCUST-[0-9A-Z]{8}$/); // increment 16: NAME7 from "Cara Customer"
       expect(created.previewLink).toMatch(/^\/activate\?token=/);
       await identity.auth.activateAccount({ token: tokenOf(created.previewLink), password: PW2 });
       await rejects(identity.auth.activateAccount({ token: tokenOf(created.previewLink), password: PW2 }), "LINK_INVALID");
@@ -761,6 +761,102 @@ describe("identity module (MySQL)", () => {
       expect(await identity.isCustomerRefAvailable(before.customerRef!)).toBe(false);
       const detail = await identity.admin.getCustomer(principal, customer.publicId);
       expect(detail.referenceHistory[0]).toMatchObject({ previousReference: before.customerRef, newReference: `NEW-${stamp}` });
+    });
+
+    it("increment 16: generated IDs use the name parts on every creation path; a rename never changes the ID", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const john = await identity.admin.createCustomer(principal, { email: `john${Date.now()}@example.test`, nameParts: { firstName: "John", lastName: "Smithsonville", preferredName: "Johnny" } });
+      expect(john.customerRef).toMatch(/^RPCUS-JOHSMIT-[0-9A-Z]{8}$/);
+      const legacy = await identity.admin.createCustomer(principal, { email: `legacy${Date.now()}@example.test`, name: "Post-Upgrade Customer" } as never);
+      expect(legacy.customerRef).toMatch(/^RPCUS-POSCUST-[0-9A-Z]{8}$/);
+      const typed = await identity.admin.createCustomer(principal, { email: `typed${Date.now()}@example.test`, nameParts: partsOf("Ice Queen"), customerRef: `ACME-${Date.now().toString(36).toUpperCase()}` });
+      expect(typed.customerRef).toMatch(/^ACME-/); // a typed ID keeps the free-form rule
+      // makeUser (legacy single name "Synthetic PersonN") and role change staff → customer both use the name.
+      const plain = await makeUser();
+      expect((await userRow(plain.id)).customerRef).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      const staff = await makeUser({ role: "staff" });
+      expect((await userRow(staff.id)).customerRef).toBeNull();
+      await identity.admin.changeRole(principal, staff.publicId, "customer", (await userRow(staff.id)).version);
+      expect((await userRow(staff.id)).customerRef).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      // Frozen: renaming the customer leaves the ID as it was.
+      const [johnRow] = await db.db.select().from(users).where(eq(users.publicId, john.customerId)).limit(1);
+      await identity.admin.updateCustomerName(principal, john.customerId, { nameParts: partsOf("Zeus Greene"), expectedVersion: johnRow!.version });
+      expect((await userRow(johnRow!.id)).customerRef).toBe(john.customerRef);
+    });
+
+    it("increment 16: suggestReference builds a fresh candidate from the current name, reserves and changes nothing", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const { principal } = await session(admin.email, { stepUp: true });
+      const before = await userRow(customer.id);
+      const reservationsBefore = (await db.db.select().from(customerRefReservations)).length;
+      h.audit.clear();
+      const a = await identity.admin.suggestReference(principal, customer.publicId);
+      const b = await identity.admin.suggestReference(principal, customer.publicId);
+      expect(a.reference).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      expect(b.reference).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      expect(a.reference).not.toBe(b.reference); // new random part each call
+      const after = await userRow(customer.id);
+      expect(after.customerRef).toBe(before.customerRef);
+      expect(after.version).toBe(before.version);
+      expect((await db.db.select().from(customerRefReservations)).length).toBe(reservationsBefore);
+      expect(await identity.isCustomerRefAvailable(a.reference)).toBe(true);
+      // Nothing audited for a suggestion, and nothing anywhere carries a name value.
+      expect(h.audit.events).toEqual([]);
+      expect(JSON.stringify(h.audit.notes)).not.toMatch(/Synthetic|Person/i);
+      // Uses the CURRENT stored name: after a rename the candidate follows the new name.
+      const renamed = await identity.admin.updateCustomerName(principal, customer.publicId, { nameParts: partsOf("Zeus Greene"), expectedVersion: after.version });
+      const fresh = await identity.admin.suggestReference(principal, customer.publicId);
+      expect(fresh.reference).toMatch(/^RPCUS-ZEUGREE-[0-9A-Z]{8}$/);
+      // The admin then submits it through the existing changeReference (step-up, audit, history unchanged).
+      h.audit.clear();
+      const changed = await identity.admin.changeReference(principal, customer.publicId, fresh.reference, renamed.version, "CORRECTION");
+      expect(changed.customerRef).toBe(fresh.reference);
+      expect(h.audit.named("admin.customer.reference_changed")).toHaveLength(1);
+      expect(JSON.stringify(h.audit.events)).not.toMatch(/Synthetic|Person|Zeus|Greene/i);
+    });
+
+    it("increment 16: an exact retired customer ID still finds the customer in the customers search", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const { principal } = await session(admin.email, { stepUp: true });
+      const old = `OLD${Date.now().toString(36).toUpperCase()}`;
+      const v1 = (await identity.admin.changeReference(principal, customer.publicId, old, (await userRow(customer.id)).version, "CORRECTION")).version;
+      const { reference } = await identity.admin.suggestReference(principal, customer.publicId);
+      await identity.admin.changeReference(principal, customer.publicId, reference, v1, "CORRECTION");
+      for (const q of [old, old.toLowerCase(), reference]) {
+        const page = await identity.admin.searchCustomers(principal, { query: q });
+        expect(page.items.map((i) => i.publicId)).toContain(customer.publicId);
+      }
+      // Exact match only: a prefix of the retired ID does not find it.
+      const prefix = await identity.admin.searchCustomers(principal, { query: old.slice(0, -1) });
+      expect(prefix.items.map((i) => i.publicId)).not.toContain(customer.publicId);
+      expect(await identity.findCustomerIds(old)).toContain(customer.id);
+    });
+
+    it("increment 16: suggestReference needs customers.reference.change and step-up, and only targets customers", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const staff = await makeUser({ role: "staff" });
+      const other = await makeUser({ role: "admin" });
+      const s = await session(staff.email, { stepUp: true });
+      await rejects(identity.admin.suggestReference(s.principal, customer.publicId), "CAPABILITY_NOT_GRANTED");
+      const c = await session(customer.email, { stepUp: true });
+      await rejects(identity.admin.suggestReference(c.principal, customer.publicId), "CAPABILITY_NOT_GRANTED");
+      const noStepUp = await session(admin.email);
+      await rejects(identity.admin.suggestReference(noStepUp.principal, customer.publicId), "STEP_UP_REQUIRED");
+      const { principal } = await session(admin.email, { stepUp: true });
+      await rejects(identity.admin.suggestReference(principal, staff.publicId), "USER_NOT_FOUND");
+      await rejects(identity.admin.suggestReference(principal, other.publicId), "USER_NOT_FOUND");
+      // Router: a strict input and the capability middleware.
+      const caller = (p: SessionPrincipal) =>
+        createCallerFactory(identityRouter)({ services: h.services, session: p, request: newRequestContext("test"), transport: { issue() {}, clear() {} } } as never);
+      await expect(caller(s.principal).admin.customers.suggestReference({ customerId: customer.publicId })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(caller(principal).admin.customers.suggestReference({ customerId: customer.publicId, extra: 1 } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      const viaRouter = await caller(principal).admin.customers.suggestReference({ customerId: customer.publicId });
+      expect(viaRouter.reference).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      expect(JSON.stringify(h.audit.events)).not.toMatch(/Synthetic|Person/i);
     });
 
     it("audit failure ⇒ no status change, no session revocation", async () => {

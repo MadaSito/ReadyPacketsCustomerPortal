@@ -360,6 +360,11 @@ export const identityRouter = router({
         .use(requireCapability("customers.manage"))
         .input(statusInput)
         .mutation(({ ctx, input }) => ctx.services.identity.admin.setCustomerStatus(ctx.session, input.customerId, input.status, input.reasonCode)),
+      /** Increment 16: a fresh candidate customer ID from the current name; reserves and changes nothing. */
+      suggestReference: adminProcedure
+        .use(requireCapability("customers.reference.change"))
+        .input(z.strictObject({ customerId: publicId }))
+        .mutation(({ ctx, input }) => ctx.services.identity.admin.suggestReference(ctx.session, input.customerId)),
       changeReference: adminProcedure
         .use(requireCapability("customers.reference.change"))
         .input(z.strictObject({ customerId: publicId, newReference: customerRefSchema, expectedVersion: z.number().int().min(1), reasonCode }))

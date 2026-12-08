@@ -8,7 +8,8 @@ import {
 } from "./normalize.js";
 import { z } from "zod";
 import { checkPassword } from "./password/policy.js";
-import { generateCustomerRef } from "./users.js";
+import { GENERATED_CUSTOMER_REF_PATTERN, customerRefNamePart, foldCustomerRefPart, generateCustomerRef } from "./users.js";
+import { foldReferencePart } from "../orders/references.js";
 import { deriveSteps, type TransitionFacts } from "./transitions.js";
 
 const STRONG = "copper lantern drifts beyond quiet harbor";
@@ -136,29 +137,62 @@ describe("normalization", () => {
     expect(customerRefSchema.parse("rp-abc1234")).toBe("RP-ABC1234");
     for (const bad of ["AB", "-ABC", "ABC-", "AB--CD", "AB CD", "A".repeat(33)]) expect(customerRefSchema.safeParse(bad).success).toBe(false);
   });
-  it("generates customer IDs as RPCUS- plus nine random characters from 0-9 and A-Z", () => {
+  it("increment 16: generates customer IDs as RPCUS- + NAME7 + - + eight random characters from 0-9 and A-Z", () => {
     const seen = new Set<string>();
     const counts = new Map<string, number>();
     const total = 20_000;
+    const zeus = { firstName: "Zeus", lastName: "Greene" };
     for (let i = 0; i < total; i += 1) {
-      const ref = generateCustomerRef();
-      expect(ref).toMatch(/^RPCUS-[0-9A-Z]{9}$/);
+      const ref = generateCustomerRef(zeus);
+      expect(ref).toMatch(/^RPCUS-ZEUGREE-[0-9A-Z]{8}$/);
+      expect(ref).toMatch(GENERATED_CUSTOMER_REF_PATTERN);
+      expect(ref).toHaveLength(22);
       expect(customerRefSchema.parse(ref)).toBe(ref);
       seen.add(ref);
-      for (const ch of ref.slice(6)) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+      for (const ch of ref.slice(14)) counts.set(ch, (counts.get(ch) ?? 0) + 1);
     }
-    // No repeats in a sample this small (a repeat would point at a broken random source).
+    // No repeats in a sample this small (36^8 values; a repeat would point at a broken random source).
     expect(seen.size).toBe(total);
-    // All 36 characters occur, each close to the expected share (5000 per character; wide tolerance).
+    // All 36 characters occur, each close to the expected share (160000 / 36 ≈ 4444 per character; wide tolerance).
     expect(counts.size).toBe(36);
     for (const n of counts.values()) {
-      expect(n).toBeGreaterThan(4300);
-      expect(n).toBeLessThan(5700);
+      expect(n).toBeGreaterThan(3800);
+      expect(n).toBeLessThan(5100);
     }
     // Consecutive IDs are unrelated: never numerically adjacent in base 36.
-    const a = BigInt(parseInt(generateCustomerRef().slice(6), 36));
-    const b = BigInt(parseInt(generateCustomerRef().slice(6), 36));
+    const a = BigInt(parseInt(generateCustomerRef(zeus).slice(14), 36));
+    const b = BigInt(parseInt(generateCustomerRef(zeus).slice(14), 36));
     expect(a === b + 1n || b === a + 1n).toBe(false);
+  });
+  it("increment 16: NAME7 is the first 3 + first 4 folded letters of the first and last name, X padded", () => {
+    const cases: Array<[string | null | undefined, string | null | undefined, string]> = [
+      ["John", "Smithsonville", "JOHSMIT"],
+      ["Zeus", "Greene", "ZEUGREE"],
+      ["Ice", "Queen", "ICEQUEE"],
+      ["José", "Núñez", "JOSNUNE"],
+      ["Li", "Wu", "LIXWUXX"],
+      ["Ann", "O'Neil-Smith", "ANNONEI"],
+      ["Mary Ann", "De La Cruz", "MARDELA"],
+      ["Zeus", "", "ZEUXXXX"],
+      ["Zeus", null, "ZEUXXXX"],
+      ["", "", "XXXXXXX"],
+      [undefined, undefined, "XXXXXXX"],
+      ["李", "王", "XXXXXXX"],
+      ["Ζεύς", "Γκριν", "XXXXXXX"],
+      ["R2", "D2-Unit", "R2XD2UN"],
+      ["Åsa", "Ærø", "ASARXXX"], // Æ has no decomposition and folds to nothing; ø → nothing; only "R" is kept
+      ["ｚｅｕｓ", "ＧＲＥＥＮＥ", "ZEUGREE"],
+    ];
+    for (const [firstName, lastName, expected] of cases) expect(customerRefNamePart({ firstName, lastName })).toBe(expected);
+    expect(generateCustomerRef({ firstName: "John", lastName: "Smithsonville" })).toMatch(/^RPCUS-JOHSMIT-[0-9A-Z]{8}$/);
+    // Legacy single display names are split by deriveNameParts first (first word / last word).
+    expect(customerRefNamePart(deriveNameParts("Post-Upgrade Customer"))).toBe("POSCUST");
+  });
+  it("increment 16: customer ID folding is identical to order-number folding", () => {
+    for (const raw of ["John", "José Núñez", "O'Neil-Smith", "李王", "ｚｅｕｓ", "Ærø", "ß", "ﬁ", "R2-D2", "", "  a b  ", "Ⅻ", "😀x"]) {
+      expect(foldCustomerRefPart(raw)).toBe(foldReferencePart(raw));
+    }
+    expect(foldCustomerRefPart(null)).toBe(foldReferencePart(null));
   });
   it("derives 3-letter name prefixes and coarse device summaries", () => {
     expect(namePrefixes("Ana María López")).toEqual({ first: "ana", last: "lóp" });
