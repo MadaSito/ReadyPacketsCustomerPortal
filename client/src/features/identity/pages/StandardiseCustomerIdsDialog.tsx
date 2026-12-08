@@ -2,7 +2,11 @@
  * Increment 16: "Convert all to standard IDs" — one administrator action that gives every customer whose customer ID is
  * not in the standard format (RPCUS-NAME7-RAND8) a new one built from their current name. The server converts in
  * batches (`standardiseReferences.run`, up to 50 per call, each customer in its own transaction); this dialog calls it
- * until nothing remains, behind a typed CONVERT confirmation and step-up.
+ * with the previous `nextCursor` until the server says `done`, behind a typed CONVERT confirmation and step-up.
+ *
+ * Honest outcomes: a batch can commit and still fail to answer (expired step-up, lost response), so after any error or
+ * cancelled verification the dialog never claims what was or was not changed. It asks the server again (preview) and
+ * reports the actual state; if that also fails it says so and points to the refreshed list.
  *
  * WCAG 2.2: progress and results are text (never colour only, 1.4.1); one persistent polite status region carries the
  * progress (4.1.3); focus moves to the stage summary when the buttons it was on disappear (2.4.3); the dialog cannot be
@@ -10,13 +14,16 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { errorMessage, useTRPC } from "@/lib/trpc";
+import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Button, Callout, Dialog, ErrorState, Field, Input, Skeleton, StepUpCancelledError, useStepUp } from "@/ui";
 
 export const CONVERT_ALL_LABEL = "Convert all to standard IDs";
 export const CONVERT_ALL_TITLE = "Convert all customers to the standard customer ID format";
 export const CONVERT_WORD = "CONVERT";
 const BATCH = 50;
+/** Longest single wait honoured from a rate-limit answer, and how many waits in a row before giving up. */
+const MAX_WAIT_SECONDS = 60;
+const MAX_WAITS = 5;
 
 const customers = (n: number) => `${n} ${n === 1 ? "customer" : "customers"}`;
 const has = (n: number) => (n === 1 ? "has" : "have");
@@ -44,8 +51,44 @@ export const HISTORY_NOTE = "Each customer's old IDs stay visible in the custome
 type Stage =
   | { kind: "confirm" }
   | { kind: "running" }
-  | { kind: "stopped"; reason: "error" | "cancelled" | "stopped" | "stuck"; message?: string }
+  /** Stopped by the administrator between batches: every count shown was confirmed by the server. */
+  | { kind: "paused" }
+  /** Stopped by an error or a cancelled verification; `left` is the server's count after the stop (null if unknown). */
+  | { kind: "interrupted"; cancelled: boolean; left: number | null; message?: string }
+  | { kind: "busy" }
   | { kind: "done" };
+
+export const BUSY_MESSAGE = "A conversion is already running. Wait for it to finish, then check the list.";
+export const UNKNOWN_STATE_MESSAGE = "The conversion stopped early. Some customers may already have a new ID. Reload the page to see the current list.";
+
+function interruptedText(left: number): string {
+  return left === 0
+    ? "The conversion stopped early. Every customer now uses the standard format."
+    : `The conversion stopped early. ${customers(left)} still ${has(left)} an old-format ID.`;
+}
+
+export function doneText(converted: number, failed: number, resumed: boolean): string {
+  const who = resumed ? `${converted} more ${converted === 1 ? "customer" : "customers"}` : customers(converted);
+  const first = `${who} now ${has(converted)} a new customer ID.`;
+  return failed > 0
+    ? `${first} ${failed} could not be converted. You can try again, or change them one at a time from each customer's page.`
+    : first;
+}
+
+function retryAfterSeconds(err: unknown): number | undefined {
+  const safe = safeError(err);
+  if (safe?.domainCode !== "RATE_LIMITED") return undefined;
+  const raw = (safe.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+  const seconds = typeof raw === "number" && Number.isFinite(raw) ? Math.ceil(raw) : 1;
+  return Math.min(MAX_WAIT_SECONDS, Math.max(1, seconds));
+}
+
+const isBusy = (err: unknown) => {
+  const safe = safeError(err);
+  return safe?.domainCode === "CONFLICT" && safe.reasonCode === "STANDARDISE_BUSY";
+};
+
+const wait = (seconds: number) => new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000));
 
 export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRef }: {
   open: boolean; onOpenChange: (open: boolean) => void; returnFocusRef?: RefObject<HTMLElement | null>;
@@ -60,12 +103,14 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
   const [typedError, setTypedError] = useState<string>();
   const [converted, setConverted] = useState(0);
   const [failed, setFailed] = useState(0);
-  const [remaining, setRemaining] = useState<number | null>(null);
+  const [total, setTotal] = useState(0);
+  const [resumed, setResumed] = useState(false);
+  const [waitingSeconds, setWaitingSeconds] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const stopRef = useRef(false);
+  const cursorRef = useRef<string | null>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
 
-  const total = Math.max(preview.data?.toConvert ?? 0, converted + (remaining ?? 0));
   const running = stage.kind === "running";
 
   useEffect(() => {
@@ -74,8 +119,9 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
 
   const reset = () => {
     stopRef.current = true;
+    cursorRef.current = null;
     setStage({ kind: "confirm" }); setTyped(""); setTypedError(undefined);
-    setConverted(0); setFailed(0); setRemaining(null); setAnnouncement("");
+    setConverted(0); setFailed(0); setTotal(0); setResumed(false); setWaitingSeconds(null); setAnnouncement("");
   };
   const close = () => {
     if (running) return;
@@ -85,33 +131,60 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
 
   const refreshList = () => queryClient.invalidateQueries({ queryKey: trpc.identity.admin.customers.pathKey() });
 
-  async function convertAll() {
+  /** Runs batches from the current cursor; the starting counts are ones the server has confirmed. */
+  async function runFrom(fromConverted: number, fromFailed: number, ofTotal: number, isResumed: boolean) {
     stopRef.current = false;
+    setConverted(fromConverted); setFailed(fromFailed); setTotal(ofTotal); setResumed(isResumed); setWaitingSeconds(null);
     setStage({ kind: "running" });
-    let done = converted;
+    let done = fromConverted;
+    let failedCount = fromFailed;
+    let waits = 0;
     try {
       for (;;) {
-        const batch = await stepUp.run(() => runBatch.mutateAsync({ confirm: CONVERT_WORD, limit: BATCH }), {
-          reason: "Converting customer IDs needs verification.",
-        });
+        let batch;
+        try {
+          batch = await stepUp.run(() => runBatch.mutateAsync({ confirm: CONVERT_WORD, limit: BATCH, cursor: cursorRef.current }), {
+            reason: "Converting customer IDs needs verification.",
+          });
+        } catch (err) {
+          const seconds = retryAfterSeconds(err);
+          if (seconds === undefined || waits >= MAX_WAITS) throw err;
+          waits += 1;
+          setWaitingSeconds(seconds);
+          setAnnouncement(`The server asked to slow down. Continuing in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`);
+          await wait(seconds);
+          setWaitingSeconds(null);
+          if (stopRef.current) { setStage({ kind: "paused" }); void refreshList(); return; }
+          continue;
+        }
+        waits = 0;
+        cursorRef.current = batch.nextCursor;
         done += batch.converted;
-        // Failed customers stay unconverted and may be retried by the next batch, so keep the latest batch's count.
-        setConverted(done); setFailed(batch.failed); setRemaining(batch.remaining);
-        const of = Math.max(preview.data?.toConvert ?? 0, done + batch.remaining);
+        failedCount += batch.failed;
+        const of = Math.max(ofTotal, done + failedCount);
+        setConverted(done); setFailed(failedCount); setTotal(of);
         setAnnouncement(`Converted ${done} of ${of}.`);
-        if (batch.remaining === 0) break;
-        // A batch that converts nothing would loop forever (for example every remaining customer failed): stop and say so.
-        if (batch.converted === 0) { setStage({ kind: "stopped", reason: "stuck" }); void refreshList(); return; }
-        if (stopRef.current) { setStage({ kind: "stopped", reason: "stopped" }); void refreshList(); return; }
+        if (batch.done) break;
+        if (stopRef.current) { setStage({ kind: "paused" }); void refreshList(); return; }
       }
       setStage({ kind: "done" });
+      setAnnouncement(doneText(done, failedCount, isResumed));
     } catch (err) {
-      setStage(err instanceof StepUpCancelledError
-        ? { kind: "stopped", reason: "cancelled" }
-        : { kind: "stopped", reason: "error", message: errorMessage(err) });
+      if (isBusy(err)) {
+        setStage({ kind: "busy" });
+      } else {
+        // The last call may have committed before failing: ask the server for the real state instead of guessing.
+        const cancelled = err instanceof StepUpCancelledError;
+        const message = cancelled ? undefined : errorMessage(err);
+        const after = await preview.refetch();
+        const left = after.isSuccess && after.data ? after.data.toConvert : null;
+        setStage({ kind: "interrupted", cancelled, left, message });
+        setAnnouncement(left === null ? UNKNOWN_STATE_MESSAGE : interruptedText(left));
+      }
+    } finally {
+      setWaitingSeconds(null);
     }
     void refreshList();
-    void preview.refetch();
   }
 
   const onConfirm = (event: FormEvent) => {
@@ -121,7 +194,13 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
       return;
     }
     setTypedError(undefined);
-    void convertAll();
+    cursorRef.current = null;
+    void runFrom(0, 0, preview.data?.toConvert ?? 0, false);
+  };
+
+  /** Continue after an interruption: progress restarts from the server's count, keeping the last confirmed cursor. */
+  const continueAfterInterruption = (left: number) => {
+    void runFrom(0, 0, left, true);
   };
 
   const p = preview.data;
@@ -174,48 +253,74 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
       );
     }
   } else {
-    const pct = total > 0 ? Math.min(100, Math.round((converted / total) * 100)) : 0;
+    const pct = total > 0 ? Math.min(100, Math.round(((converted + failed) / total) * 100)) : 0;
+    const showProgress = stage.kind === "running" || stage.kind === "paused" || stage.kind === "done";
     body = (
       <div ref={summaryRef} tabIndex={-1} className="flex min-w-0 flex-col gap-4 rounded-[var(--radius-control)] outline-none focus-visible:ring-2 focus-visible:ring-action">
         {stage.kind === "running" ? (
           <p className="text-sm font-medium text-ink">Converting customer IDs. Keep this window open.</p>
         ) : null}
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <p className="text-sm break-words text-body tabular-nums">{`Converted ${converted} of ${total}.`}</p>
-          <div aria-hidden="true" className="h-2 w-full overflow-hidden rounded-full bg-surface-sunken rp-forced-border">
-            <div className="h-full bg-action" style={{ width: `${pct}%` }} />
+        {showProgress ? (
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <p className="text-sm break-words text-body tabular-nums">{`Converted ${converted} of ${total}.`}</p>
+            <div aria-hidden="true" className="h-2 w-full overflow-hidden rounded-full bg-surface-sunken rp-forced-border">
+              <div className="h-full bg-action" style={{ width: `${pct}%` }} />
+            </div>
           </div>
-        </div>
+        ) : null}
+        {stage.kind === "running" && waitingSeconds !== null ? (
+          <p className="text-sm break-words text-body">{`The server asked to slow down. Continuing in ${waitingSeconds} ${waitingSeconds === 1 ? "second" : "seconds"}.`}</p>
+        ) : null}
         {stage.kind === "done" ? (
           <Callout tone={failed > 0 ? "warning" : "success"} title={failed > 0 ? "Finished, with some problems" : "All done"}>
-            {`${customers(converted)} now ${uses(converted)} the standard customer ID format.`}
-            {failed > 0 ? ` ${customers(failed)} could not be converted. You can change them one at a time from each customer's page.` : ""}
+            {doneText(converted, failed, resumed)}
           </Callout>
         ) : null}
-        {stage.kind === "stopped" ? (
-          <Callout tone={stage.reason === "error" || stage.reason === "stuck" ? "danger" : "warning"} title={
-            stage.reason === "cancelled" ? "Verification was cancelled"
-              : stage.reason === "stopped" ? "Stopped"
-                : stage.reason === "stuck" ? "Some customers could not be converted"
-                  : "The conversion stopped before it finished"}>
-            {stage.reason === "stuck"
-              ? `${customers(remaining ?? 0)} still ${(remaining ?? 0) === 1 ? "needs" : "need"} a new customer ID and could not be converted. Select Continue to try again, or change them one at a time from each customer's page.`
-              : `${customers(converted)} ${converted === 1 ? "was" : "were"} converted. Nothing else was changed. Select Continue to convert the rest.`}
-            {stage.reason === "error" && stage.message ? <span className="mt-1 block break-words">{`Details: ${stage.message}`}</span> : null}
+        {stage.kind === "paused" ? (
+          <Callout tone="warning" title="Stopped">
+            {`${customers(converted)} ${has(converted)} a new customer ID so far. Select Continue to convert the rest.`}
+          </Callout>
+        ) : null}
+        {stage.kind === "busy" ? (
+          <Callout tone="warning" title="A conversion is already running">{BUSY_MESSAGE}</Callout>
+        ) : null}
+        {stage.kind === "interrupted" ? (
+          <Callout tone="danger" title={stage.cancelled ? "Verification was cancelled" : "The conversion stopped early"}>
+            {stage.left === null ? UNKNOWN_STATE_MESSAGE : interruptedText(stage.left)}
+            {stage.message ? <span className="mt-1 block break-words">{`Details: ${stage.message}`}</span> : null}
           </Callout>
         ) : null}
       </div>
     );
-    footer = stage.kind === "running" ? (
-      <Button variant="secondary" onClick={() => { stopRef.current = true; setAnnouncement("Stopping after this batch."); }}>Stop after this batch</Button>
-    ) : stage.kind === "stopped" ? (
-      <>
-        <Button variant="secondary" onClick={close}>Close</Button>
-        <Button onClick={() => void convertAll()}>Continue</Button>
-      </>
-    ) : (
-      <Button onClick={close}>Close</Button>
-    );
+    if (stage.kind === "running") {
+      footer = (
+        <Button variant="secondary" onClick={() => { stopRef.current = true; setAnnouncement("Stopping after this batch."); }}>Stop after this batch</Button>
+      );
+    } else if (stage.kind === "paused") {
+      footer = (
+        <>
+          <Button variant="secondary" onClick={close}>Close</Button>
+          <Button onClick={() => void runFrom(converted, failed, total, resumed)}>Continue</Button>
+        </>
+      );
+    } else if (stage.kind === "interrupted" && stage.left !== null && stage.left > 0) {
+      const left = stage.left;
+      footer = (
+        <>
+          <Button variant="secondary" onClick={close}>Close</Button>
+          <Button onClick={() => continueAfterInterruption(left)}>Continue</Button>
+        </>
+      );
+    } else if (stage.kind === "done" && failed > 0) {
+      footer = (
+        <>
+          <Button variant="secondary" onClick={close}>Close</Button>
+          <Button onClick={() => { reset(); void preview.refetch(); }}>Try again</Button>
+        </>
+      );
+    } else {
+      footer = <Button onClick={close}>Close</Button>;
+    }
   }
 
   return (
