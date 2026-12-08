@@ -29,20 +29,20 @@ const SCREENSHOTS = args.includes("--screenshots");
 const ORDER_BODY =
   "<h1>Your order is ready, Zeus Greene</h1>" +
   "<p>The document packet for project <strong>Ice Queen</strong> has been prepared and is waiting for your review.</p>" +
-  '<p><a href="https://portal.example.test/orders/RPCUS-A1B2CJJG5" data-rp-button="primary">Review your packet</a></p>' +
+  '<p><a href="https://portal.example.test/orders/RPCUS-ZEUGREE-A1B2C3D4" data-rp-button="primary">Review your packet</a></p>' +
   "<h2>What happens next</h2>" +
   "<ol><li>Open the packet and check each document.</li><li>Approve it or ask for changes.</li></ol>" +
   '<p>Questions? Read the <a href="https://portal.example.test/help">help centre</a> or reply to this message.</p>';
 const ORDER_TEXT =
   "Your order is ready, Zeus Greene\n\nThe document packet for project Ice Queen has been prepared and is waiting for your review.\n\n" +
-  "Review your packet: https://portal.example.test/orders/RPCUS-A1B2CJJG5";
+  "Review your packet: https://portal.example.test/orders/RPCUS-ZEUGREE-A1B2C3D4";
 
 const KITCHEN_BODY =
   "<h1>Heading one</h1><h2>Heading two</h2><h3>Heading three</h3><h4>Heading four</h4>" +
   "<p>Paragraph with <strong>bold</strong>, <em>italic</em>, <span>span</span> and <code>inline_code()</code>.<br>A second line after a break.</p>" +
   "<ul><li>Unordered item</li><li>Another item</li></ul><ol><li>First</li><li>Second</li></ol>" +
   "<blockquote>A quoted note from the Ice Queen project team.</blockquote>" +
-  "<pre><code>Order: RPCUS-A1B2CJJG5\nStatus: ready</code></pre><hr>" +
+  "<pre><code>Order: RPCUS-ZEUGREE-A1B2C3D4\nStatus: ready</code></pre><hr>" +
   '<table><thead><tr><th scope="col">Item</th><th scope="col">Status</th></tr></thead>' +
   "<tbody><tr><td>Operating agreement</td><td>Ready</td></tr><tr><td>EIN letter</td><td>In review</td></tr></tbody></table>" +
   `<p>Long word: ${"Supercalifragilisticexpialidocious".repeat(4)}</p>` +

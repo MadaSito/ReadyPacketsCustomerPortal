@@ -148,6 +148,9 @@ limitation: no substring search on encrypted names.
 | `admin.customers.resendInvitation` | admin + `customers.manage` | `{ customerId }` → `{ previewLink? }` |
 | `admin.customers.setStatus` | admin + `customers.manage` | `{ customerId, status: "active"\|"suspended"\|"deactivated", reasonCode }` |
 | `admin.customers.changeReference` | admin + `customers.reference.change` (step-up) | `{ customerId, newReference, expectedVersion }` |
+| `admin.customers.suggestReference` | admin + `customers.read_all` + `customers.reference.change` (fresh step-up) | `{ customerId }` → `{ reference }`. Reserves and changes nothing; one name-free audit event `admin.customer.reference_suggested`. Both capabilities are checked inside one sorted actor+target lock. Erased customers: NOT_FOUND |
+| `admin.customers.standardiseReferences.preview` (query) | admin + `customers.read_all` + `customers.reference.change` (no step-up); `expensive` rate budget | → `{ toConvert, alreadyStandard, skippedNoName }` |
+| `admin.customers.standardiseReferences.run` | admin + both capabilities (fresh step-up, re-checked per customer); `expensive` rate budget | `{ confirm: "CONVERT", limit: 1-100 (default 50), cursor? }` → `{ converted, failed, remaining, nextCursor, done }`. Call again with `nextCursor` until `done`. CONFLICT `STANDARDISE_BUSY` while another run is going on in this server process |
 | `admin.users.revokeSessions` | admin + `sessions.revoke_any` (step-up) | `{ userId }` → `{ revoked }` |
 | `admin.staff.list` (query) | admin + `staff.manage` | page of staff/admin users |
 | `admin.staff.create` | admin + `staff.manage` (step-up) | `{ email, firstName, lastName, preferredName?, role }` → `{ userId, previewLink? }` |
@@ -567,3 +570,24 @@ The client guard then hosts those two steps on `/welcome`, which is also canonic
   - `/mfa/enrol` uses the same panel.
   - A failing slot renders nothing, so the host keeps Sign out and a link to `/mfa/enrol` visible.
 - Guard helpers: `stepPathsFor(step, welcomeHostsMfa)` and `stepPath(step, welcomeHostsMfa)`.
+
+## Customer ID format (increment 16)
+
+- New customer IDs are `RPCUS-` + NAME7 + `-` + RAND8, 22 characters, `/^RPCUS-[A-Z0-9]{7}-[A-Z0-9]{8}$/` (`GENERATED_CUSTOMER_REF_PATTERN` in `shared/customerRef.ts`). Example: John Smithsonville → `RPCUS-JOHSMIT-F8DU0JR2`.
+  - NAME7 = first 3 folded characters of the first name + first 4 of the last name, padded with `X`. Folding is the same as for order numbers (NFKD, strip marks, upper case, keep A-Z0-9). The preferred name is ignored.
+  - RAND8 comes from the OS cryptographic random source with rejection sampling. Uniqueness goes through `customer_ref_reservations`, with up to 6 attempts and then UNAVAILABLE `REFERENCE_GENERATION_FAILED` ("A customer ID could not be generated. Please try again.").
+  - The ID is frozen once assigned: renaming a customer never changes it. It contains letters from the name, so treat it like a name: never put it in logs or audit attributes.
+  - IDs typed by an admin stay free-form (`CUSTOMER_REF_PATTERN`, 3-32 characters). Order numbers are unchanged.
+- Bulk conversion (`standardiseReferences`): every change goes through the same routine as `changeReference` with reasonCode `FORMAT_STANDARDISED` (old ID retired and still reserved, history row, per-customer audit). Each run writes one summary event, `admin.customer.references_standardised`, with counts only.
+  - Erased customers are skipped. Trashed, suspended and pending customers are converted. Customers with no usable name are counted in `skippedNoName`.
+  - Concurrency: an in-memory single-flight flag (5-minute bound) per server process. There is no database lock and no pinned connection, and it works with a database pool of 1. Runs on separate processes stay safe through the per-customer row lock and the reservation table (tested).
+- Search: an exact retired customer ID still finds its customer (admin customer search).
+- Internal reads (not on tRPC; the caller authorises): `admin.customerRefAt(userId, at, { tx? })` gives the ID that was current at `at`; `admin.isCustomerRefOwnedBy(userId, reference, { tx? })` is true if the ID is or was this customer's, including after erasure.
+
+### Erasure tokens (purge)
+
+- `eraseCustomerRefsInTx(tx, userId)` → `{ reservations, history, current }` (counts only). Call it inside the purge transaction. It replaces every stored copy of the user's customer IDs (reservations, which are also marked retired, both history columns and `users.customer_ref`) with an erasure token. It is idempotent.
+- Token = `erased:` + 25 lowercase base32 characters (125 bits) of HMAC-SHA-256 under the blind-index key, purpose `identity.customer_ref.erased`. That makes 32 characters, which fits varchar(32). The token is keyed and one-way. The `:` and lower case mean it never matches `CUSTOMER_REF_PATTERN` or an upper-cased typed ID.
+- `reserveRef`, `isCustomerRefAvailable` (used by sign-up, suggest, the bulk conversion, changeReference and import planning) and `isCustomerRefOwnedBy` also match the token, under the current and, during a key rotation, the previous blind-index key. An erased customer's ID can never be issued again.
+- After a purge, `customerRefAt` returns the token. Callers must treat a value starting with `erased:` as "customer deleted" and never use it in a path, folder name or payload.
+- Not tokenised here: `customer_ref_snapshot` on compliance invoices and receipts (legal records owned by compliance), and folder names already created in external storage.
