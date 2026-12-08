@@ -336,7 +336,7 @@ Open **Billing & compliance → Policy acceptances** (`/admin/policy-acceptances
 
 The log can be filtered by:
 
-- customer name, e-mail or reference;
+- customer name, e-mail or customer ID;
 - policy and exact version;
 - accepted date range;
 - source (Registration, Order gate, Checkout, Re-acceptance, Imported historical, Order phase, Welcome wizard) and method (Tick box, Typed name);
@@ -1705,6 +1705,8 @@ For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The
 - **Typing your own.** On the create form and in **Change customer ID** you can still type an ID: 3–32 letters, digits or single hyphens. It does not have to follow the standard format. The portable import keeps the IDs it brings in.
 - **Existing customers** keep their current ID until an administrator changes it, one at a time or all at once (below).
 - **Order numbers** use the last 4 characters of the customer ID. For a new customer such as Zeus Greene (`RPCUS-ZEUGREE-A1B2C3D4`), that is `C3D4`, so the first `Ice Queen` order would be `RP-C3D4-ZEUGRE-ICEQUE-001`.
+
+**Where the portal shows the label "Customer ID".** The customer's **Account** page, invoice pages (customer and admin) and the receipt view show a **Customer ID** row. The **Acceptance evidence record** dialog shows "Customer ID: …" or "No customer ID". **Open carts** search says "Search by cart ID, customer ID, or project", and the customer finder in the order tools says "Name, email or customer ID (at least 2 characters)."
 
 **Privacy: the customer ID now contains part of the customer's name.** Treat it as personal data whenever you share it, for example in a screenshot, an e-mail or a support ticket.
 

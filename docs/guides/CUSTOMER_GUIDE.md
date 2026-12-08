@@ -126,7 +126,7 @@ sign in with your password first.
 - **Sessions** (`/account/sessions`) — **Available**. See where you are signed in (browser summary, created, last seen
   and expiry). Sign out a single session or **Sign out others**.
 
-You cannot change your own email address or customer reference in the portal; contact ReadyPackets.
+Your **Account** page shows your **Customer ID**, and your invoices and receipts show it too. You cannot change your own email address or customer ID in the portal; contact ReadyPackets.
 
 ## Home
 

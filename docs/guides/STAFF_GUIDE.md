@@ -62,7 +62,7 @@ Staff cannot manage staff accounts, catalog imports or bundle rules, settings, t
 - The detail page shows the summary, **Customer ID history** (current and retired customer IDs) and extra
   sections.
 - **Customer IDs** (from increment 16) look like `RPCUS-JOHSMIT-F8DU0JR2`: part of the customer's first and last name and 8 random characters. They contain part of the name, so treat them as personal data. See the [Admin guide](ADMIN_GUIDE.md#customer-ids-increment-16).
-- Creating customers, resending invitations, suspending or deactivating accounts, changing references and signing out
+- Creating customers, resending invitations, suspending or deactivating accounts, changing customer IDs and signing out
   a customer's sessions are **administrator** actions (`customers.manage`, `customers.reference.change`,
   `sessions.revoke_any`). Staff can see these records but cannot change them.
 
@@ -126,7 +126,7 @@ Both **Phase I intake (P101)** and **Phase II start (P201)** are **manual** oper
 - **Step 1 — Preview and Start Phase I (`P101`)**:
   1. Open `/admin/orders/:orderId` → **Production** and inspect **Phase I (P101) payload preview** under **Phase I intake
      (P101)**. Client name and email are masked in this preview for staff; the server sends the order owner's canonical
-     contact details along with `customer_id` (customer reference), `order_id` (order reference), `packet` and `tier`
+     contact details along with `customer_id` (customer ID), `order_id` (order reference), `packet` and `tier`
      (that packet and tier for a single-packet order, or `"7"` and `"Mixed"` when more than one packet is in the order),
      `bundle_scope_manifest` (escaped JSON string of `packet_<n>` → tier), `canon_version`, `run_mode` and an optional
      `release_status` (`^[A-Za-z0-9_.-]{0,120}$`, blank by default). `order_scope_mode` is never sent.
