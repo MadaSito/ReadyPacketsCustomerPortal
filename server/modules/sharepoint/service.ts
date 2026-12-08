@@ -347,8 +347,13 @@ export function createSharepointService(deps: ModuleDeps, port: GraphHttpPort) {
         return { outcome: "canceled", reasonCode: ORDER_TRASHED_REASON };
       }
       const owner = await deps.services.identity.getUser(order.ownerUserId);
+      // RpCustomerRef carries the current customer ID (personal data when generated in RPCUS-NAME7-RAND8 form,
+      // as it contains folded letters of the customer's name); no other name field or email is sent.
+      // Post-purge `erased:` tokens are treated as customer deleted (null) and never sent.
+      const customerReference =
+        owner?.customerRef && !owner.customerRef.startsWith("erased:") ? owner.customerRef : null;
       const fields = buildOrderFields(order, {
-        customerReference: owner?.customerRef ?? null,
+        customerReference,
         portalLink: config.includePortalLink ? portalLinkFor(deps.config.canonicalOrigin, order.publicId) : null,
       });
       const hash = fieldsHash(fields);

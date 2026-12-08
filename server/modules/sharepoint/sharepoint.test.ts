@@ -112,7 +112,7 @@ async function enable() {
 }
 
 describe("field mapping", () => {
-  it("builds the minimal field set without names or email", () => {
+  it("builds the minimal field set (customer ID only, no separate name or email fields)", () => {
     const fields = buildOrderFields(orderView(), { customerReference: "RPCUS-ABC123XYZ", portalLink: null });
     expect(Object.keys(fields).sort()).toEqual(["Title", ...LIST_COLUMNS.map((c) => c.name)].sort());
     expect(fields).toMatchObject({ Title: "RP-2026-0001", RpOrderId: ORDER, RpSubtotal: 123.45, RpTotal: 120, RpPackets: "#3 gold", RpPortalLink: null });
@@ -583,5 +583,27 @@ describe("sharepoint order sync (local fakes only)", () => {
       reasonCode: "PURGE_FENCE_LOST",
     });
     expect(await db.db.select().from(sharepointOrderSync)).toHaveLength(1);
+  });
+
+  it("Increment 16: sends current RPCUS-NAME7-RAND8 customer ID to RpCustomerRef on next sync, and never sends post-purge erased: tokens", async () => {
+    await enable();
+    let liveCustomerRef: string | null = "RPCUS-JOHSMIT-F8DU0JR2";
+    h.services.identity = {
+      sessions: { assertCurrent: async (p: SessionPrincipal) => ({ role: p.role, stepUpAt: p.stepUpAt, pendingSteps: [] }) },
+      getUser: async () => ({ customerRef: liveCustomerRef }),
+    } as never;
+
+    await changeOrder();
+    await h.jobs.runAll(SYNC_JOB);
+    const firstItem = [...items().values()][0]!;
+    expect(firstItem.fields.RpCustomerRef).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    // Post-purge `erased:` token is treated as customer deleted (null) and never sent to SharePoint
+    liveCustomerRef = "erased:abcdefghijklmnopqrstuvwxy";
+    renamedAt = new Date("2026-11-03T10:00:00Z");
+    await changeOrder();
+    await h.jobs.runAll(SYNC_JOB);
+    const updatedItem = [...items().values()][0]!;
+    expect(updatedItem.fields.RpCustomerRef).toBeNull();
   });
 });
