@@ -257,6 +257,10 @@ describe("requirements block transitions until met", () => {
       expect(await mod.getFileSlotForCustody(orderId, "submitted", "ghost", tx)).toBeNull();
     });
     expect((await mod.getOrderRefByPublicId(orderId))?.workflowVersionId).toBeGreaterThan(0);
+    // Increment 16: both order refs carry the order's creation time (for `{customer_ref}` as of that time).
+    const byPublic = await mod.getOrderRefByPublicId(orderId);
+    expect(byPublic?.createdAt).toBeInstanceOf(Date);
+    expect((await mod.getOrderRefById(byPublic!.id))?.createdAt?.getTime()).toBe(byPublic!.createdAt!.getTime());
   });
 
   it("allows the transition once uploads are counted, and fails closed without files", async () => {

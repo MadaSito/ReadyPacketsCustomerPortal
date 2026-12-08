@@ -75,6 +75,8 @@ export interface OrderRef {
   statusKey: string;
   /** Increment 04: pinned workflow version (for phase checks via isStatusPhaseLocked). */
   workflowVersionId: number;
+  /** Increment 16: when the order was created (resolves `{customer_ref}` as of that time); optional for test fakes. */
+  createdAt?: Date;
 }
 
 export type AccessibleOrderIds = { all: true } | { all: false; orderIds: number[]; truncated: boolean };

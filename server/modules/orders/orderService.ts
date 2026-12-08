@@ -1963,7 +1963,7 @@ export function createOrderService(deps: OrderServiceDeps) {
       if (options.forUpdate && !tx) throw new DomainError("VALIDATION", "TX_REQUIRED", "A row lock requires a transaction.");
       if (!ULID_LIKE.test(orderPublicId)) return null;
       const query = (tx ?? deps.db)
-        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId })
+        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId, createdAt: orders.createdAt })
         .from(orders)
         .where(and(eq(orders.publicId, orderPublicId), liveOrderPredicate()))
         .limit(1);
@@ -1974,7 +1974,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     async getOrderRefById(orderId: number, tx?: DbOrTx, options: { forUpdate?: boolean } = {}) {
       if (options.forUpdate && !tx) throw new DomainError("VALIDATION", "TX_REQUIRED", "A row lock requires a transaction.");
       const query = (tx ?? deps.db)
-        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId })
+        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId, createdAt: orders.createdAt })
         .from(orders)
         .where(and(eq(orders.id, orderId), liveOrderPredicate()))
         .limit(1);
