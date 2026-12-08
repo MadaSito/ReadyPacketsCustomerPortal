@@ -30,6 +30,11 @@ const PATTERNS: readonly { name: string; re: RegExp }[] = [
   { name: "kv-secret", re: /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*[^\s&;,]+/gi },
   { name: "promotion-code", re: new RegExp(String.raw`\b(?:promo|(?:raw[ _-]*)?${PROMOTION_CODE_FIELD})["']?\s*[=:]\s*["']?[A-Z0-9%_-]+`, "gi") },
   { name: "encrypted-envelope", re: /\brpenc:v\d+:[A-Za-z0-9:_+/=-]+/g },
+  // Increment 16: generated customer IDs are `RPCUS-` + 7 name letters + `-` + 8 random characters (shared/customerRef.ts),
+  // so the middle part is personal data. Mask the name, keep the random part for correlation. The output
+  // `RPCUS-[name]-F8DU0JR2` cannot match again, and the brackets keep it out of the long-token pattern below.
+  // Fixed-length, word-bounded, no nested quantifiers: linear time. Old 9-character IDs and `RP-` order numbers do not match.
+  { name: "customer-id", re: /\b(RPCUS-)[A-Z0-9]{7}-([A-Z0-9]{8})\b/gi },
   { name: "email", re: /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g },
   { name: "card", re: /\b(?:\d[ -]?){13,19}\b/g },
   // Long unbroken base64/base64url/hex runs look like secrets or tokens. 40+ chars.
@@ -82,6 +87,7 @@ export function scanValue(input: string, options: { allowEmail?: boolean } = {})
       }
       hits.push(name);
       if (name === "url-credentials") return `${String(groups[0])}[redacted:credentials]@`;
+      if (name === "customer-id") return `${String(groups[0])}[name]-${String(groups[1])}`;
       return `[redacted:${name}]`;
     });
   }

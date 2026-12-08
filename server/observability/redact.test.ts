@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { newRequestContext, runWithRequestContext } from "../core/requestContext.js";
 import { buildLogLine, createLogger, MAX_LINE_BYTES, setLogSink, type LoggerConfig } from "./logger.js";
+import { sanitiseAttribute } from "../modules/audit/envelope.js";
 import { neutraliseControl, redact, safeString, scanValue, SENSITIVE_KEY } from "./redact.js";
 
 const cfg: LoggerConfig = { logLevel: "info", serviceName: "readypackets-test", releaseRef: "test", deploymentProfile: "production" };
@@ -173,5 +174,54 @@ describe("createLogger", () => {
     restore = setLogSink({ write: () => { calls += 1; throw new Error("sink down"); } });
     expect(() => createLogger(cfg).error("x")).not.toThrow();
     expect(calls).toBe(2);
+  });
+});
+
+describe("customer ID safety net (increment 16)", () => {
+  // Synthetic IDs in the generated RPCUS-NAME7-RAND8 shape (shared/customerRef.ts). Name letters are masked, the random part stays.
+  const id = ["RPCUS", "ZEUGREE", "F8DU0JR2"].join("-");
+  const masked = "RPCUS-[name]-F8DU0JR2";
+
+  it("masks the name part in plain text, JSON, URL query strings, lower case and next to punctuation", () => {
+    expect(safeString(`Customer ${id} opened the portal`)).toBe(`Customer ${masked} opened the portal`);
+    expect(safeString(JSON.stringify({ customer: id, note: `see ${id}.` }))).toBe(JSON.stringify({ customer: masked, note: `see ${masked}.` }));
+    expect(safeString(`/admin/customers?ref=${id}&tab=orders`)).toBe(`/admin/customers?ref=${masked}&tab=orders`);
+    expect(safeString(id.toLowerCase())).toBe("rpcus-[name]-f8du0jr2");
+    expect(safeString(`(${id}), "${id}"; [${id}]: ${id}!`)).toBe(`(${masked}), "${masked}"; [${masked}]: ${masked}!`);
+    expect(scanValue(`two ${id} ${id}`).hits).toEqual(["customer-id", "customer-id"]);
+  });
+
+  it("leaves old 9-character IDs, order numbers and lookalikes untouched, and is stable on a second pass", () => {
+    for (const keep of ["RPCUS-A1B2CJJG5", "RP-ICE1-A1B2C3-D4E5F6-001", "XRPCUS-ZEUGREE-F8DU0JR2", "RPCUS-ZEUGREE-F8DU0JR2X", "RPCUS-ZEUGRE-F8DU0JR2", "RPCUS_ZEUGREE_F8DU0JR2"]) {
+      expect(scanValue(keep).hits).toEqual([]);
+      expect(safeString(keep)).toBe(keep);
+    }
+    const once = safeString(`ref ${id}`);
+    expect(safeString(once)).toBe(once);
+    expect(scanValue(once).hits).toEqual([]);
+    // The masked form survives the later card and long-token patterns.
+    const digits = ["RPCUS", "ZEUGREE", "12345678"].join("-");
+    expect(safeString(`${digits} 4111`)).toBe("RPCUS-[name]-12345678 4111");
+  });
+
+  it("masks IDs in log messages, bindings, context and error messages", () => {
+    const err = new Error(`lookup failed for ${id}`);
+    const line = buildLogLine({ ...cfg, logLevel: "debug", deploymentProfile: "development" }, "warn", `customer ${id}`, { bound: id }, { ctx: { nested: [id] }, err });
+    expect(line).not.toContain("ZEUGREE");
+    expect(line).toContain(masked);
+  });
+
+  it("audit attributes carrying a generated customer ID are dropped; ops-alert copy with one is refused (scanValue hits)", () => {
+    expect(sanitiseAttribute("detail", `customer ${id}`)).toBeUndefined();
+    expect(sanitiseAttribute("detail", "customer RPCUS-A1B2CJJG5")).toBe("customer RPCUS-A1B2CJJG5");
+    expect(scanValue(`Sync failed for ${id}`).hits.length).toBeGreaterThan(0);
+    expect(scanValue("Sync failed for order RP-ICE1-A1B2C3-D4E5F6-001").hits).toEqual([]);
+  });
+
+  it("runs in linear time on hostile input", () => {
+    const hostile = repeat("RPCUS-AAAAAAA-", 20_000);
+    const started = performance.now();
+    safeString(hostile, { maxString: 1_000_000 });
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
