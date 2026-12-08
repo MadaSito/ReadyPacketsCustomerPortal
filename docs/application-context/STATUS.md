@@ -403,7 +403,7 @@ Existing customers keep their IDs; their order numbers and storage folders do no
 | C7 | Permanent deletion: customer ID replaced by a keyed one-way token and never reissued; dialog says the customer ID is removed | identity_engineer, recovery_ops_engineer, audit_engineer | landed (`2d132bf`, `77242bc`, `46792a9`, `ef2f85e`, `068e324`) |
 | C8 | Logs, audit and SIEM hide the name part of a standard customer ID | siem_engineer | landed (`b403d33`, `4a51812`, `e22dfff`, `cac7a66`) |
 
-Merged: PR #49, merge commit `345a412` on `main` (code final `068e324`, docs `bfc8d4d`). The first CI run failed Secret scanning on 15 synthetic test fixtures; the lead added the reviewed gitleaks baseline `9d4a193`, and the second run had 16 passed, 2 skipped.
+Merged: PR #49, merge commit `345a412` on `main` (code final `068e324`, docs `bfc8d4d`). The first CI run failed Secret scanning on 15 synthetic test fixtures; the lead added the reviewed gitleaks baseline `9d4a193`, and the second run had 16 passed, 2 skipped. After the merge, the lead rebuilt the preview from `345a412` with migration 0014 applied ("15 applied") and refreshed the project files.
 
 Verification:
 - **Lead-verified** (clean exports, sandbox, synthetic data, Chromium): typecheck, eslint and build at `d9180f8` and the final `068e324`; whole suite at `d9180f8` 4,143 passed, 1 failed (`mailTemplates.test.tsx`, not touched, passed 3 of 3 alone; treated as a timing flake), 4 todo; migration 0014 on a QA database with 25 orders; new customer, **Convert all**, planned folder paths before and after an ID change, permanent deletion of a customer with no orders; axe 0 violations at 1440 and 320 px. Details in the [session log](../session-logs/2026-12-08-session-01.md#verification).
