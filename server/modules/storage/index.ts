@@ -222,12 +222,17 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     if (!routeA.length && !routeB.length && !extra.length) return [];
     const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
     if (!owner || owner.status !== "active") return null;
+    const customerRef = await resolveOrderStorageCustomerRef(
+      deps.services.identity,
+      owner,
+      { orderPublicId, refHistoryId: order.ownerRefHistoryId, createdAt: order.createdAt },
+      { tx, logger: deps.logger },
+    );
+    if (!customerRef) return [];
     const rootInput = { orderPublicId, orderReference: order.reference, customerName: owner.name,
       customerPublicId: owner.publicId, ownerUserId: owner.id };
     const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0) : null;
     const root = frozen ?? managedOrderRootNames(rootInput);
-    const customerRef = await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx);
-    if (!customerRef) return null;
     const values = { customer_ref: customerRef, order_ref: order.reference,
       order_name: order.name, customer_folder: root.customer, order_number: root.order };
     let extraRoot: string[] | null = null;

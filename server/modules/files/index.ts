@@ -1901,7 +1901,12 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       const row = await findSource(true);
       if (!owner || owner.status !== "active" || row.orderId !== order.id || row.orderPublicId !== order.publicId ||
           row.ownerUserId !== owner.id || row.deletedAt || row.purgedAt) throw unavailable();
-      const customerReference = await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx);
+      const customerReference = await resolveOrderStorageCustomerRef(
+        deps.services.identity,
+        owner,
+        { orderPublicId: order.publicId, refHistoryId: order.ownerRefHistoryId, createdAt: order.createdAt },
+        { tx, logger },
+      );
       if (!customerReference) throw unavailable();
       return {
         storageKey: row.storageKey, size: row.byteSize, sha256: row.sha256, contentType: row.contentType,
@@ -1922,7 +1927,12 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       if (!order) return [];
       const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
       const resolvedRef = owner?.status === "active"
-        ? await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx)
+        ? await resolveOrderStorageCustomerRef(
+            deps.services.identity,
+            owner,
+            { orderPublicId: order.publicId, refHistoryId: order.ownerRefHistoryId, createdAt: order.createdAt },
+            { tx, logger },
+          )
         : null;
       const canCopy = resolvedRef !== null && order.lockState === "none";
       const rows = await tx.select({
@@ -1941,7 +1951,12 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       if (!order) return [];
       const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
       const resolvedRef = owner?.status === "active"
-        ? await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx)
+        ? await resolveOrderStorageCustomerRef(
+            deps.services.identity,
+            owner,
+            { orderPublicId: order.publicId, refHistoryId: order.ownerRefHistoryId, createdAt: order.createdAt },
+            { tx, logger },
+          )
         : null;
       const canCopy = resolvedRef !== null && order.lockState === "none";
       const rows = await tx.select({
@@ -1964,7 +1979,14 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       if (!order || order.lockState !== "none") return null;
       const owner = await deps.services.identity.getUser(order.ownerUserId, { tx, forUpdate: true });
       if (!owner || owner.status !== "active") return null;
-      if ((await resolveOrderStorageCustomerRef(deps.services.identity, owner, order.createdAt, tx)) === null) return null;
+      if (
+        (await resolveOrderStorageCustomerRef(
+          deps.services.identity,
+          owner,
+          { orderPublicId: order.publicId, refHistoryId: order.ownerRefHistoryId, createdAt: order.createdAt },
+          { tx, logger },
+        )) === null
+      ) return null;
       const scope = and(eq(orderFiles.orderId, order.id), eq(orderFiles.orderPublicId, order.publicId),
         eq(orderFiles.ownerUserId, order.ownerUserId), isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt),
         eq(orderFiles.visibility, "customer_visible"), isNull(orderFiles.supersededAt));

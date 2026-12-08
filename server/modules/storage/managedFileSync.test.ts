@@ -8,7 +8,7 @@ import type { OrderFolderTemplateNode } from "../../../shared/orderFolderTemplat
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
-import { newRequestContext } from "../../core/requestContext.js";
+import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { buildEnvelope } from "../audit/envelope.js";
@@ -3651,12 +3651,13 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
   });
 });
 
-describe("Increment 16 (R1-R3): historical customer_ref at order creation across Route A, Route B, orderFolders, Copy now, Retry, and liveFiles", () => {
-  it("resolves every R3 history matrix case via identity.customerRefAt (no history, one change after, multiple before/after, same-timestamp <= at tie, null fallback, and post-purge erased: refusal)", async () => {
+describe("Increment 16 (D/E): durable owner_ref_history_id anchor + customerRefForOrder across Route A, Route B, orderFolders, Copy now, Retry, and liveFiles", () => {
+  it("resolves frozen-clock create -> change -> create, clock-backwards/earlier changed_at, anchor 0 -> first change, NULL pre-release fallback, post-purge erased: refusal, and ORDER_REF_ANCHOR_INVALID fail-closed logging", async () => {
     const idHarness = createTestDeps({ db: testDb.db });
     idHarness.deps.crypto = h.deps.crypto;
     const realIdentity = createIdentityModule(idHarness.deps);
 
+    const frozenT = new Date("2026-06-15T12:00:00.123Z");
     const user1PublicId = ulid();
     await testDb.db.insert(users).values({
       id: 701,
@@ -3668,21 +3669,20 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       customerRef: "RPCUS-LEGACY701",
     });
 
-    // 1. No history -> unchanged behaviour, byte-identical to users.customer_ref
-    const t0 = new Date("2026-01-10T12:00:00.000Z");
+    // 1. Anchor 0 (no history rows yet) at frozenT -> resolves RPCUS-LEGACY701
+    const orderAId = ulid();
     expect(
       await resolveOrderStorageCustomerRef(
         realIdentity,
         { id: 701, publicId: user1PublicId, customerRef: "RPCUS-LEGACY701" },
-        t0,
+        { orderPublicId: orderAId, refHistoryId: 0, createdAt: frozenT },
       ),
     ).toBe("RPCUS-LEGACY701");
 
-    // 2. One change after the order -> order created at t0 keeps RPCUS-LEGACY701
-    const t1 = new Date("2026-02-01T12:00:00.000Z");
+    // 2. Frozen clock: create -> change -> create at the EXACT SAME millisecond `frozenT`!
     await testDb.db.insert(customerRefReservations).values([
-      { reference: "RPCUS-LEGACY701", userId: 701, createdAt: t0, retiredAt: t1 },
-      { reference: "RPCUS-ZEUSGRE-11111111", userId: 701, createdAt: t1 },
+      { reference: "RPCUS-LEGACY701", userId: 701, createdAt: frozenT, retiredAt: frozenT },
+      { reference: "RPCUS-ZEUSGRE-11111111", userId: 701, createdAt: frozenT },
     ]);
     await testDb.db.insert(customerRefHistory).values({
       userId: 701,
@@ -3690,22 +3690,49 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       newReference: "RPCUS-ZEUSGRE-11111111",
       changedByUserId: 1,
       reasonCode: "FORMAT_STANDARDISED",
-      changedAt: t1,
+      changedAt: frozenT,
     });
     await testDb.db.update(users).set({ customerRef: "RPCUS-ZEUSGRE-11111111" }).where(eq(users.id, 701));
+    const [h1] = await testDb.db.select({ id: customerRefHistory.id }).from(customerRefHistory).where(eq(customerRefHistory.userId, 701));
 
+    // Order A (`refHistoryId = 0`, created BEFORE the change at the exact same millisecond `frozenT`) STILL gets OLD ID!
     expect(
       await resolveOrderStorageCustomerRef(
         realIdentity,
         { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-11111111" },
-        t0,
+        { orderPublicId: orderAId, refHistoryId: 0, createdAt: frozenT },
       ),
     ).toBe("RPCUS-LEGACY701");
 
-    // 3. Several changes before and after + 4. Same-second / same-millisecond (`<= at` rule)
-    const t2 = new Date("2026-03-01T12:00:00.000Z");
-    const t3 = new Date("2026-04-01T12:00:00.000Z");
-    const t4 = new Date("2026-05-01T12:00:00.000Z");
+    // Order B (`refHistoryId = h1.id`, created AFTER the change at the exact same millisecond `frozenT`) gets NEW ID!
+    const orderBId = ulid();
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-11111111" },
+        { orderPublicId: orderBId, refHistoryId: h1!.id, createdAt: frozenT },
+      ),
+    ).toBe("RPCUS-ZEUSGRE-11111111");
+
+    // 3. Pre-release order (`refHistoryId = null`) fallback uses `customerRefAt(ownerId, createdAt)` (`<= at` rule)
+    const preReleaseEarly = new Date("2026-01-10T12:00:00.000Z");
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-11111111" },
+        { orderPublicId: ulid(), refHistoryId: null, createdAt: preReleaseEarly },
+      ),
+    ).toBe("RPCUS-LEGACY701");
+    expect(
+      await resolveOrderStorageCustomerRef(
+        realIdentity,
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-11111111" },
+        { orderPublicId: ulid(), refHistoryId: null, createdAt: frozenT },
+      ),
+    ).toBe("RPCUS-ZEUSGRE-11111111");
+
+    // 4. Change committed AFTER Order B with an EARLIER `changed_at` (clock stepping backwards!) and an EQUAL `changed_at`:
+    const backwardsT = new Date(frozenT.getTime() - 60_000);
     await testDb.db.insert(customerRefHistory).values([
       {
         userId: 701,
@@ -3713,7 +3740,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
         newReference: "RPCUS-ZEUSGRE-22222222",
         changedByUserId: 1,
         reasonCode: "ADMIN_CHANGE",
-        changedAt: t2,
+        changedAt: backwardsT,
       },
       {
         userId: 701,
@@ -3721,38 +3748,28 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
         newReference: "RPCUS-ZEUSGRE-33333333",
         changedByUserId: 1,
         reasonCode: "ADMIN_CHANGE",
-        changedAt: t3,
-      },
-      {
-        userId: 701,
-        previousReference: "RPCUS-ZEUSGRE-33333333",
-        newReference: "RPCUS-ZEUSGRE-44444444",
-        changedByUserId: 1,
-        reasonCode: "ADMIN_CHANGE",
-        changedAt: t4,
+        changedAt: frozenT,
       },
     ]);
-    await testDb.db.update(users).set({ customerRef: "RPCUS-ZEUSGRE-44444444" }).where(eq(users.id, 701));
+    await testDb.db.update(users).set({ customerRef: "RPCUS-ZEUSGRE-33333333" }).where(eq(users.id, 701));
 
-    // Between t2 and t3 -> picks latest <= at (RPCUS-ZEUSGRE-22222222)
+    // Order A (`refHistoryId = 0`) STILL resolves RPCUS-LEGACY701, and Order B (`refHistoryId = h1.id`) STILL resolves RPCUS-ZEUSGRE-11111111!
     expect(
       await resolveOrderStorageCustomerRef(
         realIdentity,
-        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-44444444" },
-        new Date("2026-03-15T00:00:00.000Z"),
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-33333333" },
+        { orderPublicId: orderAId, refHistoryId: 0, createdAt: frozenT },
       ),
-    ).toBe("RPCUS-ZEUSGRE-22222222");
-
-    // Exact same timestamp as t3 -> `<= at` picks newReference (RPCUS-ZEUSGRE-33333333)
+    ).toBe("RPCUS-LEGACY701");
     expect(
       await resolveOrderStorageCustomerRef(
         realIdentity,
-        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-44444444" },
-        new Date(t3.getTime()),
+        { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-33333333" },
+        { orderPublicId: orderBId, refHistoryId: h1!.id, createdAt: frozenT },
       ),
-    ).toBe("RPCUS-ZEUSGRE-33333333");
+    ).toBe("RPCUS-ZEUSGRE-11111111");
 
-    // 5. Customer with null ID (both currently null and null at creation then assigned later)
+    // 5. Customer with null ID (anchor 0 with no rows, then first change `null -> RPCUS-NULLUSR-99999999` at same frozenT)
     const nullUserPublicId = ulid();
     await testDb.db.insert(users).values({
       id: 702,
@@ -3763,58 +3780,93 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       role: "customer",
       customerRef: null,
     });
+    const nullOrderId = ulid();
     expect(
       await resolveOrderStorageCustomerRef(
         realIdentity,
         { id: 702, publicId: nullUserPublicId, customerRef: null },
-        t0,
+        { orderPublicId: nullOrderId, refHistoryId: 0, createdAt: frozenT },
       ),
     ).toBe(nullUserPublicId);
 
-    // Assign an ID at t2 (previous_reference: null): order created at t0 STILL falls back to publicId!
     await testDb.db.insert(customerRefHistory).values({
       userId: 702,
       previousReference: null,
       newReference: "RPCUS-NULLUSR-99999999",
       changedByUserId: 1,
       reasonCode: "ADMIN_CHANGE",
-      changedAt: t2,
+      changedAt: frozenT,
     });
     await testDb.db.update(users).set({ customerRef: "RPCUS-NULLUSR-99999999" }).where(eq(users.id, 702));
+    const [hNullFirst] = await testDb.db
+      .select({ id: customerRefHistory.id })
+      .from(customerRefHistory)
+      .where(eq(customerRefHistory.userId, 702));
+
     expect(
       await resolveOrderStorageCustomerRef(
         realIdentity,
         { id: 702, publicId: nullUserPublicId, customerRef: "RPCUS-NULLUSR-99999999" },
-        t0,
+        { orderPublicId: nullOrderId, refHistoryId: 0, createdAt: frozenT },
       ),
     ).toBe(nullUserPublicId);
     expect(
       await resolveOrderStorageCustomerRef(
         realIdentity,
         { id: 702, publicId: nullUserPublicId, customerRef: "RPCUS-NULLUSR-99999999" },
-        t3,
+        { orderPublicId: ulid(), refHistoryId: hNullFirst!.id, createdAt: frozenT },
       ),
     ).toBe("RPCUS-NULLUSR-99999999");
 
-    // 6. Post-purge `eraseCustomerRefsInTx` -> customerRefAt returns `erased:...`; helper returns null ("customer deleted")
-    await testDb.db.transaction((tx) => eraseCustomerRefsInTx(h.deps.crypto, tx, 701, h.clock.now()));
-    const rawErasedAtT0 = await realIdentity.customerRefAt(701, t0);
-    expect(rawErasedAtT0?.startsWith("erased:")).toBe(true);
-    const [purgedUserRow] = await testDb.db.select().from(users).where(eq(users.id, 701));
-    expect(
-      await resolveOrderStorageCustomerRef(
-        realIdentity,
-        { id: 701, publicId: user1PublicId, customerRef: null },
-        t0,
-      ),
-    ).toBeNull();
-    expect(
-      await resolveOrderStorageCustomerRef(
-        realIdentity,
-        { id: 701, publicId: user1PublicId, customerRef: purgedUserRow!.customerRef },
-        t4,
-      ),
-    ).toBeNull();
+    // 6. Foreign or missing `refHistoryId` (`ORDER_REF_ANCHOR_INVALID`) fails closed (`null`) and logs ONE name-free error
+    const badOrderId = ulid();
+    const errSpy = vi.spyOn(h.deps.logger, "error");
+    const reqCtx = newRequestContext("http", { correlationId: "corr-unit-anchor-invalid" });
+    await runWithRequestContext(reqCtx, async () => {
+      // Missing id (`999_999`) + foreign user's history id (`hNullFirst.id` belongs to 702, not 701) in same request context -> logs ONCE
+      expect(
+        await resolveOrderStorageCustomerRef(
+          realIdentity,
+          { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-33333333" },
+          { orderPublicId: badOrderId, refHistoryId: hNullFirst!.id, createdAt: frozenT },
+          { logger: h.deps.logger },
+        ),
+      ).toBeNull();
+      expect(
+        await resolveOrderStorageCustomerRef(
+          realIdentity,
+          { id: 701, publicId: user1PublicId, customerRef: "RPCUS-ZEUSGRE-33333333" },
+          { orderPublicId: badOrderId, refHistoryId: 999_999, createdAt: frozenT },
+          { logger: h.deps.logger },
+        ),
+      ).toBeNull();
+    });
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy.mock.calls[0]?.[1]).toEqual({
+      reasonCode: "ORDER_REF_ANCHOR_INVALID",
+      orderPublicId: badOrderId,
+      correlationId: "corr-unit-anchor-invalid",
+    });
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain("RPCUS-ZEUSGRE");
+    errSpy.mockRestore();
+
+    // 7. Post-purge `eraseCustomerRefsInTx` -> `customerRefForOrder` returns `erased:...` across 0, N, NULL, and invalid N; helper returns `null`
+    const purgeAt = h.clock.now();
+    await testDb.db.transaction(async (tx) => {
+      await eraseCustomerRefsInTx(h.deps.crypto, tx, 701, purgeAt);
+      await tx.update(users).set({ purgedAt: purgeAt }).where(eq(users.id, 701));
+    });
+    for (const refHistoryId of [0, h1!.id, null, 999_999] as const) {
+      const raw = await realIdentity.customerRefForOrder(701, { refHistoryId, createdAt: frozenT });
+      expect(raw?.startsWith("erased:")).toBe(true);
+      expect(
+        await resolveOrderStorageCustomerRef(
+          realIdentity,
+          { id: 701, publicId: user1PublicId, customerRef: null },
+          { orderPublicId: orderAId, refHistoryId, createdAt: frozenT },
+        ),
+      ).toBeNull();
+    }
   });
 
   it("preserves old folder tree, plan hash, Copy now, Retry, and sync tab state after conversion on Route A + extra library + Route B {customer_ref}, routes new orders to new ID, and handles reassignment", async () => {
@@ -3828,12 +3880,12 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
     const convertedRef = "RPCUS-ZEUSGRE-F8DU0JR2";
     const oldOrderId = orderId;
     const oldOrderRef = "RP-A1B2-ZEUGRE-OLD-001";
-    const oldOrderCreatedAt = new Date("2026-02-10T10:00:00.000Z");
-
-    const newOrderPublicId = ulid();
-    const newOrderRef = "RP-ZEUS-ZEUGRE-NEW-002";
-    const conversionAt = new Date("2026-06-01T12:00:00.000Z");
-    const newOrderCreatedAt = new Date("2026-06-02T09:00:00.000Z");
+    // Frozen clock! Old Order 1 (`ownerRefHistoryId = 0`), bulk conversion (`FORMAT_STANDARDISED`), AND New Order 2
+    // (`ownerRefHistoryId = convHistoryRow.id`) ALL occur at the EXACT SAME millisecond `frozenMoment`!
+    const frozenMoment = new Date("2026-06-01T12:00:00.777Z");
+    const oldOrderCreatedAt = frozenMoment;
+    const conversionAt = frozenMoment;
+    const newOrderCreatedAt = frozenMoment;
 
     await testDb.db.update(users).set({ customerRef: legacyRef }).where(eq(users.id, owner1Id));
     await testDb.db.insert(customerRefReservations).values({
@@ -3843,7 +3895,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
     });
     await testDb.db
       .update(orders)
-      .set({ reference: oldOrderRef, projectName: "Ice Queen", createdAt: oldOrderCreatedAt })
+      .set({ reference: oldOrderRef, projectName: "Ice Queen", createdAt: oldOrderCreatedAt, ownerRefHistoryId: 0 })
       .where(eq(orders.publicId, oldOrderId));
 
     // Configure extra library drive + Route B drive so Route A, extra order_folders, and Route B {customer_ref} are all active
@@ -3887,9 +3939,20 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
     const wfSource = folderPlanSourceOf(wfDef);
     wfSource.template = "customers/{customer_ref}/orders/{order_ref}/{phase}";
 
+    const newOrderPublicId = ulid();
+    const newOrderRef = "RP-ZEUS-ZEUGRE-NEW-002";
+
     const orderRegistry = new Map<
       string,
-      { id: number; publicId: string; ownerUserId: number; reference: string; name: string; createdAt: Date }
+      {
+        id: number;
+        publicId: string;
+        ownerUserId: number;
+        reference: string;
+        name: string;
+        createdAt: Date;
+        ownerRefHistoryId: number | null;
+      }
     >();
     const [oldOrderRow] = await testDb.db.select().from(orders).where(eq(orders.publicId, oldOrderId));
     orderRegistry.set(oldOrderId, {
@@ -3899,6 +3962,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       reference: oldOrderRef,
       name: "Ice Queen",
       createdAt: oldOrderCreatedAt,
+      ownerRefHistoryId: 0,
     });
 
     const userNames = new Map<number, string>([[owner1Id, "Zeus Greene"]]);
@@ -3907,6 +3971,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
 
     Object.assign(h.services.identity, {
       customerRefAt: realIdentity.customerRefAt,
+      customerRefForOrder: realIdentity.customerRefForOrder,
       async getUser(userId: number) {
         const [u] = await testDb.db.select().from(users).where(eq(users.id, userId));
         if (!u) return null;
@@ -3937,6 +4002,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
               workflowVersionId: 1,
               statusKey: "payment_received",
               createdAt: o.createdAt,
+              ownerRefHistoryId: o.ownerRefHistoryId,
             }
           : null;
       },
@@ -4005,10 +4071,10 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
         const resolvedRef = await resolveOrderStorageCustomerRef(
           h.services.identity,
           ownerView,
-          ord.createdAt,
-          tx as never,
+          { orderPublicId: ord.publicId, refHistoryId: ord.ownerRefHistoryId, createdAt: ord.createdAt },
+          { tx: tx as never, logger: h.deps.logger },
         );
-        if (!resolvedRef) throw new Error("owner erased");
+        if (!resolvedRef) throw new Error("owner erased or anchor invalid");
         return {
           filePublicId: rec.filePublicId,
           customerName: ownerView.name,
@@ -4040,12 +4106,17 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
           return rec ? [{ filePublicId: id, displayName: rec.displayName, sourceAvailable: true }] : [];
         });
       },
-      async listOrderFilesForSync(oid: string) {
+      async listOrderFilesForSync(oid: string, tx?: unknown) {
         const ord = orderRegistry.get(oid);
         const ownerView = ord ? await h.services.identity.getUser(ord.ownerUserId) : null;
         const resolvedRef =
           ord && ownerView
-            ? await resolveOrderStorageCustomerRef(h.services.identity, ownerView, ord.createdAt)
+            ? await resolveOrderStorageCustomerRef(
+                h.services.identity,
+                ownerView,
+                { orderPublicId: ord.publicId, refHistoryId: ord.ownerRefHistoryId, createdAt: ord.createdAt },
+                { tx: tx as never, logger: h.deps.logger },
+              )
             : null;
         return [...fileRecords.values()]
           .filter((r) => r.orderPublicId === oid)
@@ -4322,12 +4393,18 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       graph.findByPath(routeBDrive, [`Zeus Greene-${owner1PublicId}`, oldOrderRef, convertedRef]),
     ).toBeNull();
 
-    // R3.7: Bulk conversion then NEW Order 2 (`createdAt = newOrderCreatedAt > conversionAt`) -> uses `convertedRef`!
+    // R3.7 / E: Bulk conversion then NEW Order 2 at the EXACT SAME frozen millisecond (`newOrderCreatedAt === conversionAt`)
+    // anchored to `convHistoryRow.id` -> uses `convertedRef`!
+    const [convHistoryRow] = await testDb.db
+      .select({ id: customerRefHistory.id })
+      .from(customerRefHistory)
+      .where(eq(customerRefHistory.userId, owner1Id));
     await testDb.db.insert(orders).values({
       publicId: newOrderPublicId,
       reference: newOrderRef,
       projectName: "Thunderbolt",
       ownerUserId: owner1Id,
+      ownerRefHistoryId: convHistoryRow!.id,
       workflowVersionId: 1,
       statusKey: "payment_received",
       subtotalMinor: 0,
@@ -4343,6 +4420,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       reference: newOrderRef,
       name: "Thunderbolt",
       createdAt: newOrderCreatedAt,
+      ownerRefHistoryId: convHistoryRow!.id,
     });
 
     await testDb.db.transaction((tx) =>
@@ -4388,11 +4466,13 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       ]),
     ).toMatchObject({ folder: false });
 
-    // R3.6: Reassigned order uses NEW owner's ID as of `oldOrderCreatedAt`, and preserves `ownerUserId` invalidation!
+    // B/E: Reassigned order anchors to NEW owner's latest history row at reassignment (`owner2AtReassign`),
+    // stays stable when owner2 subsequently changes ID at the same frozen millisecond, and preserves `ownerUserId` invalidation!
     const owner2Id = 84;
     const owner2PublicId = ulid();
-    const owner2AtOldCreation = "RPCUS-OWNER2OLD";
-    const owner2Current = "RPCUS-ATHENAP-88888888";
+    const owner2Initial = "RPCUS-OWNER2INI";
+    const owner2AtReassign = "RPCUS-OWNER2REA";
+    const owner2AfterReassign = "RPCUS-ATHENAP-88888888";
     userNames.set(owner2Id, "Athena Pallas");
     await testDb.db.insert(users).values({
       id: owner2Id,
@@ -4401,20 +4481,39 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       emailIndex: "8".repeat(64),
       nameEnc: "synthetic",
       role: "customer",
-      customerRef: owner2Current,
+      customerRef: owner2AtReassign,
     });
     await testDb.db.insert(customerRefHistory).values({
       userId: owner2Id,
-      previousReference: owner2AtOldCreation,
-      newReference: owner2Current,
+      previousReference: owner2Initial,
+      newReference: owner2AtReassign,
+      changedByUserId: 1,
+      reasonCode: "ADMIN_CHANGE",
+      changedAt: frozenMoment,
+    });
+    const [owner2ReassignHistory] = await testDb.db
+      .select({ id: customerRefHistory.id })
+      .from(customerRefHistory)
+      .where(eq(customerRefHistory.userId, owner2Id));
+
+    // Reassign Old Order 1 to owner2 (setting both `ownerUserId` and `ownerRefHistoryId` in one update)
+    await testDb.db
+      .update(orders)
+      .set({ ownerUserId: owner2Id, ownerRefHistoryId: owner2ReassignHistory!.id })
+      .where(eq(orders.publicId, oldOrderId));
+    orderRegistry.get(oldOrderId)!.ownerUserId = owner2Id;
+    orderRegistry.get(oldOrderId)!.ownerRefHistoryId = owner2ReassignHistory!.id;
+
+    // Immediately after reassignment (at the SAME frozen millisecond!), owner2 changes ID again -> reassigned order MUST stay on `owner2AtReassign`!
+    await testDb.db.insert(customerRefHistory).values({
+      userId: owner2Id,
+      previousReference: owner2AtReassign,
+      newReference: owner2AfterReassign,
       changedByUserId: 1,
       reasonCode: "FORMAT_STANDARDISED",
-      changedAt: conversionAt,
+      changedAt: frozenMoment,
     });
-
-    // Reassign Old Order 1 to owner2
-    await testDb.db.update(orders).set({ ownerUserId: owner2Id }).where(eq(orders.publicId, oldOrderId));
-    orderRegistry.get(oldOrderId)!.ownerUserId = owner2Id;
+    await testDb.db.update(users).set({ customerRef: owner2AfterReassign }).where(eq(users.id, owner2Id));
 
     // Existing copies from owner1 keep today's `ownerUserId` invalidation (`canRetry: false, canCopyNow: false`)!
     const reassignedSyncTab = await caller(admin).copies.liveFiles({ orderPublicId: oldOrderId });
@@ -4430,7 +4529,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
-    // Folder provisioning + fresh file upload on the reassigned order resolve to owner2's ID as of `oldOrderCreatedAt` (`RPCUS-OWNER2OLD`), NOT `owner2Current`!
+    // Folder provisioning + fresh file upload on the reassigned order resolve to `owner2AtReassign`, NOT `owner2AfterReassign`!
     await testDb.db.transaction((tx) => changeListener!({ kind: "updated", orderId: oldOrderRow!.id, orderPublicId: oldOrderId }, tx));
     await h.jobs.runAll(ENSURE_ORDER_FOLDERS_JOB);
 
@@ -4446,7 +4545,7 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
     expect(
       graph.findByPath(graph.libraryDrive, [
         "customers",
-        owner2AtOldCreation,
+        owner2AtReassign,
         "orders",
         oldOrderRef,
         "p0",
@@ -4455,10 +4554,87 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       ]),
     ).toMatchObject({ folder: false });
     expect(
-      graph.findByPath(extraDrive, ["customers", owner2AtOldCreation, "orders", oldOrderRef]),
+      graph.findByPath(extraDrive, ["customers", owner2AtReassign, "orders", oldOrderRef]),
     ).toMatchObject({ folder: true });
-    expect(graph.findByPath(graph.libraryDrive, ["customers", owner2Current])).toBeNull();
-    expect(graph.findByPath(extraDrive, ["customers", owner2Current])).toBeNull();
+    expect(graph.findByPath(graph.libraryDrive, ["customers", owner2AfterReassign])).toBeNull();
+    expect(graph.findByPath(extraDrive, ["customers", owner2AfterReassign])).toBeNull();
+
+    // Lead condition on `ORDER_REF_ANCHOR_INVALID` (corrupt / foreign `ownerRefHistoryId`):
+    // builds no path, refuses Copy now / liveFiles with plain unavailable reason, never breaks pages/lists
+    // (`orderFolders.forOrder`, `orderFolders.ensureNow`, `copies.forOrder`, `copies.liveFiles`), and logs
+    // ONE name-free error per request with `orderPublicId` and `correlationId`.
+    const invalidAnchorFile = await insertOrderFile({
+      orderPubId: oldOrderId,
+      displayName: "InvalidAnchorDoc.pdf",
+      statusKey: "payment_received",
+      stageKey: "p0",
+    });
+    orderRegistry.get(oldOrderId)!.ownerRefHistoryId = convHistoryRow!.id; // belongs to owner1, NOT owner2!
+
+    const errSpy = vi.spyOn(h.deps.logger, "error");
+    const liveFilesCorrCtx = newRequestContext("http", { correlationId: "corr-livefiles-anchor-001" });
+    const badLiveFiles = await runWithRequestContext(liveFilesCorrCtx, () =>
+      caller(admin).copies.liveFiles({ orderPublicId: oldOrderId }),
+    );
+    const badLiveRow = badLiveFiles.items.find((i) => i.filePublicId === invalidAnchorFile)!;
+    expect(badLiveRow.canCopyNow).toBe(false);
+    expect(badLiveRow.canRetry).toBe(false);
+    expect(badLiveRow.reason).toBe(
+      "This file is no longer available in ReadyPackets. Upload the file again if a copy is still needed.",
+    );
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy.mock.calls[0]?.[1]).toEqual({
+      reasonCode: "ORDER_REF_ANCHOR_INVALID",
+      orderPublicId: oldOrderId,
+      correlationId: "corr-livefiles-anchor-001",
+    });
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain("Athena");
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain("Zeus");
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain(owner2AfterReassign);
+
+    errSpy.mockClear();
+    const copyNowCorrCtx = newRequestContext("http", { correlationId: "corr-copynow-anchor-002" });
+    await expect(
+      runWithRequestContext(copyNowCorrCtx, () =>
+        caller(admin).copies.copyNow({
+          orderPublicId: oldOrderId,
+          filePublicId: invalidAnchorFile,
+          connectionPublicId: routeAConn.publicId,
+          route: "order_files",
+          role: null,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT", message: COPY_ERROR_UNAVAILABLE_REASON });
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy.mock.calls[0]?.[1]).toEqual({
+      reasonCode: "ORDER_REF_ANCHOR_INVALID",
+      orderPublicId: oldOrderId,
+      correlationId: "corr-copynow-anchor-002",
+    });
+
+    // `orderFolders.forOrder`, `orderFolders.ensureNow`, and `copies.forOrder` never break the page or list!
+    errSpy.mockClear();
+    const foldersCorrCtx = newRequestContext("http", { correlationId: "corr-folders-anchor-003" });
+    const folderViewOnInvalid = await runWithRequestContext(foldersCorrCtx, () =>
+      caller(admin).orderFolders.forOrder({ orderPublicId: oldOrderId }),
+    );
+    expect(folderViewOnInvalid).toEqual({ items: [] });
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy.mock.calls[0]?.[1]).toEqual({
+      reasonCode: "ORDER_REF_ANCHOR_INVALID",
+      orderPublicId: oldOrderId,
+      correlationId: "corr-folders-anchor-003",
+    });
+
+    await expect(
+      caller(admin).orderFolders.ensureNow({ orderPublicId: oldOrderId }),
+    ).resolves.toEqual({ queued: false, destinations: 0 });
+    const historyListOnInvalid = await caller(admin).copies.forOrder({ orderPublicId: oldOrderId });
+    expect(historyListOnInvalid.items.every((r) => r.canRetry === false)).toBe(true);
+    errSpy.mockRestore();
+
+    // Restore valid anchor before testing post-purge `erased:` refusal
+    orderRegistry.get(oldOrderId)!.ownerRefHistoryId = owner2ReassignHistory!.id;
 
     // Post-purge (b90a0f4): `eraseCustomerRefsInTx` sets `users.customer_ref = null` while `customerRefAt`
     // returns `erased:<base32>`. Folder provisioning must never build a path from `erased:...`, and sync/Copy now
@@ -4468,7 +4644,10 @@ describe("Increment 16 (R1-R3): historical customer_ref at order creation across
       await eraseCustomerRefsInTx(h.deps.crypto, tx, owner2Id, purgeNow);
       await tx.update(users).set({ purgedAt: purgeNow }).where(eq(users.id, owner2Id));
     });
-    const erasedToken = await realIdentity.customerRefAt(owner2Id, oldOrderCreatedAt);
+    const erasedToken = await realIdentity.customerRefForOrder(owner2Id, {
+      refHistoryId: owner2ReassignHistory!.id,
+      createdAt: oldOrderCreatedAt,
+    });
     expect(erasedToken?.startsWith("erased:")).toBe(true);
 
     const purgedUploadFile = await insertOrderFile({

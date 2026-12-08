@@ -1021,7 +1021,12 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       const orderRef = await services.orders.getOrderRefByPublicId?.(orderPublicId, tx).catch(() => null) ?? null;
       const rawOrderOwner = orderRef ? (await services.identity.getUser?.(orderRef.ownerUserId, { tx }).catch(() => null) ?? null) : null;
       const orderCustomerReference = rawOrderOwner && rawOrderOwner.status === "active"
-        ? await resolveOrderStorageCustomerRef(services.identity, rawOrderOwner, orderRef?.createdAt, tx)
+        ? await resolveOrderStorageCustomerRef(
+            services.identity,
+            rawOrderOwner,
+            { orderPublicId, refHistoryId: orderRef?.ownerRefHistoryId, createdAt: orderRef?.createdAt },
+            { tx, logger: deps.logger },
+          )
         : null;
       const orderOwner = rawOrderOwner && orderCustomerReference !== null ? rawOrderOwner : null;
       const liveFilesById = new Map(liveFiles.map((f) => [f.filePublicId, f]));
