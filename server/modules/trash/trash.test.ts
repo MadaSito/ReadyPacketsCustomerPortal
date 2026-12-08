@@ -3,6 +3,7 @@
  *
  * Uses synthetic fixtures only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`).
  */
+import { createHash } from "node:crypto";
 import mysql from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { eq, inArray } from "drizzle-orm";
@@ -11,11 +12,19 @@ import { createTestDeps, type TestHarness } from "../../../tests/helpers/fakes.j
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
-import { newRequestContext } from "../../core/requestContext.js";
+import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory, router } from "../../trpc/trpc.js";
+import { createAcceptanceLogService } from "../compliance/acceptanceLogService.js";
+import * as acceptanceSchema from "../compliance/acceptanceSchema.js";
+import { createComplianceModule } from "../compliance/index.js";
+import * as policyEnforcementSchema from "../compliance/policyEnforcementSchema.js";
+import * as policyNoticesSchema from "../compliance/policyNoticesSchema.js";
+import * as complianceSchema from "../compliance/schema.js";
 import { createIdentityModule } from "../identity/index.js";
 import {
+  customerRefHistory,
+  customerRefReservations,
   identityTokens,
   sessionRestrictions,
   signInEvents,
@@ -51,6 +60,7 @@ import {
   mailOutbox,
   mailTransportAttempts,
 } from "../jobs/schema.js";
+import * as paymentsSchema from "../payments/schema.js";
 import { platformSettings } from "../platform/schema.js";
 import { storageCopyAttempts } from "../storage/schema.js";
 import { createTrashModule, TRASH_JOB_RETENTION_CLEANUP, type TrashCoordinatorModule } from "./index.js";
@@ -74,6 +84,8 @@ import {
 
 const schema = {
   users,
+  customerRefReservations,
+  customerRefHistory,
   userSessions,
   identityTokens,
   ssoConfiguration,
@@ -2023,3 +2035,530 @@ describe("durable per-target ownership, pure row-lock participant fence, and ret
     expect(fencedItemAfter?.purgedAt).toBeNull();
   });
 });
+
+describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream readers & pre-upgrade resume", () => {
+  let e2eDb: TestDb;
+
+  beforeAll(async () => {
+    e2eDb = await createTestDb({
+      schema: {
+        ...schema,
+        ...complianceSchema,
+        ...acceptanceSchema,
+        ...policyNoticesSchema,
+        ...policyEnforcementSchema,
+        ...paymentsSchema,
+      },
+    });
+  });
+
+  afterAll(() => {
+    e2eDb?.cleanup();
+  });
+
+  it("erases current and historical customer IDs on purge, persists only ULIDs + keyed fingerprints, blocks reuse, and renders placeholders across downstream readers", async () => {
+    const eh = createTestDeps({ db: e2eDb.db });
+    eh.services.opsAlerts = { emit: async () => undefined, resolve: async () => true } as never;
+    eh.services.assurance = {
+      getAssuranceState: async () => ({ mfaEnrolled: true, recoveryCodesAcknowledged: true }),
+    } as never;
+    eh.services.jobAdmin = {
+      isDraining: async () => false,
+      maintenance: { customerAccess: async () => ({ active: false, message: null, updatedAt: null }) },
+    } as never;
+
+    const identity = createIdentityModule(eh.deps);
+    eh.services.identity = identity;
+
+    const orderTrash = createOrderTrash({
+      db: e2eDb.db,
+      clock: eh.clock,
+      services: eh.services,
+      workflows: { byVersionId: async () => ({ definition: { states: [] } }) as never },
+    });
+    eh.services.orders = {
+      trash: orderTrash,
+      listAccessibleOrderIds: async () => ({ all: true as const }),
+      assertCanReadOrder: async (_p: SessionPrincipal, pubId: string) => {
+        const [o] = await e2eDb.db.select().from(orders).where(eq(orders.publicId, pubId)).limit(1);
+        if (!o || o.trashedAt || o.purgedAt) throw new DomainError("NOT_FOUND", "ORDER_NOT_FOUND", "Not found.");
+        return {
+          id: o.id,
+          publicId: o.publicId,
+          reference: o.reference,
+          ownerUserId: o.ownerUserId,
+          ownerPublicId: "",
+          statusKey: o.statusKey,
+          lockState: o.lockState,
+          locked: false,
+          readOnlyImported: false,
+          accessRole: "admin" as const,
+          canWrite: true,
+          origin: "portal" as const,
+          version: 1,
+          workflowVersionId: 1,
+        };
+      },
+      retainedOrderRefInTx: async (txOrDb: Db, orderId: number) => {
+        const [o] = await txOrDb.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+        if (!o) return null;
+        return {
+          id: o.id,
+          publicId: o.publicId,
+          reference: o.reference,
+          ownerUserId: o.ownerUserId,
+          origin: "portal" as const,
+          trashed: o.trashedAt !== null,
+          purged: o.purgedAt !== null,
+        };
+      },
+      gates: { registerProvider: () => undefined },
+      registerPaymentSummaryProvider: () => undefined,
+    } as never;
+
+    const e2eTrash = createTrashModule(eh.deps, {
+      expectedParticipants: ["identity", "orders", "compliance", "files"],
+    });
+    eh.services.trash = e2eTrash;
+
+    const compliance = createComplianceModule(eh.deps);
+    eh.services.compliance = compliance;
+
+    await identity.init?.();
+    e2eTrash.register(orderTrash.participant);
+    e2eTrash.register({ module: "files", summarize: async () => ({}), purge: async () => ({ deleted: {} }) });
+    await compliance.init?.();
+    e2eTrash.init?.();
+
+    const now = eh.clock.now();
+    const e2eAdminPub = ulid(now.getTime() + 10);
+    const e2eAdminSessPub = ulid(now.getTime() + 11);
+    await e2eDb.db.insert(users).values({
+      id: 1,
+      publicId: e2eAdminPub,
+      role: "admin",
+      status: "active",
+      emailVerifiedAt: now,
+      ...emailColumns(eh.deps.crypto, e2eAdminPub, "admin.inc16@synthetic.invalid"),
+      ...nameColumns(eh.deps.crypto, e2eAdminPub, "Admin Operator"),
+    });
+    await e2eDb.db.insert(userSessions).values({
+      publicId: e2eAdminSessPub,
+      userId: 1,
+      tokenHash: "a".repeat(64),
+      csrfSecretEnc: eh.deps.crypto.encrypt("csrf-inc16", `user_sessions.csrf:${e2eAdminSessPub}`),
+      authMethod: "local",
+      authenticatedAt: now,
+      mfaVerifiedAt: now,
+      stepUpAt: now,
+      createdAt: now,
+      lastSeenAt: now,
+      absoluteExpiresAt: new Date(now.getTime() + 60 * 86_400_000),
+    });
+    const e2eAdmin: SessionPrincipal = {
+      sessionId: e2eAdminSessPub,
+      userId: 1,
+      userPublicId: e2eAdminPub,
+      role: "admin",
+      state: "full",
+      pendingSteps: [],
+      authMethod: "local",
+      authenticatedAt: now,
+      mfaVerifiedAt: now,
+      stepUpAt: now,
+      csrfSecret: "csrf-inc16",
+    };
+
+    // 1. Create synthetic customer John Smithsonville -> generated ID `RPCUS-JOHSMIT-<RAND8>`.
+    const created = await identity.admin.createCustomer(e2eAdmin, {
+      email: "john.smithsonville@synthetic.invalid",
+      nameParts: { firstName: "John", lastName: "Smithsonville" },
+    });
+    const createdPub = created.customerId;
+    const initialRef = created.customerRef!;
+    expect(initialRef).toMatch(/^RPCUS-JOHSMIT-[A-Z0-9]{8}$/);
+
+    // 2. Change the customer ID once so both `customer_ref_reservations` and `customer_ref_history` hold plaintext IDs.
+    const [custInitial] = await e2eDb.db.select().from(users).where(eq(users.publicId, createdPub));
+    const renamedRef = "RPCUS-ZEUGREE-F8DU0JR2";
+    await identity.admin.changeReference(e2eAdmin, createdPub, renamedRef, custInitial!.version, "ADMIN_CORRECTION");
+
+    const [custBefore] = await e2eDb.db.select().from(users).where(eq(users.publicId, createdPub));
+    expect(custBefore?.customerRef).toBe(renamedRef);
+
+    // 3. Record a policy acceptance row for this customer so we verify Acceptance Log (`list` + `export`) after purge!
+    const docPub = ulid();
+    const [docIns] = await e2eDb.db.insert(complianceSchema.policyDocuments).values({
+      publicId: docPub,
+      slug: "terms-inc16",
+      title: "Terms of Service",
+      audience: "customer",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const docId = Number(docIns.insertId);
+    const verPub = ulid();
+    const [verIns] = await e2eDb.db.insert(complianceSchema.policyVersions).values({
+      publicId: verPub,
+      documentId: docId,
+      versionNumber: 1,
+      versionLabel: "v1.0",
+      bodyText: "Synthetic terms body.",
+      contentHash: "c".repeat(64),
+      status: "published",
+      effectiveAt: now,
+      publishedAt: now,
+      publishedByUserId: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await e2eDb.db.insert(complianceSchema.policyAcceptances).values({
+      publicId: ulid(),
+      userId: custBefore!.id,
+      documentId: docId,
+      policyVersionId: Number(verIns.insertId),
+      versionContentHash: "c".repeat(64),
+      acceptedAt: now,
+      requestId: "req-inc16-acc",
+      method: "registration",
+      context: "registration",
+      createdAt: now,
+    });
+
+    // Clear pre-purge admin audit events (`changeReference` audited the admin edit) so we inspect purge persistence cleanly,
+    // while keeping DB tables intact.
+    eh.audit.events.length = 0;
+
+    // 4. Suspend -> move to trash -> permanently delete using visible `renamedRef` typed confirmation.
+    await identity.admin.setCustomerStatus(e2eAdmin, createdPub, "suspended", "POLICY_VIOLATION");
+    const moved = await e2eTrash.moveToTrash(e2eAdmin, {
+      kind: "customer",
+      publicId: createdPub,
+      reason: "Customer erasure request",
+      idempotencyKey: "idem-inc16-move-1",
+    });
+
+    const purgedOut = await e2eTrash.purge(e2eAdmin, {
+      items: [{ kind: "customer", publicId: createdPub, batchId: moved.batchId }],
+      confirmation: renamedRef,
+      idempotencyKey: "idem-inc16-purge-1",
+    });
+    expect(purgedOut.results).toMatchObject([{ kind: "customer", publicId: createdPub, ok: true }]);
+
+    // 5. Grep-style DB & audit scan: NEITHER `initialRef` NOR `renamedRef` (nor name fragments nor unkeyed fingerprint hash) exists!
+    const [
+      afterUsers,
+      afterReservations,
+      afterHistory,
+      afterTargets,
+      afterRuns,
+      afterIdem,
+    ] = await Promise.all([
+      e2eDb.db.select().from(users).where(eq(users.id, custBefore!.id)),
+      e2eDb.db.select().from(customerRefReservations).where(eq(customerRefReservations.userId, custBefore!.id)),
+      e2eDb.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, custBefore!.id)),
+      e2eDb.db.select().from(trashPurgeRunTargets),
+      e2eDb.db.select().from(trashPurgeRuns),
+      e2eDb.db.select().from(trashIdempotencyKeys),
+    ]);
+
+    const fullDump = JSON.stringify({
+      afterUsers,
+      afterReservations,
+      afterHistory,
+      afterTargets,
+      afterRuns,
+      afterIdem,
+      purgedOut,
+      auditEvents: eh.audit.events,
+    });
+    expect(fullDump).not.toContain(initialRef);
+    expect(fullDump).not.toContain(renamedRef);
+    expect(fullDump).not.toContain("JOHSMIT");
+    expect(fullDump).not.toContain("ZEUGREE");
+    expect(fullDump).not.toContain("Smithsonville");
+
+    // Unkeyed SHA-256 of the purge fingerprint MUST NOT match the stored `fingerprint_hash` (keyed HMAC is used instead).
+    const unkeyedSha = createHash("sha256")
+      .update(
+        `trash.fp:purge:${JSON.stringify({
+          items: [{ kind: "customer", publicId: createdPub, batchId: moved.batchId }],
+          confirmation: renamedRef,
+        })}`,
+      )
+      .digest("hex");
+    expect(fullDump).not.toContain(unkeyedSha);
+
+    // Verify exact tombstoned & checkpoint values.
+    expect(afterUsers[0]?.customerRef).toBeNull();
+    expect(afterUsers[0]?.purgedAt).toBeInstanceOf(Date);
+    expect(afterTargets).toHaveLength(1);
+    expect(afterTargets[0]?.entityKind).toBe("customer");
+    expect(afterTargets[0]?.targetReference).toBe(createdPub);
+    expect(afterReservations).toHaveLength(2);
+    for (const r of afterReservations) {
+      expect(r.reference).toMatch(/^erased:[a-z2-7]{25}$/);
+      expect(r.retiredAt).toBeInstanceOf(Date);
+    }
+    expect(afterHistory).toHaveLength(2); // CREATED + ADMIN_CORRECTION
+    for (const hRow of afterHistory) {
+      if (hRow.previousReference !== null) {
+        expect(hRow.previousReference).toMatch(/^erased:[a-z2-7]{25}$/);
+      }
+      expect(hRow.newReference).toMatch(/^erased:[a-z2-7]{25}$/);
+    }
+
+    // 6. Non-reuse: BOTH `initialRef` and `renamedRef` are permanently refused, and raw `erased:...` tokens are rejected as manual IDs!
+    expect(await identity.isCustomerRefAvailable(initialRef)).toBe(false);
+    expect(await identity.isCustomerRefAvailable(renamedRef)).toBe(false);
+    await expect(
+      identity.admin.createCustomer(e2eAdmin, {
+        email: "other1@synthetic.invalid",
+        nameParts: { firstName: "Ice", lastName: "Queen" },
+        customerRef: initialRef,
+      }),
+    ).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
+    await expect(
+      identity.admin.createCustomer(e2eAdmin, {
+        email: "other2@synthetic.invalid",
+        nameParts: { firstName: "Ice", lastName: "Queen" },
+        customerRef: renamedRef,
+      }),
+    ).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
+
+    const otherLive = await identity.admin.createCustomer(e2eAdmin, {
+      email: "other.live@synthetic.invalid",
+      nameParts: { firstName: "Ice", lastName: "Queen" },
+    });
+    const [otherLiveRow] = await e2eDb.db.select().from(users).where(eq(users.publicId, otherLive.customerId));
+    await expect(
+      identity.admin.changeReference(e2eAdmin, otherLive.customerId, initialRef, otherLiveRow!.version, "ADMIN_CORRECTION"),
+    ).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
+    await expect(
+      identity.admin.changeReference(
+        e2eAdmin,
+        otherLive.customerId,
+        afterReservations[0]!.reference,
+        otherLiveRow!.version,
+        "ADMIN_CORRECTION",
+      ),
+    ).rejects.toThrow();
+
+    // 7. Downstream readers: Acceptance Log (list + CSV), unfrozen Invoice fallback, Portable export, and Trash Orders tab
+    //    NEVER expose an `erased:...` token or either plaintext customer ID!
+    await runWithRequestContext(newRequestContext("test"), async () => {
+      const acceptanceLog = createAcceptanceLogService(eh.deps);
+      const accList = await acceptanceLog.list(e2eAdmin, { limit: 25 });
+      expect(accList.items).toHaveLength(1);
+      expect(accList.items[0]?.customer).toMatchObject({
+        name: "Deleted account",
+        email: "",
+        customerRef: null,
+      });
+      const accCsv = await acceptanceLog.export(e2eAdmin, {});
+      expect(accCsv.csv).toContain("Deleted account");
+      expect(accCsv.csv).not.toContain("erased:");
+      expect(accCsv.csv).not.toContain(initialRef);
+      expect(accCsv.csv).not.toContain(renamedRef);
+
+      // Seed an imported/retained order + unfrozen invoice tied to the tombstoned customer to exercise unfrozen invoice buyer fallback & Trash Orders tab!
+      const tombOrderPub = ulid();
+      const [ordIns] = await e2eDb.db.insert(orders).values({
+        publicId: tombOrderPub,
+        reference: "RP-0001-ICEQUE-P00001",
+        ownerUserId: custBefore!.id,
+        projectName: "Ice Queen Archive",
+        workflowVersionId: 1,
+        statusKey: "intake",
+        subtotalMinor: 2500,
+        totalMinor: 2500,
+        currency: "USD",
+        trashedAt: now,
+        trashBatchId: ulid(),
+      });
+      const unfrozenInvPub = ulid();
+      await e2eDb.db.insert(complianceSchema.complianceInvoices).values({
+        publicId: unfrozenInvPub,
+        invoiceNumber: "INV-2026-880001",
+        orderId: Number(ordIns.insertId),
+        orderPublicId: tombOrderPub,
+        status: "issued",
+        origin: "portal",
+        currency: "USD",
+        subtotalMinor: 2500,
+        discountMinor: 0,
+        taxMinor: 0,
+        totalMinor: 2500,
+        issuedAt: now,
+        issuerNameSnapshot: "ReadyPackets Synthetic",
+        issuerAddressSnapshot: "100 Glacier Way",
+        issuerContactSnapshot: "billing@synthetic.invalid",
+        createdByUserId: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const invDetail = await compliance.invoices.get(e2eAdmin, unfrozenInvPub);
+      expect(invDetail.buyer).toEqual({
+        name: "Deleted account",
+        email: "",
+        customerRef: null,
+      });
+      expect(JSON.stringify(invDetail)).not.toContain("erased:");
+
+      const portableRows = await e2eDb.db.transaction((tx) =>
+        identity.portableCustomers(tx, null, 500, [createdPub], { includeTrashed: true }),
+      );
+      expect(portableRows).toHaveLength(1);
+      expect(portableRows[0]).toMatchObject({
+        publicId: createdPub,
+        name: "Deleted account",
+        customerRef: null,
+      });
+      expect(JSON.stringify(portableRows)).not.toContain("erased:");
+
+      const trashedOrdersList = await e2eTrash.list(e2eAdmin, { kind: "order" });
+      const tombOwnedRow = trashedOrdersList.items.find((r) => r.publicId === tombOrderPub);
+      expect(tombOwnedRow?.ownerCustomerId).toBe("Deleted account");
+      expect(JSON.stringify(trashedOrdersList)).not.toContain("erased:");
+    });
+  });
+
+  it("resumes failed new and pre-Increment-16 customer purge runs while keeping typed confirmation in-memory and scrubbing legacy target_reference", async () => {
+    let failParticipant = true;
+    const resumableCustTrash = createTrashModule(h.deps, {
+      expectedParticipants: ["identity", "orders", "flakyCustMod"],
+      runLeaseMs: 10_000,
+    });
+    for (const p of trash.participants()) {
+      if (p.module === "identity" || p.module === "orders") resumableCustTrash.register(p);
+    }
+    resumableCustTrash.register({
+      module: "flakyCustMod",
+      purge: async (entity, run) => {
+        await t.db.transaction(async (tx) => {
+          await run.assertCurrentInTx(tx);
+        });
+        if (failParticipant && entity.kind === "customer") {
+          throw new DomainError("UNAVAILABLE", "CUST_STEP_TEMP_DOWN", "Temporary downstream error.");
+        }
+        return { deleted: { extra: 1 } };
+      },
+    });
+    resumableCustTrash.init?.();
+
+    // Part A: New failed customer purge stores ULID in `target_reference`, masks `failedTargetReference` to ULID,
+    // still verifies typed visible customer ID on retry, and erases all refs on completion.
+    const custA = await h.services.identity.admin.createCustomer(adminStepUpPrincipal, {
+      email: "resume.a@synthetic.invalid",
+      nameParts: { firstName: "John", lastName: "Smithsonville" },
+    });
+    const custAPub = custA.customerId;
+    const custARef = custA.customerRef!;
+    await h.services.identity.admin.setCustomerStatus(adminStepUpPrincipal, custAPub, "suspended", "POLICY_VIOLATION");
+    const movedA = await resumableCustTrash.moveToTrash(adminPrincipal, {
+      kind: "customer",
+      publicId: custAPub,
+      idempotencyKey: "idem-inc16-res-move-a",
+    });
+
+    await expect(
+      resumableCustTrash.purge(adminStepUpPrincipal, {
+        items: [{ kind: "customer", publicId: custAPub, batchId: movedA.batchId }],
+        confirmation: custARef,
+        idempotencyKey: "idem-inc16-res-purge-a1",
+      }),
+    ).rejects.toMatchObject({ reasonCode: "CUST_STEP_TEMP_DOWN" });
+
+    const [targetWhileFailed] = await t.db
+      .select()
+      .from(trashPurgeRunTargets)
+      .where(eq(trashPurgeRunTargets.entityPublicId, custAPub));
+    expect(targetWhileFailed?.targetReference).toBe(custAPub);
+
+    const listWhileFailed = await resumableCustTrash.list(adminPrincipal, { kind: "customer" });
+    const rowA = listWhileFailed.items.find((r) => r.publicId === custAPub);
+    expect(rowA).toMatchObject({
+      state: "failed",
+      reference: custARef,
+      failedTargetPublicId: custAPub,
+      failedTargetReference: custAPub,
+    });
+
+    // Wrong typed confirmation on retry is still rejected!
+    failParticipant = false;
+    await expect(
+      resumableCustTrash.purge(adminStepUpPrincipal, {
+        items: [{ kind: "customer", publicId: custAPub, batchId: movedA.batchId }],
+        confirmation: "RPCUS-WRONGID-00000000",
+        idempotencyKey: "idem-inc16-res-purge-a-wrong",
+      }),
+    ).rejects.toMatchObject({ reasonCode: "CONFIRMATION_MISMATCH" });
+
+    // Correct visible customer ID resumes the exact run and finishes erasure.
+    const resumedA = await resumableCustTrash.purge(adminStepUpPrincipal, {
+      items: [{ kind: "customer", publicId: custAPub, batchId: movedA.batchId }],
+      confirmation: custARef,
+      idempotencyKey: "idem-inc16-res-purge-a2",
+    });
+    expect(resumedA.results).toMatchObject([{ kind: "customer", publicId: custAPub, ok: true }]);
+    expect(resumedA.runIds[0]).toBe(rowA?.failedRunId);
+
+    // Part B: Pre-Increment-16 unfinished customer purge run whose `target_reference` still held a legacy plaintext ID
+    // remains compatible on resume and scrubs `target_reference` to `entity_public_id` upon completion!
+    failParticipant = true;
+    const custB = await h.services.identity.admin.createCustomer(adminStepUpPrincipal, {
+      email: "resume.b@synthetic.invalid",
+      nameParts: { firstName: "Zeus", lastName: "Greene" },
+    });
+    const custBPub = custB.customerId;
+    const custBRef = custB.customerRef!;
+    await h.services.identity.admin.setCustomerStatus(adminStepUpPrincipal, custBPub, "suspended", "POLICY_VIOLATION");
+    const movedB = await resumableCustTrash.moveToTrash(adminPrincipal, {
+      kind: "customer",
+      publicId: custBPub,
+      idempotencyKey: "idem-inc16-res-move-b",
+    });
+    await expect(
+      resumableCustTrash.purge(adminStepUpPrincipal, {
+        items: [{ kind: "customer", publicId: custBPub, batchId: movedB.batchId }],
+        confirmation: custBRef,
+        idempotencyKey: "idem-inc16-res-purge-b1",
+      }),
+    ).rejects.toMatchObject({ reasonCode: "CUST_STEP_TEMP_DOWN" });
+
+    // Simulate a pre-upgrade checkpoint row that stored a legacy customer ID in `target_reference`.
+    const legacyCheckpointRef = "RPCUS-OLD0001";
+    await t.db
+      .update(trashPurgeRunTargets)
+      .set({ targetReference: legacyCheckpointRef })
+      .where(eq(trashPurgeRunTargets.entityPublicId, custBPub));
+
+    // Even before completion, `trash.list` masks customer `failedTargetReference` to the ULID!
+    const listPreUpgrade = await resumableCustTrash.list(adminPrincipal, { kind: "customer" });
+    const rowB = listPreUpgrade.items.find((r) => r.publicId === custBPub);
+    expect(rowB?.failedTargetReference).toBe(custBPub);
+
+    // Resuming with the current visible customer ID succeeds and overwrites `target_reference` with `custBPub`!
+    failParticipant = false;
+    const resumedB = await resumableCustTrash.purge(adminStepUpPrincipal, {
+      items: [{ kind: "customer", publicId: custBPub, batchId: movedB.batchId }],
+      confirmation: custBRef,
+      idempotencyKey: "idem-inc16-res-purge-b2",
+    });
+    expect(resumedB.results).toMatchObject([{ kind: "customer", publicId: custBPub, ok: true }]);
+
+    const [allUsers, allRes, allHist, allTargets] = await Promise.all([
+      t.db.select().from(users),
+      t.db.select().from(customerRefReservations),
+      t.db.select().from(customerRefHistory),
+      t.db.select().from(trashPurgeRunTargets),
+    ]);
+    const serialized = JSON.stringify({ allUsers, allRes, allHist, allTargets });
+    expect(serialized).not.toContain(custARef);
+    expect(serialized).not.toContain(custBRef);
+    expect(serialized).not.toContain(legacyCheckpointRef);
+  });
+});
+
