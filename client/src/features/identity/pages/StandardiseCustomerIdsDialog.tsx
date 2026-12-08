@@ -67,11 +67,15 @@ function interruptedText(left: number): string {
     : `The conversion stopped early. ${customers(left)} still ${has(left)} an old-format ID.`;
 }
 
-export function doneText(converted: number, failed: number, resumed: boolean): string {
+/**
+ * `left` is the server's `remaining` from the final batch: the authoritative count of customers still not in the
+ * standard format (failed ones, ones behind a resumed cursor, ones that became eligible during the run).
+ */
+export function doneText(converted: number, left: number, resumed: boolean): string {
   const who = resumed ? `${converted} more ${converted === 1 ? "customer" : "customers"}` : customers(converted);
   const first = `${who} now ${has(converted)} a new customer ID.`;
-  return failed > 0
-    ? `${first} ${failed} could not be converted. You can try again, or change them one at a time from each customer's page.`
+  return left > 0
+    ? `${first} ${left} still ${has(left)} an old-format ID. You can try again, or change them one at a time from each customer's page.`
     : first;
 }
 
@@ -104,6 +108,7 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
   const [converted, setConverted] = useState(0);
   const [failed, setFailed] = useState(0);
   const [total, setTotal] = useState(0);
+  const [left, setLeft] = useState(0);
   const [resumed, setResumed] = useState(false);
   const [waitingSeconds, setWaitingSeconds] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -121,7 +126,7 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
     stopRef.current = true;
     cursorRef.current = null;
     setStage({ kind: "confirm" }); setTyped(""); setTypedError(undefined);
-    setConverted(0); setFailed(0); setTotal(0); setResumed(false); setWaitingSeconds(null); setAnnouncement("");
+    setConverted(0); setFailed(0); setTotal(0); setLeft(0); setResumed(false); setWaitingSeconds(null); setAnnouncement("");
   };
   const close = () => {
     if (running) return;
@@ -139,6 +144,7 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
     let done = fromConverted;
     let failedCount = fromFailed;
     let waits = 0;
+    let lastRemaining: number;
     try {
       for (;;) {
         let batch;
@@ -158,17 +164,18 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
           continue;
         }
         waits = 0;
+        lastRemaining = batch.remaining;
         cursorRef.current = batch.nextCursor;
         done += batch.converted;
         failedCount += batch.failed;
         const of = Math.max(ofTotal, done + failedCount);
-        setConverted(done); setFailed(failedCount); setTotal(of);
+        setConverted(done); setFailed(failedCount); setTotal(of); setLeft(batch.remaining);
         setAnnouncement(`Converted ${done} of ${of}.`);
         if (batch.done) break;
         if (stopRef.current) { setStage({ kind: "paused" }); void refreshList(); return; }
       }
       setStage({ kind: "done" });
-      setAnnouncement(doneText(done, failedCount, isResumed));
+      setAnnouncement(doneText(done, lastRemaining, isResumed));
     } catch (err) {
       if (isBusy(err)) {
         setStage({ kind: "busy" });
@@ -200,7 +207,7 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
 
   /** Continue after an interruption: progress restarts from the server's count, keeping the last confirmed cursor. */
   const continueAfterInterruption = (left: number) => {
-    void runFrom(0, 0, left, true);
+    void runFrom(0, failed, left, true);
   };
 
   const p = preview.data;
@@ -272,8 +279,8 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
           <p className="text-sm break-words text-body">{`The server asked to slow down. Continuing in ${waitingSeconds} ${waitingSeconds === 1 ? "second" : "seconds"}.`}</p>
         ) : null}
         {stage.kind === "done" ? (
-          <Callout tone={failed > 0 ? "warning" : "success"} title={failed > 0 ? "Finished, with some problems" : "All done"}>
-            {doneText(converted, failed, resumed)}
+          <Callout tone={left > 0 ? "warning" : "success"} title={left > 0 ? "Finished, with some problems" : "All done"}>
+            {doneText(converted, left, resumed)}
           </Callout>
         ) : null}
         {stage.kind === "paused" ? (
@@ -311,7 +318,7 @@ export function StandardiseCustomerIdsDialog({ open, onOpenChange, returnFocusRe
           <Button onClick={() => continueAfterInterruption(left)}>Continue</Button>
         </>
       );
-    } else if (stage.kind === "done" && failed > 0) {
+    } else if (stage.kind === "done" && left > 0) {
       footer = (
         <>
           <Button variant="secondary" onClick={close}>Close</Button>

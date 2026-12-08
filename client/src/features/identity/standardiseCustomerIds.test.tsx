@@ -20,6 +20,7 @@ const fail = (domainCode: string, reasonCode: string, safeMessage: string, httpS
   ({ failure: { domainCode, reasonCode, safeMessage, httpStatus, trpcCode, details } });
 const SERVER_ERROR = fail("INTERNAL", "INTERNAL", "Something went wrong on our side. Please try again.", 500, "INTERNAL_SERVER_ERROR");
 const BUSY = fail("CONFLICT", "STANDARDISE_BUSY", "A conversion is already running. Try again in a moment.", 409, "CONFLICT");
+const STEP_UP = fail("STEP_UP_REQUIRED", "STEP_UP_REQUIRED", "Please confirm it's you to continue.", 403, "FORBIDDEN");
 const SLOW_DOWN = fail("RATE_LIMITED", "RATE_LIMITED", "Too many requests. Please wait a moment and try again.", 429, "TOO_MANY_REQUESTS", { retryAfterSeconds: 1 });
 
 function renderCustomers(records: Record<string, Handler>, role: "admin" | "staff" = "admin") {
@@ -34,12 +35,12 @@ function renderCustomers(records: Record<string, Handler>, role: "admin" | "staf
         const data = JSON.parse((typeof init?.body === "string" ? init.body : url.searchParams.get("input")) || "{}") as
           Record<string, Parameters<typeof superjson.deserialize>[0]>;
         const paths = url.pathname.slice("/rpc/".length).split(",");
-        const result = paths.map((path, index) => {
+        const result = await Promise.all(paths.map(async (path, index) => {
           const respond = records[path];
           if (!respond) throw new Error(`Unexpected test request: ${path}`);
           const input = data[index] === undefined ? undefined : superjson.deserialize(data[index]!);
           calls.push({ path, input });
-          const value = respond(input);
+          const value = await respond(input);
           if (value && typeof value === "object" && "failure" in value) {
             const f = (value as SafeFailure).failure;
             return { error: superjson.serialize({ message: f.safeMessage, code: -32603, data: {
@@ -48,7 +49,7 @@ function renderCustomers(records: Record<string, Handler>, role: "admin" | "staf
             } }) };
           }
           return { result: { data: superjson.serialize(value) } };
-        });
+        }));
         return Response.json(result);
       },
     })],
@@ -96,7 +97,8 @@ describe("Convert all to standard IDs", () => {
     expect(previewSentence(counts(12, 3, 1)))
       .toBe("12 customers will get a new customer ID. 3 already use the standard format. 1 has no name on file and will be left as is.");
     expect(previewSentence(counts(1))).toBe("1 customer will get a new customer ID.");
-    expect(doneText(118, 2, false)).toBe("118 customers now have a new customer ID. 2 could not be converted. You can try again, or change them one at a time from each customer's page.");
+    expect(doneText(118, 2, false)).toBe("118 customers now have a new customer ID. 2 still have an old-format ID. You can try again, or change them one at a time from each customer's page.");
+    expect(doneText(0, 1, false)).toBe("0 customers now have a new customer ID. 1 still has an old-format ID. You can try again, or change them one at a time from each customer's page.");
     expect(doneText(1, 0, true)).toBe("1 more customer now has a new customer ID.");
   });
 
@@ -150,7 +152,7 @@ describe("Convert all to standard IDs", () => {
     await expectNoAxeViolations();
   });
 
-  it("keeps going while customers that could not be converted stay in remaining, and reports them at the end", async () => {
+  it("keeps going while customers that could not be converted stay in remaining, and reports the server's remaining at the end", async () => {
     const { calls } = renderCustomers({
       "identity.admin.customers.list": list,
       [PREVIEW]: () => counts(52),
@@ -161,6 +163,7 @@ describe("Convert all to standard IDs", () => {
     await confirm(dialog);
     expect(await within(dialog).findByText("Finished, with some problems")).toBeInTheDocument();
     expect(within(dialog).getAllByText(doneText(50, 2, false)).length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText("All done")).not.toBeInTheDocument();
     expect(runInputs(calls)).toHaveLength(2);
     expect(within(dialog).getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
@@ -226,5 +229,70 @@ describe("Convert all to standard IDs", () => {
       { confirm: "CONVERT", limit: 50, cursor: "c1" },
       { confirm: "CONVERT", limit: 50, cursor: "c1" },
     ]);
+  });
+
+  it("never says all done while the server still reports customers left, even after Continue (failed row behind the cursor)", async () => {
+    const { calls } = renderCustomers({
+      "identity.admin.customers.list": list,
+      [PREVIEW]: sequence(counts(60), counts(10), counts(1), counts(1)),
+      [RUN]: sequence(batch(49, 1, 11, "c1", false), SERVER_ERROR, batch(9, 0, 1, null, true), batch(0, 1, 1, null, true)),
+    });
+    const dialog = await openDialog();
+    await within(dialog).findByText(/60 customers will get a new customer ID/);
+    await confirm(dialog);
+    expect((await within(dialog).findAllByText(/10 customers still have an old-format ID\./)).length).toBeGreaterThan(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(await within(dialog).findByText("Finished, with some problems")).toBeInTheDocument();
+    expect(within(dialog).queryByText("All done")).not.toBeInTheDocument();
+    expect(within(dialog).getAllByText(doneText(9, 1, true)).length).toBeGreaterThan(0);
+    // The failure counted before the interruption is kept in the progress.
+    expect(progress(dialog, "Converted 9 of 10.")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByText(previewSentence(counts(1)))).toBeInTheDocument();
+    await confirm(dialog);
+    expect(await within(dialog).findByText("Finished, with some problems")).toBeInTheDocument();
+    expect(runInputs(calls).at(-1)).toEqual({ confirm: "CONVERT", limit: 50, cursor: null });
+  });
+
+  it("stops after the current batch when asked and continues from the confirmed cursor", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const answers = sequence(batch(50, 0, 70, "c1", false), batch(70, 0, 0, null, true));
+    const { calls } = renderCustomers({
+      "identity.admin.customers.list": list,
+      [PREVIEW]: () => counts(120),
+      [RUN]: async (input) => { if ((input as { cursor: string | null }).cursor === null) await gate; return answers(input); },
+    });
+    const dialog = await openDialog();
+    await within(dialog).findByText(/120 customers will get a new customer ID/);
+    await confirm(dialog);
+    const stop = await within(dialog).findByRole("button", { name: "Stop after this batch" });
+    expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+    await userEvent.click(stop);
+    release();
+    expect(await within(dialog).findByText("Stopped")).toBeInTheDocument();
+    expect(within(dialog).getByText("50 customers have a new customer ID so far. Select Continue to convert the rest.")).toBeInTheDocument();
+    expect(runInputs(calls)).toHaveLength(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(await within(dialog).findByText("All done")).toBeInTheDocument();
+    expect(progress(dialog, "Converted 120 of 120.")).toBeInTheDocument();
+    expect(runInputs(calls).at(-1)).toEqual({ confirm: "CONVERT", limit: 50, cursor: "c1" });
+  });
+
+  it("reports the server's state when verification is cancelled mid-run", async () => {
+    renderCustomers({
+      "identity.admin.customers.list": list,
+      [PREVIEW]: sequence(counts(120), counts(70)),
+      [RUN]: sequence(batch(50, 0, 70, "c1", false), STEP_UP),
+    });
+    const dialog = await openDialog();
+    await within(dialog).findByText(/120 customers will get a new customer ID/);
+    await confirm(dialog);
+    const verify = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await userEvent.click(within(verify).getByRole("button", { name: "Cancel" }));
+    expect(await within(dialog).findByText("Verification was cancelled")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("The conversion stopped early. 70 customers still have an old-format ID.").length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText(/Nothing else was changed/)).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Continue" })).toBeInTheDocument();
   });
 });
