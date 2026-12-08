@@ -74,7 +74,7 @@ Run these 15 checks, marking the results in the main worksheet below. For Stripe
 
 ## Customer IDs
 
-<!-- DRAFT by platform_engineer (increment 16). Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from d3c587f and d9180f8 (earlier df0cfa4, e5521b0) and cb38491; Trash "Deleted account" from 46792a9. -->
+<!-- DRAFT by platform_engineer (increment 16). Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from d3c587f and d9180f8 (earlier df0cfa4, e5521b0) and cb38491; permanent deletion from trash/service.ts, orders/trash.ts and acceptanceLogService.ts. -->
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |
@@ -88,7 +88,7 @@ Run these 15 checks, marking the results in the main worksheet below. For Stripe
 | CID-08 | Important | As an administrator without the right to change customer IDs, open `/admin/customers`. | **Convert all to standard IDs** is not shown, and the customer page offers no **Change customer ID**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | CID-09 | Blocker | With SharePoint or OneDrive connected, take a synthetic customer with an existing order (for example `RP-000123`) and a folder for it. Change the customer's ID (**Change customer ID** → **Generate from name**, or **Convert all**). Then upload a file to that old order and use **Copy now** on it. | The file lands in the order's existing folder, named with the old customer ID. No folder is renamed or moved, and no new folder with the new ID is created for that order. The order number is unchanged. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | CID-10 | Blocker | After CID-09, place a new order for the same customer and upload a file. | The new order's folder uses the new customer ID, and its order number uses the last 4 characters of the new ID. When the old order is next synced to the SharePoint list, its `RpCustomerRef` column shows the new ID. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
-| CID-11 | Important | Permanently delete a synthetic customer who has an order in Trash and an issued invoice (Trash → delete permanently). | In **Trash**, the order's **Customer ID** column shows "Deleted account". **Copy now** is no longer offered for their orders, no new folder is created, and existing folders keep their names. The issued invoice still shows the customer ID it was issued with. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-11 | Important | Permanently delete a synthetic customer who accepted a policy and has an issued invoice (move the customer to Trash, then delete permanently). | The customer and their orders are no longer listed in **Trash** or **Orders**. **Policy acceptances** shows "Deleted account" and "No customer ID" for that customer. The issued invoice still shows the customer ID it was issued with. Folders already in SharePoint keep their names. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
 ## Catalogue and ordering
 

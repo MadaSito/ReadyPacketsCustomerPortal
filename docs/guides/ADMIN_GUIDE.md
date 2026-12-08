@@ -1315,7 +1315,7 @@ Community posts are removed or shown as "Deleted account".
 - payment and refund records;
 - policy acceptance entries required as evidence;
 - audit and security log entries;
-- the reservations of the order number and customer ID.
+- the order number, which is never reused. The customer ID is removed from the account and never reused; it still appears on the issued invoices and receipts above. The dialog says: "The order number (never reused); the customer ID is removed from the account and never reused".
 
 Unpaid, unissued or draft invoices of a deleted order are voided. Their numbers are never reused or deleted.
 
@@ -1773,12 +1773,11 @@ Mention it in your privacy notice before go-live, and don't paste customer IDs i
 
 #### After a permanent deletion
 
-- **Trash.** In **Trash**, the **Customer ID** column of that customer's orders shows "Deleted account".
-- **Folders.** No new folder is ever built for that customer. **Copy now** and live files are no longer offered for their orders. Folders that already exist keep their names.
-- **SharePoint order list.** The `RpCustomerRef` column is left empty on the next sync.
-- **Production webhooks.** Resending, redelivering or retrying a message for that customer's orders is refused, because the account is no longer active.
-- **Public API.** `/api/v1/customers/{id}` returns 404.
-- **Retained records.** Issued invoices and receipts keep the customer ID they were issued with.
+- **The customer and their orders are gone from lists.** Permanently deleting a customer also permanently deletes every order of that customer in the same run. Afterwards neither the customer nor those orders are listed in **Trash** or **Orders**.
+- **Policy acceptances.** On **Policy acceptances** (`/admin/policy-acceptances`) and in its CSV, the customer shows as "Deleted account", with "No customer ID" under it and no e-mail address.
+- **Retained records.** Issued invoices and receipts keep the buyer name and customer ID they were issued with. The referral ledger and community threads show "Deleted account" where the customer appeared.
+- **Folders.** Folders already in SharePoint or OneDrive keep their names.
+- **Elsewhere.** The customer ID is removed from the account and never issued again. `/api/v1/customers/{id}` returns 404. If a record of such an order were ever met, no folder path is built and nothing is sent.
 - **Retrying a deletion started before the upgrade.** If a permanent deletion was started before the increment 16 upgrade and retried after it, the retry is accepted only for the run already in progress, and the run continues.
 - **Open item.** Purge-run records for an order keep that order's number permanently. This has been the case since increment 08 and is not changed in increment 16.
 - **Sign out sessions**: revokes every session for that customer (step-up).
