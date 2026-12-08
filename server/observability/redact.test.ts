@@ -240,7 +240,23 @@ describe("customer ID safety net (increment 16)", () => {
     const cardTail = ["RPCUS", "ZEUGREE", "41111111"].join("-") + " 1111 1111";
     const out = safeString(cardTail);
     expect(out).not.toContain("ZEUGREE");
-    expect(out.startsWith("RPCUS-[name]-")).toBe(true);
+    expect(out).toBe("RPCUS-[name]-[redacted:card]");
+  });
+
+  it("redacts a card number that overlaps an all-digit ID-shaped run in full (no PAN digits left)", () => {
+    // Synthetic Visa test PAN 4111 1111 1111 1111 split across the name part, the random part and a trailing digit.
+    const numeric = ["RPCUS", "4111111", "11111111"].join("-") + " 1";
+    const r = scanValue(`ref ${numeric} done`);
+    expect(r.value).toBe("ref RPCUS-[name]-[redacted:card] done");
+    expect(r.value).not.toMatch(/\d/);
+    expect(r.hits).toEqual(expect.arrayContaining(["customer-id", "card"]));
+    // Card run inside the random part only, continuing after the ID.
+    const tail = ["RPCUS", "ZEUGREE", "41111111"].join("-") + "-11111111";
+    expect(scanValue(tail).value).toBe("RPCUS-[name]-[redacted:card]");
+    // A non-Luhn digit run keeps the random part for correlation; the following ID is still masked.
+    const plain = ["RPCUS", "1234567", "12345678"].join("-") + " 9";
+    expect(scanValue(`${plain} ${id}`).value).toBe(`RPCUS-[name]-12345678 9 ${masked}`);
+    expect(scanValue(scanValue(numeric).value).value).toBe(scanValue(numeric).value);
   });
 
   it("also scans object keys, error names and class names (defence in depth)", () => {

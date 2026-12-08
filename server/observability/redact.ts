@@ -22,6 +22,8 @@ export const SENSITIVE_KEY = new RegExp(
   "i",
 );
 
+const CARD_RE = /\b(?:\d[ -]?){13,19}\b/g;
+
 const PATTERNS: readonly { name: string; re: RegExp }[] = [
   { name: "pem", re: /-----BEGIN [A-Z ]+-----[\s\S]*?(-----END [A-Z ]+-----|$)/g },
   { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g },
@@ -36,11 +38,11 @@ const PATTERNS: readonly { name: string; re: RegExp }[] = [
   // Increment 16: generated customer IDs are `RPCUS-` + 7 name letters + `-` + 8 random characters (shared/customerRef.ts),
   // so the middle part is personal data: mask the name, keep the random part for correlation (`RPCUS-[name]-F8DU0JR2`,
   // which cannot match again). Order matters: after email and long-token, so an address or opaque token containing an
-  // ID-shaped run is still redacted whole; before card, so a card match cannot leave the name exposed. Fixed length,
+  // ID-shaped run is still redacted whole; overlap-aware with card (maskCustomerIds), so neither the name nor PAN digits leak. Fixed length,
   // bounded by non-alphanumerics (`ref_RPCUS-...` is caught), no nested quantifiers: linear time. Old 9-character
   // IDs and `RP-` order numbers do not match.
   { name: "customer-id", re: /(?<![A-Z0-9])(RPCUS-)[A-Z0-9]{7}-([A-Z0-9]{8})(?![A-Z0-9])/gi },
-  { name: "card", re: /\b(?:\d[ -]?){13,19}\b/g },
+  { name: "card", re: CARD_RE },
 ];
 
 // eslint-disable-next-line no-control-regex -- deliberately matching control characters to neutralise them
@@ -75,6 +77,59 @@ function luhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+/** Luhn-valid card-shaped spans in `value`, as [start, end) pairs in ascending order. */
+function cardSpans(value: string): [number, number][] {
+  const spans: [number, number][] = [];
+  const re = new RegExp(CARD_RE.source, "g");
+  for (let m = re.exec(value); m !== null; m = re.exec(value)) {
+    const digits = m[0].replace(/[ -]/g, "");
+    if (digits.length < 13 || !luhn(digits)) continue;
+    // End the span at the last digit so a trailing separator is kept.
+    let end = m.index + m[0].length;
+    while (end > m.index && (value[end - 1] === " " || value[end - 1] === "-")) end -= 1;
+    spans.push([m.index, end]);
+  }
+  return spans;
+}
+
+/**
+ * Mask the name part of each generated customer ID, keeping the prefix and the random part for correlation.
+ * Overlap-aware: if a Luhn-valid card run overlaps an ID (an all-digit ID followed by more digits can form a
+ * PAN), the random part and the whole card run are replaced together, so neither the name nor any PAN
+ * digits survive. Single left-to-right pass over precomputed spans: linear time.
+ */
+function maskCustomerIds(value: string, re: RegExp, hits: string[]): string {
+  const cards = cardSpans(value);
+  let out = "";
+  let pos = 0;
+  let ci = 0;
+  re.lastIndex = 0;
+  for (let m = re.exec(value); m !== null; m = re.exec(value)) {
+    const start = m.index;
+    if (start < pos) continue;
+    const end = start + m[0].length;
+    let card = cards[ci];
+    while (card !== undefined && card[1] <= start) {
+      ci += 1;
+      card = cards[ci];
+    }
+    const prefix = String(m[1]);
+    out += value.slice(pos, start);
+    hits.push("customer-id");
+    if (card !== undefined && card[0] < end) {
+      hits.push("card");
+      out += `${prefix}[name]-[redacted:card]`;
+      pos = Math.max(end, card[1]);
+      re.lastIndex = pos;
+      ci += 1;
+    } else {
+      out += `${prefix}[name]-${String(m[2])}`;
+      pos = end;
+    }
+  }
+  return out + value.slice(pos);
+}
+
 /** Scan a string for secret-shaped content and replace each match with `[redacted:<kind>]`. */
 export function scanValue(input: string, options: { allowEmail?: boolean } = {}): ScanResult {
   const hits: string[] = [];
@@ -82,6 +137,10 @@ export function scanValue(input: string, options: { allowEmail?: boolean } = {})
   for (const { name, re } of PATTERNS) {
     if (name === "email" && options.allowEmail) continue;
     re.lastIndex = 0;
+    if (name === "customer-id") {
+      value = maskCustomerIds(value, re, hits);
+      continue;
+    }
     value = value.replace(re, (match, ...groups) => {
       if (name === "card") {
         const digits = match.replace(/[ -]/g, "");
@@ -89,7 +148,6 @@ export function scanValue(input: string, options: { allowEmail?: boolean } = {})
       }
       hits.push(name);
       if (name === "url-credentials") return `${String(groups[0])}[redacted:credentials]@`;
-      if (name === "customer-id") return `${String(groups[0])}[name]-${String(groups[1])}`;
       return `[redacted:${name}]`;
     });
   }
