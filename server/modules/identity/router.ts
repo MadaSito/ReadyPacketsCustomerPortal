@@ -368,16 +368,18 @@ export const identityRouter = router({
       /**
        * Increment 16: "Convert all customers to the standard ID format". preview only counts (read capability on the
        * route, customers.reference.change checked in the service, no step-up); run converts a batch and needs
-       * customers.reference.change with a fresh step-up. Call run until `remaining` is 0.
+       * customers.reference.change with a fresh step-up. Call run with the returned nextCursor until `done`.
        */
       standardiseReferences: router({
         preview: adminProcedure
+          .meta({ rateLimit: "expensive" })
           .use(requireCapability("customers.read_all"))
           .query(({ ctx }) => ctx.services.identity.admin.standardiseReferencesPreview(ctx.session)),
         run: adminProcedure
+          .meta({ rateLimit: "expensive" })
           .use(requireCapability("customers.reference.change"))
-          .input(z.strictObject({ confirm: z.literal("CONVERT"), limit: z.number().int().min(1).max(100).default(50) }))
-          .mutation(({ ctx, input }) => ctx.services.identity.admin.standardiseReferencesRun(ctx.session, { limit: input.limit })),
+          .input(z.strictObject({ confirm: z.literal("CONVERT"), limit: z.number().int().min(1).max(100).default(50), cursor: z.string().max(40).nullish() }))
+          .mutation(({ ctx, input }) => ctx.services.identity.admin.standardiseReferencesRun(ctx.session, { limit: input.limit, cursor: input.cursor ?? null })),
       }),
       changeReference: adminProcedure
         .use(requireCapability("customers.reference.change"))

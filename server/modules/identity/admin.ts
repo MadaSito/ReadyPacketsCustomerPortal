@@ -3,7 +3,7 @@
  * Every method re-checks the capability server-side (defence in depth behind the router guards) and every
  * mutation is audited inside its transaction (audit failure ⇒ no write).
  */
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { roleHasCapability, STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
@@ -54,8 +54,16 @@ function escapeLike(value: string): string {
 }
 
 /** Increment 16: SQL flags for the bulk conversion (case-sensitive match of the generated shape; erased accounts). */
-const standardSql = sql<number>`(${users.customerRef} IS NOT NULL AND REGEXP_LIKE(${users.customerRef}, '^RPCUS-[A-Z0-9]{7}-[A-Z0-9]{8}$', 'c'))`;
-const erasedSql = sql<number>`(${users.purgedAt} IS NOT NULL OR ${users.purgeStartedAt} IS NOT NULL OR ${users.statusReasonCode} = 'PURGED')`;
+const standardSql = sql<number>`COALESCE(${users.customerRef} IS NOT NULL AND REGEXP_LIKE(${users.customerRef}, '^RPCUS-[A-Z0-9]{7}-[A-Z0-9]{8}$', 'c'), 0)`;
+/** Null-safe throughout (`<=>`): ordinary accounts have status_reason_code NULL and must evaluate to 0, never NULL. */
+const erasedSql = sql<number>`(${users.purgedAt} IS NOT NULL OR ${users.purgeStartedAt} IS NOT NULL OR (${users.statusReasonCode} <=> 'PURGED'))`;
+/** Increment 16: result of one bulk conversion call. `remaining` counts every customer still not converted (incl. failed). */
+export type StandardiseRunResult = { converted: number; failed: number; remaining: number; nextCursor: string | null; done: boolean };
+
+/** The ONE predicate for "still to convert": preview, candidate selection and `remaining` all use it. */
+const toConvertWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 0 AND ${erasedSql} = 0)`;
+const alreadyStandardWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 1)`;
+const skippedNoNameWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 0 AND ${erasedSql} = 1)`;
 /** Name erased or being erased (tombstone / permanent deletion started): never converted. */
 function isErasedRow(row: Pick<UserRow, "purgedAt" | "purgeStartedAt" | "statusReasonCode">): boolean {
   return row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
@@ -176,10 +184,18 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
    * live and not rotated, role unchanged and still granting `capability`, no pending account steps, and —
    * for step-up capabilities — a fresh persisted step-up. Only then may the caller apply effects.
    */
-  async function authorizeInTx(tx: Tx, principal: SessionPrincipal, capability: Capability, targetPublicId?: string): Promise<UserRow | null> {
+  async function authorizeInTx(
+    tx: Tx,
+    principal: SessionPrincipal,
+    capability: Capability,
+    targetPublicId?: string,
+    /** Increment 16: `includeTrashed` also finds a target in the trash (restorable); tombstones never. */
+    opts: { includeTrashed?: boolean } = {},
+  ): Promise<UserRow | null> {
     let targetId: number | null = null;
     if (targetPublicId !== undefined) {
-      const [peek] = await tx.select({ id: users.id }).from(users).where(and(eq(users.publicId, targetPublicId), liveUserPredicate())).limit(1);
+      const visible = opts.includeTrashed ? isNull(users.purgedAt) : liveUserPredicate();
+      const [peek] = await tx.select({ id: users.id }).from(users).where(and(eq(users.publicId, targetPublicId), visible)).limit(1);
       if (!peek) throw notFound("USER_NOT_FOUND");
       targetId = peek.id;
     }
@@ -204,6 +220,90 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     const target = locked.find((row) => row.id === targetId);
     if (!target) throw notFound("USER_NOT_FOUND"); // deleted between peek and lock
     return target;
+  }
+
+  /** Increment 16: customers still to convert (not the generated shape, not erased). */
+  async function remainingToStandardise(): Promise<number> {
+    const [left] = await deps.db
+      .select({ n: count() })
+      .from(users)
+      .where(toConvertWhere);
+    return Number(left?.n ?? 0);
+  }
+
+  /**
+   * Increment 16: one bulk run at a time per database (MySQL named lock on a dedicated connection, not waited for,
+   * always released). A second caller gets CONFLICT STANDARDISE_BUSY. Correctness never depends on it (every row is
+   * re-checked under its row lock); it bounds work.
+   */
+  async function withStandardiseLock<T>(work: () => Promise<T>): Promise<T> {
+    return deps.db.transaction(async (lockTx) => {
+      const [rows] = (await lockTx.execute(sql`SELECT GET_LOCK(CONCAT('rp.identity.ref_standardise.', DATABASE()), 0) AS got`)) as unknown as [{ got: number | null }[]];
+      if (Number(rows[0]?.got) !== 1) throw conflict("STANDARDISE_BUSY", "A conversion is already running. Try again in a moment.");
+      try {
+        return await work();
+      } finally {
+        await lockTx.execute(sql`SELECT RELEASE_LOCK(CONCAT('rp.identity.ref_standardise.', DATABASE()))`);
+      }
+    });
+  }
+
+  /**
+   * Increment 16: converts up to `limit` customers with id strictly after the cursor (ascending), each in its own
+   * transaction. The cursor moves past failures, so a customer that keeps failing never starves the others.
+   */
+  async function standardiseBatch(principal: SessionPrincipal, limit: number, after: number | null): Promise<StandardiseRunResult> {
+      const candidates = await deps.db
+        .select({ id: users.id, publicId: users.publicId })
+        .from(users)
+        .where(and(toConvertWhere, after !== null ? gt(users.id, after) : undefined))
+        .orderBy(asc(users.id))
+        .limit(limit + 1);
+      const more = candidates.length > limit;
+      const batch = candidates.slice(0, limit);
+      let converted = 0;
+      let failed = 0;
+      let raced = 0;
+      for (const { publicId } of batch) {
+        try {
+          const done = await deps.db.transaction(async (tx) => {
+            // Same canonical lock order as changeReference: actor and target rows in one FOR UPDATE, ordered by id.
+            const row = await authorizeInTx(tx, principal, "customers.reference.change", publicId, { includeTrashed: true }).catch((error: unknown) => {
+              if (error instanceof DomainError && error.reasonCode === "USER_NOT_FOUND") return null; // purged meanwhile
+              throw error;
+            });
+            if (!row || row.role !== "customer" || isErasedRow(row) || (row.customerRef !== null && GENERATED_CUSTOMER_REF_PATTERN.test(row.customerRef))) return false;
+            const names = namePartsOf(deps.crypto, row);
+            for (let attempt = 0; attempt < 6; attempt += 1) {
+              const candidate = generateCustomerRef(names);
+              if (!(await repo.isCustomerRefAvailable(candidate, tx))) continue;
+              await applyReferenceChange(tx, principal, row, candidate, "FORMAT_STANDARDISED");
+              return true;
+            }
+            throw new DomainError("UNAVAILABLE", "REFERENCE_GENERATION_FAILED", "A customer ID could not be generated. Please try again.");
+          });
+          if (done) converted += 1;
+          else raced += 1;
+        } catch (error) {
+          // The actor lost the right (step-up expired, demoted, session ended): stop, nothing more is attempted.
+          if (error instanceof DomainError && (error.code === "FORBIDDEN" || error.code === "UNAUTHENTICATED")) throw error;
+          failed += 1;
+          deps.logger.warn("identity.customer_ref.standardise_failed", { errorName: error instanceof Error ? error.name : "unknown", reasonCode: error instanceof DomainError ? error.reasonCode : "UNEXPECTED" });
+        }
+      }
+      const remaining = await remainingToStandardise();
+      await deps.db.transaction((tx) =>
+        deps.audit.record(
+          {
+            category: "admin", eventName: "admin.customer.references_standardised", action: "update",
+            outcome: failed > 0 ? "failed" : "completed", reasonCode: "FORMAT_STANDARDISED", resource: { type: "user" },
+            safeCounts: { converted, failed, skipped_concurrent: raced, remaining, batch_limit: limit, more: more ? 1 : 0 },
+          },
+          tx,
+        ),
+      );
+      const last = batch.at(-1);
+      return { converted, failed, remaining, nextCursor: more && last ? encodeCursor(last.id) : null, done: !more };
   }
 
   /**
@@ -364,6 +464,40 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         .filter((r) => search.keep({ id: r.id, name: () => deps.crypto.decrypt(r.nameEnc, nameAad(r.publicId)), customerRef: r.customerRef }))
         .map((r) => r.id);
     },
+    /**
+     * Increment 16 (internal, read-only): the customer ID the user had at instant `at`, from the append-only
+     * customer_ref_history (written with deps.clock.now(), never rewritten): the latest row with changed_at <= at →
+     * its new_reference; else the earliest row after `at` → its previous_reference; else the current users.customer_ref.
+     * Ties on changed_at are broken by row id. No capability check or audit (the caller authorizes); never logs values.
+     */
+    async customerRefAt(userId: number, at: Date, opts: { tx?: DbOrTx } = {}): Promise<string | null> {
+      const db = opts.tx ?? deps.db;
+      const [before] = await db
+        .select({ ref: customerRefHistory.newReference })
+        .from(customerRefHistory)
+        .where(and(eq(customerRefHistory.userId, userId), lte(customerRefHistory.changedAt, at)))
+        .orderBy(desc(customerRefHistory.changedAt), desc(customerRefHistory.id))
+        .limit(1);
+      if (before) return before.ref;
+      const [after] = await db
+        .select({ ref: customerRefHistory.previousReference })
+        .from(customerRefHistory)
+        .where(and(eq(customerRefHistory.userId, userId), gt(customerRefHistory.changedAt, at)))
+        .orderBy(asc(customerRefHistory.changedAt), asc(customerRefHistory.id))
+        .limit(1);
+      if (after) return after.ref;
+      const [row] = await db.select({ ref: users.customerRef }).from(users).where(eq(users.id, userId)).limit(1);
+      return row?.ref ?? null;
+    },
+    /** Increment 16 (internal, read-only): true iff `reference` is (or was) reserved for this user. Caller authorizes. */
+    async isCustomerRefOwnedBy(userId: number, reference: string, opts: { tx?: DbOrTx } = {}): Promise<boolean> {
+      const [row] = await (opts.tx ?? deps.db)
+        .select({ id: customerRefReservations.id })
+        .from(customerRefReservations)
+        .where(and(eq(customerRefReservations.userId, userId), eq(customerRefReservations.reference, reference)))
+        .limit(1);
+      return row !== undefined;
+    },
     /** Internal (SSO service): the same in-tx actor guard as every admin mutation. Not on tRPC. */
     authorizeInTx: authorizeInTx as (tx: Tx, principal: SessionPrincipal, capability: Capability, targetPublicId?: string) => Promise<UserRow | null>,
     async searchCustomers(principal: SessionPrincipal, input: { query?: string; status?: UserStatus; cursor?: string; limit?: number }) {
@@ -467,19 +601,17 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
      * customers.reference.change (no step-up: it only counts). Customers only; trashed-but-restorable included.
      */
     async standardiseReferencesPreview(principal: SessionPrincipal): Promise<{ toConvert: number; alreadyStandard: number; skippedNoName: number }> {
+      await require(principal, "customers.read_all", "identity.admin.customers.standardiseReferences.preview");
       await require(principal, "customers.reference.change", "identity.admin.customers.standardiseReferences.preview");
-      const rows = await deps.db
-        .select({ standard: standardSql, erased: erasedSql, n: count() })
+      const [row] = await deps.db
+        .select({
+          toConvert: sql<number>`COALESCE(SUM(CASE WHEN ${toConvertWhere} THEN 1 ELSE 0 END), 0)`,
+          alreadyStandard: sql<number>`COALESCE(SUM(CASE WHEN ${alreadyStandardWhere} THEN 1 ELSE 0 END), 0)`,
+          skippedNoName: sql<number>`COALESCE(SUM(CASE WHEN ${skippedNoNameWhere} THEN 1 ELSE 0 END), 0)`,
+        })
         .from(users)
-        .where(eq(users.role, "customer"))
-        .groupBy(standardSql, erasedSql);
-      const out = { toConvert: 0, alreadyStandard: 0, skippedNoName: 0 };
-      for (const row of rows) {
-        const n = Number(row.n);
-        if (Number(row.standard) === 1) out.alreadyStandard += n;
-        else if (Number(row.erased) === 1) out.skippedNoName += n;
-        else out.toConvert += n;
-      }
+        .where(eq(users.role, "customer"));
+      const out = { toConvert: Number(row?.toConvert ?? 0), alreadyStandard: Number(row?.alreadyStandard ?? 0), skippedNoName: Number(row?.skippedNoName ?? 0) };
       return out;
     },
 
@@ -491,60 +623,19 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
      * an interruption and to run twice at once: each row is re-read under FOR UPDATE and skipped when it has meanwhile
      * been converted or erased (a lost race is neither converted nor failed). One summary audit event per call.
      */
-    async standardiseReferencesRun(principal: SessionPrincipal, input: { limit: number }): Promise<{ converted: number; failed: number; remaining: number }> {
+    async standardiseReferencesRun(principal: SessionPrincipal, input: { limit: number; cursor?: string | null }): Promise<StandardiseRunResult> {
+      await require(principal, "customers.read_all", "identity.admin.customers.standardiseReferences.run");
       await require(principal, "customers.reference.change", "identity.admin.customers.standardiseReferences.run");
       const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 100);
-      // Step-up and capability are re-validated from persisted state before any work (and again per customer).
-      await deps.db.transaction((tx) => authorizeInTx(tx, principal, "customers.reference.change"));
-      const candidates = await deps.db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(eq(users.role, "customer"), sql`${standardSql} = 0`, sql`${erasedSql} = 0`))
-        .orderBy(asc(users.id))
-        .limit(limit);
-      let converted = 0;
-      let failed = 0;
-      let raced = 0;
-      for (const { id } of candidates) {
-        try {
-          const done = await deps.db.transaction(async (tx) => {
-            await authorizeInTx(tx, principal, "customers.reference.change");
-            const [row] = await tx.select().from(users).where(eq(users.id, id)).limit(1).for("update");
-            if (!row || row.role !== "customer" || isErasedRow(row) || (row.customerRef !== null && GENERATED_CUSTOMER_REF_PATTERN.test(row.customerRef))) return false;
-            const names = namePartsOf(deps.crypto, row);
-            for (let attempt = 0; attempt < 6; attempt += 1) {
-              const candidate = generateCustomerRef(names);
-              if (!(await repo.isCustomerRefAvailable(candidate, tx))) continue;
-              await applyReferenceChange(tx, principal, row, candidate, "FORMAT_STANDARDISED");
-              return true;
-            }
-            throw new DomainError("UNAVAILABLE", "REFERENCE_GENERATION_FAILED", "A customer ID could not be generated. Please try again.");
-          });
-          if (done) converted += 1;
-          else raced += 1;
-        } catch (error) {
-          // The actor lost the right (step-up expired, demoted, session ended): stop, nothing more is attempted.
-          if (error instanceof DomainError && (error.code === "FORBIDDEN" || error.code === "UNAUTHENTICATED")) throw error;
-          failed += 1;
-          deps.logger.warn("identity.customer_ref.standardise_failed", { errorName: error instanceof Error ? error.name : "unknown", reasonCode: error instanceof DomainError ? error.reasonCode : "UNEXPECTED" });
-        }
-      }
-      const [left] = await deps.db
-        .select({ n: count() })
-        .from(users)
-        .where(and(eq(users.role, "customer"), sql`${standardSql} = 0`, sql`${erasedSql} = 0`));
-      const remaining = Number(left?.n ?? 0);
-      await deps.db.transaction((tx) =>
-        deps.audit.record(
-          {
-            category: "admin", eventName: "admin.customer.references_standardised", action: "update",
-            outcome: failed > 0 ? "failed" : "completed", reasonCode: "FORMAT_STANDARDISED", resource: { type: "user" },
-            safeCounts: { converted, failed, skipped_concurrent: raced, remaining, batch_limit: limit },
-          },
-          tx,
-        ),
-      );
-      return { converted, failed, remaining };
+      // Step-up and both capabilities are re-validated from persisted state before any work (and again per customer).
+      await deps.db.transaction(async (tx) => {
+        await authorizeInTx(tx, principal, "customers.read_all");
+        await authorizeInTx(tx, principal, "customers.reference.change");
+      });
+      // One run at a time per database: a second administrator waits (bounded) for the first batch, then finds those
+      // customers already converted. A wait that times out converts nothing and is not an error.
+      const after = decodeCursor(input.cursor);
+      return withStandardiseLock(() => standardiseBatch(principal, limit, after));
     },
 
     /**
@@ -553,13 +644,22 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
      * submits it through changeReference (step-up, audit, history). A new random part on every call.
      */
     async suggestReference(principal: SessionPrincipal, publicId: string): Promise<{ reference: string }> {
+      // The candidate reveals name letters: the caller must also be allowed to read customers' names.
+      await require(principal, "customers.read_all", "identity.admin.customers.suggestReference");
       await require(principal, "customers.reference.change", "identity.admin.customers.suggestReference");
       return deps.db.transaction(async (tx) => {
+        await authorizeInTx(tx, principal, "customers.read_all");
         const row = await loadTarget(tx, principal, "customers.reference.change", publicId, ["customer"]);
         const names = namePartsOf(deps.crypto, row);
         for (let attempt = 0; attempt < 6; attempt += 1) {
           const reference = generateCustomerRef(names);
-          if (await repo.isCustomerRefAvailable(reference, tx)) return { reference };
+          if (!(await repo.isCustomerRefAvailable(reference, tx))) continue;
+          // Name-free trace of a name-revealing read: resource publicId only, never the ID or a name.
+          await deps.audit.record(
+            { category: "admin", eventName: "admin.customer.reference_suggested", action: "read", outcome: "completed", resource: { type: "user", publicId: row.publicId } },
+            tx,
+          );
+          return { reference };
         }
         throw new DomainError("UNAVAILABLE", "REFERENCE_GENERATION_FAILED", "A customer ID could not be generated. Please try again.");
       });

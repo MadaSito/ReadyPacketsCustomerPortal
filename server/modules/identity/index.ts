@@ -70,6 +70,14 @@ export interface IdentityModule extends ModuleLifecycle {
   signInSignals: SignInSignals;
   /** Customer ids matching a search (e-mail exact, reference prefix, name prefix); ≤500; caller authorizes + audits. */
   findCustomerIds(query: string, opts?: { status?: UserStatus; limit?: number; tx?: DbOrTx }): Promise<number[]>;
+  /**
+   * Increment 16 (read-only): the customer ID the user had at instant `at`, from the append-only customer_ref_history
+   * (latest row with changed_at <= at → new_reference; else earliest later row → previous_reference; else the
+   * current users.customer_ref). Lets an existing order keep its storage folder after an ID change. Caller authorizes.
+   */
+  customerRefAt(userId: number, at: Date, opts?: { tx?: DbOrTx }): Promise<string | null>;
+  /** Increment 16 (read-only): true iff `reference` is or was reserved for `userId` (current or retired). */
+  isCustomerRefOwnedBy(userId: number, reference: string, opts?: { tx?: DbOrTx }): Promise<boolean>;
   verifyPassword(userId: number, password: string, opts?: { tx?: Tx }): Promise<boolean>;
   setPassword(
     userId: number,
@@ -290,6 +298,8 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
     portableCustomers: admin.portableCustomers,
     searchCustomers: admin.searchCustomers,
     findCustomerIds: admin.findCustomerIds,
+    customerRefAt: admin.customerRefAt,
+    isCustomerRefOwnedBy: admin.isCustomerRefOwnedBy,
     async endSessionInTx(tx, sessionId, reason, opts) {
       if (!END_REASON.test(reason)) throw validation("REASON_INVALID", "A valid reason is required.");
       if (!SESSION_END_SOURCES.has(opts?.source)) throw validation("SOURCE_INVALID", "A valid source is required.");
