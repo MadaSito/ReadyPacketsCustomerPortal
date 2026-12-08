@@ -209,7 +209,7 @@ export function AdminOpenCartsPage() {
         onSearchChange={setSearchDraft}
         onSearchSubmit={handleSearchSubmit}
         searchLabel="Search open carts"
-        searchPlaceholder="Search by cart ID, customer reference, or project"
+        searchPlaceholder="Search by cart ID, customer ID, or project"
         activeCount={submittedSearch ? 1 : 0}
         onReset={submittedSearch ? resetSearch : undefined}
       />

@@ -82,7 +82,7 @@ export function AcceptanceEvidenceDialog({ publicId, onClose }: AcceptanceEviden
                       {data.customer.name}
                     </Link>
                     <span className="text-xs text-muted">
-                      ID: {data.customer.customerRef ?? "No reference"} ·{" "}
+                      {data.customer.customerRef ? `Customer ID: ${data.customer.customerRef}` : "No customer ID"} ·{" "}
                       <span className="break-all">{data.customer.email}</span>
                     </span>
                   </span>

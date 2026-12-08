@@ -609,7 +609,7 @@ function ReceiptDetailBody({
                   <span className="text-muted">Not available</span>
                 ),
               },
-              ...(snap.customer.customerRef ? [{ label: "Customer reference", value: snap.customer.customerRef }] : []),
+              ...(snap.customer.customerRef ? [{ label: "Customer ID", value: snap.customer.customerRef }] : []),
               { label: "Issued on", value: <DateTime value={receipt.issuedAt} /> },
             ]}
           />
