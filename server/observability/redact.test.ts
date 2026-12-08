@@ -192,7 +192,7 @@ describe("customer ID safety net (increment 16)", () => {
   });
 
   it("leaves old 9-character IDs, order numbers and lookalikes untouched, and is stable on a second pass", () => {
-    for (const keep of ["RPCUS-A1B2CJJG5", "RP-ICE1-A1B2C3-D4E5F6-001", "XRPCUS-ZEUGREE-F8DU0JR2", "RPCUS-ZEUGREE-F8DU0JR2X", "RPCUS-ZEUGRE-F8DU0JR2", "RPCUS_ZEUGREE_F8DU0JR2"]) {
+    for (const keep of ["RPCUS-A1B2CJJG5", "RP-ICE1-A1B2C3-D4E5F6-001", "XRPCUS-ZEUGREE-F8DU0JR2", "9RPCUS-ZEUGREE-F8DU0JR2", "RPCUS-ZEUGREE-F8DU0JR2X", "RPCUS-ZEUGRE-F8DU0JR2", "RPCUS_ZEUGREE_F8DU0JR2"]) {
       expect(scanValue(keep).hits).toEqual([]);
       expect(safeString(keep)).toBe(keep);
     }
@@ -206,7 +206,14 @@ describe("customer ID safety net (increment 16)", () => {
 
   it("masks IDs in log messages, bindings, context and error messages", () => {
     const err = new Error(`lookup failed for ${id}`);
-    const line = buildLogLine({ ...cfg, logLevel: "debug", deploymentProfile: "development" }, "warn", `customer ${id}`, { bound: id }, { ctx: { nested: [id] }, err });
+    const debugCfg: LoggerConfig = { ...cfg, logLevel: "debug", deploymentProfile: "development" };
+    const bindings = { bound: id };
+    const context = { ctx: { nested: [id] }, err };
+    // Arguments: config, level, message, bindings, context, now (a Date).
+    const line = buildLogLine(debugCfg, "warn", `customer ${id}`, bindings, context, new Date(0));
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    expect(String(parsed.body)).toBe(`customer ${masked}`);
+    expect(JSON.stringify(parsed)).toContain(`lookup failed for ${masked}`);
     expect(line).not.toContain("ZEUGREE");
     expect(line).toContain(masked);
   });
@@ -216,6 +223,35 @@ describe("customer ID safety net (increment 16)", () => {
     expect(sanitiseAttribute("detail", "customer RPCUS-A1B2CJJG5")).toBe("customer RPCUS-A1B2CJJG5");
     expect(scanValue(`Sync failed for ${id}`).hits.length).toBeGreaterThan(0);
     expect(scanValue("Sync failed for order RP-ICE1-A1B2C3-D4E5F6-001").hits).toEqual([]);
+  });
+
+  it("does not weaken e-mail, long-token or card redaction when an ID-shaped run overlaps them", () => {
+    const local = `${id.toLowerCase()}@example.test`;
+    const domain = `zeus@${id.toLowerCase()}.example.test`;
+    for (const address of [local, domain]) {
+      const r = scanValue(`mail ${address} now`);
+      expect(r.value).toBe("mail [redacted:email] now");
+      expect(r.value).not.toMatch(/example|zeugree|f8du0jr2/i);
+    }
+    expect(safeString(local, { allowEmail: true })).toBe("rpcus-[name]-f8du0jr2@example.test");
+    const opaque = `${repeat("Ab9", 8)}-${id}-${repeat("Zq7", 8)}`;
+    expect(opaque.length).toBeGreaterThanOrEqual(40);
+    expect(safeString(`tok ${opaque} end`)).toBe("tok [redacted:long-token] end");
+    const cardTail = ["RPCUS", "ZEUGREE", "41111111"].join("-") + " 1111 1111";
+    const out = safeString(cardTail);
+    expect(out).not.toContain("ZEUGREE");
+    expect(out.startsWith("RPCUS-[name]-")).toBe(true);
+  });
+
+  it("also scans object keys, error names and class names (defence in depth)", () => {
+    const err = new Error("x");
+    err.name = `LookupError ${id}`;
+    class Holder {}
+    Object.defineProperty(Holder, "name", { value: `Holder_${id}` });
+    const out = JSON.stringify(redact({ [`by_${id}`]: 1, [id]: 2, err, holder: new Holder() }));
+    expect(out).not.toContain("ZEUGREE");
+    expect(out).toContain(masked);
+    expect(Object.keys(redact({ [`by_${id}_x`]: 2 }) as object)).toEqual([`by_${masked}_x`]);
   });
 
   it("runs in linear time on hostile input", () => {
