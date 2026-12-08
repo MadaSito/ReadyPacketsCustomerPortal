@@ -16,6 +16,7 @@ Requested by the owner on 2026-12-08 (message 50). See the [session log](docs/se
 - **Convert all customers at once** (owner's message 51; PENDING-OWNER: commits and labels): an administrator can convert every customer whose ID is not yet in the new format, in batches, after a fresh step-up and typing `CONVERT`. Customers already in the new format and accounts whose name was erased are skipped. Old IDs stay reserved and are listed in the customer's ID history; each conversion is audited with the reason `FORMAT_STANDARDISED`. Nothing converts automatically at upgrade. Order numbers already issued keep their old customer part.
 - **Typed IDs stay free-form** on the create form, the change of customer ID and the portable import.
 - **Order numbers** still use the last 4 characters of the customer ID, now the last 4 of the random part.
+- **Logs hide the name part** (`b403d33`): logs show a standard customer ID as `RPCUS-[name]-` + its last 8 characters; old 9-character IDs and order numbers are unchanged. Audit events drop a free-text attribute that contains a standard customer ID, and an operational alert whose title or text contains one is refused.
 - **CI** (`310d136`): the native-install upgrade check expects the new shape for a customer created after the upgrade.
 - **Verification:** recorded by the lead.
 - **PR and merge commit:** recorded after the merge.

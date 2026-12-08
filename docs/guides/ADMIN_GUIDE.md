@@ -1713,6 +1713,8 @@ For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The
 - **Old IDs are never reused.** A retired ID stays in the customer's **Customer ID history** and still finds the customer in search. After a permanent deletion, the portal keeps only a one-way token in place of the customer's IDs, so those IDs can never be issued again either.
 - **Kept after a deletion or an ID change.** Issued invoices and receipts keep the customer ID they were issued with, even after the customer is permanently deleted, like the rest of those retained records. SharePoint and OneDrive folder names already created are not changed by a deletion or an ID change.
 - **The pseudonym key must never be rotated.** It is what recognises the deleted customers' IDs; see the [key runbook](../../scripts/ops/keys/RUNBOOK.md).
+- **Logs hide the name part.** Application logs show a standard customer ID as `RPCUS-[name]-` followed by its last 8 characters, for example `RPCUS-[name]-F8DU0JR2`, so you can still match entries for one customer. Old-format IDs such as `RPCUS-A1B2CJJG5` and order numbers are not changed. In the audit log, a free-text detail that contains a standard customer ID is left out of the event.
+- **Don't type customer IDs into alert text.** If the title or text of an operational dashboard alert contains a standard customer ID, the alert is refused. This includes text you type into the **Operations: Create operational dashboard alert** automation action. Leave the customer ID out of alert titles and text.
 
 #### Give one customer a standard ID
 
