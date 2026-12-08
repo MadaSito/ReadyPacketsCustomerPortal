@@ -146,6 +146,7 @@ Configure SIEM destinations in the admin console (tRPC `siem.admin.destinations.
   - Boolean attributes, and attributes with a fixed vocabulary (states, roles, formats, modes, versions, checkpoint seq and head link).
   - Withheld values are counted in `dropped_attributes`.
   - Not forwarded: user ids, resource public ids, session and source-address references, business references, amounts.
+  - Customer IDs (from increment 16, `cac7a66`): the forwarder uses the same redaction as the application logs. A standard customer ID in an identifier field (such as `correlation_id`, `request_id` or `reason_code`) leaves as `RPCUS-[name]-` + its last 8 characters. A free-text attribute, nested value or attribute name that contains one is withheld. Old 9-character IDs and `RP-` order numbers are unchanged. The counts of the bulk conversion summary (`converted`, `failed`, `skipped_concurrent`, `remaining`, `batch_limit`, `more`) are forwarded.
 - **Test.** The destination test action (`siem.admin.destinations.test`) writes `siem.destination.test` with the request's correlation id, so you can find it in both systems.
 
 ## 7. Append-only database account (recommended)

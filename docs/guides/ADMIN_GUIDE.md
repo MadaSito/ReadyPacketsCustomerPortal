@@ -1714,6 +1714,7 @@ For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The
 - **Kept after a deletion or an ID change.** Issued invoices and receipts keep the customer ID they were issued with, even after the customer is permanently deleted, like the rest of those retained records. SharePoint and OneDrive folder names already created are not changed by a deletion or an ID change.
 - **The pseudonym key must never be rotated.** It is what recognises the deleted customers' IDs; see the [key runbook](../../scripts/ops/keys/RUNBOOK.md).
 - **Logs hide the name part.** Application logs show a standard customer ID as `RPCUS-[name]-` followed by its last 8 characters, for example `RPCUS-[name]-F8DU0JR2`, so you can still match entries for one customer. Old-format IDs such as `RPCUS-A1B2CJJG5` and order numbers are not changed. If the last 8 characters run into what looks like a card number, the card part is hidden too (`RPCUS-[name]-[redacted:card]`); e-mail addresses and long tokens are hidden first, as before. In the audit log, a free-text detail that contains a standard customer ID is left out of the event.
+- **SIEM and syslog forwarding.** Forwarded audit events show a standard customer ID in identifier fields as `RPCUS-[name]-` and the last 8 characters, the same way as the logs. A free-text attribute, nested value or attribute name that contains a standard customer ID is not forwarded. Old-format IDs and order numbers are unchanged.
 - **Don't type customer IDs into alert text.** If the title or text of an operational dashboard alert contains a standard customer ID, the alert is refused. This includes text you type into the **Operations: Create operational dashboard alert** automation action. Leave the customer ID out of alert titles and text.
 
 #### Give one customer a standard ID
@@ -1776,6 +1777,7 @@ Mention it in your privacy notice before go-live, and don't paste customer IDs i
 - **Production webhooks.** Resending, redelivering or retrying a message for that customer's orders is refused, because the account is no longer active.
 - **Public API.** `/api/v1/customers/{id}` returns 404.
 - **Retained records.** Issued invoices and receipts keep the customer ID they were issued with.
+- **Retrying a deletion started before the upgrade.** If a permanent deletion was started before the increment 16 upgrade and retried after it, the retry is accepted only for the run already in progress, and the run continues.
 - **Open item.** Purge-run records for an order keep that order's number permanently. This has been the case since increment 08 and is not changed in increment 16.
 - **Sign out sessions**: revokes every session for that customer (step-up).
 - **Credentials** tab: see [Credential administration](#credential-administration).
