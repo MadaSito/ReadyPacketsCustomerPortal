@@ -365,6 +365,20 @@ export const identityRouter = router({
         .use(requireCapability("customers.reference.change"))
         .input(z.strictObject({ customerId: publicId }))
         .mutation(({ ctx, input }) => ctx.services.identity.admin.suggestReference(ctx.session, input.customerId)),
+      /**
+       * Increment 16: "Convert all customers to the standard ID format". preview only counts (read capability on the
+       * route, customers.reference.change checked in the service, no step-up); run converts a batch and needs
+       * customers.reference.change with a fresh step-up. Call run until `remaining` is 0.
+       */
+      standardiseReferences: router({
+        preview: adminProcedure
+          .use(requireCapability("customers.read_all"))
+          .query(({ ctx }) => ctx.services.identity.admin.standardiseReferencesPreview(ctx.session)),
+        run: adminProcedure
+          .use(requireCapability("customers.reference.change"))
+          .input(z.strictObject({ confirm: z.literal("CONVERT"), limit: z.number().int().min(1).max(100).default(50) }))
+          .mutation(({ ctx, input }) => ctx.services.identity.admin.standardiseReferencesRun(ctx.session, { limit: input.limit })),
+      }),
       changeReference: adminProcedure
         .use(requireCapability("customers.reference.change"))
         .input(z.strictObject({ customerId: publicId, newReference: customerRefSchema, expectedVersion: z.number().int().min(1), reasonCode }))

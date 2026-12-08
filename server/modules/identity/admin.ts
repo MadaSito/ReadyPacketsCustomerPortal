@@ -3,7 +3,7 @@
  * Every method re-checks the capability server-side (defence in depth behind the router guards) and every
  * mutation is audited inside its transaction (audit failure ⇒ no write).
  */
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, like, lt, or, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, or, sql, type SQL } from "drizzle-orm";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { roleHasCapability, STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
@@ -16,7 +16,7 @@ import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
 import { liveUserPredicate } from "./live.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
-import { emailIndexOf, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
+import { emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
 
 export interface CustomerListItem {
   publicId: string;
@@ -51,6 +51,14 @@ export function decodeCursor(cursor: string | undefined | null): number | null {
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/** Increment 16: SQL flags for the bulk conversion (case-sensitive match of the generated shape; erased accounts). */
+const standardSql = sql<number>`(${users.customerRef} IS NOT NULL AND REGEXP_LIKE(${users.customerRef}, '^RPCUS-[A-Z0-9]{7}-[A-Z0-9]{8}$', 'c'))`;
+const erasedSql = sql<number>`(${users.purgedAt} IS NOT NULL OR ${users.purgeStartedAt} IS NOT NULL OR ${users.statusReasonCode} = 'PURGED')`;
+/** Name erased or being erased (tombstone / permanent deletion started): never converted. */
+function isErasedRow(row: Pick<UserRow, "purgedAt" | "purgeStartedAt" | "statusReasonCode">): boolean {
+  return row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
 }
 
 export function createAdminService(i: AuthInternals, auth: AuthService) {
@@ -196,6 +204,24 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     const target = locked.find((row) => row.id === targetId);
     if (!target) throw notFound("USER_NOT_FOUND"); // deleted between peek and lock
     return target;
+  }
+
+  /**
+   * The one routine behind every customer ID change (changeReference and the increment 16 bulk conversion): reserve
+   * the new value permanently, retire the old one (it stays reserved forever), history row, version + 1 and the
+   * audit event, all in the caller's transaction. No name or ID values in audit attributes.
+   */
+  async function applyReferenceChange(tx: Tx, principal: SessionPrincipal, row: UserRow, newReference: string, reasonCode: string): Promise<{ customerRef: string; version: number }> {
+    await repo.reserveRef(tx, newReference, row.id); // permanent reservation; fails for any current or retired value
+    const now = deps.clock.now();
+    if (row.customerRef) await repo.retireRef(tx, row.customerRef, now);
+    await tx.update(users).set({ customerRef: newReference, version: row.version + 1 }).where(eq(users.id, row.id));
+    await tx.insert(customerRefHistory).values({ userId: row.id, previousReference: row.customerRef, newReference, changedByUserId: principal.userId, reasonCode, changedAt: now });
+    await deps.audit.record(
+      { category: "admin", eventName: "admin.customer.reference_changed", action: "update", outcome: "completed", reasonCode, resource: { type: "user", publicId: row.publicId } },
+      tx,
+    );
+    return { customerRef: newReference, version: row.version + 1 };
   }
 
   async function loadTarget(tx: Tx, principal: SessionPrincipal, capability: Capability, publicId: string, roles: readonly UserRole[]): Promise<UserRow> {
@@ -432,17 +458,93 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         const row = await loadTarget(tx, principal, "customers.reference.change", publicId, ["customer"]);
         if (row.version !== expectedVersion) throw conflict("STALE_VERSION", "This customer was changed by someone else. Reload and try again.");
         if (row.customerRef === newReference) throw validation("REFERENCE_UNCHANGED", "The new reference is the same as the current one.");
-        await repo.reserveRef(tx, newReference, row.id); // permanent reservation; fails for any current or retired value
-        const now = deps.clock.now();
-        if (row.customerRef) await repo.retireRef(tx, row.customerRef, now);
-        await tx.update(users).set({ customerRef: newReference, version: row.version + 1 }).where(eq(users.id, row.id));
-        await tx.insert(customerRefHistory).values({ userId: row.id, previousReference: row.customerRef, newReference, changedByUserId: principal.userId, reasonCode, changedAt: now });
-        await deps.audit.record(
-          { category: "admin", eventName: "admin.customer.reference_changed", action: "update", outcome: "completed", reasonCode, resource: { type: "user", publicId } },
-          tx,
-        );
-        return { customerRef: newReference, version: row.version + 1 };
+        return applyReferenceChange(tx, principal, row, newReference, reasonCode);
       });
+    },
+
+    /**
+     * Increment 16: counts for "Convert all customers to the standard ID format". Needs a role that holds
+     * customers.reference.change (no step-up: it only counts). Customers only; trashed-but-restorable included.
+     */
+    async standardiseReferencesPreview(principal: SessionPrincipal): Promise<{ toConvert: number; alreadyStandard: number; skippedNoName: number }> {
+      await require(principal, "customers.reference.change", "identity.admin.customers.standardiseReferences.preview");
+      const rows = await deps.db
+        .select({ standard: standardSql, erased: erasedSql, n: count() })
+        .from(users)
+        .where(eq(users.role, "customer"))
+        .groupBy(standardSql, erasedSql);
+      const out = { toConvert: 0, alreadyStandard: 0, skippedNoName: 0 };
+      for (const row of rows) {
+        const n = Number(row.n);
+        if (Number(row.standard) === 1) out.alreadyStandard += n;
+        else if (Number(row.erased) === 1) out.skippedNoName += n;
+        else out.toConvert += n;
+      }
+      return out;
+    },
+
+    /**
+     * Increment 16: converts up to `limit` customers whose ID is not the generated shape to a new
+     * `RPCUS-NAME7-RAND8` from the CURRENT stored name, each in its own transaction through the same routine as
+     * changeReference (reserve new, retire old, history, version + 1, audit FORMAT_STANDARDISED). Customers already
+     * in the standard shape and erased accounts (purged / purge started) are skipped. Safe to repeat, to re-run after
+     * an interruption and to run twice at once: each row is re-read under FOR UPDATE and skipped when it has meanwhile
+     * been converted or erased (a lost race is neither converted nor failed). One summary audit event per call.
+     */
+    async standardiseReferencesRun(principal: SessionPrincipal, input: { limit: number }): Promise<{ converted: number; failed: number; remaining: number }> {
+      await require(principal, "customers.reference.change", "identity.admin.customers.standardiseReferences.run");
+      const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 100);
+      // Step-up and capability are re-validated from persisted state before any work (and again per customer).
+      await deps.db.transaction((tx) => authorizeInTx(tx, principal, "customers.reference.change"));
+      const candidates = await deps.db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.role, "customer"), sql`${standardSql} = 0`, sql`${erasedSql} = 0`))
+        .orderBy(asc(users.id))
+        .limit(limit);
+      let converted = 0;
+      let failed = 0;
+      let raced = 0;
+      for (const { id } of candidates) {
+        try {
+          const done = await deps.db.transaction(async (tx) => {
+            await authorizeInTx(tx, principal, "customers.reference.change");
+            const [row] = await tx.select().from(users).where(eq(users.id, id)).limit(1).for("update");
+            if (!row || row.role !== "customer" || isErasedRow(row) || (row.customerRef !== null && GENERATED_CUSTOMER_REF_PATTERN.test(row.customerRef))) return false;
+            const names = namePartsOf(deps.crypto, row);
+            for (let attempt = 0; attempt < 6; attempt += 1) {
+              const candidate = generateCustomerRef(names);
+              if (!(await repo.isCustomerRefAvailable(candidate, tx))) continue;
+              await applyReferenceChange(tx, principal, row, candidate, "FORMAT_STANDARDISED");
+              return true;
+            }
+            throw new DomainError("UNAVAILABLE", "REFERENCE_GENERATION_FAILED", "A customer ID could not be generated. Please try again.");
+          });
+          if (done) converted += 1;
+          else raced += 1;
+        } catch (error) {
+          // The actor lost the right (step-up expired, demoted, session ended): stop, nothing more is attempted.
+          if (error instanceof DomainError && (error.code === "FORBIDDEN" || error.code === "UNAUTHENTICATED")) throw error;
+          failed += 1;
+          deps.logger.warn("identity.customer_ref.standardise_failed", { errorName: error instanceof Error ? error.name : "unknown", reasonCode: error instanceof DomainError ? error.reasonCode : "UNEXPECTED" });
+        }
+      }
+      const [left] = await deps.db
+        .select({ n: count() })
+        .from(users)
+        .where(and(eq(users.role, "customer"), sql`${standardSql} = 0`, sql`${erasedSql} = 0`));
+      const remaining = Number(left?.n ?? 0);
+      await deps.db.transaction((tx) =>
+        deps.audit.record(
+          {
+            category: "admin", eventName: "admin.customer.references_standardised", action: "update",
+            outcome: failed > 0 ? "failed" : "completed", reasonCode: "FORMAT_STANDARDISED", resource: { type: "user" },
+            safeCounts: { converted, failed, skipped_concurrent: raced, remaining, batch_limit: limit },
+          },
+          tx,
+        ),
+      );
+      return { converted, failed, remaining };
     },
 
     /**
