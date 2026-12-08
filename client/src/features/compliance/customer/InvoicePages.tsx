@@ -494,7 +494,7 @@ function InvoiceDetail({ invoice }: { invoice: InvoiceDetailView }) {
                   ),
                 },
                 ...(invoice.buyer.customerRef
-                  ? [{ label: "Customer reference", value: <span className="font-mono">{invoice.buyer.customerRef}</span> }]
+                  ? [{ label: "Customer ID", value: <span className="font-mono">{invoice.buyer.customerRef}</span> }]
                   : []),
               ]
             : []),

@@ -85,7 +85,7 @@ export const KEPT: readonly string[] = [
   "Payment and refund records",
   "Policy acceptance records kept as evidence",
   "Audit and security log entries",
-  "The order number and customer ID (never reused)",
+  "The order number (never reused); the customer ID is removed from the account and never reused",
 ];
 
 export const NOT_TOUCHED: readonly string[] = [

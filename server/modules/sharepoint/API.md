@@ -48,7 +48,7 @@ Every procedure requires admin, `storage.manage` and a fresh step-up. Each call 
   5. PATCH the existing item or POST a new one. The `RpOrderId` column is unique, so a conflicting POST is read back and PATCHed instead.
   6. Verify the item's identity after the write.
   7. Publish the result under the fence and the claim, using `GREATEST(synced_version)`.
-- List columns, which use the minimal field set: Title (the order reference), `RpOrderId` (indexed and unique), `RpCustomerRef`, `RpStatus`, `RpPackets`, `RpCurrency`, `RpSubtotal`, `RpDiscount`, `RpTotal`, `RpCreatedAt`, `RpSubmittedAt`, `RpClosedAt`, `RpUpdatedAt`, `RpPortalLink` (optional). Customer names and email addresses are never sent.
+- List columns, which use the minimal field set: Title (the order reference), `RpOrderId` (indexed and unique), `RpCustomerRef`, `RpStatus`, `RpPackets`, `RpCurrency`, `RpSubtotal`, `RpDiscount`, `RpTotal`, `RpCreatedAt`, `RpSubmittedAt`, `RpClosedAt`, `RpUpdatedAt`, `RpPortalLink` (optional). `RpCustomerRef` receives the customer ID, which contains letters of the customer's name when generated and is personal data; no other name field and no email address are sent.
 - Audit events: `sharepoint.order.sync`, `sharepoint.list.created`, `sharepoint.sync.enabled`, `sharepoint.sync.disabled`, `sharepoint.sync.updated`, `sharepoint.sync.tested`, `sharepoint.sync.resync_requested`, `sharepoint.admin.denied`. They carry IDs, counts and codes only.
 - Automation action `sharepoint.sync_order` ("Sync order to SharePoint"): `forbidOnStaffOnlyTrigger` is set, and the action is also refused at runtime when the trigger is staff-only. It only enqueues the job.
 

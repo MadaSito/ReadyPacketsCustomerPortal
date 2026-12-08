@@ -341,32 +341,128 @@ describe("identity trash (MySQL)", () => {
       expect((await identity.trash.participant().purge!(ref, unfencedPurgeRunForTests(runId))).deleted).toBeDefined();
     });
 
-    it("overwrites personal data, erases credentials, frees the address and keeps the customer ID; idempotent", async () => {
-      const s = await trashed();
-      const before = await row(s.customer.id);
+    it("overwrites personal data, erases credentials, frees the address, and tokenises customer IDs while setting users.customer_ref NULL; idempotent", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal: adminPrincipal } = await session(admin.email, { stepUp: true });
+      const created = await identity.admin.createCustomer(adminPrincipal, {
+        email: `inc16-${Date.now()}@example.test`,
+        nameParts: { firstName: "John", lastName: "Smithsonville", preferredName: null },
+      });
+      const u = (await db.db.select().from(users).where(eq(users.publicId, created.customerId)).limit(1))[0]!;
+      const initialRef = created.customerRef!;
+      expect(initialRef).toMatch(/^RPCUS-JOHSMIT-[A-Z0-9]{8}$/);
+      // Rename customer ID once before trashing so both customer_ref_reservations and customer_ref_history hold IDs.
+      const renamedRef = "RPCUS-ZEUGREE-A1B2C3D4";
+      await identity.admin.changeReference(adminPrincipal, u.publicId, renamedRef, u.version, "ADMIN_CORRECTION");
+      await identity.admin.setCustomerStatus(adminPrincipal, u.publicId, "suspended", "POLICY_VIOLATION");
+      const batchId = ulid();
+      await tx((t) => identity.trash.trashCustomerInTx(t, u.id, { actor: actorFor(admin), batchId, reason: "Requested by the customer" }));
+      // Seed an active session row directly to verify participant credential erasure as well.
+      const sessPub = ulid();
+      await db.db.insert(userSessions).values({
+        publicId: sessPub,
+        userId: u.id,
+        tokenHash: "9".repeat(64),
+        csrfSecretEnc: h.deps.crypto.encrypt("csrf", `user_sessions.csrf:${sessPub}`),
+        authMethod: "local",
+        authenticatedAt: h.clock.now(),
+        createdAt: h.clock.now(),
+        lastSeenAt: h.clock.now(),
+        absoluteExpiresAt: new Date(h.clock.now().getTime() + 3_600_000),
+      });
+
+      const before = await row(u.id);
+      expect(before.customerRef).toBe(renamedRef);
       const runId = ulid();
-      await tx((t) => identity.trash.markPurgeStartedInTx(t, s.customer.id, { actor: actorFor(s.admin), batchId: s.batchId, runId }));
-      const ref = { kind: "customer" as const, id: s.customer.id, publicId: s.customer.publicId, batchId: s.batchId };
+      await tx((t) => identity.trash.markPurgeStartedInTx(t, u.id, { actor: actorFor(admin), batchId, runId }));
+      const ref = { kind: "customer" as const, id: u.id, publicId: u.publicId, batchId };
       const p1 = await identity.trash.participant().purge!(ref, unfencedPurgeRunForTests(runId));
       expect(p1.deleted.sessions).toBeGreaterThan(0);
       expect((await identity.trash.participant().purge!(ref, unfencedPurgeRunForTests(runId))).deleted).toMatchObject({ sessions: 0, tokens: 0 });
-      const done = await tx((t) => identity.trash.tombstoneCustomerInTx(t, s.customer.id, { actor: actorFor(s.admin), runId }));
+      const done = await tx((t) => identity.trash.tombstoneCustomerInTx(t, u.id, { actor: actorFor(admin), runId }));
       expect(done.changed).toBe(true);
-      const r = await row(s.customer.id);
+      expect(done.erased.customerRefReservations).toBe(2);
+      expect(done.erased.customerRefHistory).toBe(2);
+      const r = await row(u.id);
       expect(r.purgedAt).toBeInstanceOf(Date);
-      expect(r).toMatchObject({ status: "deactivated", passwordHash: null, firstNameEnc: null, lastNameEnc: null, preferredNameEnc: null, trashReason: null, customerRef: before.customerRef, publicId: before.publicId, nameFirstPrefixIndex: null, nameLastPrefixIndex: null });
+      expect(r).toMatchObject({
+        status: "deactivated",
+        passwordHash: null,
+        firstNameEnc: null,
+        lastNameEnc: null,
+        preferredNameEnc: null,
+        trashReason: null,
+        customerRef: null,
+        publicId: before.publicId,
+        nameFirstPrefixIndex: null,
+        nameLastPrefixIndex: null,
+      });
       expect(r.emailIndex).not.toBe(before.emailIndex);
       expect(h.deps.crypto.decrypt(r.nameEnc, `users.name:${r.publicId}`)).toBe(DELETED_ACCOUNT_NAME);
       const placeholder = h.deps.crypto.decrypt(r.emailEnc, `users.email:${r.publicId}`);
       expect(placeholder).toMatch(new RegExp(`^deleted-[0-9a-z]{26}@${TOMBSTONE_EMAIL_DOMAIN.replace(".", "\\.")}$`));
-      expect(placeholder).not.toContain(s.customer.email.split("@")[0]!);
-      expect(await db.db.select().from(userSessions).where(eq(userSessions.userId, s.customer.id))).toEqual([]);
-      expect(await db.db.select().from(identityTokens).where(eq(identityTokens.userId, s.customer.id))).toEqual([]);
+      expect(placeholder).not.toContain("inc16-");
+      expect(await db.db.select().from(userSessions).where(eq(userSessions.userId, u.id))).toEqual([]);
+      expect(await db.db.select().from(identityTokens).where(eq(identityTokens.userId, u.id))).toEqual([]);
       expect(done.erased.sessions).toBe(0); // the participant already erased them
+
+      // Grep-style scan: neither plaintext customer ID remains anywhere in users, reservations, or history!
+      const [allUsers, allRes, allHist] = await Promise.all([
+        db.db.select().from(users).where(eq(users.id, u.id)),
+        db.db.select().from(customerRefReservations).where(eq(customerRefReservations.userId, u.id)),
+        db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id)),
+      ]);
+      const serialized = JSON.stringify({ allUsers, allRes, allHist });
+      expect(serialized).not.toContain(initialRef);
+      expect(serialized).not.toContain(renamedRef);
+      expect(allRes).toHaveLength(2);
+      for (const resRow of allRes) {
+        expect(resRow.reference).toMatch(/^erased:[a-z2-7]{25}$/);
+        expect(resRow.retiredAt).toBeInstanceOf(Date);
+      }
+      expect(allHist).toHaveLength(2);
+      for (const histRow of allHist) {
+        if (histRow.previousReference !== null) {
+          expect(histRow.previousReference).toMatch(/^erased:[a-z2-7]{25}$/);
+        }
+        expect(histRow.newReference).toMatch(/^erased:[a-z2-7]{25}$/);
+      }
+
+      // Both old and renamed IDs remain permanently unavailable for reuse.
+      expect(await identity.isCustomerRefAvailable(initialRef)).toBe(false);
+      expect(await identity.isCustomerRefAvailable(renamedRef)).toBe(false);
+      expect(
+        (
+          await reason(
+            identity.admin.createCustomer(adminPrincipal, {
+              email: `reuse-${Date.now()}@example.test`,
+              nameParts: { firstName: "Ice", lastName: "Queen", preferredName: null },
+              customerRef: initialRef,
+            }),
+          )
+        ).reasonCode,
+      ).toBe("REFERENCE_IN_USE");
+      expect(
+        (
+          await reason(
+            identity.admin.createCustomer(adminPrincipal, {
+              email: `reuse2-${Date.now()}@example.test`,
+              nameParts: { firstName: "Ice", lastName: "Queen", preferredName: null },
+              customerRef: renamedRef,
+            }),
+          )
+        ).reasonCode,
+      ).toBe("REFERENCE_IN_USE");
+
+      // Trash metadata for purged owner reports customerRef: null and purgedAt set (never an `erased:` token).
+      const meta = await identity.trash.getCustomerTrashMetaByIds([u.id]);
+      expect(meta.get(u.id)).toMatchObject({ publicId: u.publicId, customerRef: null });
+      expect(meta.get(u.id)?.purgedAt).toBeInstanceOf(Date);
+
       // Idempotent and never restorable.
-      expect((await tx((t) => identity.trash.tombstoneCustomerInTx(t, s.customer.id, { actor: actorFor(s.admin), runId }))).changed).toBe(false);
-      expect((await reason(tx((t) => identity.trash.restoreCustomerInTx(t, s.customer.id, { actor: actorFor(s.admin), batchId: s.batchId })))).reasonCode).toBe("PURGE_IN_PROGRESS");
-      expect((await reason(tx((t) => identity.trash.trashCustomerInTx(t, s.customer.id, { actor: actorFor(s.admin), batchId: ulid() })))).reasonCode).toBe("CUSTOMER_NOT_FOUND");
+      expect((await tx((t) => identity.trash.tombstoneCustomerInTx(t, u.id, { actor: actorFor(admin), runId }))).changed).toBe(false);
+      expect((await reason(tx((t) => identity.trash.restoreCustomerInTx(t, u.id, { actor: actorFor(admin), batchId })))).reasonCode).toBe("PURGE_IN_PROGRESS");
+      expect((await reason(tx((t) => identity.trash.trashCustomerInTx(t, u.id, { actor: actorFor(admin), batchId: ulid() })))).reasonCode).toBe("CUSTOMER_NOT_FOUND");
     });
 
     it("a tombstone never appears anywhere, and the purged address registers again as a NEW account that inherits nothing", async () => {

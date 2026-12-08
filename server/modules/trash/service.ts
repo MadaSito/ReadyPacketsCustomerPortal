@@ -36,6 +36,8 @@ import { ulid } from "../../core/ids.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { users } from "../identity/schema.js";
+import { DELETED_ACCOUNT_NAME } from "../identity/trash.js";
+import { isCustomerRefErasureToken } from "../identity/users.js";
 import { keyHash } from "../jobs/queue.js";
 import { orders } from "../orders/schema.js";
 import { createActorGuard } from "../platform/actorGuard.js";
@@ -656,6 +658,21 @@ export function createTrashCoordinator(
   }
 
   /**
+   * Computes the keyed HMAC-SHA-256 (64-char hex under the installation pseudonym root) for idempotency request
+   * fingerprints alongside the exact pre-Increment-16 unkeyed SHA-256 digest (`legacyFingerprintHash`).
+   *
+   * New and upgraded rows ALWAYS persist `fingerprintHash` (keyed). `legacyFingerprintHash` is accepted ONLY when
+   * matching an existing `FOR UPDATE`-locked pre-upgrade row and atomically upgrading it to `fingerprintHash` in the
+   * same transaction.
+   */
+  function fingerprintsOf(payload: string): { fingerprintHash: string; legacyFingerprintHash: string } {
+    return {
+      fingerprintHash: deps.crypto.pseudonym(payload, "trash.idempotency.fingerprint"),
+      legacyFingerprintHash: keyHash(payload),
+    };
+  }
+
+  /**
    * Durably reserves `(actorUserId, operation, idempotencyKey)` BEFORE side effects execute.
    * Stores `fingerprintHash` AND `initialBatchBindings` upfront so any subsequent generation mismatch is rejected.
    */
@@ -665,6 +682,7 @@ export function createTrashCoordinator(
     operation: string;
     idempotencyKey: string;
     fingerprintHash: string;
+    legacyFingerprintHash: string;
     initialBatchBindings?: Record<string, string | null>;
     verifyBatchGenerations: boolean;
     resumablePurgeOperation?: boolean;
@@ -685,6 +703,7 @@ export function createTrashCoordinator(
       operation,
       idempotencyKey,
       fingerprintHash,
+      legacyFingerprintHash,
       initialBatchBindings = {},
       verifyBatchGenerations,
       resumablePurgeOperation = false,
@@ -695,7 +714,20 @@ export function createTrashCoordinator(
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await deps.db.transaction(async (tx) => {
+        const txResult = await deps.db.transaction(
+          async (
+            tx,
+          ): Promise<
+            | { hit: true; payload: T }
+            | {
+                hit: false;
+                rowId: number;
+                attemptOwner: string;
+                hadCommittedClaim: boolean;
+                priorRestoredItems: Record<string, TrashItemResult>;
+              }
+            | { rethrowFailed: StoredFailedDomainError }
+          > => {
           // Canonical lock order: actor user/session -> trash_purge_runs (FOR SHARE, id ASC) -> trash_idempotency_keys (FOR UPDATE).
           await guardActorInTx(tx, principal, capability);
           const now = deps.clock.now();
@@ -803,7 +835,10 @@ export function createTrashCoordinator(
             if (canRecycleByTtl) {
               await tx.delete(trashIdempotencyKeys).where(eq(trashIdempotencyKeys.id, existing.id));
             } else {
-              if (existing.fingerprintHash !== fingerprintHash) {
+              const matchesKeyed = existing.fingerprintHash === fingerprintHash;
+              const matchesLegacy =
+                !matchesKeyed && existing.fingerprintHash === legacyFingerprintHash;
+              if (!matchesKeyed && !matchesLegacy) {
                 throw conflict("IDEMPOTENCY_KEY_REUSED", "This request key was already used for a different action.");
               }
               if (verifyBatchGenerations) {
@@ -821,7 +856,23 @@ export function createTrashCoordinator(
                 }
               }
 
+              const upgradeStoredFingerprintInTx = async (): Promise<void> => {
+                if (!matchesLegacy && parsed.fingerprintHash === fingerprintHash) return;
+                const upgradedEnv: StoredIdempotencyEnvelope<T> = {
+                  ...parsed,
+                  fingerprintHash,
+                };
+                await tx
+                  .update(trashIdempotencyKeys)
+                  .set({
+                    fingerprintHash,
+                    responseJson: JSON.stringify(upgradedEnv),
+                  })
+                  .where(eq(trashIdempotencyKeys.id, existing.id));
+              };
+
               if (existing.status === "completed" || parsed.status === "completed") {
+                await upgradeStoredFingerprintInTx();
                 return { hit: true as const, payload: parsed.payload as T };
               }
 
@@ -857,6 +908,7 @@ export function createTrashCoordinator(
                   .update(trashIdempotencyKeys)
                   .set({
                     status: "claimed",
+                    fingerprintHash,
                     responseJson: JSON.stringify(resumingEnvelope),
                     updatedAt: now,
                   })
@@ -893,6 +945,7 @@ export function createTrashCoordinator(
                   .update(trashIdempotencyKeys)
                   .set({
                     status: "claimed",
+                    fingerprintHash,
                     responseJson: JSON.stringify(resumingRestoreEnv),
                     updatedAt: now,
                   })
@@ -927,6 +980,7 @@ export function createTrashCoordinator(
                   .update(trashIdempotencyKeys)
                   .set({
                     status: "in_progress",
+                    fingerprintHash,
                     responseJson: JSON.stringify(recoveredEnvelope),
                     updatedAt: now,
                   })
@@ -941,12 +995,10 @@ export function createTrashCoordinator(
               }
 
               if (parsed.status === "failed" && parsed.failedError) {
-                throw new DomainError(
-                  parsed.failedError.code,
-                  parsed.failedError.reasonCode,
-                  parsed.failedError.safeMessage,
-                );
+                await upgradeStoredFingerprintInTx();
+                return { rethrowFailed: parsed.failedError };
               }
+              await upgradeStoredFingerprintInTx();
               return { hit: true as const, payload: parsed.payload as T };
             }
           }
@@ -978,7 +1030,16 @@ export function createTrashCoordinator(
             hadCommittedClaim: false,
             priorRestoredItems: {},
           };
-        });
+          },
+        );
+        if ("rethrowFailed" in txResult) {
+          throw new DomainError(
+            txResult.rethrowFailed.code,
+            txResult.rethrowFailed.reasonCode,
+            txResult.rethrowFailed.safeMessage,
+          );
+        }
+        return txResult;
       } catch (err) {
         if (err instanceof RetryRunFirstSignal && attempt < 2) {
           continue;
@@ -1115,6 +1176,7 @@ export function createTrashCoordinator(
         .update(trashIdempotencyKeys)
         .set({
           status: "completed",
+          fingerprintHash,
           responseJson: JSON.stringify(envelope),
           updatedAt: now,
         })
@@ -1172,6 +1234,7 @@ export function createTrashCoordinator(
           .update(trashIdempotencyKeys)
           .set({
             status: "failed",
+            fingerprintHash,
             responseJson: JSON.stringify(envelope),
             updatedAt: now,
           })
@@ -1441,13 +1504,17 @@ export function createTrashCoordinator(
     if (failedPubIds.length > 0) {
       const failedTargetRows = await dbOrTx
         .select({
+          entityKind: trashPurgeRunTargets.entityKind,
           entityPublicId: trashPurgeRunTargets.entityPublicId,
           targetReference: trashPurgeRunTargets.targetReference,
         })
         .from(trashPurgeRunTargets)
         .where(inArray(trashPurgeRunTargets.entityPublicId, failedPubIds));
       for (const ft of failedTargetRows) {
-        failedRefByPubId.set(ft.entityPublicId, ft.targetReference);
+        failedRefByPubId.set(
+          ft.entityPublicId,
+          ft.entityKind === "customer" ? ft.entityPublicId : ft.targetReference,
+        );
       }
     }
 
@@ -1519,7 +1586,13 @@ export function createTrashCoordinator(
     const unique = [...new Set(ownerIds.filter((id) => Number.isSafeInteger(id)))];
     const merged = new Map<
       number,
-      { publicId: string; customerRef: string | null; trashedAt: Date | null; trashBatchId: string | null }
+      {
+        publicId: string;
+        customerRef: string | null;
+        trashedAt: Date | null;
+        trashBatchId: string | null;
+        purgedAt?: Date | null;
+      }
     >();
     for (let i = 0; i < unique.length; i += 500) {
       const part = await idTrash.getCustomerTrashMetaByIds(unique.slice(i, i + 500), dbOrTx);
@@ -2036,6 +2109,7 @@ export function createTrashCoordinator(
       );
       if (
         expectedPrimary.expectedSingleConfirmation !== undefined &&
+        lockedRun.entityKind === "order" &&
         primaryTarget?.targetReference &&
         expectedPrimary.expectedSingleConfirmation.trim() !== primaryTarget.targetReference
       ) {
@@ -2242,7 +2316,8 @@ export function createTrashCoordinator(
         if (
           expectedPrimary?.expectedSingleConfirmation !== undefined &&
           lockedRun.entityKind === "customer" &&
-          ct.entityId === lockedRun.entityId
+          ct.entityId === lockedRun.entityId &&
+          !cRow.purgedAt
         ) {
           const expectedRef = cRow.customerRef ?? cRow.publicId;
           if (expectedPrimary.expectedSingleConfirmation.trim() !== expectedRef) {
@@ -3245,7 +3320,7 @@ export function createTrashCoordinator(
               entityKind: "customer",
               entityId: lockedCust.id,
               entityPublicId: lockedCust.publicId,
-              targetReference: expectedRef,
+              targetReference: lockedCust.publicId,
               batchId: expectedBatchId,
               position: pos,
               status: "pending",
@@ -3259,7 +3334,7 @@ export function createTrashCoordinator(
               entityKind: "customer",
               entityId: lockedCust.id,
               entityPublicId: lockedCust.publicId,
-              targetReference: expectedRef,
+              targetReference: lockedCust.publicId,
               batchId: expectedBatchId,
               position: pos,
               status: "pending",
@@ -3752,7 +3827,12 @@ export function createTrashCoordinator(
             mergeCounts(counts.deleted, done.erased);
             await tx
               .update(trashPurgeRunTargets)
-              .set({ status: "completed", tombstonedAt: finishedAt, updatedAt: finishedAt })
+              .set({
+                status: "completed",
+                targetReference: ct.entityPublicId,
+                tombstonedAt: finishedAt,
+                updatedAt: finishedAt,
+              })
               .where(eq(trashPurgeRunTargets.id, ct.id));
             await deps.audit.record(
               {
@@ -4082,12 +4162,17 @@ export function createTrashCoordinator(
             restoreBlockedReason = "ROOT_IN_TRASH";
           }
 
+          const ownerPurged = Boolean(
+            ownerMeta?.purgedAt || isCustomerRefErasureToken(ownerMeta?.customerRef),
+          );
           allRows.push({
             kind: "order",
             publicId: ord.publicId,
             label: `${ord.reference} — ${ord.projectName}`,
             reference: ord.reference,
-            ownerCustomerId: ownerMeta?.customerRef ?? ownerMeta?.publicId ?? null,
+            ownerCustomerId: ownerPurged
+              ? DELETED_ACCOUNT_NAME
+              : (ownerMeta?.customerRef ?? ownerMeta?.publicId ?? null),
             movedBy: ord.trashedByUserId ? (staffMap.get(ord.trashedByUserId) ?? null) : null,
             movedAt: ord.trashedAt,
             reason: ord.reason,
@@ -4381,7 +4466,7 @@ export function createTrashCoordinator(
 
     async moveToTrash(principal, input): Promise<TrashMoveOutput> {
       const reason = cleanReason(input.reason);
-      const fingerprintHash = keyHash(
+      const { fingerprintHash, legacyFingerprintHash } = fingerprintsOf(
         `trash.fp:move:${JSON.stringify({ kind: input.kind, publicId: input.publicId, reason })}`,
       );
       const ordersTrash = requireOrdersTrash();
@@ -4397,6 +4482,7 @@ export function createTrashCoordinator(
         operation: "move_to_trash",
         idempotencyKey: input.idempotencyKey,
         fingerprintHash,
+        legacyFingerprintHash,
         verifyBatchGenerations: true,
       });
       if (reservation.hit) {
@@ -4577,7 +4663,7 @@ export function createTrashCoordinator(
       for (const item of input.items) {
         initialBatchBindings[`${item.kind}:${item.publicId}`] = item.batchId;
       }
-      const fingerprintHash = keyHash(
+      const { fingerprintHash, legacyFingerprintHash } = fingerprintsOf(
         `trash.fp:restore:${JSON.stringify(
           input.items.map((i) => ({ kind: i.kind, publicId: i.publicId, batchId: i.batchId })),
         )}`,
@@ -4589,6 +4675,7 @@ export function createTrashCoordinator(
         operation: "restore",
         idempotencyKey: input.idempotencyKey,
         fingerprintHash,
+        legacyFingerprintHash,
         initialBatchBindings,
         verifyBatchGenerations: true,
         resumableRestoreOperation: true,
@@ -4719,7 +4806,7 @@ export function createTrashCoordinator(
         initialBatchBindings[`${item.kind}:${item.publicId}`] = item.batchId;
       }
 
-      const fingerprintHash = keyHash(
+      const { fingerprintHash, legacyFingerprintHash } = fingerprintsOf(
         `trash.fp:purge:${JSON.stringify({
           items: input.items.map((i) => ({ kind: i.kind, publicId: i.publicId, batchId: i.batchId })),
           confirmation: trimmedConfirmation,
@@ -4732,6 +4819,7 @@ export function createTrashCoordinator(
         operation: "purge",
         idempotencyKey: input.idempotencyKey,
         fingerprintHash,
+        legacyFingerprintHash,
         initialBatchBindings,
         verifyBatchGenerations: true,
         resumablePurgeOperation: true,
@@ -4827,7 +4915,7 @@ export function createTrashCoordinator(
       const initialBatchBindings: Record<string, string | null> = {
         [`${input.kind}:${input.publicId}`]: input.batchId,
       };
-      const fingerprintHash = keyHash(
+      const { fingerprintHash, legacyFingerprintHash } = fingerprintsOf(
         `trash.fp:finish_external:${JSON.stringify({
           kind: input.kind,
           publicId: input.publicId,
@@ -4844,6 +4932,7 @@ export function createTrashCoordinator(
         operation: "finish_leaving_external_copies",
         idempotencyKey: input.idempotencyKey,
         fingerprintHash,
+        legacyFingerprintHash,
         initialBatchBindings,
         verifyBatchGenerations: true,
         resumablePurgeOperation: true,
@@ -4935,7 +5024,7 @@ export function createTrashCoordinator(
 
     async updateSettings(principal, input): Promise<TrashSettings> {
       const proposed = validateRetentionValues(input);
-      const fingerprintHash = keyHash(
+      const { fingerprintHash, legacyFingerprintHash } = fingerprintsOf(
         `trash.fp:settings:${JSON.stringify({
           ...proposed,
           expectedVersion: input.expectedVersion,
@@ -4950,6 +5039,7 @@ export function createTrashCoordinator(
         operation: "settings_update",
         idempotencyKey: input.idempotencyKey,
         fingerprintHash,
+        legacyFingerprintHash,
         verifyBatchGenerations: false,
       });
       if (reservation.hit) {

@@ -28,7 +28,7 @@ export default function AccountPage() {
             columns={1}
             items={[
               { label: "E-mail address", value: <span className="break-all">{me.user.email}</span> },
-              ...(me.user.customerRef ? [{ label: "Customer reference", value: me.user.customerRef }] : []),
+              ...(me.user.customerRef ? [{ label: "Customer ID", value: me.user.customerRef }] : []),
               { label: "Role", value: ROLE_LABELS[me.user.role] },
               { label: "Status", value: <UserStatusBadge status={me.user.status} /> },
             ]}

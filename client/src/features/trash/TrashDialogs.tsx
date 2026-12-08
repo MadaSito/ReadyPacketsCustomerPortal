@@ -65,7 +65,7 @@ export interface MoveToTrashDialogProps {
   onOpenChange: (open: boolean) => void;
   kind: TrashKind;
   publicId: string;
-  /** How the page names the item, e.g. "RP-1042 · Ice Queen" or "RPCUS-A1B2CJJG5" (never an e-mail address). */
+  /** How the page names the item, e.g. "RP-1042 · Ice Queen" or "RPCUS-ZEUGREE-A1B2C3D4" (never an e-mail address). */
   itemLabel: string;
   /** After a successful move (the host usually returns to its list). */
   onMoved?: (result: { batchId: string; dueAt: string | Date | null; cascadedOrders: number }) => void;

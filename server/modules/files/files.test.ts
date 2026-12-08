@@ -16,7 +16,7 @@ import { auditEvents } from "../audit/schema.js";
 import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
 import { createTrashRegistry } from "../trash/ports.js";
-import { newRequestContext } from "../../core/requestContext.js";
+import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import type { StageGovernance, StageUploadIntent } from "../../../shared/workflowStages.js";
 import { setHttpState } from "../../http/requestState.js";
@@ -1096,5 +1096,94 @@ describe("portable classification and backup traversal", () => {
     expect(exported.items[0]).toMatchObject({ publicId: imported.publicId, ownerPublicId: userPublicId, contentType: "audio/webm" });
     const collected = await t.db.transaction((tx) => files.backupFiles(tx, { limit: 10 }));
     expect(collected.items[0]).toMatchObject({ sha256: stagedObject.sha256, storageKey: input.destinationKey });
+  });
+
+  it("Increment 16 (D/E): getOrderFileCopySource and listOrderFilesForSync resolve via customerRefForOrder (ownerRefHistoryId + createdAt), preserve null-to-publicId fallback, and fail closed with one name-free error on ORDER_REF_ANCHOR_INVALID or erased tokens", async () => {
+    const saved = await add();
+    const orderCreatedAt = new Date("2026-06-15T10:30:00.123Z");
+    let currentRefHistoryId: number | null = 77;
+
+    const origGetOrderRefById = h.services.orders.getOrderRefById.bind(h.services.orders);
+    const origGetOrderRefByPub = h.services.orders.getOrderRefByPublicId.bind(h.services.orders);
+    h.services.orders.getOrderRefById = async (id, tx, options) => {
+      const base = await origGetOrderRefById(id, tx, options);
+      return base ? { ...base, createdAt: orderCreatedAt, ownerRefHistoryId: currentRefHistoryId } : null;
+    };
+    h.services.orders.getOrderRefByPublicId = async (pubId, tx, options) => {
+      const base = await origGetOrderRefByPub(pubId, tx, options);
+      return base ? { ...base, createdAt: orderCreatedAt, ownerRefHistoryId: currentRefHistoryId } : null;
+    };
+
+    let forOrderResult: string | null = "RPCUS-OLD123456";
+    let throwInvalidAnchor = false;
+    const currentOwnerRef = "RPCUS-SYNTHET-F8DU0JR2";
+    const forOrderCalls: Array<{ userId: number; refHistoryId?: number | null; createdAt?: Date }> = [];
+    h.services.identity.getUser = async (userId: number) =>
+      userId === orderOwner.userId
+        ? ({
+            id: userId,
+            publicId: orderOwner.userPublicId,
+            name: "Synthetic CustomerSecretName",
+            customerRef: currentOwnerRef,
+            status: "active",
+          } as Awaited<ReturnType<typeof h.services.identity.getUser>>)
+        : null;
+    h.services.identity.customerRefForOrder = async (userId, anchor) => {
+      forOrderCalls.push({ userId, refHistoryId: anchor.refHistoryId, createdAt: anchor.createdAt });
+      if (throwInvalidAnchor) {
+        throw new DomainError("CONFLICT", "ORDER_REF_ANCHOR_INVALID", "This order's customer ID could not be confirmed.");
+      }
+      return forOrderResult;
+    };
+
+    // 1. Durable sequence anchor (`ownerRefHistoryId = 77`) resolves historical customer ID
+    const historicalSource = await t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx));
+    expect(historicalSource.customerReference).toBe("RPCUS-OLD123456");
+    expect(forOrderCalls).toEqual([{ userId: orderOwner.userId, refHistoryId: 77, createdAt: orderCreatedAt }]);
+
+    // 2. Null customer ID (outside erasure) falls back to owner.publicId even when current customerRef is non-null
+    forOrderResult = null;
+    const nullFallbackSource = await t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx));
+    expect(nullFallbackSource.customerReference).toBe(orderOwner.userPublicId);
+
+    // 3. Post-purge `erased:` token is treated as customer deleted (STORAGE_COPY_SOURCE_INACTIVE, sourceAvailable: false)
+    forOrderResult = "erased:abcdefghijklmnopqrstuvwxy";
+    await expect(
+      t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx)),
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
+    });
+    const erasedSyncList = await t.db.transaction((tx) => files.listOrderFilesForSync!(orderPublicId, tx));
+    expect(erasedSyncList.every((row) => row.sourceAvailable === false)).toBe(true);
+
+    // 4. `ORDER_REF_ANCHOR_INVALID` fails closed, marks sync rows unavailable without breaking lists, and logs ONE name-free error with orderPublicId + correlationId
+    forOrderResult = "RPCUS-OLD123456";
+    throwInvalidAnchor = true;
+    currentRefHistoryId = 999_999;
+    const errSpy = vi.spyOn(h.deps.logger, "error");
+    const reqCtx = newRequestContext("http", { correlationId: "corr-files-inc16-anchor" });
+    await runWithRequestContext(reqCtx, async () => {
+      const syncRows = await t.db.transaction((tx) => files.listOrderFilesForSync!(orderPublicId, tx));
+      expect(syncRows.length).toBeGreaterThan(0);
+      expect(syncRows.every((row) => row.sourceAvailable === false)).toBe(true);
+      await expect(
+        t.db.transaction((tx) => files.getOrderFileCopySource(saved.publicId, tx)),
+      ).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        reasonCode: "STORAGE_COPY_SOURCE_INACTIVE",
+      });
+    });
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy.mock.calls[0]?.[1]).toEqual({
+      reasonCode: "ORDER_REF_ANCHOR_INVALID",
+      orderPublicId,
+      correlationId: "corr-files-inc16-anchor",
+    });
+    const serializedLog = JSON.stringify(errSpy.mock.calls);
+    expect(serializedLog).not.toContain("CustomerSecretName");
+    expect(serializedLog).not.toContain("RPCUS-SYNTHET");
+    expect(serializedLog).not.toContain("RPCUS-OLD123456");
+    errSpy.mockRestore();
   });
 });

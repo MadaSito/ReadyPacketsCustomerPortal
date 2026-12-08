@@ -17,7 +17,8 @@ import { newRequestContext } from "../../core/requestContext.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { PASSWORD_RESET_JOB } from "./auth.js";
 import { identityRouter } from "./router.js";
-import { deriveNameParts } from "./normalize.js";
+import { CUSTOMER_REF_PATTERN, deriveNameParts } from "./normalize.js";
+import { customerRefErasureToken } from "./users.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
 import { createPasswordHasher } from "./password/hasher.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, users, userSessions } from "./schema.js";
@@ -49,8 +50,8 @@ describe("identity module (MySQL)", () => {
   /** Users the fake break-glass policy refuses to let lose access (assurance owns the real rules). */
   const breakGlassBlocked = new Set<number>();
 
-  function build(config: Partial<AppConfig> = {}) {
-    h = createTestDeps({ db: db.db, config });
+  function build(config: Partial<AppConfig> = {}, dbOverride?: TestDb["db"]) {
+    h = createTestDeps({ db: dbOverride ?? db.db, config });
     assurance = new Map();
     h.services.assurance = {
       getAssuranceState: async (userId: number) => {
@@ -717,7 +718,7 @@ describe("identity module (MySQL)", () => {
       const admin = await makeUser({ role: "admin" });
       const { principal } = await session(admin.email, { stepUp: true });
       const created = await identity.admin.createCustomer(principal, { email: `cust${Date.now()}@example.test`, nameParts: partsOf("Cara Customer") });
-      expect(created.customerRef).toMatch(/^RPCUS-[0-9A-Z]{9}$/);
+      expect(created.customerRef).toMatch(/^RPCUS-CARCUST-[0-9A-Z]{8}$/); // increment 16: NAME7 from "Cara Customer"
       expect(created.previewLink).toMatch(/^\/activate\?token=/);
       await identity.auth.activateAccount({ token: tokenOf(created.previewLink), password: PW2 });
       await rejects(identity.auth.activateAccount({ token: tokenOf(created.previewLink), password: PW2 }), "LINK_INVALID");
@@ -761,6 +762,590 @@ describe("identity module (MySQL)", () => {
       expect(await identity.isCustomerRefAvailable(before.customerRef!)).toBe(false);
       const detail = await identity.admin.getCustomer(principal, customer.publicId);
       expect(detail.referenceHistory[0]).toMatchObject({ previousReference: before.customerRef, newReference: `NEW-${stamp}` });
+    });
+
+    it("increment 16: generated IDs use the name parts on every creation path; a rename never changes the ID", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const john = await identity.admin.createCustomer(principal, { email: `john${Date.now()}@example.test`, nameParts: { firstName: "John", lastName: "Smithsonville", preferredName: "Johnny" } });
+      expect(john.customerRef).toMatch(/^RPCUS-JOHSMIT-[0-9A-Z]{8}$/);
+      const legacy = await identity.admin.createCustomer(principal, { email: `legacy${Date.now()}@example.test`, name: "Post-Upgrade Customer" } as never);
+      expect(legacy.customerRef).toMatch(/^RPCUS-POSCUST-[0-9A-Z]{8}$/);
+      const typed = await identity.admin.createCustomer(principal, { email: `typed${Date.now()}@example.test`, nameParts: partsOf("Ice Queen"), customerRef: `ACME-${Date.now().toString(36).toUpperCase()}` });
+      expect(typed.customerRef).toMatch(/^ACME-/); // a typed ID keeps the free-form rule
+      // makeUser (legacy single name "Synthetic PersonN") and role change staff → customer both use the name.
+      const plain = await makeUser();
+      expect((await userRow(plain.id)).customerRef).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      const staff = await makeUser({ role: "staff" });
+      expect((await userRow(staff.id)).customerRef).toBeNull();
+      await identity.admin.changeRole(principal, staff.publicId, "customer", (await userRow(staff.id)).version);
+      expect((await userRow(staff.id)).customerRef).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      // Frozen: renaming the customer leaves the ID as it was.
+      const [johnRow] = await db.db.select().from(users).where(eq(users.publicId, john.customerId)).limit(1);
+      await identity.admin.updateCustomerName(principal, john.customerId, { nameParts: partsOf("Zeus Greene"), expectedVersion: johnRow!.version });
+      expect((await userRow(johnRow!.id)).customerRef).toBe(john.customerRef);
+    });
+
+    it("increment 16: suggestReference builds a fresh candidate from the current name, reserves and changes nothing", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const { principal } = await session(admin.email, { stepUp: true });
+      const before = await userRow(customer.id);
+      const reservationsBefore = (await db.db.select().from(customerRefReservations)).length;
+      h.audit.clear();
+      const a = await identity.admin.suggestReference(principal, customer.publicId);
+      const b = await identity.admin.suggestReference(principal, customer.publicId);
+      expect(a.reference).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      expect(b.reference).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      expect(a.reference).not.toBe(b.reference); // new random part each call
+      const after = await userRow(customer.id);
+      expect(after.customerRef).toBe(before.customerRef);
+      expect(after.version).toBe(before.version);
+      expect((await db.db.select().from(customerRefReservations)).length).toBe(reservationsBefore);
+      expect(await identity.isCustomerRefAvailable(a.reference)).toBe(true);
+      // A name-free trace per suggestion (resource publicId only), and nothing anywhere carries a name or the ID.
+      expect(h.audit.events.map((e) => e.eventName)).toEqual(["admin.customer.reference_suggested", "admin.customer.reference_suggested"]);
+      expect(h.audit.events[0]).toMatchObject({ resource: { type: "user", publicId: customer.publicId } });
+      expect(JSON.stringify(h.audit.events)).not.toContain(a.reference);
+      expect(JSON.stringify(h.audit.notes)).not.toMatch(/Synthetic|Person/i);
+      // Uses the CURRENT stored name: after a rename the candidate follows the new name.
+      const renamed = await identity.admin.updateCustomerName(principal, customer.publicId, { nameParts: partsOf("Zeus Greene"), expectedVersion: after.version });
+      const fresh = await identity.admin.suggestReference(principal, customer.publicId);
+      expect(fresh.reference).toMatch(/^RPCUS-ZEUGREE-[0-9A-Z]{8}$/);
+      // The admin then submits it through the existing changeReference (step-up, audit, history unchanged).
+      h.audit.clear();
+      const changed = await identity.admin.changeReference(principal, customer.publicId, fresh.reference, renamed.version, "CORRECTION");
+      expect(changed.customerRef).toBe(fresh.reference);
+      expect(h.audit.named("admin.customer.reference_changed")).toHaveLength(1);
+      expect(JSON.stringify(h.audit.events)).not.toMatch(/Synthetic|Person|Zeus|Greene/i);
+    });
+
+    it("increment 16: suggestReference and changeReference by the same administrator on an older customer do not deadlock", async () => {
+      const target = await makeUser(); // lower id than the admin below
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const runs = await Promise.allSettled(
+        Array.from({ length: 6 }, (_, i) =>
+          i % 2 === 0
+            ? identity.admin.suggestReference(principal, target.publicId)
+            : (async () => identity.admin.changeReference(principal, target.publicId, `LOCK${i}${Date.now().toString(36).toUpperCase()}`, (await userRow(target.id)).version, "CORRECTION"))(),
+        ),
+      );
+      for (const r of runs) if (r.status === "rejected") expect((r.reason as DomainError).reasonCode).toBe("STALE_VERSION");
+      expect(runs.filter((r, i) => i % 2 === 0 && r.status === "fulfilled")).toHaveLength(3);
+    });
+
+    it("increment 16: an exact retired customer ID still finds the customer in the customers search", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const { principal } = await session(admin.email, { stepUp: true });
+      const old = `OLD${Date.now().toString(36).toUpperCase()}`;
+      const v1 = (await identity.admin.changeReference(principal, customer.publicId, old, (await userRow(customer.id)).version, "CORRECTION")).version;
+      const { reference } = await identity.admin.suggestReference(principal, customer.publicId);
+      await identity.admin.changeReference(principal, customer.publicId, reference, v1, "CORRECTION");
+      for (const q of [old, old.toLowerCase(), reference]) {
+        const page = await identity.admin.searchCustomers(principal, { query: q });
+        expect(page.items.map((i) => i.publicId)).toContain(customer.publicId);
+      }
+      // Exact match only: a prefix of the retired ID does not find it.
+      const prefix = await identity.admin.searchCustomers(principal, { query: old.slice(0, -1) });
+      expect(prefix.items.map((i) => i.publicId)).not.toContain(customer.publicId);
+      expect(await identity.findCustomerIds(old)).toContain(customer.id);
+    });
+
+    it("increment 16: suggestReference needs customers.reference.change and step-up, and only targets customers", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const staff = await makeUser({ role: "staff" });
+      const other = await makeUser({ role: "admin" });
+      const s = await session(staff.email, { stepUp: true });
+      await rejects(identity.admin.suggestReference(s.principal, customer.publicId), "CAPABILITY_NOT_GRANTED");
+      const c = await session(customer.email, { stepUp: true });
+      await rejects(identity.admin.suggestReference(c.principal, customer.publicId), "CAPABILITY_NOT_GRANTED");
+      const noStepUp = await session(admin.email);
+      await rejects(identity.admin.suggestReference(noStepUp.principal, customer.publicId), "STEP_UP_REQUIRED");
+      const { principal } = await session(admin.email, { stepUp: true });
+      await rejects(identity.admin.suggestReference(principal, staff.publicId), "USER_NOT_FOUND");
+      await rejects(identity.admin.suggestReference(principal, other.publicId), "USER_NOT_FOUND");
+      // Router: a strict input and the capability middleware.
+      const caller = (p: SessionPrincipal) =>
+        createCallerFactory(identityRouter)({ services: h.services, session: p, request: newRequestContext("test"), transport: { issue() {}, clear() {} } } as never);
+      await expect(caller(s.principal).admin.customers.suggestReference({ customerId: customer.publicId })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(caller(principal).admin.customers.suggestReference({ customerId: customer.publicId, extra: 1 } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      const viaRouter = await caller(principal).admin.customers.suggestReference({ customerId: customer.publicId });
+      expect(viaRouter.reference).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+      expect(JSON.stringify(h.audit.events)).not.toMatch(/Synthetic|Person/i);
+    });
+
+    it("increment 16 erasure: a purged customer's IDs become keyed tokens and can never be issued again", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const u = await makeUser();
+      const first = (await userRow(u.id)).customerRef!;
+      const second = `ERA${Date.now().toString(36).toUpperCase()}`;
+      await identity.admin.changeReference(principal, u.publicId, second, (await userRow(u.id)).version, "CORRECTION");
+
+      // Token shape: stable, distinct per ID, case-insensitive input, fits varchar(32), never a customer ID.
+      const t1 = customerRefErasureToken(h.deps.crypto, first);
+      expect(customerRefErasureToken(h.deps.crypto, first)).toBe(t1);
+      expect(customerRefErasureToken(h.deps.crypto, first.toLowerCase())).toBe(t1);
+      expect(customerRefErasureToken(h.deps.crypto, second)).not.toBe(t1);
+      expect(t1).toMatch(/^erased:[a-z2-7]{25}$/);
+      expect(t1).toHaveLength(32);
+      expect(CUSTOMER_REF_PATTERN.test(t1)).toBe(false);
+      expect(CUSTOMER_REF_PATTERN.test(t1.toUpperCase())).toBe(false);
+
+      const counts = await db.db.transaction((tx) => identity.eraseCustomerRefsInTx(tx, u.id));
+      expect(counts).toEqual({ reservations: 2, history: 1, current: 1 }); // sign-up writes no history row; the change wrote one
+      expect(await db.db.transaction((tx) => identity.eraseCustomerRefsInTx(tx, u.id))).toEqual({ reservations: 0, history: 0, current: 0 }); // idempotent
+
+      // No plaintext ID remains for that user.
+      const reservations = await db.db.select().from(customerRefReservations).where(eq(customerRefReservations.userId, u.id));
+      const history = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+      expect((await userRow(u.id)).customerRef).toBeNull();
+      const stored = JSON.stringify({ reservations, history });
+      expect(stored).not.toContain(first);
+      expect(stored).not.toContain(second);
+      expect(reservations.every((r) => r.retiredAt !== null && r.reference.startsWith("erased:"))).toBe(true);
+      expect(history.every((r) => r.newReference.startsWith("erased:") && (r.previousReference === null || r.previousReference.startsWith("erased:")))).toBe(true);
+
+      // The old IDs can't be reserved again: probe, typed changeReference, ownership still recognised.
+      expect(await identity.isCustomerRefAvailable(first)).toBe(false);
+      expect(await identity.isCustomerRefAvailable(second)).toBe(false);
+      const other = await makeUser();
+      await expect(identity.admin.changeReference(principal, other.publicId, second, (await userRow(other.id)).version, "CORRECTION")).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
+      expect((await db.db.select().from(customerRefReservations).where(eq(customerRefReservations.userId, other.id))).some((r) => r.reference === second)).toBe(false);
+      expect(await identity.admin.isCustomerRefOwnedBy(u.id, second)).toBe(true);
+      expect(await identity.admin.isCustomerRefOwnedBy(other.id, second)).toBe(false);
+      expect(JSON.stringify(h.audit.events)).not.toContain("erased:");
+
+      // Purged, never changed ID, and (old seed) no reservation row: a retired token row is added; customerRefAt answers it.
+      const plain = await makeUser();
+      const plainRef = (await userRow(plain.id)).customerRef!;
+      await db.db.delete(customerRefReservations).where(eq(customerRefReservations.userId, plain.id));
+      expect(await db.db.transaction((tx) => identity.eraseCustomerRefsInTx(tx, plain.id))).toEqual({ reservations: 1, history: 0, current: 1 });
+      await db.db.update(users).set({ purgedAt: h.clock.now() }).where(eq(users.id, plain.id));
+      expect(await identity.isCustomerRefAvailable(plainRef)).toBe(false);
+      expect(await identity.admin.customerRefAt(plain.id, h.clock.now())).toBe(customerRefErasureToken(h.deps.crypto, plainRef));
+
+      // Rotate the blind-index key and then remove the old one: the erased ID is still refused (token is lifetime-stable).
+      const { createFieldCrypto } = await import("../../security/fieldCrypto.js");
+      const { randomBytes } = await import("node:crypto");
+      const newIndex = randomBytes(32).toString("base64");
+      for (const rotated of [createFieldCrypto({ ...h.deps.config, indexKey: newIndex, previousIndexKey: h.deps.config.indexKey }), createFieldCrypto({ ...h.deps.config, indexKey: newIndex })]) {
+        expect(customerRefErasureToken(rotated, second)).toBe(customerRefErasureToken(h.deps.crypto, second));
+        const h2 = createTestDeps({ db: db.db });
+        h2.services.assurance = h.services.assurance;
+        const after = createIdentityModule({ ...h2.deps, crypto: rotated });
+        expect(await after.isCustomerRefAvailable(first)).toBe(false);
+        expect(await after.isCustomerRefAvailable(second)).toBe(false);
+        expect(await after.admin.isCustomerRefOwnedBy(u.id, second)).toBe(true);
+        h2.services.identity = after;
+        h2.clock.set(h.clock.now());
+        await expect(after.admin.changeReference(principal, other.publicId, second, (await userRow(other.id)).version, "CORRECTION")).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
+      }
+    });
+
+    describe("increment 16: order customer-ID anchor", () => {
+      const tx = <T,>(fn: (t: Tx) => Promise<T>) => db.db.transaction(fn);
+      async function setup() {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        const u = await makeUser();
+        const change = async (ref: string) => identity.admin.changeReference(principal, u.publicId, ref, (await userRow(u.id)).version, "CORRECTION");
+        return { principal, u, change };
+      }
+      const uniq = (p: string) => `${p}${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+      it("create → change → create in the same frozen millisecond: old ID, then new ID; clock going backwards changes nothing", async () => {
+        const { u, change } = await setup();
+        const c0 = (await userRow(u.id)).customerRef!;
+        const base = h.clock.now().getTime();
+        h.clock.set(new Date(base + 2_000));
+        const first = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(first).toMatchObject({ customerRef: c0, refHistoryId: 0, role: "customer", status: "active", firstName: "Synthetic" });
+        const c1 = uniq("NEWA");
+        await change(c1); // same millisecond as the first order
+        const second = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(second.customerRef).toBe(c1);
+        expect(second.refHistoryId).toBeGreaterThan(0);
+        const at = h.clock.now();
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: first.refHistoryId, createdAt: at })).toBe(c0);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: second.refHistoryId, createdAt: at })).toBe(c1);
+        // A later change stamped EARLIER than both orders (clock stepped back) does not move either order.
+        h.clock.set(new Date(base + 1_000));
+        const c2 = uniq("NEWB");
+        await change(c2);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: first.refHistoryId, createdAt: at })).toBe(c0);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: second.refHistoryId, createdAt: at })).toBe(c1);
+        const third = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(third.refHistoryId).toBeGreaterThan(second.refHistoryId);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: third.refHistoryId, createdAt: h.clock.now() })).toBe(c2);
+        // Pre-release order (NULL): the timestamp rule, unchanged.
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: null, createdAt: at })).toBe(await identity.admin.customerRefAt(u.id, at));
+      });
+
+      it("the owner lock orders a concurrent ID change after an order that read its anchor first", async () => {
+        const { u, change } = await setup();
+        const c0 = (await userRow(u.id)).customerRef!;
+        let releaseOrder!: () => void;
+        const hold = new Promise<void>((resolve) => (releaseOrder = resolve));
+        let anchored!: (v: number) => void;
+        const anchoredP = new Promise<number>((resolve) => (anchored = resolve));
+        const events: string[] = [];
+        const order = tx(async (t) => {
+          const ref = await identity.users.orderOwnerRefInTx(t, u.id);
+          anchored(ref.refHistoryId);
+          await hold;
+          events.push("order-commit");
+          return ref;
+        });
+        const anchor = await anchoredP;
+        const c1 = uniq("RACE");
+        const changing = change(c1).then(() => events.push("change-commit"));
+        await new Promise((r) => setTimeout(r, 300));
+        expect(events).toEqual([]); // the change waits on the owner row
+        releaseOrder();
+        const ref = await order;
+        await changing;
+        expect(events).toEqual(["order-commit", "change-commit"]);
+        expect(ref.customerRef).toBe(c0);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: anchor })).toBe(c0);
+      });
+
+      it("staff → customer: the first customer ID is a history row, so an order anchored before it keeps no customer ID", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        const staff = await makeUser({ role: "staff" });
+        await db.db.update(users).set({ customerRef: null }).where(eq(users.id, staff.id));
+        const before = await tx((t) => identity.users.orderOwnerRefInTx(t, staff.id));
+        expect(before).toMatchObject({ customerRef: null, refHistoryId: 0 });
+        await identity.admin.changeRole(principal, staff.publicId, "customer", (await userRow(staff.id)).version);
+        const assigned = (await userRow(staff.id)).customerRef!;
+        expect(assigned).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+        const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, staff.id));
+        expect(hist).toHaveLength(1);
+        expect(hist[0]).toMatchObject({ previousReference: null, newReference: assigned, reasonCode: "ASSIGNED", changedByUserId: admin.id });
+        expect(await identity.customerRefForOrder(staff.id, { refHistoryId: before.refHistoryId, createdAt: h.clock.now() })).toBeNull();
+        const after = await tx((t) => identity.users.orderOwnerRefInTx(t, staff.id));
+        expect(await identity.customerRefForOrder(staff.id, { refHistoryId: after.refHistoryId })).toBe(assigned);
+        expect(JSON.stringify(h.audit.events)).not.toContain(assigned);
+        // Live-database case: a customer who already has an ID but no history row resolves anchor 0 to the current ID.
+        const existing = await makeUser();
+        expect(await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, existing.id))).toHaveLength(0);
+        expect(await identity.customerRefForOrder(existing.id, { refHistoryId: 0 })).toBe((await userRow(existing.id)).customerRef);
+      });
+
+      it("fails closed on a foreign, missing or malformed anchor; unknown owner is NOT_FOUND", async () => {
+        const { u, change } = await setup();
+        const other = await makeUser();
+        await change(uniq("OWN"));
+        const own = (await tx((t) => identity.users.orderOwnerRefInTx(t, u.id))).refHistoryId;
+        await expect(identity.customerRefForOrder(other.id, { refHistoryId: own })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(u.id, { refHistoryId: own + 1_000_000 })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(u.id, { refHistoryId: -1 })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(u.id, { refHistoryId: 1.5 })).rejects.toMatchObject({ reasonCode: "ORDER_REF_ANCHOR_INVALID" });
+        await expect(identity.customerRefForOrder(99_999_999, { refHistoryId: 0 })).rejects.toMatchObject({ reasonCode: "USER_NOT_FOUND" });
+      });
+
+      it("refHistoryIdAtInTx reproduces the timestamp rule, and answers null only when no anchor can", async () => {
+        const { u, change } = await setup();
+        const c0 = (await userRow(u.id)).customerRef!;
+        const base = h.clock.now().getTime();
+        h.clock.set(new Date(base + 10_000));
+        await change(uniq("AT1"));
+        h.clock.set(new Date(base + 20_000));
+        await change(uniq("AT2"));
+        for (const at of [base + 5_000, base + 10_000, base + 15_000, base + 30_000].map((x) => new Date(x))) {
+          const anchorAt = await tx(async (t) => {
+            await identity.users.orderOwnerRefInTx(t, u.id);
+            return identity.users.refHistoryIdAtInTx(t, u.id, at);
+          });
+          expect(anchorAt).not.toBeNull();
+          expect(await identity.customerRefForOrder(u.id, { refHistoryId: anchorAt })).toBe(await identity.admin.customerRefAt(u.id, at));
+        }
+        expect(await identity.admin.customerRefAt(u.id, new Date(base + 5_000))).toBe(c0);
+        // Dates running backwards against ids (legacy/skewed data): reproduced through the row that set the ID...
+        const skew = await makeUser();
+        const s0 = (await userRow(skew.id)).customerRef!;
+        await db.db.insert(customerRefHistory).values([
+          { userId: skew.id, previousReference: s0, newReference: "SKEWA1", changedByUserId: null, reasonCode: "CORRECTION", changedAt: new Date("2026-12-08T10:00:00.000Z") },
+          { userId: skew.id, previousReference: "SKEWA1", newReference: "SKEWA2", changedByUserId: null, reasonCode: "CORRECTION", changedAt: new Date("2026-12-08T09:00:00.000Z") },
+        ]);
+        const early = new Date("2026-12-08T08:00:00.000Z");
+        const skewAnchor = await tx(async (t) => {
+          await identity.users.orderOwnerRefInTx(t, skew.id);
+          return identity.users.refHistoryIdAtInTx(t, skew.id, early);
+        });
+        expect(skewAnchor).toBeGreaterThan(0);
+        expect(await identity.customerRefForOrder(skew.id, { refHistoryId: skewAnchor })).toBe(await identity.admin.customerRefAt(skew.id, early));
+        // ...and null when no row set that ID.
+        const amb = await makeUser();
+        await db.db.insert(customerRefHistory).values([
+          { userId: amb.id, previousReference: "AMBX0", newReference: "AMBX1", changedByUserId: null, reasonCode: "IMPORTED", changedAt: new Date("2026-12-08T10:00:00.000Z") },
+          { userId: amb.id, previousReference: "AMBY0", newReference: "AMBY1", changedByUserId: null, reasonCode: "CORRECTION", changedAt: new Date("2026-12-08T09:00:00.000Z") },
+        ]);
+        expect(await tx(async (t) => identity.users.refHistoryIdAtInTx(t, amb.id, early))).toBeNull();
+      });
+
+      it("bulk conversion moves new orders only; purge answers an erased value in every branch", async () => {
+        const { principal, u } = await setup();
+        const legacyRef = uniq("BLK");
+        await identity.admin.changeReference(principal, u.publicId, legacyRef, (await userRow(u.id)).version, "CORRECTION");
+        const before = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        let cursor: string | null = null;
+        for (let i = 0; i < 1000; i += 1) {
+          const out = await identity.admin.standardiseReferencesRun(principal, { limit: 100, cursor });
+          if (out.done) break;
+          cursor = out.nextCursor;
+        }
+        const after = await tx((t) => identity.users.orderOwnerRefInTx(t, u.id));
+        expect(after.customerRef).toMatch(/^RPCUS-SYNPERS-/);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: before.refHistoryId })).toBe(legacyRef);
+        expect(await identity.customerRefForOrder(u.id, { refHistoryId: after.refHistoryId })).toBe(after.customerRef);
+
+        const fresh = await makeUser(); // no history rows: anchor 0 with no rows
+        const freshRef = (await userRow(fresh.id)).customerRef!;
+        for (const [user, anchors] of [
+          [u, [{ refHistoryId: before.refHistoryId }, { refHistoryId: 0 }, { refHistoryId: null, createdAt: h.clock.now() }]],
+          [fresh, [{ refHistoryId: 0 }, { refHistoryId: null }]],
+        ] as const) {
+          await tx((t) => identity.eraseCustomerRefsInTx(t, user.id));
+          await db.db.update(users).set({ purgedAt: h.clock.now(), statusReasonCode: "PURGED" }).where(eq(users.id, user.id));
+          for (const a of anchors) {
+            const v = await identity.customerRefForOrder(user.id, a);
+            expect(v).toMatch(/^erased:[a-z2-7]{25}$/);
+          }
+        }
+        expect(await identity.customerRefForOrder(fresh.id, { refHistoryId: 0 })).toBe(customerRefErasureToken(h.deps.crypto, freshRef));
+        // An erased owner wins over a foreign anchor (tombstone first, no error).
+        expect(await identity.customerRefForOrder(fresh.id, { refHistoryId: before.refHistoryId })).toMatch(/^erased:/);
+        // A trashed / tombstoned owner cannot be anchored for a new order.
+        await expect(tx((t) => identity.users.orderOwnerRefInTx(t, fresh.id))).rejects.toMatchObject({ reasonCode: "USER_NOT_FOUND" });
+      });
+    });
+
+    describe("increment 16: standardiseReferences (convert all customers)", () => {
+      const legacy = () => `LEG${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      async function setLegacy(principal: SessionPrincipal, userId: number, publicId: string): Promise<string> {
+        const ref = legacy();
+        await identity.admin.changeReference(principal, publicId, ref, (await userRow(userId)).version, "CORRECTION");
+        return ref;
+      }
+      async function drain(principal: SessionPrincipal, limit = 100) {
+        let cursor: string | null = null;
+        let converted = 0;
+        let failed = 0;
+        for (let i = 0; i < 1000; i += 1) {
+          const out = await identity.admin.standardiseReferencesRun(principal, { limit, cursor });
+          converted += out.converted;
+          failed += out.failed;
+          if (out.done) return { converted, failed, remaining: out.remaining };
+          cursor = out.nextCursor;
+        }
+        throw new Error("did not finish");
+      }
+
+      it("preview counts, batches with a cursor, skips standard and erased accounts, converts trashed/suspended; idempotent", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        await drain(principal); // earlier tests in this file leave some non-standard customers
+        const base = await identity.admin.standardiseReferencesPreview(principal);
+        expect(base.toConvert).toBe(0);
+        const active = await makeUser();
+        const suspended = await makeUser({ status: "suspended" });
+        const pending = await makeUser({ status: "pending_activation" });
+        const trashed = await makeUser();
+        const purged = await makeUser();
+        const standard = await makeUser(); // already RPCUS-SYNPERS-xxxxxxxx
+        const old: Record<number, string> = {};
+        for (const u of [active, suspended, pending, trashed, purged]) old[u.id] = await setLegacy(principal, u.id, u.publicId);
+        // Real SQL regression: ordinary accounts have status_reason_code NULL.
+        await db.db.update(users).set({ statusReasonCode: null }).where(eq(users.id, active.id));
+        expect((await userRow(active.id)).statusReasonCode).toBeNull();
+        await db.db.update(users).set({ trashedAt: h.clock.now() }).where(eq(users.id, trashed.id));
+        await db.db.update(users).set({ purgedAt: h.clock.now(), statusReasonCode: "PURGED" }).where(eq(users.id, purged.id));
+        const standardRef = (await userRow(standard.id)).customerRef;
+        const preview = await identity.admin.standardiseReferencesPreview(principal);
+        expect(preview.toConvert).toBe(4);
+        expect(preview.skippedNoName).toBe(base.skippedNoName + 1);
+        expect(preview.alreadyStandard).toBe(base.alreadyStandard + 1);
+        h.audit.clear();
+        const first = await identity.admin.standardiseReferencesRun(principal, { limit: 3, cursor: null });
+        expect(first).toMatchObject({ converted: 3, failed: 0, remaining: 1, done: false });
+        expect(first.nextCursor).toEqual(expect.any(String));
+        const second = await identity.admin.standardiseReferencesRun(principal, { limit: 3, cursor: first.nextCursor });
+        expect(second).toMatchObject({ converted: 1, failed: 0, remaining: 0, done: true, nextCursor: null });
+        expect(first.converted + second.converted + first.failed + second.failed).toBe(preview.toConvert);
+        for (const u of [active, suspended, pending, trashed]) {
+          const row = await userRow(u.id);
+          expect(row.customerRef).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+          expect(await identity.isCustomerRefAvailable(old[u.id]!)).toBe(false); // retired, reserved forever
+          const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+          expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toEqual([expect.objectContaining({ previousReference: old[u.id], newReference: row.customerRef })]);
+        }
+        expect((await userRow(purged.id)).customerRef).toBe(old[purged.id]);
+        expect((await userRow(standard.id)).customerRef).toBe(standardRef);
+        const changes = h.audit.named("admin.customer.reference_changed");
+        expect(changes).toHaveLength(4);
+        expect(changes.every((e) => e.reasonCode === "FORMAT_STANDARDISED")).toBe(true);
+        expect(h.audit.named("admin.customer.references_standardised").map((e) => e.safeCounts)).toEqual([
+          expect.objectContaining({ converted: 3, failed: 0, remaining: 1 }),
+          expect.objectContaining({ converted: 1, failed: 0, remaining: 0 }),
+        ]);
+        expect(JSON.stringify(h.audit.events)).not.toMatch(/Synthetic|Person|RPCUS-|LEG/);
+        // Idempotent: a second full run converts nothing.
+        expect(await drain(principal)).toEqual({ converted: 0, failed: 0, remaining: 0 });
+        expect((await identity.admin.standardiseReferencesPreview(principal)).toConvert).toBe(0);
+      });
+
+      it("a failing customer is counted, the others convert, and the cursor moves past it", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        await drain(principal);
+        const bad = await makeUser();
+        const goodA = await makeUser();
+        const goodB = await makeUser();
+        for (const u of [bad, goodA, goodB]) await setLegacy(principal, u.id, u.publicId);
+        // Undecryptable stored name ⇒ that conversion throws inside its own transaction.
+        await db.db.update(users).set({ firstNameEnc: "corrupt", lastNameEnc: "corrupt" }).where(eq(users.id, bad.id));
+        const one = await identity.admin.standardiseReferencesRun(principal, { limit: 1, cursor: null });
+        expect(one).toMatchObject({ converted: 0, failed: 1, remaining: 3, done: false });
+        const rest = await identity.admin.standardiseReferencesRun(principal, { limit: 10, cursor: one.nextCursor });
+        expect(rest).toMatchObject({ converted: 2, failed: 0, remaining: 1, done: true });
+        expect((await userRow(goodA.id)).customerRef).toMatch(/^RPCUS-SYNPERS-/);
+        expect((await userRow(bad.id)).customerRef).toMatch(/^LEG/);
+        await db.db.update(users).set({ purgedAt: h.clock.now(), statusReasonCode: "PURGED" }).where(eq(users.id, bad.id)); // leave the DB clean
+      });
+
+      it("permissions: read + reference capabilities; run needs step-up, preview does not; strict input; one run at a time", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const staff = await makeUser({ role: "staff" });
+        const customer = await makeUser();
+        const s = await session(staff.email, { stepUp: true });
+        await rejects(identity.admin.standardiseReferencesPreview(s.principal), "CAPABILITY_NOT_GRANTED");
+        await rejects(identity.admin.standardiseReferencesRun(s.principal, { limit: 5 }), "CAPABILITY_NOT_GRANTED");
+        const c = await session(customer.email, { stepUp: true });
+        await rejects(identity.admin.standardiseReferencesRun(c.principal, { limit: 5 }), "CAPABILITY_NOT_GRANTED");
+        const noStepUp = await session(admin.email);
+        await expect(identity.admin.standardiseReferencesPreview(noStepUp.principal)).resolves.toMatchObject({ toConvert: expect.any(Number) });
+        await rejects(identity.admin.standardiseReferencesRun(noStepUp.principal, { limit: 5 }), "STEP_UP_REQUIRED");
+        const { principal } = await session(admin.email, { stepUp: true });
+        const caller = (p: SessionPrincipal) =>
+          createCallerFactory(identityRouter)({ services: h.services, session: p, request: newRequestContext("test"), transport: { issue() {}, clear() {} } } as never);
+        await expect(caller(principal).admin.customers.standardiseReferences.run({ confirm: "YES" } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(caller(principal).admin.customers.standardiseReferences.run({ confirm: "CONVERT", limit: 101 })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(caller(s.principal).admin.customers.standardiseReferences.preview()).rejects.toMatchObject({ code: "FORBIDDEN" });
+        await expect(caller(principal).admin.customers.standardiseReferences.run({ confirm: "CONVERT" })).resolves.toMatchObject({ failed: 0, done: true });
+        // Two administrators at once: one runs, the other gets a clear conflict; nothing is converted twice.
+        await drain(principal);
+        const admin2 = await makeUser({ role: "admin" });
+        const p2 = (await session(admin2.email, { stepUp: true })).principal;
+        const targets = [await makeUser(), await makeUser(), await makeUser()];
+        for (const u of targets) await setLegacy(principal, u.id, u.publicId);
+        const results = await Promise.allSettled([
+          identity.admin.standardiseReferencesRun(principal, { limit: 50 }),
+          identity.admin.standardiseReferencesRun(p2, { limit: 50 }),
+        ]);
+        const ok = results.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof identity.admin.standardiseReferencesRun>>> => r.status === "fulfilled");
+        const busy = results.filter((r) => r.status === "rejected").map((r) => ((r as PromiseRejectedResult).reason as DomainError).reasonCode);
+        expect(busy.every((code) => code === "STANDARDISE_BUSY")).toBe(true);
+        expect(ok.reduce((n, r) => n + r.value.converted, 0)).toBe(3);
+        expect(ok.reduce((n, r) => n + r.value.failed, 0)).toBe(0);
+        for (const u of targets) {
+          const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+          expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toHaveLength(1);
+        }
+      });
+
+      it("same administrator: a single change during a bulk run neither deadlocks nor fails a row (canonical lock order)", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        await drain(principal);
+        const targets: Array<{ id: number; publicId: string }> = [];
+        for (let i = 0; i < 6; i += 1) targets.push(await makeUser());
+        for (const u of targets) await setLegacy(principal, u.id, u.publicId);
+        const single = targets[2]!;
+        const [bulk, manual] = await Promise.allSettled([
+          identity.admin.standardiseReferencesRun(principal, { limit: 50 }),
+          (async () => identity.admin.changeReference(principal, single.publicId, legacy(), (await userRow(single.id)).version, "CORRECTION"))(),
+        ]);
+        expect(bulk.status).toBe("fulfilled");
+        expect((bulk as PromiseFulfilledResult<{ failed: number }>).value.failed).toBe(0);
+        // The manual change either won (then the bulk run converted it afterwards or skipped it) or lost on version.
+        if (manual.status === "rejected") expect((manual.reason as DomainError).reasonCode).toBe("STALE_VERSION");
+        await drain(principal);
+        for (const u of targets) expect((await userRow(u.id)).customerRef).toMatch(/^RPCUS-SYNPERS-/);
+      });
+
+      it("overlapping runs from two server processes (no shared guard) never double-convert or fail", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const admin2 = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        const p2 = (await session(admin2.email, { stepUp: true })).principal;
+        await drain(principal);
+        const targets: Array<{ id: number; publicId: string }> = [];
+        for (let i = 0; i < 8; i += 1) targets.push(await makeUser());
+        for (const u of targets) await setLegacy(principal, u.id, u.publicId);
+        // A second process: its own harness, module and in-memory guard, same database.
+        const h2 = createTestDeps({ db: db.db });
+        h2.clock.set(h.clock.now());
+        h2.services.assurance = h.services.assurance;
+        const other = createIdentityModule(h2.deps);
+        h2.services.identity = other;
+        const [a, b] = await Promise.all([
+          identity.admin.standardiseReferencesRun(principal, { limit: 50 }),
+          other.admin.standardiseReferencesRun(p2, { limit: 50 }),
+        ]);
+        expect(a.failed + b.failed).toBe(0);
+        expect(a.converted + b.converted).toBe(8);
+        for (const u of targets) {
+          const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+          expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toHaveLength(1);
+        }
+      });
+
+      it("runs the whole conversion (and suggest/preview) with a database pool of ONE connection", async () => {
+        const { default: mysql } = await import("mysql2/promise");
+        const { drizzle } = await import("drizzle-orm/mysql2");
+        const pool1 = mysql.createPool({ uri: db.url, connectionLimit: 1, timezone: "Z", supportBigNumbers: true, charset: "utf8mb4" });
+        try {
+          build({}, drizzle(pool1, { mode: "default" }) as unknown as TestDb["db"]);
+          const admin = await makeUser({ role: "admin" });
+          const { principal } = await session(admin.email, { stepUp: true });
+          const u = await makeUser();
+          await setLegacy(principal, u.id, u.publicId);
+          const timed = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pool starvation")), 15_000))]);
+          await timed(identity.admin.standardiseReferencesPreview(principal));
+          await timed(identity.admin.suggestReference(principal, u.publicId));
+          const out = await timed(drain(principal));
+          expect(out.failed).toBe(0);
+          expect((await userRow(u.id)).customerRef).toMatch(/^RPCUS-SYNPERS-/);
+        } finally {
+          await pool1.end();
+          build();
+        }
+      }, 60_000);
+
+      it("customerRefAt and isCustomerRefOwnedBy follow the history", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        const u = await makeUser();
+        const t0 = h.clock.now();
+        const original = (await userRow(u.id)).customerRef!;
+        expect(await identity.customerRefAt(u.id, t0)).toBe(original); // no history yet → current
+        h.clock.advance(1000);
+        const ref1 = await setLegacy(principal, u.id, u.publicId);
+        const t1 = h.clock.now();
+        h.clock.advance(1000);
+        await drain(principal);
+        const ref2 = (await userRow(u.id)).customerRef!;
+        expect(await identity.customerRefAt(u.id, new Date(t0.getTime() - 1))).toBe(original);
+        expect(await identity.customerRefAt(u.id, t1)).toBe(ref1);
+        expect(await identity.customerRefAt(u.id, h.clock.now())).toBe(ref2);
+        for (const ref of [original, ref1, ref2]) expect(await identity.isCustomerRefOwnedBy(u.id, ref)).toBe(true);
+        expect(await identity.isCustomerRefOwnedBy(admin.id, ref1)).toBe(false);
+      });
     });
 
     it("audit failure ⇒ no status change, no session revocation", async () => {

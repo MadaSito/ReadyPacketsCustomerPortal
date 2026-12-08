@@ -176,13 +176,17 @@ export function createAuthService(i: AuthInternals) {
       : null;
   const racedLogins = new WeakSet<Error>();
 
-  async function claimNewRef(tx: Tx, userId: number, requested?: string | null): Promise<string> {
+  /**
+   * Reserves the requested (typed) customer ID as is, or generates `RPCUS-NAME7-RAND8` from the name parts
+   * (increment 16). Name values are never logged or audited here.
+   */
+  async function claimNewRef(tx: Tx, userId: number, names: { firstName?: string | null; lastName?: string | null }, requested?: string | null): Promise<string> {
     if (requested) {
       await repo.reserveRef(tx, requested, userId);
       return requested;
     }
     for (let attempt = 0; attempt < 6; attempt += 1) {
-      const candidate = generateCustomerRef();
+      const candidate = generateCustomerRef(names);
       try {
         await repo.reserveRef(tx, candidate, userId);
         return candidate;
@@ -190,7 +194,7 @@ export function createAuthService(i: AuthInternals) {
         if (!(error instanceof DomainError && error.reasonCode === "REFERENCE_IN_USE")) throw error;
       }
     }
-    throw new DomainError("UNAVAILABLE", "REFERENCE_GENERATION_FAILED", "A customer reference could not be generated. Please try again.");
+    throw new DomainError("UNAVAILABLE", "REFERENCE_GENERATION_FAILED", "A customer ID could not be generated. Please try again.");
   }
 
   /** Inserts a user row (+ reference reservation) inside tx. */
@@ -243,7 +247,8 @@ export function createAuthService(i: AuthInternals) {
     }
     let customerRef: string | null = null;
     if (input.role === "customer") {
-      customerRef = await claimNewRef(tx, id, input.customerRef);
+      const names = input.nameParts ?? deriveNameParts(input.name ?? "");
+      customerRef = await claimNewRef(tx, id, names, input.customerRef);
       await tx.update(users).set({ customerRef }).where(eq(users.id, id));
     }
     return { id, publicId, customerRef };

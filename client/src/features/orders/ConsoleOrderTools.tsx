@@ -28,7 +28,7 @@ function useDebounced<T>(value: T, ms = 300): T {
   return current;
 }
 
-/** Search customers by name, email or customer reference. Emails are masked by the server. */
+/** Search customers by name, email or customer ID. Emails are masked by the server. */
 export function CustomerPicker({ value, onChange, label = "Customer" }: { value: PickedCustomer | null; onChange: (customer: PickedCustomer | null) => void; label?: string }) {
   const trpc = useTRPC();
   const [query, setQuery] = useState("");
@@ -52,7 +52,7 @@ export function CustomerPicker({ value, onChange, label = "Customer" }: { value:
   const results = lookup.data ?? [];
   return (
     <div className="flex flex-col gap-3">
-      <Field label={`Find ${label.toLowerCase()}`} hint="Name, email or customer reference (at least 2 characters).">
+      <Field label={`Find ${label.toLowerCase()}`} hint="Name, email or customer ID (at least 2 characters).">
         <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} maxLength={120} autoComplete="off" spellCheck={false} />
       </Field>
       {debounced.length >= 2 ? (

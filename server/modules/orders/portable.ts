@@ -12,7 +12,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, SettingsStor
 import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import { assertCurrency } from "./catalog.js";
-import { identityPort, namePartsInTx } from "./ports.js";
+import { identityPort, namePartsInTx, orderOwnerRefInTx, refHistoryIdAtInTx } from "./ports.js";
 import { allocateStemReference, buildReferenceStem, isReferenceReserved, normalizeReference, noteStemReferenceUsed, reserveReference, stemOfReference } from "./references.js";
 import {
   orderImportProvenance,
@@ -471,11 +471,21 @@ export function createPortableHooks(deps: PortableDeps) {
       const referenceReason = reference ? "IMPORTED_SOURCE" : "IMPORTED_GENERATED";
       // Increment 08 (D2): imports keep their reference; only a missing or taken one falls back to the stem generator.
       let referenceStem: string | null;
+      // Increment 16: a live import takes the owner's CURRENT customer-ID anchor (owner row already FOR UPDATE), from
+      // the same read as a generated stem; an addition reusing the root's stem reuses the root's anchor. A trashed or
+      // tombstoned import keeps NULL (the pre-release rule by its createdAt; a purged owner resolves to erased anyway).
+      const ownerRef = input.trash ? null : await orderOwnerRefInTx(deps.services, tx, owner.id);
+      let ownerRefHistoryId: number | null = ownerRef?.refHistoryId ?? null;
       if (reference) {
         referenceStem = stemOfReference(reference);
         await noteStemReferenceUsed(tx, reference);
       } else {
-        const parts = groupRoot?.referenceStem ? null : await namePartsInTx(deps.services, tx, owner.id);
+        if (ownerRef && groupRoot?.referenceStem) {
+          const anchor = groupRoot.ownerRefHistoryId ?? (await refHistoryIdAtInTx(deps.services, tx, groupRoot.ownerUserId, groupRoot.createdAt));
+          if (anchor === null) throw validation("IMPORT_GROUP_ROOT_INVALID", "The imported order's project root is not available.");
+          ownerRefHistoryId = anchor ?? null;
+        }
+        const parts = groupRoot?.referenceStem ? null : (ownerRef ?? (await namePartsInTx(deps.services, tx, owner.id)));
         referenceStem =
           groupRoot?.referenceStem ??
           buildReferenceStem({
@@ -496,6 +506,7 @@ export function createPortableHooks(deps: PortableDeps) {
         referenceStem,
         groupRootOrderId: groupRoot?.id ?? null,
         ownerUserId: owner.id,
+        ownerRefHistoryId,
         projectName: tombstone ? TOMBSTONE_PROJECT_NAME : input.projectName,
         workflowVersionId: workflow.versionId,
         statusKey,

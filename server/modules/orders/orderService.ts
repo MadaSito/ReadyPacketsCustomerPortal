@@ -14,11 +14,11 @@ import { readSetting } from "../platform/index.js";
 import type { CatalogService } from "./catalog.js";
 import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderReferences, orders, orderStageProgress, orderStatusHistory } from "./schema.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
-import { compliancePort, engagementPort, filesPort, identityPort, namePartsInTx, paymentExposurePort, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type PromotionContext, type PromotionOutcome } from "./ports.js";
+import { compliancePort, engagementPort, filesPort, identityPort, orderOwnerRefInTx, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import { allocateStemReference, buildReferenceStem, normalizeReference, reserveReference } from "./references.js";
 import { isLiveOrderRow, liveOrderPredicate } from "./trashGate.js";
-import { addOnTarget, assertAddOnAllowed, groupMembers, isGroupOrderCancelled, lockGroupRoot, packetNumbersByOrder, prelockGroupRoot } from "./orderGroups.js";
+import { addOnTarget, addOnTargetUnavailable, assertAddOnAllowed, groupMembers, isGroupOrderCancelled, lockGroupRoot, packetNumbersByOrder, prelockGroupRoot } from "./orderGroups.js";
 import { ORDER_NOTIFY_MAIL, ORDER_REFERENCE_PREFIX } from "./settings.js";
 import type { OrderAccessRole, OrderAccessView, OrderLockState, OrderProductionScope, OrderQuote, OrderSummary, NoteVisibility } from "./types.js";
 import type { PacketTier } from "./schema.js";
@@ -359,6 +359,10 @@ export function createOrderService(deps: OrderServiceDeps) {
     system?: { correlationId: string; channel: string },
   ) {
     const now = deps.clock.now();
+    // Increment 16 (B): FIRST, before ensureDefault, catalog or promotions: the owner's users row FOR UPDATE (already
+    // held by every caller except the API path, which takes it here first) and the latest customer_ref_history id, in
+    // one current read, so the order number's stem and the stored anchor name the same customer ID.
+    const ownerRef = await orderOwnerRefInTx(deps.services, tx, ownerUserId);
     const workflow = await workflows.ensureDefault(tx);
     const lineItems = await deps.catalog.resolveForOrder(tx, input.items);
     const currency = lineItems[0]!.currency;
@@ -384,7 +388,10 @@ export function createOrderService(deps: OrderServiceDeps) {
     }
     const totalMinor = pricing.totalMinor;
     // Increment 08 (D2): `PREFIX-C4-F3L3-P6-NNN`; an addition reuses the root's frozen stem when it has one.
-    const referenceStem = groupRoot?.referenceStem ?? (await stemFor(tx, prefix, ownerUserId, projectName));
+    const referenceStem = groupRoot?.referenceStem ?? stemFor(prefix, ownerRef, projectName);
+    // Increment 16: an addition that reuses the root's frozen stem also reuses the root's anchor, so its folder names
+    // the same customer ID as its number. Otherwise the anchor comes from the read that built the stem.
+    const ownerRefHistoryId = groupRoot?.referenceStem ? await addOnAnchor(tx, groupRoot) : ownerRef.refHistoryId;
     const reference = await allocateStemReference(tx, referenceStem);
     const initial = initialState(workflow.definition);
     await tx.insert(orders).values({
@@ -393,6 +400,7 @@ export function createOrderService(deps: OrderServiceDeps) {
       referenceStem,
       groupRootOrderId: groupRoot?.id ?? null,
       ownerUserId,
+      ownerRefHistoryId,
       projectName,
       workflowVersionId: workflow.versionId,
       statusKey: initial.key,
@@ -536,13 +544,26 @@ export function createOrderService(deps: OrderServiceDeps) {
   }
 
   /** Increment 08 (D2): the stem from identity's name parts (never logged) and the project name. */
-  async function stemFor(tx: DbOrTx, prefix: string, ownerUserId: number, projectName: string): Promise<string> {
-    const parts = await namePartsInTx(deps.services, tx, ownerUserId);
+  function stemFor(prefix: string, parts: NameParts, projectName: string): string {
     return buildReferenceStem({ prefix, customerRef: parts.customerRef, firstName: parts.firstName, lastName: parts.lastName, projectName });
   }
 
-  async function ownerUser(publicId: string, tx?: DbOrTx) {
-    const user = await identityPort(deps.services).getUserByPublicId(publicId, { tx });
+  /**
+   * Increment 16: the anchor of an addition that reuses `root`'s stem (root row and owner row already locked). A root
+   * with an anchor passes it on. A pre-release root (NULL) gets the anchor that resolves exactly like the legacy rule
+   * at the ROOT's createdAt — never NULL, which would resolve at the addition's own, later time. When no anchor gives
+   * that answer, the addition is refused rather than filed under a different customer ID.
+   */
+  async function addOnAnchor(tx: Tx, root: { ownerUserId: number; ownerRefHistoryId: number | null; createdAt: Date }): Promise<number | null> {
+    if (root.ownerRefHistoryId !== null) return root.ownerRefHistoryId;
+    const anchor = await refHistoryIdAtInTx(deps.services, tx, root.ownerUserId, root.createdAt);
+    if (anchor === undefined) return null; // identity without the anchor port: the pre-release rule throughout
+    if (anchor === null) throw addOnTargetUnavailable();
+    return anchor;
+  }
+
+  async function ownerUser(publicId: string, tx?: DbOrTx, opts: { forUpdate?: boolean } = {}) {
+    const user = await identityPort(deps.services).getUserByPublicId(publicId, { tx, ...(opts.forUpdate ? { forUpdate: true } : {}) });
     if (!user || user.role !== "customer" || user.status !== "active") return null;
     return user;
   }
@@ -1547,7 +1568,10 @@ export function createOrderService(deps: OrderServiceDeps) {
       const prefix = await readSetting(deps.settings, ORDER_REFERENCE_PREFIX);
       try {
         return await deps.db.transaction(async (tx) => {
-          const fresh = await ownerUser(input.ownerPublicId, tx);
+          // Increment 16: the API path's first lock is the owner's users row FOR UPDATE, so role, active and
+          // trash/purge (a trashed or tombstoned account reads as null) are re-decided from a CURRENT read before
+          // createInTx captures the customer ID and its anchor under the same lock.
+          const fresh = await ownerUser(input.ownerPublicId, tx, { forUpdate: true });
           if (!fresh) throw validation("CUSTOMER_NOT_ELIGIBLE", "Choose an active customer account.");
           const result = await createInTx(tx, null, input, fresh.id, prefix, { correlationId: input.correlationId, channel: "api" });
           return { publicId: result.publicId, created: true };
@@ -1727,6 +1751,9 @@ export function createOrderService(deps: OrderServiceDeps) {
             throw validation("TARGET_NOT_ELIGIBLE", "Choose an active customer account.");
           if (target.status !== "active") throw validation("TARGET_INACTIVE", "The selected customer account is not active.");
           if (target.id === view.ownerUserId) throw conflict("TARGET_IS_OWNER", "That customer already owns this order.");
+          // Increment 16: the order moves with the NEW owner's current customer ID (latest history id, read while the
+          // target row is held FOR UPDATE), written in the same UPDATE as the owner.
+          const { refHistoryId: ownerRefHistoryId } = await orderOwnerRefInTx(deps.services, tx, target.id);
           const now = deps.clock.now();
           const live = await tx
             .select({ id: orderGrants.id })
@@ -1742,7 +1769,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           await filesPort(deps.services).reassignOrderFiles(view.id, target.id, tx);
           const result = await tx
             .update(orders)
-            .set({ ownerUserId: target.id, version: view.version + 1, updatedAt: now })
+            .set({ ownerUserId: target.id, ownerRefHistoryId, version: view.version + 1, updatedAt: now })
             .where(and(eq(orders.id, view.id), eq(orders.version, view.version)));
           if (affectedRows(result) !== 1) throw staleVersion();
           await tx.insert(orderReassignments).values({
@@ -1963,7 +1990,7 @@ export function createOrderService(deps: OrderServiceDeps) {
       if (options.forUpdate && !tx) throw new DomainError("VALIDATION", "TX_REQUIRED", "A row lock requires a transaction.");
       if (!ULID_LIKE.test(orderPublicId)) return null;
       const query = (tx ?? deps.db)
-        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId })
+        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId, createdAt: orders.createdAt, ownerRefHistoryId: orders.ownerRefHistoryId })
         .from(orders)
         .where(and(eq(orders.publicId, orderPublicId), liveOrderPredicate()))
         .limit(1);
@@ -1974,7 +2001,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     async getOrderRefById(orderId: number, tx?: DbOrTx, options: { forUpdate?: boolean } = {}) {
       if (options.forUpdate && !tx) throw new DomainError("VALIDATION", "TX_REQUIRED", "A row lock requires a transaction.");
       const query = (tx ?? deps.db)
-        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId })
+        .select({ id: orders.id, publicId: orders.publicId, reference: orders.reference, name: orders.projectName, ownerUserId: orders.ownerUserId, lockState: orders.lockState, statusKey: orders.statusKey, workflowVersionId: orders.workflowVersionId, createdAt: orders.createdAt, ownerRefHistoryId: orders.ownerRefHistoryId })
         .from(orders)
         .where(and(eq(orders.id, orderId), liveOrderPredicate()))
         .limit(1);

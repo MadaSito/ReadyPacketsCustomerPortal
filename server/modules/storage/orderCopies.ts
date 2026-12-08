@@ -27,6 +27,7 @@ import {
   type SpecificInactiveConnectionCode,
 } from "./fileCopies.js";
 import { canStartFreshManagedCopy, type StageManagedTargetNowResult } from "./managedFileSync.js";
+import { isErasedCustomerRef, resolveOrderStorageCustomerRef } from "./orderCustomerRef.js";
 import { storageAssignments, storageConnections, storageCopyAttempts as attempt, storageFileCopies, storageManagedFileCopies } from "./schema.js";
 import { storagePublicId } from "./validation.js";
 
@@ -494,7 +495,14 @@ export function createOrderCopies(
     if (!services.identity.getUser) return true;
     const owner = await services.identity.getUser(orderRef.ownerUserId, { tx }).catch(() => null);
     if (!owner) return true;
-    return owner.status === "active";
+    if (owner.status !== "active" || isErasedCustomerRef(owner.customerRef)) return false;
+    const resolved = await resolveOrderStorageCustomerRef(
+      services.identity,
+      owner,
+      { orderPublicId, refHistoryId: orderRef.ownerRefHistoryId, createdAt: orderRef.createdAt },
+      { tx, logger: deps.logger },
+    );
+    return resolved !== null;
   }
   function isOrderFilesConnReady(row: Pick<ConnectionRow, "kind" | "enabled" | "credentialsEnc" | "oauthConnected" | "config" | "fileSyncMode">): boolean {
     if (hooks?.isOrderFilesDestinationReady) return hooks.isOrderFilesDestinationReady(row);

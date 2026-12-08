@@ -9,7 +9,7 @@
 #      terminal from baseline f251a10, where each typed confirmation is first answered wrongly.
 #   4. Verify release symlinks (previous -> baseline, current -> HEAD), verified pre-upgrade backup archive,
 #      post-upgrade admin sign-in + MFA, Maintenance mode clear, pre-upgrade order + customer preservation,
-#      migrations 0003 through 0007 exactly once each, and existing integration endpoints.
+#      migrations 0003 through 0007 and 0014 exactly once each (plus the nullable orders.owner_ref_history_id column), and existing integration endpoints.
 #   5. Run the full scripts/ci/native-install-smoke.sh suite against the upgraded installation.
 set -euo pipefail
 set +x
@@ -324,13 +324,16 @@ expect 'verified pre_upgrade backup count' "$pre_upgrade_backups" 1
 
 step 'verifying each candidate migration after the baseline was applied exactly once'
 assert_release_migrations "$repo_dir/migrations" query_release_journal \
-    0003_increment_04 0004_increment_04_part_b 0005_increment_05 0006_increment_06 0007_increment_07
+    0003_increment_04 0004_increment_04_part_b 0005_increment_05 0006_increment_06 0007_increment_07 \
+    0014_increment_16
+expect 'increment 16 orders.owner_ref_history_id column' "$(query_release_journal "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='readypackets' AND TABLE_NAME='orders' AND COLUMN_NAME='owner_ref_history_id' AND IS_NULLABLE='YES'")" 1
 expect 'existing order workflow pins' "$(query_release_journal "$order_pins_sql")" "$order_pins_before"
 
 step 'verifying post-upgrade sign-in, MFA, Maintenance clear, pre-upgrade order survival and existing integration routes'
 python3 - "$origin" "$ca_cert" "$admin_email" "$work/permanent.password" "$work/state.json" <<'PY'
 import http.cookiejar
 import json
+import re
 import ssl
 import sys
 import urllib.error
@@ -434,17 +437,19 @@ loaded_order = trpc_query("orders.admin.get", {"orderId": state["orderPublicId"]
 assert loaded_order["reference"] == state["orderReference"], f"order mismatch: {loaded_order}"
 assert loaded_order["projectName"] == "Pre-Upgrade Order", f"order projectName mismatch: {loaded_order}"
 
-# Newly created customers continue to use RPCUS- plus nine characters 0-9 A-Z.
+# Newly created customers get the increment 16 customer ID: RPCUS- + NAME7 + "-" + RAND8 (22 characters).
+# NAME7 = first 3 of the folded first name + first 4 of the folded last name, padded with X.
+# "Post-Upgrade Customer" is split into first "Post-Upgrade" and last "Customer"; folding drops the
+# hyphen, so NAME7 is "POS" + "CUST". RAND8 is 8 random characters 0-9 A-Z.
+# The pre-upgrade customer above keeps its earlier ID (checked by the customerRef comparison).
 new_customer = trpc_mutate(
     "identity.admin.customers.create",
     {"email": f"customer.after@{origin.removeprefix('https://')}", "name": "Post-Upgrade Customer"},
 )
 new_ref = new_customer["customerRef"]
-assert (
-    new_ref.startswith("RPCUS-")
-    and len(new_ref) == 15
-    and all(ch in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" for ch in new_ref[6:])
-), f"unexpected post-upgrade customer reference: {new_customer}"
+assert re.fullmatch(r"RPCUS-POSCUST-[0-9A-Z]{8}", new_ref) and len(new_ref) == 22, (
+    f"unexpected post-upgrade customer ID: {new_customer}"
+)
 
 # Existing Increment 03 surfaces still respond after migrating.
 backups = trpc_query("backup.admin.list", {"limit": 10})

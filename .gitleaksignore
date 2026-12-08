@@ -94,3 +94,20 @@ b7ae06403167c16c14bb08efe57ac66b5a326f1c:server/modules/compliance/receiptsAndSm
 8e5da4efbd17ceafaf0acd0ffdf56fa15a9ecd47:server/modules/trash/trash.test.ts:generic-api-key:1014
 0c5287293e8a734c17de9807e2f913648d44e9aa:server/modules/integrations/production/production.test.ts:generic-api-key:3708
 c6b6bca63fc433f2b7c22057da7fdabc9e52b4f1:server/modules/compliance/compliance.test.ts:generic-api-key:2945
+# Increment 16 (reviewed 2026-12-08 by the lead): 15 findings, all synthetic test fixtures - idempotency keys
+# (idem-inc16-..., rdlv-inc16-...) and status_key values built from fictional customer IDs. None is a credential.
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2245
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2463
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2470
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2495
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2503
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2521
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2527
+46792a9d92a9ea0583ebca8bc63a6d7accb25266:server/modules/trash/trash.test.ts:generic-api-key:2548
+cac7a66fc111714e1d007388b8c91ead17c4eb73:server/modules/siem/rfc5424.test.ts:generic-api-key:1315
+cac7a66fc111714e1d007388b8c91ead17c4eb73:server/modules/siem/rfc5424.test.ts:generic-api-key:1409
+cac7a66fc111714e1d007388b8c91ead17c4eb73:server/modules/siem/rfc5424.test.ts:generic-api-key:1417
+e8805076af2deddd5b99266415573fae001bedc6:server/modules/integrations/production/production.test.ts:generic-api-key:3966
+e8805076af2deddd5b99266415573fae001bedc6:server/modules/integrations/production/production.test.ts:generic-api-key:4000
+e8805076af2deddd5b99266415573fae001bedc6:server/modules/integrations/production/production.test.ts:generic-api-key:4027
+ef2f85e3441183a14d9bc55b19bc05a2eb740348:server/modules/trash/trash.test.ts:generic-api-key:2524

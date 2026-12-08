@@ -6,9 +6,10 @@ import type { ModuleDeps } from "../../container.js";
 import type { DbOrTx, FieldCrypto, Tx } from "../../core/types.js";
 import { conflict } from "../../core/errors.js";
 import { randomBytes } from "node:crypto";
+import { CUSTOMER_REF_ALPHABET, CUSTOMER_REF_RANDOM_LENGTH, buildCustomerRef } from "../../../shared/customerRef.js";
 import type { AuthMethod, UserRole } from "../../../shared/domain.js";
 import { deriveNameParts, fullNameOf, greetingNameOf, namePrefixes, normalizeEmail, type NameParts } from "./normalize.js";
-import { customerRefReservations, users, type UserRow, type UserStatus } from "./schema.js";
+import { customerRefHistory, customerRefReservations, users, type UserRow, type UserStatus } from "./schema.js";
 import { liveUserPredicate } from "./live.js";
 
 export interface UserView {
@@ -167,12 +168,12 @@ export function createUserRepo(deps: ModuleDeps) {
       return (row?.n ?? 0) > 0;
     },
 
-    /** True when the reference is neither current nor retired anywhere. */
+    /** True when the reference is neither current nor retired anywhere, and was not held by an erased customer. */
     async isCustomerRefAvailable(reference: string, tx?: DbOrTx): Promise<boolean> {
       const [reserved] = await db(tx)
         .select({ id: customerRefReservations.id })
         .from(customerRefReservations)
-        .where(eq(customerRefReservations.reference, reference))
+        .where(inArray(customerRefReservations.reference, [reference, customerRefErasureToken(deps.crypto, reference)]))
         .limit(1);
       if (reserved) return false;
       const [current] = await db(tx).select({ id: users.id }).from(users).where(eq(users.customerRef, reference)).limit(1);
@@ -187,6 +188,18 @@ export function createUserRepo(deps: ModuleDeps) {
         if (isDuplicate(error)) throw conflict("REFERENCE_IN_USE", "That customer reference is already in use or reserved.");
         throw error;
       }
+      // An erased customer's ID is kept only as its erasure token. Checked AFTER the insert with a locking read, so a
+      // purge that tokenised the plaintext row while we waited on its unique key is seen (latest committed row).
+      const [erased] = await tx
+        .select({ id: customerRefReservations.id })
+        .from(customerRefReservations)
+        .where(eq(customerRefReservations.reference, customerRefErasureToken(deps.crypto, reference)))
+        .limit(1)
+        .for("share");
+      if (erased) {
+        await tx.delete(customerRefReservations).where(and(eq(customerRefReservations.reference, reference), eq(customerRefReservations.userId, userId)));
+        throw conflict("REFERENCE_IN_USE", "That customer reference is already in use or reserved.");
+      }
     },
 
     async retireRef(tx: Tx, reference: string, now: Date): Promise<void> {
@@ -199,30 +212,110 @@ export function createUserRepo(deps: ModuleDeps) {
 }
 export type UserRepo = ReturnType<typeof createUserRepo>;
 
-const REF_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-export const CUSTOMER_REF_PREFIX = "RPCUS-";
-const REF_LENGTH = 9;
+/**
+ * Erasure tokens (increment 16, purge). A customer ID contains letters from the name, so a purged customer's ID must
+ * not stay in plaintext, yet it must never be issued again. The purge replaces every stored copy with
+ * `erased:` + 25 lowercase base32 characters (125 bits) of the installation pseudonym HMAC, purpose
+ * `identity.customer_ref.erased` (domain separated). The pseudonym root lives for the lifetime of the installation
+ * and is independent of data-key and blind-index rotations (as protection/signInBans.ts), so a token keeps matching
+ * after any index-key rotation; tokens cannot be re-keyed from stored data. Keyed and one-way: without the key a
+ * token cannot be tested against guesses. 32 characters, fits varchar(32). The `:` and lower case can never match
+ * CUSTOMER_REF_PATTERN or an upper-cased typed ID, so a token is never mistaken for a customer ID.
+ */
+export const CUSTOMER_REF_ERASED_PREFIX = "erased:";
+const CUSTOMER_REF_ERASED_PURPOSE = "identity.customer_ref.erased";
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+function erasureTokenFromMac(hex: string): string {
+  const bits = [...hex.slice(0, 32)].map((c) => parseInt(c, 16).toString(2).padStart(4, "0")).join("");
+  let out = CUSTOMER_REF_ERASED_PREFIX;
+  for (let i = 0; i < 125; i += 5) out += BASE32[parseInt(bits.slice(i, i + 5), 2)]!;
+  return out;
+}
+
+/** The erasure token of a customer ID (case-insensitive input). Stable for the lifetime of the installation. */
+export function customerRefErasureToken(crypto: FieldCrypto, reference: string): string {
+  return erasureTokenFromMac(crypto.pseudonym(reference.trim().toUpperCase(), CUSTOMER_REF_ERASED_PURPOSE));
+}
+export function isCustomerRefErasureToken(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.startsWith(CUSTOMER_REF_ERASED_PREFIX);
+}
+
+/**
+ * Purge step (call inside the purge transaction, before or with the tombstone): replaces this user's customer IDs in
+ * customer_ref_reservations (also marked retired) and customer_ref_history (previous and new) with erasure tokens, and
+ * sets users.customer_ref to NULL. Idempotent (tokens are left as they are). Returns counts only; never logs values.
+ */
+export async function eraseCustomerRefsInTx(crypto: FieldCrypto, tx: Tx, userId: number, now: Date): Promise<{ reservations: number; history: number; current: number }> {
+  const tokenOf = (value: string | null) => (value === null || isCustomerRefErasureToken(value) ? value : customerRefErasureToken(crypto, value));
+  let reservations = 0;
+  const reserved = await tx.select().from(customerRefReservations).where(eq(customerRefReservations.userId, userId)).for("update");
+  for (const row of reserved) {
+    if (isCustomerRefErasureToken(row.reference)) continue;
+    await tx
+      .update(customerRefReservations)
+      .set({ reference: tokenOf(row.reference)!, retiredAt: row.retiredAt ?? now })
+      .where(eq(customerRefReservations.id, row.id));
+    reservations += 1;
+  }
+  let history = 0;
+  const changes = await tx.select().from(customerRefHistory).where(eq(customerRefHistory.userId, userId)).for("update");
+  for (const row of changes) {
+    const previousReference = tokenOf(row.previousReference ?? null);
+    const newReference = tokenOf(row.newReference)!;
+    if (previousReference === (row.previousReference ?? null) && newReference === row.newReference) continue;
+    await tx.update(customerRefHistory).set({ previousReference, newReference }).where(eq(customerRefHistory.id, row.id));
+    history += 1;
+  }
+  // users.customer_ref becomes NULL (readers show "Deleted account" / "No customer ID"); the token lives on in the
+  // reservation table, inserted here if the current ID somehow had no reservation row (old seeds), so it is never reissued.
+  const [user] = await tx.select({ customerRef: users.customerRef }).from(users).where(eq(users.id, userId)).for("update");
+  let current = 0;
+  if (user?.customerRef) {
+    if (!isCustomerRefErasureToken(user.customerRef)) {
+      const token = tokenOf(user.customerRef)!;
+      const [held] = await tx.select({ id: customerRefReservations.id }).from(customerRefReservations).where(eq(customerRefReservations.reference, token)).limit(1).for("update");
+      if (!held) {
+        await tx.insert(customerRefReservations).values({ reference: token, userId, retiredAt: now });
+        reservations += 1;
+      }
+    }
+    await tx.update(users).set({ customerRef: null }).where(eq(users.id, userId));
+    current = 1;
+  }
+  return { reservations, history, current };
+}
+
 /** Largest multiple of 36 that fits in a byte; bytes at or above it are discarded so every character is equally likely. */
 const REF_REJECT_FROM = 252;
 
-/**
- * Generated customer IDs: `RPCUS-` + 9 characters from 0-9 and A-Z (36^9, about 1.0e14 values, ~46.5 bits).
- * Every character comes from the operating system's cryptographic random source with rejection sampling
- * (no modulo bias). Nothing is derived from a counter, a timestamp or the account, so one ID says nothing
- * about the next. Uniqueness is enforced by the reservation table; the caller retries on a collision.
- */
-export function generateCustomerRef(): string {
-  let out = CUSTOMER_REF_PREFIX;
-  let produced = 0;
-  while (produced < REF_LENGTH) {
+export { CUSTOMER_REF_PREFIX, GENERATED_CUSTOMER_REF_PATTERN, customerRefNamePart, foldCustomerRefPart } from "../../../shared/customerRef.js";
+
+/** RAND8: 8 characters 0-9 A-Z from the OS cryptographic random source, rejection sampled (no modulo bias). */
+export function customerRefRandomPart(): string {
+  let out = "";
+  while (out.length < CUSTOMER_REF_RANDOM_LENGTH) {
     for (const byte of randomBytes(16)) {
       if (byte >= REF_REJECT_FROM) continue;
-      out += REF_ALPHABET[byte % 36]!;
-      produced += 1;
-      if (produced === REF_LENGTH) break;
+      out += CUSTOMER_REF_ALPHABET[byte % 36]!;
+      if (out.length === CUSTOMER_REF_RANDOM_LENGTH) break;
     }
   }
   return out;
+}
+
+/**
+ * Increment 16: generated customer IDs are `RPCUS-` + NAME7 + `-` + RAND8 (22 characters), e.g.
+ * `RPCUS-JOHSMIT-F8DU0JR2` for John Smithsonville (see shared/customerRef.ts).
+ * - NAME7 is first 3 + first 4 folded characters of the first and last name, so the ID contains letters from the
+ *   customer's name and is NOT free of personal data. Treat it like a name in logs: callers never log name values,
+ *   and the ID is frozen once assigned (a later rename never changes it).
+ * - RAND8 is 36^8 (about 2.8e12 values, ~41.4 bits) from the OS cryptographic random source with rejection sampling;
+ *   it is not derived from a counter, a timestamp or the account. Uniqueness of the whole ID is enforced by the
+ *   reservation table; the caller retries on a collision.
+ */
+export function generateCustomerRef(parts: { firstName?: string | null; lastName?: string | null }): string {
+  return buildCustomerRef(parts, customerRefRandomPart());
 }
 
 export function isDuplicate(error: unknown): boolean {

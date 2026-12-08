@@ -2,9 +2,11 @@
  * SharePoint order-data list mapping (increment 03 package H). Pure and tested.
  *
  * Minimal field set (§4.1 H "minimize SharePoint field set"): the order reference (Title), the opaque order
- * public id (idempotency key), the customer reference (never names or email), status label, packet/tier
- * summary, money totals, lifecycle dates and an optional portal link. Nothing else leaves the portal.
- * Column names carry an "Rp" prefix so they never collide with SharePoint built-ins (Created, Modified, …).
+ * public id (idempotency key), the customer ID (`RpCustomerRef` — generated `RPCUS-NAME7-RAND8` IDs carry
+ * folded letters from the customer's name and are personal data; no other name field and no email address
+ * are sent), status label, packet/tier summary, money totals, lifecycle dates and an optional portal link.
+ * Nothing else leaves the portal. Column names carry an "Rp" prefix so they never collide with SharePoint
+ * built-ins (Created, Modified, …).
  */
 import { createHash } from "node:crypto";
 
@@ -92,6 +94,10 @@ export function packetsSummary(items: OrderSyncSource["items"]): string {
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
+/**
+ * Maps an order to SharePoint list fields. `RpCustomerRef` carries the customer ID, which contains folded
+ * letters of the customer's name when generated and is personal data; no separate name or email field is sent.
+ */
 export function buildOrderFields(order: OrderSyncSource, options: { customerReference: string | null; portalLink: string | null }): ListFields {
   return {
     Title: safeText(order.reference),

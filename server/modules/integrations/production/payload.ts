@@ -8,6 +8,7 @@
  *
  * Pure module: zero database, network, or mutable state dependencies.
  */
+import { GENERATED_CUSTOMER_REF_PATTERN } from "../../../../shared/customerRef.js";
 import type { UserRole } from "../../../../shared/domain.js";
 
 export const PACKET_TIERS = ["Basic", "Standard", "Premium"] as const;
@@ -696,7 +697,19 @@ function maskClientEmail(email: string): string {
 }
 
 /**
- * Masks personal `client_name` and `client_email` fields for non-admin (`staff`) previewers.
+ * Masks the 7-character name segment of an Increment 16 generated customer ID (`RPCUS-NAME7-RAND8` ->
+ * `RPCUS-•••••••-RAND8`) for non-admin (`staff`) previewers. Pre-Increment-16 and manual IDs are unchanged.
+ */
+export function maskCustomerIdForRole(customerId: string, role: UserRole): string {
+  if (role === "admin" || !GENERATED_CUSTOMER_REF_PATTERN.test(customerId)) {
+    return customerId;
+  }
+  return `RPCUS-•••••••-${customerId.slice(14)}`;
+}
+
+/**
+ * Masks personal `customer_id` (generated `RPCUS-NAME7-RAND8`), `client_name`, and `client_email` fields
+ * for non-admin (`staff`) previewers. Wire and stored payloads are never passed through this helper.
  */
 export function maskP101PayloadForRole(
   payload: P101Payload,
@@ -708,10 +721,25 @@ export function maskP101PayloadForRole(
   return {
     payload: {
       ...payload,
+      customer_id: maskCustomerIdForRole(payload.customer_id, role),
       client_name: maskClientName(payload.client_name),
       client_email: maskClientEmail(payload.client_email),
     },
     maskedForViewer: true,
+  };
+}
+
+/**
+ * Masks the name segment of generated `customer_id` values on later-phase (`P201`–`P401`) preview payloads
+ * for non-admin (`staff`) previewers. Wire and stored payloads are never passed through this helper.
+ */
+export function maskLaterPhasePayloadForRole(payload: P201Payload, role: UserRole): P201Payload {
+  if (role === "admin") {
+    return { ...payload };
+  }
+  return {
+    ...payload,
+    customer_id: maskCustomerIdForRole(payload.customer_id, role),
   };
 }
 

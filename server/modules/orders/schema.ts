@@ -278,6 +278,12 @@ export const orders = mysqlTable(
     /** Increment 08 (D2): the frozen `PREFIX-C4-F3L3-P6` stem of a generated reference (NULL for older references). */
     referenceStem: varchar("reference_stem", { length: 32 }),
     /**
+     * Increment 16: the owner's customer-ID anchor (no FK, never deleted with history). NULL = order from before this
+     * release (customer ID by the order's createdAt); 0 = the owner had no customer_ref_history row when the order was
+     * created or reassigned; N > 0 = id of the owner's latest customer_ref_history row at that moment. Holds no ID text.
+     */
+    ownerRefHistoryId: refColumn("owner_ref_history_id"),
+    /**
      * Increment 09 (D2.1): trash. Orthogonal to the workflow status, so restore returns the exact earlier state.
      * `purgedAt` set = tombstone (content overwritten, never visible, never restorable). Live = trashedAt IS NULL AND
      * purgedAt IS NULL (`liveOrderPredicate` in trashGate.ts).

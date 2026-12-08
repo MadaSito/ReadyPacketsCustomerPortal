@@ -1,0 +1,1 @@
+ALTER TABLE `orders` ADD `owner_ref_history_id` bigint unsigned;

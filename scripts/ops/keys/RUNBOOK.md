@@ -16,7 +16,7 @@ Owner: platform engineer. Tools live in this folder. They never log key material
 |---|---|---|
 | `RP_DATA_KEYRING` | AES-256-GCM field encryption. Envelope: `rpenc:v1:<keyId>:<iv>:<ct>:<tag>` | Yes: dual-read keyring, up to 16 keys |
 | `RP_INDEX_KEY` (+ `RP_INDEX_KEY_PREVIOUS`) | Blind-index HMAC used for equality lookups, such as email | Yes: dual lookup during the transition |
-| `RP_PSEUDONYM_KEY` | Audit/SIEM pseudonyms | Rotating it breaks correlation across the rotation point. Record the date in the audit log center. |
+| `RP_PSEUDONYM_KEY` | Audit/SIEM pseudonyms; from increment 16 also the keyed tokens that keep the customer IDs of permanently deleted customers from being issued again | **No. Never rotate it and never lose it.** Rotating it breaks correlation across the rotation point, and from increment 16 a new key would no longer recognise the IDs of permanently deleted customers, so those IDs could be issued again to someone else. Keep it in the backup of your secrets. See `server/modules/identity/API.md` (Erasure tokens). |
 | `RP_TOKEN_HASH_KEY` | Hashes of single-use tokens (reset, invite, verification) | Rotation invalidates outstanding tokens. Users simply request new ones. |
 | `RP_AUDIT_CHAIN_KEY` | Tamper-evidence chain for audit events | Only at a documented chain checkpoint. Keep the old key offline to verify historic segments. |
 | `RP_BACKUP_KEY(_FILE)`, `RP_BACKUP_KEY_ID` | Backup archive encryption, owned by recovery_ops (see docs/runbooks/key-rotation.md) | Yes: keyring by id. Old ids must stay available for as long as archives under them are retained. |

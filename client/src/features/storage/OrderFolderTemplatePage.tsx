@@ -1463,7 +1463,7 @@ export function OrderFolderTemplatePage() {
           <p className="text-sm break-words text-body">
             Inside each order&apos;s folder, for example{" "}
             <code className="rounded bg-surface-sunken px-1.5 py-0.5 text-xs break-all text-ink">
-              customers/RPCUS-A1B2CJJG5/orders/RP-000123
+              customers/RPCUS-ZEUGREE-A1B2C3D4/orders/RP-000123
             </code>{" "}
             — a workflow&apos;s own storage folder setting changes this.
           </p>

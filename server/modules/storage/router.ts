@@ -1,3 +1,5 @@
+import { getRequestContext, runWithRequestContext } from "../../core/requestContext.js";
+import type { RequestContext } from "../../core/types.js";
 import { adminProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { copyLogConnections, copyLogDetail, copyLogFilters, copyLogList } from "./copyLog.js";
 import { orderCopyList, orderCopyNowInput, orderCopyRetry, orderLiveFilesInput } from "./orderCopies.js";
@@ -9,6 +11,7 @@ import { storageAssignment, storageCreate, storageGet, storageList, storageTest,
 
 const admin = adminProcedure.use(requireCapability("storage.manage"));
 const copyReader = adminProcedure.use(requireCapability("storage.copies.read"));
+const withReq = <T>(req: RequestContext, fn: () => T): T => (getRequestContext() ? fn() : runWithRequestContext(req, fn));
 
 export const storageRouter = router({
   orderFolderTemplate: router({
@@ -20,9 +23,9 @@ export const storageRouter = router({
   }),
   orderFolders: router({
     forOrder: staffProcedure.use(requireCapability("orders.read_all")).input(orderFolderInput)
-      .query(({ ctx, input }) => ctx.services.storageConnections.orderFolders.forOrder(ctx.session, input)),
+      .query(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderFolders.forOrder(ctx.session, input))),
     ensureNow: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderFolderInput)
-      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolders.ensureNow(ctx.session, input, ctx.request.requestId)),
+      .mutation(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderFolders.ensureNow(ctx.session, input, ctx.request.requestId))),
     bulkStart: admin.meta({ rateLimit: "expensive" }).input(bulkStartInput)
       .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolders.bulkStart(ctx.session, input, ctx.request.requestId)),
     bulkStatus: adminProcedure.query(({ ctx }) => ctx.services.storageConnections.orderFolders.bulkStatus(ctx.session)),
@@ -46,13 +49,13 @@ export const storageRouter = router({
   }),
   copies: router({
     forOrder: staffProcedure.use(requireCapability("orders.read_all")).input(orderCopyList)
-      .query(({ ctx, input }) => ctx.services.storageConnections.orderCopies.forOrder(ctx.session, input)),
+      .query(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderCopies.forOrder(ctx.session, input))),
     liveFiles: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "api" }).input(orderLiveFilesInput)
-      .query(({ ctx, input }) => ctx.services.storageConnections.orderCopies.liveFiles(ctx.session, input)),
+      .query(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderCopies.liveFiles(ctx.session, input))),
     copyNow: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderCopyNowInput)
-      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderCopies.copyNow(ctx.session, input, ctx.request.requestId)),
+      .mutation(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderCopies.copyNow(ctx.session, input, ctx.request.requestId))),
     retryOrderFile: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderCopyRetry)
-      .mutation(({ ctx, input }) => ctx.services.storageConnections.orderCopies.retryOrderFile(ctx.session, input, ctx.request.requestId)),
+      .mutation(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderCopies.retryOrderFile(ctx.session, input, ctx.request.requestId))),
     list: copyReader.input(copyLogList).query(({ ctx, input }) => ctx.services.storageConnections.copies.list(ctx.session, input)),
     detail: copyReader.input(copyLogDetail).query(({ ctx, input }) => ctx.services.storageConnections.copies.detail(ctx.session, input)),
     connections: copyReader.input(copyLogConnections).query(({ ctx, input }) => ctx.services.storageConnections.copies.connections(ctx.session, input)),

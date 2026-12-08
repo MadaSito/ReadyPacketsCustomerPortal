@@ -3,8 +3,11 @@
  * Owner: recovery_ops_engineer.
  *
  * Security & durability invariants:
- *  - Zero personal data (names, e-mail addresses, notes, or raw user-entered reasons) is stored here.
- *    `target_reference` holds only non-personal public numbers (`RP-...` order numbers / `RPCUS-...` customer numbers).
+ *  - Customer IDs (`RPCUS-...`) and order numbers (`RP-...`) carry letters from the customer's name and are personal
+ *    data (Increment 16). For `customer` targets, `trash_purge_run_targets.target_reference` stores only the opaque
+ *    customer `entity_public_id` (ULID) — never a customer ID. For `order` targets, `target_reference` holds the
+ *    `RP-...` order number so an administrator can confirm the exact failing order when acknowledging
+ *    `EXTERNAL_COPIES_UNREACHABLE`. No e-mail addresses, notes, or raw user-entered reasons are stored here.
  *  - `trash_purge_runs` is keyed uniquely on `(entity_kind, entity_public_id, batch_id)` and carries a pure row-locked
  *    ownership fence (`status`, `fencing_token`, `lease_owner`, `lease_expires_at`) plus `next_retry_at` exponential
  *    backoff (capped >= 24 h) for fair retention progression.
@@ -108,7 +111,7 @@ export const trashPurgeRunTargets = mysqlTable(
     entityKind: mysqlEnum("entity_kind", TRASH_ENTITY_KINDS).notNull(),
     entityId: refColumn("entity_id").notNull(),
     entityPublicId: char("entity_public_id", { length: 26 }).notNull(),
-    /** Non-personal public reference (`RP-...` order number or `RPCUS-...` customer number) for typed confirmations. */
+    /** Opaque customer public ULID for `customer` targets (Increment 16); `RP-...` order number for `order` targets. */
     targetReference: varchar("target_reference", { length: 64 }),
     batchId: char("batch_id", { length: 26 }).notNull(),
     position: int("position", { unsigned: true }).notNull(),

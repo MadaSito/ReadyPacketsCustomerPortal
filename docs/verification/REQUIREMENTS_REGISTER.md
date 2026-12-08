@@ -295,6 +295,19 @@ The first 14 rows follow the [owner's requirements](../engineering/INCREMENT_04_
 | INC04-B5 | Rename an order | [Orders](../../server/modules/orders/VERIFICATION.md): `orders.console.rename` + Rename dialog; consoleOrder.test.ts (12), orders.test.tsx (39). Commits 802f0e1, e53b2d1, 8966d18, 8b84775. | implemented; tested by owner / not verified by integrator / not verified in a browser |
 | INC04-B6 | Order files sync to SharePoint after upload or recording; destination folder configurable in the workflow | [Storage](../../server/modules/storage/VERIFICATION.md), [Files](../../server/modules/files/VERIFICATION.md) and [SharePoint](../../server/modules/sharepoint/VERIFICATION.md); [ADR 0040](../adr/0040-order-file-sync-folder-routing.md). Evidence pending the owners' reports. | implemented; tested by owner / not verified by integrator / not verified against the real provider |
 
+## Increment 16
+
+The owner's request of 2026-12-08 (message 50, [session log](../session-logs/2026-12-08-session-01.md)).
+
+| ID | Requirement | Owner evidence and scope | Status |
+| --- | --- | --- | --- |
+| INC16-01 | Customer ID "RPCUS-First 3 characters of the firstname and the first 4 characters of the lastname and a unique 8 alphanumeric", for example `RPCUS-JOHSMIT-F8DU0JR2` | identity: `generateCustomerRef()` in `server/modules/identity/users.ts` (`7f0c9f9`); CI: `scripts/ci/native-install-upgrade.sh` (`310d136`, `e48c4a4`). Lead: new customer "John Smithsonville" got `RPCUS-JOHSMIT-` + 8 in Chromium; see the [session log](../session-logs/2026-12-08-session-01.md#verification) | implemented; tested by owner / verified by the lead in a browser / CI script not yet run |
+| INC16-02 | Convert an existing customer one at a time (generate from name, then the existing change of customer ID) | identity: `identity.admin.customers.suggestReference` (`7f0c9f9`, `8581033`); console: **Generate from name** (`9349c52`) | implemented; tested by owner / not verified by the lead in a browser |
+| INC16-03 | "you can convert them all at once" (message 51) | identity: `standardiseReferences.preview` and `.run` (`e708de4`, `8581033`); console: **Convert all to standard IDs** (`9349c52`, `c77710c`, `5a70d35`). Lead: 2 of 2 converted, 7 of 7 standard, axe 0 at 1440 and 320 px | implemented; tested by owner / verified by the lead in a browser |
+| INC16-04 | Existing orders keep their folders and order numbers after an ID change | orders `d3c587f` (migration 0014), identity `a790b7e`, `31a7a28`, storage `d9180f8`. Lead: planned folder paths before and after an ID change | implemented; tested by owner / verified by the lead (planned paths only) / not verified against the real provider |
+
+Replaces the format in INC03-10 for new customers; existing IDs are kept.
+
 ## Summary
 
 Historical counts by primary status through Increment 03 (PI 17, MP 104, ARCH 9, INC02 4, INC03 10), computed from the
@@ -366,3 +379,4 @@ so.
 - 2026-11-21 — increment 04 rows INC04-A1 to INC04-A4 and INC04-13 added by orders_engineer.
 - 2026-11-21 — increment 04 part B rows INC04-B1 to INC04-B6 added by platform_engineer. Their status is the owners' claims until the integrator verifies them.
 - 2026-11-21 — orders_engineer filled in the INC04-B5 evidence. INC04-B4 and INC04-B6 have orders-side evidence (gate port, designer fields, folder routing) in the orders VERIFICATION.md.
+- 2026-12-08 — increment 16 rows INC16-01 and INC16-02 added by platform_engineer. Their status is the owners' claims until the lead verifies them.

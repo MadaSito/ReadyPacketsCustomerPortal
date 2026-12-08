@@ -8,8 +8,10 @@
  *
  * Rules (D2.2): customers only (staff and administrators are refused as not found); trash only when suspended;
  * restore returns the account still suspended; once `purge_started_at` is set nothing restores it; the tombstone
- * (D2.6) frees the e-mail address (placeholder + fresh blind index) and erases names, password, tokens, sessions and
- * SSO links. MFA factors live in the assurance module and are erased by its own participant.
+ * (D2.6) frees the e-mail address (placeholder + fresh blind index), clears `users.customer_ref` to NULL while
+ * replacing reserved and historical customer IDs with keyed erasure tokens (Increment 16, so old IDs are never
+ * reissued), and erases names, password, tokens, sessions and SSO links. MFA factors live in the assurance module and
+ * are erased by its own participant.
  * Audit: the coordinator records customer.trashed / customer.restored / customer.purge_started / customer.purged in
  * the same transaction (agreed with recovery_ops_engineer, so nothing is emitted twice). Identity emits none of them.
  */
@@ -22,7 +24,7 @@ import type { TrashActor, TrashEntityRef, TrashParticipant } from "../trash/port
 import { identityTokens, IDENTITY_TOKEN_PURPOSES, ssoAuthRequests, ssoIdentities, userSessions, users, type UserRow, type UserStatus } from "./schema.js";
 import type { SessionService } from "./sessions.js";
 import type { TokenService } from "./tokens.js";
-import { emailColumns, nameColumns } from "./users.js";
+import { emailColumns, eraseCustomerRefsInTx, isCustomerRefErasureToken, nameColumns } from "./users.js";
 
 export const DELETED_ACCOUNT_NAME = "Deleted account";
 export const TOMBSTONE_EMAIL_DOMAIN = "tombstone.invalid";
@@ -102,6 +104,7 @@ export function tombstoneColumns(crypto: FieldCrypto, publicId: string, now: Dat
     firstNameEnc: null,
     lastNameEnc: null,
     preferredNameEnc: null,
+    customerRef: null,
     emailVerifiedAt: null,
     passwordHash: null,
     passwordChangedAt: null,
@@ -229,21 +232,33 @@ export function createIdentityTrash(i: { deps: ModuleDeps; sessions: SessionServ
     /**
      * LAST step of a purge (after every participant reported success). Turns the row into a tombstone: e-mail →
      * unique non-routable placeholder with a NEW blind index (the old address may register again, as a NEW user
-     * id that inherits nothing), names → "Deleted account", password and every credential gone, status
-     * `deactivated`, free text cleared, `purged_at` set. Customer ID stays (reservation). Idempotent.
+     * id that inherits nothing), names → "Deleted account", `users.customer_ref` → NULL while every reserved and
+     * historical customer ID is replaced with a keyed erasure token (never reissued), password and every credential
+     * gone, status `deactivated`, free text cleared, `purged_at` set. `users` carries no `purge_run_id` column
+     * (`_input.runId` is accepted for port symmetry; the trash coordinator fences Phase 3 via `trash_purge_runs FOR UPDATE`
+     * `(status, fencing_token, lease_owner)` + locked `trash_purge_run_targets.batch_id` + `users.trash_batch_id`). Idempotent.
      */
     async tombstoneCustomerInTx(tx: Tx, userId: number, _input: { runId: string; actor?: TrashActor }): Promise<{ publicId: string; changed: boolean; erased: Record<string, number> }> {
       const row = await lockCustomer(tx, userId);
       if (row.purgedAt) return { publicId: row.publicId, changed: false, erased: {} };
       if (!row.trashedAt || !row.purgeStartedAt) throw conflict("PURGE_NOT_STARTED", "Permanent deletion has not started for this account.");
       const now = deps.clock.now();
+      const refs = await eraseCustomerRefsInTx(deps.crypto, tx, row.id, now);
       const erased = await eraseCredentialsInTx(tx, row.id);
       const updated = await tx
         .update(users)
         .set({ ...tombstoneColumns(deps.crypto, row.publicId, now), version: row.version + 1 })
         .where(and(eq(users.id, row.id), isNull(users.purgedAt), isNotNull(users.purgeStartedAt), eq(users.version, row.version)));
       if (affected(updated) !== 1) throw conflict("TRASH_STATE_CHANGED", "This account changed meanwhile. Retry the deletion.");
-      return { publicId: row.publicId, changed: true, erased };
+      return {
+        publicId: row.publicId,
+        changed: true,
+        erased: {
+          ...erased,
+          customerRefReservations: refs.reservations,
+          customerRefHistory: refs.history,
+        },
+      };
     },
 
     /** Trash centre read (customers in the trash, tombstones excluded). Newest first, keyset paging. No names. */
@@ -288,15 +303,36 @@ export function createIdentityTrash(i: { deps: ModuleDeps; sessions: SessionServ
      * Batch trash metadata for the Orders tab (owner customer ID, OWNER_IN_TRASH, same-batch retention). Ungated
      * (trash paths only), customers only, at most 500 distinct ids; unknown ids are absent.
      */
-    async getCustomerTrashMetaByIds(userIds: readonly number[], db: DbOrTx = deps.db): Promise<Map<number, { publicId: string; customerRef: string | null; trashedAt: Date | null; trashBatchId: string | null }>> {
+    async getCustomerTrashMetaByIds(
+      userIds: readonly number[],
+      db: DbOrTx = deps.db,
+    ): Promise<Map<number, { publicId: string; customerRef: string | null; trashedAt: Date | null; trashBatchId: string | null; purgedAt: Date | null }>> {
       const unique = [...new Set(userIds)].filter((id) => Number.isSafeInteger(id));
       if (unique.length === 0) return new Map();
       if (unique.length > 500) throw new Error("getCustomerTrashMetaByIds accepts at most 500 ids");
       const rows = await db
-        .select({ id: users.id, publicId: users.publicId, customerRef: users.customerRef, trashedAt: users.trashedAt, trashBatchId: users.trashBatchId })
+        .select({
+          id: users.id,
+          publicId: users.publicId,
+          customerRef: users.customerRef,
+          trashedAt: users.trashedAt,
+          trashBatchId: users.trashBatchId,
+          purgedAt: users.purgedAt,
+        })
         .from(users)
         .where(and(inArray(users.id, unique), eq(users.role, "customer")));
-      return new Map(rows.map((r) => [r.id, { publicId: r.publicId, customerRef: r.customerRef ?? null, trashedAt: r.trashedAt ?? null, trashBatchId: r.trashBatchId ?? null }]));
+      return new Map(
+        rows.map((r) => [
+          r.id,
+          {
+            publicId: r.publicId,
+            customerRef: isCustomerRefErasureToken(r.customerRef) ? null : (r.customerRef ?? null),
+            trashedAt: r.trashedAt ?? null,
+            trashBatchId: r.trashBatchId ?? null,
+            purgedAt: r.purgedAt ?? null,
+          },
+        ]),
+      );
     },
 
     /** The identity TrashParticipant (customers only; orders are not identity's). */

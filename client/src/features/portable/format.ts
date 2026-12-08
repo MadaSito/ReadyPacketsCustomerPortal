@@ -8,9 +8,9 @@ export const PHASE_NAMES: Record<string, string> = {
 const REASONS: Record<string, string> = {
   PORTABLE_EMAIL_COLLISION: "An account already uses this email. The import will not link it.",
   PORTABLE_PUBLIC_ID_COLLISION: "This source customer ID already exists on the target.",
-  PORTABLE_CUSTOMER_REF_COLLISION: "This customer reference is already reserved on the target.",
-  PORTABLE_CUSTOMER_REF_INVALID: "This customer reference does not meet the target's format requirements.",
-  PORTABLE_DUPLICATE_CUSTOMER_IDENTIFIERS: "More than one package customer uses the same email or customer reference.",
+  PORTABLE_CUSTOMER_REF_COLLISION: "This customer ID is already reserved on the target.",
+  PORTABLE_CUSTOMER_REF_INVALID: "This customer ID does not meet the target's format requirements.",
+  PORTABLE_DUPLICATE_CUSTOMER_IDENTIFIERS: "More than one package customer uses the same email or customer ID.",
   PORTABLE_HISTORICAL_EVIDENCE: "Historical evidence retained without replay.",
   PORTABLE_HISTORICAL_FILE: "An inactive version retained as evidence.",
   PORTABLE_OPTIONAL_EXTENSION: "Unsupported optional content retained as evidence.",

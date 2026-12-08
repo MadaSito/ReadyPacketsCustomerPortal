@@ -8,6 +8,7 @@ import {
   type SafeAttributeValue,
   type Severity,
 } from "../../core/types.js";
+import { scanValue } from "../../observability/redact.js";
 import type { AuditEnvelopeLike, ExternalAuditEvent } from "./types.js";
 
 export const OTEL_SEVERITY_NUMBER: Record<Severity, number> = {
@@ -324,11 +325,13 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "attempts",
   "backlog_migrated",
   "backlog_quarantined",
+  "batch_limit",
   "bytes",
   "bytes_sent",
   "cascaded_orders",
   "categories",
   "characters",
+  "converted",
   "count",
   "created",
   "customers",
@@ -357,6 +360,7 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "messages",
   "migrated_queued",
   "missing",
+  "more",
   "notifications",
   "orders",
   "participants",
@@ -369,6 +373,7 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "quarantined_queued",
   "recipients",
   "records",
+  "remaining",
   "reminders",
   "removed_outbox_items",
   "replayed",
@@ -378,6 +383,7 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "runs",
   "sessions_revoked",
   "skipped",
+  "skipped_concurrent",
   "spool_max",
   "staging_removed",
   "succeeded",
@@ -501,9 +507,38 @@ function cleanSafeId(value: string | null | undefined, maxLen = 80): string | nu
   if (!value || typeof value !== "string") return null;
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.length > maxLen) return null;
-  if (!SAFE_ID_RE.test(trimmed)) return null;
   if (EMAIL_RE.test(trimmed) || URL_CRED_RE.test(trimmed)) return null;
-  return trimmed;
+
+  // Increment 16: delegate generated customer ID masking (`RPCUS-<7 name chars>-<8>` -> `RPCUS-[name]-<8>`)
+  // to `server/observability/redact.ts` (`scanValue`) rather than keeping a second pattern here.
+  // Allow idempotent re-sanitisation of already-masked `RPCUS-[name]-<8>` values while still rejecting
+  // any `[name]` token or bracket that did not originate from a valid customer-ID span.
+  const hadMaskToken = trimmed.includes("[name]");
+  const probe = hadMaskToken ? trimmed.replaceAll("[name]", "XXXXXXX") : trimmed;
+  if (!SAFE_ID_RE.test(probe)) return null;
+
+  const scanned = scanValue(probe);
+  if (scanned.hits.length === 0) {
+    return hadMaskToken ? null : trimmed;
+  }
+  if (scanned.hits.every((hit) => hit === "customer-id")) {
+    if (hadMaskToken && scanned.value !== scanValue(trimmed).value) {
+      return null;
+    }
+    return scanned.value;
+  }
+  // Pure hex digests (e.g. 40-char git commit SHAs in `release_ref` or 16-digit decimal-hex `span_id`
+  // values that happen to pass Luhn) cannot contain `RPCUS-` (`R`, `P`, `U`, `S`, `-` are outside
+  // `[0-9a-f]`). Any non-hex secret/long-token/card (including a 40+ char token hiding `RPCUS-<7>-<8>`
+  // or an all-digit customer ID overlapping a PAN) is rejected.
+  if (
+    !hadMaskToken &&
+    scanned.hits.every((hit) => hit === "long-token" || hit === "card") &&
+    /^[0-9a-f]+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return null;
 }
 
 function cleanIsoUtc(value: string | null | undefined, fallbackIso: string): string {
@@ -527,6 +562,16 @@ function isSafeAllowlistedStringValue(key: string, value: string): boolean {
     IPV6_LIKE_RE.test(value) ||
     value.startsWith("rpenc:")
   ) {
+    return false;
+  }
+  const scanned = scanValue(value);
+  if (scanned.hits.length > 0) {
+    // Lowercase underscore/colon workflow stage & gate keys (`[a-z0-9_:]`, up to 54 chars, no hyphens)
+    // hit `long-token` (>= 40 chars) without being able to carry `RPCUS-<7>-<8>`. Any `customer-id`,
+    // `card`, `email`, credential, or hyphenated `long-token` hit is dropped.
+    if (scanned.hits.every((hit) => hit === "long-token") && !value.includes("-")) {
+      return true;
+    }
     return false;
   }
   return true;
@@ -556,6 +601,7 @@ export function sanitizeProjectedEvent(input: AuditEnvelopeLike | ExternalAuditE
       }
       if (
         SAFE_ATTR_KEY.test(key) &&
+        scanValue(key).hits.length === 0 &&
         (EXTERNAL_SAFE_COUNT_KEYS.has(key) || SAFE_PURGE_COUNT_KEY_RE.test(key)) &&
         typeof val === "number" &&
         Number.isSafeInteger(val) &&
@@ -577,7 +623,7 @@ export function sanitizeProjectedEvent(input: AuditEnvelopeLike | ExternalAuditE
         dropped += 1;
         continue;
       }
-      if (!SAFE_ATTR_KEY.test(key)) {
+      if (!SAFE_ATTR_KEY.test(key) || scanValue(key).hits.length > 0) {
         dropped += 1;
         continue;
       }

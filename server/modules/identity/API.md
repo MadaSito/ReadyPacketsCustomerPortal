@@ -148,6 +148,9 @@ limitation: no substring search on encrypted names.
 | `admin.customers.resendInvitation` | admin + `customers.manage` | `{ customerId }` → `{ previewLink? }` |
 | `admin.customers.setStatus` | admin + `customers.manage` | `{ customerId, status: "active"\|"suspended"\|"deactivated", reasonCode }` |
 | `admin.customers.changeReference` | admin + `customers.reference.change` (step-up) | `{ customerId, newReference, expectedVersion }` |
+| `admin.customers.suggestReference` | admin + `customers.read_all` + `customers.reference.change` (fresh step-up) | `{ customerId }` → `{ reference }`. Reserves and changes nothing; one name-free audit event `admin.customer.reference_suggested`. Both capabilities are checked inside one sorted actor+target lock. Erased customers: NOT_FOUND |
+| `admin.customers.standardiseReferences.preview` (query) | admin + `customers.read_all` + `customers.reference.change` (no step-up); `expensive` rate budget | → `{ toConvert, alreadyStandard, skippedNoName }` |
+| `admin.customers.standardiseReferences.run` | admin + both capabilities (fresh step-up, re-checked per customer); `expensive` rate budget | `{ confirm: "CONVERT", limit: 1-100 (default 50), cursor? }` → `{ converted, failed, remaining, nextCursor, done }`. Call again with `nextCursor` until `done`. CONFLICT `STANDARDISE_BUSY` while another run is going on in this server process |
 | `admin.users.revokeSessions` | admin + `sessions.revoke_any` (step-up) | `{ userId }` → `{ revoked }` |
 | `admin.staff.list` (query) | admin + `staff.manage` | page of staff/admin users |
 | `admin.staff.create` | admin + `staff.manage` (step-up) | `{ email, firstName, lastName, preferredName?, role }` → `{ userId, previewLink? }` |
@@ -567,3 +570,50 @@ The client guard then hosts those two steps on `/welcome`, which is also canonic
   - `/mfa/enrol` uses the same panel.
   - A failing slot renders nothing, so the host keeps Sign out and a link to `/mfa/enrol` visible.
 - Guard helpers: `stepPathsFor(step, welcomeHostsMfa)` and `stepPath(step, welcomeHostsMfa)`.
+
+## Customer ID format (increment 16)
+
+- New customer IDs are `RPCUS-` + NAME7 + `-` + RAND8, 22 characters, `/^RPCUS-[A-Z0-9]{7}-[A-Z0-9]{8}$/` (`GENERATED_CUSTOMER_REF_PATTERN` in `shared/customerRef.ts`). Example: John Smithsonville → `RPCUS-JOHSMIT-F8DU0JR2`.
+  - NAME7 = first 3 folded characters of the first name + first 4 of the last name, padded with `X`. Folding is the same as for order numbers (NFKD, strip marks, upper case, keep A-Z0-9). The preferred name is ignored.
+  - RAND8 comes from the OS cryptographic random source with rejection sampling. Uniqueness goes through `customer_ref_reservations`, with up to 6 attempts and then UNAVAILABLE `REFERENCE_GENERATION_FAILED` ("A customer ID could not be generated. Please try again.").
+  - The ID is frozen once assigned: renaming a customer never changes it. It contains letters from the name, so treat it like a name: never put it in logs or audit attributes.
+  - IDs typed by an admin stay free-form (`CUSTOMER_REF_PATTERN`, 3-32 characters). Order numbers are unchanged.
+- Bulk conversion (`standardiseReferences`): every change goes through the same routine as `changeReference` with reasonCode `FORMAT_STANDARDISED` (old ID retired and still reserved, history row, per-customer audit). Each run writes one summary event, `admin.customer.references_standardised`, with counts only.
+  - Erased customers are skipped. Trashed, suspended and pending customers are converted. Customers with no usable name are counted in `skippedNoName`.
+  - Concurrency: an in-memory single-flight flag (5-minute bound) per server process. There is no database lock and no pinned connection, and it works with a database pool of 1. Runs on separate processes stay safe through the per-customer row lock and the reservation table (tested).
+- Search: an exact retired customer ID still finds its customer (admin customer search).
+- Internal reads (not on tRPC; the caller authorises): `admin.customerRefAt(userId, at, { tx? })` gives the ID that was current at `at`; `admin.isCustomerRefOwnedBy(userId, reference, { tx? })` is true if the ID is or was this customer's, including after erasure.
+
+### Erasure tokens (purge)
+
+- `eraseCustomerRefsInTx(tx, userId)` → `{ reservations, history, current }` (counts only). Call it inside the purge transaction. It replaces the user's customer IDs in the reservations (also marked retired) and both history columns with erasure tokens, and sets `users.customer_ref` to NULL, so readers show "Deleted account" / "No customer ID". If the current ID had no reservation row, a retired token row is added. It is idempotent.
+- Token = `erased:` + 25 lowercase base32 characters (125 bits) of the installation pseudonym HMAC (`crypto.pseudonym`), purpose `identity.customer_ref.erased`. The pseudonym root lives for the lifetime of the installation and does not change when the data keys or blind-index key rotate, so the token keeps matching after any such rotation. `RP_PSEUDONYM_KEY` must never be rotated, or erased IDs could be issued again. That makes 32 characters, which fits varchar(32). The token is keyed and one-way. The `:` and lower case mean it never matches `CUSTOMER_REF_PATTERN` or an upper-cased typed ID.
+- `reserveRef`, `isCustomerRefAvailable` (used by sign-up, suggest, the bulk conversion, changeReference and import planning) and `isCustomerRefOwnedBy` also match the token. An erased customer's ID can never be issued again.
+- After a purge, `customerRefAt` returns the token, including for a customer who never changed ID (taken from the reservation table). Callers must treat a value starting with `erased:` as "customer deleted" and never use it in a path, folder name or payload.
+- Kept by decision: issued invoices and receipts keep `customer_ref_snapshot` after a purge, like the rest of those retained legal records. Existing SharePoint/OneDrive folder names are not changed.
+
+### Order customer-ID anchor (increment 16)
+
+`orders.owner_ref_history_id` (column owned by orders, migration 0014) pins an order to one customer ID without comparing timestamps:
+- NULL: an order from before the anchor existed. The timestamp rule `customerRefAt(owner, createdAt)` applies.
+- 0: the owner had no `customer_ref_history` row when the order was anchored.
+- N > 0: the id of the owner's latest history row at that moment.
+
+Every history writer holds the owner's users row FOR UPDATE, so under that lock a larger history id always means a later change.
+
+Internal methods (never on tRPC):
+- `users.orderOwnerRefInTx(tx, userId)` → `{ role, status, firstName, lastName, preferredName, customerRef, refHistoryId }`.
+  - It locks the owner's users row FOR UPDATE, then reads the latest history id (`ORDER BY id DESC LIMIT 1 FOR SHARE`). Both are current reads: the order-number stem and the anchor come from one committed state.
+  - Callers that already hold the row FOR UPDATE take no new lock.
+  - It covers live accounts only: trashed, purging or purged gives NOT_FOUND `USER_NOT_FOUND`. The caller re-checks role and status from the result.
+  - Use it at the start of order creation (before other row locks, except an add-on's group-root lock, which comes first: order rows → users rows) and in reassignment (after the target row lock, writing owner and anchor in one UPDATE).
+- `users.refHistoryIdAtInTx(tx, userId, at)` → `number | null`: the anchor that reproduces the timestamp rule at `at`. Use it for add-ons whose group root has a NULL anchor; call it while holding the owner row.
+  - It returns the latest row with changed_at ≤ at. Otherwise it returns 0 when the earliest row by date is also the earliest by id. Otherwise it returns the row that set the ID the timestamp rule answers.
+  - `null` means no anchor can reproduce the timestamp rule: refuse.
+- `customerRefForOrder(userId, { refHistoryId?, createdAt? }, { tx? })` → `string | null`.
+  - N > 0: that exact row of this owner. A missing row, another owner's row or a malformed value gives CONFLICT `ORDER_REF_ANCHOR_INVALID` (fail closed). Callers treat it like an erased owner: build no folder path, refuse copying, never break a page.
+  - 0: the earliest row's previous ID, else the current ID.
+  - NULL: the timestamp rule.
+  - An erased owner (purge started or done) always gets an `erased:` value, never plaintext and never null; this check comes before any anchor error.
+  - An unknown owner gives NOT_FOUND. Otherwise `null` means the owner has no customer ID.
+- First customer ID for an EXISTING account (staff → customer role change) writes a history row `previous NULL → new` with reasonCode `ASSIGNED` in the same transaction, so an order anchored before it (anchor 0) keeps resolving to "no customer ID" (public-ID fallback). Accounts that get their ID at creation (self-registration, invitation, SSO JIT, bootstrap/demo provisioning) have no earlier orders and write no row. Admin-created and imported customers write `CREATED` / `IMPORTED`. A customer with an ID but no history row resolves anchor 0 to the current ID.

@@ -72,6 +72,24 @@ Run these 15 checks, marking the results in the main worksheet below. For Stripe
 | REG-06 | Important | Register the second synthetic customer with Preferred name empty; verify and sign in. | Greeting falls back to First name. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 | REG-07 | Important | `/account` → open a synthetic pre-upgrade profile and save its displayed name parts. | Derived parts persist after reload. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
 
+## Customer IDs
+
+<!-- platform_engineer (increment 16): Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from d3c587f and d9180f8 (earlier df0cfa4, e5521b0) and cb38491; permanent deletion from trash/service.ts, orders/trash.ts and acceptanceLogService.ts. -->
+
+| ID | Priority | Where and what to do | Expected | Result / evidence / tester |
+| --- | --- | --- | --- | --- |
+| CID-01 | Blocker | Right after the upgrade, open `/admin/customers` and a synthetic customer created before it. | The customer keeps the same ID as before the upgrade; nothing was converted. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-02 | Blocker | `/admin/customers` → create the synthetic customer Zeus Greene and leave **Customer ID** blank. | The callout shows "Customer ID RPCUS-ZEUGREE-…" with 8 more letters or digits (22 characters in all, for example `RPCUS-ZEUGREE-A1B2C3D4`). | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-03 | Important | Create synthetic customers `Li Wu` and `José Smithsonville`, Customer ID blank. | IDs start `RPCUS-LIXWUXX-` and `RPCUS-JOSSMIT-`. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-04 | Important | Create a synthetic customer and type your own **Customer ID**, for example `ZEUS-TEST-01`. | The typed ID is kept as entered. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-05 | Blocker | Change the name of the customer from `CID-02`, then reload its page. | The customer ID is unchanged. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-06 | Blocker | Open a synthetic customer with an earlier-format ID → **Change customer ID** → **Generate from name** (verify) → **Change customer ID**. | The new ID has the standard shape built from the current name; **Customer ID changed** appears; **Customer ID history** lists the old ID; the old ID still finds the customer in search. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-07 | Blocker | `/admin/customers` → **Convert all to standard IDs**: check the counts, type `CONVERT`, choose **Convert N customers** and verify. Run it a second time. | The first run ends with **All done**. Customers already in the standard format and erased accounts are unchanged. The audit log shows `admin.customer.reference_changed` with `FORMAT_STANDARDISED` and one `admin.customer.references_standardised` summary. The second run shows **Every customer already uses the standard format**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-08 | Important | As an administrator without the right to change customer IDs, open `/admin/customers`. | **Convert all to standard IDs** is not shown, and the customer page offers no **Change customer ID**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-09 | Blocker | With SharePoint or OneDrive connected, take a synthetic customer with an existing order (for example `RP-000123`) and a folder for it. Change the customer's ID (**Change customer ID** → **Generate from name**, or **Convert all**). Then upload a file to that old order and use **Copy now** on it. | The file lands in the order's existing folder, named with the old customer ID. No folder is renamed or moved, and no new folder with the new ID is created for that order. The order number is unchanged. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-10 | Blocker | After CID-09, place a new order for the same customer and upload a file. | The new order's folder uses the new customer ID, and its order number uses the last 4 characters of the new ID. When the old order is next synced to the SharePoint list, its `RpCustomerRef` column shows the new ID. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+| CID-11 | Important | Permanently delete a synthetic customer who accepted a policy and has an issued invoice (move the customer to Trash, then delete permanently). | The customer and their orders are no longer listed in **Trash** or **Orders**. **Policy acceptances** shows "Deleted account" and "No customer ID" for that customer. The issued invoice still shows the customer ID it was issued with. Folders already in SharePoint keep their names. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___ |
+
 ## Catalogue and ordering
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |

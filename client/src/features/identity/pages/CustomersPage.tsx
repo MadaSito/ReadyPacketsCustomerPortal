@@ -1,8 +1,10 @@
 /** /admin/customers — searchable customer list and invitation-based creation. */
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
-import { UserPlus, Users } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { RefreshCcw, UserPlus, Users } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link } from "wouter";
+import { roleHasCapability } from "@shared/capabilities";
+import { useSession } from "@/lib/session";
 import { errorMessage, safeError, useTRPC, type useTRPCClient } from "@/lib/trpc";
 import {
   Button, Callout, DataTable, DateTime, Dialog, EmailLink, EmptyState, Field, FilterBar, Input, LoadMore, PageHeader, Select,
@@ -10,9 +12,15 @@ import {
 } from "@/ui";
 import { EMPTY_NAME, NameFields, validateNameParts, type NameErrors, type NameValues } from "../NameFields";
 import { PreviewLinkNotice, STATUS_FILTER_OPTIONS, UserStatusBadge, SignInMethodBadges, type UserStatus } from "../shared";
+import { CONVERT_ALL_LABEL, StandardiseCustomerIdsDialog } from "./StandardiseCustomerIdsDialog";
 
 type Page = Awaited<ReturnType<ReturnType<typeof useTRPCClient>["identity"]["admin"]["customers"]["list"]["query"]>>;
 type Row = Page["items"][number];
+
+/** Plain-language hint for the optional customer ID on the create form (Increment 16 standard format). */
+export const NEW_CUSTOMER_ID_HINT =
+  "Optional. Leave blank to create one in the standard format: RPCUS, the first 3 letters of the first name and the first 4 of the last name, then 8 random letters or digits, for example RPCUS-JOHSMIT-F8DU0JR2. " +
+  "If you type your own, use 3–32 letters, digits or single hyphens.";
 
 export default function CustomersPage() {
   const trpc = useTRPC();
@@ -20,6 +28,10 @@ export default function CustomersPage() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<UserStatus | "">("");
   const [creating, setCreating] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const convertButtonRef = useRef<HTMLButtonElement>(null);
+  const { view } = useSession();
+  const canConvert = view.status === "full" && roleHasCapability(view.role, "customers.reference.change");
   const input = { ...(query ? { query } : {}), ...(status ? { status } : {}), limit: 25 };
   const list = useInfiniteQuery(
     trpc.identity.admin.customers.list.infiniteQueryOptions(input, { getNextPageParam: (page) => page.nextCursor ?? undefined }),
@@ -30,8 +42,17 @@ export default function CustomersPage() {
     <>
       <PageHeader
         title="Customers"
-        description="Find customer accounts by exact e-mail address, customer reference or the start of a name."
-        actions={<Button leadingIcon={<UserPlus className="size-4" aria-hidden />} onClick={() => setCreating(true)}>New customer</Button>}
+        description="Find customer accounts by exact e-mail address, customer ID or the start of a name."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {canConvert ? (
+              <Button ref={convertButtonRef} variant="secondary" leadingIcon={<RefreshCcw className="size-4" aria-hidden />} onClick={() => setConverting(true)}>
+                {CONVERT_ALL_LABEL}
+              </Button>
+            ) : null}
+            <Button leadingIcon={<UserPlus className="size-4" aria-hidden />} onClick={() => setCreating(true)}>New customer</Button>
+          </div>
+        }
       />
       <FilterBar
         search={search}
@@ -63,7 +84,7 @@ export default function CustomersPage() {
               </Link>
             ),
           },
-          { key: "reference", header: "Reference", cell: (row) => row.customerRef ?? "—" },
+          { key: "reference", header: "Customer ID", cell: (row) => (row.customerRef ? <span className="font-mono [overflow-wrap:anywhere]">{row.customerRef}</span> : "—") },
           { key: "email", header: "E-mail", cell: (row) => <EmailLink email={row.email} /> },
           { key: "status", header: "Status", cell: (row) => <UserStatusBadge status={row.status} /> },
             { key: "signIn", header: "Sign-in method", hideOnMobile: true, cell: (row) => <SignInMethodBadges methods={row.signInMethods} /> },
@@ -73,7 +94,7 @@ export default function CustomersPage() {
           <EmptyState
             icon={Users}
             title={active ? "No matching customers" : "No customers yet"}
-            description={active ? "Try the full e-mail address, a reference prefix or the first letters of a name." : "Create a customer to send them an invitation."}
+            description={active ? "Try the full e-mail address, the start of a customer ID or the first letters of a name." : "Create a customer to send them an invitation."}
           />
         }
       />
@@ -84,6 +105,7 @@ export default function CustomersPage() {
         summary={rows ? `Showing ${rows.length} customers` : undefined}
       />
       <CreateCustomerDialog open={creating} onOpenChange={setCreating} onCreated={() => void list.refetch()} />
+      {canConvert ? <StandardiseCustomerIdsDialog open={converting} onOpenChange={setConverting} returnFocusRef={convertButtonRef} /> : null}
     </>
   );
 }
@@ -140,7 +162,7 @@ function CreateCustomerDialog({ open, onOpenChange, onCreated }: { open: boolean
       {result ? (
         <div className="flex flex-col gap-4">
           <Callout tone="success" title="Invitation sent">
-            {result.customerRef ? `Customer reference ${result.customerRef}.` : null}
+            {result.customerRef ? <>Customer ID <span className="font-mono [overflow-wrap:anywhere]">{result.customerRef}</span>.</> : null}
           </Callout>
           <PreviewLinkNotice path={result.previewLink} what="activation" />
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
@@ -155,8 +177,8 @@ function CreateCustomerDialog({ open, onOpenChange, onCreated }: { open: boolean
             <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" inputMode="email" maxLength={254} />
           </Field>
           <NameFields value={names} onChange={setNames} errors={nameErrors} subject="their" />
-          <Field label="Customer reference" hint="Optional. Leave blank to generate one (format RPCUS- followed by 9 letters or digits). Letters, digits and single hyphens." error={errors.customerRef}>
-            <Input value={reference} onChange={(e) => setReference(e.target.value.toUpperCase())} autoComplete="off" maxLength={32} />
+          <Field label="Customer ID" hint={NEW_CUSTOMER_ID_HINT} error={errors.customerRef}>
+            <Input value={reference} onChange={(e) => setReference(e.target.value.toUpperCase())} autoComplete="off" maxLength={32} spellCheck={false} className="font-mono" />
           </Field>
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button variant="secondary" onClick={() => { reset(); onOpenChange(false); }}>Cancel</Button>

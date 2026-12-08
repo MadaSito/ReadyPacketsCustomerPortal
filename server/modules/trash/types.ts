@@ -19,7 +19,7 @@ export interface TrashRow {
   label: string;
   /** Exact order number (`RP-...`) or customer ID (`RPCUS-...`) typed for single-item purge confirmation. */
   reference: string;
-  /** Orders: owner's customer ID (`RPCUS-...`); customers: null. */
+  /** Orders: owner's customer ID (`RPCUS-...`), or `"Deleted account"` if the owner was purged; customers: null. */
   ownerCustomerId: string | null;
   movedBy: TrashPerson | null;
   movedAt: Date;
@@ -35,7 +35,7 @@ export interface TrashRow {
   failedRunId: string | null;
   /** Specific failing target public ID inside a single-order or cascade run when `state === "failed"`. */
   failedTargetPublicId: string | null;
-  /** Non-personal `RP-...` / `RPCUS-...` reference of the failing target when `state === "failed"`. */
+  /** Order number (`RP-...`) of the failing order target when `state === "failed"`, or opaque customer public ULID for a failing customer target. */
   failedTargetReference: string | null;
   canRestore: boolean;
   restoreBlockedReason: string | null;
