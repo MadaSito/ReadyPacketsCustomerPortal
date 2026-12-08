@@ -82,6 +82,7 @@ beforeAll(async () => {
     getUserByPublicId: identity.getUserByPublicId,
     users: identity.users,
     customerRefForOrder: identity.customerRefForOrder,
+    portableCustomerRefInTx: identity.portableCustomerRefInTx, // trashed / tombstone imports
   } as unknown as Services["identity"];
   h.services.files = new FakeFiles() as unknown as Services["files"];
   h.services.engagement = new FakeEngagement() as unknown as Services["engagement"];
@@ -228,5 +229,67 @@ describe("Increment 16 anchor on reassignment", () => {
     view = await mod.assertCanReadOrder(admin.principal, order.publicId);
     await mod.orders.reassign(admin.principal, { orderId: order.publicId, targetCustomerPublicId: blank.publicId, expectedVersion: view.version, operationId: idemKey(), reasonCode: "MOVE" });
     expect(await anchorOf(order.publicId)).toMatchObject({ ownerUserId: blank.id, anchor: 0 });
+  });
+});
+
+describe("Increment 16 anchor of portable imports", () => {
+  let seq = 0;
+  const importInput = (ownerId: number, extra: Record<string, unknown> = {}) => {
+    seq += 1;
+    return {
+      importId: "imp_anchor",
+      sourceInstallationId: "src-anchor",
+      sourceOrderPublicId: `SRC-ANCHOR-${seq}`,
+      targetOwnerUserId: ownerId,
+      projectName: "Ice Queen",
+      statusKey: "in_progress",
+      totalMinor: 1000,
+      currency: "USD",
+      createdAt: new Date("2024-01-02T03:04:05.000Z"),
+      lineItems: [{ sourcePublicId: `SRC-LI-${seq}`, productPublicId: null, productVersion: null, name: "Old item", description: "", features: [], unitPriceMinor: 1000, currency: "USD", quantity: 1, lineTotalMinor: 1000 }],
+      ...extra,
+    };
+  };
+  const importOrder = (input: ReturnType<typeof importInput>) => t.db.transaction((tx) => mod.importOrder(input as Parameters<OrdersModule["importOrder"]>[0], tx));
+
+  it("a live import stores the owner's CURRENT anchor (not the old createdAt), and its number and folder agree", async () => {
+    const zeus = await customer();
+    await changeRef(zeus.id, null, "RPCUS-ZEUSGRE-IMPFIRST", T0);
+    const latest = await changeRef(zeus.id, "RPCUS-ZEUSGRE-IMPFIRST", "RPCUS-ZEUSGRE-IMPNOWNO", T0);
+    const imported = await importOrder(importInput(zeus.id));
+    expect(imported.reference).toBe("RP-OWNO-ZEUGRE-ICEQUE-001"); // generated stem from the same (current) read
+    expect((await anchorOf(imported.publicId)).anchor).toBe(latest);
+    expect(await folderRef(imported.publicId)).toBe("RPCUS-ZEUSGRE-IMPNOWNO");
+  });
+
+  it("an import child reusing the root's stem copies the root's anchor; an unreproducible NULL root refuses with nothing written", async () => {
+    const zeus = await customer();
+    const rootAnchor = await changeRef(zeus.id, null, "RPCUS-ZEUSGRE-IMPROOTR", T0);
+    const root = await importOrder(importInput(zeus.id));
+    await changeRef(zeus.id, "RPCUS-ZEUSGRE-IMPROOTR", "RPCUS-ZEUSGRE-IMPLATER", T0);
+    const child = await importOrder(importInput(zeus.id, { groupRootOrderId: root.id }));
+    expect((await anchorOf(child.publicId)).anchor).toBe(rootAnchor);
+    expect((await anchorOf(child.publicId)).stem).toBe((await anchorOf(root.publicId)).stem);
+    expect(await folderRef(child.publicId)).toBe("RPCUS-ZEUSGRE-IMPROOTR");
+
+    // A pre-release root (NULL) dated before skewed history whose legacy answer no row set: refused, nothing written.
+    const lost = await customer();
+    const lostRoot = await importOrder(importInput(lost.id));
+    await t.db.update(orders).set({ ownerRefHistoryId: null }).where(eq(orders.id, lostRoot.id));
+    await changeRef(lost.id, null, "RPCUS-ZEUSGRE-IMPLOSTA", new Date(T0.getTime() - 60_000));
+    await changeRef(lost.id, "RPCUS-ZEUSGRE-IMPGONEG", "RPCUS-ZEUSGRE-IMPLOSTB", new Date(T0.getTime() - 3_600_000));
+    const count = async () => (await t.db.select({ id: orders.id }).from(orders).where(eq(orders.ownerUserId, lost.id))).length;
+    const before = await count();
+    await expectError(importOrder(importInput(lost.id, { groupRootOrderId: lostRoot.id })), "VALIDATION:IMPORT_GROUP_ROOT_INVALID");
+    expect(await count()).toBe(before);
+  });
+
+  it("a trashed or tombstone import keeps NULL (pre-release rule by its createdAt)", async () => {
+    const zeus = await customer();
+    await changeRef(zeus.id, null, "RPCUS-ZEUSGRE-IMPTRASH", T0);
+    const trashed = await importOrder(importInput(zeus.id, { trash: { trashedAt: T0, batchId: null, reason: "Synthetic", purgedAt: null } }));
+    expect((await anchorOf(trashed.publicId)).anchor).toBeNull();
+    const tombstone = await importOrder(importInput(zeus.id, { lineItems: [], totalMinor: 0, trash: { trashedAt: T0, batchId: null, reason: null, purgedAt: T0 } }));
+    expect((await anchorOf(tombstone.publicId)).anchor).toBeNull();
   });
 });
