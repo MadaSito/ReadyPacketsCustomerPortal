@@ -243,8 +243,8 @@ export function isCustomerRefErasureToken(value: string | null | undefined): boo
 
 /**
  * Purge step (call inside the purge transaction, before or with the tombstone): replaces this user's customer IDs in
- * customer_ref_reservations (also marked retired), customer_ref_history (previous and new) and users.customer_ref
- * with erasure tokens. Idempotent (tokens are left as they are). Returns counts only; never logs values.
+ * customer_ref_reservations (also marked retired) and customer_ref_history (previous and new) with erasure tokens, and
+ * sets users.customer_ref to NULL. Idempotent (tokens are left as they are). Returns counts only; never logs values.
  */
 export async function eraseCustomerRefsInTx(crypto: FieldCrypto, tx: Tx, userId: number, now: Date): Promise<{ reservations: number; history: number; current: number }> {
   const tokenOf = (value: string | null) => (value === null || isCustomerRefErasureToken(value) ? value : customerRefErasureToken(crypto, value));
@@ -267,10 +267,20 @@ export async function eraseCustomerRefsInTx(crypto: FieldCrypto, tx: Tx, userId:
     await tx.update(customerRefHistory).set({ previousReference, newReference }).where(eq(customerRefHistory.id, row.id));
     history += 1;
   }
+  // users.customer_ref becomes NULL (readers show "Deleted account" / "No customer ID"); the token lives on in the
+  // reservation table, inserted here if the current ID somehow had no reservation row (old seeds), so it is never reissued.
   const [user] = await tx.select({ customerRef: users.customerRef }).from(users).where(eq(users.id, userId)).for("update");
   let current = 0;
-  if (user?.customerRef && !isCustomerRefErasureToken(user.customerRef)) {
-    await tx.update(users).set({ customerRef: tokenOf(user.customerRef) }).where(eq(users.id, userId));
+  if (user?.customerRef) {
+    if (!isCustomerRefErasureToken(user.customerRef)) {
+      const token = tokenOf(user.customerRef)!;
+      const [held] = await tx.select({ id: customerRefReservations.id }).from(customerRefReservations).where(eq(customerRefReservations.reference, token)).limit(1).for("update");
+      if (!held) {
+        await tx.insert(customerRefReservations).values({ reference: token, userId, retiredAt: now });
+        reservations += 1;
+      }
+    }
+    await tx.update(users).set({ customerRef: null }).where(eq(users.id, userId));
     current = 1;
   }
   return { reservations, history, current };

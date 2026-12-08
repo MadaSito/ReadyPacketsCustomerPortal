@@ -902,7 +902,8 @@ describe("identity module (MySQL)", () => {
       // No plaintext ID remains for that user.
       const reservations = await db.db.select().from(customerRefReservations).where(eq(customerRefReservations.userId, u.id));
       const history = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
-      const stored = JSON.stringify({ reservations, history, current: (await userRow(u.id)).customerRef });
+      expect((await userRow(u.id)).customerRef).toBeNull();
+      const stored = JSON.stringify({ reservations, history });
       expect(stored).not.toContain(first);
       expect(stored).not.toContain(second);
       expect(reservations.every((r) => r.retiredAt !== null && r.reference.startsWith("erased:"))).toBe(true);
@@ -917,6 +918,15 @@ describe("identity module (MySQL)", () => {
       expect(await identity.admin.isCustomerRefOwnedBy(u.id, second)).toBe(true);
       expect(await identity.admin.isCustomerRefOwnedBy(other.id, second)).toBe(false);
       expect(JSON.stringify(h.audit.events)).not.toContain("erased:");
+
+      // Purged, never changed ID, and (old seed) no reservation row: a retired token row is added; customerRefAt answers it.
+      const plain = await makeUser();
+      const plainRef = (await userRow(plain.id)).customerRef!;
+      await db.db.delete(customerRefReservations).where(eq(customerRefReservations.userId, plain.id));
+      expect(await db.db.transaction((tx) => identity.eraseCustomerRefsInTx(tx, plain.id))).toEqual({ reservations: 1, history: 0, current: 1 });
+      await db.db.update(users).set({ purgedAt: h.clock.now() }).where(eq(users.id, plain.id));
+      expect(await identity.isCustomerRefAvailable(plainRef)).toBe(false);
+      expect(await identity.admin.customerRefAt(plain.id, h.clock.now())).toBe(customerRefErasureToken(h.deps.crypto, plainRef));
 
       // Rotate the blind-index key and then remove the old one: the erased ID is still refused (token is lifetime-stable).
       const { createFieldCrypto } = await import("../../security/fieldCrypto.js");

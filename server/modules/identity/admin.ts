@@ -491,7 +491,17 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         .orderBy(asc(customerRefHistory.changedAt), asc(customerRefHistory.id))
         .limit(1);
       if (after) return after.ref;
-      const [row] = await db.select({ ref: users.customerRef }).from(users).where(eq(users.id, userId)).limit(1);
+      const [row] = await db.select({ ref: users.customerRef, purgedAt: users.purgedAt }).from(users).where(eq(users.id, userId)).limit(1);
+      if (row && row.ref === null && row.purgedAt !== null) {
+        // Purged and never changed ID: answer the erasure token ("customer deleted"), never a fallback identifier.
+        const [erased] = await db
+          .select({ ref: customerRefReservations.reference })
+          .from(customerRefReservations)
+          .where(and(eq(customerRefReservations.userId, userId), like(customerRefReservations.reference, "erased:%")))
+          .orderBy(desc(customerRefReservations.id))
+          .limit(1);
+        return erased?.ref ?? null;
+      }
       return row?.ref ?? null;
     },
     /**
