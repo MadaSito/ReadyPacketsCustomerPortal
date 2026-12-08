@@ -6,7 +6,7 @@ import type * as trpcModule from "@/lib/trpc";
 import { pageA11y } from "@/test/a11y";
 import { Button } from "@/ui";
 import { fakeAuthApi, renderUi } from "@/ui/testing";
-import { bulkConfirmation, countLabel, dueText, resultSentence, retentionConfirmation, retentionError, retentionNeedsConfirmation, trashErrorMessage } from "./model";
+import { KEPT, bulkConfirmation, countLabel, dueText, resultSentence, retentionConfirmation, retentionError, retentionNeedsConfirmation, trashErrorMessage } from "./model";
 import { lastRunText } from "./RetentionPanel";
 import { MoveToTrashDialog } from "./TrashDialogs";
 import TrashCentrePage, { toListInput } from "./TrashCentrePage";
@@ -99,6 +99,11 @@ const firstButton = (name: RegExp) => screen.getAllByRole("button", { name })[0]
 const lastCall = (path: string) => [...calls].reverse().find((c) => c.path === path)?.input as Record<string, unknown> | undefined;
 
 describe("trash model", () => {
+  it("does not say the customer ID is kept after permanent deletion (increment 16)", () => {
+    expect(KEPT).toContain("The order number (never reused); the customer ID is removed from the account and never reused");
+    expect(KEPT.some((line) => /order number and customer ID/i.test(line))).toBe(false);
+  });
+
   it("words a single count correctly, including irregular plurals", () => {
     expect(countLabel("retainedMailCopies", 1)).toBe("1 retained mail copy");
     expect(countLabel("retainedMailCopies", 2)).toBe("2 retained mail copies");
