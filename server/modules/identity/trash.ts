@@ -234,7 +234,9 @@ export function createIdentityTrash(i: { deps: ModuleDeps; sessions: SessionServ
      * unique non-routable placeholder with a NEW blind index (the old address may register again, as a NEW user
      * id that inherits nothing), names → "Deleted account", `users.customer_ref` → NULL while every reserved and
      * historical customer ID is replaced with a keyed erasure token (never reissued), password and every credential
-     * gone, status `deactivated`, free text cleared, `purged_at` set. Idempotent.
+     * gone, status `deactivated`, free text cleared, `purged_at` set. `users` carries no `purge_run_id` column
+     * (`_input.runId` is accepted for port symmetry; the trash coordinator fences Phase 3 via `trash_purge_runs FOR UPDATE`
+     * `(status, fencing_token, lease_owner)` + locked `trash_purge_run_targets.batch_id` + `users.trash_batch_id`). Idempotent.
      */
     async tombstoneCustomerInTx(tx: Tx, userId: number, _input: { runId: string; actor?: TrashActor }): Promise<{ publicId: string; changed: boolean; erased: Record<string, number> }> {
       const row = await lockCustomer(tx, userId);

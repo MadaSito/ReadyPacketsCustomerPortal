@@ -2172,7 +2172,7 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
     // 1. Create synthetic customer John Smithsonville -> generated ID `RPCUS-JOHSMIT-<RAND8>`.
     const created = await identity.admin.createCustomer(e2eAdmin, {
       email: "john.smithsonville@synthetic.invalid",
-      nameParts: { firstName: "John", lastName: "Smithsonville" },
+      nameParts: { firstName: "John", lastName: "Smithsonville", preferredName: null },
     });
     const createdPub = created.customerId;
     const initialRef = created.customerRef!;
@@ -2315,21 +2315,21 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
     await expect(
       identity.admin.createCustomer(e2eAdmin, {
         email: "other1@synthetic.invalid",
-        nameParts: { firstName: "Ice", lastName: "Queen" },
+        nameParts: { firstName: "Ice", lastName: "Queen", preferredName: null },
         customerRef: initialRef,
       }),
     ).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
     await expect(
       identity.admin.createCustomer(e2eAdmin, {
         email: "other2@synthetic.invalid",
-        nameParts: { firstName: "Ice", lastName: "Queen" },
+        nameParts: { firstName: "Ice", lastName: "Queen", preferredName: null },
         customerRef: renamedRef,
       }),
     ).rejects.toMatchObject({ reasonCode: "REFERENCE_IN_USE" });
 
     const otherLive = await identity.admin.createCustomer(e2eAdmin, {
       email: "other.live@synthetic.invalid",
-      nameParts: { firstName: "Ice", lastName: "Queen" },
+      nameParts: { firstName: "Ice", lastName: "Queen", preferredName: null },
     });
     const [otherLiveRow] = await e2eDb.db.select().from(users).where(eq(users.publicId, otherLive.customerId));
     await expect(
@@ -2452,7 +2452,7 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
     // still verifies typed visible customer ID on retry, and erases all refs on completion.
     const custA = await h.services.identity.admin.createCustomer(adminStepUpPrincipal, {
       email: "resume.a@synthetic.invalid",
-      nameParts: { firstName: "John", lastName: "Smithsonville" },
+      nameParts: { firstName: "John", lastName: "Smithsonville", preferredName: null },
     });
     const custAPub = custA.customerId;
     const custARef = custA.customerRef!;
@@ -2506,11 +2506,12 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
     expect(resumedA.runIds[0]).toBe(rowA?.failedRunId);
 
     // Part B: Pre-Increment-16 unfinished customer purge run whose `target_reference` still held a legacy plaintext ID
-    // remains compatible on resume and scrubs `target_reference` to `entity_public_id` upon completion!
+    // AND whose `trash_idempotency_keys` row still held an unkeyed SHA-256 fingerprint remains compatible on SAME-KEY
+    // resume, upgrades the idempotency row to the keyed HMAC, and scrubs `target_reference` to `entity_public_id`!
     failParticipant = true;
     const custB = await h.services.identity.admin.createCustomer(adminStepUpPrincipal, {
       email: "resume.b@synthetic.invalid",
-      nameParts: { firstName: "Zeus", lastName: "Greene" },
+      nameParts: { firstName: "Zeus", lastName: "Greene", preferredName: null },
     });
     const custBPub = custB.customerId;
     const custBRef = custB.customerRef!;
@@ -2520,45 +2521,274 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
       publicId: custBPub,
       idempotencyKey: "idem-inc16-res-move-b",
     });
+    const samePurgeKey = "idem-inc16-res-purge-b-same-key";
     await expect(
       resumableCustTrash.purge(adminStepUpPrincipal, {
         items: [{ kind: "customer", publicId: custBPub, batchId: movedB.batchId }],
         confirmation: custBRef,
-        idempotencyKey: "idem-inc16-res-purge-b1",
+        idempotencyKey: samePurgeKey,
       }),
     ).rejects.toMatchObject({ reasonCode: "CUST_STEP_TEMP_DOWN" });
 
-    // Simulate a pre-upgrade checkpoint row that stored a legacy customer ID in `target_reference`.
+    // Rewrite BOTH `target_reference` and the durable `trash_idempotency_keys` row to exact pre-Increment-16 format.
     const legacyCheckpointRef = "RPCUS-OLD0001";
     await t.db
       .update(trashPurgeRunTargets)
       .set({ targetReference: legacyCheckpointRef })
       .where(eq(trashPurgeRunTargets.entityPublicId, custBPub));
 
+    const purgeFpPayload = `trash.fp:purge:${JSON.stringify({
+      items: [{ kind: "customer", publicId: custBPub, batchId: movedB.batchId }],
+      confirmation: custBRef,
+    })}`;
+    const legacyPurgeSha = createHash("sha256").update(purgeFpPayload).digest("hex");
+    const expectedKeyedPurgeFp = h.deps.crypto.pseudonym(purgeFpPayload, "trash.idempotency.fingerprint");
+    const purgeKeyHash = createHash("sha256")
+      .update(`trash.idem:trash.purge:purge:${samePurgeKey}`)
+      .digest("hex");
+    const [idemPurgeBefore] = await t.db
+      .select()
+      .from(trashIdempotencyKeys)
+      .where(eq(trashIdempotencyKeys.keyHash, purgeKeyHash));
+    expect(idemPurgeBefore).toBeDefined();
+    const idemPurgeEnvBefore = JSON.parse(idemPurgeBefore!.responseJson) as Record<string, unknown>;
+    await t.db
+      .update(trashIdempotencyKeys)
+      .set({
+        fingerprintHash: legacyPurgeSha,
+        responseJson: JSON.stringify({ ...idemPurgeEnvBefore, fingerprintHash: legacyPurgeSha }),
+      })
+      .where(eq(trashIdempotencyKeys.id, idemPurgeBefore!.id));
+
     // Even before completion, `trash.list` masks customer `failedTargetReference` to the ULID!
     const listPreUpgrade = await resumableCustTrash.list(adminPrincipal, { kind: "customer" });
     const rowB = listPreUpgrade.items.find((r) => r.publicId === custBPub);
     expect(rowB?.failedTargetReference).toBe(custBPub);
 
-    // Resuming with the current visible customer ID succeeds and overwrites `target_reference` with `custBPub`!
+    // Different payload with the SAME pre-upgrade idempotency key MUST still fail `IDEMPOTENCY_KEY_REUSED`!
+    await expect(
+      resumableCustTrash.purge(adminStepUpPrincipal, {
+        items: [{ kind: "customer", publicId: custBPub, batchId: movedB.batchId }],
+        confirmation: custARef,
+        idempotencyKey: samePurgeKey,
+      }),
+    ).rejects.toMatchObject({ reasonCode: "IDEMPOTENCY_KEY_REUSED" });
+
+    // Resuming with the SAME `idempotencyKey` and identical payload succeeds, resumes `rowB.failedRunId`,
+    // upgrades `trash_idempotency_keys` to the keyed HMAC, and overwrites `target_reference` with `custBPub`!
     failParticipant = false;
     const resumedB = await resumableCustTrash.purge(adminStepUpPrincipal, {
       items: [{ kind: "customer", publicId: custBPub, batchId: movedB.batchId }],
       confirmation: custBRef,
-      idempotencyKey: "idem-inc16-res-purge-b2",
+      idempotencyKey: samePurgeKey,
     });
     expect(resumedB.results).toMatchObject([{ kind: "customer", publicId: custBPub, ok: true }]);
+    expect(resumedB.runIds[0]).toBe(rowB?.failedRunId);
 
-    const [allUsers, allRes, allHist, allTargets] = await Promise.all([
+    const [idemPurgeAfter] = await t.db
+      .select()
+      .from(trashIdempotencyKeys)
+      .where(eq(trashIdempotencyKeys.id, idemPurgeBefore!.id));
+    expect(idemPurgeAfter?.fingerprintHash).toBe(expectedKeyedPurgeFp);
+    expect(JSON.parse(idemPurgeAfter!.responseJson)).toMatchObject({
+      status: "completed",
+      fingerprintHash: expectedKeyedPurgeFp,
+    });
+
+    const [allUsers, allRes, allHist, allTargets, allIdem] = await Promise.all([
       t.db.select().from(users),
       t.db.select().from(customerRefReservations),
       t.db.select().from(customerRefHistory),
       t.db.select().from(trashPurgeRunTargets),
+      t.db.select().from(trashIdempotencyKeys),
     ]);
-    const serialized = JSON.stringify({ allUsers, allRes, allHist, allTargets });
+    const serialized = JSON.stringify({ allUsers, allRes, allHist, allTargets, allIdem });
     expect(serialized).not.toContain(custARef);
     expect(serialized).not.toContain(custBRef);
     expect(serialized).not.toContain(legacyCheckpointRef);
+    expect(serialized).not.toContain(legacyPurgeSha);
+  });
+
+  it("replays and upgrades pre-upgrade unkeyed SHA-256 idempotency rows on same-key partial restore and unexpired completed requests while preserving batch & payload guards", async () => {
+    const owner = await seedCustomer({ id: 20, status: "active" });
+    const ord1 = await seedOrder({ id: 201, ownerUserId: owner.id, reference: "RP-2026-LEG001" });
+    const ord2 = await seedOrder({ id: 202, ownerUserId: owner.id, reference: "RP-2026-LEG002" });
+    const ord3 = await seedOrder({ id: 203, ownerUserId: owner.id, reference: "RP-2026-LEG003" });
+
+    const m1 = await trash.moveToTrash(adminPrincipal, {
+      kind: "order",
+      publicId: ord1.publicId,
+      idempotencyKey: "idem-leg-m1",
+    });
+    const m2 = await trash.moveToTrash(adminPrincipal, {
+      kind: "order",
+      publicId: ord2.publicId,
+      idempotencyKey: "idem-leg-m2",
+    });
+
+    // --- Scenario 1: Partial bulk restore with pre-upgrade unkeyed SHA-256 fingerprint & SAME idempotencyKey ---
+    // Restore `ord1` first (simulating a worker that committed item 1's restore + checkpoint before crashing pre-upgrade).
+    await trash.restore(adminPrincipal, {
+      items: [{ kind: "order", publicId: ord1.publicId, batchId: m1.batchId }],
+      idempotencyKey: "idem-leg-seed-ord1-restore",
+    });
+
+    const partialRestoreKey = "idem-preupgrade-partial-restore";
+    const restoreItems = [
+      { kind: "order" as const, publicId: ord1.publicId, batchId: m1.batchId },
+      { kind: "order" as const, publicId: ord2.publicId, batchId: m2.batchId },
+    ];
+    const restoreFpPayload = `trash.fp:restore:${JSON.stringify(restoreItems)}`;
+    const legacyRestoreSha = createHash("sha256").update(restoreFpPayload).digest("hex");
+    const expectedKeyedRestoreFp = h.deps.crypto.pseudonym(restoreFpPayload, "trash.idempotency.fingerprint");
+    const restoreKeyHash = createHash("sha256")
+      .update(`trash.idem:trash.manage:restore:${partialRestoreKey}`)
+      .digest("hex");
+    const now = h.clock.now();
+    const expiredMs = now.getTime() - 60_000;
+    const [partialIns] = await t.db.insert(trashIdempotencyKeys).values({
+      actorUserId: adminPrincipal.userId,
+      action: "trash.manage:restore",
+      keyHash: restoreKeyHash,
+      status: "claimed",
+      claimedRunPublicId: null,
+      fingerprintHash: legacyRestoreSha,
+      responseJson: JSON.stringify({
+        status: "in_progress",
+        fingerprintHash: legacyRestoreSha,
+        batchBindings: {
+          [`order:${ord1.publicId}`]: m1.batchId,
+          [`order:${ord2.publicId}`]: m2.batchId,
+        },
+        attemptOwner: "crashed-preupgrade-worker",
+        leaseExpiresAtMs: expiredMs,
+        restoredItems: {
+          [`order:${ord1.publicId}`]: {
+            kind: "order",
+            publicId: ord1.publicId,
+            batchId: m1.batchId,
+            ok: true,
+          },
+        },
+      }),
+      createdAt: new Date(expiredMs - 10_000),
+      updatedAt: new Date(expiredMs - 10_000),
+    });
+
+    // Different payload on SAME key still fails `IDEMPOTENCY_KEY_REUSED` and does not upgrade the row.
+    await expect(
+      trash.restore(adminPrincipal, {
+        items: [{ kind: "order", publicId: ord2.publicId, batchId: m2.batchId }],
+        idempotencyKey: partialRestoreKey,
+      }),
+    ).rejects.toMatchObject({ reasonCode: "IDEMPOTENCY_KEY_REUSED" });
+
+    // Identical retry on SAME key resumes from `restoredItems` (ord1 already live, ord2 restored now) and upgrades fingerprint!
+    const resumedRestore = await trash.restore(adminPrincipal, {
+      items: restoreItems,
+      idempotencyKey: partialRestoreKey,
+    });
+    expect(resumedRestore.restored).toBe(2);
+    expect(resumedRestore.results).toEqual([
+      { kind: "order", publicId: ord1.publicId, batchId: m1.batchId, ok: true },
+      { kind: "order", publicId: ord2.publicId, batchId: m2.batchId, ok: true },
+    ]);
+
+    const [partialAfter] = await t.db
+      .select()
+      .from(trashIdempotencyKeys)
+      .where(eq(trashIdempotencyKeys.id, Number(partialIns.insertId)));
+    expect(partialAfter?.fingerprintHash).toBe(expectedKeyedRestoreFp);
+    expect(JSON.parse(partialAfter!.responseJson)).toMatchObject({
+      status: "completed",
+      fingerprintHash: expectedKeyedRestoreFp,
+    });
+
+    // --- Scenario 2: Unexpired completed request with pre-upgrade unkeyed SHA-256 fingerprint & SAME idempotencyKey ---
+    const completedMoveKey = "idem-preupgrade-completed-move";
+    const firstMove3 = await trash.moveToTrash(adminPrincipal, {
+      kind: "order",
+      publicId: ord3.publicId,
+      reason: "Archive request",
+      idempotencyKey: completedMoveKey,
+    });
+    const moveFpPayload = `trash.fp:move:${JSON.stringify({
+      kind: "order",
+      publicId: ord3.publicId,
+      reason: "Archive request",
+    })}`;
+    const legacyCompletedSha = createHash("sha256").update(moveFpPayload).digest("hex");
+    const expectedKeyedMoveFp = h.deps.crypto.pseudonym(moveFpPayload, "trash.idempotency.fingerprint");
+    const moveKeyHash = createHash("sha256")
+      .update(`trash.idem:trash.manage:move_to_trash:${completedMoveKey}`)
+      .digest("hex");
+    const [compBefore] = await t.db
+      .select()
+      .from(trashIdempotencyKeys)
+      .where(eq(trashIdempotencyKeys.keyHash, moveKeyHash));
+    const compEnvBefore = JSON.parse(compBefore!.responseJson) as Record<string, unknown>;
+    await t.db
+      .update(trashIdempotencyKeys)
+      .set({
+        fingerprintHash: legacyCompletedSha,
+        responseJson: JSON.stringify({ ...compEnvBefore, fingerprintHash: legacyCompletedSha }),
+      })
+      .where(eq(trashIdempotencyKeys.id, compBefore!.id));
+
+    // Different payload with SAME key -> `IDEMPOTENCY_KEY_REUSED`.
+    await expect(
+      trash.moveToTrash(adminPrincipal, {
+        kind: "order",
+        publicId: ord3.publicId,
+        reason: "Different reason",
+        idempotencyKey: completedMoveKey,
+      }),
+    ).rejects.toMatchObject({ reasonCode: "IDEMPOTENCY_KEY_REUSED" });
+
+    // Identical replay with SAME key -> returns stored result (`firstMove3`) and atomically upgrades row to keyed HMAC!
+    const replayedMove3 = await trash.moveToTrash(adminPrincipal, {
+      kind: "order",
+      publicId: ord3.publicId,
+      reason: "Archive request",
+      idempotencyKey: completedMoveKey,
+    });
+    expect(replayedMove3).toEqual(firstMove3);
+
+    const [compAfter] = await t.db
+      .select()
+      .from(trashIdempotencyKeys)
+      .where(eq(trashIdempotencyKeys.id, compBefore!.id));
+    expect(compAfter?.fingerprintHash).toBe(expectedKeyedMoveFp);
+    expect(JSON.parse(compAfter!.responseJson)).toMatchObject({
+      status: "completed",
+      fingerprintHash: expectedKeyedMoveFp,
+    });
+
+    // Batch-generation guard (`verifyBatchGenerations`) still holds even if row carried a legacy fingerprint:
+    await t.db
+      .update(trashIdempotencyKeys)
+      .set({
+        fingerprintHash: legacyCompletedSha,
+        responseJson: JSON.stringify({ ...compEnvBefore, fingerprintHash: legacyCompletedSha }),
+      })
+      .where(eq(trashIdempotencyKeys.id, compBefore!.id));
+    await trash.restore(adminPrincipal, {
+      items: [{ kind: "order", publicId: ord3.publicId, batchId: firstMove3.batchId }],
+      idempotencyKey: "idem-leg-restore-ord3",
+    });
+    await trash.moveToTrash(adminPrincipal, {
+      kind: "order",
+      publicId: ord3.publicId,
+      reason: "Second trash batch",
+      idempotencyKey: "idem-leg-move-ord3-b2",
+    });
+    await expect(
+      trash.moveToTrash(adminPrincipal, {
+        kind: "order",
+        publicId: ord3.publicId,
+        reason: "Archive request",
+        idempotencyKey: completedMoveKey,
+      }),
+    ).rejects.toMatchObject({ reasonCode: "IDEMPOTENCY_KEY_REUSED" });
   });
 });
-

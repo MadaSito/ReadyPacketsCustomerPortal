@@ -346,7 +346,7 @@ describe("identity trash (MySQL)", () => {
       const { principal: adminPrincipal } = await session(admin.email, { stepUp: true });
       const created = await identity.admin.createCustomer(adminPrincipal, {
         email: `inc16-${Date.now()}@example.test`,
-        nameParts: { firstName: "John", lastName: "Smithsonville" },
+        nameParts: { firstName: "John", lastName: "Smithsonville", preferredName: null },
       });
       const u = (await db.db.select().from(users).where(eq(users.publicId, created.customerId)).limit(1))[0]!;
       const initialRef = created.customerRef!;
@@ -436,7 +436,7 @@ describe("identity trash (MySQL)", () => {
           await reason(
             identity.admin.createCustomer(adminPrincipal, {
               email: `reuse-${Date.now()}@example.test`,
-              nameParts: { firstName: "Ice", lastName: "Queen" },
+              nameParts: { firstName: "Ice", lastName: "Queen", preferredName: null },
               customerRef: initialRef,
             }),
           )
@@ -447,7 +447,7 @@ describe("identity trash (MySQL)", () => {
           await reason(
             identity.admin.createCustomer(adminPrincipal, {
               email: `reuse2-${Date.now()}@example.test`,
-              nameParts: { firstName: "Ice", lastName: "Queen" },
+              nameParts: { firstName: "Ice", lastName: "Queen", preferredName: null },
               customerRef: renamedRef,
             }),
           )
