@@ -9,7 +9,7 @@
 #      terminal from baseline f251a10, where each typed confirmation is first answered wrongly.
 #   4. Verify release symlinks (previous -> baseline, current -> HEAD), verified pre-upgrade backup archive,
 #      post-upgrade admin sign-in + MFA, Maintenance mode clear, pre-upgrade order + customer preservation,
-#      migrations 0003 through 0007 exactly once each, and existing integration endpoints.
+#      migrations 0003 through 0007 and 0014 exactly once each (plus the nullable orders.owner_ref_history_id column), and existing integration endpoints.
 #   5. Run the full scripts/ci/native-install-smoke.sh suite against the upgraded installation.
 set -euo pipefail
 set +x
@@ -324,7 +324,9 @@ expect 'verified pre_upgrade backup count' "$pre_upgrade_backups" 1
 
 step 'verifying each candidate migration after the baseline was applied exactly once'
 assert_release_migrations "$repo_dir/migrations" query_release_journal \
-    0003_increment_04 0004_increment_04_part_b 0005_increment_05 0006_increment_06 0007_increment_07
+    0003_increment_04 0004_increment_04_part_b 0005_increment_05 0006_increment_06 0007_increment_07 \
+    0014_increment_16
+expect 'increment 16 orders.owner_ref_history_id column' "$(query_release_journal "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='readypackets' AND TABLE_NAME='orders' AND COLUMN_NAME='owner_ref_history_id' AND IS_NULLABLE='YES'")" 1
 expect 'existing order workflow pins' "$(query_release_journal "$order_pins_sql")" "$order_pins_before"
 
 step 'verifying post-upgrade sign-in, MFA, Maintenance clear, pre-upgrade order survival and existing integration routes'
