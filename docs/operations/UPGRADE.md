@@ -196,18 +196,19 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
-## Increment 16: no migration
+## Increment 16 and migration `0014`
 
-<!-- DRAFT by platform_engineer. No migration per the lead's contract (customer ID columns hold 32 characters; the existing check accepts the new shape). PENDING-OWNER: identity_engineer to confirm on the final commit. -->
+<!-- DRAFT by platform_engineer. Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->
 
-Increment 16 builds new customer IDs from the customer's name. It has **no database migration**: the customer ID columns already hold 32 characters, and the new 22-character IDs fit the existing check. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
+Increment 16 builds new customer IDs from the customer's name. It has **one database migration**, `0014_increment_16` (at `d3c587f`), with one additive statement: `ALTER TABLE orders ADD owner_ref_history_id bigint unsigned`. The column is nullable, with no backfill, no index and no foreign key. It records which customer ID applies to each order and holds no ID text. The customer ID columns already hold 32 characters, so the new 22-character IDs need no change there. After the upgrade, 15 migrations are recorded as applied (`0000` to `0014`).
 
-- **No manual step.** Upgrade as for increment 15: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. There is nothing to configure.
+- **No manual step.** Upgrade as for increment 15: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates. `deploy/upgrade.sh` applies the migration as usual. Never run the SQL by hand. There is nothing to configure.
+- **Existing orders are not rewritten.** Their new column stays empty, which means "use the date rule": the customer ID the customer had when the order was created. Orders created after the upgrade record the customer ID in use at that moment.
 - **What changes on upgrade.** Customers created after the upgrade get IDs such as `RPCUS-JOHSMIT-F8DU0JR2`. Existing customers keep their IDs; nothing is renumbered. Their order numbers and their SharePoint or OneDrive folders stay as they are.
 - **Nothing is converted at upgrade.** Existing customers are converted only when an administrator chooses to, either one customer at a time or all at once from the console; see [Customers](../guides/ADMIN_GUIDE.md#customers). Order numbers already issued keep their old customer part.
 - **Don't run old and new server processes side by side.** Increment 16 changes how a permanent-deletion retry is checked (`ef2f85e`). A retry started before the upgrade is still accepted after it, but only against the run already in progress, and its record is upgraded to the new form. The drain step of `deploy/upgrade.sh` already covers this: typing `DRAINED` stops `readypackets-portal.service` and `readypackets-worker.service` before the new release starts. Don't start an old process again after the upgrade.
 - **After the upgrade:** run the `CID` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#customer-ids).
-- **Rollback.** There is no migration to undo. IDs already given in the new format are kept; the earlier version's check for customer IDs (3 to 32 characters) accepts them, and it again gives new customers `RPCUS-` plus nine random characters.
+- **Rollback.** Don't drop the new column by hand. The earlier version does not use it, and orders it creates leave it empty, so they follow the date rule after you upgrade again. IDs already given in the new format are kept; the earlier version's check for customer IDs (3 to 32 characters) accepts them, and it again gives new customers `RPCUS-` plus nine random characters.
 
 ## Increment 15: no migration
 

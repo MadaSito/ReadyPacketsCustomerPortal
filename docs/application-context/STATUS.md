@@ -384,7 +384,7 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 16: customer ID built from the name
 
-Owner's messages 50 and 51 of 2026-12-08 ([session log](../session-logs/2026-12-08-session-01.md)). No migration ([UPGRADE](../operations/UPGRADE.md#increment-16-no-migration)). Work is on `feat/increment-16-customer-id-format`.
+Owner's messages 50 and 51 of 2026-12-08 ([session log](../session-logs/2026-12-08-session-01.md)). Migration `0014_increment_16` (`d3c587f`): one additive column, `orders.owner_ref_history_id`; 15 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-16-and-migration-0014)). Work is on `feat/increment-16-customer-id-format`.
 
 <!-- DRAFT by platform_engineer. PENDING-OWNER: identity_engineer and ui_foundation_engineer (commits, labels, tests). Verification is recorded by the lead. -->
 

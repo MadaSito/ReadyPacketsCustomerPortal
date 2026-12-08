@@ -9,7 +9,7 @@ procedure.
 
 Requested by the owner on 2026-12-08 (message 50). See the [session log](docs/session-logs/2026-12-08-session-01.md).
 <!-- DRAFT by platform_engineer. PENDING-OWNER: identity_engineer and ui_foundation_engineer (commits, labels, tests). Verification is recorded by the lead. -->
-- **No database migration.** After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`). See [UPGRADE.md](docs/operations/UPGRADE.md#increment-16-no-migration).
+- **Database migration** `0014_increment_16` (`d3c587f`, 1 statement), additive only: `orders.owner_ref_history_id`, nullable, no backfill. Each new order records which customer ID applies to it (helpers `a790b7e`, `31a7a28`). Existing orders are not rewritten. After the upgrade, 15 migrations are recorded as applied (`0000` to `0014`). See [UPGRADE.md](docs/operations/UPGRADE.md#increment-16-and-migration-0014).
 - **New customer ID format** (PENDING-OWNER: commits): a new customer gets `RPCUS-` + the first 3 characters of the first name + the first 4 of the last name + `-` + 8 random characters `0`–`9` and `A`–`Z`, for example `RPCUS-JOHSMIT-F8DU0JR2` for John Smithsonville. Accents are removed and short names are padded with `X` ("Li Wu" gives `RPCUS-LIXWUXX-…`). The ID contains part of the customer's name.
 - **The ID never changes by itself.** A later name change keeps the ID. Existing customers keep their current ID; nothing is renumbered.
 - **Generate from name for one existing customer** (PENDING-OWNER: commits and labels): an administrator can ask for a new-format ID built from the customer's current name, then save it through the existing change of customer ID (step-up, audit, history). Order numbers and SharePoint or OneDrive folders already created keep the old ID.

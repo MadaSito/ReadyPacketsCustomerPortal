@@ -121,6 +121,9 @@ Contract: `docs/engineering/INCREMENT_03_CONTRACT.md`; decisions: ADRs 0024–00
   Frozen once assigned; existing customers keep their earlier `RPCUS-` + nine or `RP-` + seven IDs. An
   administrator can convert one customer with `identity.admin.customers.suggestReference` and the existing
   change of customer ID. Typed and imported IDs stay free-form. The ID contains name fragments: personal data.
+  Each order records which customer ID applies to it in `orders.owner_ref_history_id` (migration
+  `0014_increment_16`, `d3c587f`; NULL = order from before the release, date rule; 0 = no history yet; N = history
+  row id; no ID text). Resolver `customerRefForOrder` in `server/modules/identity/orderRef.ts` (`a790b7e`).
 - **Capabilities added**: `mail.manage`, `mail.content.read`, `automations.read`, `automations.manage`,
   `storage.manage`, `identity.sso.manage`.
 - **Client API facades**: features that type their own API facade must add it to
