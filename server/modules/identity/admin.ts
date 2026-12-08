@@ -752,8 +752,14 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         }
         if (row.role === "admin") await deps.services.assurance.assertLocalAdministratorMayLoseAccess(tx, row.id);
         let customerRef = row.customerRef;
-        if (role === "customer" && !customerRef) customerRef = await auth.claimNewRef(tx, row.id, namePartsOf(deps.crypto, row));
+        const firstAssignment = role === "customer" && !customerRef;
+        if (firstAssignment) customerRef = await auth.claimNewRef(tx, row.id, namePartsOf(deps.crypto, row));
         await tx.update(users).set({ role, customerRef, version: row.version + 1 }).where(eq(users.id, row.id));
+        // Increment 16: an existing account's FIRST customer ID is a history row (null → new) under the target row lock,
+        // so orders anchored before it (anchor 0) keep resolving to "no customer ID" instead of moving to the new ID.
+        if (firstAssignment) {
+          await tx.insert(customerRefHistory).values({ userId: row.id, previousReference: null, newReference: customerRef!, changedByUserId: principal.userId, reasonCode: "ASSIGNED", changedAt: deps.clock.now() });
+        }
         // A privilege change invalidates every existing session of the target (re-authentication with MFA).
         const revoked = await sessions.revokeAllForUser(row.id, { reason: "role_changed", tx });
         await deps.audit.record(

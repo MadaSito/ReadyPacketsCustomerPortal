@@ -1013,6 +1013,29 @@ describe("identity module (MySQL)", () => {
         expect(await identity.customerRefForOrder(u.id, { refHistoryId: anchor })).toBe(c0);
       });
 
+      it("staff → customer: the first customer ID is a history row, so an order anchored before it keeps no customer ID", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        const staff = await makeUser({ role: "staff" });
+        await db.db.update(users).set({ customerRef: null }).where(eq(users.id, staff.id));
+        const before = await tx((t) => identity.users.orderOwnerRefInTx(t, staff.id));
+        expect(before).toMatchObject({ customerRef: null, refHistoryId: 0 });
+        await identity.admin.changeRole(principal, staff.publicId, "customer", (await userRow(staff.id)).version);
+        const assigned = (await userRow(staff.id)).customerRef!;
+        expect(assigned).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+        const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, staff.id));
+        expect(hist).toHaveLength(1);
+        expect(hist[0]).toMatchObject({ previousReference: null, newReference: assigned, reasonCode: "ASSIGNED", changedByUserId: admin.id });
+        expect(await identity.customerRefForOrder(staff.id, { refHistoryId: before.refHistoryId, createdAt: h.clock.now() })).toBeNull();
+        const after = await tx((t) => identity.users.orderOwnerRefInTx(t, staff.id));
+        expect(await identity.customerRefForOrder(staff.id, { refHistoryId: after.refHistoryId })).toBe(assigned);
+        expect(JSON.stringify(h.audit.events)).not.toContain(assigned);
+        // Live-database case: a customer who already has an ID but no history row resolves anchor 0 to the current ID.
+        const existing = await makeUser();
+        expect(await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, existing.id))).toHaveLength(0);
+        expect(await identity.customerRefForOrder(existing.id, { refHistoryId: 0 })).toBe((await userRow(existing.id)).customerRef);
+      });
+
       it("fails closed on a foreign, missing or malformed anchor; unknown owner is NOT_FOUND", async () => {
         const { u, change } = await setup();
         const other = await makeUser();

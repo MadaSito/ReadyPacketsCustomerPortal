@@ -616,3 +616,4 @@ Internal methods (never on tRPC):
   - NULL: the timestamp rule.
   - An erased owner (purge started or done) always gets an `erased:` value, never plaintext and never null; this check comes before any anchor error.
   - An unknown owner gives NOT_FOUND. Otherwise `null` means the owner has no customer ID.
+- First customer ID for an EXISTING account (staff → customer role change) writes a history row `previous NULL → new` with reasonCode `ASSIGNED` in the same transaction, so an order anchored before it (anchor 0) keeps resolving to "no customer ID" (public-ID fallback). Accounts that get their ID at creation (self-registration, invitation, SSO JIT, bootstrap/demo provisioning) have no earlier orders and write no row. Admin-created and imported customers write `CREATED` / `IMPORTED`. A customer with an ID but no history row resolves anchor 0 to the current ID.
