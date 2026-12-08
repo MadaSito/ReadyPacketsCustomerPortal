@@ -16,7 +16,7 @@
  */
 import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,6 +125,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     }
   >();
   const mockUsers = new Map<number, UserView>();
+  const mockCustomerRefReservations = new Map<string, number>();
+  const mockErasedRefByUser = new Map<number, string>();
   const trashedOrderIds = new Set<number>();
   let trash: TrashRegistry;
   let onDnsLookup: (() => Promise<void>) | null = null;
@@ -171,6 +173,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     const ownerUserId = 500 + orderId;
     const lockState: OrderLockState = opts?.lockState ?? "review";
 
+    const resolvedCustomerRef = opts?.customerRef === undefined ? "RP-7H9K2M4" : opts.customerRef;
     mockUsers.set(ownerUserId, {
       id: ownerUserId,
       publicId: `01JUSER0000000000000000${String(orderId).padStart(3, "0")}`,
@@ -178,7 +181,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       name: opts?.clientName ?? "Jane Doe",
       role: "customer",
       status: "active",
-      customerRef: opts?.customerRef === undefined ? "RP-7H9K2M4" : opts.customerRef,
+      customerRef: resolvedCustomerRef,
       emailVerified: true,
       authSource: "local",
       mustChangePassword: false,
@@ -186,6 +189,9 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       version: 1,
       createdAt: new Date("2026-11-01T00:00:00.000Z"),
     });
+    if (resolvedCustomerRef) {
+      mockCustomerRefReservations.set(resolvedCustomerRef, ownerUserId);
+    }
 
     mockOrders.set(orderPublicId, {
       access: {
@@ -243,6 +249,12 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
         })),
       },
       getUser: vi.fn(async (userId: number) => mockUsers.get(userId) ?? null),
+      customerRefAt: vi.fn(
+        async (userId: number) => mockErasedRefByUser.get(userId) ?? mockUsers.get(userId)?.customerRef ?? null,
+      ),
+      isCustomerRefOwnedBy: vi.fn(
+        async (userId: number, reference: string) => mockCustomerRefReservations.get(reference) === userId,
+      ),
     } as never;
 
     targetHarness.services.orders = {
@@ -320,6 +332,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
 
     mockOrders.clear();
     mockUsers.clear();
+    mockCustomerRefReservations.clear();
+    mockErasedRefByUser.clear();
     trashedOrderIds.clear();
     onDnsLookup = null;
     dnsCalls = [];
@@ -3894,5 +3908,209 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
         .from(integrationWebhookDeliveries)
         .where(eq(integrationWebhookDeliveries.orderPublicId, o.orderPublicId)),
     ).toHaveLength(1);
+  });
+
+  it("Increment 16 (R4): allows P101 resend and redeliver after customer ID conversion when sentCustomerId is reserved for the current owner, and fails closed with 409 for another user's ID or a reassigned order", async () => {
+    const admin = makeStepUpAdmin(h);
+    const staff = makeStaff(h);
+    const adminCaller = createCaller(admin);
+    const staffCaller = createCaller(staff);
+    await configureEnabledProduction(admin);
+
+    // 1. Resend after conversion on a failed P101 sends the retired ID byte-for-byte
+    const oResend = seedOrderAndCustomer({
+      orderId: 993,
+      orderPublicId: "01JORDER000000000000000993",
+      reference: "ORD-INC16-RESEND",
+      customerRef: "RPCUS-OLD993ABC",
+      clientName: "Alice Rivera",
+      clientEmail: "alice.rivera@acme.example.test",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+    });
+
+    nextHttpHandler = async () => ({
+      status: 422,
+      headers: { "content-type": "application/json" },
+      body: Buffer.from('{"error":"downstream_temporary"}', "utf8"),
+    });
+    await staffCaller.production.order.requestP101({ orderPublicId: oResend.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(JSON.parse(httpCalls[httpCalls.length - 1]!.body).customer_id).toBe("RPCUS-OLD993ABC");
+
+    // Simulate customer ID conversion: old ID stays retired in customer_ref_reservations for the same owner,
+    // while users.customer_ref moves to the new RPCUS-NAME7-RAND8 format.
+    mockUsers.get(oResend.ownerUserId)!.customerRef = "RPCUS-ALIRIVE-9930ABCD";
+    mockCustomerRefReservations.set("RPCUS-ALIRIVE-9930ABCD", oResend.ownerUserId);
+
+    nextHttpHandler = async () => ({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: Buffer.from('{"status":"accepted"}', "utf8"),
+    });
+    const resent = await adminCaller.production.order.resend({
+      orderPublicId: oResend.orderPublicId,
+      phase: "P101",
+      reason: "Downstream recovered after customer ID conversion",
+    });
+    expect(resent.state).toBe("queued");
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const resentWire = JSON.parse(httpCalls[httpCalls.length - 1]!.body);
+    expect(resentWire.customer_id).toBe("RPCUS-OLD993ABC");
+
+    // 2. Redeliver after conversion on the delivered P101 also succeeds and sends the old ID
+    const redelivered = await adminCaller.production.order.redeliver({
+      orderPublicId: oResend.orderPublicId,
+      dispatchPublicId: resent.publicId,
+      reason: "Replay delivered P101 after customer ID conversion",
+      confirmation: "REDELIVER",
+      idempotencyKey: "rdlv-inc16-ok-001",
+    });
+    expect(redelivered.state).toBe("queued");
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const redeliveredWire = JSON.parse(httpCalls[httpCalls.length - 1]!.body);
+    expect(redeliveredWire.customer_id).toBe("RPCUS-OLD993ABC");
+
+    // 3. If sentCustomerId belongs to a DIFFERENT user in customer_ref_reservations -> 409 ORIGINAL_PAYLOAD_UNVERIFIABLE
+    const otherUserId = oResend.ownerUserId + 50_000;
+    mockCustomerRefReservations.set("RPCUS-OLD993ABC", otherUserId);
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: oResend.orderPublicId,
+        dispatchPublicId: resent.publicId,
+        reason: "Sent customer ID belongs to a different user",
+        confirmation: "REDELIVER",
+        idempotencyKey: "rdlv-inc16-wrong-user-002",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      cause: { reasonCode: "ORIGINAL_PAYLOAD_UNVERIFIABLE" },
+    });
+
+    // Restore reservation ownership, then test post-purge `b90a0f4` state (`customerRef = null` while `customerRefAt`
+    // returns `erased:<base32>` and `isCustomerRefOwnedBy` still matches) -> treated as customer deleted (ORDER_OWNER_INACTIVE)
+    mockCustomerRefReservations.set("RPCUS-OLD993ABC", oResend.ownerUserId);
+    mockUsers.get(oResend.ownerUserId)!.customerRef = null;
+    mockErasedRefByUser.set(oResend.ownerUserId, "erased:abcdefghijklmnopqrstuvwxy");
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: oResend.orderPublicId,
+        dispatchPublicId: resent.publicId,
+        reason: "Purged customer erasure token must never replay",
+        confirmation: "REDELIVER",
+        idempotencyKey: "rdlv-inc16-erased-003",
+      }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      cause: { reasonCode: "ORDER_OWNER_INACTIVE" },
+    });
+    mockErasedRefByUser.delete(oResend.ownerUserId);
+    mockUsers.get(oResend.ownerUserId)!.customerRef = "RPCUS-ALIRIVE-9930ABCD";
+
+    // Reassign order to another owner -> 409 ORDER_OWNER_CHANGED as today
+    mockUsers.set(otherUserId, {
+      ...mockUsers.get(oResend.ownerUserId)!,
+      id: otherUserId,
+      publicId: "01JUSER0000000000000050993",
+      customerRef: "RPCUS-OTHRUSR-9930WXYZ",
+    });
+    mockCustomerRefReservations.set("RPCUS-OTHRUSR-9930WXYZ", otherUserId);
+    const orderEntry = mockOrders.get(oResend.orderPublicId)!;
+    orderEntry.access.ownerUserId = otherUserId;
+    orderEntry.scope.ownerUserId = otherUserId;
+
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: oResend.orderPublicId,
+        dispatchPublicId: resent.publicId,
+        reason: "Reassigned order must fail closed",
+        confirmation: "REDELIVER",
+        idempotencyKey: "rdlv-inc16-reassigned-004",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      cause: { reasonCode: "ORDER_OWNER_CHANGED" },
+    });
+  });
+
+  it("Increment 16: masks generated RPCUS-NAME7-RAND8 customer_id in staff preview across P101-P401 without touching admin preview, wire payloads, stored rows, or old-format IDs", async () => {
+    const admin = makeStepUpAdmin(h);
+    const staff = makeStaff(h);
+    const adminCaller = createCaller(admin);
+    const staffCaller = createCaller(staff);
+    await configureEnabledProduction(admin);
+    await mod.production.updateSettings(admin, {
+      enabled: true,
+      canonVersion: "v3.0",
+      p301Url: "https://hooks.production.example.test/webhook/p301",
+      p401Url: "https://hooks.production.example.test/webhook/p401",
+    });
+
+    const genOrder = seedOrderAndCustomer({
+      orderId: 994,
+      orderPublicId: "01JORDER000000000000000994",
+      reference: "ORD-INC16-MASK",
+      customerRef: "RPCUS-JOHSMIT-F8DU0JR2",
+      clientName: "John Smith",
+      clientEmail: "john.smith@acme.example.test",
+      packets: [{ packetNumber: 1, tier: "Premium" }],
+    });
+
+    // Staff preview masks NAME7 on P101; admin preview leaves it unmasked
+    const staffPreP101 = await staffCaller.production.order.preview({ orderPublicId: genOrder.orderPublicId });
+    expect(staffPreP101.p101.maskedForViewer).toBe(true);
+    expect(staffPreP101.p101.payload?.customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+
+    const adminPreP101 = await adminCaller.production.order.preview({ orderPublicId: genOrder.orderPublicId });
+    expect(adminPreP101.p101.maskedForViewer).toBe(false);
+    expect(adminPreP101.p101.payload?.customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    // Trigger & deliver P101 + P201: wire payloads and stored sent_customer_id remain unmasked
+    await staffCaller.production.order.requestP101({ orderPublicId: genOrder.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(JSON.parse(httpCalls[httpCalls.length - 1]!.body).customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    await staffCaller.production.order.requestP201({
+      orderPublicId: genOrder.orderPublicId,
+      phase1ArtifactsConfirmed: true,
+    });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(JSON.parse(httpCalls[httpCalls.length - 1]!.body).customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    const [storedP101] = await tdb.db
+      .select()
+      .from(integrationProductionDispatches)
+      .where(
+        and(
+          eq(integrationProductionDispatches.orderId, genOrder.orderId),
+          eq(integrationProductionDispatches.phase, "P101"),
+        ),
+      );
+    expect(storedP101?.sentCustomerId).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    // Staff preview masks P201, P301, and P401 customer_id; admin preview shows full ID
+    const staffLaterPreview = await staffCaller.production.order.preview({ orderPublicId: genOrder.orderPublicId });
+    expect(staffLaterPreview.p201.payload?.customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+    expect(staffLaterPreview.p301.payload?.customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+    expect(staffLaterPreview.p401.payload?.customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+
+    const adminLaterPreview = await adminCaller.production.order.preview({ orderPublicId: genOrder.orderPublicId });
+    expect(adminLaterPreview.p201.payload?.customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+    expect(adminLaterPreview.p301.payload?.customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+    expect(adminLaterPreview.p401.payload?.customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    // Old-format customer ID is untouched in staff previews across P101 and P201
+    const legacyOrder = seedOrderAndCustomer({
+      orderId: 995,
+      orderPublicId: "01JORDER000000000000000995",
+      reference: "ORD-INC16-LEGACY",
+      customerRef: "RPCUS-9A8B7C6D5",
+      packets: [{ packetNumber: 2, tier: "Standard" }],
+    });
+    const staffLegacyPre = await staffCaller.production.order.preview({ orderPublicId: legacyOrder.orderPublicId });
+    expect(staffLegacyPre.p101.payload?.customer_id).toBe("RPCUS-9A8B7C6D5");
+    await staffCaller.production.order.requestP101({ orderPublicId: legacyOrder.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const staffLegacyPost = await staffCaller.production.order.preview({ orderPublicId: legacyOrder.orderPublicId });
+    expect(staffLegacyPost.p201.payload?.customer_id).toBe("RPCUS-9A8B7C6D5");
   });
 });

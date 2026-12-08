@@ -12,6 +12,8 @@ import {
   buildLaterPhaseFromDeliveredP101,
   buildP101Payload,
   buildP201FromDeliveredP101,
+  maskCustomerIdForRole,
+  maskLaterPhasePayloadForRole,
   maskP101PayloadForRole,
   maskSecretWebhookUrl,
   validateLaterPhasePayload,
@@ -556,5 +558,59 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const revalidated = validateP101(built.payload);
     expect(revalidated.ok).toBe(true);
     expect(revalidated.payload?.client_name).toBe(maxComposedName);
+  });
+
+  it("masks the 7-character name segment of generated RPCUS-NAME7-RAND8 IDs in staff previews only (P101 and P201-P401) while leaving old-format and manual IDs unchanged", () => {
+    const generatedBuilt = buildP101Payload({
+      customerRef: "RPCUS-JOHSMIT-F8DU0JR2",
+      orderReference: "ORD-2026-1601",
+      canonVersion: "ReadyPackets_Production_v2.0",
+      runMode: "production",
+      clientName: "John Smith",
+      clientEmail: "john.smith@example.test",
+      packets: [{ packetNumber: 1, tier: "Premium" }],
+      otherItemCount: 0,
+    });
+    expect(generatedBuilt.ok).toBe(true);
+
+    const staffP101 = maskP101PayloadForRole(generatedBuilt.payload!, "staff");
+    expect(staffP101.maskedForViewer).toBe(true);
+    expect(staffP101.payload.customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+    expect(staffP101.payload.client_name).toBe("J*** S***");
+    expect(staffP101.payload.client_email).toBe("j***@example.test");
+    // Original wire payload object is never mutated in place
+    expect(generatedBuilt.payload!.customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    const adminP101 = maskP101PayloadForRole(generatedBuilt.payload!, "admin");
+    expect(adminP101.maskedForViewer).toBe(false);
+    expect(adminP101.payload.customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    const deliveredIdentity = {
+      customerId: "RPCUS-JOHSMIT-F8DU0JR2",
+      orderId: "ORD-2026-1601",
+      runMode: "production",
+    };
+    const p201 = buildP201FromDeliveredP101(deliveredIdentity);
+    const p301 = buildLaterPhaseFromDeliveredP101("P301", deliveredIdentity);
+    const p401 = buildLaterPhaseFromDeliveredP101("P401", deliveredIdentity);
+    expect(p201.ok && p301.ok && p401.ok).toBe(true);
+
+    expect(maskLaterPhasePayloadForRole(p201.payload!, "staff").customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+    expect(maskLaterPhasePayloadForRole(p301.payload!, "staff").customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+    expect(maskLaterPhasePayloadForRole(p401.payload!, "staff").customer_id).toBe("RPCUS-•••••••-F8DU0JR2");
+    expect(maskLaterPhasePayloadForRole(p201.payload!, "admin").customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+    expect(p201.payload!.customer_id).toBe("RPCUS-JOHSMIT-F8DU0JR2");
+
+    for (const nonStandardId of ["RPCUS-9A8B7C6D5", "RP-7H9K2M4", "RP-CUST-000008", "ACME-42"]) {
+      expect(maskCustomerIdForRole(nonStandardId, "staff")).toBe(nonStandardId);
+      expect(maskCustomerIdForRole(nonStandardId, "admin")).toBe(nonStandardId);
+      const later = buildP201FromDeliveredP101({
+        customerId: nonStandardId,
+        orderId: "ORD-2026-1602",
+        runMode: "production",
+      });
+      expect(later.ok).toBe(true);
+      expect(maskLaterPhasePayloadForRole(later.payload!, "staff").customer_id).toBe(nonStandardId);
+    }
   });
 });

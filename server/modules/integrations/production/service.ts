@@ -69,6 +69,7 @@ import {
   buildP101Payload,
   buildP201FromDeliveredP101,
   CANON_VERSION_PATTERN,
+  maskLaterPhasePayloadForRole,
   maskP101PayloadForRole,
   maskSecretWebhookUrl,
   RUN_MODE_PATTERN,
@@ -2995,7 +2996,16 @@ export function createProductionWebhookService(
     }
 
     const owner = await identity.getUser(scope.ownerUserId, { tx });
-    if (!owner || owner.status !== "active") {
+    const ownerRefAtNow =
+      owner && typeof identity.customerRefAt === "function"
+        ? await identity.customerRefAt(owner.id, deps.clock.now(), { tx })
+        : null;
+    if (
+      !owner ||
+      owner.status !== "active" ||
+      (typeof owner.customerRef === "string" && owner.customerRef.startsWith("erased:")) ||
+      (typeof ownerRefAtNow === "string" && ownerRefAtNow.startsWith("erased:"))
+    ) {
       await recordRefusedAuditInTx(tx, {
         phase,
         orderPublicId,
@@ -3293,7 +3303,16 @@ export function createProductionWebhookService(
     }
 
     const owner = await identity.getUser(scope.ownerUserId, { tx });
-    if (!owner || owner.status !== "active") {
+    const ownerRefAtNow =
+      owner && typeof identity.customerRefAt === "function"
+        ? await identity.customerRefAt(owner.id, deps.clock.now(), { tx })
+        : null;
+    if (
+      !owner ||
+      owner.status !== "active" ||
+      (typeof owner.customerRef === "string" && owner.customerRef.startsWith("erased:")) ||
+      (typeof ownerRefAtNow === "string" && ownerRefAtNow.startsWith("erased:"))
+    ) {
       await recordRefusedAuditInTx(tx, {
         phase,
         orderPublicId,
@@ -3370,8 +3389,20 @@ export function createProductionWebhookService(
     });
 
     if (phase === "P101") {
+      // Increment 16 (R4): after a customer ID change or bulk conversion, allow replay with the originally sent
+      // customer ID ONLY when `customer_ref_reservations` records that exact ID for the current order owner.
+      let replayCustomerRef: string | null = owner.customerRef ?? null;
+      if (
+        replayCustomerRef !== targetRow.sentCustomerId &&
+        targetRow.sentCustomerId.length > 0 &&
+        !targetRow.sentCustomerId.startsWith("erased:") &&
+        typeof identity.isCustomerRefOwnedBy === "function" &&
+        (await identity.isCustomerRefOwnedBy(owner.id, targetRow.sentCustomerId, { tx }))
+      ) {
+        replayCustomerRef = targetRow.sentCustomerId;
+      }
       const liveP101 = buildP101Payload({
-        customerRef: owner.customerRef ?? null,
+        customerRef: replayCustomerRef,
         orderReference: scope.reference,
         canonVersion: prodState.cfg.canonVersion,
         runMode: prodState.cfg.runMode,
@@ -4385,7 +4416,7 @@ export function createProductionWebhookService(
             runMode: deliveredP101.sentRunMode,
           });
           if (p201Check.ok) {
-            previewP201Payload = p201Check.payload;
+            previewP201Payload = maskLaterPhasePayloadForRole(p201Check.payload, principal.role);
           } else {
             p201Errors.push(...p201Check.errors);
           }
@@ -4420,7 +4451,7 @@ export function createProductionWebhookService(
             runMode: deliveredP101.sentRunMode,
           });
           if (p301Check.ok) {
-            previewP301Payload = p301Check.payload;
+            previewP301Payload = maskLaterPhasePayloadForRole(p301Check.payload, principal.role);
           } else {
             p301Errors.push(...p301Check.errors);
           }
@@ -4462,7 +4493,7 @@ export function createProductionWebhookService(
             runMode: deliveredP101.sentRunMode,
           });
           if (p401Check.ok) {
-            previewP401Payload = p401Check.payload;
+            previewP401Payload = maskLaterPhasePayloadForRole(p401Check.payload, principal.role);
           } else {
             p401Errors.push(...p401Check.errors);
           }
