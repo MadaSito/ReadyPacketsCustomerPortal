@@ -160,6 +160,8 @@ beforeEach(async () => {
   h.services.assurance = {
     getAssuranceState: async () => ({
       mfaEnrolled: true,
+      strongFactorEnrolled: true,
+      totpEnrolled: true,
       recoveryCodesAcknowledged: true,
     }),
   } as never;
@@ -2070,7 +2072,7 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
     const eh = createTestDeps({ db: e2eDb.db });
     eh.services.opsAlerts = { emit: async () => undefined, resolve: async () => true } as never;
     eh.services.assurance = {
-      getAssuranceState: async () => ({ mfaEnrolled: true, recoveryCodesAcknowledged: true }),
+      getAssuranceState: async () => ({ mfaEnrolled: true, strongFactorEnrolled: true, totpEnrolled: true, recoveryCodesAcknowledged: true }),
     } as never;
     eh.services.jobAdmin = {
       isDraining: async () => false,
