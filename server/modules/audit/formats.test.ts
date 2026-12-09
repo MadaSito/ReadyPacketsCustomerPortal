@@ -84,3 +84,74 @@ describe("external projection allowlist", () => {
     expect(local.dropped_attributes).toBe(1);
   });
 });
+
+describe("audit envelope safeCounts filtering", () => {
+  it("preserves legitimate increment 17 and existing count keys while dropping secret keys and non-numeric values", async () => {
+    const { buildEnvelope } = await import("./envelope.js");
+    const cryptoStub = {
+      pseudonym: () => "a".repeat(32),
+      encrypt: (v: string) => v,
+      decrypt: (v: string) => v,
+      blindIndex: () => "b".repeat(32),
+      hashToken: () => "c".repeat(64),
+    } as unknown as Parameters<typeof buildEnvelope>[1]["crypto"];
+    const ctx = {
+      eventId: "01JD0000000000000000000099",
+      observedAt: new Date("2026-12-09T15:00:00.000Z"),
+      durability: "durable" as const,
+      crypto: cryptoStub,
+      request: undefined,
+      config: { serviceName: "readypackets-test", installationId: "inst-test", releaseRef: "test", deploymentProfile: "development" },
+    };
+
+    const legitimateKeys = [
+      "sessions_revoked",
+      "entra_sessions_revoked",
+      "revoked_count",
+      "codes_retired",
+      "events",
+      "orders",
+      "results",
+      "attached",
+      "requested",
+      "dropped",
+      "checked",
+      "pruned",
+      "sealed",
+      "rows",
+      "bytes",
+      "cascaded_orders",
+    ];
+    for (const key of legitimateKeys) {
+      const env = buildEnvelope(
+        { category: "security", eventName: "auth.session.revoked_all", action: "revoke", outcome: "completed", safeCounts: { [key]: 2 } },
+        ctx,
+      );
+      expect(env.safe_counts).toEqual({ [key]: 2 });
+      expect(env.dropped_attributes).toBe(0);
+    }
+
+    const forbidden = buildEnvelope(
+      {
+        category: "security",
+        eventName: "auth.email_code.denied",
+        action: "verify",
+        outcome: "denied",
+        safeCounts: {
+          sessions_revoked: 1,
+          session_token: 1,
+          email_code: 1,
+          otp_code: 482910,
+          code: 482910,
+          secret: 5,
+          password: "not-a-number" as unknown as number,
+          attempts: "3" as unknown as number,
+          negative: -1,
+        },
+      },
+      ctx,
+    );
+    expect(forbidden.safe_counts).toEqual({ sessions_revoked: 1 });
+    expect(forbidden.dropped_attributes).toBe(8);
+  });
+});

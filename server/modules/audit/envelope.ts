@@ -37,6 +37,10 @@ const DIGEST_KEY = /_(sha256|hash)$/;
 /** Public ids across modules: ULIDs and `[A-Za-z0-9_-]{10,64}` ids (backup, orders). */
 const PUBLIC_ID_VALUE = /^[A-Za-z0-9_-]{10,64}$/;
 
+/** Secret/credential key names never allowed even in numeric safeCounts. */
+export const SAFE_COUNT_FORBIDDEN_KEY =
+  /(?:^|_)(?:password|passwd|secret|token|cookie|authorization|credential|private_key|totp_secret|recovery_code|email_code|otp_code|mfa_code|verification_code|pin_code)(?:$|_)/i;
+
 export const MAX_ATTRIBUTES = 24;
 export const MAX_SAFE_COUNTS = 16;
 
@@ -243,7 +247,7 @@ export function buildEnvelope(input: AuditEventInput, ctx: EnvelopeContext): Aud
     if (
       Object.keys(safeCounts).length >= MAX_SAFE_COUNTS ||
       !ATTRIBUTE_KEY_RE.test(key) ||
-      SENSITIVE_KEY.test(key) ||
+      SAFE_COUNT_FORBIDDEN_KEY.test(key) ||
       isSensitiveCodeValue(key, value) ||
       !Number.isSafeInteger(value) ||
       value < 0

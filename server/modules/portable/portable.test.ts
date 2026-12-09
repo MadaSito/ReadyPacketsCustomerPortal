@@ -195,7 +195,8 @@ describe("portable transfer across isolated MySQL installations", () => {
         };
         collectFieldNames(records);
         const authMaterial = /password|mfa|session|storageKey/i;
-        expect([...fieldNames].filter((name) => authMaterial.test(name))).toEqual([]);
+        // R14: customer.mfaMethod is the sole permitted MFA setting field; secrets, codes and recovery material are still excluded.
+        expect([...fieldNames].filter((name) => authMaterial.test(name) && name !== "mfaMethod")).toEqual([]);
         expect(records.map((entry) => entry.type).filter((type) => authMaterial.test(type))).toEqual([]);
         expect(Buffer.concat(await collect(await pkg.openObject(FILE_HASH) as AsyncIterable<Buffer>))).toEqual(PDF);
       } finally { await pkg.close(); }

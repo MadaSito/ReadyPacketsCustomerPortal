@@ -386,6 +386,7 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "replayed",
   "requested",
   "returned",
+  "revoked_count",
   "rows",
   "runs",
   "sessions_revoked",
