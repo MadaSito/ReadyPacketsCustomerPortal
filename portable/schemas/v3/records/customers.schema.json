@@ -351,6 +351,18 @@
         }
       ]
     },
+    "mfaMethod": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "createdAt": {
       "anyOf": [
         {

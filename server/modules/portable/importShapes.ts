@@ -3,6 +3,7 @@ import type { FileCategory } from "../files/index.js";
 import { DomainError, validation } from "../../core/errors.js";
 import { ULID_PATTERN } from "../../core/ids.js";
 import { billingDetailsSchema, type BillingDetails } from "../../../shared/billingDetails.js";
+import { MFA_METHODS, type MfaMethod } from "../../../shared/mfaMethod.js";
 import { firstNameSchema, fullNameOf, lastNameSchema, nameSchema, preferredNameSchema, type NameParts } from "../identity/normalize.js";
 import type { ImportOrderInput } from "../orders/index.js";
 import type { JsonRecord, PortableInputRecord } from "./importPlanning.js";
@@ -45,6 +46,16 @@ export function customerBillingProfile(record: JsonRecord): BillingDetails | nul
   const parsed = billingDetailsSchema.safeParse(record.billingProfile);
   if (!parsed.success) throw invalidTarget();
   return parsed.data;
+}
+
+/** Per-user MFA verification method preference (increment 17, D9/R14).
+ *  Unknown, null or missing values resolve to `authenticator`; an archive is never refused because of this field. */
+export function customerMfaMethod(record: JsonRecord): MfaMethod {
+  const value = record.mfaMethod;
+  if (typeof value === "string" && (MFA_METHODS as readonly string[]).includes(value)) {
+    return value as MfaMethod;
+  }
+  return "authenticator";
 }
 
 export interface ImportTrash { trashedAt: Date; batchId: string | null; reason: string | null; purgedAt: Date | null }

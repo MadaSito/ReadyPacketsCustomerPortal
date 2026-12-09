@@ -149,6 +149,21 @@ describe("hard exclusions", () => {
     ["encryptionKey", "x"],
     ["storageKey", "x"],
     ["auditChainKey", "x"],
+    // Increment 17 (D9, R14): e-mail codes, issuance rows, counters, session proof and eligibility marker.
+    ["emailCode", "x"],
+    ["email_code", "x"],
+    ["verification_code", "x"],
+    ["one_time_code", "x"],
+    ["passcode", "x"],
+    ["mfa_code", "x"],
+    ["code_hash", "x"],
+    ["email_code_issuances", []],
+    ["mfa_failure_count", 1],
+    ["mfa_proof", "x"],
+    ["step_up_proof", "x"],
+    ["mfa_verified_by_email_only", true],
+    ["mfa_email_capable_since", T],
+    ["mfaEmailCapableSince", T],
   ])("writer refuses key %s at top level and inside heldUnknown", async (key, value) => {
     const w = await writer(`x-${key}.rpkg`);
     await expect(w.addRecord("customers", { ...base(), [key]: value } as never)).rejects.toMatchObject({ code: "EXCLUDED_FIELD" });
@@ -200,5 +215,46 @@ describe("hard exclusions", () => {
     const w = await writer("ok.rpkg");
     await expect(w.addRecord("customers", { ...base(), publicId: ID.cust, company: "Password Manager Inc" } as never)).resolves.toBeUndefined();
     await w.abort();
+  });
+
+  it("allows customers.mfaMethod (known, null, omitted, or unknown future value) and never refuses the archive (D9, R14)", async () => {
+    for (const [idx, method] of [undefined, null, "authenticator", "email", "both", "hardware_key"].entries()) {
+      const out = path.join(dir, `mfa-method-${idx}.rpkg`);
+      const w = await createPackageWriter({
+        output: out,
+        passphrase: PASS,
+        kdf: FAST_KDF,
+        allowExternalReferences: true,
+        manifest: { sourceSystem: { pseudonym: "rp-src-test" }, sourceRelease: "2026.17.0", generatedAt: T, scope: { profile: "all-core", description: "x", selection: { mode: "fixed", count: 1 } } },
+      });
+      const rec = { ...base(), publicId: ID.cust, ...(method !== undefined ? { mfaMethod: method } : {}) };
+      await expect(w.addRecord("customers", rec as never)).resolves.toBeUndefined();
+      await w.finalize();
+      const pkg = await openPackage({ input: out, passphrase: PASS });
+      const report = await pkg.verify();
+      await pkg.close();
+      expect(report.ok, `mfaMethod=${String(method)}`).toBe(true);
+    }
+  });
+
+  it("verifier fails a crafted package carrying mfa_email_capable_since or email_code in heldUnknown (D9, R14)", async () => {
+    for (const key of ["mfa_email_capable_since", "email_code", "mfa_proof"]) {
+      const out = path.join(dir, `crafted-${key}.rpkg`);
+      await mutatePackage(file, out, (m) =>
+        m.map((x) => {
+          if (x.name !== "records/customers.jsonl") return x;
+          const lines = x.data.toString().split("\n");
+          const rec = JSON.parse(lines[0]!) as Record<string, unknown>;
+          rec.heldUnknown = { [key]: "synthetic-value" };
+          lines[0] = JSON.stringify(rec);
+          return { ...x, data: Buffer.from(lines.join("\n")) };
+        }),
+      );
+      const pkg = await openPackage({ input: out, passphrase: PASS });
+      const report = await pkg.verify();
+      await pkg.close();
+      expect(report.ok).toBe(false);
+      expect(report.issues.some((i) => i.code === "EXCLUDED_FIELD" && i.recordType === "customers")).toBe(true);
+    }
   });
 });

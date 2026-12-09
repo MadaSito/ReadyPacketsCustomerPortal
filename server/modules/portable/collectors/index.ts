@@ -193,6 +193,8 @@ export async function collectAndWriteExport(
             email: item.email, ...parts, middleName: null,
             suffix: null, company: null, phone: null, address: null, timezone: null, locale: null,
             marketingOptIn: false, createdAt: item.createdAt.toISOString(), updatedAt: null,
+            // Increment 17 (D9, R14): effective per-user MFA method only (external accounts export "authenticator").
+            mfaMethod: item.mfaMethod,
             // Omitted when there is none so such packages stay readable by increment 07 installations.
             ...(billing ? { billingProfile: billing.details } : {}),
             ...(trash ? { trash } : {}),
