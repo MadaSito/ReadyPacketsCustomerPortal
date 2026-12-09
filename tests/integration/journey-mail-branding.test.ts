@@ -2,6 +2,7 @@
 import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { MAIL_BRAND_FONT_PATHS, MAIL_BRAND_LOGO_PATHS } from "../../shared/brand.js";
+import { EMAIL_CODE_MAIL_TEMPLATE } from "../../shared/emailCodeMail.js";
 import { MAIL_BRANDING_DEFAULT, type MailBranding } from "../../shared/mailBranding.js";
 import { ulid } from "../../server/core/ids.js";
 import { users } from "../../server/modules/identity/schema.js";
@@ -112,7 +113,9 @@ it("wraps every registered shipped template once by default, without changing it
       if (/^https?:\/\//u.test(value)) vars[name] = new URL("/sign-in", origin).href;
     }
     // Both have dedicated production enqueue paths tested below. Audit verification cannot be enqueued directly.
-    if (template.key === "payment_receipt" || template.key === "jobs.mail.verify_audit_copy") continue;
+    // Increment 17 (R4): the e-mail code has only the guarded enqueueEmailCode path; the direct refusal is asserted below.
+    if (template.key === "payment_receipt" || template.key === "jobs.mail.verify_audit_copy"
+      || template.key === EMAIL_CODE_MAIL_TEMPLATE) continue;
     const [mail] = await delivered(() => mailer.enqueue({
       template: template.key, to: { userId: recipientUserId }, vars, idempotencyKey: `branding-catalogue-${index}`,
     }), 1, template.key);
@@ -124,6 +127,16 @@ it("wraps every registered shipped template once by default, without changing it
     expect((await latest(template.key))?.state).toBe("accepted");
   }
 }, 120_000);
+
+it("refuses a direct enqueue of the e-mail code template and queues nothing (increment 17, R4)", async () => {
+  const { mailer } = sys.container.services;
+  const before = (await latest(EMAIL_CODE_MAIL_TEMPLATE))?.id;
+  await expect(mailer.enqueue({
+    template: EMAIL_CODE_MAIL_TEMPLATE, to: { userId: recipientUserId },
+    vars: { name: "Zeus Greene", code: "CODE-PLACEHOLDER", minutes: "10" }, idempotencyKey: "branding-email-code-direct",
+  })).rejects.toMatchObject({ reasonCode: "INVALID_MAIL_INPUT" });
+  expect((await latest(EMAIL_CODE_MAIL_TEMPLATE))?.id).toBe(before);
+});
 
 it("brands receipt link and text with and without a PDF, and brands the policy mail helper's output", async () => {
   const { mailer } = sys.container.services;
