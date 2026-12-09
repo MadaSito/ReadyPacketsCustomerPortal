@@ -406,3 +406,31 @@ that has ever been set to `email` or `both` cannot be promoted to administrator.
 - The verification-method dialog states this consequence before an administrator sets a staff member to
   `email` or `both` ("This account can then never be made an administrator.").
 - Host tooling and imports do not clear it either. A supervised re-binding flow is a possible later increment.
+
+---
+
+## Revision 5 (2026-12-09) — rulings during the rebuild
+
+### R21 — Credential administration needs strong verification
+
+No procedure that acts on another user's credentials or verification (set or reset a password, reset
+multi-factor authentication, read or change a verification method) may be authorised by e-mail-derived proof,
+and enrolling an authenticator app after an e-mail step-up must not get around that.
+
+- Reading and changing a verification method is administrator-only, checked on the live role.
+- Every such procedure refuses the acting account with `STRONG_VERIFICATION_REQUIRED` when its
+  `users.mfa_email_capable_since` is set, or when the session's verification proof or the fresh step-up proof
+  is `email`.
+- Staff who have never been set to e-mail codes are unaffected.
+
+### R22 — Recovery codes when a `both` user sets up an app
+
+Main's flow is kept: confirming the new authenticator code is the proof of the new factor. On success the
+session's proof becomes `strong` and recovery codes are returned and acknowledged as on `main`. The
+administration risk of that upgrade is covered by R21's marker check.
+
+### R23 — Rebuild note
+
+From about 05:45 EST the shared build machine stopped responding. The parts of this increment not yet
+committed at that point were rebuilt by engineers on separate machines from this contract, coordinated
+through draft pull request #51. Whole-repository checks for the rebuild run in GitHub CI.
