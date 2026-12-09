@@ -8,6 +8,7 @@
  */
 import { boolean, char, index, int, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import { USER_ROLES } from "../../../shared/domain.js";
+import { MFA_METHODS, MFA_PROOFS } from "../../../shared/mfaMethod.js";
 import { AUTH_METHODS } from "../../../shared/domain.js";
 import { createdAtColumn, idColumn, publicIdColumn, refColumn, updatedAtColumn, utcDateTime, versionColumn } from "../../db/columns.js";
 
@@ -64,6 +65,18 @@ export const users = mysqlTable(
     trashReason: varchar("trash_reason", { length: 200 }),
     purgeStartedAt: utcDateTime("purge_started_at"),
     purgedAt: utcDateTime("purged_at"),
+    /*
+     * Increment 17: the STORED second-factor method (D1). Never authority on its own: every decision uses
+     * effectiveMfaMethod() (shared/mfaMethod.ts), which is `authenticator` for administrators and external accounts.
+     * Written only by identity (insertUser, users.setMfaMethodInTx, promotion, Entra linking, host recovery).
+     */
+    mfaMethod: mysqlEnum("mfa_method", MFA_METHODS).notNull().default("authenticator"),
+    /**
+     * Increment 17 (R19): set (if empty) whenever `email` or `both` is stored; never cleared by switching method or
+     * by factor changes; cleared only by assurance's administrator MFA reset while the stored method is
+     * `authenticator`. Internal: never exported, never displayed.
+     */
+    mfaEmailCapableSince: utcDateTime("mfa_email_capable_since"),
     version: versionColumn(),
     createdAt: createdAtColumn(),
     updatedAt: updatedAtColumn(),
@@ -99,6 +112,9 @@ export const userSessions = mysqlTable(
     absoluteExpiresAt: utcDateTime("absolute_expires_at").notNull(),
     mfaVerifiedAt: utcDateTime("mfa_verified_at"),
     stepUpAt: utcDateTime("step_up_at"),
+    /** Increment 17 (R10): the proof behind mfaVerifiedAt / stepUpAt. NULL = no proof (timestamps never imply strength). */
+    mfaProof: mysqlEnum("mfa_proof", MFA_PROOFS),
+    stepUpProof: mysqlEnum("step_up_proof", MFA_PROOFS),
     rotatedAt: utcDateTime("rotated_at"),
     revokedAt: utcDateTime("revoked_at"),
     revokeReason: varchar("revoke_reason", { length: 40 }),
