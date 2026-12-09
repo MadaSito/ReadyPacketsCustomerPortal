@@ -329,3 +329,34 @@ E-mail codes are for accounts and sessions that sign in with a local password. I
 
 One "Sign-in verification" card in admin settings with a single select (default for new customers), plus the
 explanation of the three methods and the administrator rule. The setting is excluded from the generic editor.
+
+---
+
+## Revision 3 (2026-12-09) — promotion to administrator (security review, High)
+
+Overrides R1's promotion bullet.
+
+### R16 — Promotion needs an enrolled strong factor
+
+On `main` every account that can be promoted already has an authenticator app or passkey, because one is
+mandatory. With e-mail methods that is no longer true, and a promoted account without a strong factor could be
+taken over through its mailbox (password reset, then first-time QR enrolment). Therefore:
+
+- Changing a role to `admin`, by any path, is refused unless the target already has an enrolled
+  authenticator app or passkey (`PROMOTION_REQUIRES_AUTHENTICATOR`). The message tells the administrator to
+  set the user to "Authenticator app" (or "both"), have them set up an app, and then promote.
+- The check runs under the R3 lock order in the same transaction as the role change.
+- On success the stored method is set to `authenticator`, outstanding e-mail codes are invalidated and all of
+  the user's sessions are revoked (R10).
+- Import never creates or promotes an administrator through an e-mail method (R14 already keeps staff and
+  administrator rows unchanged).
+
+Not changed here, recorded as a follow-up for the owner: a brand-new or freshly reset administrator account
+(invitation, credential reset, host recovery) is, as on `main`, protected only by its mailbox and password
+until its first authenticator enrolment. This increment does not widen that window.
+
+### R17 — Mail outage and `both`
+
+A mail outage or unready route never blocks a `both` user who proves with an enrolled authenticator app or
+passkey. It only makes the e-mail option unavailable, with a plain message. It never bypasses verification
+and never forces QR enrolment.
