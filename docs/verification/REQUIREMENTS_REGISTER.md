@@ -314,10 +314,10 @@ The owner's request of 2026-12-09 (message 52, [session log](../session-logs/202
 
 | ID | Requirement | Owner evidence and scope | Status |
 | --- | --- | --- | --- |
-| INC17-01 | "use email codes as a form of MFA" | assurance: `sendEmailCode` and the e-mail code factor (`c3b73fd4`, `f0abbc9b`); jobs `b97f3df4`; adapters `831eb202`; template lock `f02e2da4`; client `60059d2a` | implemented; reported by the engineers; not verified by the lead. **LEAD VERIFICATION - to be filled by /root.** |
-| INC17-02 | "set a user to use MFA QR code enrollment or receive an email or to have both" | identity `c18168b9`, `b4df11db`, `7c9cb03b`; assurance `assurance.admin.setMfaMethod` (`c3b73fd4`); client `cbb6a806`; migration 0015 (`de3bc424`, `9aff7bab`) | implemented; reported by the engineers; not verified by the lead. **LEAD VERIFICATION - to be filled by /root.** |
-| INC17-03 | Default method for new customers (lead's D2, R15) | identity `identity.admin.mfaDefault` (`c18168b9`, `7c9cb03b`); client `dc4bedc0` | implemented; reported by the engineers; not verified by the lead |
-| INC17-04 | Administrators and single-sign-on accounts never use e-mail codes; e-mail-capable accounts never promoted (R1, R9, R16, R19–R21) | identity `b4df11db`; assurance `c3b73fd4` | implemented; reported by the engineers; not verified by the lead |
+| INC17-01 | "use email codes as a form of MFA" | assurance: `sendEmailCode` and the e-mail code factor (`c3b73fd4`, `f0abbc9b`); jobs `b97f3df4`; adapters `831eb202`; template lock `f02e2da4`; client `60059d2a` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder; not verified on the owner's server or with real mail providers |
+| INC17-02 | "set a user to use MFA QR code enrollment or receive an email or to have both" | identity `c18168b9`, `b4df11db`, `7c9cb03b`; assurance `assurance.admin.setMfaMethod` (`c3b73fd4`); client `cbb6a806`; migration 0015 (`de3bc424`, `9aff7bab`) | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder; not verified on the owner's server or with real mail providers |
+| INC17-03 | Default method for new customers (lead's D2, R15) | identity `identity.admin.mfaDefault` (`c18168b9`, `7c9cb03b`); client `dc4bedc0` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder |
+| INC17-04 | Administrators and single-sign-on accounts never use e-mail codes; e-mail-capable accounts never promoted (R1, R9, R16, R19–R21) | identity `b4df11db`; assurance `c3b73fd4` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder |
 
 ## Summary
 
@@ -393,3 +393,4 @@ so.
 - 2026-12-08 — increment 16 rows INC16-01 and INC16-02 added by platform_engineer. Their status is the owners' claims until the lead verifies them.
 - 2026-12-08 — after the merge of PR #49 (`345a412`): INC16-01 CI passed; INC16-02 corrected to verified by the lead in a browser (`5a70d35`, `d9180f8`).
 - 2026-12-09 — increment 17 rows INC17-01 to INC17-04 added by delivery_builder. Their status is the owners' claims until the lead verifies them.
+- 2026-12-09 — INC17-01 to INC17-04 updated: CI passed at `460639df` (read by the lead); live QA at `69a791c7` engineer-reported; not verified on the owner's server.

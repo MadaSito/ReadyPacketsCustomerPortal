@@ -354,9 +354,26 @@ or SharePoint destination is verified here. The historical base sections above a
   the portal cannot control when, or whether, the message reaches the inbox, nor how long it stays there.
 - **Mail outage = sign-in outage** for accounts set to **E-mail code** only; the fallback is an administrator changing
   the method after checking the person's identity outside the portal.
-- **Advisory L10 (accepted).** The audit `safeCounts` filter would let a small numeric value through under a key not
-  ending in `code` (for example `otp` or `pin`), or a truncated numeric digest under a `*_hash` key. No caller does
-  this today. Optional follow-up: add those keys to the forbidden pattern.
+- **Accepted advisories** (mfa_security_reviewer, source inspection only; shortened here, the reviewer's full
+  wording is in the [session log](../session-logs/2026-12-09-session-01.md#security-design-review)):
+  - **L6:** the mail-readiness check runs just before the change transaction when an administrator selects e-mail
+    codes, not inside it. Fails closed (codes are not delivered; the user can be switched back). Optional follow-up:
+    repeat the check inside the transaction.
+  - **L7:** the final "still allowed to be sent" check before the SMTP or Microsoft Graph hand-off is a plain read, so
+    a revocation in the same instant could miss it. The window is tiny, a revoked code can never be redeemed, and an
+    adapter that skips the check is treated as suppressed. Optional follow-up: none required; monitor send/revoke
+    timing in tests.
+  - **L8:** re-sending a customer invitation does not check the "has used e-mail codes" marker. The invitation goes
+    only to the account's own mailbox, carries no code and grants no privilege. Optional follow-up: add the marker to
+    resend auditing.
+  - **L9:** log redaction is broad and also masks harmless count fields whose names contain words like "emailCode".
+    It errs toward privacy. Optional follow-up: narrow the pattern only if operators report losing useful counts.
+  - **L10:** audit count fields block secret-like key names and accept only non-negative whole numbers; a numeric
+    value under a key like "otp", "pin" or "*_hash" would still be accepted, though no code does this today.
+    Optional follow-up: add those key names to the forbidden list.
+- **Fixed before release** (at `278de6e5`): M1 (method visible to non-administrator staff) and L1–L5 (Entra-linked
+  accounts, password change cancelling codes, session revocation without an outer transaction, account version on a
+  forced method change, marker comment).
 
 ## 11. Non-goals (explicit)
 
@@ -376,4 +393,4 @@ or SharePoint destination is verified here. The historical base sections above a
 - 2026-11-21 — Increment 03 boundary, review gates and evidence distinctions added (http_security_engineer).
 - 2026-11-21 — AC-12 and section 10a (increment 04 workflow rules and console order actions) added (orders_engineer).
 - 2026-11-26 — Increment 08: name fragments in order references added to assets and residual risks, per /root's ruling on D2 (platform_engineer).
-- 2026-12-09 — Section 10c (increment 17 e-mail codes as a second factor, honest limits) added (delivery_builder).
+- 2026-12-09 — Section 10c (increment 17 e-mail codes as a second factor, honest limits, advisories L6–L10) added (delivery_builder).
