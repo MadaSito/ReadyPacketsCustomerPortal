@@ -16,7 +16,7 @@ import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
 import { liveUserPredicate } from "./live.js";
 import type { MfaMethod } from "../../../shared/mfaMethod.js";
-import { isMfaMethod, mfaStateOf } from "./mfaMethod.js";
+import { isMfaMethod, mfaStateOf, promotionRefused } from "./mfaMethod.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
 import { customerRefErasureToken, emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
 
@@ -72,7 +72,7 @@ function isErasedRow(row: Pick<UserRow, "purgedAt" | "purgeStartedAt" | "statusR
 }
 
 export function createAdminService(i: AuthInternals, auth: AuthService) {
-  const { deps, repo, tokens, sessions } = i;
+  const { deps, repo, tokens, sessions, mfa } = i;
   const preview = (path: string) => (deps.config.deploymentProfile === "preview" ? { previewLink: path } : {});
 
   async function require(principal: SessionPrincipal, capability: Capability, path: string): Promise<void> {
@@ -743,7 +743,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
 
     async changeRole(principal: SessionPrincipal, publicId: string, role: UserRole, expectedVersion: number) {
       await require(principal, "staff.manage", "identity.admin.staff.changeRole");
-      return deps.db.transaction(async (tx) => {
+      const outcome = await deps.db.transaction(async (tx) => {
         await deps.services.assurance.lockLocalAdministratorPolicy(tx);
         const row = await loadTarget(tx, principal, "staff.manage", publicId, ["customer", "staff", "admin"]);
         if (row.id === principal.userId) throw conflict("SELF_ROLE_CHANGE", "You cannot change your own role.");
@@ -753,6 +753,27 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
           throw conflict("LAST_ADMIN", "At least one active administrator must remain.");
         }
         if (row.role === "admin") await deps.services.assurance.assertLocalAdministratorMayLoseAccess(tx, row.id);
+        // Increment 17 (R16/R19/R20): promotion to administrator — every path (staff role change and customer/staff
+        // conversion) comes here. Locks held: policy singleton → target user (authorizeInTx); assurance takes its account
+        // row next. Refused unless the account never stored an e-mail-capable method AND has an authenticator app or
+        // passkey. The refusal is audited in this transaction, which then commits; the error is thrown after.
+        if (role === "admin") {
+          try {
+            await mfa.assertPromotionEligibleInTx(tx, row);
+          } catch (error) {
+            const reason = error instanceof DomainError && error.reasonCode === "PROMOTION_REQUIRES_AUTHENTICATOR" ? error.details?.reason : undefined;
+            if (reason !== "used_email_codes" && reason !== "no_authenticator") throw error;
+            await deps.audit.record(
+              {
+                category: "admin", eventName: "admin.staff.role_change_refused", action: "update", outcome: "refused",
+                reasonCode: "PROMOTION_REQUIRES_AUTHENTICATOR", resource: { type: "user", publicId },
+                attributes: { reason, from_role: row.role, to_role: "admin" },
+              },
+              tx,
+            );
+            return { refused: reason } as const;
+          }
+        }
         let customerRef = row.customerRef;
         const firstAssignment = role === "customer" && !customerRef;
         if (firstAssignment) customerRef = await auth.claimNewRef(tx, row.id, namePartsOf(deps.crypto, row));
@@ -762,8 +783,10 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         if (firstAssignment) {
           await tx.insert(customerRefHistory).values({ userId: row.id, previousReference: null, newReference: customerRef!, changedByUserId: principal.userId, reasonCode: "ASSIGNED", changedAt: deps.clock.now() });
         }
+        // Increment 17 (R1/R16): an administrator always uses the authenticator; e-mail codes are retired.
+        const reset = role === "admin" ? await mfa.forceAuthenticatorInTx(tx, row, { reason: "role_changed", revokeSessions: false, actorUserId: principal.userId }) : null;
         // A privilege change invalidates every existing session of the target (re-authentication with MFA).
-        const revoked = await sessions.revokeAllForUser(row.id, { reason: "role_changed", tx });
+        const revoked = await sessions.revokeAllForUserLockedInTx(tx, row.id, "role_changed");
         await deps.audit.record(
           {
             category: "admin",
@@ -772,12 +795,14 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
             outcome: "completed",
             resource: { type: "user", publicId },
             safeCounts: { sessions_revoked: revoked },
-            attributes: { from_role: row.role, to_role: role },
+            attributes: { from_role: row.role, to_role: role, mfa_method_reset: reset?.changed === true },
           },
           tx,
         );
         return { role, version: row.version + 1 };
       });
+      if ("refused" in outcome && outcome.refused) throw promotionRefused(outcome.refused);
+      return { role: outcome.role as UserRole, version: outcome.version as number };
     },
 
     /* ----------------------------------------------------------- self-service (full session) */

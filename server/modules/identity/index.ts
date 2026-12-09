@@ -247,7 +247,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
   const admin = createAdminService(internals, auth);
   const orderRef = createOrderRefService(deps, repo, admin.customerRefAt);
   const breakGlass = createBreakGlassService(internals);
-  const sso = createSsoService({ deps, repo, sessions, transitions, auth, gates, signInLog, authorizeInTx: admin.authorizeInTx });
+  const sso = createSsoService({ deps, repo, sessions, transitions, auth, gates, signInLog, authorizeInTx: admin.authorizeInTx, mfa });
   const centre = createSessionCentre({ deps, sessions, policy: sessionPolicy, authorizeInTx: admin.authorizeInTx });
   deps.jobs.register("identity.signin_log.prune", async () => {
     const removed = await centre.pruneSignInLog();
