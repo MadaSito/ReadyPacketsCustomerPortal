@@ -330,6 +330,51 @@ or SharePoint destination is verified here. The historical base sections above a
 | Designer to `storageFolder` templates | Path traversal or reserved names in a SharePoint folder | `isOrderFileFolderTemplate` at save and publish (tokens only, no `..`, absolute paths, backslashes, control characters or reserved names). The copy worker re-checks the resolved path. Pure tests only; no real SharePoint. |
 | Contributed order banners/tabs | A feature's UI hides or fakes a gate | UI only; every rule is enforced by the server. |
 
+## 10c. Increment 17 — e-mail codes as a second factor
+
+<!-- delivery_builder: written from assurance/factors.ts, assurance/emailCodes.ts, assurance/admin.ts, jobs/mail.ts and migrations/0015_increment_17.sql on feat/increment-17-email-mfa. The security design review (no open High or Medium in the design) was by source inspection only; it is not a test or an audit. -->
+
+| Boundary | Main abuse case | Control and evidence boundary |
+| --- | --- | --- |
+| Mailbox to sign-in | Whoever controls the user's mailbox completes the second step | Accepted residual risk, below. Codes are bound to user, session, purpose and the current mailbox (keyed hashes only, never the code); 10 minutes, single use, 5 tries, newest code only. |
+| `assurance.sendEmailCode` | Mail bombing, enumeration, cost | Per-address budget plus per-account limits (60 s between sends, 5 per 15 minutes, 20 per rolling day); refusals carry only a reason and a retry time. |
+| Code entry | Guessing 6 digits | 5 tries per code, 30 wrong codes per rolling day, growing waits from the tenth wrong code in a row (30 s doubling to 1 h); uniform error text. |
+| Administrator rights | Laundering a weak account into an administrator | Administrators and single-sign-on accounts can never use e-mail codes; an account that has ever been set to e-mail codes can never be promoted, even if no code was ever used (`mfa_email_capable_since`); an actor signed in or stepped up with an e-mail code, or ever set to e-mail codes, cannot administer other users' credentials. |
+| Template Centre and automations | Editing the security-code mail to leak or alter it | `auth.mfa_email_code` is locked: no customise, preview, test send, automation use; published overrides ignored. |
+| Logs, audit, SIEM | Code disclosure | Codes are never written to logs, audit rows, SIEM messages, snapshots or errors; tests assert this on the code paths. |
+
+**Honest limits (accepted residual risk).**
+
+- **E-mail codes are weaker than an authenticator app or passkey.** Anyone who can read the mailbox (a compromised
+  e-mail account, a forwarding rule, a shared inbox) can complete sign-in with the password. They do not resist
+  phishing.
+- **"Authenticator app or e-mail code" is only as strong as e-mail** against someone who controls the mailbox: they
+  can always choose the e-mail route.
+- **Delivery time is not under our control.** No hand-off to the mail provider starts after a code has expired, but
+  the portal cannot control when, or whether, the message reaches the inbox, nor how long it stays there.
+- **Mail outage = sign-in outage** for accounts set to **E-mail code** only; the fallback is an administrator changing
+  the method after checking the person's identity outside the portal.
+- **Accepted advisories** (mfa_security_reviewer, source inspection only; shortened here, the reviewer's full
+  wording is in the [session log](../session-logs/2026-12-09-session-01.md#security-design-review)):
+  - **L6:** the mail-readiness check runs just before the change transaction when an administrator selects e-mail
+    codes, not inside it. Fails closed (codes are not delivered; the user can be switched back). Optional follow-up:
+    repeat the check inside the transaction.
+  - **L7:** the final "still allowed to be sent" check before the SMTP or Microsoft Graph hand-off is a plain read, so
+    a revocation in the same instant could miss it. The window is tiny, a revoked code can never be redeemed, and an
+    adapter that skips the check is treated as suppressed. Optional follow-up: none required; monitor send/revoke
+    timing in tests.
+  - **L8:** re-sending a customer invitation does not check the "has used e-mail codes" marker. The invitation goes
+    only to the account's own mailbox, carries no code and grants no privilege. Optional follow-up: add the marker to
+    resend auditing.
+  - **L9:** log redaction is broad and also masks harmless count fields whose names contain words like "emailCode".
+    It errs toward privacy. Optional follow-up: narrow the pattern only if operators report losing useful counts.
+  - **L10:** audit count fields block secret-like key names and accept only non-negative whole numbers; a numeric
+    value under a key like "otp", "pin" or "*_hash" would still be accepted, though no code does this today.
+    Optional follow-up: add those key names to the forbidden list.
+- **Fixed before release** (at `278de6e5`): M1 (method visible to non-administrator staff) and L1–L5 (Entra-linked
+  accounts, password change cancelling codes, session revocation without an outer transaction, account version on a
+  forced method change, marker comment).
+
 ## 11. Non-goals (explicit)
 
 - Native iOS/Android apps (Day-2, MP §3).
@@ -348,3 +393,4 @@ or SharePoint destination is verified here. The historical base sections above a
 - 2026-11-21 — Increment 03 boundary, review gates and evidence distinctions added (http_security_engineer).
 - 2026-11-21 — AC-12 and section 10a (increment 04 workflow rules and console order actions) added (orders_engineer).
 - 2026-11-26 — Increment 08: name fragments in order references added to assets and residual risks, per /root's ruling on D2 (platform_engineer).
+- 2026-12-09 — Section 10c (increment 17 e-mail codes as a second factor, honest limits, advisories L6–L10) added (delivery_builder).

@@ -95,6 +95,8 @@ function sampleList(): { items: MailTemplateSummaryView[] } {
         latestVersionNumber: 1,
         version: 2,
         updatedAt: NOW,
+        locked: false,
+        lockedReason: null,
       },
       {
         publicId: "01J9TPL0000000000000000002",
@@ -113,6 +115,8 @@ function sampleList(): { items: MailTemplateSummaryView[] } {
         latestVersionNumber: 1,
         version: 1,
         updatedAt: NOW,
+        locked: false,
+        lockedReason: null,
       },
     ],
   };
@@ -138,6 +142,8 @@ function samplePasswordResetDetail(): MailTemplateDetailView {
     hasPublishedOverride: true,
     hasWorkingDraft: false,
     activeFormat: "html",
+    locked: false,
+    lockedReason: null,
     latestVersionNumber: 1,
     version: 2,
     updatedAt: NOW,
@@ -450,5 +456,49 @@ describe("mailTemplates client feature (Package D)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("renders locked security-code template read-only without edit, publish, preview, or send-test controls", async () => {
+    handlers.set("mailTemplates.get", () => ({
+      publicId: "01J9TPL0000000000000000099",
+      templateKey: "auth.mfa_email_code",
+      kind: "system",
+      category: "auth",
+      name: "Sign-in verification code",
+      description: "One-time 6-digit code sent by e-mail during sign-in.",
+      declaredVars: [],
+      hasPublishedOverride: false,
+      hasWorkingDraft: false,
+      activeFormat: "text",
+      latestVersionNumber: 0,
+      version: 1,
+      updatedAt: NOW,
+      locked: true,
+      lockedReason: "security_code",
+      activePublished: null,
+      workingDraft: null,
+      systemDefault: {
+        format: "text",
+        subject: "Your ReadyPackets sign-in code",
+        bodyHtml: "",
+        bodyText: "Enter your 6-digit sign-in code in the browser window where you started signing in.",
+      },
+      versions: [],
+    } satisfies MailTemplateDetailView));
+
+    const { hook } = memoryLocation({ path: "/admin/email-templates/auth.mfa_email_code" });
+    const { container } = renderUi(
+      <Router hook={hook}>
+        <Route path="/admin/email-templates/:templateKey" component={MailTemplateEditorPage} />
+      </Router>,
+    );
+
+    expect(await screen.findByText("Security-code template (locked)")).toBeInTheDocument();
+    expect(screen.getByText("Your ReadyPackets sign-in code")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /save draft/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /publish/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /send test/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /preview/i })).not.toBeInTheDocument();
+    await expectNoAxeViolations(container);
   });
 });

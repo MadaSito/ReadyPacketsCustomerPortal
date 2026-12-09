@@ -1,4 +1,4 @@
-import { char, index, int, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { char, index, int, json, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import { createdAtColumn, idColumn, publicIdColumn, refColumn, updatedAtColumn, utcDateTime } from "../../db/columns.js";
 import { users } from "../identity/schema.js";
 
@@ -16,6 +16,10 @@ export const assuranceAccounts = mysqlTable("assurance_accounts", {
   lastTotpStep: refColumn("last_totp_step"),
   totpFailures: int("totp_failures", { unsigned: true }).notNull().default(0),
   totpLockedUntil: utcDateTime("totp_locked_until"),
+  emailCodeFailures: int("email_code_failures", { unsigned: true }).notNull().default(0),
+  emailCodeLockedUntil: utcDateTime("email_code_locked_until"),
+  emailCodeSendTimes: json("email_code_send_times").$type<number[]>(),
+  emailCodeFailureTimes: json("email_code_failure_times").$type<number[]>(),
   pendingTotpSecretEnc: text("pending_totp_secret_enc"),
   pendingTotpSessionId: char("pending_totp_session_id", { length: 26 }),
   pendingTotpExpiresAt: utcDateTime("pending_totp_expires_at"),
@@ -26,6 +30,27 @@ export const assuranceAccounts = mysqlTable("assurance_accounts", {
 }, (t) => [
   uniqueIndex("uq_assurance_accounts_user").on(t.userId),
   index("ix_assurance_pending_totp_expiry").on(t.pendingTotpExpiresAt),
+]);
+
+export const EMAIL_CODE_PURPOSES = ["challenge", "step_up"] as const;
+export type EmailCodePurpose = (typeof EMAIL_CODE_PURPOSES)[number];
+
+/** Only the purpose-bound digest is stored here. Recoverable data lives solely in the guarded mail outbox. */
+export const assuranceEmailCodes = mysqlTable("assurance_email_codes", {
+  id: idColumn(),
+  publicId: publicIdColumn(),
+  userId: refColumn("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  sessionId: char("session_id", { length: 26 }).notNull(),
+  purpose: mysqlEnum("purpose", EMAIL_CODE_PURPOSES).notNull(),
+  codeHash: char("code_hash", { length: 64 }).notNull(),
+  mailboxHash: char("mailbox_hash", { length: 64 }).notNull(),
+  attempts: int("attempts", { unsigned: true }).notNull().default(0),
+  retiredAt: utcDateTime("retired_at"),
+  expiresAt: utcDateTime("expires_at").notNull(),
+  createdAt: createdAtColumn(),
+}, (t) => [
+  index("ix_assurance_email_code_session").on(t.userId, t.sessionId, t.createdAt),
+  index("ix_assurance_email_code_expiry").on(t.expiresAt),
 ]);
 
 export const assuranceRecoveryCodes = mysqlTable("assurance_recovery_codes", {

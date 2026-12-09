@@ -458,10 +458,61 @@ export default function MailTemplateEditorPage() {
   }
 
   const data = detailQuery.data;
+  if (data.locked) {
+    return (
+      <>
+        <PageHeader
+          breadcrumbs={
+            <Breadcrumbs
+              items={[
+                { label: "Console", href: "/admin" },
+                { label: "E-mail templates", href: MAIL_TEMPLATES_BASE },
+                { label: data.name },
+              ]}
+            />
+          }
+          title={data.name}
+          description={data.description ?? undefined}
+          meta={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="neutral">Locked (built-in)</Badge>
+              <span className="font-mono text-xs text-muted">{data.templateKey}</span>
+              <span className="text-sm text-body">{CATEGORY_LABELS[data.category] ?? data.category}</span>
+            </div>
+          }
+        />
+
+        <Callout tone="info" title="Security-code template (locked)" className="mb-6">
+          This security-code message uses a fixed built-in template. It cannot be edited, published, previewed with sample values, or sent as a test message.
+        </Callout>
+
+        {data.systemDefault ? (
+          <Card title="Built-in message" description="Read-only preview of the fixed built-in wording sent for sign-in codes.">
+            <dl className="space-y-4">
+              <div>
+                <dt className="text-xs font-medium uppercase tracking-wide text-muted">Subject</dt>
+                <dd className="mt-1 text-sm font-medium text-ink">{data.systemDefault.subject}</dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium uppercase tracking-wide text-muted">Plain-text body</dt>
+                <dd className="mt-1">
+                  <pre className="overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface-soft p-3 font-mono text-xs whitespace-pre-wrap text-body">
+                    {data.systemDefault.bodyText}
+                  </pre>
+                </dd>
+              </div>
+            </dl>
+          </Card>
+        ) : null}
+      </>
+    );
+  }
+
   const delivery = describeTemplateDeliveryState({
     kind: data.kind,
     hasPublishedOverride: data.hasPublishedOverride,
     publishedVersionNumber: data.activePublished?.versionNumber ?? null,
+    locked: data.locked,
   });
 
   const versionColumns: readonly Column<MailTemplateVersionView>[] = [

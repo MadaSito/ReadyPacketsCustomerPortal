@@ -80,6 +80,10 @@ export const CustomerRecord = z.strictObject({
   }).nullable().optional(),
   /** Trash state (increment 09). Optional in 3.0. */
   trash: TrashState.nullable().optional(),
+  /** Per-user MFA verification method preference (increment 17, D9/R14). Optional in 3.0.
+   *  Known values: `authenticator`, `email`, `both`. Unknown or absent values import as `authenticator`
+   *  so an archive is never refused because of this field. Never carries codes, proofs or internal markers. */
+  mfaMethod: text(64).nullable().optional(),
   /** null = unknown (legacy v1/v2 packages did not carry it). */
   createdAt: UtcTime.nullable(),
   updatedAt: UtcTime.nullable(),

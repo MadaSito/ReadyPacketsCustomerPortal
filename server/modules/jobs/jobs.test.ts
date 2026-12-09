@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
 import { MAIL_BRANDING_DEFAULT } from "../../../shared/mailBranding.js";
 import { conflict, forbidden } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -22,7 +23,7 @@ import { createJobsModule } from "./index.js";
 import { MAIL_CAPTURE, mailEngineFor, type SmtpDeliveryResult } from "./mail.js";
 import { loadMailPreviewLogo } from "./mailBranding.js";
 import { createMailTrashGuard, createMailTrashParticipant } from "./mailTrash.js";
-import type { MailTransportMessage } from "./mailPorts.js";
+import { EMAIL_CODE_DELIVERY_JOB, type MailTransportMessage } from "./mailPorts.js";
 import { MAIL_AUDIT_COPY, MAIL_BRANDING, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER } from "./mailSettings.js";
 import { enqueuePolicyNoticeMail, policyNoticeMailKey, registerPolicyNoticeJobs } from "./policyNoticeJobs.js";
 import { createJobQueue, createMailer, engineFor, ensureMaintenanceGate, JOB_TYPE, MAINTENANCE_ID } from "./queue.js";
@@ -669,6 +670,9 @@ describe("MySQL durable job leases", () => {
       ...f.admin, startWorker: async () => { throw new Error("unexpected worker start"); },
       registerMailTransport: () => {}, registerMailTemplateStore: () => {},
       getBuiltinMailTemplates: () => [], getMailSenderIdentity: async () => null, getMailReadiness: async () => ({ ready: false }),
+      getEmailCodeMailReadiness: async () => ({ ready: false }),
+      enqueueEmailCode: async () => { throw new Error("unexpected e-mail code enqueue"); },
+      purgeEmailCode: async () => {},
     };
     const caller = createCallerFactory(jobsRouter);
     const publicContext = {
@@ -790,12 +794,14 @@ describe("MySQL transactional mail outbox", () => {
     vars: { link: "https://portal.example.test/preview-only", name: "<img onerror=example>" }, idempotencyKey: "mail-key",
   };
   function setDelivery(f: ReturnType<typeof fixture>, outcome: SmtpDeliveryResult["outcome"], retryable?: boolean,
-    options: Pick<Parameters<typeof f.mail.registerDelivery>[0], "trashGuard"> & { isConfigured?: () => Promise<boolean> } = {}) {
-    const send = vi.fn(async (_message: MailTransportMessage): Promise<SmtpDeliveryResult> => ({ outcome, retryable }));
+    options: Pick<Parameters<typeof f.mail.registerDelivery>[0], "trashGuard" | "emailCodeGuard"> & { isConfigured?: () => Promise<boolean> } = {}) {
+    const send = vi.fn(async (message: MailTransportMessage): Promise<SmtpDeliveryResult> =>
+      message.beforeHandoff && !await message.beforeHandoff() ? { outcome: "rejected" } : { outcome, retryable });
     const findRecipient = vi.fn(async (): Promise<{
       email: string; status: string; emailVerified: boolean; firstName?: string; preferredName?: string | null;
     }> => ({ email: "current@example.test", status: "active", emailVerified: true }));
-    f.mail.registerDelivery({ findRecipient, getLegacySender: async () => sender, ...(options.trashGuard ? { trashGuard: options.trashGuard } : {}) });
+    f.mail.registerDelivery({ findRecipient, getLegacySender: async () => sender,
+      trashGuard: options.trashGuard, emailCodeGuard: options.emailCodeGuard });
     f.mail.registerMailTransport({ key: "smtp", isConfigured: options.isConfigured ?? (async () => true), send });
     f.mailer.registerTemplate({
       key: "test.mail", vars: ["link", "name"], sensitiveVars: ["link"],
@@ -803,6 +809,152 @@ describe("MySQL transactional mail outbox", () => {
     });
     return { send, findRecipient };
   }
+
+  function emailCodeFixture(outcome: SmtpDeliveryResult["outcome"] = "accepted") {
+    const f = fixture({ config: { deploymentProfile: "development" } });
+    const guard = {
+      canDeliverEmailCode: vi.fn(async (_input: { issueId: string; userId: number; recipientAddress: string }) => true),
+      retireEmailCodeDelivery: vi.fn(async (_input: { issueId: string; userId: number }) => undefined),
+    };
+    const { send, findRecipient } = setDelivery(f, outcome, true, { emailCodeGuard: guard });
+    f.mailer.registerTemplate({
+      key: EMAIL_CODE_MAIL_TEMPLATE, vars: ["name", "code", "minutes"], sensitiveVars: ["code"],
+      subject: () => "Synthetic code", text: ({ name, code, minutes }) => `Hello ${name}. Code: ${code}. Expires in ${minutes} minutes.`,
+    });
+    const issue = { issueId: ulid(), userId: 22, name: "Synthetic User", code: "741026", minutes: 10,
+      expiresAt: new Date(f.h.clock.now().getTime() + 600_000) };
+    const enqueue = () => t.db.transaction((tx) => f.mail.enqueueEmailCode(issue, tx));
+    return { ...f, ...guard, send, findRecipient, issue, enqueue };
+  }
+
+  it("prioritizes the reserved built-in, seals the code separately, and persists no captured or retained content", async () => {
+    const f = emailCodeFixture();
+    const override = vi.fn(async () => null);
+    f.mail.registerMailTemplateStore({ resolve: override });
+    await f.h.settings.set(MAIL_RETAIN_CONTENT.key, true);
+    const auditTo = "audit@example.test";
+    await f.h.settings.set(MAIL_AUDIT_COPY.key, { enabled: true, address: auditTo });
+    await t.db.insert(mailAuditVerification).values({
+      id: 1, addressHash: f.h.deps.crypto.blindIndex(auditTo, "mail.audit_copy.address"), verifiedAt: f.h.clock.now(),
+    });
+    await f.mailer.enqueue(input);
+    override.mockClear();
+    await expect(f.mailer.enqueue({ ...input, template: EMAIL_CODE_MAIL_TEMPLATE })).rejects.toMatchObject({
+      reasonCode: "INVALID_MAIL_INPUT",
+    });
+    await expect(f.mail.getEmailCodeMailReadiness()).resolves.toEqual({ ready: true });
+    await f.enqueue();
+    await f.enqueue();
+    const [row] = await t.db.select().from(mailOutbox).where(eq(mailOutbox.template, EMAIL_CODE_MAIL_TEMPLATE));
+    const plaintext = f.h.deps.crypto.decrypt(row!.payloadEnc!, `mail_outbox.email_code_payload_enc:${row!.publicId}`);
+    expect(JSON.parse(plaintext)).toMatchObject({ to: { userId: 22 }, vars: { code: f.issue.code } });
+    expect(plaintext).not.toContain("current@example.test");
+    expect(() => f.h.deps.crypto.decrypt(row!.payloadEnc!, `mail_outbox.payload_enc:${row!.publicId}`)).toThrow();
+    const claim = (await f.engine.claim())!;
+    expect(claim.job).toMatchObject({ type: EMAIL_CODE_DELIVERY_JOB, payload: { mailId: row!.publicId, generation: 1 } });
+    expect(Object.keys(claim.job.payload as object).sort()).toEqual(["generation", "mailId"]);
+    f.canDeliverEmailCode.mockImplementationOnce(async () => {
+      const [sending] = await t.db.select().from(mailOutbox).where(eq(mailOutbox.id, row!.id));
+      expect(sending).toMatchObject({ state: "sending", payloadEnc: null });
+      return true;
+    });
+    await f.engine.execute(claim);
+    expect(override).not.toHaveBeenCalled();
+    expect(f.canDeliverEmailCode).toHaveBeenCalledExactlyOnceWith({
+      issueId: f.issue.issueId, userId: 22, recipientAddress: "current@example.test",
+    });
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      to: "current@example.test", text: expect.stringContaining(f.issue.code),
+      html: expect.stringContaining(brandLayout.MAIL_SHELL_MARKER),
+    }));
+    const [accepted] = await t.db.select().from(mailOutbox).where(eq(mailOutbox.id, row!.id));
+    expect(accepted).toMatchObject({ state: "accepted", payloadEnc: null, contentEnc: null, captureEnc: null });
+    expect(await f.admin.listMail(f.operator, {})).toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ publicId: row!.publicId, canResend: false, canViewContent: false, canViewCapture: false }),
+    ]) });
+    await expect(f.admin.mailContent(f.operator, row!.publicId)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(f.retireEmailCodeDelivery).not.toHaveBeenCalled();
+    expect((await f.engine.claim())?.job.type).toBe("jobs.mail.deliver");
+  });
+
+  it("fails closed if the registered built-in is missing and refuses an oversized issue window", async () => {
+    const f = fixture();
+    setDelivery(f, "accepted");
+    const known = emailCodeFixture();
+    const resolve = vi.fn(async () => null);
+    f.mail.registerMailTemplateStore({ resolve });
+    await expect(f.mail.getEmailCodeMailReadiness()).resolves.toEqual({ ready: false });
+    await expect(t.db.transaction((tx) => f.mail.enqueueEmailCode(known.issue, tx)))
+      .rejects.toMatchObject({ reasonCode: "INVALID_MAIL_INPUT" });
+    expect(resolve).not.toHaveBeenCalled();
+    const tooLate = { ...known.issue, expiresAt: new Date(known.issue.expiresAt.getTime() + 1) };
+    await expect(t.db.transaction((tx) => known.mail.enqueueEmailCode(tooLate, tx)))
+      .rejects.toMatchObject({ reasonCode: "INVALID_MAIL_EXPIRY" });
+    expect(await t.db.select().from(mailOutbox)).toHaveLength(0);
+  });
+
+  it.each(["capture", "expired", "deadline during provider authorization", "changed issuance or mailbox", "unverified", "no route"] as const)(
+    "refuses %s, scrubs the encrypted code and retires the issuance",
+    async (reason) => {
+      const f = emailCodeFixture();
+      await f.enqueue();
+      if (reason === "capture") {
+        await f.h.settings.set(MAIL_CAPTURE.key, true);
+        await expect(f.mail.getEmailCodeMailReadiness()).resolves.toEqual({ ready: false });
+      } else if (reason === "expired") {
+        f.h.clock.advance(600_000);
+      } else if (reason === "deadline during provider authorization") {
+        f.canDeliverEmailCode.mockImplementationOnce(async () => { f.h.clock.advance(600_000); return true; });
+      } else if (reason === "changed issuance or mailbox") {
+        f.canDeliverEmailCode.mockResolvedValueOnce(false);
+      } else if (reason === "unverified") {
+        f.findRecipient.mockResolvedValueOnce({ email: "current@example.test", status: "active", emailVerified: false });
+      } else {
+        await f.h.settings.set(MAIL_ROUTING.key, { primary: "graph", secondary: "none" });
+        await expect(f.mail.getEmailCodeMailReadiness()).resolves.toEqual({ ready: false });
+      }
+      const submission = vi.fn();
+      f.send.mockImplementation(async (message) => {
+        if (await message.beforeHandoff?.()) submission();
+        return { outcome: "rejected" };
+      });
+      await f.engine.execute((await f.engine.claim())!);
+      expect(submission).not.toHaveBeenCalled();
+      if (reason === "capture" || reason === "no route") expect(f.send).not.toHaveBeenCalled();
+      const [row] = await t.db.select().from(mailOutbox);
+      expect(row).toMatchObject({ state: "failed", payloadEnc: null, contentEnc: null, captureEnc: null });
+      expect(f.retireEmailCodeDelivery).toHaveBeenCalledExactlyOnceWith({ issueId: f.issue.issueId, userId: 22 });
+    },
+  );
+
+  it("retires a failed handoff without retry, failover or manual resend and purges canceled payloads", async () => {
+    const f = emailCodeFixture("rejected");
+    const secondary = vi.fn(async () => ({ outcome: "accepted" as const }));
+    f.mail.registerMailTransport({ key: "graph", isConfigured: async () => true, send: secondary });
+    await f.h.settings.set(MAIL_ROUTING.key, { primary: "smtp", secondary: "graph" });
+    const approvals: boolean[] = [];
+    f.send.mockImplementationOnce(async (message) => {
+      approvals.push(await message.beforeHandoff!(), await message.beforeHandoff!());
+      return { outcome: "rejected", retryable: true };
+    });
+    await f.enqueue();
+    const claim = (await f.engine.claim())!;
+    await f.engine.execute(claim);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(approvals).toEqual([true, false]);
+    expect(secondary).not.toHaveBeenCalled();
+    expect(f.retireEmailCodeDelivery).toHaveBeenCalledTimes(1);
+    await expect(f.admin.retry(f.operator, claim.job.jobId)).rejects.toMatchObject({ reasonCode: "JOB_RETRY_UNSAFE" });
+    const [row] = await t.db.select().from(mailOutbox);
+    await expect(f.admin.resend(f.operator, row!.publicId)).rejects.toMatchObject({ reasonCode: "MAIL_RESEND_UNSAFE" });
+    const queued = { ...f.issue, issueId: ulid() };
+    await t.db.transaction((tx) => f.mail.enqueueEmailCode(queued, tx));
+    await t.db.transaction((tx) => f.mail.purgeEmailCode(queued.issueId, tx));
+    await f.engine.execute((await f.engine.claim())!);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(await t.db.select().from(mailOutbox).where(eq(mailOutbox.state, "canceled")))
+      .toEqual([expect.objectContaining({ payloadEnc: null })]);
+  });
 
   it.each([false, true])("brands shipped mail and keeps the audit copy independent (copy fallback: %s)", async (fallback) => {
     const f = fixture();

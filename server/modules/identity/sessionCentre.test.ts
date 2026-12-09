@@ -118,8 +118,8 @@ describe("session centre (MySQL)", () => {
   async function signIn(email: string, opts: { stepUp?: boolean; ip?: string } = {}): Promise<SessionPrincipal> {
     return at(opts.ip ?? ADMIN_IP, async () => {
       const signed = await identity.auth.signIn({ email, password: PW }, { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/130.0" });
-      let issued = await identity.sessions.markMfaVerified(signed.sessionId);
-      if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId);
+      let issued = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+      if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
       const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
       expect(principal).not.toBeNull();
       return principal!;
@@ -134,7 +134,7 @@ describe("session centre (MySQL)", () => {
         const publicId = ulid();
         return {
           publicId, userId, tokenHash: h.deps.crypto.hashToken(`${publicId}-token`), csrfSecretEnc: "x", authMethod: "local" as const,
-          authenticatedAt: lastSeenAt, lastSeenAt, absoluteExpiresAt: new Date(now.getTime() + 3_600_000), mfaVerifiedAt: lastSeenAt,
+          authenticatedAt: lastSeenAt, lastSeenAt, absoluteExpiresAt: new Date(now.getTime() + 3_600_000), mfaVerifiedAt: lastSeenAt, mfaProof: "strong" as const,
         };
       });
       await db.db.insert(userSessions).values(rows);
@@ -295,7 +295,7 @@ describe("session centre (MySQL)", () => {
       const a = await signIn(admin.email, { stepUp: true });
       const s = await at("198.51.100.20", async () => {
         const signed = await identity.auth.signIn({ email: staff.email, password: PW }, {});
-        return identity.sessions.markMfaVerified(signed.sessionId);
+        return identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
       });
       await at(ADMIN_IP, async () => identity.centre.updateRestrictions(a, await restrictionsInput(a, { enabled: true, consoleIpAllowList: ["203.0.113.0/24"] })));
       h.clock.advance(6_000); // past the 5 s policy cache
@@ -370,8 +370,8 @@ describe("session centre (MySQL)", () => {
       const customer = await makeUser("customer");
       const stSigned = await at(ADMIN_IP, () => identity.auth.signIn({ email: staff.email, password: PW }, {}));
       const cuSigned = await at(ADMIN_IP, () => identity.auth.signIn({ email: customer.email, password: PW }, {}));
-      const st = await at(ADMIN_IP, () => identity.sessions.markMfaVerified(stSigned.sessionId));
-      const cu = await at(ADMIN_IP, () => identity.sessions.markMfaVerified(cuSigned.sessionId));
+      const st = await at(ADMIN_IP, () => identity.sessions.markMfaVerified(stSigned.sessionId, { proof: "strong" }));
+      const cu = await at(ADMIN_IP, () => identity.sessions.markMfaVerified(cuSigned.sessionId, { proof: "strong" }));
       // What identity.me reports (sessions.timing) follows the same per-role policy as the resolver.
       expect((await identity.sessions.timing(stSigned.sessionId))?.idleTimeoutSeconds).toBe(5 * 60);
       expect((await identity.sessions.timing(cuSigned.sessionId))?.idleTimeoutSeconds).toBe(240 * 60);

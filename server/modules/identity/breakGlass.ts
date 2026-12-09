@@ -53,6 +53,9 @@ export function createBreakGlassService(i: AuthInternals) {
         .update(users)
         .set({ passwordHash, passwordChangedAt: now, mustChangePassword: true, authSource: "local", version: user.version + 1 })
         .where(eq(users.id, user.id));
+      // Increment 17 (R9/R20): host recovery stores `authenticator` and retires every outstanding e-mail code; it never
+      // clears users.mfa_email_capable_since.
+      const reset = await i.mfa.forceAuthenticatorInTx(tx, user, { reason: "host_recovery", revokeSessions: false });
       const revoked = await sessions.revokeAllForUser(user.id, { reason: "host_recovery", tx });
       // Increment 04: host recovery also switches session restrictions off (users → restrictions lock order),
       // so a recovered administrator can always sign in from wherever the host operator is.
@@ -62,7 +65,7 @@ export function createBreakGlassService(i: AuthInternals) {
         {
           category: "security", eventName: "identity.admin.local_password_recovered", action: "update", outcome: "completed",
           actor: { role: "system" }, resource: { type: "user", publicId: user.publicId },
-          safeCounts: { sessions_revoked: revoked }, attributes: { auth_source_reset: user.authSource !== "local", session_restrictions_disabled: (restricted?.affectedRows ?? 0) > 0 },
+          safeCounts: { sessions_revoked: revoked }, attributes: { auth_source_reset: user.authSource !== "local", session_restrictions_disabled: (restricted?.affectedRows ?? 0) > 0, mfa_method_reset: reset.changed },
         },
         tx,
       );

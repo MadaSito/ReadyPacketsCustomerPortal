@@ -68,6 +68,7 @@ export function createCredentialService(i: AuthInternals) {
           .set({ passwordHash, passwordChangedAt: deps.clock.now(), mustChangePassword: opts.mustChange, version: user.version + 1 })
           .where(eq(users.id, user.id));
         if (opts.revokeSessions) await sessions.revokeAllForUser(user.id, { ...opts.revokeSessions, tx });
+        await i.mfa.invalidateAllEmailCodesInTx(tx, user.id); // Increment 17 (review L2): new password ⇒ no live e-mail codes
         await tokens.retireAll(tx, user.id, ["password_reset", "admin_set_password"], "password_set");
         await deps.audit.record(
           {

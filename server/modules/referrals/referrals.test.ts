@@ -157,7 +157,9 @@ describe("server/modules/referrals (Package G)", () => {
       lastSeenAt: now,
       absoluteExpiresAt: new Date(now.getTime() + 8 * 60 * 60 * 1000),
       mfaVerifiedAt: now,
+      mfaProof: "strong",
       stepUpAt,
+      stepUpProof: stepUpAt ? "strong" : null,
       revokedAt: null,
       createdAt: now,
     });

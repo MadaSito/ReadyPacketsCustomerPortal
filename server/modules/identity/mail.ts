@@ -1,5 +1,6 @@
 /** Identity mail templates (plain text; the mail module derives escaped HTML). Links are sensitive vars. */
 import type { MailTemplate } from "../../core/types.js";
+import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
 
 const footer = "\n\nIf you did not expect this message, you can ignore it. ReadyPackets will never ask for your password by e-mail.";
 const str = (value: string | number | boolean | undefined) => String(value ?? "");
@@ -44,5 +45,19 @@ export const IDENTITY_MAIL_TEMPLATES: readonly MailTemplate[] = [
     vars: [],
     subject: () => "Your ReadyPackets password was changed",
     text: () => `The password for your ReadyPackets account was just changed and other sessions were signed out. If this was not you, reset your password immediately and contact support.${footer}`,
+  },
+  /*
+   * Increment 17 (D6, R4): the e-mail sign-in code. Enqueued ONLY through the jobs module's dedicated guarded path
+   * (assurance), never through mailer.enqueue. `code` is sensitive; the subject never carries it; no links. The
+   * jobs module refuses to render this key unless vars are exactly name/code/minutes and `code` is sensitive.
+   */
+  {
+    key: EMAIL_CODE_MAIL_TEMPLATE,
+    vars: ["name", "code", "minutes"],
+    sensitiveVars: ["code"],
+    subject: () => "Your ReadyPackets sign-in code",
+    text: (v) =>
+      `Hello ${str(v.name)},\n\nYour ReadyPackets verification code is: ${str(v.code)}\n\nIt expires in ${str(v.minutes)} minutes and works once.\n\n` +
+      "If you did not try to sign in, change your password.\n\nReadyPackets staff will never ask for this code.",
   },
 ];

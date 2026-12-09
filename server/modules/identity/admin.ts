@@ -15,6 +15,8 @@ import type { ApiCaller, ApiListQuery, ApiPage, CustomerDto } from "../publicApi
 import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
 import { liveUserPredicate } from "./live.js";
+import type { MfaMethod } from "../../../shared/mfaMethod.js";
+import { isMfaMethod, mfaStateOf, promotionRefused } from "./mfaMethod.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
 import { customerRefErasureToken, emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
 
@@ -29,6 +31,10 @@ export interface CustomerListItem {
   createdAt: Date;
   /** Optimistic-concurrency version (pass as expectedVersion to role/reference changes). */
   version: number;
+  /** Increment 17 (R21): stored verification method. PRESENT ONLY when the caller's live role is admin. */
+  mfaMethod?: MfaMethod;
+  /** Increment 17 (R21): what actually applies (authenticator for admins/external). PRESENT ONLY for admin callers. */
+  effectiveMfaMethod?: MfaMethod;
 }
 
 export interface Page<T> {
@@ -70,7 +76,7 @@ function isErasedRow(row: Pick<UserRow, "purgedAt" | "purgeStartedAt" | "statusR
 }
 
 export function createAdminService(i: AuthInternals, auth: AuthService) {
-  const { deps, repo, tokens, sessions } = i;
+  const { deps, repo, tokens, sessions, mfa } = i;
   const preview = (path: string) => (deps.config.deploymentProfile === "preview" ? { previewLink: path } : {});
 
   async function require(principal: SessionPrincipal, capability: Capability, path: string): Promise<void> {
@@ -93,7 +99,10 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     }
   }
 
-  function listItem(row: UserRow): CustomerListItem {
+  /** R21: reading a verification method is administrator-only (live role, full session). */
+  const mayReadMfaMethod = (principal: SessionPrincipal) => principal.state === "full" && principal.role === "admin";
+
+  function listItem(row: UserRow, opts: { mfa: boolean }): CustomerListItem {
     const view = toView(deps.crypto, row);
     return {
       publicId: view.publicId,
@@ -105,6 +114,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       emailVerified: view.emailVerified,
       createdAt: view.createdAt,
       version: row.version,
+      ...(opts.mfa ? { mfaMethod: mfaStateOf(row).stored, effectiveMfaMethod: mfaStateOf(row).effective } : {}),
     };
   }
 
@@ -151,6 +161,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
   async function listUsers(
     roles: readonly UserRole[],
     input: { query?: string; status?: UserStatus; cursor?: string; limit?: number },
+    opts: { mfa: boolean },
   ): Promise<Page<CustomerListItem>> {
     const limit = Math.min(Math.max(input.limit ?? 25, 1), MAX_LIMIT);
     const after = decodeCursor(input.cursor);
@@ -171,7 +182,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       .limit(limit + 1);
     const page = rows.slice(0, limit);
     const items = page
-      .map((row) => ({ row, item: listItem(row) }))
+      .map((row) => ({ row, item: listItem(row, opts) }))
       .filter(({ row, item }) => keep({ id: row.id, name: () => item.name, customerRef: item.customerRef }))
       .map(({ item }) => item);
     return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!.id) : null };
@@ -520,7 +531,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     authorizeInTx: authorizeInTx as (tx: Tx, principal: SessionPrincipal, capability: Capability, targetPublicId?: string) => Promise<UserRow | null>,
     async searchCustomers(principal: SessionPrincipal, input: { query?: string; status?: UserStatus; cursor?: string; limit?: number }) {
       await require(principal, "customers.read_all", "identity.searchCustomers");
-      const page = await listUsers(["customer"], input);
+      const page = await listUsers(["customer"], input, { mfa: mayReadMfaMethod(principal) });
       // Admin PII reads are durable and fail closed: no audit row ⇒ no data returned.
       await deps.audit.record({
         category: "admin",
@@ -546,7 +557,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       const activeSessions = await sessions.countLive(row.id);
       await deps.audit.record({ category: "admin", eventName: "admin.customer.viewed", action: "read", outcome: "completed", resource: { type: "user", publicId } });
       return {
-        customer: { ...listItem(row), firstName: view.firstName ?? "", lastName: view.lastName ?? "", preferredName: view.preferredName ?? null, namePartsStored: view.namePartsStored === true, mustChangePassword: view.mustChangePassword, hasPassword: view.hasPassword, version: row.version, statusReasonCode: row.statusReasonCode, statusChangedAt: row.statusChangedAt },
+        customer: { ...listItem(row, { mfa: mayReadMfaMethod(principal) }), firstName: view.firstName ?? "", lastName: view.lastName ?? "", preferredName: view.preferredName ?? null, namePartsStored: view.namePartsStored === true, mustChangePassword: view.mustChangePassword, hasPassword: view.hasPassword, version: row.version, statusReasonCode: row.statusReasonCode, statusChangedAt: row.statusChangedAt },
         activeSessions,
         referenceHistory: history.map((h) => ({ previousReference: h.previousReference, newReference: h.newReference, reasonCode: h.reasonCode, changedAt: h.changedAt })),
       };
@@ -701,7 +712,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
 
     async listStaff(principal: SessionPrincipal, input: { query?: string; status?: UserStatus; cursor?: string; limit?: number }) {
       await require(principal, "staff.manage", "identity.admin.staff.list");
-      return listUsers(["staff", "admin"], input);
+      return listUsers(["staff", "admin"], input, { mfa: mayReadMfaMethod(principal) });
     },
 
     /** D1: administrator edits a customer's name parts (optimistic version). The audit says THAT it changed, never the name. */
@@ -741,7 +752,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
 
     async changeRole(principal: SessionPrincipal, publicId: string, role: UserRole, expectedVersion: number) {
       await require(principal, "staff.manage", "identity.admin.staff.changeRole");
-      return deps.db.transaction(async (tx) => {
+      const outcome = await deps.db.transaction(async (tx) => {
         await deps.services.assurance.lockLocalAdministratorPolicy(tx);
         const row = await loadTarget(tx, principal, "staff.manage", publicId, ["customer", "staff", "admin"]);
         if (row.id === principal.userId) throw conflict("SELF_ROLE_CHANGE", "You cannot change your own role.");
@@ -751,6 +762,27 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
           throw conflict("LAST_ADMIN", "At least one active administrator must remain.");
         }
         if (row.role === "admin") await deps.services.assurance.assertLocalAdministratorMayLoseAccess(tx, row.id);
+        // Increment 17 (R16/R19/R20): promotion to administrator — every path (staff role change and customer/staff
+        // conversion) comes here. Locks held: policy singleton → target user (authorizeInTx); assurance takes its account
+        // row next. Refused unless the account never stored an e-mail-capable method AND has an authenticator app or
+        // passkey. The refusal is audited in this transaction, which then commits; the error is thrown after.
+        if (role === "admin") {
+          try {
+            await mfa.assertPromotionEligibleInTx(tx, row);
+          } catch (error) {
+            const reason = error instanceof DomainError && error.reasonCode === "PROMOTION_REQUIRES_AUTHENTICATOR" ? error.details?.reason : undefined;
+            if (reason !== "used_email_codes" && reason !== "no_authenticator") throw error;
+            await deps.audit.record(
+              {
+                category: "admin", eventName: "admin.staff.role_change_refused", action: "update", outcome: "refused",
+                reasonCode: "PROMOTION_REQUIRES_AUTHENTICATOR", resource: { type: "user", publicId },
+                attributes: { reason, from_role: row.role, to_role: "admin" },
+              },
+              tx,
+            );
+            return { refused: reason } as const;
+          }
+        }
         let customerRef = row.customerRef;
         const firstAssignment = role === "customer" && !customerRef;
         if (firstAssignment) customerRef = await auth.claimNewRef(tx, row.id, namePartsOf(deps.crypto, row));
@@ -760,8 +792,10 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         if (firstAssignment) {
           await tx.insert(customerRefHistory).values({ userId: row.id, previousReference: null, newReference: customerRef!, changedByUserId: principal.userId, reasonCode: "ASSIGNED", changedAt: deps.clock.now() });
         }
+        // Increment 17 (R1/R16): an administrator always uses the authenticator; e-mail codes are retired.
+        const reset = role === "admin" ? await mfa.forceAuthenticatorInTx(tx, row, { reason: "role_changed", revokeSessions: false, actorUserId: principal.userId }) : null;
         // A privilege change invalidates every existing session of the target (re-authentication with MFA).
-        const revoked = await sessions.revokeAllForUser(row.id, { reason: "role_changed", tx });
+        const revoked = await sessions.revokeAllForUserLockedInTx(tx, row.id, "role_changed");
         await deps.audit.record(
           {
             category: "admin",
@@ -770,12 +804,14 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
             outcome: "completed",
             resource: { type: "user", publicId },
             safeCounts: { sessions_revoked: revoked },
-            attributes: { from_role: row.role, to_role: role },
+            attributes: { from_role: row.role, to_role: role, mfa_method_reset: reset?.changed === true },
           },
           tx,
         );
-        return { role, version: row.version + 1 };
+        return { role, version: row.version + 1 + (reset?.changed ? 1 : 0) };
       });
+      if ("refused" in outcome && outcome.refused) throw promotionRefused(outcome.refused);
+      return { role: outcome.role as UserRole, version: outcome.version as number };
     },
 
     /* ----------------------------------------------------------- self-service (full session) */
@@ -833,6 +869,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
          * address; the given e-mail and names are ignored; customer ID kept as a reservation).
          */
         trash?: { trashedAt: Date; batchId: string | null; reason: string | null; purgedAt: Date | null } | null;
+        /** Increment 17: the archived method (unknown → authenticator; email/both stamp the marker). Omitted → the new-customer default. */
+        mfaMethod?: MfaMethod;
       },
       opts: { tx: Tx },
     ): Promise<{ userId: number; publicId: string; customerRef: string }> {
@@ -851,6 +889,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         ...(input.publicId ? { publicId: input.publicId } : {}),
         ...(input.createdAt ? { createdAt: input.createdAt } : {}),
         passwordHash: null, // no authentication material is ever imported
+        ...(tombstone ? { mfaMethod: "authenticator" as const } : input.mfaMethod !== undefined ? { mfaMethod: isMfaMethod(input.mfaMethod) ? input.mfaMethod : ("authenticator" as const) } : {}),
       });
       await tx.insert(customerRefHistory).values({ userId: created.id, previousReference: null, newReference: created.customerRef!, changedByUserId: null, reasonCode: "IMPORTED", changedAt: deps.clock.now() });
       if (trash) {
@@ -919,6 +958,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
           userId: row.id,
           publicId: view.publicId, email: view.email, name: view.name, customerRef: view.customerRef, createdAt: view.createdAt,
           firstName: stored ? (view.firstName ?? null) : null, lastName: stored ? (view.lastName ?? null) : null, preferredName: stored ? (view.preferredName ?? null) : null,
+          /** Increment 17: the EFFECTIVE method (never more permissive than what the account may use). */
+          mfaMethod: mfaStateOf(row).effective,
           trash:
             row.trashedAt || row.purgedAt
               ? { trashedAt: (row.trashedAt ?? row.purgedAt)!, batchId: row.trashBatchId ?? null, reason: row.trashReason ?? null, purgeStartedAt: row.purgeStartedAt ?? null, purgedAt: row.purgedAt ?? null }

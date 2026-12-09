@@ -84,8 +84,8 @@ describe("Entra ID single sign-on (MySQL, fake IdP)", () => {
 
   async function session(email: string, opts: { stepUp?: boolean } = {}) {
     const signed = await identity.auth.signIn({ email, password: PW }, { userAgent: "vitest" });
-    let issued = await identity.sessions.markMfaVerified(signed.sessionId);
-    if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId);
+    let issued = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+    if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
     const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
     return { principal: principal!, token: issued.token };
   }
@@ -717,7 +717,7 @@ describe("Entra ID single sign-on (MySQL, fake IdP)", () => {
       if (signed.purpose !== "sign_in") throw new Error("unreachable");
       let principal = (await identity.sessionResolver.resolve({ token: signed.issued.token, transport: "cookie" }))!;
       // Portal mode: the session waits for the portal factor; complete it as the MFA step would.
-      if (mode === "portal") principal = (await identity.sessionResolver.resolve({ token: (await identity.sessions.markMfaVerified(principal.sessionId)).token, transport: "cookie" }))!;
+      if (mode === "portal") principal = (await identity.sessionResolver.resolve({ token: (await identity.sessions.markMfaVerified(principal.sessionId, { proof: "strong" })).token, transport: "cookie" }))!;
       expect(principal.state).toBe("full");
       return { user, id, principal };
     }

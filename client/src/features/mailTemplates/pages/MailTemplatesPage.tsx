@@ -255,7 +255,9 @@ export default function MailTemplatesPage() {
           onRetry={() => void listQuery.refetch()}
           rowActions={(row) => (
             <Button asChild size="sm" variant="secondary">
-              <Link href={`${MAIL_TEMPLATES_BASE}/${encodeURIComponent(row.templateKey)}`}>Manage</Link>
+              <Link href={`${MAIL_TEMPLATES_BASE}/${encodeURIComponent(row.templateKey)}`}>
+                {row.locked ? "View" : "Manage"}
+              </Link>
             </Button>
           )}
           empty={

@@ -1439,4 +1439,117 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
     expect(orderProjected.dropped_attributes).toBe(0);
   });
+
+  it("maps every Increment 17 e-mail MFA event in the SIEM catalogue and strips codes, addresses and names", () => {
+    const inc17: [string, string, string][] = [
+      ["auth.email_code.sent", "security", "user"],
+      ["auth.email_code.send_denied", "security", "user"],
+      ["auth.email_code.verified", "security", "user"],
+      ["auth.email_code.denied", "security", "user"],
+      ["auth.email_code.locked", "security", "user"],
+      ["admin.user.mfa_method_changed", "admin", "user"],
+      ["admin.settings.mfa_default_changed", "admin", "setting"],
+      ["admin.staff.role_change_refused", "admin", "user"],
+    ];
+    for (const [name, category, resourceType] of inc17) {
+      const entry = findSiemCatalogueEntry(name);
+      expect(entry, name).not.toBeNull();
+      expect(entry!.eventName).toBe(name);
+      expect(entry!.category).toBe(category);
+      expect(entry!.resourceType).toBe(resourceType);
+      expect(entry!.forwardable).toBe(true);
+      expect(entry!.increment).toBe("17");
+    }
+
+    const syntheticCode = ["000", "555"].join("");
+    const methodChanged = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "admin.user.mfa_method_changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "user",
+      }),
+      attributes: {
+        previous_method: "authenticator",
+        method: "both",
+        sessions_revoked: 2,
+        factors_removed: false,
+        code: syntheticCode,
+        email_code: syntheticCode,
+        address_ref: "0123456789abcdef0123456789abcdef",
+      },
+    });
+    expect(methodChanged.attributes).toEqual({
+      previous_method: "authenticator",
+      method: "both",
+      sessions_revoked: 2,
+      factors_removed: false,
+    });
+    expect(methodChanged.dropped_attributes).toBe(3);
+
+    const defaultChanged = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "admin.settings.mfa_default_changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "setting",
+      }),
+      attributes: {
+        setting_key: "identity.mfa.default_method.customer",
+        from_method: "authenticator",
+        to_method: "email",
+      },
+    });
+    expect(defaultChanged.attributes).toEqual({
+      setting_key: "identity.mfa.default_method.customer",
+      from_method: "authenticator",
+      to_method: "email",
+    });
+
+    const roleRefused = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        severity_text: "WARN",
+        event_name: "admin.staff.role_change_refused",
+        action: "update",
+        outcome: "refused",
+        reason_code: "PROMOTION_REQUIRES_AUTHENTICATOR",
+        resource_type: "user",
+      }),
+      attributes: {
+        to_role: "admin",
+        reason: "used_email_codes",
+      },
+    });
+    expect(roleRefused.attributes).toEqual({ to_role: "admin" });
+    expect(roleRefused.dropped_attributes).toBe(1);
+
+    const mfaVerified = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "auth.mfa.verified",
+        action: "authenticate",
+        outcome: "completed",
+        resource_type: "user",
+      }),
+      attributes: {
+        factor: "email_code",
+        mfa_method: "email_code",
+        code: syntheticCode,
+      },
+    });
+    expect(mfaVerified.attributes).toEqual({ factor: "email_code", mfa_method: "email_code" });
+
+    const wire = [
+      formatRfc5424Message(methodChanged).text,
+      formatJsonlRecord(defaultChanged).toString("utf8"),
+      formatCefSyslogFrame(roleRefused).cefText,
+      formatOtlpLogsPayload([methodChanged, defaultChanged, roleRefused, mfaVerified]).toString("utf8"),
+    ].join("\n");
+    expect(wire.includes(syntheticCode)).toBe(false);
+    expect(wire).not.toContain("0123456789abcdef0123456789abcdef");
+    expect(wire).not.toContain("used_email_codes");
+  });
 });

@@ -21,6 +21,7 @@ import {
   type OnboardingEmbeddedAction,
   type OnboardingEmbeddedActionKey,
 } from "./onboardingActions.js";
+import type { MfaMethod } from "./mfaMethod.js";
 
 export {
   ONBOARDING_EMBEDDED_ACTION_KEYS,
@@ -612,6 +613,20 @@ export interface OnboardingStepResultRecord {
 }
 
 export type OnboardingRunnerCurrentScreen =
+  /**
+   * Increment 17 (R13): the wizard `mfa` step for an account whose effective second factor is `email` or
+   * `both`. An information step completed with Continue (`onboarding.advance` with `stepKey` and
+   * `expectedRowVersion`). `authenticator` appears only when the account's method changed after it reached this
+   * step (e.g. an administrator switched it); the client may show the intro with neutral copy.
+   */
+  | {
+      type: "mfa_info";
+      stepKey: string;
+      intro: string;
+      method: MfaMethod;
+      buttonLabel: string;
+      canGoBack: boolean;
+    }
   | {
       type: "info";
       stepKey: string;

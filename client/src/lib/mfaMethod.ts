@@ -1,0 +1,149 @@
+/**
+ * Client presentation helpers for Increment 17 per-user MFA verification methods.
+ * Shared domain type and effective-method rule live in `@shared/mfaMethod`.
+ */
+import type { MfaMethod, MfaProof } from "@shared/mfaMethod";
+
+export type { MfaMethod, MfaProof };
+
+export const MFA_METHOD_LABELS: Record<MfaMethod, string> = {
+  authenticator: "Authenticator app (QR code)",
+  email: "E-mail code",
+  both: "Authenticator app or e-mail code",
+};
+
+export const MFA_METHOD_SHORT_LABELS: Record<MfaMethod, string> = {
+  authenticator: "Authenticator app",
+  email: "E-mail code",
+  both: "Authenticator app or e-mail",
+};
+
+export const MFA_METHOD_DESCRIPTIONS: Record<MfaMethod, string> = {
+  authenticator: "Sign in with a 6-digit code from an authenticator app or a saved passkey.",
+  email: "Sign in with a 6-digit code sent to the account's verified e-mail address.",
+  both: "Sign in with either an authenticator app / passkey or a 6-digit code sent by e-mail.",
+};
+
+export const EMAIL_CODE_UNIFORM_ERROR =
+  "That code didn't work or has expired. Check it, or send a new code.";
+
+export const EMAIL_CODE_SENT_ANNOUNCEMENT =
+  "We sent a 6-digit code to the e-mail address on your account. It expires in 10 minutes.";
+
+export const EMAIL_CODE_RESEND_READY_ANNOUNCEMENT = "You can send a new code now.";
+
+export const STRONG_VERIFICATION_REQUIRED_MESSAGE =
+  "This action needs an account that signs in with an authenticator app or passkey. Your account has used e-mail codes, so an administrator has to do this.";
+
+export const PROMOTION_USED_EMAIL_CODES_MESSAGE =
+  "This account has been set to use e-mail codes at some point, so it cannot be made an administrator. Create a separate administrator account for this person.";
+
+export const PROMOTION_NO_AUTHENTICATOR_MESSAGE =
+  "This user has not set up an authenticator app or passkey yet. Ask them to set one up, then promote.";
+
+export function mfaMethodLabel(method: MfaMethod | null | undefined): string {
+  return MFA_METHOD_LABELS[method ?? "authenticator"];
+}
+
+export function mfaMethodShortLabel(method: MfaMethod | null | undefined): string {
+  return MFA_METHOD_SHORT_LABELS[method ?? "authenticator"];
+}
+
+export type EmailCodeUnavailableReason =
+  | "METHOD_NOT_ALLOWED"
+  | "EXTERNAL_SESSION"
+  | "EMAIL_NOT_VERIFIED"
+  | "MAIL_NOT_READY";
+
+export function emailCodeUnavailableMessage(reason: EmailCodeUnavailableReason | string | null | undefined): string {
+  switch (reason) {
+    case "EMAIL_NOT_VERIFIED":
+      return "E-mail codes cannot be sent until your e-mail address is verified. Contact your administrator for help.";
+    case "MAIL_NOT_READY":
+      return "E-mail codes are temporarily unavailable because outgoing e-mail is not ready. Try again later or contact your administrator.";
+    case "EXTERNAL_SESSION":
+      return "E-mail codes are not available for single sign-on sessions.";
+    case "METHOD_NOT_ALLOWED":
+      return "E-mail codes are not enabled for this account.";
+    default:
+      return "E-mail codes are currently unavailable. Contact your administrator for help.";
+  }
+}
+
+/** Strips spaces and dashes from a pasted or typed 6-digit code without changing other characters. */
+export function normalizeEmailCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, "");
+}
+
+export type ChallengeFactorMethod = "passkey" | "totp" | "recovery_code" | "email_code";
+
+export interface ChallengeMethodState {
+  method?: MfaMethod;
+  totpEnrolled?: boolean;
+  passkeyCount?: number;
+  recoveryCodesRemaining?: number;
+  emailCodeAvailable?: boolean;
+  emailCodeUnavailableReason?: EmailCodeUnavailableReason | null;
+}
+
+/**
+ * Derives the ordered list of sign-in / step-up verification methods from the server's effective method
+ * and enrolled factors. The first entry is the default selection:
+ * - authenticator: passkey (if enrolled), totp (if enrolled), recovery_code
+ * - email: email_code only
+ * - both: totp (if enrolled), passkey (if enrolled), recovery_code (if strong factor enrolled), email_code
+ *   (default is app when enrolled, otherwise e-mail — passkey comes after email_code when totp is not enrolled
+ *    unless no email_code, Wait: R12 says "default the app when one is enrolled, otherwise e-mail").
+ */
+export function deriveFactorMethods(
+  state: ChallengeMethodState | undefined,
+  options: { allowRecoveryCode?: boolean } = {},
+): ChallengeFactorMethod[] {
+  const allowRecovery = options.allowRecoveryCode ?? true;
+  const effective: MfaMethod = state?.method ?? "authenticator";
+  const hasTotp = state?.totpEnrolled ?? (effective === "authenticator");
+  const hasPasskey = (state?.passkeyCount ?? 0) > 0;
+
+  if (effective === "email") {
+    return ["email_code"];
+  }
+
+  if (effective === "both") {
+    const out: ChallengeFactorMethod[] = [];
+    if (hasTotp) out.push("totp");
+    if (!hasTotp) out.push("email_code");
+    if (hasPasskey) out.push("passkey");
+    if (hasTotp) out.push("email_code");
+    if (allowRecovery && (hasTotp || hasPasskey || (state?.recoveryCodesRemaining ?? 0) > 0)) {
+      out.push("recovery_code");
+    }
+    return out;
+  }
+
+  // authenticator (default / legacy behaviour preserved)
+  const out: ChallengeFactorMethod[] = [];
+  if (hasPasskey) out.push("passkey");
+  if (state?.totpEnrolled !== false) out.push("totp");
+  if (allowRecovery) out.push("recovery_code");
+  return out;
+}
+
+export function adminMfaRefusalMessage(reasonCode: string | undefined, fallback: string): string {
+  switch (reasonCode) {
+    case "ADMIN_REQUIRES_AUTHENTICATOR":
+      return "Administrators always use an authenticator app or passkey.";
+    case "EXTERNAL_ACCOUNT_UNSUPPORTED":
+      return "Single sign-on accounts cannot use e-mail codes.";
+    case "EMAIL_NOT_VERIFIED":
+      return "This account's e-mail address is not verified yet. Verify the e-mail address before enabling e-mail codes.";
+    case "MAIL_NOT_READY":
+      return "Outgoing e-mail delivery is not ready. Configure and test e-mail delivery before enabling e-mail codes.";
+    case "STRONG_VERIFICATION_REQUIRED":
+    case "LOCAL_MFA_ADMIN_REQUIRED":
+      return STRONG_VERIFICATION_REQUIRED_MESSAGE;
+    case "CANNOT_ADMINISTER_SELF":
+      return "You cannot change the verification method on your own account.";
+    default:
+      return fallback;
+  }
+}

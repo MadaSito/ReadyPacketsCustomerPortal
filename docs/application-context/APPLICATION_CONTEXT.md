@@ -124,6 +124,14 @@ Contract: `docs/engineering/INCREMENT_03_CONTRACT.md`; decisions: ADRs 0024–00
   Each order records which customer ID applies to it in `orders.owner_ref_history_id` (migration
   `0014_increment_16`, `d3c587f`; NULL = order from before the release, date rule; 0 = no history yet; N = history
   row id; no ID text). Resolver `customerRefForOrder` in `server/modules/identity/orderRef.ts` (`a790b7e`).
+- **Verification method** (from increment 17): `users.mfa_method` = `authenticator` (default) | `email` | `both`
+  (shared type in `shared/`; identity owns the column, assurance the factors). E-mail codes: 6 digits, 10 minutes,
+  keyed hashes in `assurance_email_codes`, local sign-in and step-up only; sessions carry `mfa_proof` /
+  `step_up_proof` (`strong` | `email`). Administrators and single-sign-on accounts never use e-mail codes;
+  `users.mfa_email_capable_since` is set whenever an e-mail method is allowed, is never cleared, and blocks promotion
+  and credential administration by that account. Admin API `assurance.admin.getMfaMethod` / `setMfaMethod`; customer
+  default `identity.admin.mfaDefault.get/set` (setting `identity.mfa.default_method.customer`). Mail through the jobs
+  outbox with a guarded hand-off; template `auth.mfa_email_code` locked. Migration `0015_increment_17`.
 - **Capabilities added**: `mail.manage`, `mail.content.read`, `automations.read`, `automations.manage`,
   `storage.manage`, `identity.sso.manage`.
 - **Client API facades**: features that type their own API facade must add it to

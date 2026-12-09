@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
-import { conflict, notFound, validation } from "../../core/errors.js";
+import { conflict, forbidden, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, OutboundMail, SessionPrincipal, Tx } from "../../core/types.js";
@@ -41,11 +41,21 @@ import {
   type MailTemplateVariableSpec,
   type MailTemplateVersionState,
 } from "./schema.js";
-import { buildSystemTemplateMetadata, getShippedSecurityMailOrigin, systemOrderReferenceSamples, type SystemMailTemplateMetadata } from "./systemCatalogue.js";
+import {
+  buildSystemTemplateMetadata, getShippedSecurityMailOrigin, isLockedMailTemplate, mailTemplateLockReason,
+  systemOrderReferenceSamples, type MailTemplateLockReason, type SystemMailTemplateMetadata,
+} from "./systemCatalogue.js";
 
 const VERIFY_AUDIT_KEY = "jobs.mail.verify_audit_copy";
 const TEST_VERSION_PREFIX = "mail_templates.test_v.";
 const TEST_DEFAULT_PREFIX = "mail_templates.test_default.";
+
+/** Increment 17 (R4): refuse every Template Centre action that could customise, preview or send a locked template. */
+function assertTemplateNotLocked(templateKey: string | undefined): void {
+  if (templateKey !== undefined && isLockedMailTemplate(templateKey)) {
+    throw forbidden("MAIL_TEMPLATE_LOCKED");
+  }
+}
 
 function ensureMailSamples(vars: Record<string, string>, hrefVars: readonly string[], origin: string, lockedOrigin?: string) {
   const linkVars = lockedOrigin && Object.hasOwn(vars, "link") ? new Set([...hrefVars, "link"]) : new Set(hrefVars);
@@ -77,6 +87,9 @@ export interface MailTemplateSummaryView {
   declaredVars: MailTemplateVariableSpec[];
   hasPublishedOverride: boolean;
   hasWorkingDraft: boolean;
+  /** Increment 17 (R4): locked built-ins always send the built-in text and cannot be customised or test-sent. */
+  locked: boolean;
+  lockedReason: MailTemplateLockReason | null;
   activeFormat: MailTemplateFormat;
   latestVersionNumber: number;
   version: number;
@@ -265,7 +278,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
 
   const store: MailTemplateStore = {
     async resolve(key: string, tx?: Tx): Promise<PublishedMailTemplate | null> {
-      if (!key || key === VERIFY_AUDIT_KEY || key.startsWith("mail_templates.internal.")) {
+      if (!key || key === VERIFY_AUDIT_KEY || key.startsWith("mail_templates.internal.") || isLockedMailTemplate(key)) {
         return null;
       }
       const dbOrTx: DbOrTx = tx ?? deps.db;
@@ -285,13 +298,14 @@ export function createMailTemplatesService(deps: ModuleDeps) {
           .from(mailTemplates)
           .where(eq(mailTemplates.id, ver.templateId))
           .limit(1);
-        if (!tpl) return null;
+        if (!tpl || isLockedMailTemplate(tpl.templateKey)) return null;
         return buildPublishedAdapter(key, tpl.declaredVarsJson, ver, { prefixTestSubject: true, securityTemplateKey: tpl.templateKey });
       }
 
       // Internal test-send resolution for a system template's un-customised built-in default (`sendTestToMe` only)
       if (key.startsWith(TEST_DEFAULT_PREFIX)) {
         const targetKey = key.slice(TEST_DEFAULT_PREFIX.length);
+        if (isLockedMailTemplate(targetKey)) return null;
         const sysMeta = getSystemCatalogueMap().get(targetKey);
         if (!sysMeta) return null;
         const canonicalDefault = sanitizeTemplateHtmlOnSave(
@@ -378,7 +392,10 @@ export function createMailTemplatesService(deps: ModuleDeps) {
         }
         return true;
       })
-      .map((r) => ({
+      .map((r) => {
+        const lockedReason = r.kind === "system" ? mailTemplateLockReason(r.templateKey) : null;
+        const locked = lockedReason !== null;
+        return {
         publicId: r.publicId,
         templateKey: r.templateKey,
         kind: r.kind,
@@ -386,15 +403,19 @@ export function createMailTemplatesService(deps: ModuleDeps) {
         name: r.name,
         description: r.description,
         declaredVars: r.kind === "system" ? systemOrderReferenceSamples(r.declaredVarsJson) : r.declaredVarsJson,
-        hasPublishedOverride: r.activePublishedVersionId !== null,
-        hasWorkingDraft: r.workingDraftVersionId !== null,
+        // A locked template never reports an override even if a row was written outside the Template Centre.
+        hasPublishedOverride: !locked && r.activePublishedVersionId !== null,
+        hasWorkingDraft: !locked && r.workingDraftVersionId !== null,
+        locked,
+        lockedReason,
         activeFormat:
-          (r.activePublishedVersionId ? formatByVersionId.get(r.activePublishedVersionId) : undefined) ??
+          (!locked && r.activePublishedVersionId ? formatByVersionId.get(r.activePublishedVersionId) : undefined) ??
           "html",
         latestVersionNumber: r.latestVersionNumber,
         version: r.version,
         updatedAt: r.updatedAt,
-      }));
+        };
+      });
   };
 
   const buildDetailViewInTx = async (
@@ -411,7 +432,10 @@ export function createMailTemplatesService(deps: ModuleDeps) {
       throw notFound();
     }
 
-    const versionRows = await dbOrTx
+    const lockedReason = tpl.kind === "system" ? mailTemplateLockReason(tpl.templateKey) : null;
+    const locked = lockedReason !== null;
+    // Locked: no stored version is ever shown or used, whatever exists in the table.
+    const versionRows = locked ? [] : await dbOrTx
       .select()
       .from(mailTemplateVersions)
       .where(eq(mailTemplateVersions.templateId, tpl.id))
@@ -451,6 +475,8 @@ export function createMailTemplatesService(deps: ModuleDeps) {
       declaredVars: tpl.kind === "system" ? systemOrderReferenceSamples(tpl.declaredVarsJson) : tpl.declaredVarsJson,
       hasPublishedOverride: activePublishedRow !== null,
       hasWorkingDraft: workingDraftRow !== null,
+      locked,
+      lockedReason,
       activeFormat: activePublishedRow?.format ?? "html",
       latestVersionNumber: tpl.latestVersionNumber,
       version: tpl.version,
@@ -583,7 +609,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
         await assertLiveMailAdminInTx(deps, principal, tx, "automations.read");
         const all = await loadSummaryList(tx);
         const items: AutomationTemplateOptionView[] = all
-          .filter((t) => t.kind === "system" || t.hasPublishedOverride)
+          .filter((t) => !t.locked && (t.kind === "system" || t.hasPublishedOverride))
           .map((t) => ({
             templateKey: t.templateKey,
             name: t.name,
@@ -643,6 +669,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
 
       return runMailTemplatesTx(deps, principal, { type: "mail_template" }, async (tx) => {
         const actor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+        assertTemplateNotLocked(input.templateKey);
         const catalogue = await ensureSystemTemplatesSynced(tx);
 
         const [existing] = await tx
@@ -738,6 +765,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
     ): Promise<MailTemplateDetailView> {
       return runMailTemplatesTx(deps, principal, { type: "mail_template" }, async (tx) => {
         const actor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+        assertTemplateNotLocked(input.templateKey);
         const catalogue = await ensureSystemTemplatesSynced(tx);
 
         const [tpl] = await tx
@@ -873,6 +901,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
     ): Promise<MailTemplateDetailView> {
       return runMailTemplatesTx(deps, principal, { type: "mail_template" }, async (tx) => {
         const actor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+        assertTemplateNotLocked(input.templateKey);
         const catalogue = await ensureSystemTemplatesSynced(tx);
 
         const [tpl] = await tx
@@ -975,6 +1004,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
     ): Promise<MailTemplateDetailView> {
       return runMailTemplatesTx(deps, principal, { type: "mail_template" }, async (tx) => {
         const actor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+        assertTemplateNotLocked(input.templateKey);
         const catalogue = await ensureSystemTemplatesSynced(tx);
 
         const [tpl] = await tx
@@ -1040,6 +1070,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
     ): Promise<MailTemplateDetailView> {
       return runMailTemplatesTx(deps, principal, { type: "mail_template" }, async (tx) => {
         const actor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+        assertTemplateNotLocked(input.templateKey);
         const catalogue = await ensureSystemTemplatesSynced(tx);
 
         const [tpl] = await tx
@@ -1175,6 +1206,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
         { type: "mail_template" },
         async (tx) => {
           const liveActor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+          assertTemplateNotLocked(input.templateKey);
           const normalizedVars = normalizeDeclaredVarsInput(input.declaredVars);
           const prepared = prepareSanitizedContent({
             format: input.format,
@@ -1285,6 +1317,7 @@ export function createMailTemplatesService(deps: ModuleDeps) {
 
       return runMailTemplatesTx(deps, principal, { type: "mail_template" }, async (tx) => {
         const actor = await assertLiveMailAdminInTx(deps, principal, tx, "mail.manage");
+        assertTemplateNotLocked(input.templateKey);
         const catalogue = await ensureSystemTemplatesSynced(tx);
 
         const [tpl] = await tx

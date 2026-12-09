@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 17 — e-mail codes as a second factor
+
+Requested by the owner on 2026-12-09 (message 52). See the [session log](docs/session-logs/2026-12-09-session-01.md). Draft PR #51, branch `feat/increment-17-email-mfa`; contract `docs/engineering/INCREMENT_17_CONTRACT.md` (D1–D11, revisions 1–5, R1–R23).
+<!-- delivery_builder: commits from git log on feat/increment-17-email-mfa; verification as recorded by the lead. Code final: 460639df. -->
+- **Database migration** `0015_increment_17` (`de3bc424`, `9aff7bab`): additive columns on `users`, `user_sessions` and `assurance_accounts`, one new table `assurance_email_codes` (keyed hashes only, never a code), and a one-time marking of sessions and step-ups already verified before the upgrade as strong. No account's method changes.
+- **Verification method per user** (`55fa7141`, `c18168b9`, `b4df11db`, `7c9cb03b`, `c3b73fd4`): **Authenticator app (QR code)** (default, unchanged), **E-mail code**, or **Authenticator app or e-mail code**. Set by an administrator on the customer's **Credentials** tab or in **Staff**. Any change signs the user out everywhere; a change to **E-mail code** removes the app, passkeys and recovery codes.
+- **Administrators and single-sign-on accounts** always use an app or passkey. An account that has ever been set to e-mail codes (E-mail code, or Authenticator app or e-mail code) can never be made an administrator, even if no code was ever used; such an account also cannot administer other users' credentials (R19–R21).
+- **E-mail code** (`c3b73fd4`, `b97f3df4`): 6 digits, 10 minutes, single use, newest code only, 5 tries; resend after 60 s, 5 per 15 minutes, 20 per day; 30 wrong codes per day and growing waits from the tenth wrong code in a row. Local password sign-in and step-up only.
+- **Mail** (`b97f3df4`, `831eb202`): a single guarded hand-off; no hand-off to the SMTP or Microsoft Graph route starts after a code has expired. E-mail methods are refused until security mail is ready (template, sender, a ready route, not capture mode).
+- **Locked template** (`f02e2da4`): `auth.mfa_email_code` cannot be customised, previewed, test-sent or used by automations.
+- **Default for new customers** (`c18168b9`, `7c9cb03b`; console `dc4bedc0`): **Settings → Sign-in verification**, administrators only, step-up.
+- **Console and portal** (`60059d2a`, `cbb6a806`, `dc4bedc0`, `7032f342`, `2f63cc6f`, `80da311b`): e-mail code panel at sign-in and step-up, **Verification method** card and **Change verification method** dialog, settings page; welcome wizard shows an information step for e-mail methods (`b3b5802a`, `bc373bee`).
+- **Audit, SIEM, logs** (`dffed7a5`, `deac1e6d`, `91da06e8`): `auth.email_code.*`, `admin.user.mfa_method_changed`, `admin.settings.mfa_default_changed`; one-time-code redaction and leak guards; MFA-failure correlation.
+- **Portable transfer** (`792b1ec6`): carries the method; codes and proofs are never exported.
+- **Tests and CI fixes** (`f86a1b15`, `eb3e4b0f`, `dff5e235`, `69a791c7`, `460639df`): fakes and fixtures aligned with increment 17; one real defect fixed (`sessions_revoked` dropped from audit counts by a new redaction pattern).
+- **Verification:** Lead-verified: the commits are present on GitHub; code and tests last changed at `460639df`; the lead read the GitHub check runs for `460639df` through the public API (16 success, 2 skipped: Dependency review, SBOM); later commits on the branch are documentation only; the merge record PR states the final head and its CI. Engineer-reported, not re-run by the lead: live browser QA at `69a791c7` (scenarios a–n pass, 0 defects, no clear-text code found), full server run on `460639df` (187 files, 2,466 passed, 4 todo), and the security review (source inspection only; no open High or Medium at `69a791c7`). Not verified: Real Microsoft 365 or other real mail providers, real inbox arrival times, the owner's server, Safari, iOS, Android, screen readers, a live external SIEM receiver, a live Entra or SAML identity provider, the rollback note in UPGRADE. The hosted preview was not rebuilt for this increment. The lead's own local clean-export checks and browser pass were not possible in this increment. Known issue (pre-existing): `page-has-heading-one` on the step-up gate screen; fix PR to follow.
+- **Honest limits:** e-mail codes are weaker than an authenticator app; "Authenticator app or e-mail code" is as weak as e-mail against someone who controls the mailbox; if outgoing mail is down, e-mail-only users cannot sign in; a working mail route is required before anyone is set to e-mail codes.
+- **PR:** #51; code and tests final at `460639df`; later commits documentation only. The merge record PR states the final head and its CI.
+
 ## Increment 16 — customer ID built from the name
 
 Requested by the owner on 2026-12-08 (message 50). See the [session log](docs/session-logs/2026-12-08-session-01.md).

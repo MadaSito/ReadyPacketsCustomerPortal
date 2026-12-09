@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
 import type { DeploymentProfile } from "../../config/env.js";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { ULID_PATTERN, ulid } from "../../core/ids.js";
@@ -11,7 +12,8 @@ import { defineSetting, readSetting } from "../platform/settingsRegistry.js";
 import { decodeMailAttachments, encodeMailAttachments, storedAttachments } from "./mailAttachments.js";
 import { brandMailContent, readDeliveryMailBranding } from "./mailBranding.js";
 import { brandingSample, MAIL_BRANDING_TEST_TEMPLATE, mailBrandingSampleSchema, type MailBrandingSample } from "./mailBrandingSamples.js";
-import type { MailInlineImage, MailSenderIdentity, MailTemplateStore, MailTransport, MailTransportKey, MailTransportResult, PublishedMailTemplate } from "./mailPorts.js";
+import { EMAIL_CODE_DELIVERY_JOB, type EmailCodeDeliveryGuard, type EmailCodeMailInput, type MailInlineImage, type MailSenderIdentity,
+  type MailTemplateStore, type MailTransport, type MailTransportKey, type MailTransportResult, type PublishedMailTemplate } from "./mailPorts.js";
 import { HEADER_CONTROL, MAIL_AUDIT_COPY, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER, mailAddress as address } from "./mailSettings.js";
 import { hasHiddenMailBinding, latestMailRelevantPurge, type createMailTrashGuard, type MailTrashScope } from "./mailTrash.js";
 import { currentCorrelation, JOB_TYPE, keyHash, validKey, type QueueDeps } from "./queue.js";
@@ -27,6 +29,7 @@ const ONE_DAY = 24 * 60 * 60_000;
 const VAR_NAME = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 const VERIFY_AUDIT = "jobs.mail.verify_audit_copy";
 const VERIFY_TTL = 30 * 60_000;
+const EMAIL_CODE_MAX_TTL = 10 * 60_000;
 const REDACTED = "[REDACTED]";
 const varsSchema = z.record(z.string().regex(VAR_NAME), z.union([z.string().max(16_384), z.number(), z.boolean()]));
 const payloadSchema = z.strictObject({
@@ -37,6 +40,7 @@ const payloadSchema = z.strictObject({
   orderId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   recipientAccountId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   trashScoped: z.literal(true).optional(),
+  emailCodeIssueId: z.string().regex(ULID_PATTERN).optional(),
 });
 const jobPayload = z.strictObject({ mailId: z.string().regex(ULID_PATTERN), generation: z.number().int().min(1).max(20) });
 const captureSchema = z.strictObject({ to: address, subject: z.string().max(255), text: z.string().max(65_536) });
@@ -58,7 +62,24 @@ type DeliveryDeps = {
   findRecipient(userId: number): Promise<MailRecipient | null>;
   getLegacySender(): Promise<MailSenderIdentity | null>;
   trashGuard?: ReturnType<typeof createMailTrashGuard>;
+  emailCodeGuard?: EmailCodeDeliveryGuard;
 };
+
+const emailCodeInput = z.strictObject({
+  issueId: z.string().regex(ULID_PATTERN),
+  userId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  name: z.string().max(1024),
+  code: z.string().length(6).regex(/^[0-9]{6}$/u),
+  minutes: z.number().int().min(1).max(10),
+  expiresAt: z.date(),
+});
+const emailCodeKey = (issueId: string) => `assurance-email-code:${issueId}`;
+
+function payloadAad(template: string, publicId: string): string {
+  return template === EMAIL_CODE_MAIL_TEMPLATE
+    ? `mail_outbox.email_code_payload_enc:${publicId}`
+    : `mail_outbox.payload_enc:${publicId}`;
+}
 
 export function allowsMailCapture(profile: DeploymentProfile): boolean {
   return profile === "development" || profile === "test";
@@ -238,6 +259,7 @@ export class MailEngine implements Mailer {
     this.#getLegacySender = delivery.getLegacySender;
     this.#trashGuard = delivery.trashGuard;
     this.deps.jobs.register(DELIVER, (job) => this.#deliver(job, delivery));
+    this.deps.jobs.register(EMAIL_CODE_DELIVERY_JOB, (job) => this.#deliverEmailCode(job, delivery));
     this.deps.jobs.register(EXPIRE, (job) => this.#expire(job), { retrySafe: true });
     this.deps.jobs.registerSchedule({ name: EXPIRE, type: EXPIRE, everyMs: 60_000 });
   }
@@ -249,7 +271,7 @@ export class MailEngine implements Mailer {
 
   #readPayload(row: MailRow) {
     if (row.payloadEnc === null) throw new Error("MAIL_PAYLOAD_UNAVAILABLE");
-    return payloadSchema.parse(JSON.parse(this.deps.crypto.decrypt(row.payloadEnc, `mail_outbox.payload_enc:${row.publicId}`)));
+    return payloadSchema.parse(JSON.parse(this.deps.crypto.decrypt(row.payloadEnc, payloadAad(row.template, row.publicId))));
   }
 
   #scope(row: MailRow, payload: z.infer<typeof payloadSchema>): MailTrashScope {
@@ -291,6 +313,29 @@ export class MailEngine implements Mailer {
     return { ready: secondary !== "none" && await isConfigured(secondary, this.#transports.get(secondary)) };
   }
 
+  async #emailCodeRoute(): Promise<{ sender: MailSenderIdentity; adapter: MailTransport } | null> {
+    if (await this.captureEnabled()) return null;
+    const sender = await this.getMailSenderIdentity();
+    if (!sender) return null;
+    const { primary, secondary } = await readSetting(this.deps.settings, MAIL_ROUTING);
+    for (const key of [primary, secondary]) {
+      if (key === "none") continue;
+      const adapter = this.#transports.get(key);
+      try {
+        if (adapter && await (adapter.isReadyForSecurityMail?.() ?? adapter.isConfigured())) return { sender, adapter };
+      } catch { /* A rejected preflight is not a submission. */ }
+    }
+    return null;
+  }
+
+  async getEmailCodeMailReadiness(): Promise<{ ready: boolean }> {
+    try {
+      return { ready: this.#templates.has(EMAIL_CODE_MAIL_TEMPLATE) && (await this.#emailCodeRoute()) !== null };
+    } catch {
+      return { ready: false };
+    }
+  }
+
   async retentionDays(tx?: Tx): Promise<number> {
     if (!await readSetting(this.deps.settings, MAIL_RETAIN_CONTENT, tx)) return 0;
     return readSetting(this.deps.settings, MAIL_RETENTION_DAYS, tx);
@@ -301,7 +346,7 @@ export class MailEngine implements Mailer {
       key, vars: ["sample"], render: ({ sample }) => brandingSample(mailBrandingSampleSchema.parse(sample), this.deps.config.canonicalOrigin),
     };
     const builtin = this.#templates.get(key);
-    const published = key === VERIFY_AUDIT ? null : await this.#templateStore?.resolve(key, tx);
+    const published = key === VERIFY_AUDIT || key === EMAIL_CODE_MAIL_TEMPLATE ? null : await this.#templateStore?.resolve(key, tx);
     if (published) {
       if (published.key !== key || builtin?.sensitiveVars?.some((name) => !published.vars.includes(name))) {
         throw validation("INVALID_MAIL_RENDER", "The message template could not be rendered safely.");
@@ -321,16 +366,36 @@ export class MailEngine implements Mailer {
         },
       };
     }
-    if (!builtin) return null;
+    if (!builtin || (key === EMAIL_CODE_MAIL_TEMPLATE
+      && (builtin.vars.length !== 3 || !["name", "code", "minutes"].every((name) => builtin.vars.includes(name))
+        || !builtin.sensitiveVars?.includes("code")))) return null;
     const metadata = buildSystemTemplateMetadata(builtin);
     return { ...builtin, render: (vars) => renderShippedMail(builtin, metadata, vars, this.deps.config.canonicalOrigin) };
   }
 
   async enqueue(mail: OutboundMail, tx?: Tx): Promise<void> {
-    if (mail.template === VERIFY_AUDIT || mail.template === MAIL_BRANDING_TEST_TEMPLATE) {
+    if (mail.template === VERIFY_AUDIT || mail.template === MAIL_BRANDING_TEST_TEMPLATE || mail.template === EMAIL_CODE_MAIL_TEMPLATE) {
       throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
     }
     await this.#enqueue(mail, tx);
+  }
+
+  async enqueueEmailCode(input: EmailCodeMailInput, tx: Tx): Promise<void> {
+    const parsed = emailCodeInput.safeParse(input);
+    if (!parsed.success) throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
+    const { issueId, userId, name, code, minutes, expiresAt } = parsed.data;
+    if (!await this.#enqueue({
+      template: EMAIL_CODE_MAIL_TEMPLATE, to: { userId }, vars: { name, code, minutes }, expiresAt,
+      idempotencyKey: emailCodeKey(issueId),
+    }, tx, issueId)) throw new DomainError("UNAVAILABLE", "MAIL_RECIPIENT_UNAVAILABLE", "E-mail codes are unavailable.");
+  }
+
+  async purgeEmailCode(issueId: string, tx: Tx): Promise<void> {
+    if (!ULID_PATTERN.test(issueId)) throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
+    await tx.update(mailOutbox).set({
+      state: "canceled", reasonCode: "MAIL_CANCELED", payloadEnc: null, updatedAt: this.deps.clock.now(),
+    }).where(and(eq(mailOutbox.template, EMAIL_CODE_MAIL_TEMPLATE),
+      eq(mailOutbox.idempotencyHash, keyHash(emailCodeKey(issueId))), eq(mailOutbox.state, "queued")));
   }
 
   async enqueueBrandingTest(actor: SessionPrincipal, sample: MailBrandingSample, tx: Tx): Promise<{ queued: true }> {
@@ -346,10 +411,10 @@ export class MailEngine implements Mailer {
     return { queued: true };
   }
 
-  async #enqueue(mail: OutboundMail, tx?: Tx): Promise<string | undefined> {
+  async #enqueue(mail: OutboundMail, tx?: Tx, emailCodeIssueId?: string): Promise<string | undefined> {
     const { deps } = this;
     const template = await this.#template(mail.template, tx);
-    const parsed = payloadSchema.safeParse({ to: mail.to, vars: mail.vars, orderId: mail.orderId });
+    const parsed = payloadSchema.safeParse({ to: mail.to, vars: mail.vars, orderId: mail.orderId, emailCodeIssueId });
     if (!template || !parsed.success || !validKey(mail.idempotencyKey)
       || Object.keys(parsed.data.vars).some((name) => !template.vars.includes(name))) {
       throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
@@ -359,7 +424,8 @@ export class MailEngine implements Mailer {
     const now = deps.clock.now();
     const ttl = template.key !== PAYMENT_RECEIPT_TEMPLATE && template.sensitiveVars?.length ? VERIFY_TTL : ONE_DAY;
     const requestedExpiry = mail.expiresAt?.getTime() ?? now.getTime() + ttl;
-    if (!Number.isFinite(requestedExpiry) || requestedExpiry <= now.getTime()) {
+    if (!Number.isFinite(requestedExpiry) || requestedExpiry <= now.getTime()
+      || (emailCodeIssueId && requestedExpiry > now.getTime() + EMAIL_CODE_MAX_TTL)) {
       throw validation("INVALID_MAIL_EXPIRY", "The mail expiry is not valid.");
     }
     const expiresAt = new Date(Math.min(now.getTime() + MAX_TTL, requestedExpiry));
@@ -377,7 +443,7 @@ export class MailEngine implements Mailer {
       const idempotencyHash = keyHash(mail.idempotencyKey);
       await inner.insert(mailOutbox).values({
         publicId, idempotencyHash, correlationId, template: template.key,
-        payloadEnc: deps.crypto.encrypt(serialized, `mail_outbox.payload_enc:${publicId}`),
+        payloadEnc: deps.crypto.encrypt(serialized, payloadAad(template.key, publicId)),
         orderId: body.orderId, recipientAccountId,
         expiresAt, createdAt: now, updatedAt: now,
       }).onDuplicateKeyUpdate({ set: { id: sql`${mailOutbox.id}` } });
@@ -408,7 +474,7 @@ export class MailEngine implements Mailer {
     if (!row) throw notFound();
     const now = deps.clock.now();
     if (
-      !["held", "failed", "unknown"].includes(row.state) || row.payloadEnc === null
+      row.template === EMAIL_CODE_MAIL_TEMPLATE || !["held", "failed", "unknown"].includes(row.state) || row.payloadEnc === null
       || row.expiresAt <= now || row.generation >= 20
     ) throw conflict("MAIL_RESEND_UNSAFE", "This message cannot be safely resent.");
     if (options.expectedGeneration !== undefined && row.generation !== options.expectedGeneration) {
@@ -442,7 +508,8 @@ export class MailEngine implements Mailer {
   async viewCapture(tx: Tx, publicId: string): Promise<RenderedMail> {
     if (!await this.captureEnabled(tx)) throw notFound();
     const [row] = await tx.select().from(mailOutbox).where(eq(mailOutbox.publicId, publicId)).limit(1).for("share");
-    if (!row || row.state !== "captured" || row.captureEnc === null || row.expiresAt <= this.deps.clock.now()) throw notFound();
+    if (!row || row.template === EMAIL_CODE_MAIL_TEMPLATE || row.state !== "captured"
+      || row.captureEnc === null || row.expiresAt <= this.deps.clock.now()) throw notFound();
     if (this.#trashGuard && await hasHiddenMailBinding(tx, row)) throw notFound();
     const { trashScoped, ...value } = storedCaptureSchema.parse(
       JSON.parse(this.deps.crypto.decrypt(row.captureEnc, `mail_outbox.capture_enc:${row.publicId}`)),
@@ -455,7 +522,8 @@ export class MailEngine implements Mailer {
   async viewContent(tx: Tx, publicId: string): Promise<MessageContent> {
     if (!await this.retentionDays(tx)) throw notFound();
     const [row] = await tx.select().from(mailOutbox).where(eq(mailOutbox.publicId, publicId)).limit(1).for("share");
-    if (!row?.contentEnc || !row.contentExpiresAt || row.contentExpiresAt <= this.deps.clock.now()) throw notFound();
+    if (!row?.contentEnc || row.template === EMAIL_CODE_MAIL_TEMPLATE
+      || !row.contentExpiresAt || row.contentExpiresAt <= this.deps.clock.now()) throw notFound();
     if (this.#trashGuard && await hasHiddenMailBinding(tx, row)) throw notFound();
     const { trashScoped, ...value } = storedContentSchema.parse(
       JSON.parse(this.deps.crypto.decrypt(row.contentEnc, `mail_outbox.content_enc:${row.publicId}`)),
@@ -518,7 +586,8 @@ export class MailEngine implements Mailer {
   }
 
   async #queue(tx: Tx, row: MailRow, generation: number): Promise<string> {
-    const { jobId } = await this.deps.jobs.enqueue(DELIVER, { mailId: row.publicId, generation }, {
+    const type = row.template === EMAIL_CODE_MAIL_TEMPLATE ? EMAIL_CODE_DELIVERY_JOB : DELIVER;
+    const { jobId } = await this.deps.jobs.enqueue(type, { mailId: row.publicId, generation }, {
       idempotencyKey: `${row.publicId}:${generation}`, correlationId: row.correlationId, maxAttempts: 1,
     }, tx);
     return jobId;
@@ -555,6 +624,118 @@ export class MailEngine implements Mailer {
     };
   }
 
+  async #deliverEmailCode(job: ClaimedJob, delivery: DeliveryDeps): Promise<JobResult> {
+    const identifier = jobPayload.safeParse(job.payload);
+    if (!identifier.success) return { outcome: "failed", reasonCode: "INVALID_MAIL_JOB", retryable: false };
+    const ids = identifier.data;
+    const { deps } = this;
+    const [row] = await deps.db.select().from(mailOutbox).where(and(
+      eq(mailOutbox.publicId, ids.mailId), eq(mailOutbox.generation, ids.generation),
+      eq(mailOutbox.jobPublicId, job.jobId), eq(mailOutbox.state, "queued"), eq(mailOutbox.template, EMAIL_CODE_MAIL_TEMPLATE),
+    )).limit(1);
+    if (!row) return { outcome: "completed" };
+    const guard = delivery.emailCodeGuard;
+    let issue: { issueId: string; userId: number } | undefined;
+    let accepted = false;
+    try {
+      let sender: MailSenderIdentity;
+      let adapter: MailTransport;
+      let data: DeliverableContent;
+      let scope: MailTrashScope;
+      try {
+        const payload = this.#readPayload(row);
+        if (!payload.emailCodeIssueId || !("userId" in payload.to)) throw new Error("INVALID_EMAIL_CODE_PAYLOAD");
+        issue = { issueId: payload.emailCodeIssueId, userId: payload.to.userId };
+        const expected = { ...issue, ...payload.vars, expiresAt: row.expiresAt };
+        if (!emailCodeInput.safeParse(expected).success || !guard) throw new Error("INVALID_EMAIL_CODE_PAYLOAD");
+        if (row.expiresAt <= deps.clock.now()) {
+          return await this.#preSendFailure(job, ids, "MAIL_EXPIRED", true);
+        }
+        const selected = await this.#emailCodeRoute();
+        if (!selected) return await this.#preSendFailure(job, ids, "MAIL_PREPARATION_FAILED", true);
+        sender = selected.sender;
+        adapter = selected.adapter;
+        const template = await this.#template(row.template);
+        if (!template) throw new Error("INVALID_EMAIL_CODE_TEMPLATE");
+        scope = this.#scope(row, payload);
+        const recipient = await delivery.findRecipient(issue.userId);
+        if (!recipient || recipient.status !== "active" || !recipient.emailVerified) {
+          return await this.#preSendFailure(job, ids, "MAIL_RECIPIENT_UNAVAILABLE", true);
+        }
+        const context = { mailId: row.publicId, correlationId: row.correlationId, template: row.template };
+        data = brandMailContent(deps, await readDeliveryMailBranding(deps, context), {
+          ...this.#content(template, payload.vars), to: address.parse(recipient.email),
+        }, context);
+      } catch {
+        return await this.#preSendFailure(job, ids, "MAIL_PREPARATION_FAILED", true);
+      }
+      const started = await deps.db.transaction(async (tx) => {
+        const current = await this.#lockedMail(tx, job, ids, "queued");
+        if (!current?.payloadEnc) return false;
+        await tx.update(mailOutbox).set({
+          state: "sending", payloadEnc: null, updatedAt: deps.clock.now(),
+        }).where(eq(mailOutbox.id, current.id));
+        await this.#startAttempt(tx, current, adapter.key, "primary");
+        await mailAudit(deps, tx, current, "job.mail.sending", "attempted", undefined, true);
+        return true;
+      });
+      if (!started) return { outcome: "completed" };
+
+      // The adapter calls this after its own asynchronous preflight, immediately before submission.
+      // Never hold DB locks across I/O. The one-use callback refuses an adapter's second submission.
+      let checked = false;
+      let allowed = false;
+      const beforeHandoff = async () => {
+        if (checked) return false;
+        checked = true;
+        try {
+          if (job.signal.aborted || row.expiresAt <= deps.clock.now() || await this.captureEnabled()
+            || await this.#trashGuard?.isSuppressed(scope)) return false;
+          await job.assertStillOwned();
+          if (!await guard.canDeliverEmailCode({ ...issue!, recipientAddress: data.to })) return false;
+          allowed = !job.signal.aborted && row.expiresAt > deps.clock.now();
+          return allowed;
+        } catch {
+          return false;
+        }
+      };
+      let result: MailDeliveryResult;
+      try {
+        const submitted = await adapter.send({ ...data, sender, signal: job.signal, beforeHandoff });
+        result = !allowed ? { outcome: "suppressed" }
+          : ["accepted", "not_configured", "rejected", "unknown"].includes(submitted.outcome) ? submitted : { outcome: "unknown" };
+      } catch {
+        result = { outcome: allowed ? "unknown" : "suppressed" };
+      }
+      accepted = result.outcome === "accepted";
+      const status = await deps.db.transaction(async (tx) => {
+        const current = await this.#lockedMail(tx, job, ids, "sending");
+        if (!current) throw new Error("MAIL_FENCE_INCONSISTENT");
+        const status = await this.#finishAttempt(tx, current, adapter.key, "primary", result);
+        const now = deps.clock.now();
+        await tx.update(mailOutbox).set({
+          state: status.outcome, reasonCode: status.reasonCode, updatedAt: now,
+        }).where(eq(mailOutbox.id, current.id));
+        await mailAudit(deps, tx, current, `job.mail.${status.outcome}`,
+          status.outcome === "accepted" ? "completed" : status.outcome === "held" ? "refused" : status.outcome,
+          status.reasonCode, true);
+        return status;
+      });
+      if (accepted) return { outcome: "completed" };
+      if (status.outcome === "unknown") return { outcome: "unknown", reasonCode: status.reasonCode };
+      return { outcome: "failed", reasonCode: status.reasonCode ?? "MAIL_PREPARATION_FAILED", retryable: false };
+    } finally {
+      if (issue && guard && !accepted) {
+        await this.#retireEmailCode(guard, issue);
+      }
+    }
+  }
+
+  async #retireEmailCode(guard: EmailCodeDeliveryGuard, issue: { issueId: string; userId: number }): Promise<void> {
+    try { await guard.retireEmailCodeDelivery(issue); }
+    catch { throw new Error("MAIL_EMAIL_CODE_RETIRE_FAILED"); }
+  }
+
   async #deliver(job: ClaimedJob, delivery: DeliveryDeps): Promise<JobResult> {
     const identifier = jobPayload.safeParse(job.payload);
     if (!identifier.success) return { outcome: "failed", reasonCode: "INVALID_MAIL_JOB", retryable: false };
@@ -564,7 +745,7 @@ export class MailEngine implements Mailer {
       eq(mailOutbox.publicId, ids.mailId), eq(mailOutbox.generation, ids.generation),
       eq(mailOutbox.jobPublicId, job.jobId), eq(mailOutbox.state, "queued"),
     )).limit(1);
-    if (!row) return { outcome: "completed" };
+    if (!row || row.template === EMAIL_CODE_MAIL_TEMPLATE) return { outcome: "completed" };
 
     let mode: boolean;
     let data: DeliverableContent;

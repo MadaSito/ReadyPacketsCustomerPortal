@@ -6,6 +6,7 @@ import type { ModuleDeps } from "../../container.js";
 import type { DbOrTx, ModuleLifecycle, Tx } from "../../core/types.js";
 import { createCredentialAdmin } from "./admin.js";
 import { createLocalAdministratorPolicy } from "./breakGlass.js";
+import { pruneEmailCodes, invalidateEmailCodes } from "./emailCodes.js";
 import { createEntraAssurance } from "./entra.js";
 import { createFactorService } from "./factors.js";
 import { clearFactors, getState, pruneChallenges, prunePendingTotp } from "./store.js";
@@ -31,7 +32,12 @@ export function createAssuranceModule(deps: ModuleDeps): AssuranceModule {
       const expiredPasskeyChallenges = await pruneChallenges(tx, now);
       return { expiredTotpSetups, expiredPasskeyChallenges };
     });
-    return { outcome: "completed", safeCounts };
+    // Separate transaction: e-mail code rows are always the last lock taken, so this cannot deadlock.
+    const expiredEmailCodes = await deps.db.transaction(async (tx) => {
+      await job.assertStillOwned(tx);
+      return pruneEmailCodes(tx, now);
+    });
+    return { outcome: "completed", safeCounts: { ...safeCounts, expiredEmailCodes } };
   }, { retrySafe: true });
   deps.jobs.registerSchedule({ name: "assurance.prune_ceremonies", type: "assurance.prune_ceremonies", everyMs: 15 * 60_000 });
   return {
@@ -47,6 +53,8 @@ export function createAssuranceModule(deps: ModuleDeps): AssuranceModule {
       // The caller must have taken lockLocalAdministratorPolicy before taking any user locks.
       await localAdministratorPolicy.assertLocalAdministratorMayLoseAccess(tx, userId);
       await clearFactors(tx, userId, deps.clock.now());
+      // R3: a credential reset invalidates outstanding e-mail codes and their queued mail.
+      await invalidateEmailCodes(deps, tx, { userId });
     },
   };
 }

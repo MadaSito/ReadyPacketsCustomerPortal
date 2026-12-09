@@ -146,6 +146,37 @@ function deriveGraphState(
   };
 }
 
+/** Fixed, content-free classification returned when the pre-handoff guard refuses a submission. */
+export const GRAPH_HANDOFF_REFUSED = "graph_handoff_refused";
+
+class GraphHandoffRefusedError extends Error {
+  constructor() {
+    super("GRAPH_HANDOFF_REFUSED");
+    this.name = "GraphHandoffRefusedError";
+  }
+}
+
+/**
+ * Increment 17 (R4): adapts the jobs module's one-shot `beforeHandoff` into the Graph client's pre-wire fence.
+ * Anything other than `true` (false, a throw, an abort) throws a content-free sentinel so no request is written.
+ * The fence itself is single-use: a second invocation (for example a future retry after a 401 token refresh)
+ * is refused without consulting the guard again.
+ */
+function graphHandoffFence(beforeHandoff: () => Promise<boolean>, signal: AbortSignal): () => Promise<void> {
+  let used = false;
+  return async () => {
+    if (used) throw new GraphHandoffRefusedError();
+    used = true;
+    let allowed: boolean;
+    try {
+      allowed = (await beforeHandoff()) === true;
+    } catch {
+      allowed = false;
+    }
+    if (!allowed || signal.aborted) throw new GraphHandoffRefusedError();
+  };
+}
+
 function classifyGraphSendError(error: unknown): {
   outcome: "rejected" | "unknown";
   retryable?: boolean;
@@ -1324,6 +1355,8 @@ export function createGraphModuleRuntime(
           path: `/users/${encodeURIComponent(mailbox)}/sendMail`,
           body,
           signal: message.signal,
+          // R4: runs after token acquisition and egress policy/DNS checks, immediately before the POST.
+          ...(message.beforeHandoff ? { beforeSend: graphHandoffFence(message.beforeHandoff, message.signal) } : {}),
         });
         if (res.status !== 202) {
           await checks.recordOutcome("graph", "unknown", "GRAPH_UNEXPECTED_STATUS").catch(() => {});
@@ -1332,6 +1365,10 @@ export function createGraphModuleRuntime(
         await checks.recordOutcome("graph", "succeeded", "GRAPH_MAIL_ACCEPTED").catch(() => {});
         return { outcome: "accepted", safeDetail: "graph_accepted" };
       } catch (error) {
+        if (error instanceof GraphHandoffRefusedError) {
+          // Nothing was submitted; a guard refusal says nothing about provider health.
+          return { outcome: "rejected", retryable: false, safeDetail: GRAPH_HANDOFF_REFUSED };
+        }
         const classified = classifyGraphSendError(error);
         await checks
           .recordOutcome("graph", classified.outcome === "unknown" ? "unknown" : "failed", classified.reasonCode)

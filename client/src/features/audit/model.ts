@@ -65,6 +65,17 @@ export const AREAS = {
     ],
     maxDays: 30,
   },
+  sign_in_verification: {
+    label: "Sign-in verification",
+    // Increment 17 (D8): e-mail code MFA, MFA challenges, TOTP setup, per-user verification method changes, and default method changes.
+    terms: [
+      { field: "event_name", op: "prefix", value: "auth.email_code." },
+      { field: "event_name", op: "prefix", value: "auth.mfa." },
+      { field: "event_name", op: "prefix", value: "auth.totp." },
+      { field: "event_name", op: "eq", value: "admin.user.mfa_method_changed" },
+      { field: "event_name", op: "eq", value: "admin.settings.mfa_default_changed" },
+    ],
+  },
 } as const satisfies Record<string, { label: string; terms: readonly (AuditQueryTerm | AuditQueryGroup)[]; maxDays?: number }>;
 export type Area = keyof typeof AREAS;
 export const isArea = (value: string): value is Area => Object.hasOwn(AREAS, value);

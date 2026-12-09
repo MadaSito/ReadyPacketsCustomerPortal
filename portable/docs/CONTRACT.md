@@ -128,19 +128,27 @@ payments, refunds, provenance.
 
 ## 7. Hard exclusions
 
-Never in a package: password hashes, MFA secrets, recovery codes, sessions, tokens (reset, verification,
+Never in a package: password hashes, MFA secrets, one-time codes (e-mail, verification or TOTP codes),
+code issuance rows, MFA failure counters, session or step-up proof, internal MFA eligibility markers
+(`mfa_email_capable_since`), recovery codes, sessions, tokens (reset, verification,
 API, refresh, JWT), SAML bindings, provider secrets/credentials, encryption keys, original storage keys,
 audit-chain keys. The writer refuses (`EXCLUDED_FIELD`) and the verifier fails a package when, at any depth
 (including `heldUnknown`, extensions and the manifest):
 
 - a key, normalized to lower-case alphanumerics, contains `password`, `passwd`, `passphrase`, `secret`,
-  `token`, `totp`, `hotp`, `otpauth`, `mfaseed`, `mfakey`, `recoverycode`, `backupcode`, `sessionid`,
+  `token`, `totp`, `hotp`, `otpauth`, `mfaseed`, `mfakey`, `mfacode`, `emailcode`, `verificationcode`,
+  `onetimecode`, `passcode`, `codehash`, `codeissuance`, `mfafailure`, `mfaproof`, `stepupproof`,
+  `mfaverifiedbyemailonly`, `mfaemailcapable`, `recoverycode`, `backupcode`, `sessionid`,
   `sessionkey`, `saml`, `apikey`, `privatekey`, `encryptionkey`, `storagekey`, `objectkey`, `chainkey`,
   `hmackey`, `signingkey`, `credential`, `keymaterial`, `webauthn`, `passkey`, or equals `session(s)`,
   `cookie(s)`, `dek`, `kek`, `jwt`, `salt`, `pin`;
 - a string value looks like a PEM private key, an argon2/bcrypt/scrypt/pbkdf2 hash, an `otpauth://` URI or
   a JWT;
 - a branch is nested too deeply to scan (treated as a hit, never skipped).
+
+The only MFA-related field permitted in a package is the optional `customers.mfaMethod` preference
+(`authenticator`, `email`, or `both`; external accounts export the effective method `authenticator`).
+Unknown or absent values import as `authenticator`, and an archive is never refused because of this field.
 
 Errors and reports name only the record type and a sanitized key path, never the value.
 

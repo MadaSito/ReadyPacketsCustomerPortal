@@ -6,10 +6,16 @@
  * step. The client renders `nextStep` (= pendingSteps[0]); completing a step simply re-derives.
  *
  * MFA is mandatory for every role in this rebuild (local TOTP via assurance).
+ *
+ * Increment 17 (D5, R1, R9, R10, R12, R13, R14): the account's EFFECTIVE verification method
+ * (shared/mfaMethod.ts effectiveMfaMethod — `authenticator` for administrators and external accounts) decides which
+ * factor satisfies the challenge. E-mail codes only ever count on a LOCAL session. A session's MFA timestamp counts
+ * only together with an acceptable recorded proof (proofAccepted); timestamps alone never imply strength.
  */
 import type { ModuleDeps, Services } from "../../container.js";
 import type { DbOrTx } from "../../core/types.js";
 import { TRANSITION_STEPS, type AuthMethod, type TransitionStep, type UserRole } from "../../../shared/domain.js";
+import { effectiveMfaMethod, type MfaMethod, type MfaProof } from "../../../shared/mfaMethod.js";
 
 /** Increment 06 D13 port (owner assurance_engineer, `server/modules/compliance/policyEnforcement*.ts`). */
 export interface PolicyEnforcementPort {
@@ -32,7 +38,30 @@ export interface OnboardingPort {
 /** Steps the welcome wizard's `/welcome` screen may host before MFA exists (when `hasPreMfaIntro`). */
 export const WELCOME_PRE_MFA_STEPS: ReadonlySet<TransitionStep> = new Set(["enroll_mfa", "acknowledge_recovery_codes"]);
 
-type TransitionUser = { id: number; emailVerifiedAt: Date | null; mustChangePassword: boolean; role: UserRole; createdAt?: Date };
+type TransitionUser = {
+  id: number; emailVerifiedAt: Date | null; mustChangePassword: boolean; role: UserRole; createdAt?: Date;
+  /** Increment 17. Missing values fail safe: an unknown source counts as external, an unknown method as authenticator. */
+  authSource?: AuthMethod; mfaMethod?: MfaMethod;
+};
+
+/** What the transition service reads from a session row. `mfaProof` missing = no proof (never verified). */
+export type TransitionSession = { mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; authMethod?: AuthMethod };
+
+/** Increment 17: the effective method of a (possibly partial) users row — the ONE shared rule, fail-safe defaults. */
+export function effectiveMethodOf(user: { role: UserRole; authSource?: AuthMethod; mfaMethod?: MfaMethod }): MfaMethod {
+  return effectiveMfaMethod({ role: user.role, authSource: user.authSource ?? "entra", mfaMethod: user.mfaMethod ?? "authenticator" });
+}
+
+/**
+ * Increment 17 (R1, R9, R10): whether a recorded proof satisfies the account's effective method on this session.
+ * `strong` (authenticator app, passkey, recovery code, trusted Entra MFA) always does. `email` does only when the
+ * effective method allows e-mail AND the session signed in with a local password. NULL / unknown never does.
+ */
+export function proofAccepted(proof: MfaProof | null | undefined, effective: MfaMethod, sessionAuthMethod: AuthMethod | undefined): boolean {
+  if (proof === "strong") return true;
+  if (proof === "email") return effective !== "authenticator" && sessionAuthMethod === "local";
+  return false;
+}
 
 export interface TransitionFacts {
   emailVerified: boolean;
@@ -51,20 +80,85 @@ export interface TransitionFacts {
   policyAcceptanceRequired?: boolean;
   /** Increment 12 (D2): the onboarding port says this customer must complete the welcome wizard. */
   onboardingRequired?: boolean;
+  /** Increment 17: effectiveMfaMethod of the account (`authenticator` when absent). */
+  effectiveMethod?: MfaMethod;
+  /** Increment 17: an authenticator app or passkey is enrolled (assurance). Absent ⇒ `mfaEnrolled` (main semantics). */
+  authenticatorEnrolled?: boolean;
+  /** Increment 17 (R12): an unacknowledged recovery-code set exists. Absent ⇒ authenticatorEnrolled && !acknowledged. */
+  recoveryCodesPending?: boolean;
+  /** Increment 17 (R10): the ACCEPTED proof of this session's verification (null when not verified). */
+  sessionProof?: MfaProof | null;
 }
 
-/** Pure derivation — every ordering is unit tested. Output order always follows TRANSITION_STEPS. */
+/**
+ * Pure derivation — every ordering is unit tested. Output order always follows TRANSITION_STEPS.
+ *
+ * Entra sessions (any mode) are derived exactly as on `main` (R9): only the authenticator family counts.
+ * Local sessions (increment 17):
+ *  - `enroll_mfa` only when the effective method is `authenticator` and no app/passkey is enrolled; an unverified
+ *    address never leads to QR enrolment (`verify_email` first, then the e-mail code challenge — R5, R14).
+ *  - `mfa_challenge` until the session holds an accepted proof, whenever a factor the method allows exists or will
+ *    exist after verify_email (`email`/`both` always have the e-mail factor once the address is verified).
+ *  - `acknowledge_recovery_codes` from the existence of an unacknowledged recovery set, only on a strong-proof
+ *    session, never when the method is `email` (R12).
+ */
 export function deriveSteps(facts: TransitionFacts): TransitionStep[] {
   const pending = new Set<TransitionStep>();
   if (!facts.emailVerified) pending.add("verify_email");
-  if (facts.mfaEnrolled && !facts.sessionMfaVerified) pending.add("mfa_challenge");
-  const entraWaiver = facts.entraMfaSession === true && facts.sessionMfaVerified && !facts.mustChangePassword;
-  if (!facts.mfaEnrolled && !entraWaiver) pending.add("enroll_mfa");
-  if (facts.mfaEnrolled && !facts.recoveryCodesAcknowledged && !entraWaiver) pending.add("acknowledge_recovery_codes");
+  const authenticatorEnrolled = facts.authenticatorEnrolled ?? facts.mfaEnrolled;
+  if (facts.entraMfaSession === true) {
+    // Exactly main's rule (the e-mail factor never exists on an Entra session).
+    const entraWaiver = facts.sessionMfaVerified && !facts.mustChangePassword;
+    if (authenticatorEnrolled && !facts.sessionMfaVerified) pending.add("mfa_challenge");
+    if (!authenticatorEnrolled && !entraWaiver) pending.add("enroll_mfa");
+    if (authenticatorEnrolled && !facts.recoveryCodesAcknowledged && !entraWaiver) pending.add("acknowledge_recovery_codes");
+  } else {
+    const effective = facts.effectiveMethod ?? "authenticator";
+    const strongAllowed = effective !== "email";
+    const emailAllowed = effective !== "authenticator";
+    const recoveryPending = facts.recoveryCodesPending ?? (authenticatorEnrolled && !facts.recoveryCodesAcknowledged);
+    if (!facts.sessionMfaVerified && ((strongAllowed && authenticatorEnrolled) || emailAllowed)) pending.add("mfa_challenge");
+    if (effective === "authenticator" && !authenticatorEnrolled) pending.add("enroll_mfa");
+    const strongSession = facts.sessionMfaVerified && (facts.sessionProof ?? "strong") === "strong";
+    if (strongAllowed && authenticatorEnrolled && recoveryPending && strongSession) pending.add("acknowledge_recovery_codes");
+  }
   if (facts.mustChangePassword) pending.add("change_password");
   if (facts.onboardingRequired === true) pending.add("complete_onboarding");
   if (facts.policyAcceptanceRequired === true) pending.add("accept_policy");
   return TRANSITION_STEPS.filter((step) => pending.has(step));
+}
+
+/**
+ * Increment 17: the MFA part of the facts from authoritative inputs (pure; unit tested for every combination).
+ * E-mail is a factor only for a local session whose effective method allows it and whose address is verified
+ * locally; a session counts as verified only with an accepted proof (proofAccepted).
+ */
+export function mfaFacts(input: {
+  user: Pick<TransitionUser, "emailVerifiedAt" | "mustChangePassword" | "role" | "authSource" | "mfaMethod">;
+  session: TransitionSession | undefined;
+  authenticatorEnrolled: boolean;
+  recoveryCodesAcknowledged: boolean;
+  recoveryCodesPending?: boolean;
+}): Omit<TransitionFacts, "policyAcceptanceRequired" | "onboardingRequired"> {
+  const { user, session, authenticatorEnrolled } = input;
+  const entra = session?.authMethod === "entra";
+  const effective = entra ? "authenticator" : effectiveMethodOf(user);
+  const emailVerified = user.emailVerifiedAt !== null;
+  const verified = session !== undefined && session.mfaVerifiedAt !== null && session.mfaVerifiedAt !== undefined
+    && proofAccepted(session.mfaProof, effective, session.authMethod);
+  const emailFactor = effective !== "authenticator" && emailVerified;
+  return {
+    emailVerified,
+    mustChangePassword: user.mustChangePassword,
+    mfaEnrolled: (effective !== "email" && authenticatorEnrolled) || emailFactor,
+    recoveryCodesAcknowledged: input.recoveryCodesAcknowledged,
+    sessionMfaVerified: verified,
+    entraMfaSession: entra,
+    effectiveMethod: effective,
+    authenticatorEnrolled,
+    recoveryCodesPending: input.recoveryCodesPending ?? (authenticatorEnrolled && !input.recoveryCodesAcknowledged),
+    sessionProof: verified ? (session?.mfaProof ?? null) : null,
+  };
 }
 
 export function createTransitionService(deps: ModuleDeps) {
@@ -117,7 +211,7 @@ export function createTransitionService(deps: ModuleDeps) {
     },
     async facts(
       user: TransitionUser,
-      session: { mfaVerifiedAt: Date | null; authMethod?: AuthMethod } | undefined,
+      session: TransitionSession | undefined,
       tx?: DbOrTx,
     ): Promise<TransitionFacts> {
       // Fail closed: if assurance state cannot be read, this throws and the caller refuses the session/action.
@@ -127,20 +221,26 @@ export function createTransitionService(deps: ModuleDeps) {
       // compliance module at all (isolated unit harnesses; the real container always mounts it) skips the step.
       const policyAcceptanceRequired = await requiresPolicyAcceptance(user, tx);
       const onboardingRequired = await requiresOnboarding(user, tx);
+      const state = assurance as typeof assurance & { strongFactorEnrolled?: boolean; recoveryCodesPending?: boolean };
+      // Increment 17: authenticator family only (assurance's own `mfaEnrolled` may count e-mail; it is not used here).
+      const authenticatorEnrolled = typeof state.strongFactorEnrolled === "boolean"
+        ? state.strongFactorEnrolled
+        : state.totpEnrolled === true || (state.passkeyCount ?? 0) > 0;
       return {
         policyAcceptanceRequired,
         onboardingRequired,
-        emailVerified: user.emailVerifiedAt !== null,
-        mustChangePassword: user.mustChangePassword,
-        mfaEnrolled: assurance.mfaEnrolled === true,
-        recoveryCodesAcknowledged: assurance.recoveryCodesAcknowledged === true,
-        sessionMfaVerified: session?.mfaVerifiedAt !== null && session?.mfaVerifiedAt !== undefined,
-        entraMfaSession: session?.authMethod === "entra",
+        ...mfaFacts({
+          user,
+          session,
+          authenticatorEnrolled,
+          recoveryCodesAcknowledged: assurance.recoveryCodesAcknowledged === true,
+          ...(typeof state.recoveryCodesPending === "boolean" ? { recoveryCodesPending: state.recoveryCodesPending } : {}),
+        }),
       };
     },
     async derive(
       user: TransitionUser,
-      session: { mfaVerifiedAt: Date | null; authMethod?: AuthMethod } | undefined,
+      session: TransitionSession | undefined,
       tx?: DbOrTx,
     ): Promise<TransitionStep[]> {
       return deriveSteps(await this.facts(user, session, tx));

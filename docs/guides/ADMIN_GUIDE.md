@@ -18,6 +18,7 @@ TLS, upgrades, and go-live checks are in the [deployment profiles](../../deploy/
 - [Customers](#customers)
 - [Staff and administrators](#staff-and-administrators)
 - [Credential administration](#credential-administration)
+- [Sign-in verification](#sign-in-verification)
 - [Catalog, matrix import and bundle rule](#catalog-matrix-import-and-bundle-rule)
 - [Policies, questionnaires and invoices](#policies-questionnaires-and-invoices)
 - [File administration](#file-administration)
@@ -1809,6 +1810,90 @@ enrol again at next sign-in. Use it only after verifying the person's identity o
 releases an authenticator app blocked after 50 failed codes.
 
 All of these are audited. You never see a user's existing password or codes.
+
+## Sign-in verification
+
+<!-- delivery_builder (increment 17): written from assurance/admin.ts, assurance/factors.ts, assurance/emailCodes.ts, identity settings (MFA_DEFAULT_METHOD_CUSTOMER), jobs/mail.ts readiness, mailTemplates lockedTemplate and the client pages on feat/increment-17-email-mfa. -->
+
+**Available from increment 17.** Every account still needs a second step after the password. Each account has one of
+three **verification methods**:
+
+| Method | What the user does after the password |
+| --- | --- |
+| **Authenticator app (QR code)** | Enters the 6-digit code from an authenticator app, or uses a passkey or a recovery code. This is the method every account had before increment 17, and it stays the default. |
+| **E-mail code** | Chooses **Send code** and enters the 6-digit code ReadyPackets sends to the account's e-mail address. |
+| **Authenticator app or e-mail code** | May use either. Nothing is removed. Sign-in is only as strong as access to the user's mailbox. |
+
+### Where to set a user's method
+
+- **A customer:** the customer's detail page → **Credentials** tab → **Verification method** → **Change**.
+- **A staff member:** **Staff** (`/admin/staff`); the **Verification method** column shows each person's method. Use the
+  row menu → **Verification method…**.
+
+Both open **Change verification method**. Only **administrators** can read or change a method (checked on the live
+role, with `customers.credentials.administer` and a fresh step-up), and your own
+account must have signed in with an authenticator app or passkey and must never have been set to e-mail codes. The dialog shows what the change will do before you confirm.
+
+### What each change does
+
+- **Any change** signs the user out of every active session, cancels any e-mail code already sent, sends them an in-app
+  notification ("Your sign-in verification method was changed") and writes the audit event
+  `admin.user.mfa_method_changed` (previous and new method, whether factors were removed, how many sessions were
+  signed out; never a code).
+- **To E-mail code:** the user's authenticator app, passkeys and recovery codes are **removed**. If you later move them
+  back to an authenticator app, they set one up again at their next sign-in.
+- **To Authenticator app or e-mail code:** nothing is removed.
+- **To Authenticator app (QR code):** nothing is removed. A user who has no app or passkey sets one up at the next
+  sign-in.
+
+The server refuses a change to **E-mail code** or **Authenticator app or e-mail code** when:
+
+- the user is an **administrator** — administrators always use an authenticator app or passkey;
+- the account signs in through **single sign-on** — those accounts always use their app or passkey rules, never e-mail
+  codes;
+- the user's e-mail address is **not verified**;
+- outgoing security mail is **not ready** (see below).
+
+**An account that has ever been set to e-mail codes (E-mail code, or Authenticator app or e-mail code) can never be made an administrator, even if no code was ever used**, and even after it is moved back to an authenticator app. Promotion is also refused for an account without an authenticator app or passkey.
+To give that person administrator rights, create a new account for them.
+
+### Default for new customers
+
+**Settings** → **Sign-in verification** (`/admin/settings/sign-in-verification`) → **Default for new customers** → **Save default**.
+Administrators only, with a fresh step-up; audited as `admin.settings.mfa_default_changed`. The default is
+**Authenticator app (QR code)**. It applies only to customers created after you save it; existing accounts keep their
+method. New staff and administrators are not affected.
+
+### When mail is down
+
+E-mail codes need a real outgoing mail route. ReadyPackets treats security mail as **ready** only when the built-in
+security-code template is present, mail is not in capture (test) mode, a sender is configured and the primary or
+secondary mail route is ready. When it is not ready:
+
+- you cannot move anyone to an e-mail method;
+- users set to **E-mail code** see a message that codes cannot be sent right now and cannot finish signing in;
+- users set to **Authenticator app or e-mail code** can still use their app or passkey.
+
+What to do: fix the mail route first (**Jobs, schedules, mail and maintenance**). If a user must sign in before then,
+verify who they are outside the portal and change their method to **Authenticator app (QR code)**; they set up an app
+at their next sign-in.
+
+### Limits on e-mail codes
+
+A code works for **10 minutes** and only once; sending a new code cancels the old one. A user can ask for a new code
+after 60 seconds, at most 5 times in 15 minutes and 20 times a day. Each code allows 5 tries; after 30 wrong codes in a
+day, or growing waits from the tenth wrong code in a row (30 seconds, doubling up to 1 hour), sending and checking are
+paused. These events are audited as `auth.email_code.sent`, `auth.email_code.send_denied`, `auth.email_code.verified`,
+`auth.email_code.denied` and `auth.email_code.locked`. No code ever appears in a log, audit row or error message.
+
+### The security-code e-mail template
+
+The template **`auth.mfa_email_code`** (subject "Your ReadyPackets sign-in code") is **locked** in the Template Centre. It is listed
+as locked, but it cannot be customised, previewed, test-sent or used by an automation, and any earlier published
+override is ignored, so the message cannot be changed to leak or alter the code. It is always sent with the built-in
+text inside your company e-mail branding.
+
+See also the [security notes](../security/THREAT_MODEL.md#10c-increment-17--e-mail-codes-as-a-second-factor).
 
 ## Catalog, matrix import and bundle rule
 

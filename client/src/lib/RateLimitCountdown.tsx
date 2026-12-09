@@ -1,15 +1,33 @@
 import { useEffect, useState } from "react";
 import { safeError } from "./trpc";
 
-export function retryDelaySeconds(error: unknown): number | null {
-  if (safeError(error)?.domainCode !== "RATE_LIMITED") return null;
-  const { meta } = error as { meta?: { response?: Response } };
-  const header = meta?.response?.headers.get("Retry-After");
-  if (header && /^[0-9]{1,7}$/.test(header)) {
-    const delay = Number(header);
-    if (delay > 0 && delay <= 604_800) return delay;
+const COOLDOWN_REASON_CODES = new Set([
+  "EMAIL_CODE_RESEND_TOO_SOON",
+  "EMAIL_CODE_SEND_LIMIT",
+  "EMAIL_CODE_COOLDOWN",
+  "EMAIL_CODE_DAILY_LIMIT",
+]);
+
+function boundedSeconds(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const n = Math.ceil(raw);
+    return n > 0 && n <= 604_800 ? n : null;
+  }
+  if (typeof raw === "string" && /^[0-9]{1,7}$/.test(raw)) {
+    const n = Number(raw);
+    return n > 0 && n <= 604_800 ? n : null;
   }
   return null;
+}
+
+export function retryDelaySeconds(error: unknown): number | null {
+  const safe = safeError(error) as (ReturnType<typeof safeError> & { retryAfterSeconds?: unknown; details?: { retryAfterSeconds?: unknown } }) | undefined;
+  const isRateOrCooldown = safe?.domainCode === "RATE_LIMITED" || (safe?.reasonCode !== undefined && COOLDOWN_REASON_CODES.has(safe.reasonCode));
+  if (!isRateOrCooldown) return null;
+  const fromPayload = boundedSeconds(safe?.retryAfterSeconds ?? safe?.details?.retryAfterSeconds);
+  if (fromPayload !== null) return fromPayload;
+  const { meta } = error as { meta?: { response?: Response } };
+  return boundedSeconds(meta?.response?.headers.get("Retry-After"));
 }
 
 /** Reads the authoritative header. Announcements happen at start/end, not every tick. Never resubmits. */

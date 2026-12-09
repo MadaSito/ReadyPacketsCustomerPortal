@@ -7,8 +7,8 @@ import { CustodyError, decryptEscrow, digest, matchBytes, readExactObject } from
 import { type ImportJob, type ImportRow, lockImport, readImport, transition } from "./importLedger.js";
 import { computePlanDigest, groupChildren, hasHeldFields, type JsonRecord, mappedRecord } from "./importPlanning.js";
 import {
-  customerBillingProfile, customerCreatedAt, customerIdentity, fileCategory, groupRootOf, numberField, projectedOrder, stringField,
-  targetDate, trashOf,
+  customerBillingProfile, customerCreatedAt, customerIdentity, customerMfaMethod, fileCategory, groupRootOf, numberField,
+  projectedOrder, stringField, targetDate, trashOf,
 } from "./importShapes.js";
 import {
   portableImportObjects, portableImportRecords, portableMappings, portablePackageReservations,
@@ -187,15 +187,19 @@ export function createImportWorker(deps: ModuleDeps) {
             if (entry.disposition === "link" || entry.disposition === "hold") {
               await receipt(tx, row, job, entry);
             } else if (entry.recordType === "customers") {
+              const trash = trashOf(entry.record);
               const customer = await deps.services.identity.createPendingCustomer({
                 email: stringField(entry.record.email), ...customerIdentity(entry.record), publicId: entry.portableId,
                 createdAt: customerCreatedAt(entry.record.createdAt),
                 customerRef: typeof entry.record.customerNumber === "string" ? entry.record.customerNumber : null,
                 // Increment 09: a trashed account stays in the trash; a tombstone stays a tombstone (identity's placeholder).
-                trash: trashOf(entry.record),
+                trash,
+                // Increment 17 (D9, R14): honour mfaMethod only on a newly created non-tombstone customer;
+                // missing, null or unknown values resolve to "authenticator".
+                mfaMethod: trash?.purgedAt ? "authenticator" : customerMfaMethod(entry.record),
               }, { tx });
               const billing = customerBillingProfile(entry.record);
-              if (billing && !trashOf(entry.record)?.purgedAt) {
+              if (billing && !trash?.purgedAt) {
                 await deps.services.billingProfile.saveForUserInTx(tx, customer.userId, billing,
                   { userId: null, role: "system", via: "portable_import" });
               }

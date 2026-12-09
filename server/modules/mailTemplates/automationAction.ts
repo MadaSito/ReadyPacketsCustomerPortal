@@ -13,6 +13,7 @@
  *    single-use authentication secrets (`SENSITIVE_TEMPLATE_FORBIDDEN_IN_AUTOMATION`).
  *  - Propagates `ctx.correlationId` (`automation:<runPublicId>`) into `deps.mailer.enqueue`.
  */
+import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
@@ -90,7 +91,8 @@ function renderGenericNoticeBody(
   return { body: renderGenericNoticeField(template, fields) };
 }
 
-const RESERVED_INTERNAL_TEMPLATE_KEYS = new Set(["jobs.mail.verify_audit_copy"]);
+// Increment 17 (R4): the e-mail code template is locked and never available to automations.
+const RESERVED_INTERNAL_TEMPLATE_KEYS = new Set(["jobs.mail.verify_audit_copy", EMAIL_CODE_MAIL_TEMPLATE]);
 const TEMPLATE_KEY_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
 const SIMPLE_EMAIL_RE = /^[^\s@<>"',;\\]+@[^\s@<>"',;\\]+\.[^\s@<>"',;\\]{2,}$/;
@@ -137,6 +139,14 @@ export const sendTemplateActionConfigSchema = z
         code: z.ZodIssueCode.custom,
         path: ["recipientKey"],
         message: "Recipient key is required when recipientMode addresses a trigger or role recipient.",
+      });
+    }
+
+    if (RESERVED_INTERNAL_TEMPLATE_KEYS.has(val.templateKey)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["templateKey"],
+        message: "This template cannot be used by automations.",
       });
     }
 

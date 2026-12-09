@@ -70,15 +70,18 @@ async function environment(t: TestDb, installationId: string) {
   const h = createTestDeps({ db: t.db, config: { ...distinctKeyConfig(), installationId, canonicalOrigin: `https://${installationId}.example.test` } });
   const admins: SessionPrincipal[] = [];
   const assuranceFixture: Pick<TestHarness["services"]["assurance"], "getAssuranceState"> = {
-    getAssuranceState: async () => ({ mfaEnrolled: true, recoveryCodesAcknowledged: true, passkeyCount: 0, totpEnrolled: true }),
+    getAssuranceState: async () => ({
+      mfaEnrolled: true, strongFactorEnrolled: true, recoveryCodesAcknowledged: true, recoveryCodesPending: false,
+      passkeyCount: 0, totpEnrolled: true, method: "authenticator",
+    }),
   };
   h.services.assurance = assuranceFixture as TestHarness["services"]["assurance"];
   const identity = createIdentityModule(h.deps);
   h.services.identity = identity;
   const signInAdmin = async (email: string): Promise<SessionPrincipal> => {
     const signed = await identity.auth.signIn({ email, password: ADMIN_PASSWORD }, { userAgent: "vitest" });
-    await identity.sessions.markMfaVerified(signed.sessionId);
-    const issued = await identity.sessions.markStepUp(signed.sessionId);
+    await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+    const issued = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
     const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
     if (!principal || principal.state !== "full" || !principal.stepUpAt) throw new Error("Expected a full stepped-up admin session");
     return principal;
@@ -192,7 +195,8 @@ describe("portable transfer across isolated MySQL installations", () => {
         };
         collectFieldNames(records);
         const authMaterial = /password|mfa|session|storageKey/i;
-        expect([...fieldNames].filter((name) => authMaterial.test(name))).toEqual([]);
+        // R14: customer.mfaMethod is the sole permitted MFA setting field; secrets, codes and recovery material are still excluded.
+        expect([...fieldNames].filter((name) => authMaterial.test(name) && name !== "mfaMethod")).toEqual([]);
         expect(records.map((entry) => entry.type).filter((type) => authMaterial.test(type))).toEqual([]);
         expect(Buffer.concat(await collect(await pkg.openObject(FILE_HASH) as AsyncIterable<Buffer>))).toEqual(PDF);
       } finally { await pkg.close(); }

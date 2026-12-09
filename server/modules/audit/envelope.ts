@@ -18,7 +18,7 @@ import {
   type SafeAttributeValue,
   type Severity,
 } from "../../core/types.js";
-import { SENSITIVE_KEY, scanValue } from "../../observability/redact.js";
+import { isSensitiveCodeValue, SENSITIVE_KEY, scanValue } from "../../observability/redact.js";
 import { OTEL_SEVERITY_NUMBER } from "../../observability/logger.js";
 
 export const AUDIT_SCHEMA_VERSION = "rp.audit/1";
@@ -36,6 +36,10 @@ const SHA256_HEX = /^[a-f0-9]{64}$/;
 const DIGEST_KEY = /_(sha256|hash)$/;
 /** Public ids across modules: ULIDs and `[A-Za-z0-9_-]{10,64}` ids (backup, orders). */
 const PUBLIC_ID_VALUE = /^[A-Za-z0-9_-]{10,64}$/;
+
+/** Secret/credential key names never allowed even in numeric safeCounts. */
+export const SAFE_COUNT_FORBIDDEN_KEY =
+  /(?:^|_)(?:password|passwd|secret|token|cookie|authorization|credential|private_key|totp_secret|recovery_code|email_code|otp_code|mfa_code|verification_code|pin_code)(?:$|_)/i;
 
 export const MAX_ATTRIBUTES = 24;
 export const MAX_SAFE_COUNTS = 16;
@@ -143,6 +147,7 @@ export function normaliseAttributeKey(key: string): string {
 export function sanitiseAttribute(key: string, value: unknown): SafeAttributeValue | undefined {
   if (!ATTRIBUTE_KEY_RE.test(key)) return undefined;
   if (SENSITIVE_KEY.test(key)) return typeof value === "boolean" ? value : undefined;
+  if (isSensitiveCodeValue(key, value)) return undefined;
   // Opaque public identifiers (`note_public_id`): the key may contain a personal-field word ("note") but the value is
   // an id, so only an id-shaped value is accepted, and a long id is not mistaken for a token.
   // Increment 10 (D2.3): the exact sentinel "none" (e.g. `acceptance_public_id` when no policy was accepted) is kept;
@@ -239,7 +244,14 @@ export function buildEnvelope(input: AuditEventInput, ctx: EnvelopeContext): Aud
   }
   const safeCounts: Record<string, number> = {};
   for (const [key, value] of Object.entries(input.safeCounts ?? {})) {
-    if (Object.keys(safeCounts).length >= MAX_SAFE_COUNTS || !ATTRIBUTE_KEY_RE.test(key) || !Number.isSafeInteger(value) || value < 0) {
+    if (
+      Object.keys(safeCounts).length >= MAX_SAFE_COUNTS ||
+      !ATTRIBUTE_KEY_RE.test(key) ||
+      SAFE_COUNT_FORBIDDEN_KEY.test(key) ||
+      isSensitiveCodeValue(key, value) ||
+      !Number.isSafeInteger(value) ||
+      value < 0
+    ) {
       dropped += 1;
       continue;
     }
@@ -389,6 +401,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "kind", "template", "bucket", "dimension", "mode_from", "mode_to",
   // Integrity custody: checkpoint position and head link, export digest (hashes, not secrets).
   "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256",
+  // Increment 17: per-user MFA verification method & factor transitions (fixed enums and counts only; never codes).
+  "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
 ]);
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {

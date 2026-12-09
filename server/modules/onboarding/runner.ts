@@ -33,6 +33,7 @@ import {
   type OnboardingStepResultRecord,
 } from "../../../shared/onboardingWizard.js";
 import type { TransitionStep } from "../../../shared/domain.js";
+import { effectiveMfaMethod, type MfaMethod } from "../../../shared/mfaMethod.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, forbidden, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -69,6 +70,14 @@ interface StepCompletionContext {
   policyPublicId: string | null;
   policyVersion: number | null;
   acceptancePublicId: string | null;
+}
+
+/** Button label of the Increment 17 (R13) information-only `mfa` step. */
+export const MFA_INFO_BUTTON_LABEL = "Continue";
+
+/** True when the wizard `mfa` step is an information step with Continue (R13): e-mail code or both. */
+function mfaStepIsInformational(method: MfaMethod): boolean {
+  return method === "email" || method === "both";
 }
 
 function findMfaIndex(definition: OnboardingDefinition): number {
@@ -306,6 +315,19 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     );
   }
 
+  /**
+   * Increment 17 (R13): the account's effective second factor, read in the caller's transaction. The stored
+   * preference is never authority for administrators or external accounts (effectiveMfaMethod).
+   */
+  async function effectiveMfaMethodInTx(tx: DbOrTx, userId: number): Promise<MfaMethod> {
+    const [row] = await tx
+      .select({ role: users.role, authSource: users.authSource, mfaMethod: users.mfaMethod })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return row ? effectiveMfaMethod(row) : "authenticator";
+  }
+
   function buildScreenForStep(
     definition: OnboardingDefinition,
     stepIndex: number,
@@ -313,10 +335,24 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
     byKey: Map<string, EvaluatedPolicySetItem>,
     expectedSignerName: string | null,
     declinedStay: boolean,
+    mfaMethod: MfaMethod,
   ):
     | { kind: "screen"; screen: OnboardingRunnerCurrentScreen }
     | { kind: "blocked"; stepKey: string } {
     const step = definition.steps[stepIndex]!;
+    if (step.type === "mfa") {
+      return {
+        kind: "screen",
+        screen: {
+          type: "mfa_info",
+          stepKey: step.key,
+          intro: step.intro,
+          method: mfaMethod,
+          buttonLabel: MFA_INFO_BUTTON_LABEL,
+          canGoBack: previousBackTargetIndex(definition, stepIndex, stepResults) >= 0,
+        },
+      };
+    }
     if (step.type === "info") {
       return {
         kind: "screen",
@@ -432,6 +468,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
       true,
     );
     const automationsPort = resolveAutomationsPort(deps);
+    const mfaMethod = mfaIndex >= startIndex ? await effectiveMfaMethodInTx(tx, principal.userId) : "authenticator";
 
     let lastContext = initialContext;
 
@@ -469,6 +506,10 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
       }
 
       if (step.type === "mfa") {
+        // R13: e-mail / both accounts see this step as information with Continue (completed via advance).
+        if (mfaStepIsInformational(mfaMethod) && !hasStepOutcome(stepResults, step.key, ["completed", "passed_over"])) {
+          return { outcome: "stopped", stepIndex: idx, stepKey: step.key };
+        }
         if (!hasStepOutcome(stepResults, step.key, ["completed", "passed_over"])) {
           stepResults.push({
             wizardVersionNumber: version.versionNumber,
@@ -690,6 +731,9 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
       snapshot.definition,
       false,
     );
+    const currentStep = snapshot.definition.steps[stepIndex];
+    const mfaMethod: MfaMethod =
+      currentStep?.type === "mfa" ? await effectiveMfaMethodInTx(tx, principal.userId) : "authenticator";
     const rendered = buildScreenForStep(
       snapshot.definition,
       stepIndex,
@@ -697,6 +741,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
       byKey,
       expectedSignerName,
       progressRow.state === "declined",
+      mfaMethod,
     );
 
     if (rendered.kind === "blocked") {
@@ -1105,7 +1150,9 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
 
           const stepIndex = snapshot.definition.steps.findIndex((s) => s.key === input.stepKey);
           const step = stepIndex >= 0 ? snapshot.definition.steps[stepIndex] : undefined;
-          if (!step || step.type === "automation" || step.type === "mfa") {
+          // R13: the `mfa` step is completed by Continue only while it is the current step (the walk stops there
+          // only for e-mail / both accounts); identity's challenge and enrolment gates are untouched.
+          if (!step || step.type === "automation") {
             throw conflict(
               "ONBOARDING_STEP_CHANGED",
               "Your setup progress was updated. Reloading the current step.",
@@ -1225,12 +1272,12 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
               acceptancePublicId: acceptRes.acceptancePublicId,
             };
           } else {
-            // `info`
+            // `info`, or the R13 information-only `mfa` step
             if (!alreadyCompletedThisStep) {
               stepResults.push({
                 wizardVersionNumber: snapshot.version.versionNumber,
                 stepKey: step.key,
-                stepType: "info",
+                stepType: step.type,
                 outcome: "completed",
                 recordedAt: now.toISOString(),
               });
@@ -1252,7 +1299,7 @@ export function createOnboardingRunnerService(deps: ModuleDeps): OnboardingRunne
                     wizard_version: snapshot.version.versionNumber,
                     wizard_version_public_id: snapshot.version.publicId,
                     step_key: step.key,
-                    step_type: "info",
+                    step_type: step.type,
                     policy_public_id: null,
                     policy_version: null,
                     acceptance_public_id: null,

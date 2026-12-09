@@ -1,20 +1,38 @@
 /** /admin/staff — staff and administrator accounts: invite, change role, suspend/reactivate (step-up). */
-import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { ShieldCheck, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { useSession } from "@/lib/session";
-import { errorMessage, safeError, useTRPC, type useTRPCClient } from "@/lib/trpc";
 import {
-  Badge, Button, Callout, DataTable, DateTime, Dialog, DropdownMenu, EmailLink, EmptyState, Field, FilterBar, IconButton, Input, LoadMore,
-  PageHeader, RadioGroup, Select, StepUpCancelledError, useStepUp, useToast,
+  mfaMethodLabel,
+  mfaMethodShortLabel,
+  PROMOTION_NO_AUTHENTICATOR_MESSAGE,
+  PROMOTION_USED_EMAIL_CODES_MESSAGE,
+  type MfaMethod,
+} from "@/lib/mfaMethod";
+import { useSession } from "@/lib/session";
+import { errorMessage, safeError, useTRPC, useTRPCClient } from "@/lib/trpc";
+import {
+  Badge, Button, Callout, DataTable, DateTime, Dialog, DropdownMenu, EmailLink, EmptyState, ErrorState, Field, FilterBar, IconButton, Input, LoadMore,
+  PageHeader, RadioGroup, Select, Skeleton, StepUpCancelledError, useStepUp, useToast,
 } from "@/ui";
 import { MoreHorizontal } from "lucide-react";
+import { fetchAdminMfaMethod, updateAdminMfaMethod } from "@/features/assurance/adminMfaClient";
+import { VerificationMethodDialog } from "@/features/assurance/components/VerificationMethodDialog";
 import { EMPTY_NAME, NameFields, validateNameParts, type NameErrors, type NameValues } from "../NameFields";
 import { PreviewLinkNotice, ROLE_LABELS, STATUS_FILTER_OPTIONS, UserStatusBadge, SignInMethodBadges, type UserStatus } from "../shared";
 import { StatusDialog, type StatusTarget } from "./StatusActions";
 
 type Page = Awaited<ReturnType<ReturnType<typeof useTRPCClient>["identity"]["admin"]["staff"]["list"]["query"]>>;
-type Row = Page["items"][number];
+type Row = Page["items"][number] & { mfaMethod?: MfaMethod; effectiveMfaMethod?: MfaMethod };
+
+export function promotionRefusalMessage(err: unknown): string {
+  const safe = safeError(err) as (ReturnType<typeof safeError> & { details?: { reason?: string } }) | undefined;
+  if (safe?.reasonCode === "PROMOTION_REQUIRES_AUTHENTICATOR") {
+    if (safe.details?.reason === "used_email_codes") return PROMOTION_USED_EMAIL_CODES_MESSAGE;
+    if (safe.details?.reason === "no_authenticator") return PROMOTION_NO_AUTHENTICATOR_MESSAGE;
+  }
+  return errorMessage(err);
+}
 
 export default function StaffPage() {
   const trpc = useTRPC();
@@ -26,6 +44,7 @@ export default function StaffPage() {
   const [status, setStatus] = useState<UserStatus | "">("");
   const [creating, setCreating] = useState(false);
   const [roleTarget, setRoleTarget] = useState<Row | null>(null);
+  const [mfaTarget, setMfaTarget] = useState<Row | null>(null);
   const [statusTarget, setStatusTarget] = useState<{ row: Row; status: StatusTarget } | null>(null);
   const [previewLink, setPreviewLink] = useState<string>();
   const input = { ...(query ? { query } : {}), ...(status ? { status } : {}), limit: 25 };
@@ -34,6 +53,7 @@ export default function StaffPage() {
   const resend = useMutation(trpc.identity.admin.staff.resendInvitation.mutationOptions());
   const rows = list.data?.pages.flatMap((page) => page.items);
   const self = me?.user.publicId;
+  const isAdmin = me?.user.role === "admin";
 
   const run = async <T,>(action: () => Promise<T>, success: string): Promise<T | undefined> => {
     try {
@@ -78,6 +98,19 @@ export default function StaffPage() {
             { key: "email", header: "E-mail", cell: (row) => <EmailLink email={row.email} /> },
             { key: "role", header: "Role", cell: (row) => <Badge tone={row.role === "admin" ? "info" : "neutral"}>{ROLE_LABELS[row.role]}</Badge> },
             { key: "status", header: "Status", cell: (row) => <UserStatusBadge status={row.status} /> },
+            ...(isAdmin
+              ? [
+                  {
+                    key: "verificationMethod",
+                    header: "Verification method",
+                    hideOnMobile: true,
+                    cell: (row: Row) => {
+                      const method = row.role === "admin" ? "authenticator" : (row.effectiveMfaMethod ?? row.mfaMethod);
+                      return method ? <Badge tone="neutral">{mfaMethodShortLabel(method)}</Badge> : null;
+                    },
+                  },
+                ]
+              : []),
             { key: "signIn", header: "Sign-in method", hideOnMobile: true, cell: (row) => <SignInMethodBadges methods={row.signInMethods} /> },
             { key: "createdAt", header: "Added", hideOnMobile: true, cell: (row) => <DateTime value={row.createdAt} format="date" /> },
           ]}
@@ -88,6 +121,7 @@ export default function StaffPage() {
                 trigger={<IconButton label={`Actions for ${row.name}`} icon={<MoreHorizontal className="size-5" aria-hidden />} variant="ghost" />}
                 items={[
                   { label: "Change role", onSelect: () => setRoleTarget(row) },
+                  ...(isAdmin ? [{ label: "Verification method…", onSelect: () => setMfaTarget(row) }] : []),
                   ...(row.status === "pending_activation"
                     ? [{ label: "Resend invitation", onSelect: () => void run(() => resend.mutateAsync({ userId: row.publicId }), "Invitation sent").then((r) => setPreviewLink(r?.previewLink)).catch(() => undefined) }]
                     : []),
@@ -106,6 +140,9 @@ export default function StaffPage() {
       </div>
       <InviteStaffDialog open={creating} onOpenChange={setCreating} onCreated={(link) => { setPreviewLink(link); void list.refetch(); }} />
       <RoleDialog row={roleTarget} onOpenChange={(open) => { if (!open) setRoleTarget(null); }} onChanged={() => void list.refetch()} />
+      {isAdmin ? (
+        <StaffMfaDialog row={mfaTarget} onOpenChange={(open) => { if (!open) setMfaTarget(null); }} onChanged={() => void list.refetch()} />
+      ) : null}
       <StatusDialog
         target={statusTarget?.status ?? null}
         onOpenChange={(open) => { if (!open) setStatusTarget(null); }}
@@ -198,7 +235,7 @@ function RoleDialog({ row, onOpenChange, onChanged }: { row: Row | null; onOpenC
       close();
     } catch (err) {
       if (err instanceof StepUpCancelledError) return;
-      setError(errorMessage(err));
+      setError(promotionRefusalMessage(err));
     }
   };
   return (
@@ -219,5 +256,51 @@ function RoleDialog({ row, onOpenChange, onChanged }: { row: Row | null; onOpenC
         </div>
       </form>
     </Dialog>
+  );
+}
+
+function StaffMfaDialog({ row, onOpenChange, onChanged }: { row: Row | null; onOpenChange: (open: boolean) => void; onChanged: () => void }) {
+  const trpcClient = useTRPCClient();
+  const toast = useToast();
+  const stepUp = useStepUp();
+  const info = useQuery({
+    queryKey: ["rp", "assurance", "admin", "mfaMethod", "staff", row?.publicId ?? ""],
+    queryFn: () => fetchAdminMfaMethod(trpcClient, { staffId: row!.publicId }),
+    enabled: row !== null,
+    retry: false,
+  });
+
+  if (!row) return null;
+  if (info.isPending) {
+    return (
+      <Dialog open onOpenChange={onOpenChange} title="Change verification method" description={`Loading verification details for ${row.name}.`} size="sm">
+        <Skeleton lines={3} />
+      </Dialog>
+    );
+  }
+  if (info.isError || !info.data) {
+    return (
+      <Dialog open onOpenChange={onOpenChange} title="Change verification method" size="sm">
+        <ErrorState error={info.error} title="Could not load verification method" onRetry={() => void info.refetch()} />
+      </Dialog>
+    );
+  }
+  return (
+    <VerificationMethodDialog
+      open
+      onOpenChange={onOpenChange}
+      accountName={row.name}
+      info={info.data}
+      stepUp={stepUp}
+      onSave={(method) => updateAdminMfaMethod(trpcClient, { staffId: row.publicId }, method)}
+      onSaved={(method) => {
+        toast.show({
+          tone: "success",
+          title: "Verification method updated",
+          description: `${row.name} now uses ${mfaMethodLabel(method)}. Active sessions were signed out.`,
+        });
+        onChanged();
+      }}
+    />
   );
 }

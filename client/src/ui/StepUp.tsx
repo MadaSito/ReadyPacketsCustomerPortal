@@ -1,19 +1,29 @@
 /**
  * Step-up re-authentication. `useStepUp().run(action)` executes `action`; if the server answers
  * STEP_UP_REQUIRED (safeError(err).domainCode), a dialog collects the password plus a second factor
- * (authenticator code, recovery code or passkey), calls assurance.stepUp, then retries `action` ONCE.
+ * (authenticator code, e-mail code, recovery code or passkey), calls assurance.stepUp, then retries `action` ONCE.
  * Cancelling rejects with StepUpCancelledError. The server stays the authority (fresh step-up ≤ 10 min).
  */
 import { startAuthentication } from "@simplewebauthn/browser";
 import { KeyRound } from "lucide-react";
 import { useCallback, useContext, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { useAuthApi, type SecondFactorInput } from "@/lib/authApi";
-import { errorMessage } from "@/lib/trpc";
-import { isStepUpRequired, StepUpCancelledError, StepUpContext, type StepUpApi } from "./stepUpContext";
+import { useAuthApi, type AssuranceState, type SecondFactorInput } from "@/lib/authApi";
+import {
+  deriveFactorMethods,
+  EMAIL_CODE_UNIFORM_ERROR,
+  normalizeEmailCode,
+  type ChallengeFactorMethod,
+  type EmailCodeUnavailableReason,
+  type MfaMethod,
+} from "@/lib/mfaMethod";
+import { RateLimitCountdown, retryDelaySeconds } from "@/lib/RateLimitCountdown";
+import { errorMessage, safeError } from "@/lib/trpc";
 import { Button } from "./Button";
+import { EmailCodePanel } from "./EmailCodePanel";
 import { Callout } from "./Feedback";
 import { Field, Input, RadioGroup } from "./Field";
 import { Dialog } from "./Overlay";
+import { isStepUpRequired, StepUpCancelledError, StepUpContext, type StepUpApi } from "./stepUpContext";
 
 export { isStepUpRequired, StepUpCancelledError, type StepUpApi } from "./stepUpContext";
 
@@ -23,16 +33,46 @@ export function useStepUp(): StepUpApi {
   return ctx;
 }
 
-type Method = "totp" | "recovery_code" | "passkey";
+type Method = ChallengeFactorMethod;
+
+interface StepUpFactors {
+  method: MfaMethod;
+  totp: boolean;
+  passkey: boolean;
+  recoveryCodesRemaining: number;
+  emailCodeAvailable: boolean;
+  emailCodeUnavailableReason: EmailCodeUnavailableReason | null;
+}
+
 interface Pending {
   reason?: string;
   resolve: (ok: boolean) => void;
 }
 
+const DEFAULT_FACTORS: StepUpFactors = {
+  method: "authenticator",
+  totp: true,
+  passkey: false,
+  recoveryCodesRemaining: 0,
+  emailCodeAvailable: true,
+  emailCodeUnavailableReason: null,
+};
+
+function toStepUpFactors(s: AssuranceState): StepUpFactors {
+  return {
+    method: s.method ?? "authenticator",
+    totp: s.totpEnrolled,
+    passkey: s.passkeyCount > 0,
+    recoveryCodesRemaining: s.recoveryCodesRemaining,
+    emailCodeAvailable: s.emailCodeAvailable ?? true,
+    emailCodeUnavailableReason: s.emailCodeUnavailableReason ?? null,
+  };
+}
+
 export function StepUpProvider({ children }: { children: ReactNode }) {
   const api = useAuthApi();
   const [pending, setPending] = useState<Pending | null>(null);
-  const [factors, setFactors] = useState<{ totp: boolean; passkey: boolean }>({ totp: true, passkey: false });
+  const [factors, setFactors] = useState<StepUpFactors>(DEFAULT_FACTORS);
   const pendingRef = useRef<Pending | null>(null);
 
   const request = useCallback(
@@ -42,8 +82,8 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
         pendingRef.current = next;
         setPending(next);
         api.assuranceState().then(
-          (s) => setFactors({ totp: s.totpEnrolled, passkey: s.passkeyCount > 0 }),
-          () => setFactors({ totp: true, passkey: false }),
+          (s) => setFactors(toStepUpFactors(s)),
+          () => setFactors(DEFAULT_FACTORS),
         );
       }),
     [api],
@@ -70,55 +110,101 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
   };
 
   const value = useMemo(() => ({ run, request }), [run, request]);
+  const dialogKey = `${factors.method}-${factors.totp}-${factors.passkey}-${factors.emailCodeAvailable}`;
   return (
     <StepUpContext.Provider value={value}>
       {children}
-      {pending ? <StepUpDialog key={`${factors.totp}-${factors.passkey}`} reason={pending.reason} factors={factors} onDone={finish} /> : null}
+      {pending ? <StepUpDialog key={dialogKey} reason={pending.reason} factors={factors} onDone={finish} /> : null}
     </StepUpContext.Provider>
   );
 }
 
-function StepUpDialog({ reason, factors, onDone }: { reason?: string; factors: { totp: boolean; passkey: boolean }; onDone: (ok: boolean) => void }) {
+const METHOD_LABELS: Record<Method, string> = {
+  passkey: "Passkey",
+  totp: "Authenticator app code",
+  email_code: "E-mail code",
+  recovery_code: "Recovery code",
+};
+
+function StepUpDialog({
+  reason,
+  factors,
+  onDone,
+}: {
+  reason?: string;
+  factors: StepUpFactors;
+  onDone: (ok: boolean) => void;
+}) {
   const api = useAuthApi();
+  const allowed = deriveFactorMethods(
+    {
+      method: factors.method,
+      totpEnrolled: factors.totp,
+      passkeyCount: factors.passkey ? 1 : 0,
+      recoveryCodesRemaining: factors.recoveryCodesRemaining,
+      emailCodeAvailable: factors.emailCodeAvailable,
+      emailCodeUnavailableReason: factors.emailCodeUnavailableReason,
+    },
+    { allowRecoveryCode: true },
+  );
   const [password, setPassword] = useState("");
-  const [method, setMethod] = useState<Method>(factors.totp ? "totp" : factors.passkey ? "passkey" : "recovery_code");
+  const [method, setMethod] = useState<Method>(allowed[0] ?? "totp");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
-    if (!password || (method !== "passkey" && !code.trim())) {
+    const cleaned = method === "email_code" ? normalizeEmailCode(code) : code.replace(/\s+/g, "");
+    if (!password || (method !== "passkey" && !cleaned)) {
       setError("Enter your password and verification code.");
       return;
     }
+    if (method === "email_code" && !/^\d{6}$/.test(cleaned)) {
+      setError("Enter the 6-digit code sent to your e-mail.");
+      return;
+    }
+    setFailure(null);
     setBusy(true);
     try {
       let factor: SecondFactorInput;
       if (method === "passkey") {
         const challenge = await api.beginPasskeyAuthentication({ purpose: "step_up" });
-        const response = await startAuthentication({ optionsJSON: challenge.options as Parameters<typeof startAuthentication>[0]["optionsJSON"] });
+        const response = await startAuthentication({
+          optionsJSON: challenge.options as Parameters<typeof startAuthentication>[0]["optionsJSON"],
+        });
         factor = { method: "passkey", challengeId: challenge.challengeId, response };
       } else {
-        factor = { method, code: code.replace(/\s+/g, "") };
+        factor = { method, code: cleaned };
       }
       await api.stepUp({ password, factor });
       setPassword("");
       setCode("");
       onDone(true);
     } catch (err) {
-      setError(err instanceof Error && err.name === "NotAllowedError" ? "The passkey request was cancelled or timed out." : errorMessage(err, "Verification failed. Check your details and try again."));
+      setFailure(err);
+      if (err instanceof Error && err.name === "NotAllowedError") {
+        setError("The passkey request was cancelled or timed out.");
+      } else if (method === "email_code") {
+        const reasonCode = safeError(err)?.reasonCode;
+        const isRateOrLock =
+          retryDelaySeconds(err) !== null ||
+          reasonCode === "EMAIL_CODE_COOLDOWN" ||
+          reasonCode === "EMAIL_CODE_DAILY_LIMIT" ||
+          safeError(err)?.domainCode === "RATE_LIMITED";
+        setError(isRateOrLock ? errorMessage(err, EMAIL_CODE_UNIFORM_ERROR) : EMAIL_CODE_UNIFORM_ERROR);
+      } else {
+        setError(errorMessage(err, "Verification failed. Check your details and try again."));
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const options = [
-    ...(factors.passkey ? [{ value: "passkey", label: "Passkey" }] : []),
-    ...(factors.totp ? [{ value: "totp", label: "Authenticator app code" }] : []),
-    { value: "recovery_code", label: "Recovery code" },
-  ];
+  const options = allowed.map((m) => ({ value: m, label: METHOD_LABELS[m] }));
+  const canSubmit = !(method === "email_code" && !factors.emailCodeAvailable);
 
   return (
     <Dialog
@@ -129,17 +215,70 @@ function StepUpDialog({ reason, factors, onDone }: { reason?: string; factors: {
       description={reason ?? "This action needs a recent verification. Enter your password and a second factor."}
       size="sm"
     >
-      <form id="rp-step-up" onSubmit={submit} className="flex flex-col gap-4" noValidate>
+      <form
+        id="rp-step-up"
+        onSubmit={submit}
+        className="ph-no-capture flex flex-col gap-4"
+        data-clarity-mask="true"
+        noValidate
+      >
         {error ? (
           <Callout tone="danger" live="assertive">
             {error}
           </Callout>
         ) : null}
+        <RateLimitCountdown error={failure} />
         <Field label="Password" required>
-          <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <Input
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </Field>
-        <RadioGroup legend="Second factor" options={options} value={method} onValueChange={(v) => setMethod(v as Method)} />
-        {method !== "passkey" ? (
+        {options.length > 1 ? (
+          <RadioGroup
+            legend="Second factor"
+            options={options}
+            value={method}
+            onValueChange={(v) => {
+              setMethod(v as Method);
+              setCode("");
+              setError(null);
+              setFailure(null);
+            }}
+          />
+        ) : null}
+        {method === "email_code" ? (
+          <EmailCodePanel
+            code={code}
+            onCodeChange={setCode}
+            available={factors.emailCodeAvailable}
+            unavailableReason={factors.emailCodeUnavailableReason}
+            preSendHint="Enter your password above, then request a 6-digit e-mail code."
+            required
+            onSendCode={async () => {
+              if (!password) {
+                const err = new Error("Enter your password before requesting a code.");
+                throw err;
+              }
+              return api.sendEmailCode({ purpose: "step_up", password });
+            }}
+            onSendSuccess={() => {
+              setError(null);
+              setFailure(null);
+            }}
+            onSendError={(err) => {
+              if (err instanceof Error && err.message === "Enter your password before requesting a code.") {
+                setError(err.message);
+                return;
+              }
+              setFailure(err);
+              setError(errorMessage(err, "We couldn't send a code right now. Check your password and try again."));
+            }}
+          />
+        ) : null}
+        {method === "totp" || method === "recovery_code" ? (
           <Field label={method === "totp" ? "6-digit code" : "Recovery code"} required>
             <Input
               value={code}
@@ -148,6 +287,8 @@ function StepUpDialog({ reason, factors, onDone }: { reason?: string; factors: {
               inputMode={method === "totp" ? "numeric" : "text"}
               maxLength={method === "totp" ? 8 : 40}
               spellCheck={false}
+              className="ph-no-capture"
+              data-clarity-mask="true"
             />
           </Field>
         ) : null}
@@ -155,9 +296,11 @@ function StepUpDialog({ reason, factors, onDone }: { reason?: string; factors: {
           <Button variant="secondary" onClick={() => onDone(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button type="submit" loading={busy} leadingIcon={<KeyRound aria-hidden="true" />}>
-            Verify
-          </Button>
+          {canSubmit ? (
+            <Button type="submit" loading={busy} leadingIcon={<KeyRound aria-hidden="true" />}>
+              Verify
+            </Button>
+          ) : null}
         </div>
       </form>
     </Dialog>

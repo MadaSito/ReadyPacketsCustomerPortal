@@ -28,6 +28,7 @@ File `records/customers.jsonl` · schema `schemas/v3/records/customers.schema.js
 | `customFields` | no | array of object |
 | `billingProfile` | no | object \| null |
 | `trash` | no | object \| null |
+| `mfaMethod` | no | string ≤64 \| null |
 | `createdAt` | yes | UTC time \| null |
 | `updatedAt` | yes | UTC time \| null |
 

@@ -15,12 +15,33 @@
  * e-mail branding footer text, the support address and rendered mail bodies (`html`, `htmlBody`, `textContent`) too.
  */
 const PROMOTION_CODE_FIELD = String.raw`(?:promo(?:tion(?:al)?)?|discount|coupon|voucher)[ _-]*codes?(?:[ _-]*(?:raw|value|plaintext|ciphertext|enc|encrypted))?`;
+// Increment 17 (D4): one-time verification code key names (never match diagnostic codes like reason_code/status_code/error_code).
+const ONE_TIME_CODE_FIELD = String.raw`(?:e[ _-]?mail|verification|one[ _-]?time|pass|mfa)[ _-]?codes?(?:[ _-]?(?:raw|value|plaintext|ciphertext|enc|encrypted))?`;
 // Keep public IDs and labels searchable, and leave generic `code` available for diagnostic codes.
 const PROMOTION_CODE_KEY = new RegExp(`^promo$|${PROMOTION_CODE_FIELD}$`, "i");
 export const SENSITIVE_KEY = new RegExp(
-  String.raw`pass(word|phrase|wd)?|secret|token|cookie|authori[sz]ation|^auth$|otp|totp|mfa_?code|recovery|credential|private|signature|api_?key|apikey|session(?!_?(id|ref|count)s?$)|csrf|bearer|salt|seed|dsn|connection_?string|database_?url|iban|card_?number|ssn|footer_?note|support_?e_?mail|^html$|^(html|text)_?(body|content)$|${PROMOTION_CODE_KEY.source}`,
+  String.raw`pass(word|phrase|wd)?|secret|token|cookie|authori[sz]ation|^auth$|otp|totp|${ONE_TIME_CODE_FIELD}|recovery|credential|private|signature|api_?key|apikey|session(?!_?(id|ref|count)s?$)|csrf|bearer|salt|seed|dsn|connection_?string|database_?url|iban|card_?number|ssn|footer_?note|support_?e_?mail|^html$|^(html|text)_?(body|content)$|${PROMOTION_CODE_KEY.source}`,
   "i",
 );
+
+const FACTOR_METHODS = new Set(["totp", "email_code", "recovery_code"]);
+const CODE_KEY = /code$/i;
+const ONE_TIME_DIGITS = /^\s*\d(?:[ -]?\d){5,7}\s*$/;
+
+/** True when `key` is `code` or ends in `code` and `value` is a 6–8 digit one-time-code-shaped string or integer. */
+export function isSensitiveCodeValue(key: string, value: unknown): boolean {
+  if (!CODE_KEY.test(key)) return false;
+  if (typeof value === "string") {
+    if (!ONE_TIME_DIGITS.test(value)) return false;
+    const digits = value.replace(/\D/g, "");
+    return digits.length >= 6 && digits.length <= 8;
+  }
+  return typeof value === "number" && Number.isInteger(value) && value >= 100_000 && value <= 99_999_999;
+}
+
+function isFactorObject(obj: Record<string, unknown>): boolean {
+  return typeof obj.method === "string" && FACTOR_METHODS.has(obj.method.toLowerCase());
+}
 
 const CARD_RE = /\b(?:\d[ -]?){13,19}\b/g;
 
@@ -30,6 +51,8 @@ const PATTERNS: readonly { name: string; re: RegExp }[] = [
   { name: "bearer", re: /\b(Bearer|Basic|Digest)\s+[A-Za-z0-9._~+/=-]{6,}/gi },
   { name: "url-credentials", re: /\b([a-z][a-z0-9+.-]{1,15}:\/\/)[^\s:/@]+:[^\s@/]+@/gi },
   { name: "kv-secret", re: /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*[^\s&;,]+/gi },
+  { name: "one-time-code", re: new RegExp(String.raw`\b(?:${ONE_TIME_CODE_FIELD}|otp|totp)["']?\s*[=:]\s*["']?[^\s&;,}"']+`, "gi") },
+  { name: "numeric-code", re: /(?<![a-z0-9_-])[a-z0-9_-]{0,32}code["']?\s*[=:]\s*["']?\d(?:[ -]?\d){5,7}["']?(?![0-9])/gi },
   { name: "promotion-code", re: new RegExp(String.raw`\b(?:promo|(?:raw[ _-]*)?${PROMOTION_CODE_FIELD})["']?\s*[=:]\s*["']?[A-Z0-9%_-]+`, "gi") },
   { name: "encrypted-envelope", re: /\brpenc:v\d+:[A-Za-z0-9:_+/=-]+/g },
   { name: "email", re: /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g },
@@ -223,11 +246,18 @@ export function redact(value: unknown, options: RedactOptions = {}, depth = 0, s
   const proto = Object.getPrototypeOf(value) as unknown;
   if (proto !== Object.prototype && proto !== null) return `[object ${neutraliseControl(scanValue(value.constructor?.name ?? "Object").value).slice(0, 40)}]`;
   const out: Record<string, unknown> = {};
-  const entries = Object.keys(value);
+  const record = value as Record<string, unknown>;
+  const factorObject = isFactorObject(record);
+  const entries = Object.keys(record);
   for (const key of entries.slice(0, o.maxKeys)) {
     // Keys are scanned too (defence in depth): a dynamic key built from a customer ID or e-mail must not leak it.
     const safeKey = neutraliseControl(scanValue(key).value).slice(0, 64);
-    out[safeKey] = SENSITIVE_KEY.test(key) ? "[redacted]" : redact((value as Record<string, unknown>)[key], o, depth + 1, seen);
+    const child = record[key];
+    const redactValue =
+      SENSITIVE_KEY.test(key) ||
+      (factorObject && key.toLowerCase() === "code") ||
+      isSensitiveCodeValue(key, child);
+    out[safeKey] = redactValue ? "[redacted]" : redact(child, o, depth + 1, seen);
   }
   if (entries.length > o.maxKeys) out["_truncated_keys"] = entries.length - o.maxKeys;
   return out;
