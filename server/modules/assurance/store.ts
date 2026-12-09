@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { and, asc, count, eq, isNull, lte, sql } from "drizzle-orm";
 import { Secret, TOTP } from "otpauth";
+import { effectiveMfaMethod, type MfaMethod } from "../../../shared/mfaMethod.js";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -40,19 +41,32 @@ export function getPasskeys(db: DbOrTx, userId: number) {
     .orderBy(asc(assurancePasskeys.id)).limit(PASSKEY_LIMIT + 1);
 }
 
+/**
+ * Assurance facts for identity's transition derivation (fail closed: a read error throws).
+ * - strongFactorEnrolled: an authenticator app or passkey.
+ * - mfaEnrolled (D5): a strong factor, or an effective method that allows e-mail codes. Address verification is
+ *   identity's `verify_email` step, so an e-mail account is never sent to QR enrolment.
+ * - recoveryCodesPending (R12): an unacknowledged recovery-code set exists.
+ */
 export async function getState(db: DbOrTx, userId: number) {
-  const [account] = await db.select({
-    secretEnc: assuranceAccounts.totpSecretEnc, acknowledgedAt: assuranceAccounts.recoveryAcknowledgedAt,
+  const [row] = await db.select({
+    role: users.role, authSource: users.authSource, mfaMethod: users.mfaMethod,
+    secretEnc: assuranceAccounts.totpSecretEnc, recoverySetId: assuranceAccounts.recoverySetId,
+    acknowledgedAt: assuranceAccounts.recoveryAcknowledgedAt,
     passkeyCount: sql<number>`(select count(*) from ${assurancePasskeys}
-      where ${assurancePasskeys.userId} = ${assuranceAccounts.userId})`.mapWith(Number),
-  }).from(assuranceAccounts)
-    .innerJoin(users, and(eq(users.id, assuranceAccounts.userId), liveUserPredicate()))
-    .where(eq(assuranceAccounts.userId, userId)).limit(1);
-  const passkeyCount = account?.passkeyCount ?? 0;
-  const totpEnrolled = !!account?.secretEnc;
+      where ${assurancePasskeys.userId} = ${users.id})`.mapWith(Number),
+  }).from(users)
+    .leftJoin(assuranceAccounts, eq(assuranceAccounts.userId, users.id))
+    .where(and(eq(users.id, userId), liveUserPredicate())).limit(1);
+  const passkeyCount = row?.passkeyCount ?? 0;
+  const totpEnrolled = !!row?.secretEnc;
+  const strongFactorEnrolled = totpEnrolled || passkeyCount > 0;
+  const method: MfaMethod = row ? effectiveMfaMethod(row) : "authenticator";
   return {
-    mfaEnrolled: totpEnrolled || passkeyCount > 0, totpEnrolled, passkeyCount,
-    recoveryCodesAcknowledged: !!account?.acknowledgedAt,
+    mfaEnrolled: strongFactorEnrolled || method !== "authenticator", strongFactorEnrolled, totpEnrolled, passkeyCount,
+    recoveryCodesAcknowledged: !!row?.acknowledgedAt,
+    recoveryCodesPending: !!row?.recoverySetId && !row.acknowledgedAt,
+    method,
   };
 }
 

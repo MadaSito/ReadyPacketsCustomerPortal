@@ -3,12 +3,18 @@
  * Nest customer/staff/admin sub-routers as needed. Use only the guards from server/trpc/trpc.ts.
  */
 import { z } from "zod";
-import { protectedProcedure, requireCapability, router, sessionProcedure, staffProcedure } from "../../trpc/trpc.js";
-import { adminCredentialInput, factorInput, passkeyName, passwordInput, publicId, registrationResponse, reissueFactor, totpCode } from "./input.js";
+import { adminProcedure, protectedProcedure, requireCapability, router, sessionProcedure, staffProcedure } from "../../trpc/trpc.js";
+import {
+  adminCredentialInput, adminMfaTarget, adminSetMfaMethodInput, factorInput, passkeyName, passwordInput, publicId, registrationResponse,
+  reissueFactor, sendEmailCodeInput, totpCode,
+} from "./input.js";
 
 const proofProcedure = sessionProcedure.meta({ rateLimit: "auth_high_risk" });
 const highRisk = protectedProcedure.meta({ rateLimit: "auth_high_risk" });
 const administer = staffProcedure.meta({ rateLimit: "auth_high_risk" }).use(requireCapability("customers.credentials.administer"));
+/** Verification-method administration: live administrator role (R1); the service re-checks role and capability. */
+const administerMethod = adminProcedure.meta({ rateLimit: "auth_high_risk" }).use(requireCapability("customers.credentials.administer"));
+const readMethod = adminProcedure.meta({ rateLimit: "auth_high_risk" });
 const ok = { ok: true } as const;
 
 export const assuranceRouter = router({
@@ -24,6 +30,9 @@ export const assuranceRouter = router({
   recoverUnacknowledgedCodes: proofProcedure.input(z.strictObject({ factor: reissueFactor }))
     .mutation(({ ctx, input }) => ctx.services.assurance.recoverUnacknowledgedCodes(ctx.session, input.factor)),
   regenerateRecoveryCodes: highRisk.mutation(({ ctx }) => ctx.services.assurance.regenerateRecoveryCodes(ctx.session)),
+  /** Increment 17: explicit "Send code" only; never on page load. */
+  sendEmailCode: proofProcedure.input(sendEmailCodeInput)
+    .mutation(({ ctx, input }) => ctx.services.assurance.sendEmailCode(ctx.session, input)),
   challenge: proofProcedure.input(factorInput).mutation(async ({ ctx, input }) => {
     ctx.transport.issue(await ctx.services.assurance.challenge(ctx.session, input));
     return ok;
@@ -44,10 +53,13 @@ export const assuranceRouter = router({
   removePasskey: highRisk.input(z.strictObject({ publicId }))
     .mutation(({ ctx, input }) => ctx.services.assurance.removePasskey(ctx.session, input.publicId)),
   admin: router({
-    mailReadiness: administer.query(({ ctx }) => ctx.services.jobAdmin.getMailReadiness()),
+    mailReadiness: administer.query(({ ctx }) => ctx.services.assurance.mailReadiness(ctx.session)),
     setCredential: administer.input(adminCredentialInput)
       .mutation(({ ctx, input }) => ctx.services.assurance.administerCredential(ctx.session, input)),
     resetMfa: administer.input(z.strictObject({ customerId: publicId }))
       .mutation(({ ctx, input }) => ctx.services.assurance.resetMfa(ctx.session, input.customerId)),
+    getMfaMethod: readMethod.input(adminMfaTarget).query(({ ctx, input }) => ctx.services.assurance.getMfaMethod(ctx.session, input)),
+    setMfaMethod: administerMethod.input(adminSetMfaMethodInput)
+      .mutation(({ ctx, input }) => ctx.services.assurance.setMfaMethod(ctx.session, input)),
   }),
 });

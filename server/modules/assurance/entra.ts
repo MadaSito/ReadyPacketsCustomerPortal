@@ -1,6 +1,7 @@
 import type { ModuleDeps } from "../../container.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import { assertCurrent, badProof, requireFull } from "./policy.js";
+import { proofSessions } from "./ports.js";
 
 export const ENTRA_REAUTH_MAX_AGE_MS = 5 * 60_000;
 
@@ -49,7 +50,7 @@ export function createEntraAssurance(deps: ModuleDeps) {
         resource: { type: "user", publicId: principal.userPublicId },
         provider: "entra", attributes: { auth_method: "entra" },
       }, tx);
-      return deps.services.identity.sessions.markStepUp(principal.sessionId, { tx });
+      return proofSessions(deps).markStepUp(principal.sessionId, { tx, proof: "strong" });
     },
   };
 }
