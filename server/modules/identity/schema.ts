@@ -72,9 +72,9 @@ export const users = mysqlTable(
      */
     mfaMethod: mysqlEnum("mfa_method", MFA_METHODS).notNull().default("authenticator"),
     /**
-     * Increment 17 (R19): set (if empty) whenever `email` or `both` is stored; never cleared by switching method or
-     * by factor changes; cleared only by assurance's administrator MFA reset while the stored method is
-     * `authenticator`. Internal: never exported, never displayed.
+     * Increment 17 (R19/R20): set (if empty) in the same transaction that stores `email` or `both` (including imports
+     * and host recovery paths); NEVER cleared by anything — not by switching method, factor changes, an administrator
+     * MFA reset or host recovery. Blocks promotion to administrator. Internal: never exported, never displayed.
      */
     mfaEmailCapableSince: utcDateTime("mfa_email_capable_since"),
     version: versionColumn(),

@@ -10,7 +10,7 @@
  * `users.mfa_email_capable_since` is stamped (if empty) in the same transaction that stores `email` or `both`
  * and is NEVER cleared by anything in this module (R20). No value here is ever a code, an address or a name.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
@@ -18,7 +18,7 @@ import type { AuthMethod, UserRole } from "../../../shared/domain.js";
 import { MFA_METHODS, effectiveMfaMethod, type MfaMethod, type MfaProof } from "../../../shared/mfaMethod.js";
 import { readSetting, writeSetting } from "../platform/settingsRegistry.js";
 import { liveUserPredicate } from "./live.js";
-import { users, type UserRow, type UserStatus } from "./schema.js";
+import { ssoIdentities, users, type UserRow, type UserStatus } from "./schema.js";
 import { MFA_DEFAULT_METHOD_CUSTOMER } from "./settings.js";
 
 export const isMfaMethod = (value: unknown): value is MfaMethod => typeof value === "string" && (MFA_METHODS as readonly string[]).includes(value);
@@ -105,7 +105,24 @@ export function createMfaMethodService(
     if (typeof port?.invalidateEmailCodesInTx === "function") await port.invalidateEmailCodesInTx(tx, { userId });
   }
 
+  /** Increment 17 (review L1): a VERIFIED Entra binding makes the account external for verification purposes. */
+  async function hasVerifiedEntraLinkInTx(db: DbOrTx, userId: number): Promise<boolean> {
+    if (!Number.isSafeInteger(userId)) return true; // fail closed
+    const [link] = await db
+      .select({ id: ssoIdentities.id })
+      .from(ssoIdentities)
+      .where(and(eq(ssoIdentities.userId, userId), eq(ssoIdentities.provider, "entra"), isNotNull(ssoIdentities.verifiedAt)))
+      .limit(1);
+    return link !== undefined;
+  }
+
   return {
+    /** Review L2: retires EVERY outstanding e-mail code of the user (all purposes, current session included). */
+    invalidateAllEmailCodesInTx: (tx: Tx, userId: number) => invalidateAllEmailCodes(tx, userId),
+
+    /** Port (assurance): true when the account has a verified Entra link. Plain read inside the caller's tx. */
+    hasVerifiedEntraLinkInTx,
+
     /** Port: live account's method state, no lock (callers read under their own user lock). null when unknown/gone. */
     async mfaMethodInTx(db: DbOrTx, userId: number): Promise<MfaMethodState | null> {
       if (!Number.isSafeInteger(userId)) return null;
@@ -127,7 +144,7 @@ export function createMfaMethodService(
       if (emailCapable(method) && row.role === "admin") {
         throw new DomainError("CONFLICT", "ADMIN_REQUIRES_AUTHENTICATOR", "Administrators always use an authenticator app or passkey.");
       }
-      if (emailCapable(method) && row.authSource !== "local") {
+      if (emailCapable(method) && (row.authSource !== "local" || (await hasVerifiedEntraLinkInTx(tx, row.id)))) {
         throw new DomainError("CONFLICT", "EXTERNAL_ACCOUNT_UNSUPPORTED", "Accounts that sign in with an external identity provider use an authenticator app or passkey.");
       }
       if (previous === method && (!emailCapable(method) || row.mfaEmailCapableSince)) return { previous, changed: false };
@@ -144,7 +161,11 @@ export function createMfaMethodService(
     async forceAuthenticatorInTx(tx: Tx, row: UserRow, opts: { reason: string; revokeSessions: boolean; actorUserId?: number }): Promise<{ changed: boolean; sessionsRevoked: number }> {
       const previous = mfaStateOf(row).stored;
       const changed = previous !== "authenticator";
-      if (changed) await tx.update(users).set({ mfaMethod: "authenticator" }).where(eq(users.id, row.id));
+      if (changed) {
+        // Re-read the version under the caller's lock (the caller may have written the row in this transaction).
+        const [current] = await tx.select({ version: users.version }).from(users).where(eq(users.id, row.id)).limit(1);
+        await tx.update(users).set({ mfaMethod: "authenticator", version: (current?.version ?? row.version) + 1 }).where(eq(users.id, row.id));
+      }
       await invalidateAllEmailCodes(tx, row.id);
       const sessionsRevoked = opts.revokeSessions ? await sessions.revokeAllForUserLockedInTx(tx, row.id, opts.reason, opts.actorUserId) : 0;
       if (changed) deps.logger.info("identity.mfa_method.forced_authenticator", { userPublicId: row.publicId, from: previous, reason: opts.reason });

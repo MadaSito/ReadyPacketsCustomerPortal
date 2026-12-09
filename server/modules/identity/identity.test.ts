@@ -21,7 +21,7 @@ import { CUSTOMER_REF_PATTERN, deriveNameParts } from "./normalize.js";
 import { customerRefErasureToken } from "./users.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
 import { createPasswordHasher } from "./password/hasher.js";
-import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, users, userSessions } from "./schema.js";
+import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, users, userSessions } from "./schema.js";
 
 /** D1: tests written with one display name use the same lazy split as legacy accounts. */
 const partsOf = (name: string) => deriveNameParts(name);
@@ -113,7 +113,7 @@ describe("identity module (MySQL)", () => {
   const userRow = async (id: number) => (await db.db.select().from(users).where(eq(users.id, id)).limit(1))[0]!;
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions } });
+    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoIdentities } });
   });
   afterAll(async () => db?.cleanup());
   beforeEach(() => build());
@@ -2041,6 +2041,61 @@ describe("identity module (MySQL)", () => {
       expect((await userRow(odd.userId)).mfaMethod).toBe("authenticator");
       const [portable] = await identity.portableCustomers(db.db, null, 500, [imported.publicId]);
       expect(portable?.mfaMethod).toBe("email");
+    });
+
+    it("review M1 (R21): verification method fields reach administrators only", async () => {
+      const customer = await makeUser();
+      const admin = await makeUser({ role: "admin" });
+      const staff = await makeUser({ role: "staff" });
+      const a = await session(admin.email);
+      const st = await session(staff.email);
+      const adminPage = await identity.searchCustomers(a.principal, { query: customer.email });
+      expect(adminPage.items[0]).toMatchObject({ mfaMethod: "authenticator", effectiveMfaMethod: "authenticator" });
+      const staffPage = await identity.searchCustomers(st.principal, { query: customer.email });
+      expect(staffPage.items[0]).toBeDefined();
+      expect(staffPage.items[0]).not.toHaveProperty("mfaMethod");
+      expect(staffPage.items[0]).not.toHaveProperty("effectiveMfaMethod");
+      const detail = await identity.admin.getCustomer(st.principal, customer.publicId);
+      expect(detail.customer).not.toHaveProperty("mfaMethod");
+      expect(detail.customer).not.toHaveProperty("effectiveMfaMethod");
+      expect((await identity.admin.getCustomer(a.principal, customer.publicId)).customer).toHaveProperty("effectiveMfaMethod", "authenticator");
+    });
+
+    it("review L1: a verified Entra link refuses email/both and blocks e-mail-code sessions", async () => {
+      const customer = await makeUser();
+      await setStored(customer.id, "both");
+      const signed = await identity.auth.signIn({ email: customer.email, password: PW }, { userAgent: "vitest" });
+      expect(await identity.users.isEmailCodeSessionLive(db.db, { sessionId: signed.sessionId, userId: customer.id })).toBe(true);
+      const t = h.clock.now();
+      await db.db.insert(ssoIdentities).values({ userId: customer.id, provider: "entra", tenantId: "00000000-0000-4000-8000-000000000001", objectId: "00000000-0000-4000-8000-00000000000a", linkMethod: "self", linkedByUserId: customer.id, linkedAt: t, verifiedAt: t });
+      expect(await db.db.transaction((tx) => identity.users.hasVerifiedEntraLinkInTx(tx as Tx, customer.id))).toBe(true);
+      expect(await identity.users.isEmailCodeSessionLive(db.db, { sessionId: signed.sessionId, userId: customer.id })).toBe(false);
+      await rejects(setStored(customer.id, "email"), "EXTERNAL_ACCOUNT_UNSUPPORTED");
+      expect(await setStored(customer.id, "authenticator")).toMatchObject({ changed: true });
+    });
+
+    it("review L2/L3/L4: password change retires every e-mail code; revoke without tx retires codes; forced reset bumps version", async () => {
+      const customer = await makeUser();
+      const { principal } = await session(customer.email);
+      emailCodeInvalidations.length = 0;
+      await identity.auth.changePassword(principal, { currentPassword: PW, newPassword: PW2 });
+      expect(emailCodeInvalidations).toContain(customer.id);
+      const other = await makeUser();
+      await session(other.email);
+      emailCodeInvalidations.length = 0;
+      expect(await identity.sessions.revokeAllForUser(other.id, { reason: "test_end" })).toBeGreaterThan(0);
+      expect(emailCodeInvalidations).toContain(other.id);
+      const admin = await makeUser({ role: "admin" });
+      const { principal: adminPrincipal } = await session(admin.email, { stepUp: true });
+      const promoted = await makeUser({ role: "staff" });
+      await db.db.update(users).set({ mfaMethod: "both" }).where(eq(users.id, promoted.id)); // legacy row without marker
+      const before = (await userRow(promoted.id)).version;
+      const result = await identity.admin.changeRole(adminPrincipal, promoted.publicId, "admin", before);
+      const row = await userRow(promoted.id);
+      expect(row.mfaMethod).toBe("authenticator");
+      expect(row.version).toBe(before + 2);
+      expect(result.version).toBe(row.version);
+      expect(h.audit.named("admin.staff.role_changed")[0]?.attributes).toMatchObject({ mfa_method_reset: true });
     });
   });
 });

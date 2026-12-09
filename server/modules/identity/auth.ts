@@ -660,6 +660,8 @@ export function createAuthService(i: AuthInternals) {
           .set({ passwordHash, passwordChangedAt: deps.clock.now(), mustChangePassword: false, version: consumed.user.version + 1 })
           .where(eq(users.id, consumed.user.id));
         const revoked = await sessions.revokeAllForUser(consumed.user.id, { reason: "password_reset", tx });
+        // Increment 17 (review L2): a new password retires every outstanding e-mail code (this session's step-up too).
+        await i.mfa.invalidateAllEmailCodesInTx(tx, consumed.user.id);
         await tokens.retireAll(tx, consumed.user.id, ["password_reset", "admin_set_password"], "password_set");
         await deps.audit.record(
           {
@@ -750,6 +752,8 @@ export function createAuthService(i: AuthInternals) {
           .set({ passwordHash: await hasher.hash(input.newPassword), passwordChangedAt: deps.clock.now(), mustChangePassword: false, version: user.version + 1 })
           .where(eq(users.id, user.id));
         const revoked = await sessions.revokeAllForUser(user.id, { exceptSessionId: principal.sessionId, reason: "password_changed", tx });
+        // Increment 17 (review L2): a new password retires every outstanding e-mail code (this session's step-up too).
+        await i.mfa.invalidateAllEmailCodesInTx(tx, user.id);
         await tokens.retireAll(tx, user.id, ["password_reset", "admin_set_password"], "password_set");
         const rotated = await sessions.rotate(principal.sessionId, { tx });
         await deps.audit.record(

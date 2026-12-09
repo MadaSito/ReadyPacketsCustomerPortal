@@ -8,7 +8,7 @@
  *    e-mail verification
  *  - every resolve re-checks revocation, expiry, account status and re-derives pendingSteps
  */
-import { and, asc, desc, eq, gt, inArray, isNull, ne, notInArray, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray, or, type SQL } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden, notFound } from "../../core/errors.js";
 import { randomToken, ulid } from "../../core/ids.js";
@@ -20,7 +20,7 @@ import type { MfaProof } from "../../../shared/mfaMethod.js";
 import { readSetting } from "../platform/settingsRegistry.js";
 import { deviceSummary } from "./normalize.js";
 import { liveUserPredicate } from "./live.js";
-import { userSessions, users, type UserRow, type UserSessionRow, type UserStatus } from "./schema.js";
+import { ssoIdentities, userSessions, users, type UserRow, type UserSessionRow, type UserStatus } from "./schema.js";
 import { SESSION_ABSOLUTE_HOURS, SESSION_IDLE_MINUTES } from "./settings.js";
 import { effectiveMethodOf, proofAccepted, type TransitionService } from "./transitions.js";
 import { admission, type RequestFacts, type Restrictions, type SessionPolicy, type SignInLog } from "./sessionPolicy.js";
@@ -480,7 +480,9 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
     async revokeAllForUser(userId: number, opts: { exceptSessionId?: string; reason: string; tx?: Tx; actorUserId?: number }): Promise<number> {
       const conditions = [eq(userSessions.userId, userId), isNull(userSessions.revokedAt)];
       if (opts.exceptSessionId) conditions.push(ne(userSessions.publicId, opts.exceptSessionId));
-      return endWhere(db(opts.tx), and(...conditions), opts.reason, opts.tx !== undefined, undefined, opts.actorUserId);
+      // Review L3: without a caller transaction, open one so ending sessions always retires their e-mail codes.
+      if (opts.tx) return endWhere(opts.tx, and(...conditions), opts.reason, true, undefined, opts.actorUserId);
+      return deps.db.transaction((t) => endWhere(t, and(...conditions), opts.reason, true, undefined, opts.actorUserId));
     },
 
     /**
@@ -539,6 +541,13 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       if (session.authMethod !== "local" || user.authSource !== "local" || user.status !== "active") return false;
       if (user.emailVerifiedAt === null) return false;
       if (effectiveMethodOf(user) === "authenticator") return false;
+      // Review L1: a verified Entra link makes the account external — no e-mail codes.
+      const [link] = await dbOrTx
+        .select({ id: ssoIdentities.id })
+        .from(ssoIdentities)
+        .where(and(eq(ssoIdentities.userId, user.id), eq(ssoIdentities.provider, "entra"), isNotNull(ssoIdentities.verifiedAt)))
+        .limit(1);
+      if (link) return false;
       return isLive(session, user, deps.clock.now(), await policy(dbOrTx, user.role));
     },
 

@@ -217,6 +217,8 @@ export interface IdentityModule extends ModuleLifecycle {
     setMfaMethodInTx(tx: Tx, userId: number, method: MfaMethod, opts?: { actorUserId?: number }): Promise<{ previous: MfaMethod; changed: boolean }>;
     /** Increment 17 port (assurance): may this session receive / redeem an e-mail code right now? See API.md. */
     isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number }): Promise<boolean>;
+    /** Increment 17 port (assurance, review L1): true when the account has a VERIFIED Entra link. Read in the caller's tx. */
+    hasVerifiedEntraLinkInTx(tx: Tx, userId: number): Promise<boolean>;
   };
   searchCustomers(
     principal: SessionPrincipal,
@@ -342,6 +344,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       mfaMethodInTx: mfa.mfaMethodInTx,
       setMfaMethodInTx: mfa.setMfaMethodInTx,
       isEmailCodeSessionLive: sessions.isEmailCodeSessionLive,
+      hasVerifiedEntraLinkInTx: (tx, userId) => mfa.hasVerifiedEntraLinkInTx(tx, userId),
     },
     portableCustomerRefInTx: admin.portableCustomerRefInTx,
     trash,

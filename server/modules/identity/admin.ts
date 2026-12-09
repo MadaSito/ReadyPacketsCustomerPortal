@@ -31,10 +31,10 @@ export interface CustomerListItem {
   createdAt: Date;
   /** Optimistic-concurrency version (pass as expectedVersion to role/reference changes). */
   version: number;
-  /** Increment 17: stored verification method (what an administrator chose). */
-  mfaMethod: MfaMethod;
-  /** Increment 17: what actually applies (authenticator for administrators and external accounts). */
-  effectiveMfaMethod: MfaMethod;
+  /** Increment 17 (R21): stored verification method. PRESENT ONLY when the caller's live role is admin. */
+  mfaMethod?: MfaMethod;
+  /** Increment 17 (R21): what actually applies (authenticator for admins/external). PRESENT ONLY for admin callers. */
+  effectiveMfaMethod?: MfaMethod;
 }
 
 export interface Page<T> {
@@ -99,7 +99,10 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     }
   }
 
-  function listItem(row: UserRow): CustomerListItem {
+  /** R21: reading a verification method is administrator-only (live role, full session). */
+  const mayReadMfaMethod = (principal: SessionPrincipal) => principal.state === "full" && principal.role === "admin";
+
+  function listItem(row: UserRow, opts: { mfa: boolean }): CustomerListItem {
     const view = toView(deps.crypto, row);
     return {
       publicId: view.publicId,
@@ -111,8 +114,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       emailVerified: view.emailVerified,
       createdAt: view.createdAt,
       version: row.version,
-      mfaMethod: mfaStateOf(row).stored,
-      effectiveMfaMethod: mfaStateOf(row).effective,
+      ...(opts.mfa ? { mfaMethod: mfaStateOf(row).stored, effectiveMfaMethod: mfaStateOf(row).effective } : {}),
     };
   }
 
@@ -159,6 +161,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
   async function listUsers(
     roles: readonly UserRole[],
     input: { query?: string; status?: UserStatus; cursor?: string; limit?: number },
+    opts: { mfa: boolean },
   ): Promise<Page<CustomerListItem>> {
     const limit = Math.min(Math.max(input.limit ?? 25, 1), MAX_LIMIT);
     const after = decodeCursor(input.cursor);
@@ -179,7 +182,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       .limit(limit + 1);
     const page = rows.slice(0, limit);
     const items = page
-      .map((row) => ({ row, item: listItem(row) }))
+      .map((row) => ({ row, item: listItem(row, opts) }))
       .filter(({ row, item }) => keep({ id: row.id, name: () => item.name, customerRef: item.customerRef }))
       .map(({ item }) => item);
     return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!.id) : null };
@@ -528,7 +531,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     authorizeInTx: authorizeInTx as (tx: Tx, principal: SessionPrincipal, capability: Capability, targetPublicId?: string) => Promise<UserRow | null>,
     async searchCustomers(principal: SessionPrincipal, input: { query?: string; status?: UserStatus; cursor?: string; limit?: number }) {
       await require(principal, "customers.read_all", "identity.searchCustomers");
-      const page = await listUsers(["customer"], input);
+      const page = await listUsers(["customer"], input, { mfa: mayReadMfaMethod(principal) });
       // Admin PII reads are durable and fail closed: no audit row ⇒ no data returned.
       await deps.audit.record({
         category: "admin",
@@ -554,7 +557,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       const activeSessions = await sessions.countLive(row.id);
       await deps.audit.record({ category: "admin", eventName: "admin.customer.viewed", action: "read", outcome: "completed", resource: { type: "user", publicId } });
       return {
-        customer: { ...listItem(row), firstName: view.firstName ?? "", lastName: view.lastName ?? "", preferredName: view.preferredName ?? null, namePartsStored: view.namePartsStored === true, mustChangePassword: view.mustChangePassword, hasPassword: view.hasPassword, version: row.version, statusReasonCode: row.statusReasonCode, statusChangedAt: row.statusChangedAt },
+        customer: { ...listItem(row, { mfa: mayReadMfaMethod(principal) }), firstName: view.firstName ?? "", lastName: view.lastName ?? "", preferredName: view.preferredName ?? null, namePartsStored: view.namePartsStored === true, mustChangePassword: view.mustChangePassword, hasPassword: view.hasPassword, version: row.version, statusReasonCode: row.statusReasonCode, statusChangedAt: row.statusChangedAt },
         activeSessions,
         referenceHistory: history.map((h) => ({ previousReference: h.previousReference, newReference: h.newReference, reasonCode: h.reasonCode, changedAt: h.changedAt })),
       };
@@ -709,7 +712,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
 
     async listStaff(principal: SessionPrincipal, input: { query?: string; status?: UserStatus; cursor?: string; limit?: number }) {
       await require(principal, "staff.manage", "identity.admin.staff.list");
-      return listUsers(["staff", "admin"], input);
+      return listUsers(["staff", "admin"], input, { mfa: mayReadMfaMethod(principal) });
     },
 
     /** D1: administrator edits a customer's name parts (optimistic version). The audit says THAT it changed, never the name. */
@@ -805,7 +808,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
           },
           tx,
         );
-        return { role, version: row.version + 1 };
+        return { role, version: row.version + 1 + (reset?.changed ? 1 : 0) };
       });
       if ("refused" in outcome && outcome.refused) throw promotionRefused(outcome.refused);
       return { role: outcome.role as UserRole, version: outcome.version as number };
