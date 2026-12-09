@@ -202,3 +202,48 @@ describe("configuration", () => {
     expect(lookbackMinutes(withRule("brute_force_account", { windowMinutes: 1440 }))).toBe(2880);
   });
 });
+
+describe("increment 17 — e-mail code failures feed MFA-failure correlation", () => {
+  it("classifies auth.email_code.denied and auth.email_code.locked as mfa_failure and triggers mfa_fatigue", async () => {
+    const { classify, CORRELATED_EVENT_NAMES } = await import("./incidents.js");
+    expect(CORRELATED_EVENT_NAMES).toContain("auth.email_code.denied");
+    expect(CORRELATED_EVENT_NAMES).toContain("auth.email_code.locked");
+
+    const accountRef = "a".repeat(32);
+    const lookups = {
+      accountRefForUser: async () => accountRef,
+      userPublicId: async () => "01JEUSER000000000000000017",
+    };
+    const names = [
+      "auth.email_code.denied",
+      "auth.email_code.denied",
+      "auth.email_code.denied",
+      "auth.email_code.denied",
+      "auth.email_code.locked",
+    ];
+    const classified = [];
+    for (let i = 0; i < names.length; i += 1) {
+      const evRow = await classify(
+        {
+          eventId: `01JEV00000000000000000000${i}`,
+          eventName: names[i]!,
+          occurredAt: new Date(T0 + i * 60_000),
+          outcome: "denied",
+          actorUserId: 17,
+          resourceType: "user",
+          resourcePublicId: "01JEUSER000000000000000017",
+          sourceAddressRef: "b".repeat(32),
+          attributes: { purpose: "challenge" },
+        },
+        lookups,
+      );
+      expect(evRow).not.toBeNull();
+      expect(evRow!.kind).toBe("mfa_failure");
+      classified.push(evRow!);
+    }
+
+    const findings = evaluateRules(classified, only("mfa_fatigue"));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ ruleKey: "mfa_fatigue", subjectKind: "account", subjectRef: accountRef });
+  });
+});

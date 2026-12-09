@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17";
 }
 
 /**
@@ -103,6 +103,12 @@ export const SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set(
   "assertion",
   "remote_path",
   "destination_url",
+  "code",
+  "email_code",
+  "verification_code",
+  "one_time_code",
+  "passcode",
+  "mfa_code",
 ]);
 
 const INCIDENT_BASE_FORWARDED_ATTRIBUTES = [
@@ -1935,6 +1941,104 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     increment: "14",
   },
 
+  /* ------------------------------------------- Increment 17: E-mail MFA codes & per-user method */
+  {
+    eventName: "auth.email_code.sent",
+    category: "security",
+    defaultSeverity: "INFO",
+    resourceType: "user",
+    description: "One-time e-mail verification code issued and queued for the account's verified address (no code, address or name).",
+    forwardedAttributes: ["purpose"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["code", "email_code", "address_ref", "account_ref"],
+    forwardable: true,
+    increment: "17",
+  },
+  {
+    eventName: "auth.email_code.send_denied",
+    category: "security",
+    defaultSeverity: "WARN",
+    resourceType: "user",
+    description: "Request to send a one-time e-mail verification code was denied (cooldown, budget, method, verification or mail readiness).",
+    forwardedAttributes: ["purpose"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["code", "email_code", "address_ref", "account_ref"],
+    forwardable: true,
+    increment: "17",
+  },
+  {
+    eventName: "auth.email_code.verified",
+    category: "security",
+    defaultSeverity: "INFO",
+    resourceType: "user",
+    description: "One-time e-mail verification code verified for sign-in challenge or step-up (no code, address or name).",
+    forwardedAttributes: ["purpose"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["code", "email_code", "address_ref", "account_ref"],
+    forwardable: true,
+    increment: "17",
+  },
+  {
+    eventName: "auth.email_code.denied",
+    category: "security",
+    defaultSeverity: "WARN",
+    resourceType: "user",
+    description: "One-time e-mail verification code rejected (invalid, expired, replayed, throttled or disallowed).",
+    forwardedAttributes: ["purpose"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["code", "email_code", "address_ref", "account_ref"],
+    forwardable: true,
+    increment: "17",
+  },
+  {
+    eventName: "auth.email_code.locked",
+    category: "security",
+    defaultSeverity: "WARN",
+    resourceType: "user",
+    description: "Account reached the e-mail verification code consecutive-failure delay or rolling 24-hour failed-code ceiling.",
+    forwardedAttributes: ["purpose"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["code", "email_code", "address_ref", "account_ref"],
+    forwardable: true,
+    increment: "17",
+  },
+  {
+    eventName: "admin.user.mfa_method_changed",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "user",
+    description: "Administrator changed a user's MFA verification method, revoking all sessions and invalidating outstanding e-mail codes.",
+    forwardedAttributes: ["previous_method", "method", "sessions_revoked", "factors_removed"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["actor_user_id", "code", "email_code"],
+    forwardable: true,
+    increment: "17",
+  },
+  {
+    eventName: "admin.settings.mfa_default_changed",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "setting",
+    description: "Administrator changed the default MFA verification method for newly created local customer accounts.",
+    forwardedAttributes: ["setting_key", "from_method", "to_method"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["actor_user_id"],
+    forwardable: true,
+    increment: "17",
+  },
+  {
+    eventName: "admin.staff.role_change_refused",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "user",
+    description: "Promotion to administrator refused because the target account lacks an enrolled authenticator or has used e-mail codes.",
+    forwardedAttributes: ["to_role"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["reason", "actor_user_id"],
+    forwardable: true,
+    increment: "17",
+  },
+
   /* ------------------------------------------------------- Baseline auth, audit & SIEM events */
   {
     eventName: "auth.login.*",
@@ -1954,7 +2058,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     defaultSeverity: "INFO",
     resourceType: "user",
     description: "Multi-factor authentication verification, enrollment, or recovery code event.",
-    forwardedAttributes: ["mfa_method", "recovery_used"],
+    forwardedAttributes: ["mfa_method", "factor", "recovery_used"],
     forwardedSafeCounts: [],
     withheldLocalKeys: ["address_ref", "account_ref"],
     forwardable: true,
@@ -1966,7 +2070,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     defaultSeverity: "INFO",
     resourceType: "session",
     description: "Privileged step-up verification succeeded or failed.",
-    forwardedAttributes: ["auth_method", "capability"],
+    forwardedAttributes: ["auth_method", "factor", "capability"],
     forwardedSafeCounts: [],
     withheldLocalKeys: [],
     forwardable: true,

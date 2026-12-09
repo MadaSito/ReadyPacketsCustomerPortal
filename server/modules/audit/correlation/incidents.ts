@@ -79,7 +79,14 @@ export const CORRELATION_SETTING = defineSetting({
 /* -------------------------------------------------------------------------------- classification */
 
 const FAILURE_NAMES = ["auth.login.failed", "identity.sso.callback_refused", "identity.sso.completion_refused", "auth.token.rejected"] as const;
-const MFA_FAILURE_NAMES = ["auth.mfa.challenge_denied", "auth.totp.replay_denied", "auth.totp.locked", "auth.step_up.denied"] as const;
+const MFA_FAILURE_NAMES = [
+  "auth.mfa.challenge_denied",
+  "auth.totp.replay_denied",
+  "auth.totp.locked",
+  "auth.step_up.denied",
+  "auth.email_code.denied",
+  "auth.email_code.locked",
+] as const;
 const SUCCESS_NAMES = ["auth.login.succeeded"] as const;
 const RATE_NAMES = ["http.rate_limited", "auth.rate_limited"] as const;
 const BAN_NAMES = ["security.ban.created"] as const;
