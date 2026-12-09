@@ -4,6 +4,8 @@ import { conflict, DomainError, forbidden, notFound, validation } from "../../co
 import { ULID_PATTERN } from "../../core/ids.js";
 import type { DbOrTx, ModuleHealth, SessionPrincipal, Tx } from "../../core/types.js";
 import { roleHasCapability, STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
+import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
+import { EMAIL_CODE_DELIVERY_JOB } from "./mailPorts.js";
 import type { MailBranding } from "../../../shared/mailBranding.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { TRASH_JOB_RETENTION_CLEANUP } from "../trash/jobNames.js";
@@ -169,7 +171,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
     const reasonCode = uncertain ? "JOB_RETRY_CANCELED_UNCERTAIN" : "JOB_CANCELED";
     await tx.update(jobRuns).set({ state, reasonCode, interruptionPending: false, payloadEnc: null, updatedAt: now })
       .where(eq(jobRuns.id, row.id));
-    if (row.type === "jobs.mail.deliver") {
+    if (row.type === "jobs.mail.deliver" || row.type === EMAIL_CODE_DELIVERY_JOB) {
       const [mail] = await tx.select().from(mailOutbox)
         .where(and(eq(mailOutbox.jobPublicId, row.publicId), eq(mailOutbox.state, "queued"))).limit(1).for("update");
       if (mail) {
@@ -289,7 +291,8 @@ export function createJobsAdmin(deps: ModuleDeps) {
         if (await gateDraining(tx)) throw new DomainError("MAINTENANCE", "PORTAL_DRAINING", activeMessage);
         const [row] = await tx.select().from(jobRuns).where(eq(jobRuns.publicId, publicId)).limit(1).for("update");
         if (!row) throw notFound();
-        if (row.type === TRASH_JOB_RETENTION_CLEANUP || row.state !== "failed" || !row.allowRetry || row.payloadEnc === null || row.attempt >= 50) {
+        if (row.type === TRASH_JOB_RETENTION_CLEANUP || row.type === EMAIL_CODE_DELIVERY_JOB
+          || row.state !== "failed" || !row.allowRetry || row.payloadEnc === null || row.attempt >= 50) {
           throw conflict("JOB_RETRY_UNSAFE", "This job cannot be safely retried.");
         }
         const now = clock.now();
@@ -342,12 +345,15 @@ export function createJobsAdmin(deps: ModuleDeps) {
         && await (mailEngineFor(deps.mailer)?.captureEnabled() ?? false);
       const canReadContent = rows.some(({ contentExpiresAt }) => contentExpiresAt && contentExpiresAt > now)
         && !!await mailEngineFor(deps.mailer)?.retentionDays();
-      const safe = rows.map(({ hasPayload, contentExpiresAt, ...row }) => ({
-        ...row,
-        canResend: hasPayload && ["held", "failed", "unknown"].includes(row.state) && row.expiresAt > now && row.generation < 20,
-        canViewCapture: row.state === "captured" && row.expiresAt > now && canReadCaptures,
-        canViewContent: canReadContent && !!contentExpiresAt && contentExpiresAt > now,
-      }));
+      const safe = rows.map(({ hasPayload, contentExpiresAt, ...row }) => {
+        const ordinary = row.template !== EMAIL_CODE_MAIL_TEMPLATE;
+        return {
+          ...row,
+          canResend: ordinary && hasPayload && ["held", "failed", "unknown"].includes(row.state) && row.expiresAt > now && row.generation < 20,
+          canViewCapture: ordinary && row.state === "captured" && row.expiresAt > now && canReadCaptures,
+          canViewContent: ordinary && canReadContent && !!contentExpiresAt && contentExpiresAt > now,
+        };
+      });
       return pageOf(safe, limit);
     },
     async mailDetail(principal: SessionPrincipal | null, publicId: string) {

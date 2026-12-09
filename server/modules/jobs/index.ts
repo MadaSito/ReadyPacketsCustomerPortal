@@ -2,8 +2,8 @@ import type { ModuleDeps } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import { createJobsAdmin } from "./admin.js";
 import { mailEngineFor, type SmtpDeliveryResult } from "./mail.js";
-import type { MailTemplate, ModuleLifecycle } from "../../core/types.js";
-import type { MailSenderIdentity, MailTemplateStore, MailTransport } from "./mailPorts.js";
+import type { MailTemplate, ModuleLifecycle, Tx } from "../../core/types.js";
+import type { EmailCodeMailInput, MailSenderIdentity, MailTemplateStore, MailTransport } from "./mailPorts.js";
 import { TRASH_JOB_RETENTION_CLEANUP, TRASH_SCHEDULE_RETENTION_EVERY_HOUR } from "../trash/jobNames.js";
 import { createMailTrashGuard, createMailTrashParticipant } from "./mailTrash.js";
 import { engineFor, ensureMaintenanceGate } from "./queue.js";
@@ -14,7 +14,7 @@ export type { WorkerHandle } from "./worker.js";
 export type { OutboxJobDisposition } from "./admin.js";
 export type { CustomerAccessStatus } from "./customerMaintenance.js";
 export type {
-  MailInlineImage, MailSenderIdentity, MailTemplateStore, MailTransport, MailTransportKey, MailTransportMessage,
+  EmailCodeDeliveryGuard, EmailCodeMailInput, MailInlineImage, MailSenderIdentity, MailTemplateStore, MailTransport, MailTransportKey, MailTransportMessage,
   MailTransportResult, PublishedMailTemplate,
 } from "./mailPorts.js";
 export { REFUND_NOTICE_TEMPLATE_KEY, REFUND_RECONCILE_JOB, registerRefundReconciliation } from "./refundSupport.js";
@@ -30,6 +30,9 @@ export type JobsModule = ReturnType<typeof createJobsAdmin> & ModuleLifecycle & 
   getBuiltinMailTemplates(): readonly MailTemplate[];
   getMailSenderIdentity(): Promise<MailSenderIdentity | null>;
   getMailReadiness(): Promise<{ ready: boolean }>;
+  getEmailCodeMailReadiness(): Promise<{ ready: boolean }>;
+  enqueueEmailCode(input: EmailCodeMailInput, tx: Tx): Promise<void>;
+  purgeEmailCode(issueId: string, tx: Tx): Promise<void>;
 };
 
 export function createJobsModule(deps: ModuleDeps): JobsModule {
@@ -41,6 +44,10 @@ export function createJobsModule(deps: ModuleDeps): JobsModule {
   // Call these ports lazily, after the container has attached peer modules.
   mailer?.registerDelivery({
     findRecipient: (userId) => deps.services.identity.getUser(userId),
+    emailCodeGuard: {
+      canDeliverEmailCode: (input) => deps.services.assurance.canDeliverEmailCode(input),
+      retireEmailCodeDelivery: (input) => deps.services.assurance.retireEmailCodeDelivery(input),
+    },
     trashGuard: createMailTrashGuard(deps),
     getLegacySender: async () => {
       const { fromAddress, fromName, replyToAddress } = await deps.services.integrations.smtp.getConfig();
@@ -49,6 +56,7 @@ export function createJobsModule(deps: ModuleDeps): JobsModule {
   });
   mailer?.registerMailTransport({
     key: "smtp",
+    isReadyForSecurityMail: async () => (await deps.services.integrations.smtp.getReadiness()).ready,
     isConfigured: async () => {
       const { enabled, configured, state } = await deps.services.integrations.smtp.getReadiness();
       // Reject policy-invalid configuration; a historical connectivity failure is not a new send result.
@@ -67,6 +75,15 @@ export function createJobsModule(deps: ModuleDeps): JobsModule {
     getMailSenderIdentity: async () => await mailer?.getMailSenderIdentity() ?? null,
     getMailReadiness: async () => await mailer?.getMailReadiness(async () => (await deps.services.integrations.smtp.getReadiness()).ready)
       ?? { ready: false },
+    getEmailCodeMailReadiness: async () => await mailer?.getEmailCodeMailReadiness() ?? { ready: false },
+    enqueueEmailCode: async (input, tx) => {
+      if (!mailer) throw new DomainError("UNAVAILABLE", "MAIL_ADMIN_UNAVAILABLE", "E-mail codes are unavailable.");
+      await mailer.enqueueEmailCode(input, tx);
+    },
+    purgeEmailCode: async (issueId, tx) => {
+      if (!mailer) throw new DomainError("UNAVAILABLE", "MAIL_ADMIN_UNAVAILABLE", "E-mail codes are unavailable.");
+      await mailer.purgeEmailCode(issueId, tx);
+    },
     async startWorker() {
       const engine = engineFor(deps.jobs);
       if (!engine) throw new DomainError("UNAVAILABLE", "JOB_QUEUE_UNAVAILABLE", "The durable job queue is unavailable.");

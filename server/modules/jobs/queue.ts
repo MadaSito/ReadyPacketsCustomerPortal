@@ -9,6 +9,7 @@ import type {
   JobHandlerOptions, JobQueue, JobResult, Logger, SettingsStore, Tx,
 } from "../../core/types.js";
 import { jobAttempts, jobMaintenance, jobRuns, mailAttempts, mailOutbox, mailTransportAttempts } from "./schema.js";
+import { EMAIL_CODE_DELIVERY_JOB } from "./mailPorts.js";
 
 export { createMailer } from "./mail.js";
 
@@ -217,10 +218,13 @@ export class JobEngine implements JobQueue {
     const row = await deps.db.transaction(async (tx) => {
       if (await gateDraining(tx)) return null;
       const now = deps.clock.now();
-      const [candidate] = await tx.select().from(jobRuns).where(and(
-        eq(jobRuns.state, "queued"), lte(jobRuns.runAt, now), inArray(jobRuns.type, types),
+      const pick = (eligible: string[]) => tx.select().from(jobRuns).where(and(
+        eq(jobRuns.state, "queued"), lte(jobRuns.runAt, now), inArray(jobRuns.type, eligible),
         sql`${jobRuns.attempt} < ${jobRuns.maxAttempts}`,
       )).orderBy(asc(jobRuns.runAt), asc(jobRuns.id)).limit(1).for("update", { skipLocked: true });
+      const regular = types.filter((type) => type !== EMAIL_CODE_DELIVERY_JOB);
+      const [urgent] = types.includes(EMAIL_CODE_DELIVERY_JOB) ? await pick([EMAIL_CODE_DELIVERY_JOB]) : [];
+      const candidate = urgent ?? (regular.length ? (await pick(regular))[0] : undefined);
       if (!candidate) return null;
       const attempt = candidate.attempt + 1;
       const fencingToken = candidate.fencingToken + 1;
@@ -408,7 +412,9 @@ export class JobEngine implements JobQueue {
     }).where(eq(jobRuns.id, row.id));
     await tx.update(jobAttempts).set({ state: outcome, reasonCode, safeCounts: counts, finishedAt: now })
       .where(and(eq(jobAttempts.jobId, row.id), eq(jobAttempts.fencingToken, row.fencingToken)));
-    if (row.type === "jobs.mail.deliver" && !queued) await this.#settleInterruptedMail(tx, row, now);
+    if ((row.type === "jobs.mail.deliver" || row.type === EMAIL_CODE_DELIVERY_JOB) && !queued) {
+      await this.#settleInterruptedMail(tx, row, now);
+    }
     if (outcome === "interrupted") {
       await jobAudit(deps, tx, row, state === "unknown" ? "job.unknown" : "job.failed",
         state === "unknown" ? "unknown" : "failed", reasonCode, true);
@@ -443,7 +449,7 @@ export class JobEngine implements JobQueue {
     const outcome = mail.state === "sending" ? "unknown" : "failed";
     const reasonCode = outcome === "unknown" ? "MAIL_PROVIDER_OUTCOME_UNKNOWN" : "MAIL_NOT_STARTED";
     await tx.update(mailOutbox).set({ state: outcome, reasonCode, updatedAt: now,
-      ...(mail.expiresAt <= now ? { payloadEnc: null } : {}) }).where(eq(mailOutbox.id, mail.id));
+      ...(mail.expiresAt <= now || row.type === EMAIL_CODE_DELIVERY_JOB ? { payloadEnc: null } : {}) }).where(eq(mailOutbox.id, mail.id));
     if (outcome === "unknown") {
       await tx.update(mailAttempts).set({ state: "unknown", reasonCode, finishedAt: now })
         .where(and(eq(mailAttempts.mailId, mail.id), eq(mailAttempts.generation, mail.generation), eq(mailAttempts.state, "sending")));
