@@ -28,7 +28,7 @@ For ReadyPackets team members with the **Staff** role. Administrators have every
    Signing in follows the steps in the [Customer guide](./CUSTOMER_GUIDE.md#sign-in-and-two-step-verification).
    From increment 17 an administrator may set a staff account to sign in with an **e-mail code** instead of, or as
    well as, the app ([Customer guide](./CUSTOMER_GUIDE.md#signing-in-with-an-e-mail-code)). Administrators always
-   use an app or passkey, and an account that has ever been allowed e-mail codes can never later be made an administrator. Never share
+   use an app or passkey, and an account that has ever been set to e-mail codes (E-mail code, or Authenticator app or e-mail code) can never be made an administrator, even if no code was ever used. Never share
    a code.
 3. After signing in you see the console at `/admin`. Customers who try a console address get "Page not found".
 

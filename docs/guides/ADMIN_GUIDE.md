@@ -1832,7 +1832,7 @@ three **verification methods**:
 
 Both open **Change verification method**. Only **administrators** can read or change a method (checked on the live
 role, with `customers.credentials.administer` and a fresh step-up), and your own
-account must have signed in with an authenticator app or passkey and must never have been allowed e-mail codes. The dialog shows what the change will do before you confirm.
+account must have signed in with an authenticator app or passkey and must never have been set to e-mail codes. The dialog shows what the change will do before you confirm.
 
 ### What each change does
 
@@ -1854,8 +1854,7 @@ The server refuses a change to **E-mail code** or **Authenticator app or e-mail 
 - the user's e-mail address is **not verified**;
 - outgoing security mail is **not ready** (see below).
 
-**An account that has ever been set to E-mail code or Authenticator app or e-mail code can never be made an
-administrator**, even if it never actually used a code and even after it is moved back to an authenticator app. Promotion is also refused for an account without an authenticator app or passkey.
+**An account that has ever been set to e-mail codes (E-mail code, or Authenticator app or e-mail code) can never be made an administrator, even if no code was ever used**, and even after it is moved back to an authenticator app. Promotion is also refused for an account without an authenticator app or passkey.
 To give that person administrator rights, create a new account for them.
 
 ### Default for new customers
