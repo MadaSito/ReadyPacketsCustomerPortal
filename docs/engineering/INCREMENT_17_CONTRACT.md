@@ -247,3 +247,85 @@ For an administrator that is the whole portal. Therefore:
   and receive the code. `both` is as weak as `email` against that attacker, because either method is accepted.
 - If outgoing mail is down, `email` users cannot sign in until it is restored.
 - Administrators cannot use e-mail codes.
+
+---
+
+## Revision 2 (2026-12-09) — rulings on the rest of the security design review
+
+These override anything above that conflicts.
+
+### R9 — Local sign-in only (replaces every Entra rule in D5, D7 and R7)
+
+E-mail codes are for accounts and sessions that sign in with a local password. In this increment:
+
+- `effectiveMfaMethod(user)` is `authenticator` when the role is `admin` **or** the account is an external
+  (Entra) account by the existing predicate that `assurance/admin.ts` uses to scope credential administration.
+- An e-mail code is never issued to or accepted from a session whose sign-in method is Entra, in any Entra
+  mode, including the missing-claim fallback that requires a local challenge. Those sessions behave exactly
+  as on `main`.
+- Setting an external account to `email` or `both` is refused (`EXTERNAL_ACCOUNT_UNSUPPORTED`). SSO
+  just-in-time accounts are created as `authenticator`; a just-in-time e-mail claim is never treated as a
+  verified address for this feature.
+- Linking an account to Entra, or promoting it to administrator, sets the stored method to `authenticator`
+  with the R1 promotion consequences.
+
+### R10 — Session proof (security review, Medium; replaces the boolean in R6)
+
+- `user_sessions` records the proof behind the session's verification and behind its latest step-up
+  (`strong` or `email`), written under the session lock by the only two functions that mark them. Timestamps
+  alone are never used to infer strength.
+- A session with `email` proof is not verified when the effective method is `authenticator`.
+- **Any** change of a user's method revokes all of that user's sessions and invalidates outstanding e-mail
+  codes and step-up freshness. No selective revocation.
+
+### R11 — Verification and throttling (security review, Medium)
+
+- Verification consumes the current issuance atomically; attempt counters are persisted before the error is
+  raised; counters saturate.
+- E-mail counters and delays are separate from the authenticator and break-glass counters. Only a valid
+  e-mail code clears the e-mail counters. Probing while a delay is active does not extend it.
+- An explicit durable ceiling per account per rolling day for failed e-mail codes and for sends, independent
+  of session, purpose, resend and server replica.
+- The per-IP budget uses the trusted-proxy client address and is taken before any row lock.
+- `challenge` purpose only when the session's first pending step is `mfa_challenge`; `step_up` only on a
+  full session, with the password verified before sending and again at redemption.
+- Existing request protections (POST, origin check, session CSRF) apply to the send and verify calls.
+
+### R12 — Recovery codes (security review, Medium)
+
+- The `acknowledge_recovery_codes` step is derived from the existence of an unacknowledged recovery-code set,
+  not from `mfaEnrolled`.
+- Recovery codes are shown or reissued only to a session with `strong` proof. A session with `email` proof
+  is never shown them and is not held behind the acknowledgement step; the step returns on the next
+  strong-proof session.
+- Every authenticator, passkey and recovery-code mutation checks the live effective method at start and at
+  finish: none are available when it is `email`.
+- Whether recovery codes remain acceptable at local step-up is settled between assurance_engineer and the
+  security reviewer under one constraint: a user who signed in with a recovery code after losing a device
+  must still be able to set up a new authenticator app without an administrator. Record the outcome in
+  `server/modules/assurance/API.md` and tell the lead.
+
+### R13 — `both` at first sign-in and in the welcome wizard (replaces D5's wizard line and D8's optional page)
+
+- No optional enrolment page. A `both` account without an authenticator app signs in with an e-mail code and
+  can add an app or passkey later on the Security page (which needs a fresh step-up, as today).
+- Welcome wizard `mfa` step: `authenticator` as today. For `email` and `both` it is an information step
+  ("You sign in with a code sent to your e-mail…"; for `both`: "…you can add an authenticator app under
+  Security") with Continue. It is reached only after the normal challenge; the pre-verification read-only
+  rules and the `mfa_challenge` refusal in the wizard runner stay as they are.
+
+### R14 — Provisioning and import (security review, Medium)
+
+- The default setting applies only to newly created local customer accounts. Changing it needs an
+  administrator with a fresh step-up.
+- Import: the method is honoured only for a customer row the import creates. Existing, linked, tombstoned,
+  staff and administrator rows are not changed by an import; unknown values → `authenticator`.
+- A stored `email`/`both` becomes usable only when the address is verified locally and a real outgoing mail
+  route is ready (a capture-only or disabled route does not count). Until then the user is told plainly that
+  e-mail codes are unavailable; the account is never silently sent to QR enrolment and never let through.
+- Incident path when mail is down: an administrator sets the user to `authenticator` (audited); nothing else.
+
+### R15 — Defaults UI
+
+One "Sign-in verification" card in admin settings with a single select (default for new customers), plus the
+explanation of the three methods and the administrator rule. The setting is excluded from the generic editor.
