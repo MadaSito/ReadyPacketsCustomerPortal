@@ -10,6 +10,8 @@
 import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
 import type { TransitionStep, UserRole } from "@shared/domain";
 import type { BillingDetailsInput } from "@shared/billingDetails";
+import type { MfaMethod, MfaProof } from "@shared/mfaMethod";
+import type { EmailCodeUnavailableReason } from "./mfaMethod";
 import { useTRPCClient } from "./trpc";
 
 export interface MeUser {
@@ -33,6 +35,18 @@ export interface MeResult {
   nextStep: TransitionStep | null;
   /** Increment 12 (D2): the welcome wizard hosts enroll_mfa / acknowledge_recovery_codes on /welcome. */
   welcomeHostsMfa?: boolean;
+  /** Increment 17: per-user MFA verification method and session proof. */
+  mfa?: {
+    storedMethod: MfaMethod;
+    effectiveMethod: MfaMethod;
+    authenticatorAllowed: boolean;
+    emailAllowed: boolean;
+    emailVerified: boolean;
+    emailAvailable: boolean;
+    authenticatorEnrolled: boolean;
+    sessionProof: MfaProof | null;
+    adminRule: boolean;
+  };
   /** Server session policy for this session (identity_engineer). Optional until the server ships it. */
   session?: { idleTimeoutSeconds: number; absoluteExpiresAt: string };
 }
@@ -42,7 +56,7 @@ export interface Accepted {
   previewLink?: string;
 }
 export type SecondFactorInput =
-  | { method: "totp" | "recovery_code"; code: string }
+  | { method: "totp" | "recovery_code" | "email_code"; code: string }
   | { method: "passkey"; challengeId: string; response: unknown };
 export interface AssuranceState {
   mfaEnrolled: boolean;
@@ -50,6 +64,21 @@ export interface AssuranceState {
   passkeyCount: number;
   totpEnrolled: boolean;
   recoveryCodesRemaining: number;
+  /** Increment 17: effective verification method and email-code availability. */
+  method?: MfaMethod;
+  strongFactorEnrolled?: boolean;
+  recoveryCodesPending?: boolean;
+  emailCodeAvailable?: boolean;
+  emailCodeUnavailableReason?: EmailCodeUnavailableReason | null;
+  sessionProof?: {
+    mfa: MfaProof | null;
+    stepUp: MfaProof | null;
+  };
+}
+export interface SendEmailCodeResult {
+  sent: true;
+  expiresInSeconds: number;
+  resendAfterSeconds: number;
 }
 export interface PasskeyChallenge {
   challengeId: string;
@@ -107,6 +136,7 @@ export interface AuthApi {
   acknowledgeRecoveryCodes(input: { recoverySetId: string }): Promise<{ ok: true }>;
   recoverUnacknowledgedCodes(input: { factor: SecondFactorInput }): Promise<{ recoveryCodes: string[]; recoverySetId: string }>;
   beginPasskeyAuthentication(input: { purpose: "challenge" | "step_up" | "recovery_reissue" }): Promise<PasskeyChallenge>;
+  sendEmailCode(input: { purpose: "challenge" | "step_up"; password?: string }): Promise<SendEmailCodeResult>;
   challenge(input: SecondFactorInput): Promise<{ ok: true }>;
   stepUp(input: { password: string; factor: SecondFactorInput }): Promise<{ ok: true }>;
 }
@@ -139,6 +169,7 @@ export function createAuthApi(client: unknown): AuthApi {
     acknowledgeRecoveryCodes: (i) => m("assurance", "acknowledgeRecoveryCodes", i),
     recoverUnacknowledgedCodes: (i) => m("assurance", "recoverUnacknowledgedCodes", i),
     beginPasskeyAuthentication: (i) => m("assurance", "beginPasskeyAuthentication", i),
+    sendEmailCode: (i) => m("assurance", "sendEmailCode", i),
     challenge: (i) => m("assurance", "challenge", i),
     stepUp: (i) => m("assurance", "stepUp", i),
   };
