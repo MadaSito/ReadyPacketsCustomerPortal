@@ -3,8 +3,8 @@
  *
  * `authenticator`: unchanged (the step is hosted before MFA and passed over afterwards). `email` / `both`: the
  * step is an information screen (`mfa_info`) completed with Continue, reached only after the normal challenge.
- * The method is set directly on the synthetic row so the runner is tested independently of identity's sign-in
- * flow. Synthetic data only (`Zeus Greene`, `@example.test`).
+ * The method is set directly on the synthetic row after a TOTP challenge, so the runner is tested independently
+ * of the e-mail code sign-in flow (owned and tested by identity / assurance). Synthetic data only (`Zeus Greene`, `@example.test`).
  */
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -58,8 +58,8 @@ function active(state: OnboardingRunnerState): Active {
   return state;
 }
 
-/** Registers a verified customer, enrolls an authenticator (so the second session can pass the challenge), sets the method. */
-async function customerWithMethod(label: string, method: MfaMethod) {
+/** Registers a verified customer with an authenticator app (so a second session can pass the challenge). */
+async function customerWithApp(label: string) {
   const email = `onb17.${label}@example.test`;
   const first = sys.browser();
   ok(await first.mutate("identity.register", { email, name: "Zeus Greene", password: STRONG_PASSWORD }));
@@ -73,9 +73,12 @@ async function customerWithMethod(label: string, method: MfaMethod) {
   );
   ok(await first.mutate("assurance.acknowledgeRecoveryCodes", { recoverySetId }));
   const me = ok(await first.query<{ user: { publicId: string } }>("identity.me"));
-  await sys.t.db.update(users).set({ mfaMethod: method }).where(eq(users.publicId, me.user.publicId));
   const [row] = await sys.t.db.select({ id: users.id }).from(users).where(eq(users.publicId, me.user.publicId));
   return { email, secret, userId: row!.id };
+}
+
+async function setMethod(userId: number, method: MfaMethod): Promise<void> {
+  await sys.t.db.update(users).set({ mfaMethod: method }).where(eq(users.id, userId));
 }
 
 /** A new session: password first (challenge pending), then the challenge. */
@@ -139,13 +142,14 @@ describe("increment 17 — welcome wizard mfa step for e-mail code and both (R13
 
   for (const method of ["email", "both"] as const) {
     it(`${method}: reached only after the challenge, shows an information step with Continue, then moves on`, async () => {
-      const customer = await customerWithMethod(`info-${method}`, method);
+      const customer = await customerWithApp(`info-${method}`);
       const browser = await signInPassword(customer.email);
 
       // Pre-verification refusal stays: nothing is readable or writable while the challenge is pending.
       expectReason(await browser.query(`${RUNNER}.state`), "FORBIDDEN", "TRANSITION_STEP_NOT_AVAILABLE");
       expectReason(await browser.mutate(`${RUNNER}.enter`, {}), "FORBIDDEN", "TRANSITION_STEP_NOT_AVAILABLE");
       await passChallenge(browser, customer.secret);
+      await setMethod(customer.userId, method);
 
       const entered = active(ok(await browser.mutate<OnboardingRunnerState>(`${RUNNER}.enter`, {})));
       expect(entered.currentScreen?.stepKey).toBe("slide_1");
@@ -223,7 +227,7 @@ describe("increment 17 — welcome wizard mfa step for e-mail code and both (R13
   }
 
   it("authenticator: unchanged — the mfa step is passed over and cannot be advanced directly", async () => {
-    const customer = await customerWithMethod("info-authenticator", "authenticator");
+    const customer = await customerWithApp("info-authenticator");
     const browser = await signInPassword(customer.email);
     expectReason(await browser.query(`${RUNNER}.state`), "FORBIDDEN", "TRANSITION_STEP_NOT_AVAILABLE");
     await passChallenge(browser, customer.secret);
@@ -242,9 +246,10 @@ describe("increment 17 — welcome wizard mfa step for e-mail code and both (R13
   });
 
   it("does not host MFA enrolment on the welcome screen for e-mail accounts (welcomeHostsMfa false)", async () => {
-    const customer = await customerWithMethod("hosts-email", "email");
+    const customer = await customerWithApp("hosts-email");
     const browser = await signInPassword(customer.email);
     await passChallenge(browser, customer.secret);
+    await setMethod(customer.userId, "email");
     const me = ok(await browser.query<{ pendingSteps: string[]; welcomeHostsMfa?: boolean }>("identity.me"));
     expect(me.pendingSteps).not.toContain("enroll_mfa");
     expect(me.welcomeHostsMfa ?? false).toBe(false);
