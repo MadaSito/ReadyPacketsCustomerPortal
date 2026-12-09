@@ -617,3 +617,44 @@ Internal methods (never on tRPC):
   - An erased owner (purge started or done) always gets an `erased:` value, never plaintext and never null; this check comes before any anchor error.
   - An unknown owner gives NOT_FOUND. Otherwise `null` means the owner has no customer ID.
 - First customer ID for an EXISTING account (staff → customer role change) writes a history row `previous NULL → new` with reasonCode `ASSIGNED` in the same transaction, so an order anchored before it (anchor 0) keeps resolving to "no customer ID" (public-ID fallback). Accounts that get their ID at creation (self-registration, invitation, SSO JIT, bootstrap/demo provisioning) have no earlier orders and write no row. Admin-created and imported customers write `CREATED` / `IMPORTED`. A customer with an ID but no history row resolves anchor 0 to the current ID.
+
+## Increment 17 — verification method (e-mail codes)
+
+Contract: `docs/engineering/INCREMENT_17_CONTRACT.md`. The stored `users.mfa_method` is never authority on its own:
+every decision uses `effectiveMfaMethod()` (`shared/mfaMethod.ts`), which is `authenticator` for administrators and
+external (Entra) accounts.
+
+### Ports (other modules)
+
+| Port | Notes |
+| --- | --- |
+| `users.mfaMethodInTx(db, userId)` | `{ stored, effective, role, authSource, status, emailVerified, emailCapableSince } \| null`. Live accounts, no lock. |
+| `users.setMfaMethodInTx(tx, userId, method)` | Transaction only; users row `FOR UPDATE`. Refuses `email`/`both` for administrators (`ADMIN_REQUIRES_AUTHENTICATOR`) and external accounts (`EXTERNAL_ACCOUNT_UNSUPPORTED`). Stamps `mfa_email_capable_since` if empty; never clears it. Does not revoke, invalidate or audit (the caller does). |
+| `users.isEmailCodeSessionLive(db, { sessionId, userId })` | True only for a live, non-ops, local-password session of an active, local, verified-address account whose effective method allows e-mail. |
+| `sessions.markMfaVerified / markStepUp(sessionId, { tx, proof })` | `proof`: `strong` (app, passkey, recovery code, trusted Entra MFA) or `email`. An e-mail proof never relabels a strong session; a strong step-up upgrades both proofs; proof survives rotation. An e-mail proof on a non-local session is refused (`FACTOR_NOT_ALLOWED`). A missing proof is logged (`identity.session.proof_missing`) and treated as strong; every production caller passes it. |
+| `sessions.revokeAllForUserLockedInTx(tx, userId, reason)` | Users row lock first, then every session; ending a session retires its e-mail codes. |
+| `createPendingCustomer({ …, mfaMethod? })` | Import: archived method kept (unknown → `authenticator`, `email`/`both` stamp the marker); omitted → new-customer default; tombstones `authenticator`. |
+| `portableCustomers()` rows | `mfaMethod` = EFFECTIVE method. |
+
+### Rules identity enforces
+
+- New accounts: only a local customer created by registration, an administrator or an import takes the setting
+  `identity.mfa.default_method.customer` (default `authenticator`; owner-write-only, not exportable). Staff,
+  administrators, SSO just-in-time, bootstrap and demo accounts are always `authenticator`. An SSO e-mail claim is
+  never a verified address.
+- Promotion to administrator (`admin.changeRole`, every path) runs under policy → user → assurance account locks and
+  is refused with `CONFLICT PROMOTION_REQUIRES_AUTHENTICATOR` `{ reason: used_email_codes | no_authenticator }` (audited
+  `admin.staff.role_change_refused`). On success: stored method `authenticator`, e-mail codes retired, every session
+  ended (`admin.staff.role_changed` attribute `mfa_method_reset`).
+- Entra link verification (sign-in and self link) and host recovery store `authenticator` and retire e-mail codes;
+  linking that changes the stored value ends every session. Nothing clears `mfa_email_capable_since`.
+- `identity.admin.mfaDefault.get` / `.set` — administrators only; `set` needs a fresh step-up from an authenticator
+  app or passkey (capability `platform.settings.manage`), re-checked under lock; audited
+  `admin.settings.mfa_default_changed` `{ setting_key, from_method, to_method }`.
+- `identity.me.mfa`: `{ storedMethod, effectiveMethod, authenticatorAllowed, emailAllowed, emailVerified, emailAvailable,
+  authenticatorEnrolled, sessionProof, adminRule }`. Never the address, a code or the marker.
+
+### No e-mail-address change
+
+There is no way to change a sign-in e-mail address. Any future one must require a fresh step-up, notify the OLD
+address, and retire every outstanding e-mail code of the account in the same transaction.

@@ -15,7 +15,7 @@ import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import type { AuthMethod, UserRole } from "../../../shared/domain.js";
-import { MFA_METHODS, effectiveMfaMethod, type MfaMethod } from "../../../shared/mfaMethod.js";
+import { MFA_METHODS, effectiveMfaMethod, type MfaMethod, type MfaProof } from "../../../shared/mfaMethod.js";
 import { readSetting, writeSetting } from "../platform/settingsRegistry.js";
 import { liveUserPredicate } from "./live.js";
 import { users, type UserRow, type UserStatus } from "./schema.js";
@@ -67,6 +67,7 @@ export function mfaStateOf(row: Pick<UserRow, "role" | "authSource" | "status" |
 /** Port at `deps.services.assurance` (assurance_builder). Absent in isolated harnesses. */
 type AssuranceEmailPorts = {
   invalidateEmailCodesInTx?: (tx: Tx, input: { userId: number; sessionIds?: readonly string[] }) => Promise<number>;
+  getAssuranceState?: (userId: number, tx?: DbOrTx) => Promise<{ strongFactorEnrolled?: boolean; totpEnrolled?: boolean; passkeyCount?: number }>;
   promotionEligibilityInTx?: (tx: Tx, userId: number) => Promise<{ eligible: true } | { eligible: false; reason: "used_email_codes" | "no_authenticator" }>;
 };
 
@@ -77,7 +78,10 @@ export const PROMOTION_MESSAGES = {
 
 export function createMfaMethodService(
   deps: ModuleDeps,
-  sessions: { revokeAllForUserLockedInTx(tx: Tx, userId: number, reason: string, actorUserId?: number): Promise<number> },
+  sessions: {
+    revokeAllForUserLockedInTx(tx: Tx, userId: number, reason: string, actorUserId?: number): Promise<number>;
+    getState(sessionId: string, opts?: { tx?: DbOrTx }): Promise<{ userId: number; live: boolean; mfaProof?: MfaProof | null; authMethod: AuthMethod } | null>;
+  },
 ) {
   const assurance = () => (deps.services as unknown as { assurance?: AssuranceEmailPorts }).assurance;
 
@@ -160,6 +164,37 @@ export function createMfaMethodService(
       if (!verdict.eligible) throw promotionRefused(verdict.reason === "used_email_codes" ? "used_email_codes" : "no_authenticator");
     },
 
+    /**
+     * identity.me `mfa` block (agreed with the client). Reads the live account, the caller's session (accepted proof
+     * only — a proof the effective method does not accept is reported as null) and whether an authenticator app or
+     * passkey is enrolled. Never includes the address, a code or the marker.
+     */
+    async overview(principal: SessionPrincipal): Promise<MeMfa> {
+      const [row] = await deps.db.select().from(users).where(and(eq(users.id, principal.userId), liveUserPredicate())).limit(1);
+      if (!row) throw notFound("USER_NOT_FOUND");
+      const state = mfaStateOf(row);
+      const session = await sessions.getState(principal.sessionId);
+      const sessionLocal = session !== null && session.userId === row.id && session.authMethod === "local";
+      const port = assurance();
+      let authenticatorEnrolled = false;
+      if (typeof port?.getAssuranceState === "function") {
+        const a = await port.getAssuranceState(row.id);
+        authenticatorEnrolled = a.strongFactorEnrolled ?? (a.totpEnrolled === true || (a.passkeyCount ?? 0) > 0);
+      }
+      const emailAllowed = state.effective !== "authenticator" && sessionLocal;
+      return {
+        storedMethod: state.stored,
+        effectiveMethod: state.effective,
+        authenticatorAllowed: state.effective !== "email",
+        emailAllowed,
+        emailVerified: state.emailVerified,
+        emailAvailable: emailAllowed && state.emailVerified,
+        authenticatorEnrolled,
+        sessionProof: session && session.userId === row.id && session.live ? (session.mfaProof ?? null) : null,
+        adminRule: row.role === "admin" || row.authSource !== "local",
+      };
+    },
+
     /** Default for new customers — administrator only (live role), read under the caller's request. */
     async getDefault(principal: SessionPrincipal): Promise<{ method: MfaMethod }> {
       if (principal.role !== "admin" || principal.state !== "full") throw forbidden("CAPABILITY_NOT_GRANTED");
@@ -202,6 +237,23 @@ export function createMfaMethodService(
   };
 }
 export type MfaMethodService = ReturnType<typeof createMfaMethodService>;
+
+export interface MeMfa {
+  storedMethod: MfaMethod;
+  effectiveMethod: MfaMethod;
+  /** effective method is not `email`. */
+  authenticatorAllowed: boolean;
+  /** effective method is not `authenticator` AND this is a local-password session. */
+  emailAllowed: boolean;
+  emailVerified: boolean;
+  /** emailAllowed && emailVerified. */
+  emailAvailable: boolean;
+  authenticatorEnrolled: boolean;
+  /** What this session proved, only when the effective method accepts it. */
+  sessionProof: MfaProof | null;
+  /** Administrator or external (Entra) account: always the authenticator. */
+  adminRule: boolean;
+}
 
 export const promotionRefused = (reason: "used_email_codes" | "no_authenticator") =>
   new DomainError("CONFLICT", "PROMOTION_REQUIRES_AUTHENTICATOR", PROMOTION_MESSAGES[reason], { reason });

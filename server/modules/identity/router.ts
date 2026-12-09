@@ -18,6 +18,7 @@ import {
 import { customerRefSchema, emailSchema, nameInputOf, nameInputShape, namePartsShape, refineNameInput, type NameParts } from "./normalize.js";
 import { billingDetailsSchema } from "../../../shared/billingDetails.js";
 import { AUTH_METHODS } from "../../../shared/domain.js";
+import { MFA_METHODS } from "../../../shared/mfaMethod.js";
 import {
   COUNTRY_RULE_MODES, ENTRA_MFA_MODES, RESTRICTION_SCOPES, SIGN_IN_EVENT_KINDS, SSO_JIT_MODES, SSO_MAPPED_ROLES, SSO_PROTOCOLS, USER_STATUSES,
 } from "./schema.js";
@@ -179,6 +180,8 @@ export const identityRouter = router({
       nextStep: ctx.session.pendingSteps[0] ?? null,
       // Increment 12 (D2): the client guard hosts enroll_mfa / acknowledge_recovery_codes on /welcome when true.
       welcomeHostsMfa: await ctx.services.identity.transitions.welcomeHostsMfa({ id: ctx.session.userId, role: ctx.session.role }, ctx.session.pendingSteps),
+      // Increment 17: verification method facts for the sign-in / security screens (no address, code or marker).
+      mfa: await ctx.services.identity.mfa.overview(ctx.session),
       session: {
         idleTimeoutSeconds: timing.idleTimeoutSeconds,
         absoluteExpiresAt: timing.absoluteExpiresAt.toISOString(),
@@ -266,6 +269,17 @@ export const identityRouter = router({
         .use(requireCapability("sessions.read_all"))
         .input(signInLogFilter.omit({ cursor: true, limit: true }).optional())
         .mutation(({ ctx, input }) => ctx.services.identity.centre.exportSignInLog(ctx.session, input ?? {})),
+    }),
+    /**
+     * Increment 17 (R14/R15): verification method stored on NEW local customer accounts. Administrators only; the
+     * change needs a fresh (authenticator/passkey) step-up — re-checked under lock in the service. Audited.
+     */
+    mfaDefault: router({
+      get: adminProcedure.query(({ ctx }) => ctx.services.identity.mfa.getDefault(ctx.session)),
+      set: adminProcedure
+        .use(requireCapability("platform.settings.manage"))
+        .input(z.strictObject({ method: z.enum(MFA_METHODS) }))
+        .mutation(({ ctx, input }) => ctx.services.identity.mfa.setDefault(ctx.session, input.method)),
     }),
     restrictions: router({
       get: adminProcedure.use(requireCapability("sessions.policy.manage")).query(({ ctx }) => ctx.services.identity.centre.getRestrictions(ctx.session)),

@@ -31,6 +31,10 @@ export interface CustomerListItem {
   createdAt: Date;
   /** Optimistic-concurrency version (pass as expectedVersion to role/reference changes). */
   version: number;
+  /** Increment 17: stored verification method (what an administrator chose). */
+  mfaMethod: MfaMethod;
+  /** Increment 17: what actually applies (authenticator for administrators and external accounts). */
+  effectiveMfaMethod: MfaMethod;
 }
 
 export interface Page<T> {
@@ -107,6 +111,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       emailVerified: view.emailVerified,
       createdAt: view.createdAt,
       version: row.version,
+      mfaMethod: mfaStateOf(row).stored,
+      effectiveMfaMethod: mfaStateOf(row).effective,
     };
   }
 

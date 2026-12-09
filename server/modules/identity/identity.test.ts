@@ -47,6 +47,8 @@ describe("identity module (MySQL)", () => {
   let identity: IdentityModule;
   let assurance: Map<number, { mfaEnrolled: boolean; recoveryCodesAcknowledged: boolean }>;
   let seq = 0;
+  /** Increment 17: user ids whose e-mail codes the fake assurance port was asked to retire. */
+  const emailCodeInvalidations: number[] = [];
   /** Users the fake break-glass policy refuses to let lose access (assurance owns the real rules). */
   const breakGlassBlocked = new Set<number>();
 
@@ -59,6 +61,16 @@ describe("identity module (MySQL)", () => {
         return { ...state, passkeyCount: 0, totpEnrolled: state.mfaEnrolled };
       },
       lockLocalAdministratorPolicy: async () => {},
+      // Increment 17 fakes (assurance owns the real rules): eligible when a strong factor is enrolled and no marker.
+      promotionEligibilityInTx: async (tx: Tx, userId: number) => {
+        const [row] = await tx.select().from(users).where(eq(users.id, userId)).limit(1);
+        if (row?.mfaEmailCapableSince) return { eligible: false, reason: "used_email_codes" };
+        return assurance.get(userId)?.mfaEnrolled ? { eligible: true } : { eligible: false, reason: "no_authenticator" };
+      },
+      invalidateEmailCodesInTx: async (_tx: Tx, input: { userId: number }) => {
+        emailCodeInvalidations.push(input.userId);
+        return 0;
+      },
       assertLocalAdministratorMayLoseAccess: async (_tx: Tx, userId: number) => {
         if (breakGlassBlocked.has(userId)) throw new DomainError("CONFLICT", "LOCAL_MFA_ADMIN_REQUIRED", "Keep a local administrator.");
       },
@@ -1882,6 +1894,153 @@ describe("identity module (MySQL)", () => {
 
     it("rejects unknown input keys (strict schemas)", async () => {
       await expect(caller(null).requestPasswordReset({ email: "a@example.test", extra: 1 } as never)).rejects.toThrow();
+    });
+  });
+
+  /* ------------------------------------------------------------------ increment 17: verification method */
+
+  describe("increment 17: per-user verification method", () => {
+    const liveSessions = async (userId: number) =>
+      (await db.db.select().from(userSessions).where(eq(userSessions.userId, userId))).filter((row) => row.revokedAt === null).length;
+    const setStored = (userId: number, method: "authenticator" | "email" | "both") =>
+      db.db.transaction((tx) => identity.users.setMfaMethodInTx(tx as Tx, userId, method));
+
+    it("new local customers take the default; staff, admins and other origins are always authenticator", async () => {
+      h.settings.values.set("identity.mfa.default_method.customer", "email");
+      const email = `mfa${Date.now()}@example.test`;
+      await identity.auth.register({ email, nameParts: partsOf("Zeus Greene"), password: PW }, {});
+      const found = await identity.findUserIdByEmail(email);
+      const registered = await userRow(found!.userId);
+      expect(registered.mfaMethod).toBe("email");
+      expect(registered.mfaEmailCapableSince).not.toBeNull();
+      const staff = await makeUser({ role: "staff" });
+      const admin = await makeUser({ role: "admin" });
+      const other = await makeUser({ role: "customer" }); // origin "test": not a default origin
+      for (const u of [staff, admin, other]) {
+        const row = await userRow(u.id);
+        expect(row.mfaMethod).toBe("authenticator");
+        expect(row.mfaEmailCapableSince).toBeNull();
+      }
+    });
+
+    it("setMfaMethodInTx stamps the marker once, never clears it, and refuses e-mail for administrators", async () => {
+      const customer = await makeUser();
+      expect(await setStored(customer.id, "both")).toEqual({ previous: "authenticator", changed: true });
+      const stamped = (await userRow(customer.id)).mfaEmailCapableSince;
+      expect(stamped).not.toBeNull();
+      expect(await setStored(customer.id, "authenticator")).toEqual({ previous: "both", changed: true });
+      expect((await userRow(customer.id)).mfaEmailCapableSince).toEqual(stamped);
+      const admin = await makeUser({ role: "admin" });
+      await rejects(setStored(admin.id, "email"), "ADMIN_REQUIRES_AUTHENTICATOR");
+      expect((await userRow(admin.id)).mfaEmailCapableSince).toBeNull();
+      const state = await identity.users.mfaMethodInTx(db.db, customer.id);
+      expect(state).toMatchObject({ stored: "authenticator", effective: "authenticator", role: "customer", authSource: "local", emailVerified: true });
+    });
+
+    it("isEmailCodeSessionLive: only a live local session of an e-mail-capable, verified account", async () => {
+      const customer = await makeUser();
+      const signed = await identity.auth.signIn({ email: customer.email, password: PW }, { userAgent: "vitest" });
+      const ask = () => identity.users.isEmailCodeSessionLive(db.db, { sessionId: signed.sessionId, userId: customer.id });
+      expect(await ask()).toBe(false); // authenticator only
+      await setStored(customer.id, "email");
+      expect(await ask()).toBe(true);
+      expect(await identity.users.isEmailCodeSessionLive(db.db, { sessionId: signed.sessionId, userId: customer.id + 1 })).toBe(false);
+      await db.db.update(users).set({ emailVerifiedAt: null }).where(eq(users.id, customer.id));
+      expect(await ask()).toBe(false);
+    });
+
+    it("an e-mail proof never satisfies an administrator and never relabels a strong session", async () => {
+      const customer = await makeUser();
+      await setStored(customer.id, "both");
+      const signed = await identity.auth.signIn({ email: customer.email, password: PW }, { userAgent: "vitest" });
+      const strong = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+      const after = await identity.sessions.markStepUp(signed.sessionId, { proof: "email" });
+      expect(strong.token).not.toBe(after.token);
+      const state = await identity.sessions.getState(signed.sessionId);
+      expect(state?.mfaProof).toBe("strong");
+      expect(state?.stepUpProof).toBe("email");
+    });
+
+    it("promotion to administrator is refused after e-mail codes, audited, and the account is unchanged", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const staff = await makeUser({ role: "customer" });
+      await setStored(staff.id, "email");
+      await setStored(staff.id, "authenticator");
+      const before = await userRow(staff.id);
+      const error = await rejects(identity.admin.changeRole(principal, staff.publicId, "admin", before.version), "PROMOTION_REQUIRES_AUTHENTICATOR");
+      expect(error.details).toEqual({ reason: "used_email_codes" });
+      expect(error.safeMessage).toContain("Create a separate administrator account");
+      expect((await userRow(staff.id)).role).toBe("customer");
+      expect(h.audit.named("admin.staff.role_change_refused")[0]).toMatchObject({ outcome: "refused", reasonCode: "PROMOTION_REQUIRES_AUTHENTICATOR", attributes: { reason: "used_email_codes", to_role: "admin" } });
+    });
+
+    it("promotion without an authenticator is refused (no_authenticator)", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const staff = await makeUser({ role: "staff", mfa: false });
+      const error = await rejects(identity.admin.changeRole(principal, staff.publicId, "admin", (await userRow(staff.id)).version), "PROMOTION_REQUIRES_AUTHENTICATOR");
+      expect(error.details).toEqual({ reason: "no_authenticator" });
+    });
+
+    it("successful promotion stores authenticator, retires e-mail codes and ends every session", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const staff = await makeUser({ role: "staff" });
+      await session(staff.email);
+      expect(await liveSessions(staff.id)).toBeGreaterThan(0);
+      emailCodeInvalidations.length = 0;
+      await identity.admin.changeRole(principal, staff.publicId, "admin", (await userRow(staff.id)).version);
+      const row = await userRow(staff.id);
+      expect(row.role).toBe("admin");
+      expect(row.mfaMethod).toBe("authenticator");
+      expect(await liveSessions(staff.id)).toBe(0);
+      expect(emailCodeInvalidations).toContain(staff.id);
+      expect(h.audit.named("admin.staff.role_changed")[0]?.attributes).toMatchObject({ to_role: "admin", mfa_method_reset: false });
+    });
+
+    it("default setting: administrator with fresh step-up only; audited name-free and code-free", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const fresh = await session(admin.email, { stepUp: true });
+      expect(await identity.mfa.getDefault(fresh.principal)).toEqual({ method: "authenticator" });
+      expect(await identity.mfa.setDefault(fresh.principal, "both")).toEqual({ method: "both", changed: true });
+      expect(h.audit.named("admin.settings.mfa_default_changed")[0]).toMatchObject({
+        outcome: "completed",
+        attributes: { setting_key: "identity.mfa.default_method.customer", from_method: "authenticator", to_method: "both" },
+      });
+      const stale = await session(admin.email);
+      await rejects(identity.mfa.setDefault(stale.principal, "email"), "STEP_UP_REQUIRED");
+      const staff = await makeUser({ role: "staff" });
+      const s = await session(staff.email, { stepUp: true });
+      await rejects(identity.mfa.getDefault(s.principal), "CAPABILITY_NOT_GRANTED");
+      await rejects(identity.mfa.setDefault(s.principal, "email"), "CAPABILITY_NOT_GRANTED");
+      await rejects(identity.mfa.setDefault(fresh.principal, "sms" as never), "MFA_METHOD_INVALID");
+    });
+
+    it("identity.me reports the method block for the caller", async () => {
+      const customer = await makeUser();
+      await setStored(customer.id, "both");
+      const { principal } = await session(customer.email);
+      const mfa = await identity.mfa.overview(principal);
+      expect(mfa).toMatchObject({
+        storedMethod: "both", effectiveMethod: "both", authenticatorAllowed: true, emailAllowed: true, emailVerified: true,
+        emailAvailable: true, authenticatorEnrolled: true, sessionProof: "strong", adminRule: false,
+      });
+    });
+
+    it("an import keeps the archived method (unknown → authenticator); tombstones are authenticator", async () => {
+      const imported = await db.db.transaction((tx) =>
+        identity.createPendingCustomer({ email: `imp${Date.now()}@example.test`, name: "Zeus Greene", mfaMethod: "email" }, { tx: tx as Tx }),
+      );
+      const row = await userRow(imported.userId);
+      expect(row.mfaMethod).toBe("email");
+      expect(row.mfaEmailCapableSince).not.toBeNull();
+      const odd = await db.db.transaction((tx) =>
+        identity.createPendingCustomer({ email: `imp2${Date.now()}@example.test`, name: "Zeus Greene", mfaMethod: "sms" as never }, { tx: tx as Tx }),
+      );
+      expect((await userRow(odd.userId)).mfaMethod).toBe("authenticator");
+      const [portable] = await identity.portableCustomers(db.db, null, 500, [imported.publicId]);
+      expect(portable?.mfaMethod).toBe("email");
     });
   });
 });

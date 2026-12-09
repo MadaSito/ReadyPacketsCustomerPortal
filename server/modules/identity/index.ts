@@ -25,7 +25,7 @@ import { createSignInSignals, type SignInSignals } from "./signals.js";
 import { createTokenService } from "./tokens.js";
 import { createTransitionService } from "./transitions.js";
 import { createOrderRefService, type OrderOwnerRef } from "./orderRef.js";
-import { createMfaMethodService, type MfaMethodState } from "./mfaMethod.js";
+import { createMfaMethodService, type MeMfa, type MfaMethodState } from "./mfaMethod.js";
 import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
 import { isTrashedUserInTx, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
@@ -225,6 +225,12 @@ export interface IdentityModule extends ModuleLifecycle {
 
   /** Router-facing internals (not for other modules). */
   auth: AuthService;
+  /** Increment 17: identity.me `mfa` block + the new-customer default (administrator card). */
+  mfa: {
+    overview(principal: SessionPrincipal): Promise<MeMfa>;
+    getDefault(principal: SessionPrincipal): Promise<{ method: MfaMethod }>;
+    setDefault(principal: SessionPrincipal, method: MfaMethod): Promise<{ method: MfaMethod; changed: boolean }>;
+  };
   admin: AdminService;
   sso: SsoService;
   centre: SessionCentre;
@@ -383,6 +389,11 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
     },
     signInSignals,
     auth,
+    mfa: {
+      overview: (principal) => mfa.overview(principal),
+      getDefault: (principal) => mfa.getDefault(principal),
+      setDefault: (principal, method) => mfa.setDefault(principal, method, (tx, actor, capability) => admin.authorizeInTx(tx, actor, capability)),
+    },
     admin,
     sso,
     centre,
