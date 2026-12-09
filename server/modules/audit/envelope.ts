@@ -18,7 +18,7 @@ import {
   type SafeAttributeValue,
   type Severity,
 } from "../../core/types.js";
-import { SENSITIVE_KEY, scanValue } from "../../observability/redact.js";
+import { isSensitiveCodeValue, SENSITIVE_KEY, scanValue } from "../../observability/redact.js";
 import { OTEL_SEVERITY_NUMBER } from "../../observability/logger.js";
 
 export const AUDIT_SCHEMA_VERSION = "rp.audit/1";
@@ -143,6 +143,7 @@ export function normaliseAttributeKey(key: string): string {
 export function sanitiseAttribute(key: string, value: unknown): SafeAttributeValue | undefined {
   if (!ATTRIBUTE_KEY_RE.test(key)) return undefined;
   if (SENSITIVE_KEY.test(key)) return typeof value === "boolean" ? value : undefined;
+  if (isSensitiveCodeValue(key, value)) return undefined;
   // Opaque public identifiers (`note_public_id`): the key may contain a personal-field word ("note") but the value is
   // an id, so only an id-shaped value is accepted, and a long id is not mistaken for a token.
   // Increment 10 (D2.3): the exact sentinel "none" (e.g. `acceptance_public_id` when no policy was accepted) is kept;
@@ -239,7 +240,14 @@ export function buildEnvelope(input: AuditEventInput, ctx: EnvelopeContext): Aud
   }
   const safeCounts: Record<string, number> = {};
   for (const [key, value] of Object.entries(input.safeCounts ?? {})) {
-    if (Object.keys(safeCounts).length >= MAX_SAFE_COUNTS || !ATTRIBUTE_KEY_RE.test(key) || !Number.isSafeInteger(value) || value < 0) {
+    if (
+      Object.keys(safeCounts).length >= MAX_SAFE_COUNTS ||
+      !ATTRIBUTE_KEY_RE.test(key) ||
+      SENSITIVE_KEY.test(key) ||
+      isSensitiveCodeValue(key, value) ||
+      !Number.isSafeInteger(value) ||
+      value < 0
+    ) {
       dropped += 1;
       continue;
     }
@@ -389,6 +397,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "kind", "template", "bucket", "dimension", "mode_from", "mode_to",
   // Integrity custody: checkpoint position and head link, export digest (hashes, not secrets).
   "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256",
+  // Increment 17: per-user MFA verification method & factor transitions (fixed enums and counts only; never codes).
+  "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
 ]);
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {

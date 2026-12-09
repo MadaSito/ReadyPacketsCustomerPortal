@@ -3,10 +3,14 @@
  * assembled at runtime so no credential-shaped literal is committed.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import { resolveResponse } from "@trpc/server/http";
+import { z } from "zod";
 import { newRequestContext, runWithRequestContext } from "../core/requestContext.js";
 import { buildLogLine, createLogger, MAX_LINE_BYTES, setLogSink, type LoggerConfig } from "./logger.js";
-import { sanitiseAttribute } from "../modules/audit/envelope.js";
-import { neutraliseControl, redact, safeString, scanValue, SENSITIVE_KEY } from "./redact.js";
+import { buildEnvelope, projectForExternal, sanitiseAttribute } from "../modules/audit/envelope.js";
+import { projectAuditEnvelopeForSiem } from "../modules/siem/projection.js";
+import { publicProcedure, router } from "../trpc/trpc.js";
+import { isSensitiveCodeValue, neutraliseControl, redact, safeString, scanValue, SENSITIVE_KEY } from "./redact.js";
 
 const cfg: LoggerConfig = { logLevel: "info", serviceName: "readypackets-test", releaseRef: "test", deploymentProfile: "production" };
 const repeat = (s: string, n: number) => Array.from({ length: n }, () => s).join("");
@@ -275,5 +279,237 @@ describe("customer ID safety net (increment 16)", () => {
     const started = performance.now();
     safeString(hostile, { maxString: 1_000_000 });
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("increment 17 — e-mail MFA one-time code redaction (D4)", () => {
+  // Synthetic digit runs assembled at runtime; never printed in assertion output.
+  const synthetic6 = ["000", "111"].join("");
+  const synthetic6Alt = ["222", "333"].join("");
+  const synthetic8 = ["0000", "4444"].join("");
+  const syntheticNum = 111_222;
+  const syntheticRecovery = ["AAAA", "BBBB"].join("-");
+  const syntheticPass = ["Synthetic", "Pass", "Example1!"].join("-");
+
+  it("always redacts `code` inside factor objects for totp, email_code and recovery_code", () => {
+    for (const [method, code] of [
+      ["totp", synthetic6],
+      ["email_code", synthetic6],
+      ["email_code", "short"],
+      ["recovery_code", syntheticRecovery],
+    ] as const) {
+      const out = redact({ method, code }) as Record<string, unknown>;
+      expect(out.method).toBe(method);
+      expect(out.code).toBe("[redacted]");
+      expect(JSON.stringify(out).includes(code)).toBe(false);
+    }
+  });
+
+  it("redacts 6-8 digit values under keys named `code` or ending in `code`, while preserving diagnostic codes", () => {
+    const out = redact({
+      code: synthetic6,
+      authCode: synthetic8,
+      login_code: `${synthetic6.slice(0, 3)} ${synthetic6.slice(3)}`,
+      stepUpCode: syntheticNum,
+      diagnostic: { code: "RATE_LIMITED", error_code: "ER_DUP_ENTRY", status_code: 404, reason_code: "EMAIL_CODE_COOLDOWN" },
+    }) as Record<string, unknown>;
+
+    expect(out.code).toBe("[redacted]");
+    expect(out.authCode).toBe("[redacted]");
+    expect(out.login_code).toBe("[redacted]");
+    expect(out.stepUpCode).toBe("[redacted]");
+    expect(out.diagnostic).toEqual({
+      code: "RATE_LIMITED",
+      error_code: "ER_DUP_ENTRY",
+      status_code: 404,
+      reason_code: "EMAIL_CODE_COOLDOWN",
+    });
+    expect(isSensitiveCodeValue("code", synthetic6)).toBe(true);
+    expect(isSensitiveCodeValue("status_code", 404)).toBe(false);
+    expect(isSensitiveCodeValue("code", "RATE_LIMITED")).toBe(false);
+    expect(isSensitiveCodeValue("error_code", "ER_DUP_ENTRY")).toBe(false);
+  });
+
+  it("redacts e-mail code, verification code, one-time code and passcode key patterns wholesale", () => {
+    const keys = [
+      "emailCode",
+      "email_code",
+      "e_mail_code",
+      "email-code",
+      "verificationCode",
+      "verification_code",
+      "oneTimeCode",
+      "one_time_code",
+      "one-time-code",
+      "passcode",
+      "pass_code",
+      "passCode",
+      "mfaCode",
+      "mfa_code",
+    ];
+    const out = redact(Object.fromEntries(keys.map((k) => [k, synthetic6]))) as Record<string, unknown>;
+    for (const k of keys) {
+      expect(out[k]).toBe("[redacted]");
+    }
+    // Non-secret MFA method and diagnostic keys remain untouched.
+    expect(SENSITIVE_KEY.test("mfa_method")).toBe(false);
+    expect(SENSITIVE_KEY.test("previous_method")).toBe(false);
+    expect(SENSITIVE_KEY.test("status_code")).toBe(false);
+    expect(SENSITIVE_KEY.test("reason_code")).toBe(false);
+  });
+
+  it("redacts real sendEmailCode, challenge, stepUp and mail payload shapes through full log lines (bindings, context, thrown error)", () => {
+    const debugCfg: LoggerConfig = { ...cfg, logLevel: "debug", deploymentProfile: "development" };
+    const sendEmailCodeInput = { purpose: "step_up", password: syntheticPass };
+    const challengeInput = { method: "email_code", code: synthetic6 };
+    const stepUpInput = { password: syntheticPass, factor: { method: "email_code", code: synthetic6Alt } };
+    const mailVars = { name: "Zeus Greene", code: synthetic6, minutes: 10 };
+    const thrown = Object.assign(
+      new Error(`verify failed email_code=${synthetic6} json=${JSON.stringify({ method: "email_code", code: synthetic6Alt })}`),
+      { code: "ER_DUP_ENTRY" },
+    );
+
+    const line = buildLogLine(
+      debugCfg,
+      "error",
+      `challenge failed for code=${synthetic6}`,
+      { sendInput: sendEmailCodeInput, mailVars },
+      { challengeInput, stepUpInput, thrown, status_code: 404, reason_code: "RATE_LIMITED" },
+      new Date(0),
+    );
+
+    expect(line.includes(synthetic6)).toBe(false);
+    expect(line.includes(synthetic6Alt)).toBe(false);
+    expect(line.includes(syntheticPass)).toBe(false);
+
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    expect(parsed.status_code).toBe(404);
+    expect(parsed.reason_code).toBe("RATE_LIMITED");
+    expect((parsed.challengeInput as Record<string, unknown>).code).toBe("[redacted]");
+    expect((parsed.challengeInput as Record<string, unknown>).method).toBe("email_code");
+    expect(((parsed.stepUpInput as Record<string, unknown>).factor as Record<string, unknown>).code).toBe("[redacted]");
+    expect((parsed.stepUpInput as Record<string, unknown>).password).toBe("[redacted]");
+    expect((parsed.sendInput as Record<string, unknown>).password).toBe("[redacted]");
+    expect((parsed.sendInput as Record<string, unknown>).purpose).toBe("step_up");
+    expect((parsed.mailVars as Record<string, unknown>).code).toBe("[redacted]");
+    expect((parsed.thrown as Record<string, unknown>).error_code).toBe("ER_DUP_ENTRY");
+  });
+
+  it("drops one-time codes from audit envelopes (attributes and safeCounts) and their SIEM projection", () => {
+    const env = buildEnvelope(
+      {
+        category: "security",
+        eventName: "auth.email_code.denied",
+        action: "authenticate",
+        outcome: "denied",
+        reasonCode: "AUTHENTICATION_PROOF_INVALID",
+        attributes: {
+          purpose: "challenge",
+          code: synthetic6,
+          email_code: synthetic6,
+          verification_code: synthetic6,
+          one_time_code: synthetic6,
+          passcode: synthetic6,
+          login_code: synthetic6Alt,
+          detail: `email_code=${synthetic6}`,
+          status_code: 404,
+        },
+        safeCounts: {
+          attempts: 1,
+          code: syntheticNum,
+          email_code: syntheticNum,
+          passcode: syntheticNum,
+        },
+      },
+      {
+        config: { serviceName: "readypackets-test", installationId: "inst-test", releaseRef: "test", deploymentProfile: "production" },
+        crypto: { pseudonym: (v: string) => `pseudo_${v.length}`.padEnd(32, "0") },
+        request: undefined,
+        eventId: "01TESTEVENT000000000000000",
+        observedAt: new Date(0),
+        durability: "durable",
+      },
+    );
+
+    const rawJson = JSON.stringify(env);
+    expect(rawJson.includes(synthetic6)).toBe(false);
+    expect(rawJson.includes(synthetic6Alt)).toBe(false);
+    expect(rawJson.includes(String(syntheticNum))).toBe(false);
+    expect(env.attributes.purpose).toBe("challenge");
+    expect(env.attributes.status_code).toBe(404);
+    expect(env.safe_counts).toEqual({ attempts: 1 });
+    expect(env.dropped_attributes).toBeGreaterThanOrEqual(10);
+
+    const ext = projectForExternal(env);
+    expect(JSON.stringify(ext).includes(synthetic6)).toBe(false);
+    expect(ext.attributes.purpose).toBe("challenge");
+
+    const siem = projectAuditEnvelopeForSiem(env, projectForExternal as never);
+    const siemJson = JSON.stringify(siem);
+    expect(siemJson.includes(synthetic6)).toBe(false);
+    expect(siemJson.includes(synthetic6Alt)).toBe(false);
+    expect(siemJson.includes(String(syntheticNum))).toBe(false);
+    expect(siem.attributes.purpose).toBe("challenge");
+  });
+
+  it("never leaks a submitted one-time code through the tRPC error formatter on validation or internal errors", async () => {
+    const testRouter = router({
+      challenge: publicProcedure
+        .input(z.strictObject({ method: z.literal("email_code"), code: z.string().regex(/^\d{6}$/) }))
+        .mutation(() => ({ ok: true })),
+      stepUp: publicProcedure
+        .input(z.strictObject({ password: z.string().optional(), factor: z.strictObject({ method: z.literal("email_code"), code: z.string() }) }))
+        .mutation(({ input }) => {
+          throw new Error(`unexpected failure for email_code=${input.factor.code}`);
+        }),
+    });
+
+    const makeCtx = () => ({
+      services: {
+        rateLimiter: { consume: async () => ({ allowed: true, remaining: 10, resetAt: Date.now() + 60_000 }) },
+        logger: createLogger(cfg),
+      },
+      session: null,
+      request: newRequestContext("http"),
+      transport: { setSessionCookie: () => {}, clearSessionCookie: () => {} },
+    });
+
+    // 1. Zod validation error on challenge with a malformed code containing synthetic digits
+    const badCode = `${synthetic6}-bad`;
+    const validationRes = await resolveResponse({
+      router: testRouter,
+      path: "challenge",
+      req: new Request("http://localhost/trpc/challenge", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ json: { method: "email_code", code: badCode } }),
+      }),
+      createContext: async () => makeCtx() as never,
+      error: null,
+      isBatchCall: false,
+    });
+    const validationText = await validationRes.text();
+    expect(validationRes.status).toBe(400);
+    expect(validationText.includes(synthetic6)).toBe(false);
+    expect(validationText).toContain("BAD_INPUT");
+
+    // 2. Internal error whose Error.message includes the submitted synthetic code
+    const internalRes = await resolveResponse({
+      router: testRouter,
+      path: "stepUp",
+      req: new Request("http://localhost/trpc/stepUp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ json: { password: syntheticPass, factor: { method: "email_code", code: synthetic6Alt } } }),
+      }),
+      createContext: async () => makeCtx() as never,
+      error: null,
+      isBatchCall: false,
+    });
+    const internalText = await internalRes.text();
+    expect(internalRes.status).toBe(500);
+    expect(internalText.includes(synthetic6Alt)).toBe(false);
+    expect(internalText.includes(syntheticPass)).toBe(false);
+    expect(internalText).toContain("INTERNAL_ERROR");
   });
 });
