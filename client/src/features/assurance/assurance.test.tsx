@@ -10,8 +10,17 @@ import { SecurityCardSlot, SecuritySettings, type SecurityActions } from "./page
 
 const runDirectly: StepUpApi = { run: (action) => action(), request: async () => true };
 const defaultState = {
-  mfaEnrolled: true, recoveryCodesAcknowledged: true,
-  recoveryCodesRemaining: 4, passkeyCount: 0, totpEnrolled: true,
+  mfaEnrolled: true,
+  strongFactorEnrolled: true,
+  recoveryCodesAcknowledged: true,
+  recoveryCodesPending: false,
+  recoveryCodesRemaining: 4,
+  passkeyCount: 0,
+  totpEnrolled: true,
+  method: "authenticator" as const,
+  emailCodeAvailable: false,
+  emailCodeUnavailableReason: null,
+  sessionProof: { mfa: "strong" as const, stepUp: null },
 };
 const missing = () => Promise.reject(new Error("Unexpected synthetic action"));
 afterEach(clearRecoveryBatch);

@@ -46,11 +46,15 @@ describe("Increment 17 — SecurityPage verification method states", () => {
   it("hides authenticator, passkey, and recovery code cards for email-only accounts and shows read-only method card", async () => {
     const state: SecurityState = {
       mfaEnrolled: false,
+      strongFactorEnrolled: false,
       totpEnrolled: false,
       passkeyCount: 0,
       recoveryCodesAcknowledged: false,
+      recoveryCodesPending: false,
       recoveryCodesRemaining: 0,
       method: "email",
+      emailCodeAvailable: true,
+      emailCodeUnavailableReason: null,
       sessionProof: { mfa: "email", stepUp: null },
     };
     const { container } = renderUi(
@@ -78,11 +82,15 @@ describe("Increment 17 — SecurityPage verification method states", () => {
   it("allows removing the last authenticator app for 'both' accounts and hides recovery codes for email-verified sessions", async () => {
     const state: SecurityState = {
       mfaEnrolled: true,
+      strongFactorEnrolled: true,
       totpEnrolled: true,
       passkeyCount: 0,
       recoveryCodesAcknowledged: true,
+      recoveryCodesPending: false,
       recoveryCodesRemaining: 10,
       method: "both",
+      emailCodeAvailable: true,
+      emailCodeUnavailableReason: null,
       sessionProof: { mfa: "email", stepUp: null },
     };
     const { container } = renderUi(

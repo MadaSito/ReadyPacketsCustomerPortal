@@ -41,7 +41,7 @@ export function SignInVerificationView({
       >
         <Field
           label="Default for new customers"
-          description="Applied when a new customer account is created or invited. You can still change any individual account later."
+          hint="Applied when a new customer account is created or invited. You can still change any individual account later."
         >
           <Select
             options={OPTIONS}
