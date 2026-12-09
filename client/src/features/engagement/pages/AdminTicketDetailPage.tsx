@@ -192,12 +192,25 @@ export default function AdminTicketDetailPage() {
 
   if (detailQuery.isError) {
     return (
-      <ErrorState
-        error={detailQuery.error}
-        onRetry={() => {
-          void detailQuery.refetch();
-        }}
-      />
+      <div className="flex flex-col gap-6">
+        <PageHeader
+          breadcrumbs={
+            <Breadcrumbs
+              items={[
+                { label: "Support queue", href: "/admin/tickets" },
+                { label: "Support ticket" },
+              ]}
+            />
+          }
+          title="Support ticket"
+        />
+        <ErrorState
+          error={detailQuery.error}
+          onRetry={() => {
+            void detailQuery.refetch();
+          }}
+        />
+      </div>
     );
   }
 

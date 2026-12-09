@@ -499,6 +499,38 @@ describe("mailTemplates client feature (Package D)", () => {
     expect(screen.queryByRole("button", { name: /publish/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /send test/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /preview/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    await expectNoAxeViolations(container);
+  });
+
+  it("renders exactly one h1 on the step-up verification gate before detail loads", async () => {
+    const stepUpError = Object.assign(new Error("Verify identity"), {
+      data: {
+        safe: {
+          domainCode: "STEP_UP_REQUIRED",
+          reasonCode: "STEP_UP_REQUIRED",
+          safeMessage: "Verification required.",
+          requestId: "req-stepup-1",
+        },
+      },
+    });
+    handlers.set("mailTemplates.get", () => {
+      throw stepUpError;
+    });
+
+    const { hook } = memoryLocation({ path: "/admin/email-templates/auth.mfa_email_code" });
+    const { container } = renderUi(
+      <Router hook={hook}>
+        <main>
+          <Route path="/admin/email-templates/:templateKey" component={MailTemplateEditorPage} />
+        </main>
+      </Router>,
+    );
+
+    expect(await screen.findByText("Verification required")).toBeInTheDocument();
+    const h1s = screen.getAllByRole("heading", { level: 1 });
+    expect(h1s).toHaveLength(1);
+    expect(h1s[0]).toHaveTextContent("E-mail template");
     await expectNoAxeViolations(container);
   });
 });

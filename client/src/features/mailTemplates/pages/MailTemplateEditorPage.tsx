@@ -439,21 +439,42 @@ export default function MailTemplateEditorPage() {
     setDirty(true);
   };
 
+  const fallbackHeader = (
+    <PageHeader
+      breadcrumbs={
+        <Breadcrumbs
+          items={[
+            { label: "Console", href: "/admin" },
+            { label: "E-mail templates", href: MAIL_TEMPLATES_BASE },
+            { label: "E-mail template" },
+          ]}
+        />
+      }
+      title="E-mail template"
+    />
+  );
+
   if (detailQuery.isLoading) {
     return (
-      <div role="status" aria-label="Loading e-mail template" className="space-y-6">
-        <Skeleton className="h-10 w-72" />
-        <Skeleton lines={5} />
-      </div>
+      <>
+        {fallbackHeader}
+        <div role="status" aria-label="Loading e-mail template" className="space-y-6">
+          <Skeleton className="h-10 w-72" />
+          <Skeleton lines={5} />
+        </div>
+      </>
     );
   }
 
   if (detailQuery.error || !detailQuery.data) {
     return (
-      <ErrorState
-        error={detailQuery.error ?? new Error("Template not found")}
-        onRetry={() => void detailQuery.refetch()}
-      />
+      <>
+        {fallbackHeader}
+        <ErrorState
+          error={detailQuery.error ?? new Error("Template not found")}
+          onRetry={() => void detailQuery.refetch()}
+        />
+      </>
     );
   }
 
