@@ -369,3 +369,28 @@ an app after an e-mail step-up gets recovery codes only after proving the new fa
 recovery code was spent at sign-in (nothing left for step-up) exists on `main` and is not changed here; no new
 recovery-enrolment grant is built in this increment. Rolling 24-hour ceilings: 20 sends and 30 failed codes
 per account; a valid code clears only the consecutive-failure delay, never the rolling budgets.
+
+---
+
+## Revision 4 (2026-12-09) — factors enrolled under an e-mail-capable method (security review, High)
+
+Tightens R16.
+
+### R19 — "Used e-mail codes" marker and promotion
+
+A `both` user can add a first authenticator app or passkey after an e-mail step-up. A factor enrolled that way
+is only as trustworthy as the mailbox, so it must not qualify the account for administrator rights.
+
+- `users.mfa_email_capable_since` (nullable timestamp; in migration `0015`): set, if not already set, in the
+  same transaction that stores `email` or `both` on the account (admin change, new-customer default, import).
+  Switching to `authenticator`, enrolling another device or removing a factor never clears it.
+- It is cleared only by the administrator "Reset multi-factor authentication" routine, and only when the
+  stored method is `authenticator` at that moment. That routine already removes every factor and revokes
+  every session, so anything enrolled under e-mail proof is gone.
+- Promotion to `admin` (R16) is refused unless the marker is empty **and** the target has an enrolled
+  authenticator app or passkey. Refusal code `PROMOTION_REQUIRES_AUTHENTICATOR` with a reason:
+  `used_email_codes` or `no_authenticator`.
+- Message for `used_email_codes`: "This account has used e-mail codes. To make it an administrator: set it to
+  Authenticator app, reset its multi-factor authentication, ask the user to set up an authenticator app, then
+  promote it. Or create a separate administrator account." R16's "(or both)" hint is withdrawn.
+- The marker is internal: not exported by portable, not shown except through the refusal reason.
