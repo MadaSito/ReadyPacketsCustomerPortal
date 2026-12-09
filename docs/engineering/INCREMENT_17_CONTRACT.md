@@ -394,3 +394,15 @@ is only as trustworthy as the mailbox, so it must not qualify the account for ad
   Authenticator app, reset its multi-factor authentication, ask the user to set up an authenticator app, then
   promote it. Or create a separate administrator account." R16's "(or both)" hint is withdrawn.
 - The marker is internal: not exported by portable, not shown except through the refusal reason.
+
+### R20 — The marker is never cleared (overrides R19's clearing rule and message)
+
+A credential reset does not take the mailbox's password-reset authority away, so it is not a supervised
+re-binding. In this increment `users.mfa_email_capable_since` is **never cleared** by any routine. An account
+that has ever been set to `email` or `both` cannot be promoted to administrator.
+
+- Refusal reason `used_email_codes`, message: "This account has used e-mail codes, so it cannot be made an
+  administrator. Create a separate administrator account for this person."
+- The verification-method dialog states this consequence before an administrator sets a staff member to
+  `email` or `both` ("This account can then never be made an administrator.").
+- Host tooling and imports do not clear it either. A supervised re-binding flow is a possible later increment.
