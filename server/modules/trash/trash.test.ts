@@ -223,6 +223,7 @@ beforeEach(async () => {
       authMethod: "local",
       authenticatedAt: now,
       mfaVerifiedAt: now,
+      mfaProof: "strong",
       stepUpAt: null,
       createdAt: now,
       lastSeenAt: now,
@@ -236,7 +237,9 @@ beforeEach(async () => {
       authMethod: "local",
       authenticatedAt: now,
       mfaVerifiedAt: now,
+      mfaProof: "strong",
       stepUpAt: now,
+      stepUpProof: "strong",
       createdAt: now,
       lastSeenAt: now,
       absoluteExpiresAt: new Date(now.getTime() + 60 * 86_400_000),
@@ -675,6 +678,7 @@ describe("resumable fenced purge, fail-closed participant manifest, and unreacha
         authenticatedAt: freshNow,
         lastSeenAt: freshNow,
         stepUpAt: freshNow,
+        stepUpProof: "strong",
         absoluteExpiresAt: new Date(freshNow.getTime() + 60 * 86_400_000),
       })
       .where(eq(userSessions.publicId, adminStepUpPrincipal.sessionId));
@@ -839,6 +843,7 @@ describe("idempotency cross-batch protection, retention CAS, and router step-up"
         authenticatedAt: laterNow,
         lastSeenAt: laterNow,
         stepUpAt: laterNow,
+        stepUpProof: "strong",
         absoluteExpiresAt: new Date(laterNow.getTime() + 60 * 86_400_000),
       })
       .where(inArray(userSessions.publicId, [adminStepUpPrincipal.sessionId, adminPrincipal.sessionId]));
@@ -912,6 +917,7 @@ describe("idempotency cross-batch protection, retention CAS, and router step-up"
         authenticatedAt: bulkLater,
         lastSeenAt: bulkLater,
         stepUpAt: bulkLater,
+        stepUpProof: "strong",
         absoluteExpiresAt: new Date(bulkLater.getTime() + 60 * 86_400_000),
       })
       .where(inArray(userSessions.publicId, [adminStepUpPrincipal.sessionId, adminPrincipal.sessionId]));
@@ -955,6 +961,7 @@ describe("idempotency cross-batch protection, retention CAS, and router step-up"
         authenticatedAt: bulkRecoveredAt,
         lastSeenAt: bulkRecoveredAt,
         stepUpAt: bulkRecoveredAt,
+        stepUpProof: "strong",
         absoluteExpiresAt: new Date(bulkRecoveredAt.getTime() + 60 * 86_400_000),
       })
       .where(inArray(userSessions.publicId, [adminStepUpPrincipal.sessionId, adminPrincipal.sessionId]));
@@ -1035,6 +1042,7 @@ describe("idempotency cross-batch protection, retention CAS, and router step-up"
         authenticatedAt: afterPreCrash,
         lastSeenAt: afterPreCrash,
         stepUpAt: afterPreCrash,
+        stepUpProof: "strong",
         absoluteExpiresAt: new Date(afterPreCrash.getTime() + 60 * 86_400_000),
       })
       .where(eq(userSessions.publicId, adminStepUpPrincipal.sessionId));
@@ -1081,6 +1089,7 @@ describe("idempotency cross-batch protection, retention CAS, and router step-up"
         authenticatedAt: now,
         lastSeenAt: now,
         stepUpAt: now,
+        stepUpProof: "strong",
         absoluteExpiresAt: new Date(now.getTime() + 60 * 86_400_000),
       })
       .where(eq(userSessions.publicId, adminStepUpPrincipal.sessionId));
@@ -1546,6 +1555,7 @@ describe("durable per-target ownership, pure row-lock participant fence, and ret
         authenticatedAt: later,
         lastSeenAt: later,
         stepUpAt: later,
+        stepUpProof: "strong",
         absoluteExpiresAt: new Date(later.getTime() + 60 * 86_400_000),
       })
       .where(eq(userSessions.publicId, adminStepUpPrincipal.sessionId));
@@ -2150,7 +2160,9 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
       authMethod: "local",
       authenticatedAt: now,
       mfaVerifiedAt: now,
+      mfaProof: "strong",
       stepUpAt: now,
+      stepUpProof: "strong",
       createdAt: now,
       lastSeenAt: now,
       absoluteExpiresAt: new Date(now.getTime() + 60 * 86_400_000),

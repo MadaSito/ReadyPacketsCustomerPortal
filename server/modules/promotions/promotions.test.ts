@@ -183,7 +183,9 @@ describe("server/modules/promotions (Increment 05, Package C1)", () => {
       lastSeenAt: now,
       absoluteExpiresAt: new Date(now.getTime() + 8 * 60 * 60 * 1000),
       mfaVerifiedAt: now,
+      mfaProof: "strong",
       stepUpAt,
+      stepUpProof: stepUpAt ? "strong" : null,
     });
 
     const principal = fakePrincipal({

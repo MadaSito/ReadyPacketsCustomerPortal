@@ -134,7 +134,7 @@ describe("session centre (MySQL)", () => {
         const publicId = ulid();
         return {
           publicId, userId, tokenHash: h.deps.crypto.hashToken(`${publicId}-token`), csrfSecretEnc: "x", authMethod: "local" as const,
-          authenticatedAt: lastSeenAt, lastSeenAt, absoluteExpiresAt: new Date(now.getTime() + 3_600_000), mfaVerifiedAt: lastSeenAt,
+          authenticatedAt: lastSeenAt, lastSeenAt, absoluteExpiresAt: new Date(now.getTime() + 3_600_000), mfaVerifiedAt: lastSeenAt, mfaProof: "strong" as const,
         };
       });
       await db.db.insert(userSessions).values(rows);
