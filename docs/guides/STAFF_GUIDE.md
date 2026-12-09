@@ -26,6 +26,10 @@ For ReadyPackets team members with the **Staff** role. Administrators have every
    after 72 hours.
 2. Open the link (`/activate`), choose a password and set up an authenticator app. Store your recovery codes offline.
    Signing in follows the steps in the [Customer guide](./CUSTOMER_GUIDE.md#sign-in-and-two-step-verification).
+   From increment 17 an administrator may set a staff account to sign in with an **e-mail code** instead of, or as
+   well as, the app ([Customer guide](./CUSTOMER_GUIDE.md#signing-in-with-an-e-mail-code)). Administrators always
+   use an app or passkey, and an account that has ever been allowed e-mail codes can never later be made an administrator. Never share
+   a code.
 3. After signing in you see the console at `/admin`. Customers who try a console address get "Page not found".
 
 Your role is checked by the server on every request. Hiding a button is never the only control.

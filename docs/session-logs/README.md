@@ -24,3 +24,4 @@ values redacted. Newest last.
 | 2026-12-05 | [2026-12-05-session-01.md](2026-12-05-session-01.md) | Purpose of workflow transitions explained; increment 14: company-branded e-mail with the logo, colours and font |
 | 2026-12-05 | [2026-12-05-session-02.md](2026-12-05-session-02.md) | Stripe webhook notice answered; increment 15: order files visible through the flow, Word files over 32 KB, staff uploads, SharePoint phase folders |
 | 2026-12-08 | [2026-12-08-session-01.md](2026-12-08-session-01.md) | Increment 16: customer ID built from the name (`RPCUS-` + 3 + 4 name characters + 8 random) |
+| 2026-12-09 | [2026-12-09-session-01.md](2026-12-09-session-01.md) | Increment 17: e-mail codes as a second factor and a per-user verification method (app, e-mail or both) |

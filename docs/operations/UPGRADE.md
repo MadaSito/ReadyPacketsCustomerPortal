@@ -196,6 +196,33 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 17 and migration `0015`
+
+<!-- delivery_builder: migration read from migrations/0015_increment_17.sql on feat/increment-17-email-mfa. -->
+
+Increment 17 lets an administrator set an account to sign in with an e-mail code as its second step. It has **one
+database migration**, `0015_increment_17`. After the upgrade, 16 migrations are applied (`0000` to `0015`).
+
+- **What the migration does.** Additive only: new columns on `users` (`mfa_method`, default `authenticator`, and
+  `mfa_email_capable_since`), on `user_sessions` (`mfa_proof`, `step_up_proof`) and on `assurance_accounts` (e-mail code
+  counters and limits), and one new table, `assurance_email_codes`, which stores only a keyed hash of each code, never
+  the code. Then a **one-time marking**: sessions and step-ups that were already verified before the upgrade are marked
+  as verified with a strong factor, so nobody is signed out by the upgrade. **No account's method changes.**
+- **No manual step.** Upgrade as for increment 16: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates.
+  `deploy/upgrade.sh` applies the migration as usual. Never run the SQL by hand.
+- **Nothing changes for existing accounts** until an administrator changes a method or the **Default for new
+  customers** ([Sign-in verification](../guides/ADMIN_GUIDE.md#sign-in-verification)). Everyone keeps the
+  authenticator app, passkeys and recovery codes they have.
+- **Before anyone is set to e-mail codes,** make sure a real outgoing mail route is ready: a sender, a primary or
+  secondary route that works, and mail **not** in capture mode. The console refuses e-mail methods until it is.
+  Send yourself a synthetic test message first. If mail later stops, users set to **E-mail code** cannot sign in
+  until it is fixed or their method is changed.
+- **Don't run old and new server processes side by side.** An earlier server ignores the new method columns.
+- **After the upgrade:** run the `MFA` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#sign-in-verification-e-mail-codes).
+- **Rollback** (not tested). Before rolling back, move every account back to **Authenticator app (QR code)**: the
+  earlier version does not know e-mail codes, and an account whose app was removed would have to set one up again.
+  Don't drop the new columns or table by hand.
+
 ## Increment 16 and migration `0014`
 
 <!-- platform_engineer: Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->

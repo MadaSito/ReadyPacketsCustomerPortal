@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 17 — e-mail codes as a second factor
+
+Requested by the owner on 2026-12-09 (message 52). See the [session log](docs/session-logs/2026-12-09-session-01.md). Draft PR #51, branch `feat/increment-17-email-mfa`; contract `docs/engineering/INCREMENT_17_CONTRACT.md` (D1–D11, revisions 1–5, R1–R23).
+<!-- delivery_builder: commits from git log on feat/increment-17-email-mfa. Draft: CI and lead verification still to be added. -->
+- **Database migration** `0015_increment_17` (`de3bc424`, `9aff7bab`): additive columns on `users`, `user_sessions` and `assurance_accounts`, one new table `assurance_email_codes` (keyed hashes only, never a code), and a one-time marking of sessions and step-ups already verified before the upgrade as strong. No account's method changes.
+- **Verification method per user** (`55fa7141`, `c18168b9`, `b4df11db`, `7c9cb03b`, `c3b73fd4`): **Authenticator app (QR code)** (default, unchanged), **E-mail code**, or **Authenticator app or e-mail code**. Set by an administrator on the customer's **Credentials** tab or in **Staff**. Any change signs the user out everywhere; a change to **E-mail code** removes the app, passkeys and recovery codes.
+- **Administrators and single-sign-on accounts** always use an app or passkey. An account that has ever been allowed e-mail codes can never be made an administrator, and cannot administer other users' credentials (R19–R21).
+- **E-mail code** (`c3b73fd4`, `b97f3df4`): 6 digits, 10 minutes, single use, newest code only, 5 tries; resend after 60 s, 5 per 15 minutes, 20 per day; 30 wrong codes per day and growing waits from the tenth wrong code in a row. Local password sign-in and step-up only.
+- **Mail** (`b97f3df4`, `831eb202`): a single guarded hand-off; no hand-off to the SMTP or Microsoft Graph route starts after a code has expired. E-mail methods are refused until security mail is ready (template, sender, a ready route, not capture mode).
+- **Locked template** (`f02e2da4`): `auth.mfa_email_code` cannot be customised, previewed, test-sent or used by automations.
+- **Default for new customers** (`c18168b9`, `7c9cb03b`; console `dc4bedc0`): **Settings → Sign-in verification**, administrators only, step-up.
+- **Console and portal** (`60059d2a`, `cbb6a806`, `dc4bedc0`, `7032f342`, `2f63cc6f`, `80da311b`): e-mail code panel at sign-in and step-up, **Verification method** card and **Change verification method** dialog, settings page; welcome wizard shows an information step for e-mail methods (`b3b5802a`, `bc373bee`).
+- **Audit, SIEM, logs** (`dffed7a5`, `deac1e6d`, `91da06e8`): `auth.email_code.*`, `admin.user.mfa_method_changed`, `admin.settings.mfa_default_changed`; one-time-code redaction and leak guards; MFA-failure correlation.
+- **Portable transfer** (`792b1ec6`): carries the method; codes and proofs are never exported.
+- **Verification:** see the session log. Kinds used: verified in GitHub CI (check and commit named), reported by the engineer who built it (not independently verified), not verified. **LEAD VERIFICATION - to be filled by /root.**
+
 ## Increment 16 — customer ID built from the name
 
 Requested by the owner on 2026-12-08 (message 50). See the [session log](docs/session-logs/2026-12-08-session-01.md).

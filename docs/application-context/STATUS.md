@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-08 (increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-09 (increment 17, e-mail codes as a second factor, in draft PR #51, not merged; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,28 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 17: e-mail codes as a second factor
+
+Owner's message 52 of 2026-12-09 ([session log](../session-logs/2026-12-09-session-01.md)). Migration `0015_increment_17`: additive columns, one table and a one-time marking of already-verified sessions; 16 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-17-and-migration-0015)). Draft PR #51, not merged.
+
+<!-- delivery_builder: commits from git log; states are the owners' reports until the lead verifies them. -->
+
+| Item | What | Owner | State |
+| --- | --- | --- | --- |
+| E1 | Method per user (`authenticator`, `email`, `both`), default `authenticator`; migration 0015 | identity_builder, assurance_builder | landed (`de3bc424`, `9aff7bab`, `c18168b9`, `b4df11db`, `7c9cb03b`); reported by the engineer |
+| E2 | E-mail code issue and check, limits, step-up, admin method change, promotion and R21 rules | assurance_builder | landed (`c3b73fd4`, `f0abbc9b`, `91b41550`); reported by the engineer |
+| E3 | Guarded mail hand-off; SMTP and Graph pre-hand-off expiry guard; locked template | delivery_builder (jobs from `b97f3df4`) | landed (`b97f3df4`, `831eb202`, `f02e2da4`, `f86a1b15`); reported by the engineer |
+| E4 | Console and portal: code panel, method card and dialog, settings page, wizard information step | client_builder, delivery_builder | landed (`60059d2a`, `cbb6a806`, `dc4bedc0`, `7032f342`, `80da311b`, `b3b5802a`, `bc373bee`); in progress |
+| E5 | Audit catalogue, SIEM mapping, code redaction | observability_builder | landed (`dffed7a5`, `deac1e6d`, `91da06e8`); reported by the engineer |
+| E6 | Portable transfer of the method | portable owner | landed (`792b1ec6`); reported by the engineer |
+| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, UPGRADE, guides, go-live `MFA` rows, THREAT_MODEL 10c, session log | delivery_builder | draft |
+
+Verification:
+- **Verified in GitHub CI:** to be completed from `gh pr checks 51` on the final commit. At drafting (run on `80da311b`): Secret scanning (gitleaks), pnpm audit, portable golden fixture + schemas, build (standard + preview) + migration check and the three Docker install paths passed; typecheck + lint, tests, compose stack and CodeQL were still running.
+- **Reported by the engineer who built it (not independently verified):** per-module test runs listed in the session log.
+- **Not verified:** real Microsoft 365 and real mail providers, actual inbox arrival times, the owner's server, Safari, iOS, Android, screen readers, the rollback note, and anything QA has not run.
+- **LEAD VERIFICATION - to be filled by /root.**
 
 ## Increment 16: customer ID built from the name
 

@@ -75,6 +75,26 @@ before the session's absolute end time, which cannot be extended.
 Some sensitive actions, such as adding a passkey or replacing recovery codes, ask you to **verify it's you** again
 with your password and a second factor.
 
+### Signing in with an e-mail code
+
+**Available from increment 17**, if ReadyPackets has set your account to **E-mail code** or **Authenticator app or
+e-mail code**. Your **Security** page shows your **Verification method** ("Set by your administrator."); you cannot
+change it yourself.
+
+1. After your password, choose **E-mail code** if you are offered a choice, then **Send code**.
+2. Open the e-mail "Your ReadyPackets sign-in code" and enter the 6-digit code. A code works for **10 minutes** and
+   only once.
+3. If it does not arrive or has expired, wait for the countdown and choose **Send a new code**. Only the newest code
+   works.
+
+Limits: a new code at most once a minute, 5 in 15 minutes and 20 a day, and 5 tries per code. If a code is wrong or
+expired you see "That code didn't work or has expired. Check it, or send a new code." After many wrong codes, sending
+and checking pause for a while. If ReadyPackets cannot send mail right now, the page says so; use your authenticator
+app if your account allows it, or contact ReadyPackets.
+
+**Never share the code.** ReadyPackets will never ask you for it by phone, chat or e-mail. Anyone who can read your
+mailbox can use a code, so keep your e-mail account protected. An authenticator app is stronger.
+
 ## Set up an authenticator app
 
 **Available** — `/mfa/enrol` during first sign-in, and **Account security** (`/account/security`) afterwards.
