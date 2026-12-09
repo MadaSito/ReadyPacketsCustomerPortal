@@ -99,6 +99,26 @@ export interface SmtpSendInput {
   attachments?: readonly OutboundMailAttachment[];
   inlineImages?: readonly MailInlineImage[];
   signal: AbortSignal;
+  /**
+   * Increment 17 (R4): optional live authorisation for a single provider submission (the e-mail code mail).
+   * Called once, after endpoint preparation and immediately before the transport send. Anything other than
+   * `true` (false, a throw, or an abort during the check) stops the send: no submission, no retry.
+   */
+  beforeHandoff?: () => Promise<boolean>;
+}
+
+/** Fixed, content-free classification returned when the pre-handoff guard refuses a submission. */
+export const SMTP_HANDOFF_REFUSED = "smtp_handoff_refused";
+
+async function handoffAllowed(input: Pick<SmtpSendInput, "beforeHandoff" | "signal">): Promise<boolean> {
+  if (!input.beforeHandoff) return true;
+  let allowed: boolean;
+  try {
+    allowed = (await input.beforeHandoff()) === true;
+  } catch {
+    allowed = false;
+  }
+  return allowed && !input.signal.aborted;
 }
 
 export interface SmtpSendResult {
@@ -849,6 +869,11 @@ export function createSmtpService(
       const onAbort = () => transport.close?.();
       input.signal.addEventListener("abort", onAbort, { once: true });
       try {
+        // R4: the guard runs after endpoint preparation (pinned address, TLS options, transport) and immediately
+        // before the single submission. A refusal is not a provider outcome, so provider health is not touched.
+        if (!(await handoffAllowed(input))) {
+          return { outcome: "rejected", retryable: false, safeDetail: SMTP_HANDOFF_REFUSED };
+        }
         const info = await transport.sendMail({
           from: effectiveSender.fromName
             ? { name: effectiveSender.fromName, address: effectiveSender.fromAddress }
