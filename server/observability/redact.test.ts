@@ -486,7 +486,6 @@ describe("increment 17 — e-mail MFA one-time code redaction (D4)", () => {
       }),
       createContext: async () => makeCtx() as never,
       error: null,
-      isBatchCall: false,
     });
     const validationText = await validationRes.text();
     expect(validationRes.status).toBe(400);
@@ -504,7 +503,6 @@ describe("increment 17 — e-mail MFA one-time code redaction (D4)", () => {
       }),
       createContext: async () => makeCtx() as never,
       error: null,
-      isBatchCall: false,
     });
     const internalText = await internalRes.text();
     expect(internalRes.status).toBe(500);

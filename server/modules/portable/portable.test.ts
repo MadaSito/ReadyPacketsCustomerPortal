@@ -70,7 +70,10 @@ async function environment(t: TestDb, installationId: string) {
   const h = createTestDeps({ db: t.db, config: { ...distinctKeyConfig(), installationId, canonicalOrigin: `https://${installationId}.example.test` } });
   const admins: SessionPrincipal[] = [];
   const assuranceFixture: Pick<TestHarness["services"]["assurance"], "getAssuranceState"> = {
-    getAssuranceState: async () => ({ mfaEnrolled: true, recoveryCodesAcknowledged: true, passkeyCount: 0, totpEnrolled: true }),
+    getAssuranceState: async () => ({
+      mfaEnrolled: true, strongFactorEnrolled: true, recoveryCodesAcknowledged: true, recoveryCodesPending: false,
+      passkeyCount: 0, totpEnrolled: true, method: "authenticator",
+    }),
   };
   h.services.assurance = assuranceFixture as TestHarness["services"]["assurance"];
   const identity = createIdentityModule(h.deps);

@@ -78,18 +78,18 @@ function makeDeps(overrides?: {
 
 describe("portable MFA method rules (increment 17, D9 / R14)", () => {
   it("resolves known values and coerces missing, null, or unknown values to authenticator", () => {
-    expect(customerMfaMethod({ mfaMethod: "authenticator" })).toBe("authenticator");
-    expect(customerMfaMethod({ mfaMethod: "email" })).toBe("email");
-    expect(customerMfaMethod({ mfaMethod: "both" })).toBe("both");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: "authenticator" }).record)).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: "email" }).record)).toBe("email");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: "both" }).record)).toBe("both");
     // Older archives without the field
-    expect(customerMfaMethod({})).toBe("authenticator");
-    expect(customerMfaMethod({ mfaMethod: undefined })).toBe("authenticator");
-    expect(customerMfaMethod({ mfaMethod: null })).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord().record)).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: undefined }).record)).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: null }).record)).toBe("authenticator");
     // Unknown or non-string values never throw and always fall back to authenticator
-    expect(customerMfaMethod({ mfaMethod: "sms" })).toBe("authenticator");
-    expect(customerMfaMethod({ mfaMethod: "hardware_key" })).toBe("authenticator");
-    expect(customerMfaMethod({ mfaMethod: "" })).toBe("authenticator");
-    expect(customerMfaMethod({ mfaMethod: 42 })).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: "sms" }).record)).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: "hardware_key" }).record)).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: "" }).record)).toBe("authenticator");
+    expect(customerMfaMethod(customerRecord({ mfaMethod: 42 }).record)).toBe("authenticator");
   });
 
   it("CustomerRecord accepts older archives without mfaMethod, known methods, null, and unknown future values", () => {
