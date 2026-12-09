@@ -354,6 +354,9 @@ or SharePoint destination is verified here. The historical base sections above a
   the portal cannot control when, or whether, the message reaches the inbox, nor how long it stays there.
 - **Mail outage = sign-in outage** for accounts set to **E-mail code** only; the fallback is an administrator changing
   the method after checking the person's identity outside the portal.
+- **Advisory L10 (accepted).** The audit `safeCounts` filter would let a small numeric value through under a key not
+  ending in `code` (for example `otp` or `pin`), or a truncated numeric digest under a `*_hash` key. No caller does
+  this today. Optional follow-up: add those keys to the forbidden pattern.
 
 ## 11. Non-goals (explicit)
 
