@@ -106,7 +106,11 @@ export function describeTemplateDeliveryState(item: {
   kind: MailTemplateKind;
   hasPublishedOverride: boolean;
   publishedVersionNumber?: number | null;
+  locked?: boolean;
 }): { label: string; tone: "neutral" | "info" | "success" | "warning" } {
+  if (item.locked) {
+    return { label: "Locked (built-in)", tone: "neutral" };
+  }
   if (item.kind === "system") {
     if (item.hasPublishedOverride) {
       return {

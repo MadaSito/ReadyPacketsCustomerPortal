@@ -6,7 +6,7 @@ const ITEMS = [
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/settings/features", label: "Features" },
   { href: "/admin/settings/presentation", label: "Sign-in page" },
-  { href: "/admin/settings/sign-in", label: "Sign-in verification" },
+  { href: "/admin/settings/sign-in-verification", label: "Sign-in verification" },
   { href: "/admin/settings/transfer", label: "Export and import" },
   { href: "/admin/health", label: "Health" },
   { href: "/admin/privacy", label: "Cookies and consent" },

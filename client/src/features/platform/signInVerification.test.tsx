@@ -29,8 +29,8 @@ describe("SignInVerificationView", () => {
 
   it("maps identity.mfa.* settings to the Sign-in verification page", () => {
     expect(managedPage({ key: "identity.mfa.default_method", managedBy: null })).toEqual({
-      href: "/admin/settings/sign-in",
-      label: "Sign-in verification",
+      href: "/admin/settings/sign-in-verification",
+      label: "Sign-in verification settings",
     });
   });
 });

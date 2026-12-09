@@ -21,6 +21,7 @@ import { PolicyStepReviewForm } from "@/lib/agreementGate";
 import { ME_QUERY_KEY } from "@/lib/authApi";
 import { clearClientCaches, useSignOut } from "@/lib/signOut";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
+import { Button } from "@/ui";
 import {
   BlockedStepView,
   DeclineDialog,
@@ -255,7 +256,13 @@ function Active({ state, frame, put, setStatus, onConflict, onSignOut, onFinishe
   const [declineOpen, setDeclineOpen] = useState(false);
   const screen = state.currentScreen;
   const screenKey =
-    state.status === "blocked" ? "blocked" : state.status === "completed" || !screen ? "finished" : `${screen.stepKey}:${screen.type === "info" ? "info" : screen.policyVersionPublicId}`;
+    state.status === "blocked"
+      ? "blocked"
+      : state.status === "completed" || !screen
+        ? "finished"
+        : screen.type === "info" || screen.type === "mfa_info"
+          ? `${screen.stepKey}:${screen.type}`
+          : `${screen.stepKey}:${screen.policyVersionPublicId}`;
   const ref = useFocusOnChange(screenKey);
   const base = { wizardVersionPublicId: state.wizardVersionPublicId, expectedRowVersion: state.rowVersion };
   const busy = advance.isPending || goBack.isPending || decline.isPending;
@@ -294,6 +301,68 @@ function Active({ state, frame, put, setStatus, onConflict, onSignOut, onFinishe
         onBack={() => quiet(run(() => goBack.mutateAsync({ ...base, stepKey: screen.stepKey }), (next) => { setStatus(null); put(next); }))}
         onContinue={() => quiet(run(() => advance.mutateAsync({ ...base, stepKey: screen.stepKey }), (next) => { setStatus(null); put(next); }))}
       />,
+      progress,
+    );
+  }
+
+  if (screen.type === "mfa_info") {
+    const detail =
+      screen.method === "email"
+        ? "Each time you sign in, we'll send a 6-digit code to your e-mail address. You don't need to install an authenticator app."
+        : screen.method === "both"
+          ? "You can verify your sign-in with a 6-digit code sent to your e-mail address, or set up an authenticator app or passkey later from your Security settings."
+          : "Your account uses an authenticator app or passkey to verify your sign-in.";
+    return frame(
+      <div className="min-w-0 space-y-5" data-rp-welcome-step="mfa_info">
+        <StepHeading headingRef={ref}>How you&apos;ll verify your sign-in</StepHeading>
+        {screen.intro ? <p className="text-sm text-body">{screen.intro}</p> : null}
+        <p className="text-sm text-body">{detail}</p>
+        {error ? (
+          <p role="alert" className="text-sm font-medium text-danger">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          {screen.canGoBack ? (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() =>
+                quiet(
+                  run(
+                    () => goBack.mutateAsync({ ...base, stepKey: screen.stepKey }),
+                    (next) => {
+                      setStatus(null);
+                      put(next);
+                    },
+                  ),
+                )
+              }
+            >
+              Back
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            loading={advance.isPending}
+            disabled={busy}
+            onClick={() =>
+              quiet(
+                run(
+                  () => advance.mutateAsync({ ...base, stepKey: screen.stepKey }),
+                  (next) => {
+                    setStatus(null);
+                    put(next);
+                  },
+                ),
+              )
+            }
+          >
+            {screen.buttonLabel}
+          </Button>
+        </div>
+      </div>,
       progress,
     );
   }
