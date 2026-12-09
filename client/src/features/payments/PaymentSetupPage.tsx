@@ -307,23 +307,43 @@ export default function PaymentSetupPage() {
     ]);
   };
 
+  const fallbackHeader = (
+    <PageHeader
+      breadcrumbs={
+        <Breadcrumbs
+          items={[
+            { href: "/admin/payments", label: "Payments" },
+            { label: "Stripe setup" },
+          ]}
+        />
+      }
+      title="Stripe setup"
+    />
+  );
+
   if (settingsQuery.isPending) {
     return (
-      <div role="status" aria-label="Loading Stripe setup">
-        <Skeleton lines={8} />
-      </div>
+      <>
+        {fallbackHeader}
+        <div role="status" aria-label="Loading Stripe setup">
+          <Skeleton lines={8} />
+        </div>
+      </>
     );
   }
 
   if (!settingsQuery.data) {
     return (
-      <ErrorState
-        title="Could not load Stripe setup"
-        error={settingsQuery.error}
-        onRetry={() => {
-          void settingsQuery.refetch();
-        }}
-      />
+      <>
+        {fallbackHeader}
+        <ErrorState
+          title="Could not load Stripe setup"
+          error={settingsQuery.error}
+          onRetry={() => {
+            void settingsQuery.refetch();
+          }}
+        />
+      </>
     );
   }
 

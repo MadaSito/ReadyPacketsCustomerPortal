@@ -287,7 +287,14 @@ export function CheckoutStatusPage({ cancelRoute = false, renderActions }: {
   const { pending, staffViewer } = useCartViewerGate();
   const search = useSearch();
   if (pending) {
-    return <div role="status" aria-label="Checking checkout status"><Skeleton lines={5} /></div>;
+    return (
+      <div className="grid gap-6">
+        <PageHeader title={cancelRoute ? "Checkout recovery" : "Checkout status"} />
+        <div role="status" aria-label="Checking checkout status">
+          <Skeleton lines={5} />
+        </div>
+      </div>
+    );
   }
   if (staffViewer) {
     return <StaffOrderHandoff title="Checkout belongs to customer accounts" />;
