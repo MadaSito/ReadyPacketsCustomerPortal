@@ -61,6 +61,7 @@ Admin email mode requires a verified address and a ready selected sender and mai
 ### Verification-method administration (D2, R1, R9, R10, R21)
 
 - Administrator role only, checked on the live role. Refusals: `ADMIN_REQUIRES_AUTHENTICATOR`, `EXTERNAL_ACCOUNT_UNSUPPORTED`, `EMAIL_NOT_VERIFIED`, `MAIL_NOT_READY`, `LOCAL_MFA_ADMIN_REQUIRED`, `CANNOT_ADMINISTER_SELF`, `TARGET_ACCOUNT_NOT_ACTIVE`, `USER_NOT_FOUND`, `STEP_UP_REQUIRED`, `ADMIN_ROLE_REQUIRED`, `STRONG_VERIFICATION_REQUIRED`. Denials record `admin.credentials.denied`.
+- `EXTERNAL_ACCOUNT_UNSUPPORTED` also covers a local account with a verified Entra link (identity's `users.hasVerifiedEntraLinkInTx`, read under the user lock); if that port is missing the change is refused.
 - A change revokes all the user's sessions and invalidates outstanding codes; setting `email` removes app, passkeys and recovery codes through `resetSecondFactors`. Identity stamps `users.mfa_email_capable_since` on the first `email` or `both`. Setting the stored method that is already current is a no-op. Lock order: policy, users, sessions, assurance account, e-mail codes.
 - R21: every procedure in `assurance.admin` (`setCredential`, `resetMfa`, `mailReadiness`, `getMfaMethod`, `setMfaMethod`) refuses the acting account with `FORBIDDEN STRONG_VERIFICATION_REQUIRED` when its `mfa_email_capable_since` is set or when the session's sign-in or step-up proof is `email`.
 

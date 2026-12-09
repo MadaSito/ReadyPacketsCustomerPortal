@@ -18,6 +18,10 @@ function adminRequiresAuthenticator(): DomainError {
   return conflict("ADMIN_REQUIRES_AUTHENTICATOR", "Administrators always use an authenticator app or passkey.");
 }
 
+function externalUnsupported(): DomainError {
+  return conflict("EXTERNAL_ACCOUNT_UNSUPPORTED", "Accounts that sign in through an external identity provider use their provider or an authenticator app.");
+}
+
 function targetOf(input: AdminMfaTarget): { publicId: string; kind: "customer" | "staff" } {
   return "customerId" in input ? { publicId: input.customerId, kind: "customer" } : { publicId: input.staffId, kind: "staff" };
 }
@@ -186,7 +190,7 @@ export function createCredentialAdmin(deps: ModuleDeps) {
         const facts = await identityMfa(deps).mfaMethodInTx(tx, target.id);
         if (!facts) throw notFound("USER_NOT_FOUND");
         const state = await getState(tx, target.id);
-        const external = facts.authSource !== "local";
+        const external = facts.authSource !== "local" || await identityMfa(deps).hasVerifiedEntraLinkInTx(tx, target.id);
         return {
           method: facts.stored, effectiveMethod: facts.effective, role: facts.role, external,
           emailVerified: facts.emailVerified, mailReady, totpEnrolled: state.totpEnrolled, passkeyCount: state.passkeyCount,
@@ -212,7 +216,9 @@ export function createCredentialAdmin(deps: ModuleDeps) {
         if (!facts) throw notFound("USER_NOT_FOUND");
         if (wantsEmail) {
           if (facts.role === "admin") throw adminRequiresAuthenticator();
-          if (facts.authSource !== "local") throw conflict("EXTERNAL_ACCOUNT_UNSUPPORTED", "Accounts that sign in through an external identity provider use their provider or an authenticator app.");
+          if (facts.authSource !== "local") throw externalUnsupported();
+          // Advisory L1: under the user lock, a verified Entra link counts as external even on a local account.
+          if (await ports.hasVerifiedEntraLinkInTx(tx, target.id)) throw externalUnsupported();
           if (!facts.emailVerified) throw conflict("EMAIL_NOT_VERIFIED", "This account's e-mail address is not verified, so e-mail codes cannot be used.");
         }
         if (facts.stored === method) return { ok: true as const, method, sessionsRevoked: 0 };
@@ -237,7 +243,7 @@ export function createCredentialAdmin(deps: ModuleDeps) {
       }, wantsEmail ? async (candidate) => {
         // Advisory, outside any transaction; eligibility is rechecked under lock.
         if (candidate.role === "admin") throw adminRequiresAuthenticator();
-        if (candidate.authSource !== "local") throw conflict("EXTERNAL_ACCOUNT_UNSUPPORTED", "Accounts that sign in through an external identity provider use their provider or an authenticator app.");
+        if (candidate.authSource !== "local") throw externalUnsupported();
         if (!candidate.emailVerified) throw conflict("EMAIL_NOT_VERIFIED", "This account's e-mail address is not verified, so e-mail codes cannot be used.");
         if (!await emailMailReady()) {
           throw new DomainError("NOT_CONFIGURED", "MAIL_NOT_READY", "E-mail codes need a working outgoing mail route. Configure e-mail delivery first.");

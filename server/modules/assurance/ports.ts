@@ -24,6 +24,8 @@ export interface IdentityMfaPorts {
   mfaMethodInTx(tx: DbOrTx, userId: number): Promise<MfaMethodFacts | null>;
   setMfaMethodInTx(tx: Tx, userId: number, method: MfaMethod, opts?: { actorUserId?: number }): Promise<{ previous: MfaMethod; changed: boolean }>;
   isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number }): Promise<boolean>;
+  /** Advisory L1: a verified Entra link on a local account (the Entra sign-in path cannot verify e-mail codes). */
+  hasVerifiedEntraLinkInTx(tx: Tx, userId: number): Promise<boolean>;
 }
 
 function unavailable(): never {
@@ -38,6 +40,8 @@ export function identityMfa(deps: ModuleDeps): IdentityMfaPorts {
     setMfaMethodInTx: (tx, userId, method, opts) =>
       (users?.setMfaMethodInTx ? users.setMfaMethodInTx(tx, userId, method, opts) : unavailable()),
     isEmailCodeSessionLive: async (db, input) => (users?.isEmailCodeSessionLive ? users.isEmailCodeSessionLive(db, input) : false),
+    // Missing port fails closed: treated as linked, so e-mail methods are refused.
+    hasVerifiedEntraLinkInTx: async (tx, userId) => (users?.hasVerifiedEntraLinkInTx ? users.hasVerifiedEntraLinkInTx(tx, userId) : true),
   };
 }
 

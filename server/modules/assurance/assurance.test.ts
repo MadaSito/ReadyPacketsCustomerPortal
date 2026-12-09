@@ -35,6 +35,7 @@ describe("assurance: isolated transactional model", () => {
   /** Captured e-mail-code mail (the only place a code exists outside its digest). */
   const sentMail: { issueId: string; userId: number; code: string }[] = [];
   const purged: string[] = [];
+  const entraLinked = new Set<number>();
   function issued() {
     return { token: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url"), absoluteExpiresAt: h.clock.now() };
   }
@@ -96,7 +97,7 @@ describe("assurance: isolated transactional model", () => {
     h.services.engagement = { notify } as unknown as Services["engagement"];
     mailReadiness.mockResolvedValue({ ready: true });
     emailMailReadiness.mockResolvedValue({ ready: true });
-    sentMail.length = 0; purged.length = 0;
+    sentMail.length = 0; purged.length = 0; entraLinked.clear();
     h.services.jobAdmin = {
       getMailReadiness: () => mailReadiness(),
       getEmailCodeMailReadiness: () => emailMailReadiness(),
@@ -172,6 +173,7 @@ describe("assurance: isolated transactional model", () => {
           }).where(eq(users.id, userId));
           return { previous, changed: previous !== method };
         },
+        hasVerifiedEntraLinkInTx: async (_tx: Tx, userId: number) => entraLinked.has(userId),
         async isEmailCodeSessionLive(tx: DbOrTx, input: { sessionId: string; userId: number }) {
           const facts = await mfaFacts(tx, input.userId);
           const [session] = await tx.select().from(userSessions).where(and(
@@ -1097,6 +1099,11 @@ describe("assurance: isolated transactional model", () => {
         await expect(set({ staffId: otherAdmin.userPublicId, method: "both" })).rejects.toMatchObject({ cause: { reasonCode: "ADMIN_REQUIRES_AUTHENTICATOR" } });
         await expect(set({ customerId: external.userPublicId, method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "EXTERNAL_ACCOUNT_UNSUPPORTED" } });
         await expect(set({ customerId: unverified.userPublicId, method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "EMAIL_NOT_VERIFIED" } });
+        // Advisory L1: a local account with a verified Entra link is treated as external.
+        const linked = await fixture();
+        entraLinked.add(linked.userId);
+        await expect(set({ customerId: linked.userPublicId, method: "both" })).rejects.toMatchObject({ cause: { reasonCode: "EXTERNAL_ACCOUNT_UNSUPPORTED" } });
+        await expect(set({ customerId: linked.userPublicId, method: "authenticator" })).resolves.toMatchObject({ ok: true, sessionsRevoked: 0 });
         emailMailReadiness.mockResolvedValue({ ready: false });
         await expect(set({ customerId: customer.userPublicId, method: "both" })).rejects.toMatchObject({ cause: { reasonCode: "MAIL_NOT_READY" } });
         await expect(set({ customerId: actor.userPublicId, method: "authenticator" })).rejects.toMatchObject({ code: "FORBIDDEN" });
