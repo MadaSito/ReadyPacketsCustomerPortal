@@ -1,3 +1,4 @@
+import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
 import type { Mailer, MailTemplate } from "../../core/types.js";
 import {
   escapeHtmlText, isMailUrlVariable, parseAllowedTemplateUrl, renderMailTemplateVersion, resolveMailPathVariables,
@@ -48,6 +49,23 @@ const DEFAULT_VAR_LABELS: Readonly<Record<string, { label: string; sample: strin
   windowLabel: { label: "Maintenance window", sample: "Sunday 02:00–03:00 UTC" },
   summary: { label: "Maintenance summary", sample: "Scheduled database and security maintenance" },
 };
+
+/**
+ * Increment 17 (R4): built-in templates that are locked in the Template Centre. They always render from the built-in
+ * registration (inside the standard branding wrapper, which follows the global branding setting); published
+ * overrides are ignored; they cannot be edited, published, restored, previewed with supplied values, test-sent, or
+ * picked by automations. Missing built-in -> the jobs module fails closed.
+ */
+export type MailTemplateLockReason = "security_code";
+const LOCKED_MAIL_TEMPLATES: ReadonlyMap<string, MailTemplateLockReason> = new Map([
+  [EMAIL_CODE_MAIL_TEMPLATE, "security_code"],
+]);
+export function mailTemplateLockReason(key: string): MailTemplateLockReason | null {
+  return LOCKED_MAIL_TEMPLATES.get(key) ?? null;
+}
+export function isLockedMailTemplate(key: string): boolean {
+  return LOCKED_MAIL_TEMPLATES.has(key);
+}
 
 export function getShippedSecurityMailOrigin(key: string, origin: string): string | undefined {
   return key === "auth.verify_email" || key === "auth.invitation" || key === "auth.password_reset"
@@ -141,6 +159,21 @@ const KNOWN_SYSTEM_SEEDS: Readonly<Record<string, CatalogueSeed>> = {
       "An administrator has reset your password. Choose a new password here:\n\n{{link}}\n\nThis link works once and expires in 24 hours. Your previous password no longer works.\n\nIf you did not expect this message, you can ignore it. ReadyPackets will never ask for your password by e-mail.",
     htmlTemplate:
       '<p>An administrator has reset your password. Choose a new password below:</p><p><a href="{{link}}" data-rp-button="primary" rel="noopener noreferrer">Choose new password</a></p><p>This link works once and expires in 24 hours. Your previous password no longer works.</p>',
+  },
+  [EMAIL_CODE_MAIL_TEMPLATE]: {
+    name: "Sign-in verification code (locked)",
+    description:
+      "One-time sign-in and step-up code for accounts set to e-mail codes. Security mail: always sent from the built-in text; it cannot be customised, previewed with real values or test-sent.",
+    category: "auth",
+    requiredVars: ["name", "code", "minutes"],
+    varLabels: { name: "Recipient name", code: "One-time code", minutes: "Minutes until it expires" },
+    // Never a digit string: a code-shaped sample must not appear in a catalogue view, preview or snapshot.
+    sampleValues: { name: "Zeus", code: "[one-time code]", minutes: "10" },
+    subjectTemplate: "Your ReadyPackets sign-in code",
+    textTemplate:
+      "Hello {{name}},\n\nYour ReadyPackets verification code is: {{code}}\n\nIt expires in {{minutes}} minutes and works once.\n\nIf you did not try to sign in, change your password.\n\nReadyPackets staff will never ask for this code.",
+    htmlTemplate:
+      "<p>Hello {{name}},</p><p>Your ReadyPackets verification code is:</p><p><strong>{{code}}</strong></p><p>It expires in {{minutes}} minutes and works once.</p><p><strong>If you did not try to sign in, change your password.</strong></p><p>ReadyPackets staff will never ask for this code.</p>",
   },
   "auth.password_changed": {
     name: "Password changed confirmation",
