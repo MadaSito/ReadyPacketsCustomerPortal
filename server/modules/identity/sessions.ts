@@ -16,11 +16,13 @@ import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, SessionCredentials, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
 import { deriveSessionCsrfToken } from "../../security/csrf.js";
 import type { AuthMethod, TransitionStep, UserRole } from "../../../shared/domain.js";
+import type { MfaProof } from "../../../shared/mfaMethod.js";
 import { readSetting } from "../platform/settingsRegistry.js";
 import { deviceSummary } from "./normalize.js";
+import { liveUserPredicate } from "./live.js";
 import { userSessions, users, type UserRow, type UserSessionRow, type UserStatus } from "./schema.js";
 import { SESSION_ABSOLUTE_HOURS, SESSION_IDLE_MINUTES } from "./settings.js";
-import type { TransitionService } from "./transitions.js";
+import { effectiveMethodOf, proofAccepted, type TransitionService } from "./transitions.js";
 import { admission, type RequestFacts, type Restrictions, type SessionPolicy, type SignInLog } from "./sessionPolicy.js";
 import type { SignInEventKind } from "./schema.js";
 
@@ -38,11 +40,43 @@ export interface SessionState {
   userStatus: UserStatus;
   live: boolean;
   revokedAt: Date | null;
+  /** Increment 17: null unless the recorded proof is accepted for the account's effective method (acceptedProofs). */
   mfaVerifiedAt: Date | null;
   stepUpAt: Date | null;
+  mfaProof: MfaProof | null;
+  stepUpProof: MfaProof | null;
   absoluteExpiresAt: Date;
   authMethod: AuthMethod;
 }
+
+/**
+ * Increment 17 (R1, R10): the session's MFA / step-up timestamps as AUTHORITY. A timestamp counts only with a recorded
+ * proof that is accepted for the account's CURRENT effective method on this session (proofAccepted): an e-mail proof
+ * is worthless once the account is an administrator, external, or set to `authenticator`, and on any non-local
+ * session; a NULL proof never counts. Every reader that hands timestamps to other modules goes through this.
+ */
+export function acceptedProofs(
+  session: Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt" | "authMethod"> & Partial<Pick<UserSessionRow, "mfaProof" | "stepUpProof">>,
+  user: Pick<UserRow, "role"> & Partial<Pick<UserRow, "authSource" | "mfaMethod">>,
+): { mfaVerifiedAt: Date | null; stepUpAt: Date | null; mfaProof: MfaProof | null; stepUpProof: MfaProof | null } {
+  const effective = session.authMethod === "local" ? effectiveMethodOf(user) : "authenticator";
+  const mfaOk = session.mfaVerifiedAt !== null && proofAccepted(session.mfaProof, effective, session.authMethod);
+  const stepOk = mfaOk && session.stepUpAt !== null && proofAccepted(session.stepUpProof, effective, session.authMethod);
+  return {
+    mfaVerifiedAt: mfaOk ? session.mfaVerifiedAt : null,
+    stepUpAt: stepOk ? session.stepUpAt : null,
+    mfaProof: mfaOk ? (session.mfaProof ?? null) : null,
+    stepUpProof: stepOk ? (session.stepUpProof ?? null) : null,
+  };
+}
+
+/** Increment 17 (R6/R10): a later e-mail proof never re-labels a strong session; a strong proof upgrades it. */
+export function combineProof(previous: MfaProof | null | undefined, next: MfaProof): MfaProof {
+  return previous === "strong" || next === "strong" ? "strong" : "email";
+}
+
+/** Port at `deps.services.assurance.invalidateEmailCodesInTx` (assurance_builder). Absent in isolated harnesses. */
+type EmailCodeInvalidationPort = { invalidateEmailCodesInTx?: (tx: Tx, input: { userId: number; sessionIds?: readonly string[] }) => Promise<number> };
 
 export interface SessionListItem {
   sessionId: string;
@@ -132,6 +166,21 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
   type EndRow = { id: number; publicId: string; userId: number; role: UserRole; authMethod: AuthMethod; deviceSummary: string | null };
 
   /**
+   * Increment 17 (R3): ending a session retires its outstanding e-mail codes and purges their queued mail, in the
+   * same transaction, AFTER the user/session locks (assurance rows come last in the lock order). Grouped per user.
+   * Verification and the pre-handoff guard also re-check session liveness, so this is defence in depth.
+   */
+  async function invalidateEmailCodes(tx: Tx, rows: readonly EndRow[]): Promise<void> {
+    const port = (deps.services as unknown as { assurance?: EmailCodeInvalidationPort }).assurance?.invalidateEmailCodesInTx;
+    if (typeof port !== "function") return;
+    const byUser = new Map<number, string[]>();
+    for (const row of rows) byUser.set(row.userId, [...(byUser.get(row.userId) ?? []), row.publicId]);
+    for (const [userId, sessionIds] of [...byUser.entries()].sort((a, b) => a[0] - b[0])) {
+      await port.call((deps.services as unknown as { assurance: EmailCodeInvalidationPort }).assurance, tx, { userId, sessionIds });
+    }
+  }
+
+  /**
    * Ends every unrevoked session matching `condition`, in id-ordered batches until none remain (no silent
    * cap). Inside a transaction the batch is locked FOR UPDATE first, so every selected row is really ended by
    * this call and logged exactly once; outside a transaction each row is ended by its own compare-and-set
@@ -171,6 +220,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       }
       ended += done.length;
       done.forEach((row) => onRow?.(row));
+      if (inTx && done.length > 0) await invalidateEmailCodes(tx as Tx, done);
       const events = endEvents(done, reason, actorUserId);
       if (inTx) await centre.log.recordMany(events, tx as Tx);
       else for (const event of events) await centre.log.note(event);
@@ -209,15 +259,29 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
     return rows[0] ?? null;
   }
 
-  async function rotateWith(
-    sessionId: string,
-    patch: Partial<Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt">>,
-    tx?: Tx,
-  ): Promise<IssuedSession> {
+  /**
+   * Rotation, optionally recording a proof. The ONLY writer of mfa_proof / step_up_proof on an existing session
+   * (R10), under the session row lock. Token rotation alone never touches the proof (it survives rotation).
+   *  - `mfa`: mfaVerifiedAt = now, mfa_proof = combineProof(old, proof).
+   *  - `step_up`: as `mfa`, plus stepUpAt = now and step_up_proof = proof (a strong step-up therefore also upgrades
+   *    mfa_proof; an e-mail step-up never downgrades a strong mfa_proof).
+   */
+  async function rotateWith(sessionId: string, mark: { kind: "mfa" | "step_up"; proof: MfaProof } | null, tx?: Tx): Promise<IssuedSession> {
     const run = async (t: Tx) => {
       const row = await sessionRow(t, sessionId, true);
       const now = deps.clock.now();
       if (!row || row.revokedAt !== null || row.absoluteExpiresAt.getTime() <= now.getTime()) throw sessionNotCurrent();
+      if (mark && mark.proof === "email" && row.authMethod !== "local") {
+        // R9: e-mail proof is never recorded on an Entra session (assurance refuses earlier; fail closed here too).
+        throw new DomainError("FORBIDDEN", "FACTOR_NOT_ALLOWED", "This verification method is not available for this sign-in.");
+      }
+      const patch: Partial<Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt" | "mfaProof" | "stepUpProof">> = mark
+        ? {
+            mfaVerifiedAt: now,
+            mfaProof: combineProof(row.mfaVerifiedAt !== null ? row.mfaProof : null, mark.proof),
+            ...(mark.kind === "step_up" ? { stepUpAt: now, stepUpProof: mark.proof } : {}),
+          }
+        : {};
       const token = randomToken(32);
       const csrfSecret = randomToken(32);
       await t
@@ -238,6 +302,14 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
   /** Ops sessions exist only outside production, and only for accounts provisioned by the demo seeder. */
   function opsSessionAllowed(user: Pick<UserRow, "origin" | "status">): boolean {
     return deps.config.deploymentProfile !== "production" && user.origin === "demo_seed" && user.status === "active";
+  }
+
+  /** Transitional: until every caller passes `proof`, a missing proof is recorded as strong (logged, never silent). */
+  function proofOf(opts: { proof?: MfaProof }): MfaProof {
+    if (opts.proof === "strong" || opts.proof === "email") return opts.proof;
+    if (opts.proof !== undefined) throw new Error("identity.sessions: invalid proof");
+    deps.logger.warn("identity.session.proof_missing", { assumed: "strong" });
+    return "strong";
   }
 
   const service = {
@@ -295,9 +367,11 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
           absoluteExpiresAt: new Date(now.getTime() + OPS_SESSION_TTL_MS),
           mfaVerifiedAt: now,
           stepUpAt: now,
+          mfaProof: "strong",
+          stepUpProof: "strong",
           deviceSummary: OPS_SESSION_MARKER,
         });
-        const pendingSteps = (await transitions.derive(user, { mfaVerifiedAt: now }, tx)).filter((step) => !OPS_WAIVABLE_STEPS.has(step));
+        const pendingSteps = (await transitions.derive(user, { mfaVerifiedAt: now, mfaProof: "strong", authMethod: "local" }, tx)).filter((step) => !OPS_WAIVABLE_STEPS.has(step));
         if (pendingSteps.length > 0) {
           throw new DomainError("CONFLICT", "OPS_SESSION_NOT_READY", "The demo account is not ready for an ops session.");
         }
@@ -356,6 +430,8 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         lastSeenAt: now,
         absoluteExpiresAt,
         mfaVerifiedAt: options.mfaVerifiedAt ?? null,
+        // Increment 17: a session born verified is an Entra session with trusted MFA (strong) — never e-mail.
+        mfaProof: options.mfaVerifiedAt ? "strong" : null,
         deviceSummary: deviceSummary(options.userAgent),
         ipAddressEnc: facts.ip ? deps.crypto.encrypt(facts.ip, ipAad(publicId)) : null,
         country: facts.country,
@@ -390,21 +466,33 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       return { sessionId: publicId, issued: issued(publicId, token, csrfSecret, absoluteExpiresAt) };
     },
 
-    rotate: (sessionId: string, opts: { tx?: Tx } = {}) => rotateWith(sessionId, {}, opts.tx),
-    markMfaVerified: (sessionId: string, opts: { tx?: Tx } = {}) => rotateWith(sessionId, { mfaVerifiedAt: deps.clock.now() }, opts.tx),
-    markStepUp: (sessionId: string, opts: { tx?: Tx } = {}) => {
-      const now = deps.clock.now();
-      return rotateWith(sessionId, { mfaVerifiedAt: now, stepUpAt: now }, opts.tx);
-    },
+    rotate: (sessionId: string, opts: { tx?: Tx } = {}) => rotateWith(sessionId, null, opts.tx),
+    /** Increment 17 (R10): `proof` is what the session just proved (`strong` = app/passkey/recovery/Entra MFA). */
+    markMfaVerified: (sessionId: string, opts: { tx?: Tx; proof?: MfaProof } = {}) => rotateWith(sessionId, { kind: "mfa", proof: proofOf(opts) }, opts.tx),
+    markStepUp: (sessionId: string, opts: { tx?: Tx; proof?: MfaProof } = {}) => rotateWith(sessionId, { kind: "step_up", proof: proofOf(opts) }, opts.tx),
 
+    /** Ends one session. Without `tx` it opens its own transaction (sign-out, resolver expiry) so R3 invalidation runs. */
     async revoke(sessionId: string, reason: string, opts: { tx?: Tx } = {}): Promise<void> {
-      await endWhere(db(opts.tx), eq(userSessions.publicId, sessionId), reason, opts.tx !== undefined);
+      if (opts.tx) await endWhere(opts.tx, eq(userSessions.publicId, sessionId), reason, true);
+      else await deps.db.transaction((t) => endWhere(t, eq(userSessions.publicId, sessionId), reason, true));
     },
 
     async revokeAllForUser(userId: number, opts: { exceptSessionId?: string; reason: string; tx?: Tx; actorUserId?: number }): Promise<number> {
       const conditions = [eq(userSessions.userId, userId), isNull(userSessions.revokedAt)];
       if (opts.exceptSessionId) conditions.push(ne(userSessions.publicId, opts.exceptSessionId));
       return endWhere(db(opts.tx), and(...conditions), opts.reason, opts.tx !== undefined, undefined, opts.actorUserId);
+    },
+
+    /**
+     * Increment 17 (R10, R16): ends EVERY session of the user (no exception) inside `tx`, holding the users row lock
+     * first (user → session order), so a concurrent sign-in / proof write for this user serialises behind it.
+     * Retires outstanding e-mail codes through the shared session-ending routine. Used by method change, promotion,
+     * Entra linking and host recovery. (revokeAny ends ONE session without the owner lock: ending is monotonic and
+     * takes only the session row, so it cannot invert the lock order.)
+     */
+    async revokeAllForUserLockedInTx(tx: Tx, userId: number, reason: string, actorUserId?: number): Promise<number> {
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1).for("update");
+      return endWhere(tx, and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)), reason, true, undefined, actorUserId);
     },
 
     /** Package D: ends every live CUSTOMER session (bounded batches). Caller authorises + audits in `tx`. */
@@ -430,6 +518,30 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       }
     },
 
+    /**
+     * Increment 17 port (assurance, R3/R8): may this session receive / redeem an e-mail code? True only when the
+     * session is live (same liveness rules as assertCurrent; no CSRF here), belongs to `userId`, is a LOCAL-password
+     * session (not an ops session), and the live account is active, local, verified-address, with an effective method
+     * that allows e-mail. Plain read; callers re-check under their own locks. Never throws for unknown input.
+     */
+    async isEmailCodeSessionLive(dbOrTx: DbOrTx, input: { sessionId: string; userId: number }): Promise<boolean> {
+      if (typeof input.sessionId !== "string" || input.sessionId.length === 0 || input.sessionId.length > 64) return false;
+      if (!Number.isSafeInteger(input.userId)) return false;
+      const [joined] = await dbOrTx
+        .select({ session: userSessions, user: users })
+        .from(userSessions)
+        .innerJoin(users, eq(users.id, userSessions.userId))
+        .where(and(eq(userSessions.publicId, input.sessionId), eq(userSessions.userId, input.userId), liveUserPredicate()))
+        .limit(1);
+      if (!joined) return false;
+      const { session, user } = joined;
+      if (session.deviceSummary === OPS_SESSION_MARKER) return false;
+      if (session.authMethod !== "local" || user.authSource !== "local" || user.status !== "active") return false;
+      if (user.emailVerifiedAt === null) return false;
+      if (effectiveMethodOf(user) === "authenticator") return false;
+      return isLive(session, user, deps.clock.now(), await policy(dbOrTx, user.role));
+    },
+
     async getState(sessionId: string, opts: { tx?: DbOrTx } = {}): Promise<SessionState | null> {
       const [joined] = await db(opts.tx)
         .select({ session: userSessions, user: users })
@@ -447,8 +559,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         userStatus: joined.user.status,
         live: isLive(joined.session, joined.user, deps.clock.now(), p),
         revokedAt: joined.session.revokedAt,
-        mfaVerifiedAt: joined.session.mfaVerifiedAt,
-        stepUpAt: joined.session.stepUpAt,
+        ...acceptedProofs(joined.session, joined.user),
         absoluteExpiresAt: joined.session.absoluteExpiresAt,
         authMethod: joined.session.authMethod,
       };
@@ -462,7 +573,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       principal: SessionPrincipal,
       tx: Tx,
       opts: { lock?: "update" | "share" } = {},
-    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null }> {
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof: MfaProof | null; stepUpProof: MfaProof | null }> {
       const lock = opts.lock ?? "update";
       const [user] = await tx.select().from(users).where(eq(users.id, principal.userId)).limit(1).for(lock);
       const row = await sessionRow(tx, principal.sessionId, lock === "share" ? "share" : true);
@@ -482,7 +593,8 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         if (!opsSessionAllowed(user)) throw sessionNotCurrent();
         pendingSteps = pendingSteps.filter((step) => !OPS_WAIVABLE_STEPS.has(step));
       }
-      return { pendingSteps, role: user.role, stepUpAt: row.stepUpAt, mfaVerifiedAt: row.mfaVerifiedAt };
+      const proofs = acceptedProofs(row, user);
+      return { pendingSteps, role: user.role, stepUpAt: proofs.stepUpAt, mfaVerifiedAt: proofs.mfaVerifiedAt, mfaProof: proofs.mfaProof, stepUpProof: proofs.stepUpProof };
     },
 
     /**
@@ -542,8 +654,8 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         pendingSteps: [],
         authMethod: row.authMethod,
         authenticatedAt: row.authenticatedAt,
-        mfaVerifiedAt: row.mfaVerifiedAt,
-        stepUpAt: row.stepUpAt,
+        mfaVerifiedAt: acceptedProofs(row, user).mfaVerifiedAt,
+        stepUpAt: acceptedProofs(row, user).stepUpAt,
         csrfSecret,
       };
     },
@@ -633,8 +745,8 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
           pendingSteps,
           authMethod: session.authMethod,
           authenticatedAt: session.authenticatedAt,
-          mfaVerifiedAt: session.mfaVerifiedAt,
-          stepUpAt: session.stepUpAt,
+          mfaVerifiedAt: acceptedProofs(session, user).mfaVerifiedAt,
+          stepUpAt: acceptedProofs(session, user).stepUpAt,
           csrfSecret: deps.crypto.decrypt(session.csrfSecretEnc, csrfAad(session.publicId)),
         };
       } catch (error) {

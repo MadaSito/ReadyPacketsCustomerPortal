@@ -16,7 +16,9 @@ import type { PasswordHasher } from "./password/hasher.js";
 import { checkPassword, PASSWORD_MESSAGES } from "./password/policy.js";
 import { users, type UserRow } from "./schema.js";
 import type { IssuedSession, SessionService } from "./sessions.js";
-import { REGISTRATION_ENABLED, RESEND_MIN_INTERVAL_MS } from "./settings.js";
+import { MFA_DEFAULT_METHOD_CUSTOMER, REGISTRATION_ENABLED, RESEND_MIN_INTERVAL_MS } from "./settings.js";
+import type { MfaMethod } from "../../../shared/mfaMethod.js";
+import { emailCapable, initialMfaMethod, type MfaMethodService } from "./mfaMethod.js";
 import type { TokenService } from "./tokens.js";
 import type { TransitionService } from "./transitions.js";
 import type { Gates } from "./gates.js";
@@ -62,6 +64,8 @@ export interface AuthInternals {
   transitions: TransitionService;
   gates: Gates;
   signInLog: SignInLog;
+  /** Increment 17: identity's per-user verification method service (mfaMethod.ts). */
+  mfa: MfaMethodService;
 }
 
 export function assertPasswordAcceptable(password: string, context: { email?: string | null; name?: string | null }): void {
@@ -214,10 +218,17 @@ export function createAuthService(i: AuthInternals) {
       publicId?: string;
       createdAt?: Date;
       emailVerifiedAt?: Date | null;
+      /** Increment 17: honoured only for a local customer import (unknown → authenticator); see initialMfaMethod. */
+      mfaMethod?: MfaMethod;
     },
   ): Promise<{ id: number; publicId: string; customerRef: string | null }> {
     const publicId = input.publicId ?? ulid(deps.clock.now().getTime());
     const now = deps.clock.now();
+    // Increment 17 (R2/R9/R14): the single place a stored method is chosen for a new account. The default setting
+    // is read only for a new local customer, through this transaction; every other account is `authenticator`.
+    const takesDefault = input.role === "customer" && (input.origin === "register" || input.origin === "admin" || input.origin === "import");
+    const defaultMethod: MfaMethod = takesDefault && input.mfaMethod === undefined ? await readSetting(deps.settings, MFA_DEFAULT_METHOD_CUSTOMER, tx) : "authenticator";
+    const mfaMethod = initialMfaMethod({ role: input.role, origin: input.origin, defaultMethod, explicit: input.mfaMethod });
     let id: number;
     try {
       const [inserted] = await tx
@@ -232,6 +243,8 @@ export function createAuthService(i: AuthInternals) {
           passwordHash: input.passwordHash ?? null,
           passwordChangedAt: input.passwordHash ? now : null,
           origin: input.origin,
+          mfaMethod,
+          mfaEmailCapableSince: emailCapable(mfaMethod) ? now : null,
           statusChangedAt: now,
           ...(input.createdAt ? { createdAt: input.createdAt } : {}),
         })

@@ -7,6 +7,7 @@ import type { ModuleDeps } from "../../container.js";
 import { notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, ModuleHealth, ModuleLifecycle, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
 import type { AuthMethod, TransitionStep, UserRole } from "../../../shared/domain.js";
+import type { MfaMethod, MfaProof } from "../../../shared/mfaMethod.js";
 import { createAdminService, type AdminService, type CustomerListItem, type Page } from "./admin.js";
 import { createBreakGlassService } from "./breakGlass.js";
 import { createSsoService, type SsoService } from "./sso/service.js";
@@ -24,6 +25,7 @@ import { createSignInSignals, type SignInSignals } from "./signals.js";
 import { createTokenService } from "./tokens.js";
 import { createTransitionService } from "./transitions.js";
 import { createOrderRefService, type OrderOwnerRef } from "./orderRef.js";
+import { createMfaMethodService, type MfaMethodState } from "./mfaMethod.js";
 import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
 import { isTrashedUserInTx, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
@@ -110,8 +112,13 @@ export interface IdentityModule extends ModuleLifecycle {
   /** Host recovery only (ops; never tRPC/HTTP). See API.md "Break-glass". */
   recoverLocalAdministratorPassword(userId: number, password: string, opts: { tx: Tx }): Promise<{ sessionsRevoked: number }>;
   sessions: {
-    markMfaVerified(sessionId: string, opts?: { tx?: Tx }): Promise<IssuedSession>;
-    markStepUp(sessionId: string, opts?: { tx?: Tx }): Promise<IssuedSession>;
+    /**
+     * Increment 17 (R10): records what the session proved (`strong` = authenticator app, passkey, recovery code or
+     * trusted Entra MFA; `email` = e-mail code). An e-mail proof never re-labels a strong session; a strong step-up
+     * upgrades both proofs. `proof` becomes required once every caller passes it.
+     */
+    markMfaVerified(sessionId: string, opts?: { tx?: Tx; proof?: MfaProof }): Promise<IssuedSession>;
+    markStepUp(sessionId: string, opts?: { tx?: Tx; proof?: MfaProof }): Promise<IssuedSession>;
     rotate(sessionId: string, opts?: { tx?: Tx }): Promise<IssuedSession>;
     revoke(sessionId: string, reason: string, opts?: { tx?: Tx }): Promise<void>;
     revokeAllForUser(userId: number, opts: { exceptSessionId?: string; reason: string; tx?: Tx }): Promise<number>;
@@ -119,7 +126,7 @@ export interface IdentityModule extends ModuleLifecycle {
       principal: SessionPrincipal,
       tx: Tx,
       opts?: { lock?: "update" | "share" },
-    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null }>;
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; stepUpProof?: MfaProof | null }>;
     getState(sessionId: string, opts?: { tx?: DbOrTx }): Promise<SessionState | null>;
     /** Server-side only (background jobs; never tRPC/HTTP). Full principal of a live session, or throws. See API.md. */
     principalForJob(sessionId: string, expectedUserId: number, opts?: { tx?: Tx }): Promise<SessionPrincipal>;
@@ -131,7 +138,8 @@ export interface IdentityModule extends ModuleLifecycle {
     endAllCustomers(actor: SessionPrincipal, input: { reasonCode: string }): Promise<{ ended: number }>;
   };
   transitions: {
-    derive(userId: number, session?: { mfaVerifiedAt: Date | null; authMethod?: AuthMethod; tx?: DbOrTx }): Promise<TransitionStep[]>;
+    /** Increment 17: `mfaProof` missing ⇒ the session counts as not verified (timestamps never imply strength). */
+    derive(userId: number, session?: { mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; authMethod?: AuthMethod; tx?: DbOrTx }): Promise<TransitionStep[]>;
     /**
      * Increment 12 (D2): gate for remediation-session procedures (welcome wizard runner). Re-checks the live session
      * and re-derives the pending steps inside `tx` (users row FOR SHARE, or FOR UPDATE with `lock: "update"`, then
@@ -151,6 +159,8 @@ export interface IdentityModule extends ModuleLifecycle {
     input: {
       email: string; name: string; nameParts?: NameParts; customerRef?: string | null; publicId?: string; createdAt?: Date;
       trash?: { trashedAt: Date; batchId: string | null; reason: string | null; purgedAt: Date | null } | null;
+      /** Increment 17: archived method; unknown → authenticator; omitted → new-customer default. */
+      mfaMethod?: MfaMethod;
     },
     opts: { tx: Tx },
   ): Promise<{ userId: number; publicId: string; customerRef: string }>;
@@ -172,6 +182,8 @@ export interface IdentityModule extends ModuleLifecycle {
       publicId: string; email: string; name: string; customerRef: string | null; createdAt: Date;
       /** D1: stored parts only; null while the account has not stored them. */
       firstName: string | null; lastName: string | null; preferredName: string | null;
+      /** Increment 17: EFFECTIVE verification method. */
+      mfaMethod: MfaMethod;
       trash: { trashedAt: Date; batchId: string | null; reason: string | null; purgeStartedAt: Date | null; purgedAt: Date | null } | null;
     }[]
   >;
@@ -196,6 +208,15 @@ export interface IdentityModule extends ModuleLifecycle {
     isTrashedInTx(tx: DbOrTx, userId: number, opts?: TrashedCheckOptions): Promise<boolean>;
     /** D2.5 for mutation consumers: locks owners FOR SHARE in ascending id order; returns ids that are trashed, tombstoned or unknown. */
     lockGoneInTx(tx: Tx, userIds: readonly number[]): Promise<number[]>;
+    /** Increment 17 port (assurance): stored + effective method and facts of a live account; no lock. null when gone. See API.md. */
+    mfaMethodInTx(tx: DbOrTx, userId: number): Promise<MfaMethodState | null>;
+    /**
+     * Increment 17 port (assurance, transaction only): stores the method, users row FOR UPDATE, stamps the e-mail marker
+     * (never clears it). Refuses email/both for administrators and external accounts. No revoke/invalidate/audit here.
+     */
+    setMfaMethodInTx(tx: Tx, userId: number, method: MfaMethod, opts?: { actorUserId?: number }): Promise<{ previous: MfaMethod; changed: boolean }>;
+    /** Increment 17 port (assurance): may this session receive / redeem an e-mail code right now? See API.md. */
+    isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number }): Promise<boolean>;
   };
   searchCustomers(
     principal: SessionPrincipal,
@@ -219,7 +240,8 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
   const signInLog = createSignInLog(deps, sessionPolicy);
   const sessions = createSessionService(deps, transitions, { policy: sessionPolicy, log: signInLog });
   const gates = createGates(deps);
-  const internals = { deps, hasher, repo, tokens, sessions, transitions, gates, signInLog };
+  const mfa = createMfaMethodService(deps, sessions);
+  const internals = { deps, hasher, repo, tokens, sessions, transitions, gates, signInLog, mfa };
   const auth = createAuthService(internals);
   const credentials = createCredentialService(internals);
   const admin = createAdminService(internals, auth);
@@ -294,7 +316,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       async derive(userId, session) {
         const row = await repo.byId(userId, session?.tx ? { tx: session.tx } : {});
         if (!row) return [];
-        return transitions.derive(row, session ? { mfaVerifiedAt: session.mfaVerifiedAt, authMethod: session.authMethod } : undefined, session?.tx);
+        return transitions.derive(row, session ? { mfaVerifiedAt: session.mfaVerifiedAt, mfaProof: session.mfaProof ?? null, ...(session.authMethod ? { authMethod: session.authMethod } : {}) } : undefined, session?.tx);
       },
       assertCurrentStepInTx: (principal, allowed, tx, opts) => sessions.assertCurrentStepInTx(principal, allowed, tx, opts),
       welcomeHostsMfa: (user, pendingSteps, tx) => transitions.welcomeHostsMfa(user, pendingSteps, tx),
@@ -311,6 +333,9 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       refHistoryIdAtInTx: orderRef.refHistoryIdAtInTx,
       isTrashedInTx: (tx, userId, opts) => isTrashedUserInTx(tx, userId, opts),
       lockGoneInTx: (tx, userIds) => lockGoneUsersInTx(tx, userIds),
+      mfaMethodInTx: mfa.mfaMethodInTx,
+      setMfaMethodInTx: mfa.setMfaMethodInTx,
+      isEmailCodeSessionLive: sessions.isEmailCodeSessionLive,
     },
     portableCustomerRefInTx: admin.portableCustomerRefInTx,
     trash,

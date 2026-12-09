@@ -95,7 +95,8 @@ describe("transition derivation", () => {
       expect(steps.includes("change_password")).toBe(facts.mustChangePassword);
       expect(steps.includes("enroll_mfa")).toBe(!facts.mfaEnrolled);
       expect(steps.includes("mfa_challenge")).toBe(facts.mfaEnrolled && !facts.sessionMfaVerified);
-      expect(steps.includes("acknowledge_recovery_codes")).toBe(facts.mfaEnrolled && !facts.recoveryCodesAcknowledged);
+      // Increment 17 (R12): the acknowledgement is held only by a strong-proof (verified) session.
+      expect(steps.includes("acknowledge_recovery_codes")).toBe(facts.mfaEnrolled && !facts.recoveryCodesAcknowledged && facts.sessionMfaVerified);
       // Never both challenge and enroll.
       expect(steps.includes("mfa_challenge") && steps.includes("enroll_mfa")).toBe(false);
     }
@@ -114,8 +115,8 @@ describe("transition derivation", () => {
         if (head === "change_password") facts = { ...facts, mustChangePassword: false };
         const next = deriveSteps(facts);
         expect(next).not.toContain(head);
-        // Remaining steps preserve canonical order; enrollment may introduce acknowledgement.
-        if (head !== "enroll_mfa") expect(next).toEqual(previous.slice(1));
+        // Remaining steps preserve canonical order; enrollment or the challenge may introduce acknowledgement (R12).
+        if (head !== "enroll_mfa") expect(next.filter((step) => step !== "acknowledge_recovery_codes")).toEqual(previous.slice(1).filter((step) => step !== "acknowledge_recovery_codes"));
         previous = next;
       }
       expect(previous).toEqual([]);

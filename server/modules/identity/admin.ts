@@ -15,6 +15,8 @@ import type { ApiCaller, ApiListQuery, ApiPage, CustomerDto } from "../publicApi
 import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
 import { liveUserPredicate } from "./live.js";
+import type { MfaMethod } from "../../../shared/mfaMethod.js";
+import { isMfaMethod, mfaStateOf } from "./mfaMethod.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
 import { customerRefErasureToken, emailIndexOf, GENERATED_CUSTOMER_REF_PATTERN, generateCustomerRef, nameAad, nameColumns, namePartColumns, namePartsOf, namePrefixIndex, toView } from "./users.js";
 
@@ -833,6 +835,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
          * address; the given e-mail and names are ignored; customer ID kept as a reservation).
          */
         trash?: { trashedAt: Date; batchId: string | null; reason: string | null; purgedAt: Date | null } | null;
+        /** Increment 17: the archived method (unknown → authenticator; email/both stamp the marker). Omitted → the new-customer default. */
+        mfaMethod?: MfaMethod;
       },
       opts: { tx: Tx },
     ): Promise<{ userId: number; publicId: string; customerRef: string }> {
@@ -851,6 +855,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         ...(input.publicId ? { publicId: input.publicId } : {}),
         ...(input.createdAt ? { createdAt: input.createdAt } : {}),
         passwordHash: null, // no authentication material is ever imported
+        ...(tombstone ? { mfaMethod: "authenticator" as const } : input.mfaMethod !== undefined ? { mfaMethod: isMfaMethod(input.mfaMethod) ? input.mfaMethod : ("authenticator" as const) } : {}),
       });
       await tx.insert(customerRefHistory).values({ userId: created.id, previousReference: null, newReference: created.customerRef!, changedByUserId: null, reasonCode: "IMPORTED", changedAt: deps.clock.now() });
       if (trash) {
@@ -919,6 +924,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
           userId: row.id,
           publicId: view.publicId, email: view.email, name: view.name, customerRef: view.customerRef, createdAt: view.createdAt,
           firstName: stored ? (view.firstName ?? null) : null, lastName: stored ? (view.lastName ?? null) : null, preferredName: stored ? (view.preferredName ?? null) : null,
+          /** Increment 17: the EFFECTIVE method (never more permissive than what the account may use). */
+          mfaMethod: mfaStateOf(row).effective,
           trash:
             row.trashedAt || row.purgedAt
               ? { trashedAt: (row.trashedAt ?? row.purgedAt)!, batchId: row.trashBatchId ?? null, reason: row.trashReason ?? null, purgeStartedAt: row.purgeStartedAt ?? null, purgedAt: row.purgedAt ?? null }

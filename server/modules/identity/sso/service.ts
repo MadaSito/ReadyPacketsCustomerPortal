@@ -1263,7 +1263,7 @@ export function createSsoService(i: SsoInternals) {
       }
       throw error;
     });
-    const steps = await transitions.derive(user, { mfaVerifiedAt: mfaVerified ? t : null, authMethod: "entra" }, tx);
+    const steps = await transitions.derive(user, { mfaVerifiedAt: mfaVerified ? t : null, mfaProof: mfaVerified ? "strong" : null, authMethod: "entra" }, tx);
     await deps.audit.record(
       {
         category: "security", eventName: "auth.login.succeeded", action: "login", outcome: "completed",
