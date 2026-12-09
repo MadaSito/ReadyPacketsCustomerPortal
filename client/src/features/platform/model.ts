@@ -107,6 +107,7 @@ const MANAGED_PREFIXES: ReadonlyArray<readonly [prefix: string, page: ManagedPag
   ["integrations.storage.", { href: "/admin/storage", label: "Storage connections" }],
   ["identity.sso.", { href: "/admin/sso", label: "Single sign-on" }],
   ["identity.entra.", { href: "/admin/sso", label: "Single sign-on" }],
+  ["identity.mfa.", { href: "/admin/settings/sign-in", label: "Sign-in verification" }],
   ["integrations.saml.", { href: "/admin/sso", label: "Single sign-on" }],
 ];
 export function managedPage(view: Pick<SettingView, "key" | "managedBy">): ManagedPage | undefined {
