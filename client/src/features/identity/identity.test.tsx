@@ -14,7 +14,7 @@ import AccountPage, { initialNameValues } from "./pages/AccountPage";
 import { validateNameParts } from "./NameFields";
 import CustomerDetailPage from "./pages/CustomerDetailPage";
 import CustomersPage from "./pages/CustomersPage";
-import StaffPage from "./pages/StaffPage";
+import StaffPage, { promotionRefusalMessage } from "./pages/StaffPage";
 
 vi.mock("@/app/registry", () => ({
   CUSTOMER_TABS: [
@@ -204,7 +204,7 @@ describe("Console customer pages", () => {
     await expectNoAxeViolations();
   });
 
-  it("staff viewers see no admin-only tabs and no management actions", async () => {
+  it("staff viewers see no admin-only tabs, no management actions, and no verification method (R21)", async () => {
     renderPage(<Route path="/admin/customers/:customerId" component={CustomerDetailPage} />, {
       "identity.admin.customers.get": () => ({
         customer: { ...customerRow, mustChangePassword: false, hasPassword: true, statusReasonCode: null, statusChangedAt: null },
@@ -216,6 +216,28 @@ describe("Console customer pages", () => {
     await waitFor(() => expect(screen.getByRole("tab", { name: "Orders" })).toBeInTheDocument());
     expect(screen.queryByRole("tab", { name: "Admin only" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Manage account" })).toBeNull();
+    expect(screen.queryByText("Verification method")).toBeNull();
+  });
+
+  it("admin viewers see the customer's verification method when present", async () => {
+    renderPage(<Route path="/admin/customers/:customerId" component={CustomerDetailPage} />, {
+      "identity.admin.customers.get": () => ({
+        customer: {
+          ...customerRow,
+          mustChangePassword: false,
+          hasPassword: true,
+          statusReasonCode: null,
+          statusChangedAt: null,
+          mfaMethod: "email",
+          effectiveMfaMethod: "email",
+        },
+        activeSessions: 0,
+        referenceHistory: [],
+      }),
+    }, { path: `/admin/customers/${customerId}`, role: "admin" });
+    await screen.findByRole("heading", { level: 1, name: "Cara Customer" });
+    expect(screen.getByText("Verification method")).toBeInTheDocument();
+    expect(screen.getByText("E-mail code")).toBeInTheDocument();
   });
 });
 
@@ -236,6 +258,38 @@ describe("Console staff page", () => {
     expect(within(table).getByRole("button", { name: "Actions for Sam Staff" })).toBeInTheDocument();
     expect(within(table).getByText("Invitation pending")).toBeInTheDocument();
     await expectNoAxeViolations();
+  });
+
+  it("hides the verification method column and menu item from non-administrator viewers when fields are absent (R21)", async () => {
+    const user = userEvent.setup();
+    renderPage(<StaffPage />, {
+      "identity.admin.staff.list": () => ({
+        items: [
+          { ...customerRow, publicId: selfId, name: "Avery Example", role: "staff", customerRef: null },
+          { ...customerRow, publicId: staffId, name: "Sam Staff", role: "staff", customerRef: null, status: "active" },
+        ],
+        nextCursor: null,
+      }),
+    }, { role: "staff" });
+    const table = await screen.findByRole("table", { name: "Staff accounts" });
+    expect(within(table).queryByRole("columnheader", { name: "Verification method" })).toBeNull();
+    await user.click(within(table).getByRole("button", { name: "Actions for Sam Staff" }));
+    expect(screen.queryByRole("menuitem", { name: "Verification method…" })).toBeNull();
+  });
+
+  it("formats PROMOTION_REQUIRES_AUTHENTICATOR refusal for accounts previously set to e-mail codes", () => {
+    const err = {
+      data: {
+        safe: {
+          domainCode: "CONFLICT",
+          reasonCode: "PROMOTION_REQUIRES_AUTHENTICATOR",
+          details: { reason: "used_email_codes" },
+        },
+      },
+    };
+    expect(promotionRefusalMessage(err)).toBe(
+      "This account has been set to use e-mail codes at some point, so it cannot be made an administrator. Create a separate administrator account for this person.",
+    );
   });
 });
 

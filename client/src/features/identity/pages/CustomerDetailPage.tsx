@@ -86,6 +86,9 @@ export default function CustomerDetailPage() {
   ];
 
   const tabs = CUSTOMER_TABS.filter((tab) => (TAB_ACCESS[tab.access] as readonly string[]).includes(viewerRole));
+  const verificationMethod =
+    (customer as typeof customer & { mfaMethod?: MfaMethod; effectiveMfaMethod?: MfaMethod }).effectiveMfaMethod ??
+    (customer as typeof customer & { mfaMethod?: MfaMethod }).mfaMethod;
 
   return (
     <>
@@ -111,13 +114,9 @@ export default function CustomerDetailPage() {
                 { label: "Customer ID", value: customer.customerRef ? <span className="font-mono [overflow-wrap:anywhere]">{customer.customerRef}</span> : "—" },
                 { label: "Created", value: <DateTime value={customer.createdAt} format="datetime" /> },
                 { label: "Password set", value: customer.hasPassword ? "Yes" : "No" },
-                {
-                  label: "Verification method",
-                  value: mfaMethodLabel(
-                    (customer as typeof customer & { mfaMethod?: MfaMethod; effectiveMfaMethod?: MfaMethod }).effectiveMfaMethod ??
-                      (customer as typeof customer & { mfaMethod?: MfaMethod }).mfaMethod,
-                  ),
-                },
+                ...(isAdmin && verificationMethod !== undefined
+                  ? [{ label: "Verification method", value: mfaMethodLabel(verificationMethod) }]
+                  : []),
                 { label: "Active sessions", value: String(activeSessions) },
                 ...(customer.statusChangedAt ? [{ label: "Status changed", value: <DateTime value={customer.statusChangedAt} format="datetime" /> }] : []),
                 ...(customer.statusReasonCode ? [{ label: "Status reason", value: customer.statusReasonCode.replaceAll("_", " ").toLowerCase() }] : []),

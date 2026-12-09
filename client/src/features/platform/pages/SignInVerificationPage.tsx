@@ -65,7 +65,7 @@ export function SignInVerificationView({
             E-mail codes are weaker than an authenticator app or passkey because anyone who can read a user&apos;s inbox can read the code.
           </p>
           <p className="mt-1">
-            Administrators always use an authenticator app or passkey, and any account that has used e-mail codes cannot be made an administrator.
+            Administrators always use an authenticator app or passkey, and any account that has been set to use e-mail codes cannot be made an administrator.
           </p>
         </Callout>
 

@@ -36,7 +36,7 @@ export const STRONG_VERIFICATION_REQUIRED_MESSAGE =
   "This action needs an account that signs in with an authenticator app or passkey. Your account has used e-mail codes, so an administrator has to do this.";
 
 export const PROMOTION_USED_EMAIL_CODES_MESSAGE =
-  "This account has used e-mail codes, so it cannot be made an administrator. Create a separate administrator account for this person.";
+  "This account has been set to use e-mail codes at some point, so it cannot be made an administrator. Create a separate administrator account for this person.";
 
 export const PROMOTION_NO_AUTHENTICATOR_MESSAGE =
   "This user has not set up an authenticator app or passkey yet. Ask them to set one up, then promote.";

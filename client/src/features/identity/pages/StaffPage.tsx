@@ -53,6 +53,7 @@ export default function StaffPage() {
   const resend = useMutation(trpc.identity.admin.staff.resendInvitation.mutationOptions());
   const rows = list.data?.pages.flatMap((page) => page.items);
   const self = me?.user.publicId;
+  const isAdmin = me?.user.role === "admin";
 
   const run = async <T,>(action: () => Promise<T>, success: string): Promise<T | undefined> => {
     try {
@@ -97,16 +98,19 @@ export default function StaffPage() {
             { key: "email", header: "E-mail", cell: (row) => <EmailLink email={row.email} /> },
             { key: "role", header: "Role", cell: (row) => <Badge tone={row.role === "admin" ? "info" : "neutral"}>{ROLE_LABELS[row.role]}</Badge> },
             { key: "status", header: "Status", cell: (row) => <UserStatusBadge status={row.status} /> },
-            {
-              key: "verificationMethod",
-              header: "Verification method",
-              hideOnMobile: true,
-              cell: (row) => (
-                <Badge tone="neutral">
-                  {mfaMethodShortLabel(row.role === "admin" ? "authenticator" : (row.effectiveMfaMethod ?? row.mfaMethod))}
-                </Badge>
-              ),
-            },
+            ...(isAdmin
+              ? [
+                  {
+                    key: "verificationMethod",
+                    header: "Verification method",
+                    hideOnMobile: true,
+                    cell: (row: Row) => {
+                      const method = row.role === "admin" ? "authenticator" : (row.effectiveMfaMethod ?? row.mfaMethod);
+                      return method ? <Badge tone="neutral">{mfaMethodShortLabel(method)}</Badge> : null;
+                    },
+                  },
+                ]
+              : []),
             { key: "signIn", header: "Sign-in method", hideOnMobile: true, cell: (row) => <SignInMethodBadges methods={row.signInMethods} /> },
             { key: "createdAt", header: "Added", hideOnMobile: true, cell: (row) => <DateTime value={row.createdAt} format="date" /> },
           ]}
@@ -117,7 +121,7 @@ export default function StaffPage() {
                 trigger={<IconButton label={`Actions for ${row.name}`} icon={<MoreHorizontal className="size-5" aria-hidden />} variant="ghost" />}
                 items={[
                   { label: "Change role", onSelect: () => setRoleTarget(row) },
-                  { label: "Verification method…", onSelect: () => setMfaTarget(row) },
+                  ...(isAdmin ? [{ label: "Verification method…", onSelect: () => setMfaTarget(row) }] : []),
                   ...(row.status === "pending_activation"
                     ? [{ label: "Resend invitation", onSelect: () => void run(() => resend.mutateAsync({ userId: row.publicId }), "Invitation sent").then((r) => setPreviewLink(r?.previewLink)).catch(() => undefined) }]
                     : []),
@@ -136,7 +140,9 @@ export default function StaffPage() {
       </div>
       <InviteStaffDialog open={creating} onOpenChange={setCreating} onCreated={(link) => { setPreviewLink(link); void list.refetch(); }} />
       <RoleDialog row={roleTarget} onOpenChange={(open) => { if (!open) setRoleTarget(null); }} onChanged={() => void list.refetch()} />
-      <StaffMfaDialog row={mfaTarget} onOpenChange={(open) => { if (!open) setMfaTarget(null); }} onChanged={() => void list.refetch()} />
+      {isAdmin ? (
+        <StaffMfaDialog row={mfaTarget} onOpenChange={(open) => { if (!open) setMfaTarget(null); }} onChanged={() => void list.refetch()} />
+      ) : null}
       <StatusDialog
         target={statusTarget?.status ?? null}
         onOpenChange={(open) => { if (!open) setStatusTarget(null); }}
