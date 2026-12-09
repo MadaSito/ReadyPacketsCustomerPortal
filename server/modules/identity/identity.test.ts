@@ -103,8 +103,8 @@ describe("identity module (MySQL)", () => {
   /** Signs in and completes MFA (and optionally step-up); returns the resolved principal. */
   async function session(email: string, opts: { stepUp?: boolean } = {}): Promise<{ principal: SessionPrincipal; token: string }> {
     const signed = await identity.auth.signIn({ email, password: PW }, { userAgent: "vitest" });
-    let issued = await identity.sessions.markMfaVerified(signed.sessionId);
-    if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId);
+    let issued = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+    if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
     const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
     expect(principal).not.toBeNull();
     return { principal: principal!, token: issued.token };
@@ -583,7 +583,7 @@ describe("identity module (MySQL)", () => {
     it("a remediation session may change its password only when change_password is next", async () => {
       const user = await makeUser({ verified: false });
       const signed = await identity.auth.signIn({ email: user.email, password: PW }, {});
-      const issued = await identity.sessions.markMfaVerified(signed.sessionId);
+      const issued = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
       const principal = (await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" }))!;
       expect(principal.pendingSteps[0]).toBe("verify_email");
       await rejects(identity.auth.changePassword(principal, { currentPassword: PW, newPassword: PW2 }), "ACCOUNT_STEP_PENDING");
@@ -1678,7 +1678,7 @@ describe("identity module (MySQL)", () => {
       enforce(async (id) => id === user.id);
       const signed = await identity.auth.signIn({ email: user.email, password: PW }, {});
       expect(signed.nextStep).toBe("mfa_challenge");
-      const issued = await identity.sessions.markMfaVerified(signed.sessionId);
+      const issued = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
       const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
       expect(principal?.pendingSteps).toEqual(["accept_policy"]);
       enforce(async () => false);

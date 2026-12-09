@@ -115,10 +115,10 @@ export interface IdentityModule extends ModuleLifecycle {
     /**
      * Increment 17 (R10): records what the session proved (`strong` = authenticator app, passkey, recovery code or
      * trusted Entra MFA; `email` = e-mail code). An e-mail proof never re-labels a strong session; a strong step-up
-     * upgrades both proofs. `proof` becomes required once every caller passes it.
+     * upgrades both proofs. `proof` is required: missing/unknown ⇒ throws (generic internal error), nothing is marked.
      */
-    markMfaVerified(sessionId: string, opts?: { tx?: Tx; proof?: MfaProof }): Promise<IssuedSession>;
-    markStepUp(sessionId: string, opts?: { tx?: Tx; proof?: MfaProof }): Promise<IssuedSession>;
+    markMfaVerified(sessionId: string, opts: { tx?: Tx; proof: MfaProof }): Promise<IssuedSession>;
+    markStepUp(sessionId: string, opts: { tx?: Tx; proof: MfaProof }): Promise<IssuedSession>;
     rotate(sessionId: string, opts?: { tx?: Tx }): Promise<IssuedSession>;
     revoke(sessionId: string, reason: string, opts?: { tx?: Tx }): Promise<void>;
     revokeAllForUser(userId: number, opts: { exceptSessionId?: string; reason: string; tx?: Tx }): Promise<number>;

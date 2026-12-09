@@ -305,11 +305,11 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
   }
 
   /** Transitional: until every caller passes `proof`, a missing proof is recorded as strong (logged, never silent). */
-  function proofOf(opts: { proof?: MfaProof }): MfaProof {
-    if (opts.proof === "strong" || opts.proof === "email") return opts.proof;
-    if (opts.proof !== undefined) throw new Error("identity.sessions: invalid proof");
-    deps.logger.warn("identity.session.proof_missing", { assumed: "strong" });
-    return "strong";
+  /** Increment 17 (R10): every caller states what the session proved. Missing or unknown ⇒ refused (never assumed). */
+  function proofOf(opts: { proof: MfaProof }): MfaProof {
+    if (opts?.proof === "strong" || opts?.proof === "email") return opts.proof;
+    deps.logger.warn("identity.session.proof_invalid", {});
+    throw new Error("identity.sessions: proof required"); // programming error → generic 500, nothing marked
   }
 
   const service = {
@@ -468,8 +468,8 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
 
     rotate: (sessionId: string, opts: { tx?: Tx } = {}) => rotateWith(sessionId, null, opts.tx),
     /** Increment 17 (R10): `proof` is what the session just proved (`strong` = app/passkey/recovery/Entra MFA). */
-    markMfaVerified: (sessionId: string, opts: { tx?: Tx; proof?: MfaProof } = {}) => rotateWith(sessionId, { kind: "mfa", proof: proofOf(opts) }, opts.tx),
-    markStepUp: (sessionId: string, opts: { tx?: Tx; proof?: MfaProof } = {}) => rotateWith(sessionId, { kind: "step_up", proof: proofOf(opts) }, opts.tx),
+    markMfaVerified: (sessionId: string, opts: { tx?: Tx; proof: MfaProof }) => rotateWith(sessionId, { kind: "mfa", proof: proofOf(opts) }, opts.tx),
+    markStepUp: (sessionId: string, opts: { tx?: Tx; proof: MfaProof }) => rotateWith(sessionId, { kind: "step_up", proof: proofOf(opts) }, opts.tx),
 
     /** Ends one session. Without `tx` it opens its own transaction (sign-out, resolver expiry) so R3 invalidation runs. */
     async revoke(sessionId: string, reason: string, opts: { tx?: Tx } = {}): Promise<void> {
