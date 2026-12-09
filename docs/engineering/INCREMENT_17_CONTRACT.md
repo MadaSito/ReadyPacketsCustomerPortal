@@ -139,3 +139,111 @@ ceremony clean-up job; expiry is enforced synchronously regardless.
 - An e-mail code is weaker than an authenticator app: whoever controls the mailbox can also reset the
   password. It is offered as a convenience choice per user, not as an equivalent.
 - If outgoing mail is down, `email` users cannot sign in until it is restored; `both` users with an app can.
+
+---
+
+## Revision 1 (2026-12-09) — rulings after the security design review and the owners' plans
+
+These override anything above that conflicts.
+
+### R1 — Administrators never use e-mail codes (security review, High)
+
+A mailbox alone can reset a password; with an e-mail code it would then be enough to take over the account.
+For an administrator that is the whole portal. Therefore:
+
+- **Effective method.** `effectiveMfaMethod(user)` = `authenticator` when the role is `admin`, otherwise the
+  stored `users.mfa_method`. Every server decision (state, challenge, step-up, sending, transitions, client
+  state) uses the effective method. One shared function; no second copy of the rule.
+- An e-mail code is never issued to, or accepted from, an administrator: not at sign-in, not at step-up,
+  whatever is stored.
+- Setting an administrator to `email` or `both` is refused (`ADMIN_REQUIRES_AUTHENTICATOR`). The control
+  shows "Administrators always use an authenticator app or passkey." D3's "allowed with a warning" is withdrawn.
+- Promotion to `admin` (any path): stored method is set to `authenticator` in the same transaction, e-mail
+  ceremonies are invalidated and sessions verified only by e-mail are revoked. The user enrols at next sign-in.
+- Creation of an administrator by any path (bootstrap, admin create, import, SSO just-in-time, host
+  recovery) stores `authenticator`.
+- A session flagged "verified by e-mail only" is not treated as verified when the effective method is
+  `authenticator` — checked when the session is evaluated, in addition to revocation.
+- Because security administration (credentials, verification methods and default, mail, SSO, SIEM settings)
+  is administrator-only, e-mail-derived proof can never authorise it. Keep that true: any procedure that
+  changes a verification method, the default, or another user's credentials must check the live role.
+
+### R2 — Staff and customers
+
+- Customers: all three methods.
+- Staff (role `staff`): all three methods, set individually by an administrator. The dialog warns that
+  e-mail codes are weaker and that the account can see customer data.
+- **Only one default setting**: `identity.mfa.default_method.customer` (new customer accounts). New staff
+  always start as `authenticator`; an administrator may change them afterwards. D2 item 2's staff default
+  is withdrawn.
+
+### R3 — Locks and removal (security review, Medium)
+
+- Lock order everywhere: local-administrator policy singleton → user → session → assurance account.
+- Removing the authenticator app or last passkey in `both` goes through the same guard as today.
+- Host recovery sets the stored method to `authenticator` and invalidates every e-mail ceremony for the user.
+- Any method change, credential reset, password reset/change, session revocation or sign-out invalidates
+  outstanding e-mail codes for the affected user/session and purges their queued mail payload.
+
+### R4 — Code delivery (security review, Medium; jobs_engineer's plan accepted)
+
+- The issuance records the verified address it was issued for (as a keyed digest or version marker, not a
+  second clear copy). The issuance is valid only while: that address is still the account's verified
+  address, the session is live, the issuance is the current one for its session and purpose, and it has not
+  expired. Checked at issuance, at verification and immediately before the provider handoff.
+- The code is recoverable only inside the mail payload, under purpose-scoped authenticated encryption. The job
+  row carries an opaque mail/issuance identifier only. Verification uses the keyed digest only.
+- One provider handoff per issuance: no automatic retry, no manual resend, no handoff after the deadline.
+  A failed handoff retires the issuance; the user asks for a new code. What is promised is "no handoff starts
+  after expiry"; arrival time in the inbox cannot be controlled and must not be claimed.
+- No development capture, retained preview, audit copy, mail-log body or provider raw log of this message.
+- `auth.mfa_email_code` always renders from the built-in template inside the branded layout; published
+  overrides are ignored and the Template Centre shows it as locked. Missing built-in → fail closed.
+- Dedicated, guarded enqueue used only by assurance; ahead of bulk mail; not subject to preferences,
+  opt-out or digest.
+
+### R5 — Sending
+
+- Explicit "Send code" action; never sent automatically on page load.
+- `assurance.sendEmailCode({purpose, password?})`: for a local-session step-up the password is verified
+  before a code is issued and again with the proof.
+- Unverified address: `verify_email` comes first, then the e-mail code challenge. Never falls into QR
+  enrolment because of an unverified address.
+
+### R6 — Sessions
+
+- `user_sessions.mfa_verified_by_email_only`: set when the only proof is an e-mail code; cleared by a
+  fresh stronger proof; survives rotation; a later e-mail step-up never re-labels a strong session.
+- Moving an account to `authenticator` revokes its e-mail-only sessions and invalidates step-up freshness
+  that came from an e-mail code.
+
+### R7 — Step-up and recovery codes (corrects D7)
+
+- Recovery-code behaviour at step-up is left exactly as it is on `main`. D7's "excluded as today" was a
+  wrong description; do not change existing behaviour in this increment.
+- Entra sessions: assurance_engineer and the security reviewer agree the rule under these constraints —
+  never e-mail for an administrator; an account whose method is `email` must still have a way to step up;
+  no silent widening for accounts that have a stronger local factor enrolled. Record the agreed rule in
+  `server/modules/assurance/API.md`.
+
+### R8 — Scope notes
+
+- There is no change-of-e-mail-address feature today and none is built here. The D4 rule stands as a
+  documented requirement for any future one (fresh step-up, notify the old address, invalidate e-mail codes).
+- Entra "claim" and "entra" modes skip the local factor, so the method only matters for local sign-in and
+  "portal" mode.
+- Staff control: a "Verification method…" item in the staff row menu plus a column; no new staff detail page.
+- An administrator cannot change their own method (hidden and refused server-side).
+- Data: `users.mfa_method` (enum, NOT NULL, default `authenticator`), `user_sessions.mfa_verified_by_email_only`
+  (bool, NOT NULL, default false), the issuance table, failure/delay columns. DDL in assurance's `0015`;
+  identity mirrors its own tables in its schema file.
+- Portable import: value carried for customers and staff; administrators and unknown values → `authenticator`.
+- Analytics: the code field and the send/verify calls are masked/excluded from PostHog and Clarity exactly as
+  the authenticator code field is.
+
+### Honest limits (replaces the list above)
+
+- An e-mail code is weaker than an authenticator app: whoever controls the mailbox can reset the password
+  and receive the code. `both` is as weak as `email` against that attacker, because either method is accepted.
+- If outgoing mail is down, `email` users cannot sign in until it is restored.
+- Administrators cannot use e-mail codes.
