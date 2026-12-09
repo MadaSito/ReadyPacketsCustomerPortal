@@ -141,6 +141,26 @@ describe("audit query model", () => {
       { field: "outcome", op: "eq", value: "failed" },
     ] });
   });
+  it("the Sign-in verification area matches e-mail code, MFA, TOTP, and verification-method admin events (increment 17)", () => {
+    expect(AREAS.sign_in_verification.label).toBe("Sign-in verification");
+    expect(buildQuery({ ...DEFAULT_FILTERS, area: "sign_in_verification" }, now).where).toEqual({
+      kind: "group",
+      op: "and",
+      terms: [
+        {
+          kind: "group",
+          op: "or",
+          terms: [
+            { field: "event_name", op: "prefix", value: "auth.email_code." },
+            { field: "event_name", op: "prefix", value: "auth.mfa." },
+            { field: "event_name", op: "prefix", value: "auth.totp." },
+            { field: "event_name", op: "eq", value: "admin.user.mfa_method_changed" },
+            { field: "event_name", op: "eq", value: "admin.settings.mfa_default_changed" },
+          ],
+        },
+      ],
+    });
+  });
   it("reads deep-link parameters from the query string or from a hash route", () => {
     expect(readParam("?correlationId=wf_a", "correlationId")).toBe("wf_a");
     window.location.hash = "#/admin/audit?correlationId=wf_b";

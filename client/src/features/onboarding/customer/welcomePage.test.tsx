@@ -308,4 +308,32 @@ describe("increment 12 D7: /welcome runner", () => {
     await screen.findByRole("checkbox", { name: /I have read and agree/ });
     await expectNoAxeViolations();
   });
+
+  it("mfa_info step explains e-mail code verification, passes axe, and advances on Continue", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderWelcome({
+      "onboarding.runner.state": () =>
+        active({
+          currentScreen: {
+            type: "mfa_info",
+            stepKey: "mfa_setup",
+            intro: "Your account is protected with a second verification step.",
+            method: "both",
+            buttonLabel: "Continue",
+            canGoBack: true,
+          },
+        }),
+      "onboarding.runner.advance": () => active({ status: "completed", currentScreen: null, stepNumber: null }),
+    });
+    expect(await screen.findByRole("heading", { level: 2, name: "How you'll verify your sign-in" })).toHaveFocus();
+    expect(screen.getByText(/set up an authenticator app or passkey later/i)).toBeInTheDocument();
+    await expectNoAxeViolations();
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(calls.find((c) => c.route === "onboarding.runner.advance")?.input).toEqual({
+      wizardVersionPublicId: V,
+      expectedRowVersion: 4,
+      stepKey: "mfa_setup",
+    });
+  });
 });
