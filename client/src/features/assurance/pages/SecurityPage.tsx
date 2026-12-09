@@ -4,6 +4,7 @@ import { Fingerprint, KeyRound, Smartphone } from "lucide-react";
 import { Suspense, useState, type FormEvent, type ReactNode } from "react";
 import type { UserRole } from "@shared/domain";
 import { SECURITY_CARDS } from "@/app/registry";
+import { MFA_METHOD_DESCRIPTIONS, mfaMethodLabel, type MfaMethod, type MfaProof } from "@/lib/mfaMethod";
 import { clearRecoveryBatch, stageRecoveryBatch } from "@/lib/recoveryBatch";
 import type { SecurityCard } from "@/lib/routes";
 import { RUNTIME } from "@/lib/runtime";
@@ -16,7 +17,10 @@ import {
 import type { StepUpApi } from "@/ui";
 
 type AssuranceClient = ReturnType<typeof useTRPCClient>["assurance"];
-export type SecurityState = Awaited<ReturnType<AssuranceClient["getState"]["query"]>>;
+export type SecurityState = Awaited<ReturnType<AssuranceClient["getState"]["query"]>> & {
+  method?: MfaMethod;
+  sessionProof?: { mfa: MfaProof | null; stepUp: MfaProof | null };
+};
 export type Passkeys = Awaited<ReturnType<AssuranceClient["listPasskeys"]["query"]>>;
 type Setup = Awaited<ReturnType<AssuranceClient["beginTotpEnrollment"]["mutate"]>>;
 type PasskeySetup = Awaited<ReturnType<AssuranceClient["beginPasskeyRegistration"]["mutate"]>>;
@@ -112,6 +116,11 @@ export function SecuritySettings({
   const [error, setError] = useState<string>();
   const [status, setStatus] = useState<string>();
   const remaining = state.recoveryCodesRemaining;
+  const effectiveMethod: MfaMethod = state.method ?? "authenticator";
+  const isEmailOnly = effectiveMethod === "email";
+  const isBoth = effectiveMethod === "both";
+  const emailVerifiedSession = state.sessionProof?.mfa === "email";
+  const showRecoveryCodes = !isEmailOnly && !emailVerifiedSession;
 
   const resetForm = () => { setInput(""); setError(undefined); };
   const close = () => { setDialog(null); resetForm(); };
@@ -192,49 +201,88 @@ export function SecuritySettings({
         {error && !dialog && !confirm ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
         {status ? <Callout tone="success" live="polite">{status}</Callout> : null}
         {beforeTwoFactor}
-        <Card as="section" title="Authenticator app" description="Use six-digit, time-based codes from your authenticator app."
-          actions={<Badge tone={state.totpEnrolled ? "success" : "neutral"}>{state.totpEnrolled ? "Enabled" : "Not set up"}</Badge>}>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" disabled={busy} leadingIcon={<Smartphone aria-hidden="true" />}
-              onClick={() => void run(async () => opened({ kind: "totp", setup: await stepUp.run(actions.beginTotp, { reason: "Verify before changing your authenticator app." }) }))}>
-              {state.totpEnrolled ? "Replace authenticator app" : "Set up authenticator app"}
+        <Card
+          as="section"
+          title="Verification method"
+          description="Set by your administrator."
+          actions={<Badge tone="neutral">{mfaMethodLabel(effectiveMethod)}</Badge>}
+        >
+          <p className="text-sm text-body">{MFA_METHOD_DESCRIPTIONS[effectiveMethod]}</p>
+          {isEmailOnly ? (
+            <p className="mt-2 text-sm text-muted">
+              Your account signs in with e-mail codes, so authenticator apps and passkeys are not enabled.
+            </p>
+          ) : isBoth ? (
+            <p className="mt-2 text-sm text-muted">
+              You can add or remove an authenticator app or passkey at any time. E-mail codes still work even if you remove them.
+            </p>
+          ) : null}
+        </Card>
+        {!isEmailOnly ? (
+          <>
+            <Card as="section" title="Authenticator app" description="Use six-digit, time-based codes from your authenticator app."
+              actions={<Badge tone={state.totpEnrolled ? "success" : "neutral"}>{state.totpEnrolled ? "Enabled" : "Not set up"}</Badge>}>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" disabled={busy} leadingIcon={<Smartphone aria-hidden="true" />}
+                  onClick={() => void run(async () => opened({ kind: "totp", setup: await stepUp.run(actions.beginTotp, { reason: "Verify before changing your authenticator app." }) }))}>
+                  {state.totpEnrolled ? "Replace authenticator app" : "Set up authenticator app"}
+                </Button>
+                {state.totpEnrolled ? (
+                  <Button
+                    variant="ghost"
+                    disabled={(!isBoth && !passkeys.length) || busy}
+                    onClick={() => ask({ kind: "disable_totp" })}
+                  >
+                    Remove authenticator app
+                  </Button>
+                ) : null}
+              </div>
+              {state.totpEnrolled && !passkeys.length && !isBoth ? (
+                <p className="mt-3 text-sm text-muted">Register a passkey before removing your authenticator app.</p>
+              ) : state.totpEnrolled && !passkeys.length && isBoth ? (
+                <p className="mt-3 text-sm text-muted">If you remove your authenticator app, e-mail codes will still work.</p>
+              ) : null}
+            </Card>
+            <Card as="section" title="Passkeys" description="Use your device PIN, biometrics or a security key after signing in with your password."
+              actions={<Button variant="secondary" disabled={!passkeysSupported || busy || passkeys.length >= 10} leadingIcon={<Fingerprint aria-hidden="true" />}
+                onClick={() => void run(async () => opened({ kind: "passkey", setup: await stepUp.run(actions.beginPasskey, { reason: "Verify before adding a passkey." }) }))}>Add passkey</Button>}>
+              {!passkeysSupported ? <p className="mb-3 text-sm text-muted">Adding passkeys requires a supported browser on the ReadyPackets portal. It is not available in an embedded preview.</p> : null}
+              {passkeys.length ? (
+                <ul aria-label="Registered passkeys" className="divide-y divide-line">
+                  {passkeys.map((key) => (
+                    <li key={key.publicId} className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                      <div className="min-w-0">
+                        <p className="font-medium text-ink wrap-anywhere">{key.name}</p>
+                        <p className="text-sm text-muted">
+                          Added <DateTime value={key.createdAt} format="date" />. {key.lastUsedAt ? <>Last used <DateTime value={key.lastUsedAt} format="relative" />.</> : "Not used yet."}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="ghost" aria-label={`Rename ${key.name}`} disabled={busy} onClick={() => opened({ kind: "rename", key }, key.name)}>Rename</Button>
+                        <Button variant="secondary" aria-label={`Remove ${key.name}`} disabled={busy || (!isBoth && passkeys.length === 1 && !state.totpEnrolled)}
+                          onClick={() => ask({ kind: "remove_passkey", key })}>Remove</Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : <EmptyState headingLevel={3} icon={Fingerprint} title="No passkeys registered" description="Add a passkey to give yourself a sign-in option that resists phishing." />}
+              {passkeys.length === 1 && !state.totpEnrolled && !isBoth ? (
+                <p className="mt-3 text-sm text-muted">Add another passkey or authenticator app before removing this passkey.</p>
+              ) : passkeys.length === 1 && !state.totpEnrolled && isBoth ? (
+                <p className="mt-3 text-sm text-muted">If you remove this passkey, e-mail codes will still work.</p>
+              ) : null}
+            </Card>
+          </>
+        ) : null}
+        {showRecoveryCodes ? (
+          <Card as="section" title="Recovery codes" description="Use one code to sign in when your other methods are unavailable."
+            actions={<Badge tone={remaining > 0 ? "neutral" : "warning"}>{remaining} {remaining === 1 ? "code" : "codes"} left</Badge>}>
+            <p className="mb-3 text-sm text-body">Keep these single-use codes separate from your password. Creating a new set immediately invalidates the previous one.</p>
+            <Button variant="secondary" leadingIcon={<KeyRound aria-hidden="true" />} disabled={busy} onClick={() => ask({ kind: "regenerate" })}>
+              Generate new recovery codes
             </Button>
-            {state.totpEnrolled ? <Button variant="ghost" disabled={!passkeys.length || busy} onClick={() => ask({ kind: "disable_totp" })}>Remove authenticator app</Button> : null}
-          </div>
-          {state.totpEnrolled && !passkeys.length ? <p className="mt-3 text-sm text-muted">Register a passkey before removing your authenticator app.</p> : null}
-        </Card>
-        <Card as="section" title="Passkeys" description="Use your device PIN, biometrics or a security key after signing in with your password."
-          actions={<Button variant="secondary" disabled={!passkeysSupported || busy || passkeys.length >= 10} leadingIcon={<Fingerprint aria-hidden="true" />}
-            onClick={() => void run(async () => opened({ kind: "passkey", setup: await stepUp.run(actions.beginPasskey, { reason: "Verify before adding a passkey." }) }))}>Add passkey</Button>}>
-          {!passkeysSupported ? <p className="mb-3 text-sm text-muted">Adding passkeys requires a supported browser on the ReadyPackets portal. It is not available in an embedded preview.</p> : null}
-          {passkeys.length ? (
-            <ul aria-label="Registered passkeys" className="divide-y divide-line">
-              {passkeys.map((key) => (
-                <li key={key.publicId} className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                  <div className="min-w-0">
-                    <p className="font-medium text-ink wrap-anywhere">{key.name}</p>
-                    <p className="text-sm text-muted">
-                      Added <DateTime value={key.createdAt} format="date" />. {key.lastUsedAt ? <>Last used <DateTime value={key.lastUsedAt} format="relative" />.</> : "Not used yet."}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="ghost" aria-label={`Rename ${key.name}`} disabled={busy} onClick={() => opened({ kind: "rename", key }, key.name)}>Rename</Button>
-                    <Button variant="secondary" aria-label={`Remove ${key.name}`} disabled={busy || (passkeys.length === 1 && !state.totpEnrolled)}
-                      onClick={() => ask({ kind: "remove_passkey", key })}>Remove</Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : <EmptyState headingLevel={3} icon={Fingerprint} title="No passkeys registered" description="Add a passkey to give yourself a sign-in option that resists phishing." />}
-          {passkeys.length === 1 && !state.totpEnrolled ? <p className="mt-3 text-sm text-muted">Add another passkey or authenticator app before removing this passkey.</p> : null}
-        </Card>
-        <Card as="section" title="Recovery codes" description="Use one code to sign in when your other methods are unavailable."
-          actions={<Badge tone={remaining > 0 ? "neutral" : "warning"}>{remaining} {remaining === 1 ? "code" : "codes"} left</Badge>}>
-          <p className="mb-3 text-sm text-body">Keep these single-use codes separate from your password. Creating a new set immediately invalidates the previous one.</p>
-          <Button variant="secondary" leadingIcon={<KeyRound aria-hidden="true" />} disabled={busy} onClick={() => ask({ kind: "regenerate" })}>
-            Generate new recovery codes
-          </Button>
-        </Card>
+          </Card>
+        ) : null}
         {busy && !dialog && !confirm ? <Spinner label="Working on your security settings" /> : null}
         {afterTwoFactor}
       </div>

@@ -1,13 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
-import { KeyRound, ShieldAlert } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { KeyRound, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { errorMessage, useTRPC, useTRPCClient } from "@/lib/trpc";
 import {
-  Badge, Button, Callout, Card, CodeBlock, ConfirmDialog, Dialog, Field, Input, Select,
+  adminMfaRefusalMessage,
+  MFA_METHOD_DESCRIPTIONS,
+  mfaMethodLabel,
+  type MfaMethod,
+} from "@/lib/mfaMethod";
+import { errorMessage, safeError, useTRPC, useTRPCClient } from "@/lib/trpc";
+import {
+  Badge, Button, Callout, Card, CodeBlock, ConfirmDialog, Dialog, Field, Input, Select, Skeleton,
   StepUpCancelledError, useStepUp,
 } from "@/ui";
 import type { StepUpApi } from "@/ui";
 import { PASSWORD_POLICY, countCodePoints } from "@shared/domain";
+import { fetchAdminMfaMethod, updateAdminMfaMethod } from "../adminMfaClient";
+import { VerificationMethodDialog, type AdminMfaMethodInfo } from "../components/VerificationMethodDialog";
 
 type AssuranceClient = ReturnType<typeof useTRPCClient>["assurance"]["admin"];
 type CredentialInput = Parameters<AssuranceClient["setCredential"]["mutate"]>[0];
@@ -15,37 +23,62 @@ type Mode = CredentialInput["mode"];
 export interface CredentialsActions {
   setCredential: (input: CredentialInput) => Promise<Awaited<ReturnType<AssuranceClient["setCredential"]["mutate"]>>>;
   resetMfa: (customerId: string) => Promise<unknown>;
+  setMfaMethod?: (customerId: string, method: MfaMethod) => Promise<unknown>;
 }
 export interface EmailAvailability { state: "checking" | "ready" | "unavailable"; summary?: string }
 
 export default function CredentialsTab({ customerId }: { customerId: string }) {
   const trpc = useTRPC();
-  const client = useTRPCClient().assurance.admin;
+  const trpcClient = useTRPCClient();
+  const client = trpcClient.assurance.admin;
+  const queryClient = useQueryClient();
   const stepUp = useStepUp();
   const mail = useQuery(trpc.assurance.admin.mailReadiness.queryOptions());
-  return <CredentialAdmin key={customerId} customerId={customerId} stepUp={stepUp}
-    email={{
-      state: mail.isPending ? "checking" : mail.data?.ready ? "ready" : "unavailable",
-    }}
-    actions={{
-      // A plaintext temporary password must not enter a retained mutation-cache entry.
-      setCredential: (input) => client.setCredential.mutate(input),
-      resetMfa: (id) => client.resetMfa.mutate({ customerId: id }),
-    }} />;
+  const mfaInfo = useQuery({
+    queryKey: ["rp", "assurance", "admin", "mfaMethod", "customer", customerId],
+    queryFn: () => fetchAdminMfaMethod(trpcClient, { customerId }),
+    retry: false,
+  });
+  return (
+    <CredentialAdmin
+      key={customerId}
+      customerId={customerId}
+      stepUp={stepUp}
+      email={{
+        state: mail.isPending ? "checking" : mail.data?.ready ? "ready" : "unavailable",
+      }}
+      mfaInfo={mfaInfo.data}
+      mfaLoading={mfaInfo.isPending}
+      onMfaUpdated={() => {
+        void mfaInfo.refetch();
+        void queryClient.invalidateQueries({ queryKey: trpc.identity.admin.customers.get.queryKey({ customerId }) });
+      }}
+      actions={{
+        // A plaintext temporary password must not enter a retained mutation-cache entry.
+        setCredential: (input) => client.setCredential.mutate(input),
+        resetMfa: (id) => client.resetMfa.mutate({ customerId: id }),
+        setMfaMethod: (id, method) => updateAdminMfaMethod(trpcClient, { customerId: id }, method),
+      }}
+    />
+  );
 }
 
 export function CredentialAdmin({
-  customerId, stepUp, actions, email,
+  customerId, stepUp, actions, email, mfaInfo, mfaLoading = false, onMfaUpdated,
 }: {
   customerId: string;
   stepUp: StepUpApi;
   actions: CredentialsActions;
   email: EmailAvailability;
+  mfaInfo?: AdminMfaMethodInfo;
+  mfaLoading?: boolean;
+  onMfaUpdated?: () => void;
 }) {
   const [mode, setMode] = useState<Mode>("generate_temporary");
   const [password, setPassword] = useState("");
   const [generated, setGenerated] = useState<string>();
   const [confirm, setConfirm] = useState<"credential" | "mfa" | null>(null);
+  const [mfaDialogOpen, setMfaDialogOpen] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
   const [validationError, setValidationError] = useState<string>();
@@ -98,7 +131,8 @@ export function CredentialAdmin({
       }
     } catch (err) {
       if (err instanceof StepUpCancelledError) return;
-      setError(errorMessage(err, "We could not confirm the change. Check the audit trail before trying again."));
+      const reason = safeError(err)?.reasonCode;
+      setError(adminMfaRefusalMessage(reason, errorMessage(err, "We could not confirm the change. Check the audit trail before trying again.")));
       // Close after an error: the entered password has already been cleared.
     }
   };
@@ -107,6 +141,45 @@ export function CredentialAdmin({
     <div className="ph-no-capture grid gap-4" data-clarity-mask="true">
       {notice ? <Callout tone="success" live="polite">{notice}</Callout> : null}
       {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
+      {!mfaInfo?.self ? (
+        <Card
+          as="section"
+          title="Verification method"
+          description="Control how this account verifies its identity at sign-in."
+          actions={mfaInfo ? <Badge tone="neutral">{mfaMethodLabel(mfaInfo.effectiveMethod)}</Badge> : undefined}
+        >
+          {mfaLoading ? (
+            <Skeleton lines={2} />
+          ) : mfaInfo ? (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-body">{MFA_METHOD_DESCRIPTIONS[mfaInfo.effectiveMethod]}</p>
+              {mfaInfo.role === "admin" ? (
+                <p className="text-sm text-muted">Administrators always use an authenticator app or passkey.</p>
+              ) : mfaInfo.external ? (
+                <p className="text-sm text-muted">
+                  Single sign-on accounts always use an authenticator app or passkey for local verification.
+                </p>
+              ) : actions.setMfaMethod ? (
+                <div>
+                  <Button
+                    variant="secondary"
+                    leadingIcon={<ShieldCheck aria-hidden="true" />}
+                    onClick={() => {
+                      setError(undefined);
+                      setNotice(undefined);
+                      setMfaDialogOpen(true);
+                    }}
+                  >
+                    Change
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <p className="text-sm text-muted">Verification method details are unavailable.</p>
+          )}
+        </Card>
+      ) : null}
       <Card as="section" title="Password administration" description="Start a password change without reading the user’s current password.">
         <form onSubmit={review} className="grid max-w-xl gap-4" noValidate>
           <Field label="Reset method" required>
@@ -165,6 +238,20 @@ export function CredentialAdmin({
             }}>Done</Button></div>
           </div>
         </Dialog>
+      ) : null}
+      {mfaDialogOpen && mfaInfo && actions.setMfaMethod ? (
+        <VerificationMethodDialog
+          open
+          onOpenChange={setMfaDialogOpen}
+          accountName="this account"
+          info={mfaInfo}
+          stepUp={stepUp}
+          onSave={(method) => actions.setMfaMethod!(customerId, method)}
+          onSaved={(method) => {
+            setNotice(`Verification method changed to ${mfaMethodLabel(method)}. Active sessions were signed out.`);
+            onMfaUpdated?.();
+          }}
+        />
       ) : null}
     </div>
   );
