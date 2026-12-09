@@ -670,6 +670,9 @@ describe("MySQL durable job leases", () => {
       ...f.admin, startWorker: async () => { throw new Error("unexpected worker start"); },
       registerMailTransport: () => {}, registerMailTemplateStore: () => {},
       getBuiltinMailTemplates: () => [], getMailSenderIdentity: async () => null, getMailReadiness: async () => ({ ready: false }),
+      getEmailCodeMailReadiness: async () => ({ ready: false }),
+      enqueueEmailCode: async () => { throw new Error("unexpected e-mail code enqueue"); },
+      purgeEmailCode: async () => {},
     };
     const caller = createCallerFactory(jobsRouter);
     const publicContext = {

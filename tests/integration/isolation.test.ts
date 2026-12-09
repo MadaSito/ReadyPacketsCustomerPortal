@@ -373,7 +373,7 @@ function runnerPosition(value: OnboardingRunnerState, stepKey: string): RunnerLo
   }
   const { currentScreen, wizardVersionPublicId, rowVersion } = value;
   const locator = { wizardVersionPublicId, stepKey, expectedRowVersion: rowVersion };
-  return currentScreen.type === "info" ? locator : {
+  return currentScreen.type === "info" || currentScreen.type === "mfa_info" ? locator : {
     ...locator, policyVersionPublicId: currentScreen.policyVersionPublicId, contentHash: currentScreen.contentHash,
   };
 }
