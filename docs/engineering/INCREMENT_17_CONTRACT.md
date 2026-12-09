@@ -360,3 +360,12 @@ until its first authenticator enrolment. This increment does not widen that wind
 A mail outage or unready route never blocks a `both` user who proves with an enrolled authenticator app or
 passkey. It only makes the e-mail option unavailable, with a plain message. It never bypasses verification
 and never forces QR enrolment.
+
+### R18 — Recovery codes at step-up (outcome of R12, agreed with the security reviewer)
+
+Main's behaviour is preserved: local recovery codes remain acceptable at local step-up (never on Entra
+sessions) and count as strong proof. They are never shown or reissued off e-mail proof; a `both` user adding
+an app after an e-mail step-up gets recovery codes only after proving the new factor. The case where the last
+recovery code was spent at sign-in (nothing left for step-up) exists on `main` and is not changed here; no new
+recovery-enrolment grant is built in this increment. Rolling 24-hour ceilings: 20 sends and 30 failed codes
+per account; a valid code clears only the consecutive-failure delay, never the rolling budgets.
