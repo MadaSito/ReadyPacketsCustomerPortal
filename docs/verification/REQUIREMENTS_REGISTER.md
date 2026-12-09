@@ -394,3 +394,4 @@ so.
 - 2026-12-08 — after the merge of PR #49 (`345a412`): INC16-01 CI passed; INC16-02 corrected to verified by the lead in a browser (`5a70d35`, `d9180f8`).
 - 2026-12-09 — increment 17 rows INC17-01 to INC17-04 added by delivery_builder. Their status is the owners' claims until the lead verifies them.
 - 2026-12-09 — INC17-01 to INC17-04 updated: CI passed at `460639df` (read by the lead); live QA at `69a791c7` engineer-reported; not verified on the owner's server.
+- 2026-12-09 — after the merge of PR #51 (`4be7480`): final head `b305605d` CI 16 success, 2 skipped (Dependency review, SBOM), read by the lead.
