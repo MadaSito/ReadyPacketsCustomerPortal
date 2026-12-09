@@ -80,8 +80,8 @@ async function environment(t: TestDb, installationId: string) {
   h.services.identity = identity;
   const signInAdmin = async (email: string): Promise<SessionPrincipal> => {
     const signed = await identity.auth.signIn({ email, password: ADMIN_PASSWORD }, { userAgent: "vitest" });
-    await identity.sessions.markMfaVerified(signed.sessionId);
-    const issued = await identity.sessions.markStepUp(signed.sessionId);
+    await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+    const issued = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
     const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
     if (!principal || principal.state !== "full" || !principal.stepUpAt) throw new Error("Expected a full stepped-up admin session");
     return principal;

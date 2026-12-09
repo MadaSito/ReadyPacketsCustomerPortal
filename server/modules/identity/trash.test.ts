@@ -81,8 +81,8 @@ describe("identity trash (MySQL)", () => {
 
   async function session(email: string, opts: { stepUp?: boolean } = {}): Promise<{ principal: SessionPrincipal; token: string }> {
     const signed = await identity.auth.signIn({ email, password: PW }, { userAgent: "vitest" });
-    let issued = await identity.sessions.markMfaVerified(signed.sessionId);
-    if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId);
+    let issued = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+    if (opts.stepUp) issued = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
     const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
     return { principal: principal!, token: issued.token };
   }

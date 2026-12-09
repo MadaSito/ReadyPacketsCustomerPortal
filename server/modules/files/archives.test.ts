@@ -402,8 +402,8 @@ describe("build with real Identity sessions", () => {
   }
   async function signedIn(email: string, stepUp = false): Promise<SessionPrincipal> {
     const signed = await identity.auth.signIn({ email, password: PW }, { userAgent: "vitest" });
-    let issued = await identity.sessions.markMfaVerified(signed.sessionId);
-    if (stepUp) issued = await identity.sessions.markStepUp(signed.sessionId);
+    let issued = await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
+    if (stepUp) issued = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
     const principal = await identity.sessionResolver.resolve({ token: issued.token, transport: "cookie" });
     expect(principal?.state).toBe("full");
     return principal!;
