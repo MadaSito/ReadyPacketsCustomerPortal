@@ -49,7 +49,9 @@ const perOrderJob = "storage.ensure_order_folders";
 const bulkJob = "storage.ensure_order_folders_bulk";
 const customerName = "Zeus Greene";
 const phasePaths = [["Intake Packets", "intake", "Paper"], ["Intake Packets", "intake", "Sound"]];
-const routeAPaths = [...phasePaths, ["Review Packets", "Paper"], ["Review Packets", "Sound"]];
+// Increment 18 (R19): route A (and the extra libraries, which mirror it) creates no folders for the intake phase,
+// whose files go to the phase library (route B).
+const routeAPaths = [["Review Packets", "Paper"], ["Review Packets", "Sound"]];
 const archiveName = "Zephyr Archive 314";
 const retiredName = "Cedar Annex 271";
 const notesName = "Birch Index 161";
@@ -95,7 +97,9 @@ const status = () => admin.browser.query<BulkStatus>(`${folders}.bulkStatus`).th
 const start = (scope: "open" | "all", browser = admin.browser) => browser.mutate<BulkStatus>(`${folders}.bulkStart`, { scope });
 const cancel = (runPublicId: string, browser = admin.browser) => browser.mutate<{ canceled: boolean }>(`${folders}.bulkCancel`, { runPublicId });
 const routeARoot = (order: Order) => ["customers", customerRef, "orders", order.reference];
-const routeBRoot = (order: Order) => [`${customerName}-${customerId}`, order.reference];
+// Increment 18 (R17, R18): the managed root is the order anchor of the workflow's storage folder (default
+// customers/<customer ID>/orders/<order reference>), never "<name>-<id>".
+const routeBRoot = (order: Order) => ["customers", customerRef, "orders", order.reference];
 const receiptRows = (order: Order) => sys.t.db.select().from(storageOrderFolderSets)
   .where(eq(storageOrderFolderSets.orderPublicId, order.publicId)).orderBy(storageOrderFolderSets.id);
 const queue = () => sys.t.db.select().from(jobRuns).where(inArray(jobRuns.type, [perOrderJob, bulkJob])).orderBy(jobRuns.id);
@@ -533,8 +537,10 @@ async function coreJourney() {
   assertHas(defaultDrive, routeARoot(live), [...routeAPaths, ...added]);
   assertHas(phaseDrive, routeBRoot(live), [...phasePaths, ...added]);
   assertHas(extraDrive, routeARoot(live), [...routeAPaths, ...added]);
-  expect(graph.findByPath(phaseDrive, routeARoot(live))).toBeNull();
-  expect(graph.findByPath(extraDrive, routeBRoot(live))).toBeNull();
+  // One tree, shared anchor: the phase library holds only the intake phase folders, never route A's review folders.
+  expect(graph.findByPath(phaseDrive, [...routeBRoot(live), routeAPaths[0]![0]!])).toBeNull();
+  expect(graph.findByPath(extraDrive, [...routeARoot(live), phasePaths[0]![0]!])).toBeNull();
+  expect(graph.findByPath(phaseDrive, [`${customerName}-${customerId}`])).toBeNull();
   const rows = Browser.ok(await getFolders(live)).items;
   expect(rows).toHaveLength(3);
   for (const [connection, route, base, expectedPaths] of [
