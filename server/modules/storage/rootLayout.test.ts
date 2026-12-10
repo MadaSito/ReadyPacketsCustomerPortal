@@ -168,7 +168,7 @@ describe("Increment 18: customer-ID folders for existing orders", () => {
     expect((await rootOf(own)).row.previousRootEnc).not.toBeNull();
     // Reassigned to customer 43 after its root was frozen (the frozen root still names customer 42).
     await testDb.db.update(orders).set({ ownerUserId: 43 }).where(eq(orders.publicId, reassigned));
-    const participant = (h.services.trash as unknown as { participants(): Array<{ module: string; purge: Function }> })
+    const participant = (h.services.trash as unknown as { participants(): Array<{ module: string; purge: (entity: { kind: string; id: number }, run: unknown) => Promise<unknown> }> })
       .participants().find((p) => p.module === "storage-managed-roots");
     expect(participant).toBeDefined();
     const result = await participant!.purge({ kind: "customer", id: 42 }, unfencedPurgeRunForTests(ulid()));

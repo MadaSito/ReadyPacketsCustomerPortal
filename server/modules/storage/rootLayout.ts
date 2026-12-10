@@ -110,8 +110,8 @@ export function createRootLayoutSwitch(deps: ModuleDeps, liveRoot: LiveRoot) {
         .where(and(gt(roots.id, body.afterId), eq(roots.layout, "legacy_name"))).orderBy(asc(roots.id)).limit(BATCH).for("update");
       let { switched, skipped } = body;
       for (const row of batch) {
-        let ok = false;
-        try { ok = await switchOne(row, tx); } catch { ok = false; } // An undecodable row stays legacy; never logged with content.
+        // An undecodable row stays legacy; never logged with content.
+        const ok = await switchOne(row, tx).catch(() => false);
         if (ok) switched += 1; else skipped += 1;
       }
       const last = batch.at(-1)?.id;
@@ -149,7 +149,7 @@ export function createRootLayoutSwitch(deps: ModuleDeps, liveRoot: LiveRoot) {
                 .where(gt(roots.id, afterId)).orderBy(asc(roots.id)).limit(PURGE_BATCH); // No read lock: keeps order -> root lock order.
               const doomed: number[] = [];
               for (const row of batch) {
-                let frozenOwner: number | null = null;
+                let frozenOwner: number | null;
                 try {
                   const json = JSON.parse(crypto.decrypt(row.rootEnc, managedRootAad(row.orderPublicId))) as { ownerUserId?: unknown };
                   frozenOwner = typeof json.ownerUserId === "number" ? json.ownerUserId : null;

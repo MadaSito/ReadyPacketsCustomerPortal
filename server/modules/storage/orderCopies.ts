@@ -1430,13 +1430,9 @@ export function createOrderCopies(
         };
 
         // Increment 18 (R29): files the customer removed while a cloud copy may remain (read-only aside).
-        let removedByCustomer: OrderRemovedByCustomerItem[] = [];
-        try {
-          removedByCustomer = await listRemovedByCustomer(crypto, tx, input.orderPublicId, hasFilesReadAll);
-        } catch {
-          // Isolated unit-test harnesses without the files schema; the main list is unaffected.
-          removedByCustomer = [];
-        }
+        // Isolated unit-test harnesses without the files schema get an empty list; the main list is unaffected.
+        const removedByCustomer: OrderRemovedByCustomerItem[] = await listRemovedByCustomer(crypto, tx, input.orderPublicId, hasFilesReadAll)
+          .catch(() => []);
 
         return {
           // Omitted when empty so existing clients are unaffected.

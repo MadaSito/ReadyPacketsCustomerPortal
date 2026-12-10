@@ -126,12 +126,10 @@ describe("order folder provisioning with fake Graph", () => {
   let live: boolean;
   let source: OrderFolderPlanSource;
   let change: OrderChangeListener;
-  let customerRoot: string;
   let liveOrders: { id: number; publicId: string; ref: string; live: boolean; open: boolean }[];
   beforeEach(async () => {
     live = true;
     liveOrders = [{ id: 1, publicId: orderId, ref: "SYN-ICE-QUEEN", live: true, open: true }];
-    customerRoot = `Zeus Greene-${customerId}`;
     source = { format: 3, template: "{customer_ref}/{order_name}/{phase}", slots: [],
       phases: [{ key: "intake", label: "Intake", literal: false, statusKeys: ["intake"],
         folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" }, fileSync: [] }] };
@@ -3950,7 +3948,6 @@ describe("Increment 16 (D/E): durable owner_ref_history_id anchor + customerRefF
     const realIdentity = createIdentityModule(idHarness.deps);
 
     const owner1Id = 42;
-    const owner1PublicId = customerId;
     const legacyRef = "RPCUS-A1B2CJJG5";
     const convertedRef = "RPCUS-ZEUSGRE-F8DU0JR2";
     const oldOrderId = orderId;
