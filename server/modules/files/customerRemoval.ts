@@ -154,7 +154,7 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
     const affected = [...chain, ...derivatives];
     const bytes = affected.filter((row) => !row.deletedAt).reduce((sum, row) => sum + row.byteSize, 0);
     if ((held?.n ?? 0) + 1 > CUSTOMER_REMOVAL_MAX_FILES_PER_ORDER || Number(held?.bytes ?? 0) + bytes > CUSTOMER_REMOVAL_MAX_BYTES_PER_ORDER) {
-      throw new DomainError("CONFLICT", "CUSTOMER_REMOVAL_LIMIT", "You have removed many files from this order. Please contact our team to remove more.");
+      throw new DomainError("CONFLICT", "CUSTOMER_REMOVAL_LIMIT", "You have removed the maximum number of files on this order. Please contact us if you need to remove more.");
     }
     // The cloud copy is never touched; only whether one exists is recorded (true | false | unknown).
     let retained: ExternalCopyRetained = "false";

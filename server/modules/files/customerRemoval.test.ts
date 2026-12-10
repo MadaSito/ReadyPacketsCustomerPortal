@@ -349,4 +349,37 @@ describe("files.customerRemove", () => {
     await db.db.update(orderFiles).set({ purgedAt: h.clock.now() }).where(and(eq(orderFiles.orderId, capped.id), eq(orderFiles.id, many[0]!.id)));
     expect(await reason(remove(owner, capped, many[50]!.publicId))).toBe("OK");
   });
+
+  it("records external_copy_retained from the storage port: true wins, unknown beats false, no port or a failing port is unknown", async () => {
+    const services = h.services as unknown as { storageConnections?: unknown };
+    const saved = services.storageConnections;
+    const state = new Map<string, "true" | "false" | "unknown">();
+    try {
+      services.storageConnections = { externalCopyState: async (filePublicId: string) => {
+        const value = state.get(filePublicId);
+        if (!value) throw new Error("synthetic storage failure");
+        return value;
+      } };
+      const order = await newOrder();
+      h.clock.advance(120_000);
+      const cases: [string, ("true" | "false" | "unknown" | undefined)[], string][] = [
+        ["copied", ["true"], "true"], ["none", ["false"], "false"], ["in flight", ["unknown"], "unknown"],
+        ["failing port", [undefined], "unknown"], ["chain with one copy", ["false", "true"], "true"], ["chain in flight", ["false", "unknown"], "unknown"],
+      ];
+      for (const [label, states, expected] of cases) {
+        const chain = await addChain(order, states.map(() => owner));
+        chain.forEach((row, index) => { if (states[index]) state.set(row.publicId, states[index]!); });
+        expect(await reason(remove(owner, order, chain.at(-1)!.publicId)), label).toBe("OK");
+        const [stored] = await db.db.select().from(orderFileCustomerRemovals).where(eq(orderFileCustomerRemovals.fileId, chain.at(-1)!.id));
+        expect(stored!.externalCopyRetained, label).toBe(expected);
+        expect(removalAudits().at(-1)!.attributes, label).toMatchObject({ external_copy_retained: expected });
+      }
+      services.storageConnections = {};
+      const noPort = await addFile(order, owner);
+      expect(await reason(remove(owner, order, noPort.publicId))).toBe("OK");
+      expect(removalAudits().at(-1)!.attributes).toMatchObject({ external_copy_retained: "unknown" });
+    } finally {
+      services.storageConnections = saved;
+    }
+  });
 });
