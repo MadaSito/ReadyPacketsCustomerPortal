@@ -132,6 +132,9 @@ export function decodeFrozenRoot(json: unknown, columnLayout: OrderStorageLayout
     : { layout: "legacy_name", customer: parsed.customer, order: parsed.order, segments: [parsed.customer, parsed.order], ownerUserId: parsed.ownerUserId };
   return root.layout === columnLayout ? root : null;
 }
+/** The earlier (legacy) root kept after the switch: segments only, never shown outside the admin list. */
+export const previousRootJson = z.strictObject({ layout: z.literal("legacy_name"), customer: copySegment, order: copySegment,
+  segments: z.array(copySegment).min(1).max(6) });
 export const managedRootAad = (orderPublicId: string) => `storage_managed_order_roots.root_enc:${orderPublicId}`;
 /** R31: the earlier root uses the same scheme, with its own column name in the AAD. */
 export const previousRootAad = (orderPublicId: string) => `storage_managed_order_roots.previous_root_enc:${orderPublicId}`;
@@ -183,6 +186,32 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     if (!r) throw new Error("STORAGE_ORDER_ROOT_UNAVAILABLE");
     const frozen = decodeFrozenRoot(JSON.parse(crypto.decrypt(r.rootEnc, managedRootAad(input.orderPublicId))), r.layout);
     return frozen && frozen.ownerUserId === input.ownerUserId ? frozen : null;
+  }
+  /**
+   * Increment 18 (R21/R31): copy-time re-read of the frozen root under its row lock. A queued copy whose target was
+   * built under a legacy root that an administrator has since switched is rebased onto the customer-ID root (the
+   * relative phase folder is kept). Nothing remote is moved: only the destination of the copy that has not been
+   * sent yet changes. Returns null when no rebase applies. Lock order: order -> owner -> file -> root -> copy row.
+   */
+  async function rebasedTargetPath(orderPublicId: string, path: readonly string[], tx: Tx): Promise<string[] | null> {
+    const [r] = await tx.select({ rootEnc: roots.rootEnc, layout: roots.layout, previousRootEnc: roots.previousRootEnc })
+      .from(roots).where(eq(roots.orderPublicId, orderPublicId)).for("update");
+    if (!r || r.layout !== "customer_id" || !r.previousRootEnc) return null;
+    const current = decodeFrozenRoot(JSON.parse(crypto.decrypt(r.rootEnc, managedRootAad(orderPublicId))), r.layout);
+    const previous = previousRootJson.parse(JSON.parse(crypto.decrypt(r.previousRootEnc, previousRootAad(orderPublicId))));
+    if (!current) throw validation("STORAGE_FILE_SYNC_FOLDER_INVALID", "The configured phase folder is too long or invalid.");
+    if (previous.segments.length > path.length || previous.segments.some((segment, i) => path[i] !== segment)) return null;
+    const next = [...current.segments, ...path.slice(previous.segments.length)];
+    if (next.length > 8 || !isResolvedOrderFileFolder(next)) {
+      throw validation("STORAGE_FILE_SYNC_FOLDER_INVALID", "The configured phase folder is too long or invalid.");
+    }
+    return next;
+  }
+  /** R31: when the order's root was switched to the customer-ID layout (row lock held), else null. */
+  async function rootSwitchedAt(orderPublicId: string, tx: Tx): Promise<Date | null> {
+    const [r] = await tx.select({ layout: roots.layout, switchedAt: roots.layoutSwitchedAt }).from(roots)
+      .where(eq(roots.orderPublicId, orderPublicId)).for("update");
+    return r?.layout === "customer_id" ? r.switchedAt ?? null : null;
   }
   async function queue(
     row: Row, tx: Tx, correlationId?: string, inspect = false, tryNo = 1, delaySeconds = 0, uploadOrigin = false,
@@ -299,15 +328,22 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     let body: Readable | undefined;
     const readOnly = inspect || row.state === "copying" || row.state === "unknown";
     try {
-      const destination = readTarget(row);
+      let destination = readTarget(row);
       if (destination.invalidPath) throw validation("STORAGE_FILE_SYNC_FOLDER_INVALID", "The configured phase folder is too long or invalid.");
       const prepared = await transaction(async (tx) => {
         await job.assertStillOwned(tx);
         if (readOnly && !await services.orders.getOrderRefByPublicId(row.orderPublicId, tx, { forUpdate: true })) throw inactive();
         const source = readOnly ? null : await readSource(row, destination, tx, job.correlationId, uploadOrigin === true);
+        // R31: re-read the frozen root and layout under its row lock; never for an attempt already sent (inspect).
+        const rebased = readOnly ? null : await rebasedTargetPath(row.orderPublicId, destination.path, tx);
         const connection = await assertDestination(row, tx);
         const [locked] = await tx.select().from(copies).where(eq(copies.id, row.id)).for("update");
         if (!locked || locked.jobPublicId !== job.jobId || locked.reasonCode === "STORAGE_COPY_ORDER_TRASHED") throw inactive();
+        if (rebased) {
+          destination = { ...destination, path: rebased };
+          await tx.update(copies).set({ targetEnc: crypto.encrypt(JSON.stringify(destination), targetAad(row.publicId)) })
+            .where(eq(copies.id, row.id));
+        }
         if (!readOnly) await tx.update(copies).set({ state: "copying", updatedAt: clock.now() }).where(eq(copies.id, row.id));
         await audit.record({ category: "integration", eventName: "storage.file_sync.attempted", action: readOnly ? "inspect" : "copy",
           outcome: "attempted", actor: { role: "system" }, orderPublicId: row.orderPublicId, jobId: job.jobId,
@@ -660,6 +696,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
   return {
     getRoot,
     liveRoot,
+    rootSwitchedAt,
     readCopyTargetMeta(row: Row): CopyTargetMeta {
       return readManagedTargetMeta(row);
     },

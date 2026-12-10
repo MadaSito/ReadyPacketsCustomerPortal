@@ -7,6 +7,7 @@ import { orderFolderInput } from "./orderFolders.js";
 import { saveOrderFolderTemplateInput } from "./orderFolderTemplate.js";
 import { bulkRunInput, bulkStartInput } from "./orderFoldersBulk.js";
 import { managedOrderInput, managedResyncInput, managedResyncScope, managedTargetUpdate } from "./managedFileSync.js";
+import { earlierRootsInput, rootLayoutSwitchInput } from "./rootLayout.js";
 import { storageAssignment, storageCreate, storageGet, storageList, storageTest, storageUpdate } from "./validation.js";
 
 const admin = adminProcedure.use(requireCapability("storage.manage"));
@@ -46,6 +47,12 @@ export const storageRouter = router({
       .mutation(({ ctx, input }) => ctx.services.storageConnections.fileSync.previewResync(ctx.session, input)),
     resync: admin.meta({ rateLimit: "expensive" }).input(managedResyncInput)
       .mutation(({ ctx, input }) => ctx.services.storageConnections.fileSync.resync(ctx.session, input, ctx.request.requestId)),
+    // Increment 18 (R21/R31): "Use customer-ID folders for existing orders". Administrator, storage.manage, fresh step-up.
+    rootLayoutStatus: admin.query(({ ctx }) => ctx.services.storageConnections.fileSync.rootLayoutStatus(ctx.session)),
+    switchRootLayout: admin.meta({ rateLimit: "expensive" }).input(rootLayoutSwitchInput)
+      .mutation(({ ctx, input }) => ctx.services.storageConnections.fileSync.switchRootLayout(ctx.session, input, ctx.request.requestId)),
+    earlierRoots: admin.meta({ rateLimit: "api" }).input(earlierRootsInput)
+      .query(({ ctx, input }) => ctx.services.storageConnections.fileSync.earlierRoots(ctx.session, input)),
   }),
   copies: router({
     forOrder: staffProcedure.use(requireCapability("orders.read_all")).input(orderCopyList)

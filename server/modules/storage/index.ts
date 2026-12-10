@@ -24,6 +24,7 @@ import {
   registerFileCopies,
 } from "./fileCopies.js";
 import { createManagedFileSync, isManagedFileSyncTargetEnabled } from "./managedFileSync.js";
+import { createRootLayoutSwitch } from "./rootLayout.js";
 import { createOrderCopies } from "./orderCopies.js";
 import { resolveOrderStorageCustomerRef } from "./orderCustomerRef.js";
 import { createOrderFolderTemplate, currentOrderFolderTemplate, isMicrosoft, orderFilesAssignmentJoin, receiptDriveConflict } from "./orderFolderTemplate.js";
@@ -192,6 +193,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     return provider(row.kind).instantiate(row, credentials);
   };
   const fileSync = createManagedFileSync(deps, configuredAdapter);
+  const rootLayout = createRootLayoutSwitch(deps, fileSync.liveRoot);
   const orderFolderTemplate = createOrderFolderTemplate(deps, (row, receiptConflict) => activeForPurpose(row, "order_files", receiptConflict), view);
   const orderFolders = createOrderFolders(deps, configuredAdapter, async (orderPublicId, tx, freeze, pinnedTemplate) => {
     const orders = deps.services.orders;
@@ -232,7 +234,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     const rootInput = { orderPublicId, orderReference: order.reference, customerReference: customerRef, ownerUserId: owner.id };
     // Increment 18 (R17/R18): one layout for plan, copies and retries. Frozen roots keep their layout; a missing
     // root uses the customer ID layout. Null (R26: the customer ID is not a usable folder name) ⇒ no folders.
-    const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0) : null;
+    const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0, freeze) : null;
     const hasRow = frozen !== null;
     const live = frozen ?? await fileSync.liveRoot(rootInput, tx);
     if (!live) return [];
@@ -342,7 +344,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     });
   });
   const service: StorageModule = {
-    init: orderFolders.init,
+    init() { orderFolders.init(); rootLayout.init(); },
     ...createTrashCopies(deps, configuredAdapter),
     copies: createCopyLogService(deps),
     orderCopies: createOrderCopies(deps, (publicId, tx, version) => assigned("order_files", publicId, tx, version), {
@@ -434,7 +436,9 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
         );
       },
     }),
-    fileSync,
+    fileSync: { ...fileSync, rootLayoutStatus: rootLayout.rootLayoutStatus, switchRootLayout: rootLayout.switchRootLayout,
+      earlierRoots: rootLayout.earlierRoots },
+    externalCopyState: rootLayout.externalCopyState,
     orderFolders: { ...orderFolders, ...createBulkOrderFolders(deps, orderFolders.stageForBulk) },
     orderFolderTemplate,
     stageReceiptPdf: fileSync.stageReceiptPdf,
@@ -676,8 +680,9 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     service,
     // Route A only takes {customer_folder}/{order_number} from the root; a frozen root bound to an earlier owner
     // (reassignment) falls back to the live customer ID layout, as before increment 18.
-    async (file, tx, frozen) => (frozen ? await fileSync.getRoot(file, tx, false) : null) ?? fileSync.liveRoot(file, tx),
+    async (file, tx, frozen) => (frozen ? await fileSync.getRoot(file, tx, false, true) : null) ?? fileSync.liveRoot(file, tx),
     (file, tx) => fileSync.isPhaseManaged(file.filePublicId, file.orderPublicId, tx),
+    fileSync.rootSwitchedAt,
   );
   const egress = () => deps.services.integrations.egress;
   service.registerAdapter("s3", s3Adapter(egress, clock));
