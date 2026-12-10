@@ -751,6 +751,38 @@ describe("order file tab", () => {
     expect(screen.getByRole("button", { name: `Download ${sample.displayName}` })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: `Listen to ${audioUpload.displayName}` })).toBeInTheDocument();
   });
+
+  it("puts the current phase first in Order details -> Files and marks it Current phase (R14)", async () => {
+    const phase0File: FileRecord & { uploadedByTeam?: boolean } = {
+      ...sample,
+      publicId: `01JTEST${"8".repeat(19)}`,
+      logicalPublicId: `01JTEST${"8".repeat(19)}`,
+      groupStageKey: "phase_0",
+      displayName: "phase-0-intake.pdf",
+    };
+    const phase1File: FileRecord & { uploadedByTeam?: boolean } = {
+      ...sample,
+      publicId: `01JTEST${"9".repeat(19)}`,
+      logicalPublicId: `01JTEST${"9".repeat(19)}`,
+      groupStageKey: "phase_1",
+      displayName: "phase-1-current.pdf",
+    };
+    view.mockResolvedValue({
+      items: [phase0File, phase1File],
+      nextCursor: null,
+      canUpload: false,
+      uploadPolicy: policy,
+      stageUploadsRequired: false,
+      currentStageKey: "phase_1",
+      phases: [{ key: "phase_0", label: "Phase 0" }, { key: "phase_1", label: "Phase 1" }],
+      uploadSlots: null,
+    });
+    const { container } = renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
+    await screen.findByText("Current phase");
+    const phaseHeadings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
+    expect(phaseHeadings).toEqual(["Phase 1", "Phase 0"]);
+    await expectNoAxeViolations(container);
+  });
 });
 
 describe("file administration", () => {

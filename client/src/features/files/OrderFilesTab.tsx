@@ -111,10 +111,17 @@ export default function OrderFilesTab({ orderId, area }: Props) {
     phaseGroups.set(groupKey, group);
     groupedRows.set(phase, phaseGroups);
   }
-  const groups = phases.length > 0 ? [...phases, { key: "", label: "Other order files" }].flatMap((phase) => {
+  const currentStageKey = first?.currentStageKey ?? null;
+  const orderedPhases = currentStageKey
+    ? [
+      ...phases.filter((phase) => phase.key === currentStageKey),
+      ...phases.filter((phase) => phase.key !== currentStageKey),
+    ]
+    : phases;
+  const groups = phases.length > 0 ? [...orderedPhases, { key: "", label: "Other order files" }].flatMap((phase) => {
     const items = [...(groupedRows.get(phase.key)?.entries() ?? [])].sort(([, a], [, b]) =>
       a.category.localeCompare(b.category) || a.visibility.localeCompare(b.visibility));
-    return items.length ? [{ ...phase, items }] : [];
+    return items.length ? [{ ...phase, isCurrent: Boolean(currentStageKey && phase.key === currentStageKey), items }] : [];
   }) : [];
   const policy = first?.uploadPolicy;
   const slots = first?.uploadSlots;
@@ -295,7 +302,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   }
 
   return (
-    <Section title="Order files" description="View order documents, supporting evidence, and deliverables. Downloads are limited to your current access.">
+    <Section id="order-files" title="Order files" description="View order documents, supporting evidence, and deliverables. Downloads are limited to your current access.">
       <div className="grid min-w-0 gap-5">
         {canChange && policy ? <Card title={<span tabIndex={-1} ref={panelHeading}>
           {chosenSlot?.label ?? (consoleArea ? "Add an order file" : "Upload supporting files")}
@@ -361,8 +368,11 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                 {consoleArea ? <Checkbox label="Include trash" checked={trash} onCheckedChange={setTrash} /> : null}
               </div>
               {groups.length > 0 && !list.isError ? groups.map((group) => <div key={group.key} className="grid min-w-0 gap-2">
-                <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-                  <h4 className="min-w-0 break-words text-base font-semibold text-ink">{group.label}</h4>
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h4 className="min-w-0 break-words text-base font-semibold text-ink">{group.label}</h4>
+                    {group.isCurrent ? <Badge tone="info">Current phase</Badge> : null}
+                  </div>
                   {group.key ? <PhaseArchiveAction orderId={orderId} stageKey={group.key} phaseName={group.label} /> : null}
                 </div>
                 {group.items.map(([key, section]) => <div key={key} className="grid min-w-0 gap-2 pb-2">

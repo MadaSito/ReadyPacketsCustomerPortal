@@ -7,6 +7,7 @@ import { ArrowRightLeft, Bell, ClipboardCheck, Download, FileAudio, FileText, In
 import { useId, useState, type ReactNode } from "react";
 import {
   MAX_STAGE_STATUSES,
+  STAGE_DECISION_MESSAGE_MAX,
   STAGE_MARKDOWN_MAX,
   STAGE_WEIGHT_MAX,
   type StageActionKey,
@@ -322,6 +323,36 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
             ) : null}
           </div>
         ) : null}
+        <div className="grid min-w-0 gap-1.5">
+          <Field
+            id={id("decision-message")}
+            label="Message when the customer's decision is needed"
+            hint={`Plain text only (no HTML or markdown). Replaces the default text inside "Your decision is needed". Publish a new workflow version for orders to use it; orders already in progress keep their version. Up to ${STAGE_DECISION_MESSAGE_MAX} characters.`}
+            error={fieldError(errors, "decisionMessage")}
+          >
+            <Textarea
+              rows={4}
+              maxLength={STAGE_DECISION_MESSAGE_MAX}
+              value={stage.decisionMessage ?? ""}
+              disabled={disabled}
+              onChange={(event) => {
+                const nextVal = event.currentTarget.value;
+                const copy: WorkflowStage = { ...stage };
+                if (nextVal) copy.decisionMessage = nextVal;
+                else delete copy.decisionMessage;
+                onChange(copy);
+              }}
+            />
+          </Field>
+          <p className="text-xs text-muted">{(stage.decisionMessage ?? "").length} of {STAGE_DECISION_MESSAGE_MAX} characters</p>
+          <p className="sr-only" role="status">
+            {(stage.decisionMessage ?? "").length >= STAGE_DECISION_MESSAGE_MAX
+              ? "Character limit reached."
+              : (stage.decisionMessage ?? "").length >= STAGE_DECISION_MESSAGE_MAX * 0.9
+                ? "Approaching the character limit."
+                : ""}
+          </p>
+        </div>
         {stage.progression === "submit_lock" ? (
           <p className="flex items-start gap-2 rounded-[var(--radius-control)] border border-line bg-surface p-3 text-sm text-body">
             <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-info" />

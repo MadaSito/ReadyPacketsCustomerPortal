@@ -10,18 +10,25 @@ import { ChevronDown } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "@/ui/cn";
 
-export function CustomerOrderLayout({ wizard, details, deepLink }: {
+export function CustomerOrderLayout({ wizard, details, deepLink, openToken = 0 }: {
   wizard: ReactNode;
   /** The former order tabs (RouteTabs + RouteTabPanel). */
   details: ReactNode;
   /** The tab the URL asks for (deep link), or null; the details open, and open again when it changes. */
   deepLink: string | null;
+  /** Incrementing this opens Order details programmatically (e.g. "See all files for this order", R13). */
+  openToken?: number;
 }) {
-  const [open, setOpen] = useState(deepLink !== null);
+  const [open, setOpen] = useState(deepLink !== null || openToken > 0);
   const [seenLink, setSeenLink] = useState(deepLink);
+  const [seenToken, setSeenToken] = useState(openToken);
   if (deepLink !== seenLink) {
     setSeenLink(deepLink);
     if (deepLink !== null) setOpen(true);
+  }
+  if (openToken !== seenToken) {
+    setSeenToken(openToken);
+    if (openToken > 0) setOpen(true);
   }
   const panelId = useId();
   return (

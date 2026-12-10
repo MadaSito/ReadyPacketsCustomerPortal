@@ -1382,5 +1382,53 @@ describe("Increment 18 phase flow, overview, and labels (R2–R4, R9–R11)", ()
     );
     await waitFor(() => expect(screen.getByLabelText(/Type your full name/)).toHaveFocus());
   });
+
+  it("renders custom decisionMessage as plain text (no HTML/markdown/auto-links), includes phase files and See all files link in Your decision is needed (R13, R15, R30)", async () => {
+    const onSeeAllFiles = vi.fn();
+    const rawMsg = "Line one.\n<b>not bold</b> [not a link](https://example.test) <script>alert(1)</script> https://example.test";
+    const ws = workspace({ currentStageKey: "phase_1" }, [
+      stage(0, {
+        state: "open",
+        viewable: true,
+        canNext: false,
+        canSubmit: false,
+        waitingOn: "status_action",
+        decisionMessage: rawMsg,
+      }),
+    ]);
+    const { container } = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={() => null}
+        renderPhaseOverviewFiles={() => <div data-testid="decision-files">Files for this phase</div>}
+        allFilesHref="/orders/01JTEST/files"
+        onSeeAllFiles={onSeeAllFiles}
+        waitingAction={() => <p>Choose Approve or Request changes below.</p>}
+        onNext={async () => undefined}
+        onSubmit={async () => undefined}
+        busy={false}
+        error={null}
+      />,
+    );
+    const notice = container.querySelector("[data-wizard-waiting='status_action']") as HTMLElement;
+    expect(notice).not.toBeNull();
+    expect(within(notice).getByRole("heading", { name: "Your decision is needed" })).toBeInTheDocument();
+    const body = within(notice).getByText(/Line one\./);
+    expect(body).toHaveClass("whitespace-pre-line");
+    expect(body.textContent).toBe(rawMsg);
+    expect(notice.querySelector("b")).toBeNull();
+    expect(notice.querySelector("script")).toBeNull();
+    // Only the "See all files for this order" link exists; the URL inside decisionMessage is NOT auto-linked.
+    const links = within(notice).getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAccessibleName("See all files for this order");
+    expect(within(notice).getByTestId("decision-files")).toBeInTheDocument();
+    expect(within(notice).getByText("Choose Approve or Request changes below.")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(links[0]!);
+    expect(onSeeAllFiles).toHaveBeenCalledTimes(1);
+    await expectNoAxeViolations(container);
+  });
 });
 

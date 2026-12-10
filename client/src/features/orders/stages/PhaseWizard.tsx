@@ -116,6 +116,9 @@ export interface PhaseWizardProps {
   renderStageExtras?: (stage: WizardStage) => ReactNode;
   /** Optional "Files for this phase" block rendered inside the phase overview on every step and waiting screen (R3/R12). */
   renderPhaseOverviewFiles?: (stage: WizardStage) => ReactNode;
+  /** Opens Order details -> Files and moves focus to its heading (R13). */
+  allFilesHref?: string;
+  onSeeAllFiles?: () => void;
   onNext: (stage: WizardStage) => Promise<void>;
   onSubmit: (stage: WizardStage, ack?: StageAckInput, policyAck?: StagePolicyAckInput) => Promise<void>;
   busy: boolean;
@@ -154,6 +157,8 @@ export function PhaseWizard({
   renderAction,
   renderStageExtras,
   renderPhaseOverviewFiles,
+  allFilesHref,
+  onSeeAllFiles,
   onNext,
   onSubmit,
   busy,
@@ -281,6 +286,8 @@ export function PhaseWizard({
           renderAction={renderAction}
           renderStageExtras={renderStageExtras}
           renderPhaseOverviewFiles={renderPhaseOverviewFiles}
+          allFilesHref={allFilesHref}
+          onSeeAllFiles={onSeeAllFiles}
           onNext={(s) => after(onNext(s))}
           onSubmit={(s, ack, policyAck) =>
             after(
@@ -344,6 +351,8 @@ function StagePanel({
   renderAction,
   renderStageExtras,
   renderPhaseOverviewFiles,
+  allFilesHref,
+  onSeeAllFiles,
   onNext,
   onSubmit,
   busy,
@@ -410,7 +419,8 @@ function StagePanel({
         </div>
       )
       : null;
-  const hasPhaseOverview = Boolean(stage.contentMarkdown || overviewFiles);
+  const filesInDecisionNotice = waiting === "status_action" && Boolean(overviewFiles);
+  const hasPhaseOverview = Boolean(stage.contentMarkdown || (overviewFiles && !filesInDecisionNotice));
   const readOnlyActions = actions.filter((a) => a.key !== "teamFileReview");
 
   return (
@@ -479,7 +489,7 @@ function StagePanel({
                 <SafePolicyText bodyText={stage.contentMarkdown} format="safe_markdown" />
               </div>
             ) : null}
-            {overviewFiles}
+            {!filesInDecisionNotice ? overviewFiles : null}
           </section>
         ) : null}
 
@@ -515,6 +525,10 @@ function StagePanel({
               kind={waiting}
               headingLevel={4}
               nextLabel={nextPhaseLabel(workspace, stage)}
+              decisionMessage={waiting === "status_action" ? stage.decisionMessage ?? null : null}
+              files={filesInDecisionNotice ? overviewFiles : undefined}
+              allFilesHref={waiting === "status_action" ? allFilesHref : undefined}
+              onSeeAllFiles={waiting === "status_action" ? onSeeAllFiles : undefined}
               action={waiting === "payment" ? paymentAction : waitingAction?.(waiting)}
             />
             {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}

@@ -38,12 +38,15 @@ export const WORKSPACE_REFRESH_MS = 30_000;
 export const AUDIO_LISTED_BELOW = "Recordings are listed under Upload audio.";
 type UploadIntent = "document" | "recording" | "prerecorded_audio";
 
-export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion }: {
+export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion, allFilesHref, onSeeAllFiles }: {
   orderId: string; fallback?: ReactNode;
   /** The single useful action on a waiting screen (other than payment), supplied by the page. */
   waitingAction?: (kind: WaitingKind) => ReactNode;
   /** Shown when every phase is complete (for example the deliverables link). */
   completion?: ReactNode;
+  /** Opens Order details -> Files and moves focus to its heading (R13). */
+  allFilesHref?: string;
+  onSeeAllFiles?: () => void;
 }) {
   const trpc = useTRPC();
   const client = useQueryClient();
@@ -275,6 +278,10 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       orderId={orderId}
       waitingKind={derivedKind}
       hasNextPhase={derivedHasNext}
+      decisionMessage={current?.decisionMessage ?? null}
+      overviewFiles={current ? <PhaseOverviewFiles orderId={orderId} stageKey={current.key} headingLevel={4} /> : undefined}
+      allFilesHref={allFilesHref}
+      onSeeAllFiles={onSeeAllFiles}
       waitingAction={derivedKind === "payment" ? paymentAction : derivedKind === "delivered" ? completion : waitingAction?.(derivedKind)}
     />
   ) : undefined;
@@ -286,6 +293,8 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       currentBody={derivedBody}
       renderAction={renderAction}
       renderPhaseOverviewFiles={(stage) => <PhaseOverviewFiles orderId={orderId} stageKey={stage.key} headingLevel={4} />}
+      allFilesHref={allFilesHref}
+      onSeeAllFiles={onSeeAllFiles}
       renderStageExtras={(stage) =>
         hasFileActions(stage) ? (
           <div className="border-t border-line pt-4">

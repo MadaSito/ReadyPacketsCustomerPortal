@@ -66,13 +66,20 @@ export function stepTotals(totals: { required: number; provided: number }, uploa
   return totals.required > 0 ? totals : { required: 0, provided: Math.max(totals.provided, uploaded) };
 }
 
-export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNextPhase = false }: {
+export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNextPhase = false, decisionMessage = null, overviewFiles, allFilesHref, onSeeAllFiles }: {
   orderId: string;
   /** What the order waits for when the customer has nothing to do (payment, team, delivered, canceled …). */
   waitingKind: WaitingKind;
   waitingAction?: ReactNode;
   /** True when another phase follows the current one (R11: fallback says "Continue to the next phase", never "Finish order"). */
   hasNextPhase?: boolean;
+  /** Optional plain-text message replacing the default status_action body (R15/R30). */
+  decisionMessage?: string | null;
+  /** Files for the phase shown inside the "Your decision is needed" notice (R13). */
+  overviewFiles?: ReactNode;
+  /** Opens Order details -> Files and moves focus to its heading (R13). */
+  allFilesHref?: string;
+  onSeeAllFiles?: () => void;
 }) {
   const trpc = useTRPC();
   const client = useQueryClient();
@@ -142,7 +149,14 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
     return (
       <Card>
         <div className="p-4 sm:p-6">
-          <WaitingScreen kind={waitingKind} action={waitingAction} />
+          <WaitingScreen
+            kind={waitingKind}
+            decisionMessage={waitingKind === "status_action" ? decisionMessage : null}
+            files={waitingKind === "status_action" ? overviewFiles : undefined}
+            allFilesHref={waitingKind === "status_action" ? allFilesHref : undefined}
+            onSeeAllFiles={waitingKind === "status_action" ? onSeeAllFiles : undefined}
+            action={waitingAction}
+          />
         </div>
       </Card>
     );
@@ -241,7 +255,17 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
                 ))}
               </ul>
             ) : null}
-            {finish ? null : <WaitingScreen kind={waitingKind} headingLevel={4} action={waitingAction} />}
+            {finish ? null : (
+              <WaitingScreen
+                kind={waitingKind}
+                headingLevel={4}
+                decisionMessage={waitingKind === "status_action" ? decisionMessage : null}
+                files={waitingKind === "status_action" ? overviewFiles : undefined}
+                allFilesHref={waitingKind === "status_action" ? allFilesHref : undefined}
+                onSeeAllFiles={waitingKind === "status_action" ? onSeeAllFiles : undefined}
+                action={waitingAction}
+              />
+            )}
           </div>
         );
     }
