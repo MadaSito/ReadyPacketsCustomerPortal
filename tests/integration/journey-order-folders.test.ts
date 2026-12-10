@@ -158,7 +158,7 @@ async function createOrder(label: string) {
 }
 
 const routeABase = (order: Order) => [routeRoot, customerRef, order.reference];
-const routeBBase = (order: Order) => [`${customerName}-${customerId}`, order.reference];
+const routeBBase = (order: Order) => [routeRoot, customerRef, order.reference];
 const legacyBase = (order: Order) => ["customers", customerRef, "orders", order.reference];
 const getJob = async (publicId: string) => (await sys.t.db.select().from(jobRuns).where(eq(jobRuns.publicId, publicId)))[0]!;
 const folderSets = (order: Order) => sys.t.db.select().from(storageOrderFolderSets).where(eq(storageOrderFolderSets.orderPublicId, order.publicId));
@@ -219,10 +219,16 @@ it("provisions the managed root on a separate approved target only for selected 
   await publish("managed", 3, true);
   const order = await createOrder("managed");
   await sys.drainJobs();
-  for (const path of phasePaths) expectFolder(routeA, [...routeABase(order), ...path]);
+  // Increment 18 (R18, R19): one tree per order and connection. The managed root is the order anchor of the
+  // workflow's storage folder (customer ID, order reference; no personal name), and route A creates no folders
+  // for the managed phase, whose files go to route B.
+  expect(childFolders(routeA, routeABase(order))).toEqual([reviewPhase]);
+  for (const path of phasePaths.slice(2)) expectFolder(routeA, [...routeABase(order), ...path]);
+  expect(graph.findByPath(routeA, [...routeABase(order), inspectPhase])).toBeNull();
   expect(childFolders(routeB, routeBBase(order))).toEqual([inspectPhase]);
   for (const path of phasePaths.slice(0, 2)) expectFolder(routeB, [...routeBBase(order), ...path]);
-  expect(graph.findByPath(routeB, routeABase(order))).toBeNull();
+  expect(graph.findByPath(routeB, [`${customerName}-${customerId}`])).toBeNull();
+  for (const item of [...routeA.items.values(), ...routeB.items.values()]) expect(item.name).not.toContain(customerName);
   const folders = Browser.ok(await getFolders(order)).items;
   expect(folders).toHaveLength(2);
   expect(folders).toEqual(expect.arrayContaining([
