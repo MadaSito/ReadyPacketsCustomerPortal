@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, FileText, MoreHorizontal } from "lucide-react";
+import { Download, FileText, MoreHorizontal, Trash2 } from "lucide-react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "wouter";
 import type { FileRecord, UploadIntent } from "@server/modules/files/index";
@@ -11,6 +11,11 @@ import {
   Badge, Button, Callout, Card, Checkbox, ConfirmDialog, DataTable, DateTime, Dialog, DropdownMenu,
   EmptyState, Field, IconButton, LoadMore, Section, Select, useToast,
 } from "@/ui";
+import {
+  CustomerFileRemoveDialog,
+  EARLIER_SUBMISSION_HINT,
+  FILE_REMOVED_ANNOUNCEMENT,
+} from "./CustomerFileRemoveDialog";
 import { FileAudioDialog } from "./FileAudioDialog";
 import { categoryLabels, FileUploadPanel, type UploadedFileSummary, visibilityLabels } from "./FileUploadPanel";
 import { OrderArchiveAction, PhaseArchiveAction } from "./archives/ArchiveAction";
@@ -20,7 +25,12 @@ import { saveFileBlob } from "./fileDownload";
 import { audioFileExtensions } from "./recordingDevice";
 
 type Props = { orderId: string; area: "customer" | "console" };
-type LibraryFileRecord = FileRecord & { uploadedByTeam?: boolean };
+type LibraryFileRecord = FileRecord & {
+  uploadedByTeam?: boolean;
+  canRemove?: boolean;
+  removeBlockedReason?: "earlier_submission" | "removal_limit" | null;
+  removedByCustomer?: boolean;
+};
 type FileAction = { file: LibraryFileRecord; kind: "remove" | "restore" | "visibility" };
 type LibraryGroup = { category: string; visibility: string; items: LibraryFileRecord[] };
 
@@ -48,6 +58,11 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const [trash, setTrash] = useState(false);
   const [replacement, setReplacement] = useState<FileRecord | null>(null);
   const [action, setAction] = useState<FileAction | null>(null);
+  const [customerRemoveTarget, setCustomerRemoveTarget] = useState<LibraryFileRecord | null>(null);
+  const [customerRemoveError, setCustomerRemoveError] = useState<string | null>(null);
+  const [removedAnnouncement, setRemovedAnnouncement] = useState("");
+  const removeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const removeReturnFocusRef = useRef<HTMLElement | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const search = useSearch();
   const params = new URLSearchParams(search);
@@ -145,6 +160,14 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   function handleUploaded(files: UploadedFileSummary[]) {
     setRecentUploads({ orderId, files });
     if (replacement) setReplacement(null);
+  }
+
+  function openCustomerRemove(file: LibraryFileRecord, trigger: HTMLButtonElement) {
+    removeTriggerRef.current = trigger;
+    removeReturnFocusRef.current = trigger;
+    setCustomerRemoveError(null);
+    setRemovedAnnouncement("");
+    setCustomerRemoveTarget(file);
   }
 
   function focusUploadedRow(target: UploadedFileSummary) {
@@ -253,8 +276,14 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="block break-all font-medium text-ink">{file.displayName}</span>
                     {isRecentlyUploaded(file) ? <Badge tone="success">Just uploaded</Badge> : null}
+                    {consoleArea && file.deletedAt && file.removedByCustomer ? (
+                      <Badge tone="neutral">Removed by customer</Badge>
+                    ) : null}
                   </div>
                   <span className="text-sm text-muted">{file.extension.toUpperCase()} · {formatBytes(file.size)}</span>
+                  {!consoleArea && !file.deletedAt && !file.canRemove && file.removeBlockedReason === "earlier_submission" ? (
+                    <span className="block text-xs text-muted">{EARLIER_SUBMISSION_HINT}</span>
+                  ) : null}
                   {file.conversionState ? <span className="block text-sm text-body">
                     {file.conversionState === "converting" ? "Re-encoding to WebM/Opus. Original kept." : file.conversionState === "converted" ? "Original audio. WebM/Opus copy available." :
                       file.conversionReason === "AUDIO_CONVERSION_DISABLED" ? "Re-encoding is off. Original kept." :
@@ -285,6 +314,19 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   {!file.deletedAt && !file.supersededAt && file.extension === "docx" ? <Button asChild size="sm" variant="secondary">
                     <Link href={orderDocumentEditHref(orderId, file.publicId, { area })}>Edit document<span className="sr-only">: {file.displayName}</span></Link>
                   </Button> : null}
+                  {!consoleArea && !file.deletedAt && file.canRemove === true ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      leadingIcon={<Trash2 aria-hidden />}
+                      aria-label={`Remove ${file.displayName}`}
+                      onClick={(event) => {
+                        openCustomerRemove(file, event.currentTarget);
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  ) : null}
                   {canReplace || staffActions ? <DropdownMenu
                     trigger={<IconButton variant="ghost" label={`Actions for ${file.displayName}`} icon={<MoreHorizontal aria-hidden />} />}
                     items={[
@@ -360,9 +402,15 @@ export default function OrderFilesTab({ orderId, area }: Props) {
           </Callout>
         ) : null}
         <div id="order-file-library" ref={librarySectionRef} tabIndex={-1} className="min-w-0 rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-action">
+          <p role="status" aria-live="polite" className="sr-only">{removedAnnouncement}</p>
           <Card title="File library" headingLevel={3} description="Current versions appear by default. Include previous versions to see file history."
             actions={consoleArea && first?.canArchiveOrder ? <OrderArchiveAction orderId={orderId} /> : undefined}>
             <div className="grid min-w-0 gap-3">
+              {customerRemoveError ? (
+                <Callout tone="warning" live="polite" title="Could not remove file">
+                  {customerRemoveError}
+                </Callout>
+              ) : null}
               <div className="flex flex-wrap gap-x-6 gap-y-2">
                 <Checkbox label="Include previous versions" checked={versions} onCheckedChange={setVersions} />
                 {consoleArea ? <Checkbox label="Include trash" checked={trash} onCheckedChange={setTrash} /> : null}
@@ -402,6 +450,39 @@ export default function OrderFilesTab({ orderId, area }: Props) {
         description={action ? `${descriptions[action.kind]} File: ${action.file.displayName}` : undefined}
         confirmLabel={action?.kind === "remove" ? "Move to trash" : action?.kind === "restore" ? "Restore file" : "Change visibility"}
         destructive={action?.kind === "remove"} onConfirm={perform} />
+      {!consoleArea ? (
+        <CustomerFileRemoveDialog
+          orderId={orderId}
+          file={customerRemoveTarget}
+          returnFocusRef={removeReturnFocusRef}
+          onClose={() => {
+            setCustomerRemoveTarget(null);
+          }}
+          onRemoved={async () => {
+            const removedId = customerRemoveTarget?.publicId;
+            removeReturnFocusRef.current = librarySectionRef.current;
+            setCustomerRemoveTarget(null);
+            setCustomerRemoveError(null);
+            setRemovedAnnouncement(FILE_REMOVED_ANNOUNCEMENT);
+            if (removedId) {
+              setRecentUploads((prior) => prior && prior.orderId === orderId ? {
+                orderId,
+                files: prior.files.filter((item) => item.publicId !== removedId),
+              } : prior);
+            }
+            await reload();
+            window.requestAnimationFrame(() => librarySectionRef.current?.focus());
+          }}
+          onError={(message, shouldRefresh) => {
+            removeReturnFocusRef.current = removeTriggerRef.current ?? librarySectionRef.current;
+            setCustomerRemoveTarget(null);
+            setCustomerRemoveError(message);
+            if (shouldRefresh) {
+              void reload();
+            }
+          }}
+        />
+      ) : null}
     </Section>
   );
 }

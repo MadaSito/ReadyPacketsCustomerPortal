@@ -51,6 +51,13 @@ vi.mock("../../files/PhaseFiles", () => ({
   PhaseUploadedFiles: (p: { stageKey: string; intent: string; headingLevel?: number }) => <p>{`uploaded ${p.intent} ${p.stageKey} h${p.headingLevel}`}</p>,
   PhaseTeamFiles: (p: { stageKey: string }) => <p>{`team ${p.stageKey}`}</p>,
   PhaseOverviewFiles: (p: { stageKey: string; headingLevel?: number }) => <p>{`overview-files ${p.stageKey} h${p.headingLevel}`}</p>,
+  PhaseReviewFiles: (p: { stageKey: string; kind: string; label: string }) => {
+    const raw = (handlers["files.list"]?.({ stageKey: p.stageKey, phaseUploadKind: p.kind === "documents" ? "document" : "audio" }) as {
+      items?: Array<{ publicId: string; displayName: string; uploadedByTeam?: boolean; category?: string }>;
+    } | undefined)?.items ?? [];
+    const mine = raw.filter((f) => f.uploadedByTeam !== true && f.category !== "deliverable");
+    return mine.length ? <ul aria-label={p.label}>{mine.map((f) => <li key={f.publicId}>{f.displayName}</li>)}</ul> : null;
+  },
   PhaseFileItems: (p: { label: string; empty: string; files: { data?: { pages: Array<{ items: Array<{ publicId: string; displayName: string }> }> } } }) => {
     const items = p.files.data?.pages.flatMap((page) => page.items) ?? [];
     return items.length ? <ul aria-label={p.label}>{items.map((f) => <li key={f.publicId}>{f.displayName}</li>)}</ul> : <p>{p.empty}</p>;

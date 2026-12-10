@@ -116,6 +116,8 @@ export interface PhaseWizardProps {
   renderStageExtras?: (stage: WizardStage) => ReactNode;
   /** Optional "Files for this phase" block rendered inside the phase overview on every step and waiting screen (R3/R12). */
   renderPhaseOverviewFiles?: (stage: WizardStage) => ReactNode;
+  /** Optional rich file rows for the final review step (R7: name, size, Download/Listen, Remove). */
+  renderReviewFiles?: (kind: "documents" | "audio", stage: WizardStage) => ReactNode;
   /** Opens Order details -> Files and moves focus to its heading (R13). */
   allFilesHref?: string;
   onSeeAllFiles?: () => void;
@@ -157,6 +159,7 @@ export function PhaseWizard({
   renderAction,
   renderStageExtras,
   renderPhaseOverviewFiles,
+  renderReviewFiles,
   allFilesHref,
   onSeeAllFiles,
   onNext,
@@ -286,6 +289,7 @@ export function PhaseWizard({
           renderAction={renderAction}
           renderStageExtras={renderStageExtras}
           renderPhaseOverviewFiles={renderPhaseOverviewFiles}
+          renderReviewFiles={renderReviewFiles}
           allFilesHref={allFilesHref}
           onSeeAllFiles={onSeeAllFiles}
           onNext={(s) => after(onNext(s))}
@@ -351,6 +355,7 @@ function StagePanel({
   renderAction,
   renderStageExtras,
   renderPhaseOverviewFiles,
+  renderReviewFiles,
   allFilesHref,
   onSeeAllFiles,
   onNext,
@@ -502,6 +507,7 @@ function StagePanel({
               stage={stage}
               renderAction={renderAction}
               renderStageExtras={renderStageExtras}
+              renderReviewFiles={renderReviewFiles}
               onNext={onNext}
               onSubmit={onSubmit}
               busy={busy}
@@ -670,6 +676,7 @@ function CurrentPhaseSteps({
   stage,
   renderAction,
   renderStageExtras,
+  renderReviewFiles,
   onNext,
   onSubmit,
   busy,
@@ -696,6 +703,7 @@ function CurrentPhaseSteps({
   PhaseWizardProps,
   | "renderAction"
   | "renderStageExtras"
+  | "renderReviewFiles"
   | "onNext"
   | "onSubmit"
   | "busy"
@@ -859,8 +867,12 @@ function CurrentPhaseSteps({
                         })}
                       </span>
                     </div>
-                    {s.key === "documents" ? <ReviewFileNames names={counts.documentNames} label={`${s.title}: files`} /> : null}
-                    {s.key === "audio" ? <ReviewFileNames names={counts.audioNames} label={`${s.title}: files`} /> : null}
+                    {s.key === "documents"
+                      ? (renderReviewFiles ? renderReviewFiles("documents", stage) : <ReviewFileNames names={counts.documentNames} label={`${s.title}: files`} />)
+                      : null}
+                    {s.key === "audio"
+                      ? (renderReviewFiles ? renderReviewFiles("audio", stage) : <ReviewFileNames names={counts.audioNames} label={`${s.title}: files`} />)
+                      : null}
                   </li>
                 ))}
               </ul>

@@ -14,7 +14,7 @@ import { safeError, useTRPC } from "@/lib/trpc";
 import { Link } from "wouter";
 import { Skeleton, buttonClasses } from "@/ui";
 import { PhaseArchiveAction } from "../../files/archives/ArchiveAction";
-import { PhaseOverviewFiles, PhaseTeamFiles, PhaseUploadPanel, PhaseUploadedFiles } from "../../files/PhaseFiles";
+import { PhaseOverviewFiles, PhaseReviewFiles, PhaseTeamFiles, PhaseUploadPanel, PhaseUploadedFiles } from "../../files/PhaseFiles";
 import { DerivedOrderWizard } from "./DerivedOrderWizard";
 import { OrderYourFiles, isCustomerUpload } from "./OrderUploads";
 import { PhaseWizard, type UnansweredQuestion } from "./PhaseWizard";
@@ -293,6 +293,14 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       currentBody={derivedBody}
       renderAction={renderAction}
       renderPhaseOverviewFiles={(stage) => <PhaseOverviewFiles orderId={orderId} stageKey={stage.key} headingLevel={4} />}
+      renderReviewFiles={(kind, stage) => (
+        <PhaseReviewFiles
+          orderId={orderId}
+          stageKey={stage.key}
+          kind={kind}
+          label={kind === "documents" ? "Upload documents: files" : "Record or upload audio: files"}
+        />
+      )}
       allFilesHref={allFilesHref}
       onSeeAllFiles={onSeeAllFiles}
       renderStageExtras={(stage) =>
