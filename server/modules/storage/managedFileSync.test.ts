@@ -1155,6 +1155,35 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     expect(view.items[0]).toMatchObject({ route: "order_files", reason: CUSTOMER_ID_NOT_FOLDER_SAFE_REASON });
   });
 
+  it("never sends a Route A copy for a file the customer removed after it was queued, and leaves no copy in flight (R29 race)", async () => {
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{ key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS, fileSync: { ...DEFAULT_STAGE_FILE_SYNC } }],
+    });
+    plan = { key: "intake", folders: DEFAULT_STAGE_FOLDERS, fileSync: { originals: null, conversionStaging: null, intakeDelivery: null } };
+    const conn = await createEnabled("Route A removal race");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [conn.publicId] });
+    const pdf = await addSourceFile({ stageKey: "intake", statusKey: "payment_received" });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(pdf, tx, { orderPublicId: orderId }));
+    // The customer removes the file before the worker runs: the prepare transaction re-reads the source under its lock.
+    files.delete(pdf);
+    Object.assign(h.services.files, {
+      getOrderFileCopySource: async (id: string) => {
+        const found = files.get(id);
+        if (!found) {
+          const { notFound } = await import("../../core/errors.js");
+          throw notFound("STORAGE_COPY_SOURCE_INACTIVE");
+        }
+        return found;
+      },
+    });
+    await h.jobs.runAll("storage.copy_order_file");
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+    const [copy] = await testDb.db.select().from(storageFileCopies).where(eq(storageFileCopies.filePublicId, pdf));
+    // Neither copied nor in flight, so externalCopyState reports "false" (covered in rootLayout.test.ts).
+    expect(["copied", "copying"]).not.toContain(copy?.state);
+  });
+
   it("routes unscoped files on Route B via statusKey and backfills previously skipped files via resync and automation (R2, R3b, R5)", async () => {
     const dest = await approve("phase_files");
     wireWorkflow({
