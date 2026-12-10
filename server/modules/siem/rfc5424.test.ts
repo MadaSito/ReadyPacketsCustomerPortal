@@ -1614,4 +1614,67 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       expect(wire).not.toContain("01M9DWTDVBV0M56E8ZH801N5FK");
     }
   });
+
+  it("maps Increment 18 storage.file_sync.root_layout_switched with counts only and strips paths, names, customer IDs and order refs", () => {
+    const entry = findSiemCatalogueEntry("storage.file_sync.root_layout_switched");
+    expect(entry).not.toBeNull();
+    expect(entry!.eventName).toBe("storage.file_sync.root_layout_switched");
+    expect(entry!.category).toBe("integration");
+    expect(entry!.resourceType).toBeNull();
+    expect(entry!.forwardable).toBe(true);
+    expect(entry!.increment).toBe("18");
+
+    const attempted = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "integration",
+        event_name: "storage.file_sync.root_layout_switched",
+        action: "root_layout_switch",
+        outcome: "attempted",
+        actor_role: "admin",
+        resource_type: null,
+      }),
+      attributes: {
+        remote_path: "/Zeus Greene-123/orders/ORD-1",
+        customer_ref: "RPCUS-ZEUGREE-A1B2C3D4",
+        order_ref: "RPORD-1001",
+      },
+      safe_counts: {
+        legacy_roots: 7,
+      },
+    });
+    expect(attempted.attributes).toEqual({});
+    expect(attempted.safe_counts).toEqual({ legacy_roots: 7 });
+    expect(attempted.dropped_attributes).toBe(3);
+
+    const completed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "integration",
+        event_name: "storage.file_sync.root_layout_switched",
+        action: "root_layout_switch",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: null,
+      }),
+      attributes: {
+        previous_root: "/Zeus Greene-123",
+      },
+      safe_counts: {
+        switched: 5,
+        skipped: 2,
+      },
+    });
+    expect(completed.attributes).toEqual({});
+    expect(completed.safe_counts).toEqual({ switched: 5, skipped: 2 });
+    expect(completed.dropped_attributes).toBe(1);
+
+    const wire = [
+      formatRfc5424Message(attempted).text,
+      formatJsonlRecord(completed).toString("utf8"),
+      formatCefSyslogFrame(completed).cefText,
+      formatOtlpLogsPayload([attempted, completed]).toString("utf8"),
+    ].join("\n");
+    expect(wire).not.toContain("Zeus Greene");
+    expect(wire).not.toContain("RPCUS-ZEUGREE-A1B2C3D4");
+    expect(wire).not.toContain("RPORD-1001");
+  });
 });

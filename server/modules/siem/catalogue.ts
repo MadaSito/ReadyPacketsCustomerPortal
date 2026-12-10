@@ -2088,6 +2088,18 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     forwardable: true,
     increment: "18",
   },
+  {
+    eventName: "storage.file_sync.root_layout_switched",
+    category: "integration",
+    defaultSeverity: "INFO",
+    resourceType: null,
+    description: "Administrator queued or completed switching legacy SharePoint/OneDrive order roots to customer-ID layout (forwards counts only; no paths, names, customer IDs, or order references).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: ["legacy_roots", "switched", "skipped"],
+    withheldLocalKeys: ["order_public_id", "target_public_id", "remote_path", "previous_root", "customer_ref", "order_ref"],
+    forwardable: true,
+    increment: "18",
+  },
 
   /* ------------------------------------------------------- Baseline auth, audit & SIEM events */
   {

@@ -134,10 +134,14 @@ describe("audit query model", () => {
     const wide = buildQuery({ ...DEFAULT_FILTERS, area: "welcome_wizard", range: "90d" }, now);
     expect(new Date(wide.to).getTime() - new Date(wide.from).getTime()).toBe(90 * 86_400_000 + 60_000);
   });
-  it("the Order folders area matches the template, bulk run and per-order folder events (increment 13)", () => {
+  it("the Order folders area matches the template, bulk run, per-order folder and root layout switch events (increments 13 + 18)", () => {
     expect(AREAS.order_folders.label).toBe("Order folders");
     expect(buildQuery({ ...DEFAULT_FILTERS, area: "order_folders", outcome: "failed" }, now).where).toEqual({ kind: "group", op: "and", terms: [
-      { kind: "group", op: "or", terms: [{ field: "event_name", op: "prefix", value: "storage.order_folder_template." }, { field: "event_name", op: "prefix", value: "storage.order_folders." }] },
+      { kind: "group", op: "or", terms: [
+        { field: "event_name", op: "prefix", value: "storage.order_folder_template." },
+        { field: "event_name", op: "prefix", value: "storage.order_folders." },
+        { field: "event_name", op: "eq", value: "storage.file_sync.root_layout_switched" },
+      ] },
       { field: "outcome", op: "eq", value: "failed" },
     ] });
   });
