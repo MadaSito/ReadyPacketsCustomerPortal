@@ -8,6 +8,7 @@ import { adminProcedure, protectedProcedure, requireCapability, router, staffPro
 import { ULID_PATTERN } from "../../core/ids.js";
 import { fileVisibilities } from "./schema.js";
 import { uploadIntents } from "./governance.js";
+import { CUSTOMER_REMOVAL_IDEMPOTENCY_KEY } from "./customerRemoval.js";
 import { audioRulesSchema, documentEditingRulesSchema, fileRulesSchema, slotKeySchema } from "./settings.js";
 
 const id = z.string().length(26).regex(ULID_PATTERN);
@@ -48,6 +49,10 @@ export const filesRouter = router({
     .mutation(({ ctx, input }) => ctx.services.files.setVisibility(ctx.session, input.fileId, input.visibility)),
   remove: staffProcedure.use(requireCapability("files.manage")).input(file)
     .mutation(({ ctx, input }) => ctx.services.files.remove(ctx.session, input.fileId)),
+  /** Increment 18 (R5): a customer removes an own upload from the open phase; staff keep `remove`. */
+  customerRemove: protectedProcedure.meta({ rateLimit: "form_submission" })
+    .input(z.strictObject({ orderPublicId: id, filePublicId: id, idempotencyKey: z.string().regex(CUSTOMER_REMOVAL_IDEMPOTENCY_KEY) }))
+    .mutation(({ ctx, input }) => ctx.services.files.customerRemove(ctx.session, input)),
   restore: staffProcedure.use(requireCapability("files.manage")).input(file)
     .mutation(({ ctx, input }) => ctx.services.files.restore(ctx.session, input.fileId)),
   admin: router({

@@ -864,6 +864,38 @@ export function createStagesService(deps: StagesDeps) {
       return { orderId: view.id, orderPublicId: view.publicId, workflowVersionId: view.workflowVersionId, stage, state, locked };
     },
 
+    /**
+     * Increment 18 (R5b, R27, R28): the removal window for a customer's own uploads in `stageKey`. Same gate as a
+     * customer upload into that phase (symmetry rule): order row FOR UPDATE through the write policy (viewer refused,
+     * order lock / legal hold / trash refused), format 3 only (derived orders: STAGE_ACTION_OFF), current phase in a
+     * working state, not locked, not canceled, and the phase offers the upload kind. `removableAfter` is the latest of
+     * the phase's submittedAt / reviewedAt / completedAt (progress row read FOR UPDATE after the order lock): files
+     * created at or before it belong to an earlier submission and stay staff-managed.
+     */
+    async customerRemovalWindow(input: { orderPublicId: string; actor: SessionPrincipal; stageKey: string }, tx: Tx): Promise<{
+      orderId: number; orderPublicId: string; ownerUserId: number; statusKey: string; stageKey: string;
+      removableAfter: Date | null; documents: boolean; audio: boolean;
+    }> {
+      const view = await deps.policy.assertCanWriteOrder(input.actor, input.orderPublicId, { kind: "file", tx, forUpdate: true });
+      if (isStaffSide(view)) throw forbidden("CUSTOMER_ONLY");
+      const bound = await deps.workflows.byVersionId(tx, view.workflowVersionId);
+      const projection = await project(tx, view, bound, true);
+      if (projection.model.derived) throw stageActionOff();
+      const { stage, index } = findStage(projection, input.stageKey);
+      if (projection.canceled || index !== projection.currentIndex || !workingStates.has(stateAt(projection, index))) throw stageNotOpen();
+      if (projection.lockedKeys.has(stage.key)) throw stageLocked();
+      const [row] = await tx.select({ submittedAt: orderStageProgress.submittedAt, reviewedAt: orderStageProgress.reviewedAt, completedAt: orderStageProgress.completedAt })
+        .from(orderStageProgress)
+        .where(and(eq(orderStageProgress.orderId, view.id), eq(orderStageProgress.workflowVersionId, view.workflowVersionId), eq(orderStageProgress.stageKey, stage.key)))
+        .limit(1).for("update");
+      const times = [row?.submittedAt, row?.reviewedAt, row?.completedAt].filter((value): value is Date => value instanceof Date);
+      const removableAfter = times.length ? new Date(Math.max(...times.map((value) => value.getTime()))) : null;
+      return {
+        orderId: view.id, orderPublicId: view.publicId, ownerUserId: view.ownerUserId, statusKey: view.statusKey, stageKey: stage.key, removableAfter,
+        documents: stage.actions.uploadDocuments, audio: stage.actions.recordAudio || stage.actions.uploadAudio,
+      };
+    },
+
     /** Assurance (D4) phaseWork adapter: the same projection, no new transaction. */
     async resolveQuestionStage(order: OrderAccessView, stageKey: string, db: DbOrTx): Promise<ResolvedQuestionStage | null> {
       const bound = await deps.workflows.byVersionId(db, order.workflowVersionId);
