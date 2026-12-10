@@ -69,11 +69,17 @@ export function FileDropzone({ onFiles, accept, multiple = true, maxSize, disabl
       className={cn(
         "flex flex-col items-center gap-3 rounded-[var(--radius-card)] border-2 border-dashed border-control-border bg-surface px-4 py-8 text-center transition-colors",
         dragging && "border-action bg-action-soft",
-        disabled && "opacity-60",
+        disabled && "border-line bg-surface-soft",
         className,
       )}
     >
-      <span className="inline-flex size-12 items-center justify-center rounded-full bg-action-soft text-action">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "inline-flex size-12 items-center justify-center rounded-full bg-action-soft text-action",
+          disabled && "opacity-60",
+        )}
+      >
         <Upload aria-hidden="true" className="size-6" />
       </span>
       <div>
@@ -85,7 +91,7 @@ export function FileDropzone({ onFiles, accept, multiple = true, maxSize, disabl
             if (!blocked) inputRef.current?.click();
           }}
           aria-describedby={`${id}-hint`}
-          className="inline-flex min-h-11 items-center rounded-[var(--radius-control)] bg-action px-4 font-semibold text-on-action hover:bg-action-hover disabled:cursor-not-allowed aria-disabled:cursor-not-allowed aria-disabled:opacity-60 aria-disabled:hover:bg-action"
+          className="inline-flex min-h-11 items-center rounded-[var(--radius-control)] bg-action px-4 font-semibold text-on-action hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-action aria-disabled:cursor-not-allowed aria-disabled:opacity-60 aria-disabled:hover:bg-action"
         >
           {label}
         </button>

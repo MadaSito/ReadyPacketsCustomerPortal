@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { expectNoAxeViolations } from "./testing";
 import { FileDropzone } from "./FileDropzone";
 
 const pick = (file: File) => fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
@@ -49,5 +50,27 @@ describe("FileDropzone", () => {
     const button = screen.getByRole("button", { name: "Choose files" });
     expect(button).toBeDisabled();
     expect(button).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("keeps hint text at full opacity on bg-surface-soft when disabled and passes axe", async () => {
+    const { container } = render(
+      <FileDropzone
+        onFiles={vi.fn()}
+        disabled
+        hint="Approved formats: PDF, PNG."
+        maxSize={10 * 1024 * 1024}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Choose files" });
+    const hintId = button.getAttribute("aria-describedby")!;
+    const hintEl = document.getElementById(hintId)!;
+    expect(hintEl).toHaveTextContent("Approved formats: PDF, PNG.");
+    // No ancestor of the hint text may apply opacity dimming (which drops text-muted below 4.5:1 AA).
+    for (let el: HTMLElement | null = hintEl; el && el !== document.body; el = el.parentElement) {
+      expect(el.className).not.toMatch(/\bopacity-(?:[0-9]|[1-9][0-9])\b/);
+    }
+    expect(container.firstElementChild?.className).toContain("bg-surface-soft");
+    expect(button.className).toContain("disabled:opacity-60");
+    await expectNoAxeViolations(container);
   });
 });
