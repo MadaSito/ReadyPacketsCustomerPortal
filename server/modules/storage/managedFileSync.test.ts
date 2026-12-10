@@ -40,6 +40,7 @@ import {
   COPY_ERROR_UNSEALED_REASON,
   COPY_ERROR_UNSEALED_STAFF_ONLY_REASON,
   COPY_ERROR_VISIBILITY_CHANGED_REASON,
+  CUSTOMER_ID_NOT_FOLDER_SAFE_REASON,
   DESTINATION_CHANGED_ACTIONABLE_REASON,
   DESTINATION_DISABLED_REASON,
   FOLDERS_ONLY_REASON,
@@ -1121,6 +1122,35 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     await testDb.db.transaction((tx) => storage.stageOrderFile(scopedPdf, tx, { orderPublicId: orderId }));
     expect(await h.jobs.runAll("storage.copy_order_file")).toEqual([{ outcome: "completed", safeCounts: { files: 1, digestVerified: 1 } }]);
     expect(graph.findByPath(graph.libraryDrive, [...orderRoot, "intake", "Docs", `IntakePacket - ${scopedPdf}.pdf`])).toMatchObject({ folder: false });
+  });
+
+  it("refuses a reserved customer ID on Route A without building any path and shows a staff-visible reason (R26)", async () => {
+    wireWorkflow({
+      states: [{ key: "payment_received", label: "Payment Received", customerLabel: "Payment Received", kind: "initial" }],
+      stages: [{ key: "intake", staffLabel: "Intake", statusKeys: ["payment_received"], folders: DEFAULT_STAGE_FOLDERS, fileSync: { ...DEFAULT_STAGE_FILE_SYNC } }],
+    });
+    Object.assign(h.services.identity, {
+      getUser: async () => ({ id: 42, publicId: customerId, status: "active", name: "Zeus Greene", customerRef: "CON" }),
+    });
+    plan = { key: "intake", folders: DEFAULT_STAGE_FOLDERS, fileSync: { originals: null, conversionStaging: null, intakeDelivery: null } };
+    const conn = await createEnabled("Route A reserved ID");
+    await storage.assignments.set(admin, { purpose: "order_files", connectionPublicIds: [conn.publicId] });
+    const pdf = await addSourceFile({ stageKey: "intake", statusKey: "payment_received", customerReference: "CON" });
+    Object.assign(h.services.files, {
+      listOrderFilesForSync: async () => [pdf].map((id) => {
+        const f = files.get(id)!;
+        return { filePublicId: id, displayName: f.displayName, contentType: f.contentType, statusKey: f.statusKey, slotKey: f.slotKey,
+          stageKey: f.stageKey, conversionState: f.conversionState, sourceAvailable: true, createdAt: f.createdAt };
+      }),
+    });
+    await testDb.db.transaction((tx) => storage.stageOrderFile(pdf, tx, { orderPublicId: orderId }));
+    await h.jobs.runAll("storage.copy_order_file");
+    // Nothing is written anywhere: no "CON" folder, no sanitised "_CON" folder and no partial path.
+    expect([...graph.libraryDrive.items.values()].filter((i) => !i.folder)).toHaveLength(0);
+    expect([...graph.libraryDrive.items.values()].some((i) => /CON/u.test(i.name))).toBe(false);
+    const view = await caller(admin).copies.liveFiles({ orderPublicId: orderId });
+    expect(view.items).toHaveLength(1);
+    expect(view.items[0]).toMatchObject({ route: "order_files", reason: CUSTOMER_ID_NOT_FOLDER_SAFE_REASON });
   });
 
   it("routes unscoped files on Route B via statusKey and backfills previously skipped files via resync and automation (R2, R3b, R5)", async () => {

@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
-import { folderKindOf, orderStorageLayout, phaseOf, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, type OrderStorageLayoutKind, type OrderStorageRoot } from "../../../shared/orderFolderPlan.js";
+import { folderKindOf, isRawFolderSegment, orderStorageLayout, phaseOf, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, type OrderStorageLayoutKind, type OrderStorageRoot } from "../../../shared/orderFolderPlan.js";
 import type { ManagedFileSyncRole, StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
@@ -1029,6 +1029,8 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         allowedRoles: readonly PhaseRole[];
         targetPathValid: boolean;
         routeATargetPathValid: boolean;
+        /** R26: the pinned customer ID is not usable as a folder name as it is; no path is built. */
+        customerIdNotFolderSafe?: boolean;
         activeTargets: TargetSummary[];
         waitingConversionTargets: ConversionTarget[];
         failedConversionTargets: ConversionTarget[];
@@ -1152,6 +1154,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         const managedOwnsPhase = !!stagePlan && PHASE_ROLES.some((role) => validTarget(stagePlan.fileSync[role]) !== null);
         if (!stagePlan || !managedOwnsPhase) {
           let routeATargetPathValid = false;
+          let customerIdNotFolderSafe = false;
           if (attrs && attrs.customerReference && attrs.orderReference) {
             const kind = folderKindOf(file.contentType);
             const routing = await services.orders.getOrderFileFolderRouting?.({
@@ -1182,6 +1185,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             const basename = safeOrderFileFolderValue(attrs.displayName.replace(/\.[^.]*$/u, ""), 108);
             const name = `${basename} - ${file.filePublicId}.${ext}`;
             routeATargetPathValid = !!root && !!resolvedPath && isResolvedOrderFileFolder(resolvedPath) && isResolvedOrderFileFolder([name]);
+            customerIdNotFolderSafe = !routeATargetPathValid && !isRawFolderSegment(attrs.customerReference);
           }
           result.set(file.filePublicId, {
             phaseLabel: phaseLabel ?? null,
@@ -1193,6 +1197,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             allowedRoles: [],
             targetPathValid: false,
             routeATargetPathValid,
+            customerIdNotFolderSafe,
             activeTargets: [],
             waitingConversionTargets: [],
             failedConversionTargets: [],
@@ -1207,6 +1212,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             })
           : ([] as const);
         let targetPathValid = false;
+        let customerIdNotFolderSafe = false;
         if (attrs && attrs.ownerUserId && attrs.customerReference && attrs.orderReference) {
           const frozen = await getRoot({
             orderPublicId,
@@ -1230,6 +1236,8 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             const stem = safeOrderFileFolderValue(attrs.displayName.replace(/\.[^.]*$/u, ""), 75);
             const sampleName = `${stem} - originals - ${file.filePublicId}.${ext}`;
             targetPathValid = !!resolvedPath && isResolvedOrderFileFolder(resolvedPath) && isResolvedOrderFileFolder([sampleName]);
+          } else {
+            customerIdNotFolderSafe = !isRawFolderSegment(attrs.customerReference);
           }
         }
         const activeTargets: TargetSummary[] = allowedRoles.flatMap((role) => {
@@ -1275,6 +1283,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
           allowedRoles,
           targetPathValid,
           routeATargetPathValid: false,
+          customerIdNotFolderSafe,
           activeTargets,
           waitingConversionTargets,
           failedConversionTargets,

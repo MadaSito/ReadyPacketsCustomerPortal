@@ -32,6 +32,8 @@ import { storageAssignments, storageConnections, storageCopyAttempts as attempt,
 import { storagePublicId } from "./validation.js";
 
 export const FOLDERS_ONLY_REASON = "Not copied: this storage connection only creates folders, and no place to copy files has been set.";
+/** Increment 18 (R26): staff-visible; the customer ID is never changed to fit, and no other folder is used. */
+export const CUSTOMER_ID_NOT_FOLDER_SAFE_REASON = "Not copied: this customer's ID can't be used as a folder name in Microsoft 365 (for example CON or NUL). Give the customer a different customer ID, then select Copy now.";
 export const NO_DESTINATION_REASON = "Not copied: no storage location is set for this file.";
 export const WAITING_CONVERSION_REASON = "Waiting for audio conversion";
 export const READY_TO_COPY_REASON = "Not copied yet. Select Copy now to send this file to its storage location.";
@@ -133,6 +135,7 @@ export interface OrderCopiesHooks {
     allowedRoles: readonly OrderLiveFileRole[];
     targetPathValid: boolean;
     routeATargetPathValid?: boolean;
+    customerIdNotFolderSafe?: boolean;
     activeTargets: readonly {
       role: OrderLiveFileRole;
       connectionPublicId: string;
@@ -397,6 +400,8 @@ export function createOrderCopies(
     targetAssigned: boolean;
     connectionReady: boolean;
     targetPathValid: boolean;
+    /** R26: the customer ID cannot be a folder name as it is (e.g. a reserved Windows name), so no path is built. */
+    customerIdNotFolderSafe?: boolean;
     existingTargetMeta: CopyTargetMeta;
     priorAutomationOrigin: boolean;
     hasRunningOrQueuedJob: boolean;
@@ -480,6 +485,9 @@ export function createOrderCopies(
     }
     if (params.visibility === "staff_only" && params.managedOwnsPhase && params.role !== "originals") {
       return "Staff-only files are only copied to the Originals location for this phase.";
+    }
+    if (!params.targetPathValid && params.customerIdNotFolderSafe) {
+      return CUSTOMER_ID_NOT_FOLDER_SAFE_REASON;
     }
     if (!params.targetPathValid) {
       return "The folder or file name isn't valid for this storage. Check the order's folder template or upload the file with a shorter name.";
@@ -732,6 +740,7 @@ export function createOrderCopies(
               allowedRoles: readonly OrderLiveFileRole[];
               targetPathValid: boolean;
               routeATargetPathValid?: boolean;
+              customerIdNotFolderSafe?: boolean;
               activeTargets: readonly {
                 role: OrderLiveFileRole;
                 connectionPublicId: string;
@@ -915,6 +924,7 @@ export function createOrderCopies(
                   targetAssigned: activeTarget !== undefined,
                   connectionReady: activeTarget?.ready === true,
                   targetPathValid: inspected.targetPathValid,
+                customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                   existingTargetMeta,
                   priorAutomationOrigin,
                   hasRunningOrQueuedJob,
@@ -978,6 +988,7 @@ export function createOrderCopies(
                   targetAssigned: true,
                   connectionReady: target.ready,
                   targetPathValid: inspected.targetPathValid,
+                customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                   existingTargetMeta: { status: "absent" },
                   priorAutomationOrigin: false,
                   hasRunningOrQueuedJob: false,
@@ -1042,8 +1053,8 @@ export function createOrderCopies(
                 route: "unassigned",
                 role: null,
                 state: "not_copied",
-                reasonCode: null,
-                reason: NO_DESTINATION_REASON,
+                reasonCode: inspected.customerIdNotFolderSafe ? "STORAGE_CUSTOMER_ID_NOT_FOLDER_SAFE" : null,
+                reason: inspected.customerIdNotFolderSafe ? CUSTOMER_ID_NOT_FOLDER_SAFE_REASON : NO_DESTINATION_REASON,
                 updatedAt: file.createdAt,
                 attemptPublicId: null,
                 canRetry: false,
@@ -1180,6 +1191,7 @@ export function createOrderCopies(
                     targetAssigned: true,
                     connectionReady: connReady,
                     targetPathValid: routeAPathValid,
+                    customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                     existingTargetMeta,
                     priorAutomationOrigin,
                     hasRunningOrQueuedJob,
@@ -1249,6 +1261,7 @@ export function createOrderCopies(
                     targetAssigned: true,
                     connectionReady: connReady,
                     targetPathValid: routeAPathValid,
+                    customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                     existingTargetMeta,
                     priorAutomationOrigin,
                     hasRunningOrQueuedJob,
