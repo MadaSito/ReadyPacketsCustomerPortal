@@ -258,9 +258,9 @@ export function createTrashCopies(deps: ModuleDeps, adapterFor: (row: Connection
       result.receipts = receipts.length;
       await db.transaction(async (tx) => {
         await run.assertCurrentInTx(tx);
-        if (!result.receipts) await tx.delete(storageManagedOrderRoots).where(eq(storageManagedOrderRoots.orderPublicId, orderPublicId));
-        // Increment 18 (R31): the earlier root never outlives the purge, even when receipt copies keep the root row.
-        else await tx.update(storageManagedOrderRoots).set({ previousRootEnc: null }).where(eq(storageManagedOrderRoots.orderPublicId, orderPublicId));
+        // Increment 18 (R31): the frozen root (a legacy root holds the customer's name) and the earlier root never
+        // outlive the purge. Retained receipt copies carry their own encrypted target and do not need the root row.
+        await tx.delete(storageManagedOrderRoots).where(eq(storageManagedOrderRoots.orderPublicId, orderPublicId));
         // Retain evidence (outcome, provider, reason, job and correlation) without keeping working path text.
         await tx.update(attempts).set({ targetPathEnc: null, phaseLabelEnc: null })
           .where(and(eq(attempts.kind, "order_file"),

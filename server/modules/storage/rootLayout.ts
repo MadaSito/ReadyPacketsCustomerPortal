@@ -29,6 +29,7 @@ export const ROOT_LAYOUT_SWITCH_JOB = "storage.switch_root_layout";
 export const ROOT_LAYOUT_SWITCH_EVENT = "storage.file_sync.root_layout_switched";
 const BATCH = 100;
 const PAGE_MAX = 50;
+const PURGE_BATCH = 500;
 
 export const rootLayoutSwitchInput = z.strictObject({
   confirm: z.literal(true),
@@ -126,21 +127,43 @@ export function createRootLayoutSwitch(deps: ModuleDeps, liveRoot: LiveRoot) {
 
   let attached = false;
   return {
-    /** R31: customer erasure (purge) wipes the earlier roots of that customer's orders. Counts only. */
+    /** R31: customer erasure (purge) deletes every root bound to that customer, with its earlier root. Counts only. */
     init() {
       if (attached) return;
       attached = true;
       services.trash.register({
         module: "storage-managed-roots",
         async purge(entity, run) {
-          if (entity.kind !== "customer") return { deleted: {} };
-          return transaction(async (tx) => {
-            await run.assertCurrentInTx(tx);
-            const owned = tx.select({ publicId: orders.publicId }).from(orders).where(eq(orders.ownerUserId, entity.id));
-            const [result] = await tx.update(roots).set({ previousRootEnc: null })
-              .where(and(isNotNull(roots.previousRootEnc), inArray(roots.orderPublicId, owned)));
-            return { deleted: { storageEarlierRoots: result.affectedRows } };
-          });
+          if (entity.kind !== "customer") return { deleted: {} as Record<string, number> };
+          // Every root bound to this customer goes: the customer's own orders (each also purged by order purge) and
+          // orders reassigned to someone else whose frozen root still names this customer. A legacy root holds the
+          // display name, so it must not outlive the erasure. The owner binding lives inside rootEnc, so rows are
+          // read in id batches; an undecodable row is left alone (it never decodes to a path either).
+          let deleted = 0;
+          let afterId = 0;
+          for (;;) {
+            const step = await transaction(async (tx) => {
+              await run.assertCurrentInTx(tx);
+              const batch = await tx.select({ id: roots.id, orderPublicId: roots.orderPublicId, rootEnc: roots.rootEnc,
+                ownerUserId: orders.ownerUserId }).from(roots).leftJoin(orders, eq(orders.publicId, roots.orderPublicId))
+                .where(gt(roots.id, afterId)).orderBy(asc(roots.id)).limit(PURGE_BATCH); // No read lock: keeps order -> root lock order.
+              const doomed: number[] = [];
+              for (const row of batch) {
+                let frozenOwner: number | null = null;
+                try {
+                  const json = JSON.parse(crypto.decrypt(row.rootEnc, managedRootAad(row.orderPublicId))) as { ownerUserId?: unknown };
+                  frozenOwner = typeof json.ownerUserId === "number" ? json.ownerUserId : null;
+                } catch { frozenOwner = null; }
+                if (frozenOwner === entity.id || row.ownerUserId === entity.id) doomed.push(row.id);
+              }
+              if (doomed.length) await tx.delete(roots).where(inArray(roots.id, doomed));
+              return { count: doomed.length, last: batch.at(-1)?.id, full: batch.length === PURGE_BATCH };
+            });
+            deleted += step.count;
+            if (!step.full || step.last === undefined) break;
+            afterId = step.last;
+          }
+          return { deleted: { storageManagedOrderRoots: deleted } };
         },
       });
     },
@@ -161,7 +184,7 @@ export function createRootLayoutSwitch(deps: ModuleDeps, liveRoot: LiveRoot) {
         const { jobId } = await jobs.enqueue(ROOT_LAYOUT_SWITCH_JOB,
           { actorUserId: principal.userId, runKey, afterId: 0, switched: 0, skipped: 0 },
           { idempotencyKey: `root-layout-switch:${runKey}`, maxAttempts: 3, correlationId }, tx);
-        await record(tx, principal.userId, correlationId, "attempted", { legacyRoots });
+        await record(tx, principal.userId, correlationId, "attempted", { legacy_roots: legacyRoots });
         return { queued: true as const, jobId, legacyRoots };
       });
     },

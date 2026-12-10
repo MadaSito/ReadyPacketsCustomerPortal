@@ -19,7 +19,9 @@ import { createStorageModule, type StorageModule } from "./index.js";
 import { decodeFrozenRoot, managedRootAad } from "./managedFileSync.js";
 import { ROOT_LAYOUT_SWITCH_EVENT, ROOT_LAYOUT_SWITCH_JOB } from "./rootLayout.js";
 import { storageRouter } from "./router.js";
-import { storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots as roots } from "./schema.js";
+import { storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots as roots } from "./schema.js";
+import { createTrashCopies } from "./trashCopies.js";
+import { jobRuns } from "../jobs/schema.js";
 
 let testDb: TestDb;
 let h: TestHarness;
@@ -27,7 +29,7 @@ let storage: StorageModule;
 let admin: SessionPrincipal;
 let customerRef: string | null;
 let ownerStatus: string;
-const tables = { roots, storageFileCopies, storageManagedFileCopies, orderFiles, orders, users };
+const tables = { roots, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, orderFiles, orders, users, jobRuns };
 const orderRows = new Map<string, { publicId: string; reference: string; ownerUserId: number }>();
 
 beforeAll(async () => { testDb = await createTestDb({ schema: tables }); });
@@ -56,6 +58,8 @@ beforeEach(async () => {
   storage.init?.();
   await testDb.db.insert(users).values({ id: 42, publicId: "01SYNTHETICOWNER0000000000", emailEnc: "synthetic",
     emailIndex: "b".repeat(64), nameEnc: "synthetic", role: "customer" });
+  await testDb.db.insert(users).values({ id: 43, publicId: "01SYNTHETICOTHER0000000000", emailEnc: "synthetic",
+    emailIndex: "d".repeat(64), nameEnc: "synthetic", role: "customer" });
 });
 
 function caller(session: SessionPrincipal | null) {
@@ -124,7 +128,7 @@ describe("Increment 18: customer-ID folders for existing orders", () => {
     expect(page2.nextCursor).toBeNull();
     const events = h.audit.events.filter((event) => event.eventName === ROOT_LAYOUT_SWITCH_EVENT);
     expect(events.map((event) => [event.outcome, event.safeCounts])).toEqual([
-      ["attempted", { legacyRoots: 2 }], ["attempted", { legacyRoots: 2 }], ["completed", { switched: 2, skipped: 0 }]]);
+      ["attempted", { legacy_roots: 2 }], ["attempted", { legacy_roots: 2 }], ["completed", { switched: 2, skipped: 0 }]]);
     const exported = JSON.stringify([...h.audit.events, ...h.jobs.enqueued]);
     expect(exported).not.toContain("Synthetic Customer");
     expect(exported).not.toContain("SYN-1001");
@@ -154,17 +158,34 @@ describe("Increment 18: customer-ID folders for existing orders", () => {
     expect(completed.every((event) => JSON.stringify(event.safeCounts) === JSON.stringify({ switched: 0, skipped: 1 }))).toBe(true);
   });
 
-  it("wipes earlier roots on customer purge", async () => {
-    const id = await seedLegacy("ORDER-501");
+  it("deletes every root bound to a purged customer, including reassigned orders and earlier roots, and nobody else's", async () => {
+    const own = await seedLegacy("ORDER-501");
+    const reassigned = await seedLegacy("ORDER-502");
+    const other = await seedLegacy("ORDER-503", 43);
     await caller(admin).fileSync.switchRootLayout({ confirm: true, idempotencyKey: "p".repeat(20) });
     await h.jobs.runAll(ROOT_LAYOUT_SWITCH_JOB);
-    expect((await rootOf(id)).row.previousRootEnc).not.toBeNull();
+    expect((await rootOf(own)).row.previousRootEnc).not.toBeNull();
+    // Reassigned to customer 43 after its root was frozen (the frozen root still names customer 42).
+    await testDb.db.update(orders).set({ ownerUserId: 43 }).where(eq(orders.publicId, reassigned));
     const participant = (h.services.trash as unknown as { participants(): Array<{ module: string; purge: Function }> })
       .participants().find((p) => p.module === "storage-managed-roots");
     expect(participant).toBeDefined();
     const result = await participant!.purge({ kind: "customer", id: 42 }, unfencedPurgeRunForTests(ulid()));
-    expect(result).toEqual({ deleted: { storageEarlierRoots: 1 } });
-    expect((await rootOf(id)).row.previousRootEnc).toBeNull();
+    expect(result).toEqual({ deleted: { storageManagedOrderRoots: 2 } });
+    const left = await testDb.db.select({ orderPublicId: roots.orderPublicId }).from(roots);
+    expect(left.map((row) => row.orderPublicId)).toEqual([other]);
+    expect(await participant!.purge({ kind: "customer", id: 42 }, unfencedPurgeRunForTests(ulid()))).toEqual({ deleted: { storageManagedOrderRoots: 0 } });
+    expect(await participant!.purge({ kind: "order", id: 1 }, unfencedPurgeRunForTests(ulid()))).toEqual({ deleted: {} });
+  });
+
+  it("deletes the name-bearing legacy root on order purge even when receipt copies are retained", async () => {
+    const id = await seedLegacy("ORDER-601");
+    await testDb.db.insert(storageManagedFileCopies).values({ orderPublicId: id, sourcePublicId: ulid(), connectionPublicId: ulid(),
+      destinationVersion: 1, role: "receipt", state: "copied", targetEnc: "synthetic" });
+    const copies = createTrashCopies(h.deps, () => ({ remove: async () => {} }) as never);
+    await expect(copies.purgeOrderCopies(1, id, unfencedPurgeRunForTests(ulid()))).resolves.toMatchObject({ receipts: 1 });
+    expect(await testDb.db.select().from(roots).where(eq(roots.orderPublicId, id))).toEqual([]);
+    expect(await testDb.db.select().from(storageManagedFileCopies)).toMatchObject([{ role: "receipt" }]);
   });
 
   it("reports whether a cloud copy may remain for the original or its derived audio (R29)", async () => {
