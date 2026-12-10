@@ -24,7 +24,7 @@ import { exampleDocx, examplePdf, exampleWav } from "./fixtures.test-support.js"
 import { registerFilesHttpRoutes } from "./http.js";
 import { createFilesModule } from "./index.js";
 import { filesRouter } from "./router.js";
-import { fileAccessLog, fileDownloadTickets, orderFiles } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, orderFileCustomerRemovals, orderFiles } from "./schema.js";
 import { createObjectStorage } from "./storage.js";
 
 let db: TestDb;
@@ -34,7 +34,7 @@ let customer: SessionPrincipal;
 let staff: SessionPrincipal;
 
 beforeAll(async () => {
-  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets, auditEvents } });
+  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets, orderFileCustomerRemovals, auditEvents } });
   root = await mkdtemp(join(tmpdir(), "rp-order-file-list-"));
   h = createTestDeps({ db: db.db, config: { storageDir: root } });
   h.deps.storage = createObjectStorage(h.deps);

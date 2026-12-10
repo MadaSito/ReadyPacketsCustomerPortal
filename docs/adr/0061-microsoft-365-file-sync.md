@@ -10,7 +10,7 @@ The owner asked for Microsoft 365 / SharePoint sync "so order files can be prope
 - **Per phase in the editor:**
   - a document folder and an audio folder (defaults `{phase_key}/Docs` and `{phase_key}/Audio`);
   - three targets: originals, conversion staging and intake delivery. Each is an approved destination or "Do not transfer".
-- **Layout.** The managed layout is `CustomerName-CustomerID/OrderNumber/<phase folder>`. The root segments are frozen at first export.
+- **Layout.** The managed layout is `CustomerName-CustomerID/OrderNumber/<phase folder>`. The root segments are frozen at first export. Superseded for new orders by the increment 18 amendment below.
 - **Tokens.** New tokens `{phase_key}`, `{order_number}` and `{customer_folder}`. Old workflows keep their tokens.
 - **Sources:**
   - scanned originals, from customers and staff;
@@ -47,3 +47,16 @@ Package L, as reported by the owner. Managed file sync against mocked Graph and 
 ## Consequences
 - SharePoint mirrors the portal's phase structure. Changes made in SharePoint are not reflected back.
 - The `Sites.Selected` permission must be granted to the specific site before the destination test passes.
+
+## Amendment: increment 18 (customer-ID folders)
+
+Status: accepted. Contract: `docs/engineering/INCREMENT_18_CONTRACT.md`, sections G and I (R17 to R23, R26, R31).
+
+- **One tree.** `orderStorageLayout` in `shared/orderFolderPlan.ts` gives both copy routes, retries and provisioning the same root: the order anchor of the workflow's storage folder, by default `customers/<customer ID>/orders/<order reference>`. The anchor may use only `{customer_ref}`, `{order_ref}` and fixed text; otherwise the default is used. The customer segment is the increment 16 customer ID recorded on the order. No segment contains a display name.
+- **Layout column.** Migration 0016 adds `storage_managed_order_roots.layout` (`legacy_name` | `customer_id`, NOT NULL DEFAULT `legacy_name`, no backfill). The layout is also stored inside the encrypted root; a mismatch is refused. Existing roots stay `legacy_name`, so an order in progress is not split.
+- **Switch.** An administrator action re-freezes legacy roots to `customer_id` in batches of 100 under row locks, keeping the owner binding. It records the earlier root, encrypted like the root, for an admin-only paged list. Copy jobs re-read the root and layout under that lock. Nothing in Microsoft 365 is moved, renamed or deleted. Audit `storage.file_sync.root_layout_switched` records counts only.
+- **Reserved customer IDs (R26).** The customer folder segment must equal the raw customer ID. If sanitising would change it (for example `CON` or `NUL`), no path is built and the copy is refused with a staff-visible reason. New or changed IDs that are reserved names, or that look like a 26-character internal identifier, are refused.
+- **Phase folders (R19).** The plan creates a phase's folders only in the tree that will receive that phase's files. A changed plan is applied on the order's next event and only creates missing folders. There is no mass re-provisioning at upgrade.
+- **Erasure.** Order purge and customer purge delete the order roots, including the earlier-root column.
+- **Personal data.** The unused customer folder label helper was deleted. By earlier design (increments 08 and 16), customer IDs and order references themselves contain a few letters of the customer's name. Customer-ID folders therefore still carry those letters, but never the display name.
+- **Verification.** Tested with the local fake Microsoft Graph only. Not verified against a real Microsoft 365 tenant.

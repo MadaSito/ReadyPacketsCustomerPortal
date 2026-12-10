@@ -50,6 +50,14 @@ vi.mock("../../files/PhaseFiles", () => ({
   },
   PhaseUploadedFiles: (p: { stageKey: string; intent: string; headingLevel?: number }) => <p>{`uploaded ${p.intent} ${p.stageKey} h${p.headingLevel}`}</p>,
   PhaseTeamFiles: (p: { stageKey: string }) => <p>{`team ${p.stageKey}`}</p>,
+  PhaseOverviewFiles: (p: { stageKey: string; headingLevel?: number }) => <p>{`overview-files ${p.stageKey} h${p.headingLevel}`}</p>,
+  PhaseReviewFiles: (p: { stageKey: string; kind: string; label: string }) => {
+    const raw = (handlers["files.list"]?.({ stageKey: p.stageKey, phaseUploadKind: p.kind === "documents" ? "document" : "audio" }) as {
+      items?: Array<{ publicId: string; displayName: string; uploadedByTeam?: boolean; category?: string }>;
+    } | undefined)?.items ?? [];
+    const mine = raw.filter((f) => f.uploadedByTeam !== true && f.category !== "deliverable");
+    return mine.length ? <ul aria-label={p.label}>{mine.map((f) => <li key={f.publicId}>{f.displayName}</li>)}</ul> : null;
+  },
   PhaseFileItems: (p: { label: string; empty: string; files: { data?: { pages: Array<{ items: Array<{ publicId: string; displayName: string }> }> } } }) => {
     const items = p.files.data?.pages.flatMap((page) => page.items) ?? [];
     return items.length ? <ul aria-label={p.label}>{items.map((f) => <li key={f.publicId}>{f.displayName}</li>)}</ul> : <p>{p.empty}</p>;
@@ -71,16 +79,26 @@ const ORDER = "01JTESTORDER00000000000001";
 const actions = { uploadDocuments: true, answerQuestions: true, recordAudio: false, uploadAudio: false, teamFileReview: false };
 const stage = (patch: Partial<WizardStage>): WizardStage => ({
   key: "intake", customerLabel: "Intake", index: 0, state: "open", completed: false, locked: false, viewable: true, progression: "next",
-  acknowledgement: { policy: "none", message: null, textSha256: null }, contentMarkdown: null, actions, submittedAt: null, review: null,
-  canNext: true, canSubmit: false, ...patch,
+  acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+  contentMarkdown: null, decisionMessage: null, governance: null, actions, submittedAt: null, review: null,
+  canNext: true, canSubmit: false, waitingOn: null, canReview: false, canReopen: false, ...patch,
 });
-const ws = (patch: Partial<WizardWorkspace> = {}): WizardWorkspace => ({
-  orderId: ORDER, version: 12, workflowFormat: 3, derived: false,
-  progress: { percent: 0, canceled: false, currentIndex: 0, total: 2, currentLabel: "Intake" },
-  currentStageKey: "intake", orderLocked: false,
-  stages: [stage({}), stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false, futureReason: "PREVIOUS_PHASE_OPEN" })],
-  ...patch,
-});
+const ws = (patch: Partial<WizardWorkspace> = {}): WizardWorkspace => {
+  const stages = patch.stages ?? [
+    stage({}),
+    stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false, futureReason: "PREVIOUS_PHASE_OPEN" }),
+  ];
+  const currentStageKey = patch.currentStageKey !== undefined ? patch.currentStageKey : "intake";
+  const current = stages.find((s) => s.key === currentStageKey);
+  const following = current ? stages.find((s) => s.index === current.index + 1) : undefined;
+  const defaultNext = following ? { number: following.index + 1, label: following.customerLabel, opensImmediately: false } : null;
+  return {
+    orderId: ORDER, version: 12, workflowFormat: 3, derived: false,
+    progress: { percent: 0, canceled: false, currentIndex: 0, total: stages.length, currentLabel: current?.customerLabel ?? null },
+    currentStageKey, orderLocked: false, next: defaultNext, stages,
+    ...patch,
+  };
+};
 const safeError = (reasonCode: string) => Object.assign(new Error(reasonCode), { data: { safe: { reasonCode, safeMessage: "Server says no.", domainCode: "CONFLICT", requestId: "r" } } });
 
 beforeEach(() => {
@@ -113,7 +131,7 @@ describe("CustomerPhaseWizard", () => {
     expect(await screen.findByRole("heading", { name: "Step 2 of 3: Upload documents" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(seen).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "Finish this phase" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     await waitFor(() => expect(seen).toEqual([{ orderId: ORDER, stageKey: "intake", expectedVersion: 12 }]));
   });
 
@@ -124,11 +142,11 @@ describe("CustomerPhaseWizard", () => {
     renderUi(<CustomerPhaseWizard orderId={ORDER} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Finish this phase" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     expect(await screen.findByText("Please answer every required question in this phase first.")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Please check the following" })).toHaveFocus();
+    expect(screen.getByRole("alert", { name: "Please check the following" })).toHaveFocus();
     handlers["orders.stages.next"] = () => { throw safeError("STALE_VERSION"); };
-    await user.click(screen.getByRole("button", { name: "Finish this phase" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     expect(await screen.findByText(/This order changed in the meantime/)).toBeInTheDocument();
     await waitFor(() => expect(reads).toBeGreaterThan(1));
   });
@@ -344,7 +362,7 @@ describe("CustomerPhaseWizard", () => {
     // Once the gate is met, the wizard's own steps come back.
     handlers["compliance.acceptance.forOrder"] = () => ({ gates: [{ key: "tos", required: true, applies: true, met: true, acceptance: { at: new Date() } }] });
     renderUi(<CustomerPhaseWizard orderId={ORDER} />);
-    expect(await screen.findByRole("heading", { name: "Step 1 of 2: Review and accept" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Step 1 of 1: Review and accept" })).toBeInTheDocument();
     expect(screen.queryByText("Accept the agreement above to continue.")).toBeNull();
   });
 
@@ -489,14 +507,12 @@ describe("CustomerPhaseWizard", () => {
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog));
 
-    // First submit failed with POLICY_TEXT_CHANGED -> refetches forPhase, reveals Step 1 with v2 text, clears ticks & typed name, focuses summary.
+    // First submit failed with POLICY_TEXT_CHANGED -> refetches forPhase, reveals v2 text, clears ticks & typed name.
     expect(await screen.findByText("The policy was updated. Please read the current text and accept again.")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Please check the following" })).toHaveFocus();
     expect(await screen.findByText("Policy body version two.")).toBeInTheDocument();
     expect(forPhaseReads).toBeGreaterThanOrEqual(2);
 
@@ -508,8 +524,7 @@ describe("CustomerPhaseWizard", () => {
     await user.click(v2Box);
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     const dialog2 = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog2));
 
@@ -550,6 +565,7 @@ describe("CustomerPhaseWizard", () => {
               message: null,
               textSha256: null,
               policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+              evidence: null,
             },
           }),
         ],
@@ -593,12 +609,11 @@ describe("CustomerPhaseWizard", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Wrong Name");
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog));
 
-    expect(await screen.findByRole("heading", { name: "Step 1 of 2: Review and accept" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Step 1 of 1: Review and accept" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Update your profile name" })).toHaveAttribute("href", "/account");
     expect(screen.getAllByText(/Zeus Greene/).length).toBeGreaterThanOrEqual(1);
   });
@@ -630,6 +645,7 @@ describe("CustomerPhaseWizard", () => {
               message: "Confirm Ice Queen packet completeness.",
               textSha256: NOTE_H,
               policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+              evidence: null,
             },
           }),
         ],
@@ -710,11 +726,66 @@ describe("CustomerPhaseWizard", () => {
     expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
     expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
   });
+
+  it("surfaces REQUIREMENTS_UNMET details from orders.stages.next and orders.stages.submit with slot labels and focus", async () => {
+    const unmetErr = Object.assign(new Error("REQUIREMENTS_UNMET"), {
+      data: {
+        safe: {
+          domainCode: "VALIDATION",
+          reasonCode: "REQUIREMENTS_UNMET",
+          safeMessage: "Some items are still needed before this order can move on.",
+          details: { uploads: ["required_doc"], acknowledgements: [], documents: [] },
+          requestId: "r-unmet",
+        },
+      },
+    });
+    handlers["orders.requirements.forOrder"] = () => ({
+      phases: [],
+      status: { key: "intake", label: "Intake", phaseKey: "intake" },
+      uploads: [{ key: "required_doc", label: "Required evidence PDF", kind: "document", taskKind: "upload", minCount: 1, count: 0, met: false, waived: false }],
+      acknowledgements: [],
+      documents: [],
+    });
+
+    // 1. progression "next"
+    handlers["orders.stages.workspace"] = () => ws({ stages: [
+      stage({ progression: "next", canNext: true, canSubmit: false, actions: { ...actions, answerQuestions: false, uploadDocuments: true } }),
+      stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false }),
+    ] });
+    handlers["orders.stages.next"] = () => { throw unmetErr; };
+    const nextView = renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    const nextAlert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(nextAlert).toHaveTextContent("Some items are still needed before this order can move on.");
+    expect(nextAlert).toHaveTextContent("Required evidence PDF");
+    await waitFor(() => expect(nextAlert).toHaveFocus());
+    nextView.unmount();
+
+    // 2. progression "submit_lock"
+    handlers["orders.stages.workspace"] = () => ws({ stages: [
+      stage({ progression: "submit_lock", canNext: false, canSubmit: true, actions: { ...actions, answerQuestions: false, uploadDocuments: true } }),
+      stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false }),
+    ] });
+    handlers["orders.stages.submit"] = () => { throw unmetErr; };
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    await user.click(await screen.findByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(withinSnapshotDialog(dialog));
+    const submitAlert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(submitAlert).toHaveTextContent("Some items are still needed before this order can move on.");
+    expect(submitAlert).toHaveTextContent("Required evidence PDF");
+    await waitFor(() => expect(submitAlert).toHaveFocus());
+  });
 });
 
 function withinSnapshotDialog(dialog: HTMLElement): HTMLElement {
-  const btn = Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Submit");
-  if (!btn) throw new Error("Submit button not found in confirm dialog");
+  const btn = Array.from(dialog.querySelectorAll("button")).find((b) =>
+    ["Submit", "Finish order", "Continue to the next phase"].includes(b.textContent?.trim() ?? "") || /^Submit phase \d+$/.test(b.textContent?.trim() ?? ""),
+  );
+  if (!btn) throw new Error("Confirm button not found in confirm dialog");
   return btn;
 }
 

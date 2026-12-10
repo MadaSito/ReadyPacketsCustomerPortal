@@ -73,6 +73,11 @@ export interface OrderFolderPlanValues {
   /** Frozen managed order root (route B; also usable in format-3 phase folders on route A). */
   customer_folder: string;
   order_number: string;
+  /**
+   * Increment 18 (R18): the frozen managed root segments (route B). Absent ⇒ [customer_folder, order_number]
+   * (legacy_name roots). For customer_id roots this is the order anchor of the workflow's storage folder.
+   */
+  managed_root?: readonly string[];
   /** File values: only `phaseFolderFor` uses them (copy time). Absent ⇒ the plan stops before that segment. */
   slot?: string;
   yyyy?: string;
@@ -192,6 +197,9 @@ type Resolved = { segments: string[]; truncated: boolean } | null;
 function tokenValue(token: string, values: OrderFolderPlanValues, phase: OrderFolderPlanPhase | null): string | undefined {
   switch (token) {
     case "customer_ref":
+      // Increment 18 (R26): a customer ID that sanitising would change (CON, PRN, AUX, NUL, COM1, LPT1, ...) is never
+      // collapsed into a shared folder such as "unspecified": the path is not built and the copy is refused.
+      return isRawFolderSegment(values.customer_ref) ? values.customer_ref : undefined;
     case "order_ref":
     case "order_name":
       return safeOrderFileFolderValue(values[token]);
@@ -225,7 +233,8 @@ function expandSegments(parts: readonly string[], values: OrderFolderPlanValues,
         return match;
       }
       const value = tokenValue(token, values, phase);
-      if (value === undefined) missing = true;
+      if (value === undefined && token === "customer_ref") unknown = true; // R26: refuse, never a partial path
+      else if (value === undefined) missing = true;
       return value ?? "";
     });
     if (unknown) return null;
@@ -346,7 +355,7 @@ export function resolveRouteAFileCopyPath(
  * used by `resolveOrderFolderPlan(...).managed`, beneath the frozen `[customer, order]` root.
  */
 export function resolveRouteBFileCopyPath(
-  frozenRoot: { customer: string; order: string },
+  frozenRoot: { customer: string; order: string; segments?: readonly string[] },
   stage: { key: string; label?: string; folders: Record<OrderFolderKind, string> },
   kind: OrderFolderKind,
   values: OrderFolderPlanValues,
@@ -354,14 +363,88 @@ export function resolveRouteBFileCopyPath(
   const phase: OrderFolderPlanPhase = { key: stage.key, label: stage.label ?? stage.key, statusKeys: [], literal: false, folders: stage.folders, fileSync: [] };
   const folder = safely(() => phaseFolder(phase, kind, values)) ?? null;
   if (!folder || folder.truncated || folder.segments.length === 0 || !isResolvedOrderFileFolder(folder.segments)) return null;
-  const full = [frozenRoot.customer, frozenRoot.order, ...folder.segments];
+  const root = frozenRoot.segments?.length ? [...frozenRoot.segments] : [frozenRoot.customer, frozenRoot.order];
+  const full = [...root, ...folder.segments];
   return full.length <= ORDER_FOLDER_SEGMENTS_MAX && isResolvedOrderFileFolder(full) ? full : null;
 }
 
+/** Increment 18 (R17/R20): the layout of a frozen managed root. */
+export type OrderStorageLayoutKind = "legacy_name" | "customer_id";
+export interface OrderStorageRoot {
+  layout: OrderStorageLayoutKind;
+  /** `{customer_folder}`: the customer ID (customer_id) or the frozen legacy "Name-ID" segment (legacy_name). */
+  customer: string;
+  /** `{order_number}`: the order reference. */
+  order: string;
+  /** The managed root (route B) below the connection's root folder. */
+  segments: string[];
+}
+
+/**
+ * Increment 18 (R17/R18): THE layout of an order's storage paths. The customer segment is the increment 16
+ * order-pinned customer ID (`customerRef`, resolved by storage/orderCustomerRef.ts); no segment contains a
+ * personal name. The managed root is the order anchor of the workflow's storage folder (route A's order folder,
+ * default `customers/<customer ID>/orders/<order reference>`), so routes A and B share one tree; when the
+ * storage folder has no usable `{order_ref}` anchor it is `[customer ID, order reference]`. Null when no valid
+ * path can be built (e.g. an empty or erased customer ID): callers then build no path.
+ */
+export function orderStorageLayout(
+  source: Pick<OrderFolderPlanSource, "template">,
+  input: { customerRef: string; orderReference: string },
+): OrderStorageRoot | null {
+  const customer = input.customerRef;
+  // R26: the customer segment must equal the raw customer ID. Sanitising that would change it (reserved device
+  // names collapse to "unspecified", which would put different customers in one folder) builds NO path.
+  if (!customer || !isRawFolderSegment(customer) || !input.orderReference) return null;
+  // Order references are system generated; an unusual one is sanitised as before (route A does the same).
+  const order = safeOrderFileFolderValue(input.orderReference, 80);
+  const fallback = ["customers", customer, "orders", order];
+  // R31: the anchor may be built only from {customer_ref}, {order_ref} and literal text; any other anchor
+  // falls back to the default customers/<customer ID>/orders/<order reference>.
+  const base = orderFolderBaseOf(source.template);
+  let segments = fallback;
+  if (base.hasOrderRef && base.segments.length > 0 && base.segments.length <= ORDER_FOLDER_SEGMENTS_MAX - 2) {
+    const tokens = base.segments.flatMap((part) => [...part.matchAll(TOKEN_GLOBAL)].map((match) => match[1]!));
+    if (tokens.every((token) => token === "customer_ref" || token === "order_ref")) {
+      const anchor = base.segments.map((part) => part.replace(TOKEN_GLOBAL, (_m, token: string) => token === "customer_ref" ? customer : order));
+      if (isResolvedOrderFileFolder(anchor) && anchor.every((segment) => safeOrderFileFolderValue(segment, 255) === segment)) segments = anchor;
+    }
+  }
+  return { layout: "customer_id", customer, order, segments };
+}
+
+/** R26: true when the value is a usable folder segment exactly as given (sanitising would not change it). */
+export function isRawFolderSegment(value: string): boolean {
+  return safeOrderFileFolderValue(value, 80) === value && isResolvedOrderFileFolder([value]);
+}
+
+const TOKEN_GLOBAL = /\{([a-z_]+)\}/gu;
+
+/** The managed root of frozen values: `managed_root`, else the legacy [customer_folder, order_number]. */
+function managedRootOf(values: OrderFolderPlanValues): string[] {
+  return values.managed_root?.length ? [...values.managed_root]
+    : [safeOrderFileFolderValue(values.customer_folder, 80), safeOrderFileFolderValue(values.order_number, 80)];
+}
+
+/**
+ * Increment 18 (R19): phases whose files go to route B (managed file sync), using the same rule as the copy side
+ * (storage managedFileSync planStageIntents: a phase is owned when any role selects a Microsoft 365 connection in
+ * phase-files mode). Route A creates no phase or slot folders for these phases, because no file lands there.
+ */
+export function managedPhaseKeysOf(source: Pick<OrderFolderPlanSource, "format" | "phases">, isPhaseFilesTarget: (connectionPublicId: string) => boolean): Set<string> {
+  if (source.format !== 3) return new Set();
+  return new Set(source.phases.filter((phase) => phase.fileSync.some(isPhaseFilesTarget)).map((phase) => phase.key));
+}
+
 /** D1: resolves the whole plan. Never throws for one bad entry. */
-export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: OrderFolderPlanValues, folderTemplate?: readonly (readonly string[])[]): OrderFolderPlan {
+export function resolveOrderFolderPlan(
+  source: OrderFolderPlanSource, values: OrderFolderPlanValues, folderTemplate?: readonly (readonly string[])[],
+  options: { managedPhaseKeys?: ReadonlySet<string> } = {},
+): OrderFolderPlan {
+  const managedPhase = (phase: OrderFolderPlanPhase | null) => phase !== null && options.managedPhaseKeys?.has(phase.key) === true;
   // Plan values never include file values: those segments are not pre-created.
-  const base: OrderFolderPlanValues = { customer_ref: values.customer_ref, order_ref: values.order_ref, order_name: values.order_name, customer_folder: values.customer_folder, order_number: values.order_number };
+  const base: OrderFolderPlanValues = { customer_ref: values.customer_ref, order_ref: values.order_ref, order_name: values.order_name, customer_folder: values.customer_folder, order_number: values.order_number,
+    ...(values.managed_root ? { managed_root: values.managed_root } : {}) };
   type Bucket = { paths: string[][]; keys: Set<string>; skipped: number };
   const bucket = (): Bucket => ({ paths: [], keys: new Set(), skipped: 0 });
   const routeA: Bucket = bucket();
@@ -381,13 +464,16 @@ export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: Or
   const template = source.template;
   if (!template.includes("{phase}")) add(routeA, routeAPath(template, base, null, null), validFull);
   else
-    for (const phase of source.phases)
+    for (const phase of source.phases) {
+      if (managedPhase(phase)) continue; // R19: its files go to route B, never to this tree.
       for (const kind of ORDER_FOLDER_KINDS) {
         const folder = safely(() => phaseFolder(phase, kind, base));
         add(routeA, folder === undefined ? null : safely(() => routeAPath(template, base, phase, folder)) ?? null, validFull);
       }
+    }
   for (const slot of source.slots) {
     const phase = phaseOf(source, { statusKey: slot.statusKey });
+    if (managedPhase(phase)) continue;
     const slotValues = { ...base, slot: slot.slotKey };
     const folder = phase ? safely(() => phaseFolder(phase, slot.kind, slotValues)) : { segments: [safeOrderFileFolderValue("unphased")], truncated: false };
     const resolved = slot.template.includes("{phase}") && folder === undefined ? null : safely(() => routeAPath(slot.template, slotValues, phase, folder ?? null));
@@ -424,7 +510,7 @@ export function resolveOrderFolderPlan(source: OrderFolderPlanSource, values: Or
   const managed: OrderFolderPlan["managed"] = [];
   if (source.format === 3) {
     const byConnection = new Map<string, Bucket>();
-    const root = [safeOrderFileFolderValue(base.customer_folder, 80), safeOrderFileFolderValue(base.order_number, 80)];
+    const root = managedRootOf(base);
     for (const phase of source.phases) {
       if (phase.fileSync.length === 0) continue;
       for (const kind of ORDER_FOLDER_KINDS) {
@@ -492,6 +578,11 @@ export interface WorkflowFolderSummary {
   hasOrderRef: boolean;
   /** The base holds {order_ref} or {order_name} (hint only). */
   hasOrderToken: boolean;
+  /**
+   * Increment 18 (R31): the base uses {order_name}, so Microsoft 365 file sync (customer-ID layout) does not use it
+   * and falls back to customers/<customer ID>/orders/<order reference>; such a workflow has two trees. Hint only.
+   */
+  orderNameAnchorFallback: boolean;
   /** Phase Document / Audio folders with {phase_key} replaced; other tokens as written. Formats 1/2: the label. */
   phases: { key: string; label: string; documents: string; audio: string }[];
 }
@@ -508,6 +599,7 @@ export function workflowFolderSummaryOf(workflow: { publicId: string; name: stri
     storageFolderBase: base.segments.join("/"),
     hasOrderRef: base.hasOrderRef,
     hasOrderToken: base.hasOrderToken,
+    orderNameAnchorFallback: base.segments.some((part) => part.includes("{order_name}")),
     phases: source.phases.map((phase) => ({ key: phase.key, label: phase.label, documents: expand(phase, "documents"), audio: expand(phase, "audio") })),
   };
 }

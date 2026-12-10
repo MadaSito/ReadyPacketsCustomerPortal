@@ -62,6 +62,8 @@ export interface StageWorkspaceStage {
   progression: WorkflowStage["progression"];
   acknowledgement: StageWorkspaceAcknowledgement;
   contentMarkdown: string | null;
+  /** Increment 18 (R15): plain text for "Your decision is needed"; null = the default text. Render as text only. */
+  decisionMessage: string | null;
   actions: WorkflowStage["actions"];
   governance: StageGovernance | null;
   adminTasks?: StageAdminTask[];
@@ -100,7 +102,21 @@ export interface StageWorkspace {
   progress: { percent: number; canceled: boolean; currentIndex: number; total: number; currentLabel: string | null };
   currentStageKey: string | null;
   orderLocked: boolean;
+  /**
+   * Increment 18 (R8): the phase after the current one, so the customer button can read "Continue to the next phase"
+   * (`opensImmediately`) or "Open phase N"; null when the current phase is the last one (the only case for
+   * "Finish order"), or when there is no current phase (finished or canceled order). `number` is 1-based.
+   * `opensImmediately` = finishing the current phase moves the order straight into the next phase through an allowed
+   * customer transition, with no staff review or status change in between (the same rule Next / Submit apply).
+   */
+  next: StageWorkspaceNext | null;
   stages: StageWorkspaceStage[];
+}
+
+export interface StageWorkspaceNext {
+  number: number;
+  label: string;
+  opensImmediately: boolean;
 }
 
 const actorOf = (principal: SessionPrincipal) => ({ userId: principal.userId, role: principal.role });
@@ -251,6 +267,14 @@ export function createStagesService(deps: StagesDeps) {
     return model.stages[index + 1]?.statusKeys ?? [];
   }
 
+  /** R8: finishing stage `index` (Next, or Submit without a team review) moves the order straight into the next phase. */
+  function nextOpensImmediately(bound: BoundWorkflow, statusKey: string, model: StageModel, index: number): boolean {
+    const stage = model.stages[index];
+    if (!stage || !model.stages[index + 1]) return false;
+    if (stage.progression === "submit_lock" && stage.adminTasks.includes("review_submission")) return false;
+    return pickTransition(bound, statusKey, "customer", nextStageTargets(model, index)) !== null;
+  }
+
   async function record(tx: Tx, principal: SessionPrincipal | null, eventName: string, orderPublicId: string, attributes: Record<string, string | number | boolean>, category: "business" | "admin" = "business") {
     await deps.audit.record(
       {
@@ -343,6 +367,7 @@ export function createStagesService(deps: StagesDeps) {
         progression: stage.progression,
         acknowledgement: await workspaceAck(db, stage, row, staff || owner),
         contentMarkdown: staff || viewable ? (stage.content?.markdown ?? null) : null,
+        decisionMessage: staff || viewable ? (stage.decisionMessage || null) : null,
         actions: stage.actions,
         governance: v3 ? (stage.governance ?? {}) : null,
         ...(staff ? { adminTasks: [...stage.adminTasks] } : {}),
@@ -361,6 +386,14 @@ export function createStagesService(deps: StagesDeps) {
       });
     }
     const currentStage = projection.currentIndex >= 0 ? projection.model.stages[projection.currentIndex]! : null;
+    const nextStage = currentStage && !projection.canceled ? projection.model.stages[projection.currentIndex + 1] ?? null : null;
+    const next: StageWorkspaceNext | null = currentStage && nextStage
+      ? {
+          number: projection.currentIndex + 2,
+          label: staff ? nextStage.staffLabel : nextStage.customerLabel,
+          opensImmediately: nextOpensImmediately(bound, view.statusKey, projection.model, projection.currentIndex),
+        }
+      : null;
     return {
       orderId: view.publicId,
       version: view.version,
@@ -375,6 +408,7 @@ export function createStagesService(deps: StagesDeps) {
       },
       currentStageKey: currentStage?.key ?? null,
       orderLocked: orderLockedNow,
+      next,
       stages,
     };
   }
@@ -828,6 +862,38 @@ export function createStagesService(deps: StagesDeps) {
         throw stageNotOpen();
       }
       return { orderId: view.id, orderPublicId: view.publicId, workflowVersionId: view.workflowVersionId, stage, state, locked };
+    },
+
+    /**
+     * Increment 18 (R5b, R27, R28): the removal window for a customer's own uploads in `stageKey`. Same gate as a
+     * customer upload into that phase (symmetry rule): order row FOR UPDATE through the write policy (viewer refused,
+     * order lock / legal hold / trash refused), format 3 only (derived orders: STAGE_ACTION_OFF), current phase in a
+     * working state, not locked, not canceled, and the phase offers the upload kind. `removableAfter` is the latest of
+     * the phase's submittedAt / reviewedAt / completedAt (progress row read FOR UPDATE after the order lock): files
+     * created at or before it belong to an earlier submission and stay staff-managed.
+     */
+    async customerRemovalWindow(input: { orderPublicId: string; actor: SessionPrincipal; stageKey: string }, tx: Tx): Promise<{
+      orderId: number; orderPublicId: string; ownerUserId: number; statusKey: string; stageKey: string;
+      removableAfter: Date | null; documents: boolean; audio: boolean;
+    }> {
+      const view = await deps.policy.assertCanWriteOrder(input.actor, input.orderPublicId, { kind: "file", tx, forUpdate: true });
+      if (isStaffSide(view)) throw forbidden("CUSTOMER_ONLY");
+      const bound = await deps.workflows.byVersionId(tx, view.workflowVersionId);
+      const projection = await project(tx, view, bound, true);
+      if (projection.model.derived) throw stageActionOff();
+      const { stage, index } = findStage(projection, input.stageKey);
+      if (projection.canceled || index !== projection.currentIndex || !workingStates.has(stateAt(projection, index))) throw stageNotOpen();
+      if (projection.lockedKeys.has(stage.key)) throw stageLocked();
+      const [row] = await tx.select({ submittedAt: orderStageProgress.submittedAt, reviewedAt: orderStageProgress.reviewedAt, completedAt: orderStageProgress.completedAt })
+        .from(orderStageProgress)
+        .where(and(eq(orderStageProgress.orderId, view.id), eq(orderStageProgress.workflowVersionId, view.workflowVersionId), eq(orderStageProgress.stageKey, stage.key)))
+        .limit(1).for("update");
+      const times = [row?.submittedAt, row?.reviewedAt, row?.completedAt].filter((value): value is Date => value instanceof Date);
+      const removableAfter = times.length ? new Date(Math.max(...times.map((value) => value.getTime()))) : null;
+      return {
+        orderId: view.id, orderPublicId: view.publicId, ownerUserId: view.ownerUserId, statusKey: view.statusKey, stageKey: stage.key, removableAfter,
+        documents: stage.actions.uploadDocuments, audio: stage.actions.recordAudio || stage.actions.uploadAudio,
+      };
     },
 
     /** Assurance (D4) phaseWork adapter: the same projection, no new transaction. */

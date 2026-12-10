@@ -19,7 +19,16 @@ import { AcknowledgementDialog } from "../WorkflowRulesPanel";
 import { StepWizard } from "./StepWizard";
 import { WaitingScreen } from "./WaitingScreen";
 import { StepUploadedFiles, UploadedNames, uploadsOf, useOrderFiles, type OrderFile } from "./OrderUploads";
-import { buildSteps, openRequirements, resumeIndex, stepExtensions, wizardErrorMessage, type WaitingKind, type WizardStepKey } from "./wizardModel";
+import {
+  buildSteps,
+  derivedPhaseActionLabel,
+  openRequirements,
+  resumeIndex,
+  stepExtensions,
+  wizardErrorMessage,
+  type WaitingKind,
+  type WizardStepKey,
+} from "./wizardModel";
 
 type Outputs = inferRouterOutputs<AppRouter>;
 type Rules = Outputs["orders"]["requirements"]["forOrder"];
@@ -57,11 +66,20 @@ export function stepTotals(totals: { required: number; provided: number }, uploa
   return totals.required > 0 ? totals : { required: 0, provided: Math.max(totals.provided, uploaded) };
 }
 
-export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
+export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNextPhase = false, decisionMessage = null, overviewFiles, allFilesHref, onSeeAllFiles }: {
   orderId: string;
   /** What the order waits for when the customer has nothing to do (payment, team, delivered, canceled …). */
   waitingKind: WaitingKind;
   waitingAction?: ReactNode;
+  /** True when another phase follows the current one (R11: fallback says "Continue to the next phase", never "Finish order"). */
+  hasNextPhase?: boolean;
+  /** Optional plain-text message replacing the default status_action body (R15/R30). */
+  decisionMessage?: string | null;
+  /** Files for the phase shown inside the "Your decision is needed" notice (R13). */
+  overviewFiles?: ReactNode;
+  /** Opens Order details -> Files and moves focus to its heading (R13). */
+  allFilesHref?: string;
+  onSeeAllFiles?: () => void;
 }) {
   const trpc = useTRPC();
   const client = useQueryClient();
@@ -115,8 +133,9 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
   const docTotals = stepTotals(uploadTotals(r?.uploads ?? [], "document"), docFiles.length);
   const audioTotals = stepTotals(uploadTotals(r?.uploads ?? [], "audio"), audioFiles.length);
 
+  const hasAck = acks.some((a) => a.canAccept || !a.met);
   const steps = terminal ? [] : buildSteps({
-    accept: { present: acks.some((a) => a.canAccept || !a.met), required: acks.filter((a) => !a.met && a.canAccept).length, provided: 0 },
+    accept: { present: hasAck, required: acks.filter((a) => !a.met && a.canAccept).length, provided: 0 },
     questions: {
       present: intakeItems.length > 0,
       required: intakeItems.filter((i) => !DONE_INTAKE.has(i.submission?.status ?? "not_started")).length,
@@ -125,12 +144,19 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
     documents: { present: docsOn, required: docTotals.required, provided: docTotals.provided, pending: pendingOf("document") },
     audio: { present: audioOn, required: audioTotals.required, provided: audioTotals.provided, pending: pendingOf("audio") },
   });
-  // Only the review step: nothing the customer can do here — explain what happens next instead.
-  if (steps.length <= 1) {
+  // Only the review step with no acknowledgements: nothing the customer can do here — explain what happens next instead.
+  if (steps.length <= 1 && !hasAck) {
     return (
       <Card>
         <div className="p-4 sm:p-6">
-          <WaitingScreen kind={waitingKind} action={waitingAction} />
+          <WaitingScreen
+            kind={waitingKind}
+            decisionMessage={waitingKind === "status_action" ? decisionMessage : null}
+            files={waitingKind === "status_action" ? overviewFiles : undefined}
+            allFilesHref={waitingKind === "status_action" ? allFilesHref : undefined}
+            onSeeAllFiles={waitingKind === "status_action" ? onSeeAllFiles : undefined}
+            action={waitingAction}
+          />
         </div>
       </Card>
     );
@@ -138,6 +164,8 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
 
   const finish = finishTransition(order.data.transitions);
   const open = openRequirements(steps);
+  const reviewStep = steps[steps.length - 1];
+  const finalLabel = derivedPhaseActionLabel(finish?.actionLabel, hasNextPhase);
   const changed = async () => {
     await Promise.all([
       client.invalidateQueries({ queryKey: trpc.files.list.pathKey() }),
@@ -182,19 +210,6 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
 
   const renderStep = (key: WizardStepKey): ReactNode => {
     switch (key) {
-      case "accept":
-        return (
-          <ul className="grid min-w-0 gap-2">
-            {acks.map((a) => (
-              <li key={a.key} className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-control)] border border-line p-3 sm:flex-row sm:items-center sm:justify-between">
-                <span className="min-w-0 break-words font-medium text-ink">{a.title}</span>
-                {a.met ? <span className="text-sm text-body">Accepted</span>
-                  : a.canAccept ? <Button size="sm" onClick={() => setAck(a)} aria-label={`Read and accept: ${a.title}`}>Read and accept</Button>
-                  : <span className="text-sm text-body">Our team is preparing this</span>}
-              </li>
-            ))}
-          </ul>
-        );
       case "questions":
         return <OrderIntakeTab orderId={orderId} area="customer" />;
       case "documents":
@@ -213,20 +228,44 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
         );
       case "review":
         return (
-          <div className="flex min-w-0 flex-col gap-3">
-            <ul className="grid min-w-0 gap-2" aria-label="What you provided">
-              {steps.filter((s) => s.key !== "review").map((s) => (
-                <li key={s.key} className="min-w-0 rounded-[var(--radius-control)] border border-line p-3">
-                  <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-3">
-                    <span className="font-medium text-ink">{s.title}</span>
-                    <span className="break-words text-sm text-body">{s.complete ? "Done" : s.blockedReason ?? "Optional, not done"}</span>
-                  </div>
-                  {s.key === "documents" ? <UploadedNames names={docFiles.map((f) => f.displayName)} label={`${s.title}: files`} /> : null}
-                  {s.key === "audio" ? <UploadedNames names={audioFiles.map((f) => f.displayName)} label={`${s.title}: files`} /> : null}
-                </li>
-              ))}
-            </ul>
-            {finish ? null : <WaitingScreen kind={waitingKind} headingLevel={4} action={waitingAction} />}
+          <div className="flex min-w-0 flex-col gap-4">
+            {steps.length > 1 ? (
+              <ul className="grid min-w-0 gap-2" aria-label="What you provided">
+                {steps.filter((s) => s.key !== "review").map((s) => (
+                  <li key={s.key} className="min-w-0 rounded-[var(--radius-control)] border border-line p-3">
+                    <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-3">
+                      <span className="font-medium text-ink">{s.title}</span>
+                      <span className="break-words text-sm text-body">{s.complete ? "Done" : s.blockedReason ?? "Optional, not done"}</span>
+                    </div>
+                    {s.key === "documents" ? <UploadedNames names={docFiles.map((f) => f.displayName)} label={`${s.title}: files`} /> : null}
+                    {s.key === "audio" ? <UploadedNames names={audioFiles.map((f) => f.displayName)} label={`${s.title}: files`} /> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {hasAck ? (
+              <ul className="grid min-w-0 gap-2" aria-label="Acknowledgements">
+                {acks.map((a) => (
+                  <li key={a.key} className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-control)] border border-line p-3 sm:flex-row sm:items-center sm:justify-between">
+                    <span className="min-w-0 break-words font-medium text-ink">{a.title}</span>
+                    {a.met ? <span className="text-sm text-body">Accepted</span>
+                      : a.canAccept ? <Button size="sm" onClick={() => setAck(a)} aria-label={`Read and accept: ${a.title}`}>Read and accept</Button>
+                      : <span className="text-sm text-body">Our team is preparing this</span>}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {finish ? null : (
+              <WaitingScreen
+                kind={waitingKind}
+                headingLevel={4}
+                decisionMessage={waitingKind === "status_action" ? decisionMessage : null}
+                files={waitingKind === "status_action" ? overviewFiles : undefined}
+                allFilesHref={waitingKind === "status_action" ? allFilesHref : undefined}
+                onSeeAllFiles={waitingKind === "status_action" ? onSeeAllFiles : undefined}
+                action={waitingAction}
+              />
+            )}
           </div>
         );
     }
@@ -244,11 +283,13 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction }: {
             renderStep={renderStep}
             errors={error ? [{ message: error }] : []}
             final={{
-              label: finish ? (finish.actionLabel ?? "Finish") : "Finish",
+              label: finalLabel,
               busy: transition.isPending,
               disabledReason: open.length
                 ? "Complete the steps marked Not done first."
-                : finish ? null : "There is nothing more to send now; our team takes it from here.",
+                : reviewStep?.blockedReason
+                  ? reviewStep.blockedReason
+                  : finish ? null : "There is nothing more to send now; our team takes it from here.",
               run: () => void runFinish(),
             }}
           />

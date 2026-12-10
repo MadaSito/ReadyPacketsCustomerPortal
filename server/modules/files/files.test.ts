@@ -24,7 +24,7 @@ import { registerFilesHttpRoutes } from "./http.js";
 import { createFilesModule, type FilesModule, type FileUploadSlot, type UploadOptions } from "./index.js";
 import type { ApiCaller, PublicApiProviders } from "../publicApi/ports.js";
 import { createObjectStorage } from "./storage.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFiles } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles } from "./schema.js";
 import { exampleDocx, exampleMp4, examplePdf, exampleWav, exampleWebm } from "./fixtures.test-support.js";
 
 const orderPublicId = `01JTEST${"0".repeat(19)}`;
@@ -59,7 +59,7 @@ let extraSlots: FileUploadSlot[];
   let gateActions: { action: string; statusKey: string | null }[];
 
 beforeAll(async () => {
-  t = await createTestDb({ schema: { users, orders, orderFiles, fileDownloadTickets, filePlaybackGrants, fileAccessLog, lockRows, auditEvents } });
+  t = await createTestDb({ schema: { users, orders, orderFiles, fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerRemovals, lockRows, auditEvents } });
   await t.db.insert(lockRows).values({ id: orderId });
   await t.db.insert(users).values({ id: 1, publicId: userPublicId, emailEnc: "synthetic", emailIndex: "a".repeat(64), nameEnc: "synthetic", role: "customer" });
   await t.db.insert(orders).values({ id: orderId, publicId: orderPublicId, reference: "RP-TEST", projectName: "Synthetic", ownerUserId: 1,

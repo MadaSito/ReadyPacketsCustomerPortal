@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18";
 }
 
 /**
@@ -2073,6 +2073,32 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: ["auth_source_reset", "session_restrictions_disabled", "actor_user_id"],
     forwardable: true,
     increment: "17",
+  },
+
+  /* ------------------------------------------- Increment 18: Order flow, file removal & folders */
+  {
+    eventName: "file.removed",
+    category: "file",
+    defaultSeverity: "INFO",
+    resourceType: "file",
+    description: "Order file soft-deleted by staff/administrator or by the uploading customer (forwards removed_by, external_copy_retained, stage_key, and removal counts; withholds file names, paths, addresses, and local IDs).",
+    forwardedAttributes: ["removed_by", "external_copy_retained", "stage_key"],
+    forwardedSafeCounts: ["versions_removed", "derivatives_removed"],
+    withheldLocalKeys: ["order_public_id", "file_name", "path", "remote_path", "decision_message"],
+    forwardable: true,
+    increment: "18",
+  },
+  {
+    eventName: "storage.file_sync.root_layout_switched",
+    category: "integration",
+    defaultSeverity: "INFO",
+    resourceType: null,
+    description: "Administrator queued or completed switching legacy SharePoint/OneDrive order roots to customer-ID layout (forwards counts only; no paths, names, customer IDs, or order references).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: ["legacy_roots", "switched", "skipped"],
+    withheldLocalKeys: ["order_public_id", "target_public_id", "remote_path", "previous_root", "customer_ref", "order_ref"],
+    forwardable: true,
+    increment: "18",
   },
 
   /* ------------------------------------------------------- Baseline auth, audit & SIEM events */

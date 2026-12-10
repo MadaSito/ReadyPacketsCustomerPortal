@@ -33,15 +33,52 @@ export function waitingText(kind: WaitingKind, nextLabel: string | null): string
   }
 }
 
-export const WaitingScreen = forwardRef<HTMLDivElement, { kind: WaitingKind; nextLabel?: string | null; action?: ReactNode; headingLevel?: 3 | 4 }>(
-  function WaitingScreen({ kind, nextLabel = null, action, headingLevel = 3 }, ref) {
+export const WaitingScreen = forwardRef<
+  HTMLDivElement,
+  {
+    kind: WaitingKind;
+    nextLabel?: string | null;
+    /** Increment 18 (R15/R30): optional plain-text body replacing the default status_action message. Rendered as text only. */
+    decisionMessage?: string | null;
+    /** Increment 18 (R13): files for the phase rendered inside the "Your decision is needed" notice. */
+    files?: ReactNode;
+    /** Increment 18 (R13): opens Order details -> Files and moves focus to its heading. */
+    allFilesHref?: string;
+    onSeeAllFiles?: () => void;
+    action?: ReactNode;
+    headingLevel?: 3 | 4;
+  }
+>(
+  function WaitingScreen({ kind, nextLabel = null, decisionMessage = null, files, allFilesHref, onSeeAllFiles, action, headingLevel = 3 }, ref) {
     const Heading = headingLevel === 3 ? "h3" : "h4";
+    const customDecision = kind === "status_action" && decisionMessage?.trim() ? decisionMessage.trim() : null;
     return (
       <div ref={ref} tabIndex={-1} className="outline-none" data-wizard-waiting={kind}>
         <Callout tone={TONE[kind]}>
           <Heading className="text-base font-semibold text-ink">{TITLE[kind]}</Heading>
-          <p className="mt-1 break-words">{waitingText(kind, nextLabel)}</p>
+          {customDecision ? (
+            <p className="mt-1 break-words whitespace-pre-line">{customDecision}</p>
+          ) : (
+            <p className="mt-1 break-words">{waitingText(kind, nextLabel)}</p>
+          )}
+          {kind === "status_action" && files ? <div className="mt-3">{files}</div> : null}
           {action ? <div className="mt-3">{action}</div> : null}
+          {kind === "status_action" && (onSeeAllFiles || allFilesHref) ? (
+            <div className="mt-3">
+              <a
+                href={allFilesHref ?? "#order-files"}
+                onClick={(event) => {
+                  if (onSeeAllFiles) {
+                    event.preventDefault();
+                    onSeeAllFiles();
+                  }
+                }}
+                className="inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action rounded-[var(--radius-control)]"
+              >
+                See all files for this order
+              </a>
+            </div>
+          ) : null}
         </Callout>
       </div>
     );

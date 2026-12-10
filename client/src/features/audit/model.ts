@@ -48,8 +48,12 @@ export const AREAS = {
   },
   order_folders: {
     label: "Order folders",
-    // Increment 13: storage.order_folder_template.* and storage.order_folders.* (template saves, bulk runs, per-order folder jobs).
-    terms: [{ field: "event_name", op: "prefix", value: "storage.order_folder_template." }, { field: "event_name", op: "prefix", value: "storage.order_folders." }],
+    // Increment 13 + 18: storage.order_folder_template.*, storage.order_folders.*, and customer-ID root layout switches.
+    terms: [
+      { field: "event_name", op: "prefix", value: "storage.order_folder_template." },
+      { field: "event_name", op: "prefix", value: "storage.order_folders." },
+      { field: "event_name", op: "eq", value: "storage.file_sync.root_layout_switched" },
+    ],
   },
   email_branding: {
     label: "E-mail branding",

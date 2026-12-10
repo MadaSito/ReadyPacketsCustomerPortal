@@ -8,23 +8,32 @@ import { OrderListProgress } from "./OrderListProgress";
 import { CustomerOrderLayout } from "./CustomerOrderLayout";
 import { derivedWaitingKind } from "./CustomerPhaseWizard";
 import { finishTransition, uploadTotals } from "./DerivedOrderWizard";
-import { AcknowledgementDialog, PhaseWizard, type PhaseWizardProps } from "./PhaseWizard";
+import { AcknowledgementDialog, PhaseWizard, SubmitConfirmDialog, type PhaseWizardProps } from "./PhaseWizard";
 import { StepWizard } from "./StepWizard";
 import {
-  POLICY_UNAVAILABLE_MESSAGE, STANDARD_ACK_MESSAGE, buildSteps, describeWorkspaceChange, isWritable, normalizeTypedSignature,
-  openRequirements, phaseReceiptHref, progressStages, resumeIndex, stepExtensions, stepTitle,
+  POLICY_UNAVAILABLE_MESSAGE, buildSteps, derivedPhaseActionLabel, describeWorkspaceChange, finalPhaseAction, isWritable, normalizeTypedSignature,
+  openPhaseLabel, openRequirements, phaseReceiptHref, progressStages, resumeIndex, stepExtensions, stepTitle,
   wizardErrorMessage, type PhasePolicyState, type WizardStage, type WizardWorkspace,
 } from "./wizardModel";
 
 const HASH = "a".repeat(64);
 const noActions = { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false };
 
-function stage(index: number, patch: Partial<WizardStage> = {}): WizardStage {
+type StagePatch = Omit<Partial<WizardStage>, "acknowledgement"> & {
+  acknowledgement?: Partial<WizardStage["acknowledgement"]>;
+};
+
+function stage(index: number, patch: StagePatch = {}): WizardStage {
+  const { acknowledgement, ...rest } = patch;
   return {
     key: `phase_${index + 1}`, customerLabel: ["Intake", "Synthesis", "Review"][index] ?? `Phase ${index + 1}`, index,
     state: "future", completed: false, locked: false, viewable: false, progression: "next",
-    acknowledgement: { policy: "none", message: null, textSha256: null }, contentMarkdown: null, actions: { ...noActions },
-    submittedAt: null, review: null, canNext: false, canSubmit: false, ...patch,
+    acknowledgement: {
+      policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null,
+      ...acknowledgement,
+    },
+    contentMarkdown: null, decisionMessage: null, governance: null, actions: { ...noActions },
+    submittedAt: null, review: null, canNext: false, canSubmit: false, waitingOn: null, canReview: false, canReopen: false, ...rest,
   };
 }
 
@@ -34,10 +43,14 @@ function workspace(patch: Partial<WizardWorkspace> = {}, stages?: WizardStage[])
     stage(1, { state: "open", viewable: true, contentMarkdown: "Please **record** your story.\n\n- One\n- Two", actions: { ...noActions, answerQuestions: true, recordAudio: true }, canNext: true }),
     stage(2, { futureReason: "PREVIOUS_PHASE_OPEN" }),
   ];
+  const currentStageKey = patch.currentStageKey !== undefined ? patch.currentStageKey : "phase_2";
+  const current = list.find((s) => s.key === currentStageKey);
+  const following = current ? list.find((s) => s.index === current.index + 1) : undefined;
+  const defaultNext = following ? { number: following.index + 1, label: following.customerLabel, opensImmediately: false } : null;
   return {
     orderId: "01JTESTORDER00000000000001", version: 7, workflowFormat: 3, derived: false,
     progress: { percent: 40, canceled: false, currentIndex: 1, total: 3, currentLabel: "Synthesis" },
-    currentStageKey: "phase_2", orderLocked: false, stages: list, ...patch,
+    currentStageKey, orderLocked: false, next: defaultNext, stages: list, ...patch,
   };
 }
 
@@ -137,11 +150,12 @@ describe("step model (D6)", () => {
   const none = { present: false, required: 0, provided: 0 };
   it("keeps only the steps the phase needs, in order, and always ends with review", () => {
     const steps = buildSteps({ accept: { present: true, required: 1, provided: 0 }, questions: none, documents: { present: true, required: 2, provided: 1 }, audio: none });
-    expect(steps.map((s) => s.key)).toEqual(["accept", "documents", "review"]);
-    expect(stepTitle(steps[1]!, 1, steps.length)).toBe("Step 2 of 3: Upload documents");
-    expect(steps[0]!.blockedReason).toBe("Tick the box to accept before you continue.");
-    expect(steps[1]!.blockedReason).toBe("Upload 1 more file to continue.");
-    expect(openRequirements(steps).map((s) => s.key)).toEqual(["accept", "documents"]);
+    expect(steps.map((s) => s.key)).toEqual(["documents", "review"]);
+    expect(stepTitle(steps[0]!, 0, steps.length)).toBe("Step 1 of 2: Upload documents");
+    expect(stepTitle(steps[1]!, 1, steps.length)).toBe("Step 2 of 2: Review and accept");
+    expect(steps[0]!.blockedReason).toBe("Upload 1 more file to continue.");
+    expect(steps[1]!.blockedReason).toBe("Tick the box to accept before you continue.");
+    expect(openRequirements(steps).map((s) => s.key)).toEqual(["documents"]);
     expect(resumeIndex(steps)).toBe(0);
   });
   it("optional uploads never block; pending uploads do; resume skips done steps", () => {
@@ -151,7 +165,7 @@ describe("step model (D6)", () => {
     });
     expect(steps.find((s) => s.key === "documents")).toMatchObject({ complete: false, blockedReason: null });
     expect(steps.find((s) => s.key === "audio")!.blockedReason).toMatch(/selected but not uploaded/);
-    expect(resumeIndex(steps)).toBe(2);
+    expect(resumeIndex(steps)).toBe(1);
     expect(resumeIndex(buildSteps({ accept: none, questions: none, documents: none, audio: none }))).toBe(0);
   });
   it("narrows upload extensions to the step kind, the policy and the slot", () => {
@@ -181,39 +195,39 @@ describe("step model (D6)", () => {
 
 describe("StepWizard", () => {
   const steps = buildSteps({
-    accept: { present: true, required: 1, provided: 0 }, questions: { present: false, required: 0, provided: 0 },
+    accept: { present: true, required: 1, provided: 0 }, questions: { present: true, required: 1, provided: 0 },
     documents: { present: true, required: 0, provided: 0 }, audio: { present: false, required: 0, provided: 0 },
   });
   it("is an ordered list with the current step, written states, a disabled Next with its reason, and moves focus", async () => {
     const run = vi.fn();
     renderUi(<StepWizard label="Steps in Intake" steps={steps} initialIndex={1} renderStep={(k) => <p>{`content ${k}`}</p>}
-      final={{ label: "Submit", run, busy: false, disabledReason: "Complete the steps marked Not done first." }} />);
+      final={{ label: "Submit phase 1", run, busy: false, disabledReason: "Complete the steps marked Not done first." }} />);
     const list = screen.getByRole("list", { name: "Steps in Intake" });
     expect(list.tagName).toBe("OL");
     expect(within(list).getAllByRole("listitem")[1]).toHaveAttribute("aria-current", "step");
     expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent("Not done");
     expect(screen.getByRole("heading", { name: "Step 2 of 3: Upload documents" })).toBeInTheDocument();
     expect(screen.getByText("content documents")).toBeVisible();
-    expect(screen.getByText("content accept")).not.toBeVisible();
+    expect(screen.getByText("content questions")).not.toBeVisible();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByRole("heading", { name: "Step 1 of 3: Review and accept" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Step 1 of 3: Questions" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
     const next = screen.getByRole("button", { name: "Next" });
     expect(next).toBeDisabled();
-    expect(next).toHaveAccessibleDescription("Tick the box to accept before you continue.");
+    expect(next).toHaveAccessibleDescription("Answer the required question to continue.");
     await user.click(within(list).getAllByRole("button")[2]!);
-    expect(screen.getByRole("heading", { name: "Step 3 of 3: Review and submit" })).toHaveFocus();
-    expect(screen.getByRole("button", { name: "Submit" })).toHaveAccessibleDescription("Complete the steps marked Not done first.");
+    expect(screen.getByRole("heading", { name: "Step 3 of 3: Review and accept" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Submit phase 1" })).toHaveAccessibleDescription("Complete the steps marked Not done first.");
     expect(run).not.toHaveBeenCalled();
     await expectNoAxeViolations();
   });
   it("summarises errors at the top; a step error opens that step", async () => {
     renderUi(<StepWizard label="Steps" steps={steps} initialIndex={2} renderStep={() => null}
-      final={{ label: "Submit", run: () => undefined, busy: false }} errors={[{ message: "Network problem." }, { message: "Accept first.", step: "accept" }]} />);
-    expect(screen.getByRole("region", { name: "Please check the following" })).toHaveFocus();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Accept first." }));
-    expect(screen.getByRole("heading", { name: "Step 1 of 3: Review and accept" })).toHaveFocus();
+      final={{ label: "Submit phase 1", run: () => undefined, busy: false }} errors={[{ message: "Network problem." }, { message: "Answer questions first.", step: "questions" }]} />);
+    expect(screen.getByRole("alert", { name: "Please check the following" })).toHaveFocus();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Answer questions first." }));
+    expect(screen.getByRole("heading", { name: "Step 1 of 3: Questions" })).toHaveFocus();
   });
 });
 
@@ -237,8 +251,9 @@ describe("PhaseWizard", () => {
     setup(workspace());
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
     expect(screen.getByRole("heading", { name: "Phase 2 of 3: Synthesis" })).toBeInTheDocument();
-    // Steps: instructions → questions → audio → review; resumes on the first step that is not done (audio).
-    expect(screen.getByRole("heading", { level: 4, name: "Step 3 of 4: Record or upload audio" })).toBeInTheDocument();
+    // Phase overview carries the instructions; steps are questions → audio → review (resumes on audio).
+    expect(screen.getByRole("region", { name: "Phase overview" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 4, name: "Step 2 of 3: Record or upload audio" })).toBeInTheDocument();
     expect(screen.getByText("record").tagName).toBe("STRONG");
     expect(screen.getByTestId("action-answerQuestions")).toHaveTextContent("answerQuestions for phase_2");
     expect(screen.getByTestId("action-recordAudio")).not.toHaveTextContent("read only");
@@ -251,19 +266,21 @@ describe("PhaseWizard", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
-  it("Next moves to the review step; Finish this phase calls onNext for the current stage", async () => {
+  it("Next moves to the review step; Submit phase 2 calls onNext for the current stage", async () => {
     const props = setup(workspace());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByRole("heading", { level: 4, name: "Step 4 of 4: Review and submit" })).toHaveFocus();
+    expect(screen.getByRole("heading", { level: 4, name: "Step 3 of 3: Review and submit" })).toHaveFocus();
     expect(props.onNext).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Finish this phase" }));
+    expect(screen.getByText("Phase 3 opens after our team has reviewed this phase.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish order" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Submit phase 2" }));
     expect(props.onNext).toHaveBeenCalledWith(expect.objectContaining({ key: "phase_2" }));
   });
 
   it("required questions block their step and the final action, with the reason written", async () => {
     setup(workspace(), { unansweredRequired: () => [{ questionId: "q1", prompt: "Where were you born?" }] });
-    expect(screen.getByRole("heading", { level: 4, name: "Step 2 of 4: Questions" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 3: Questions" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Next" })).toHaveAccessibleDescription("Answer the required question to continue.");
   });
 
@@ -273,7 +290,7 @@ describe("PhaseWizard", () => {
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
   });
 
-  it("a completed phase opens read-only from the stepper, with a way back", async () => {
+  it("a completed phase opens read-only from the stepper, with Open phase N: <label> back to the open current phase", async () => {
     setup(workspace());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /Intake/ }));
@@ -281,30 +298,33 @@ describe("PhaseWizard", () => {
     expect(screen.getByText(/This phase is complete/)).toBeInTheDocument();
     expect(screen.getByTestId("action-uploadDocuments")).toHaveTextContent("(read only)");
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Back to the current phase" }));
+    await user.click(screen.getByRole("button", { name: "Open phase 2: Synthesis" }));
     expect(screen.getByRole("heading", { name: "Phase 2 of 3: Synthesis" })).toHaveFocus();
   });
 
-  it("Submit and lock with a required acknowledgement needs the box and sends the server's text hash", async () => {
-    const ws = workspace({}, [
+  it("Submit and lock with a required acknowledgement needs the box on the final Review and accept step and sends the server's text hash", async () => {
+    const ws = workspace({ currentStageKey: "phase_1" }, [
       stage(0, { state: "open", viewable: true, progression: "submit_lock", canSubmit: true, acknowledgement: { policy: "required", message: "I confirm my story is true.", textSha256: HASH } }),
       stage(1),
     ]);
-    const props = setup({ ...ws, currentStageKey: "phase_1", progress: { ...ws.progress, currentIndex: 0 } });
+    const props = setup({ ...ws, progress: { ...ws.progress, currentIndex: 0 } });
     const user = userEvent.setup();
-    // Step 1 of 2: the acknowledgement text and its box; Next waits for the tick and says so.
-    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 2: Review and accept" })).toBeInTheDocument();
+    // Single final step titled "Review and accept": acknowledgement box gates the final button.
+    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 1: Review and accept" })).toBeInTheDocument();
     expect(screen.getByText("I confirm my story is true.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Next" })).toHaveAccessibleDescription("Tick the box to accept before you continue.");
+    expect(screen.getByRole("button", { name: "Submit phase 1" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Submit phase 1" })).toHaveAccessibleDescription("Tick the box to accept before you continue.");
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByRole("heading", { level: 4, name: "Step 2 of 2: Review and submit" })).toHaveFocus();
-    expect(screen.getByText("Accepted")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(STANDARD_ACK_MESSAGE)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "After you submit, this phase is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Phase 2 opens after our team has reviewed this phase.")).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await user.click(within(dialog).getByRole("button", { name: "Submit phase 1" }));
     expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ key: "phase_1" }), { accepted: true, textSha256: HASH });
     await expectNoAxeViolations();
   });
@@ -318,24 +338,24 @@ describe("PhaseWizard", () => {
     expect(screen.getByText("Add page two.")).toHaveAttribute("data-clarity-mask", "true");
     expect(screen.getByText("Add page two.")).toHaveClass("ph-no-capture");
     const user = userEvent.setup();
-    // Optional acknowledgement: the step is done without the tick, so the wizard resumes on review.
-    expect(screen.getByRole("heading", { level: 4, name: "Step 2 of 2: Review and submit" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    // Last (only) phase with optional acknowledgement -> final step "Review and accept" with "Finish order".
+    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 1: Review and accept" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
-  it("policy none: only the review step; Submit sends no acknowledgement", async () => {
+  it("policy none: only the review step; Finish order sends no acknowledgement on the last phase", async () => {
     const ws = workspace({ currentStageKey: "phase_1" }, [stage(0, { state: "open", viewable: true, progression: "submit_lock", canSubmit: true })]);
     const props = setup(ws);
     const user = userEvent.setup();
     expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 1: Review and submit" })).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await user.click(within(dialog).getByRole("button", { name: "Finish order" }));
     expect(props.onSubmit).toHaveBeenCalledWith(expect.anything(), undefined);
   });
 
@@ -356,11 +376,11 @@ describe("PhaseWizard", () => {
     }
     renderUi(<Harness />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await user.click(within(dialog).getByRole("button", { name: "Finish order" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const summary = screen.getByRole("region", { name: "Please check the following" });
+    const summary = screen.getByRole("alert", { name: "Please check the following" });
     await waitFor(() => expect(summary).toHaveFocus());
     expect(within(summary).getByText("Someone else changed this order. Please try again.")).toBeInTheDocument();
   });
@@ -490,18 +510,19 @@ describe("D2.5 phase policy acknowledgement", () => {
       expect(policyLink).toHaveAttribute("target", "_blank");
       expect(policyLink).toHaveAttribute("rel", "noopener noreferrer");
 
-      const next = screen.getByRole("button", { name: "Next" });
-      expect(next).toBeDisabled();
-      expect(next).toHaveAccessibleDescription("Tick the box to accept before you continue.");
+      // Single final step: Review and accept; final button is Finish order (only phase).
+      const submitBtn = screen.getByRole("button", { name: "Finish order" });
+      expect(submitBtn).toBeDisabled();
+      expect(submitBtn).toHaveAccessibleDescription("Tick the box to accept before you continue.");
 
-      await user.click(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 3/ }));
-      expect(next).toBeEnabled();
-      await user.click(next);
-      expect(screen.getByText("Accepted")).toBeInTheDocument();
+      const policyBox = screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 3/ });
+      await user.click(policyBox);
+      expect(policyBox).toBeChecked();
+      expect(submitBtn).toBeEnabled();
 
-      await user.click(screen.getByRole("button", { name: "Submit" }));
+      await user.click(submitBtn);
       const confirm = await screen.findByRole("dialog");
-      await user.click(within(confirm).getByRole("button", { name: "Submit" }));
+      await user.click(within(confirm).getByRole("button", { name: "Finish order" }));
 
       expect(props.onSubmit).toHaveBeenCalledWith(
         expect.objectContaining({ key: "phase_1" }),
@@ -535,15 +556,15 @@ describe("D2.5 phase policy acknowledgement", () => {
     });
     const user = userEvent.setup();
 
-    const next = screen.getByRole("button", { name: "Next" });
-    expect(next).toBeDisabled();
-    expect(next).toHaveAccessibleDescription("Tick both boxes to accept before you continue.");
+    const submitBtn = screen.getByRole("button", { name: "Finish order" });
+    expect(submitBtn).toBeDisabled();
+    expect(submitBtn).toHaveAccessibleDescription("Tick both boxes to accept before you continue.");
 
     const nameInput = screen.getByLabelText(/Type your full name/);
     expect(nameInput).toHaveClass("ph-no-capture");
     expect(nameInput).toHaveAttribute("data-clarity-mask", "true");
 
-    // Keyboard-only traversal: policy scroll region -> /policies link -> policy checkbox -> note checkbox -> typed-name input -> Next
+    // Keyboard-only traversal: policy scroll region -> /policies link -> policy checkbox -> note checkbox -> typed-name input -> Finish order
     const scrollRegion = screen.getByRole("region", { name: "Document Handling Policy, full text" });
     scrollRegion.focus();
     expect(scrollRegion).toHaveFocus();
@@ -556,32 +577,27 @@ describe("D2.5 phase policy acknowledgement", () => {
     expect(policyCheckbox).toHaveFocus();
     await user.keyboard(" ");
     expect(policyCheckbox).toBeChecked();
-    expect(next).toHaveAccessibleDescription("Tick the box to accept before you continue.");
+    expect(submitBtn).toHaveAccessibleDescription("Tick the box to accept before you continue.");
 
     await user.tab();
     const noteCheckbox = screen.getByRole("checkbox", { name: /I have read and accept this/ });
     expect(noteCheckbox).toHaveFocus();
     await user.keyboard(" ");
     expect(noteCheckbox).toBeChecked();
-    expect(next).toBeDisabled();
-    expect(next).toHaveAccessibleDescription("Type your full name to continue.");
+    expect(submitBtn).toBeDisabled();
+    expect(submitBtn).toHaveAccessibleDescription("Type your full name to continue.");
 
     await user.tab();
     expect(nameInput).toHaveFocus();
     await user.keyboard("  Zeus   Greene  ");
-    expect(next).toBeEnabled();
+    expect(submitBtn).toBeEnabled();
 
     await user.tab();
-    expect(next).toHaveFocus();
-    await user.keyboard("{Enter}");
-
-    expect(screen.getByRole("heading", { level: 4, name: "Step 2 of 2: Review and submit" })).toHaveFocus();
-    const submitBtn = screen.getByRole("button", { name: "Submit" });
-    submitBtn.focus();
+    expect(submitBtn).toHaveFocus();
     await user.keyboard("{Enter}");
 
     const dialog = await screen.findByRole("dialog");
-    const confirmBtn = within(dialog).getByRole("button", { name: "Submit" });
+    const confirmBtn = within(dialog).getByRole("button", { name: "Finish order" });
     confirmBtn.focus();
     await user.keyboard("{Enter}");
 
@@ -613,26 +629,24 @@ describe("D2.5 phase policy acknowledgement", () => {
     const props = setup(ws, { phasePolicy: policyState({ required: false, signatureMode: "typed_name" }) });
     const user = userEvent.setup();
 
-    // Resumes on Review and submit because optional items do not block.
-    expect(screen.getByRole("heading", { level: 4, name: "Step 2 of 2: Review and submit" })).toBeInTheDocument();
-    expect(screen.getByText("Read (not ticked)")).toBeInTheDocument();
+    // Single final step titled "Review and accept"; optional items do not block.
+    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 1: Review and accept" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Back" }));
     const policyBox = screen.getByRole("checkbox", { name: "I have read and accept Document Handling Policy, version 3 (optional)" });
+    expect(policyBox).not.toBeChecked();
     await user.click(policyBox);
 
-    const next = screen.getByRole("button", { name: "Next" });
-    expect(next).toBeDisabled();
-    expect(next).toHaveAccessibleDescription("Type your full name to sign the optional policy, or untick its box.");
+    const submitBtn = screen.getByRole("button", { name: "Finish order" });
+    expect(submitBtn).toBeDisabled();
+    expect(submitBtn).toHaveAccessibleDescription("Type your full name to sign the optional policy, or untick its box.");
 
     // Unticking unblocks; ticking ONLY the optional note sends only `ack`.
     await user.click(policyBox);
-    expect(next).toBeEnabled();
+    expect(submitBtn).toBeEnabled();
     await user.click(screen.getByRole("checkbox", { name: "I have read this (optional)" }));
-    await user.click(next);
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(submitBtn);
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await user.click(within(dialog).getByRole("button", { name: "Finish order" }));
     expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ key: "phase_1" }), { accepted: true, textSha256: NOTE_HASH });
   });
 
@@ -665,9 +679,9 @@ describe("D2.5 phase policy acknowledgement", () => {
       />,
     );
     expect(screen.getAllByText(POLICY_UNAVAILABLE_MESSAGE).length).toBeGreaterThanOrEqual(1);
-    const next = screen.getByRole("button", { name: "Next" });
-    expect(next).toBeDisabled();
-    expect(next).toHaveAccessibleDescription(POLICY_UNAVAILABLE_MESSAGE);
+    const submitBtn = screen.getByRole("button", { name: "Finish order" });
+    expect(submitBtn).toBeDisabled();
+    expect(submitBtn).toHaveAccessibleDescription(POLICY_UNAVAILABLE_MESSAGE);
     expect(screen.queryByRole("checkbox")).toBeNull();
     view.unmount();
 
@@ -689,9 +703,9 @@ describe("D2.5 phase policy acknowledgement", () => {
     );
     const user = userEvent.setup();
     expect(screen.queryByText(POLICY_UNAVAILABLE_MESSAGE)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await user.click(within(dialog).getByRole("button", { name: "Finish order" }));
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ key: "phase_1" }), undefined);
   });
 
@@ -849,20 +863,20 @@ describe("D2.5 phase policy acknowledgement", () => {
     // 4. A -> null -> B -> A while reviewing an earlier read-only phase persists the reset in parent state.
     await tickAndSignAll(3);
     await user.click(screen.getByRole("button", { name: /Intake/ }));
-    expect(screen.getByRole("button", { name: /Back to the current phase/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open phase 2: Synthesis" })).toBeInTheDocument();
 
     act(() => { swapPolicy(null); });
     act(() => { swapPolicy(policyB); });
     act(() => { swapPolicy(policyA); });
 
-    await user.click(screen.getByRole("button", { name: /Back to the current phase/ }));
+    await user.click(screen.getByRole("button", { name: "Open phase 2: Synthesis" }));
     expect(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 3/ })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
     expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
     expect(screen.getByText("The text to accept was updated. Please review the current version and accept it again.")).toBeInTheDocument();
   });
 
-  it("closes SubmitConfirmDialog and returns to Review and accept when optional policy changes or becomes unavailable", async () => {
+  it("closes SubmitConfirmDialog and resets consent when optional policy changes or becomes unavailable", async () => {
     const ws = workspace({ currentStageKey: "phase_1" }, [
       stage(0, {
         state: "open",
@@ -901,12 +915,10 @@ describe("D2.5 phase policy acknowledgement", () => {
 
     renderUi(<OptionalModalHarness />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Back" }));
     await user.click(screen.getByRole("checkbox", { name: "I have read and accept Document Handling Policy, version 3 (optional)" }));
     await user.click(screen.getByRole("checkbox", { name: "I have read this (optional)" }));
     await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await user.click(screen.getByRole("button", { name: "Finish order" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
     // Policy becomes unavailable then returns to A while modal was open -> modal closes and both ticks + signature are gone.
@@ -914,7 +926,7 @@ describe("D2.5 phase policy acknowledgement", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     act(() => { swapPolicy(optA); });
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 2: Review and accept" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 1: Review and accept" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "I have read and accept Document Handling Policy, version 3 (optional)" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "I have read this (optional)" })).not.toBeChecked();
     expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
@@ -1227,6 +1239,367 @@ describe("D2.5 phase policy acknowledgement", () => {
       </main>,
     );
     await screen.findByRole("dialog");
+  });
+});
+
+describe("Increment 18 phase flow, overview, and labels (R2–R4, R9–R11)", () => {
+  it("computes phase-change labels from workspace.next and never uses Finish order while another phase follows", () => {
+    expect(finalPhaseAction(1, null)).toEqual({ label: "Finish order", hint: null });
+    expect(finalPhaseAction(1, { number: 2, label: "Synthesis", opensImmediately: true })).toEqual({
+      label: "Continue to the next phase",
+      hint: null,
+    });
+    expect(finalPhaseAction(1, { number: 2, label: "Synthesis", opensImmediately: false })).toEqual({
+      label: "Submit phase 1",
+      hint: "Phase 2 opens after our team has reviewed this phase.",
+    });
+    expect(openPhaseLabel(2, "Synthesis")).toBe("Open phase 2: Synthesis");
+
+    // R11: admin-written labels stay as written; missing labels fall back by next-phase presence.
+    expect(derivedPhaseActionLabel("Send to reviewer", true)).toBe("Send to reviewer");
+    expect(derivedPhaseActionLabel("Send to reviewer", false)).toBe("Send to reviewer");
+    expect(derivedPhaseActionLabel(null, true)).toBe("Continue to the next phase");
+    expect(derivedPhaseActionLabel("   ", true)).toBe("Continue to the next phase");
+    expect(derivedPhaseActionLabel(null, false)).toBe("Finish order");
+  });
+
+  it("orders steps Questions → Upload documents → Record or upload audio → Review and accept and keeps the phase overview visible on every step", async () => {
+    const ws = workspace({
+      currentStageKey: "phase_1",
+      next: { number: 2, label: "Synthesis", opensImmediately: true },
+      progress: { percent: 0, canceled: false, currentIndex: 0, total: 2, currentLabel: "Intake" },
+    }, [
+      stage(0, {
+        state: "open",
+        viewable: true,
+        progression: "next",
+        canNext: true,
+        contentMarkdown: "Phase instructions stay at the top.",
+        actions: { uploadDocuments: true, answerQuestions: true, recordAudio: true, uploadAudio: false, teamFileReview: true },
+        acknowledgement: { policy: "required", message: "I confirm everything is ready.", textSha256: HASH },
+      }),
+      stage(1),
+    ]);
+    renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={(a) => <p>{a}</p>}
+        renderPhaseOverviewFiles={() => <div data-testid="overview-files">Files for this phase</div>}
+        onNext={async () => undefined}
+        onSubmit={async () => undefined}
+        busy={false}
+        error={null}
+      />,
+    );
+    const list = screen.getByRole("list", { name: "Steps in Intake" });
+    const stepLabels = within(list).getAllByRole("listitem").map((li) => li.textContent ?? "");
+    expect(stepLabels[0]).toContain("Questions");
+    expect(stepLabels[1]).toContain("Upload documents");
+    expect(stepLabels[2]).toContain("Record or upload audio");
+    expect(stepLabels[3]).toContain("Review and accept");
+
+    const overview = screen.getByRole("region", { name: "Phase overview" });
+    expect(within(overview).getByText("Phase instructions stay at the top.")).toBeInTheDocument();
+    expect(within(overview).getByTestId("overview-files")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(within(list).getAllByRole("button")[3]!);
+    expect(screen.getByRole("heading", { level: 4, name: "Step 4 of 4: Review and accept" })).toHaveFocus();
+    // Phase overview remains visible on the final step too.
+    expect(screen.getByRole("region", { name: "Phase overview" })).toBeInTheDocument();
+    // Next phase opens immediately -> button says "Continue to the next phase", never "Finish order".
+    expect(screen.getByRole("button", { name: "Continue to the next phase" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish order" })).toBeNull();
+    await expectNoAxeViolations();
+  });
+
+  it("keeps the phase overview visible on a submitted (waiting) phase", () => {
+    const ws = workspace({ currentStageKey: "phase_1" }, [
+      stage(0, { state: "submitted", locked: true, viewable: true, contentMarkdown: "Keep these instructions handy.", submittedAt: "2026-11-20T10:00:00.000Z" }),
+      stage(1),
+    ]);
+    renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={() => null}
+        renderPhaseOverviewFiles={() => <div data-testid="overview-files">Files for this phase</div>}
+        onNext={async () => undefined}
+        onSubmit={async () => undefined}
+        busy={false}
+        error={null}
+      />,
+    );
+    const overview = screen.getByRole("region", { name: "Phase overview" });
+    expect(within(overview).getByText("Keep these instructions handy.")).toBeInTheDocument();
+    expect(within(overview).getByTestId("overview-files")).toBeInTheDocument();
+  });
+
+  it("moves focus to the typed-name input when SIGNER_NAME_MISMATCH occurs on the final Review and accept step (R4)", async () => {
+    const ws = workspace({ currentStageKey: "phase_1" }, [
+      stage(0, {
+        state: "open",
+        viewable: true,
+        progression: "submit_lock",
+        canSubmit: true,
+        acknowledgement: {
+          policy: "required",
+          source: "policy",
+          message: null,
+          textSha256: null,
+          policyDocument: { policyPublicId: "01JTESTPOLICY0000000000001", signatureMode: "typed_name" },
+        },
+      }),
+    ]);
+    const policy: PhasePolicyState = {
+      orderId: "01JTESTORDER00000000000001",
+      stageKey: "phase_1",
+      phaseName: "Intake",
+      required: true,
+      signatureMode: "typed_name",
+      expectedSignerName: "Zeus Greene",
+      available: true,
+      policy: {
+        id: "01JTESTPOLICY0000000000001",
+        title: "Document Handling Policy",
+        versionId: "01JTESTVERSION000000000001",
+        versionNumber: 3,
+        versionLabel: "3.0",
+        effectiveAt: "2026-11-15T00:00:00.000Z",
+        contentFormat: "safe_markdown",
+        text: "Policy body",
+        textSha256: "b".repeat(64),
+      },
+      acceptance: null,
+    };
+    const { rerender } = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        phasePolicy={policy}
+        renderAction={() => null}
+        onNext={async () => undefined}
+        onSubmit={async () => undefined}
+        busy={false}
+        error={null}
+      />,
+    );
+    const nameInput = screen.getByLabelText(/Type your full name/);
+    expect(nameInput).not.toHaveFocus();
+    rerender(
+      <PhaseWizard
+        workspace={ws}
+        phasePolicy={policy}
+        renderAction={() => null}
+        onNext={async () => undefined}
+        onSubmit={async () => undefined}
+        busy={false}
+        error="Typed name must match your account name."
+        errorCode="SIGNER_NAME_MISMATCH"
+        expectedSignerName="Zeus Greene"
+      />,
+    );
+    await waitFor(() => expect(screen.getByLabelText(/Type your full name/)).toHaveFocus());
+  });
+
+  it("renders custom decisionMessage as plain text (no HTML/markdown/auto-links), includes phase files and See all files link in Your decision is needed (R13, R15, R30)", async () => {
+    const onSeeAllFiles = vi.fn();
+    const rawMsg = "Line one.\n<b>not bold</b> [not a link](https://example.test) <script>alert(1)</script> https://example.test";
+    const ws = workspace({ currentStageKey: "phase_1" }, [
+      stage(0, {
+        state: "open",
+        viewable: true,
+        canNext: false,
+        canSubmit: false,
+        waitingOn: "status_action",
+        decisionMessage: rawMsg,
+      }),
+    ]);
+    const { container } = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={() => null}
+        renderPhaseOverviewFiles={() => <div data-testid="decision-files">Files for this phase</div>}
+        allFilesHref="/orders/01JTEST/files"
+        onSeeAllFiles={onSeeAllFiles}
+        waitingAction={() => <p>Choose Approve or Request changes below.</p>}
+        onNext={async () => undefined}
+        onSubmit={async () => undefined}
+        busy={false}
+        error={null}
+      />,
+    );
+    const notice = container.querySelector("[data-wizard-waiting='status_action']") as HTMLElement;
+    expect(notice).not.toBeNull();
+    expect(within(notice).getByRole("heading", { name: "Your decision is needed" })).toBeInTheDocument();
+    const body = within(notice).getByText(/Line one\./);
+    expect(body).toHaveClass("whitespace-pre-line");
+    expect(body.textContent).toBe(rawMsg);
+    expect(notice.querySelector("b")).toBeNull();
+    expect(notice.querySelector("script")).toBeNull();
+    // Only the "See all files for this order" link exists; the URL inside decisionMessage is NOT auto-linked.
+    const links = within(notice).getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAccessibleName("See all files for this order");
+    expect(within(notice).getByTestId("decision-files")).toBeInTheDocument();
+    expect(within(notice).getByText("Choose Approve or Request changes below.")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(links[0]!);
+    expect(onSeeAllFiles).toHaveBeenCalledTimes(1);
+    await expectNoAxeViolations(container);
+  });
+
+  it("surfaces REQUIREMENTS_UNMET on progression 'next' with role=alert, missing item links, focus, pre-click list, and clears on retry", async () => {
+    const reqErr = {
+      data: {
+        safe: {
+          domainCode: "VALIDATION",
+          reasonCode: "REQUIREMENTS_UNMET",
+          safeMessage: "Some items are still needed before this order can move on.",
+          details: { uploads: ["required_doc"], acknowledgements: [], documents: [] },
+        },
+      },
+    };
+    const ws = workspace(
+      { currentStageKey: "phase_2", next: { number: 3, label: "Review", opensImmediately: false } },
+      [
+        stage(0, { state: "accepted", completed: true, locked: true, viewable: true, customerLabel: "Intake" }),
+        stage(1, {
+          state: "open",
+          viewable: true,
+          progression: "next",
+          canNext: true,
+          canSubmit: false,
+          customerLabel: "Evidence",
+          actions: { ...noActions, uploadDocuments: true },
+        }),
+        stage(2, { state: "future", viewable: false, customerLabel: "Review" }),
+      ],
+    );
+    let fail = true;
+    const onNext = vi.fn(async () => {
+      if (fail) throw reqErr;
+    });
+    const phaseRequirements = {
+      uploads: [{ key: "required_doc", label: "Signed intake form", kind: "document" as const, minCount: 1, met: false, waived: false }],
+      documents: [],
+      acknowledgements: [],
+    };
+    const { container } = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={(action) => <div>{`panel:${action}`}</div>}
+        onNext={onNext}
+        onSubmit={async () => undefined}
+        busy={false}
+        error={null}
+        phaseRequirements={phaseRequirements}
+        uploadCounts={() => ({ documents: 1, audio: 0 })}
+      />,
+    );
+    const user = userEvent.setup();
+    // Pre-click missing required item is shown on the Review step.
+    expect(screen.getByText("Still needed before you continue")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Signed intake form" })).toBeInTheDocument();
+
+    // Clicking final button on progression "next" surfaces REQUIREMENTS_UNMET as role="alert" with focus.
+    await user.click(screen.getByRole("button", { name: "Submit phase 2" }));
+    const alert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(within(alert).getByText("Some items are still needed before this order can move on.")).toBeInTheDocument();
+    const itemBtn = within(alert).getByRole("button", { name: "Signed intake form" });
+    await waitFor(() => expect(alert).toHaveFocus());
+    await expectNoAxeViolations(container);
+
+    // Clicking the missing item navigates to the Upload documents step.
+    await user.click(itemBtn);
+    expect(screen.getByRole("heading", { name: "Step 1 of 2: Upload documents" })).toHaveFocus();
+
+    // Retrying and succeeding clears the alert.
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Submit phase 2" }));
+    await waitFor(() => expect(screen.queryByRole("alert", { name: "Please check the following" })).toBeNull());
+  });
+
+  it("surfaces REQUIREMENTS_UNMET on submit_lock confirm with role=alert, missing items, and focus; confirm dialog states lock once", async () => {
+    const reqErr = {
+      data: {
+        safe: {
+          domainCode: "VALIDATION",
+          reasonCode: "REQUIREMENTS_UNMET",
+          safeMessage: "Some items are still needed before this order can move on.",
+          details: { uploads: ["required_doc"], acknowledgements: ["terms"], documents: ["contract"] },
+        },
+      },
+    };
+    const ws = workspace(
+      { currentStageKey: "phase_2", next: { number: 3, label: "Review", opensImmediately: false } },
+      [
+        stage(0, { state: "accepted", completed: true, locked: true, viewable: true, customerLabel: "Intake" }),
+        stage(1, {
+          state: "open",
+          viewable: true,
+          progression: "submit_lock",
+          canNext: false,
+          canSubmit: true,
+          customerLabel: "Evidence",
+          actions: { ...noActions, uploadDocuments: true },
+        }),
+        stage(2, { state: "future", viewable: false, customerLabel: "Review" }),
+      ],
+    );
+    const { container } = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={(action) => <div>{`panel:${action}`}</div>}
+        onNext={async () => undefined}
+        onSubmit={vi.fn(async () => { throw reqErr; })}
+        busy={false}
+        error={null}
+        phaseRequirements={{
+          uploads: [{ key: "required_doc", label: "Signed intake form", kind: "document", minCount: 1, met: false, waived: false }],
+          documents: [{ key: "contract", label: "Service agreement", required: true, met: false, waived: false }],
+          acknowledgements: [{ key: "terms", title: "Accuracy confirmation", met: false, waived: false }],
+        }}
+        uploadCounts={() => ({ documents: 1, audio: 0 })}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Submit phase 2" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "After you submit, this phase is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase.",
+    );
+    expect(dialog).toHaveTextContent("Phase 3 opens after our team has reviewed this phase.");
+    // Lock sentence appears only once (no duplicate "After you submit, this phase is locked for changes.").
+    expect(within(dialog).queryByText("After you submit, this phase is locked for changes.")).toBeNull();
+    expect(dialog.textContent?.match(/this phase is locked/g)).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "Submit phase 2" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const alert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(within(alert).getByText("Some items are still needed before this order can move on.")).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Signed intake form" })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Service agreement" })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Accuracy confirmation" })).toBeInTheDocument();
+    await waitFor(() => expect(alert).toHaveFocus());
+    await expectNoAxeViolations(container);
+  });
+
+  it("SubmitConfirmDialog does not claim a 'next' progression phase locks", () => {
+    const nextStage = stage(0, { progression: "next", canNext: true, canSubmit: false });
+    renderUi(
+      <SubmitConfirmDialog
+        open
+        stage={nextStage}
+        actionLabel="Continue to the next phase"
+        busy={false}
+        onCancel={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("When you continue, your order moves on.");
+    expect(dialog).not.toHaveTextContent(/locked/i);
   });
 });
 

@@ -20,13 +20,14 @@ import type { PublicApiProviders } from "../publicApi/ports.js";
 import { resolveOrderStorageCustomerRef } from "../storage/orderCustomerRef.js";
 import { acceptsDeclaredType, allowedExtensions, audioExtensions, classifyFile, displayExtension, documentExtensions, docxMime, sanitizeDisplayName, type FileClassification, type FileExtension } from "./classification.js";
 import { audioJob, AudioConversionError, convertAudio, maxAudioOutputBytes, measureTaskAudio, probeAudioBinary } from "./audio.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
 import { parseAudioRange, type AudioRange } from "./playback.js";
 import { assertPhaseRoom, limitsForPhase, verifyPhaseCapacity, type PhaseUsage, type UploadIntent } from "./governance.js";
 export type { UploadIntent } from "./governance.js";
 import { audioRulesSchema, audioRulesSetting, documentEditingRulesSchema, documentEditingSetting, fileRulesSetting, hardMaxFileBytes, hardMaxFiles, hardMaxRequestBytes, slotKeySchema, transcriptSchema, type AudioRules, type DocumentEditingRules, type FileRules } from "./settings.js";
 import type { LocalObjectStorage } from "./storage.js";
 import { createFilesTrashParticipant } from "./trash.js";
+import { createCustomerRemoval, type CustomerRemovalResult, type RemovalWindow, type RemoveBlockedReason } from "./customerRemoval.js";
 
 export type { FileCategory, FileVisibility } from "./schema.js";
 const ticketLifetimeMs = 60_000;
@@ -156,7 +157,11 @@ export interface FilesModule extends ModuleLifecycle {
   openDocumentForEditing(principal: SessionPrincipal, locator: DocumentLocator): Promise<Download>;
   beginEditedVersion(principal: SessionPrincipal, locator: DocumentLocator): Promise<UploadAuthorization>;
   saveEditedVersion(principal: SessionPrincipal, upload: UploadAuthorization, staged: StagedUpload): Promise<FileRecord>;
-  list(principal: SessionPrincipal, orderPublicId: string, options: ListOptions): Promise<Page<FileRecord & { uploadedByTeam: boolean }> & {
+  list(principal: SessionPrincipal, orderPublicId: string, options: ListOptions): Promise<Page<FileRecord & {
+    uploadedByTeam: boolean;
+    /** Increment 18 (R7/R28/R29): advisory, from the same predicate as `customerRemove`; always false for staff. */
+    canRemove: boolean; removeBlockedReason: RemoveBlockedReason; removedByCustomer: boolean;
+  }> & {
     canUpload: boolean; uploadPolicy: UploadPolicy | null; uploadSlots: { statusKey: string; slots: FileUploadSlot[] } | null;
     audio: { enabled: boolean; maxMinutes: number } | null;
     phases: FilePhase[];
@@ -182,6 +187,8 @@ export interface FilesModule extends ModuleLifecycle {
   recordDownloadResult(principal: SessionPrincipal, filePublicId: string, outcome: "completed" | "failed" | "unknown"): Promise<void>;
   setVisibility(principal: SessionPrincipal, filePublicId: string, visibility: FileVisibility): Promise<FileRecord>;
   remove(principal: SessionPrincipal, filePublicId: string): Promise<FileRecord>;
+  /** Increment 18 (R5-R7, R27-R29): a customer removes an own upload from the open phase (see customerRemoval.ts). */
+  customerRemove(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; idempotencyKey: string }): Promise<CustomerRemovalResult>;
   restore(principal: SessionPrincipal, filePublicId: string): Promise<FileRecord>;
   adminOverview(principal: SessionPrincipal): Promise<{
     rules: FileRules; storedFiles: number; storedBytes: string; retainedFiles: number; antivirus: "not_configured" | "configured";
@@ -587,10 +594,12 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     if (options.includeDeleted && !staff) throw forbidden("CAPABILITY_NOT_GRANTED");
     let canUpload = ["owner", "contributor", "staff", "admin"].includes(order.accessRole) &&
       (order.lockState === "none" || (staff && order.lockState === "review"));
+    let mayWork = canUpload;
     if (canUpload && principal.role === "customer") {
       try {
         await deps.services.orders.gates.assertCustomerMayWork({ tx, orderId: order.id, actor: principal, action: "upload", statusKey: null });
       } catch (error) {
+        mayWork = false;
         if (!(error instanceof DomainError) || !["AGREEMENT_REQUIRED", "ORDER_ACCEPTANCE_REQUIRED", "ORDER_GATES_UNAVAILABLE"].includes(error.reasonCode)) throw error;
         // Keep the launcher available for the new MNDA: the write still fails before streaming,
         // allowing the UI to open the agreement and replay the explicit request upon acceptance.
@@ -608,13 +617,26 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       staff ? undefined : eq(orderFiles.visibility, "customer_visible"),
       pageBoundary,
     )).orderBy(...(phaseUploads ? [desc(orderFiles.createdAt), desc(orderFiles.publicId)] : [orderFiles.publicId])).limit(limit + 1).for("update");
+    const pageRows = rows.slice(0, limit);
+    const currentStageKey = statusStage(stages, order.statusKey);
+    // R7: advisory `canRemove` from the same predicate as files.customerRemove (format 3, open phase, own upload).
+    let window: RemovalWindow | null = null;
+    if (mayWork && principal.role === "customer" && stages?.format === 3 && currentStageKey && deps.services.orders.stages?.customerRemovalWindow) {
+      window = await deps.services.orders.stages.customerRemovalWindow({ orderPublicId: order.publicId, actor: principal, stageKey: currentStageKey }, tx)
+        .catch((error: unknown) => { if (error instanceof DomainError) return null; throw error; });
+    }
+    const removal = await customerRemoval.annotate(principal, pageRows, window, tx);
+    const removedByCustomer = staff && options.includeDeleted
+      ? await customerRemoval.removedByCustomer(order.id, pageRows.filter((row) => row.deletedAt).map((row) => row.id), tx) : new Set<number>();
     return {
-      items: rows.slice(0, limit).map((row) => ({ ...output(row),
-        groupStageKey: row.stageKey ?? (stages?.format !== 3 ? statusStage(stages, row.statusKey) : null) })),
+      items: pageRows.map((row) => ({ ...output(row),
+        groupStageKey: row.stageKey ?? (stages?.format !== 3 ? statusStage(stages, row.statusKey) : null),
+        canRemove: removal.get(row.id)?.canRemove ?? false, removeBlockedReason: removal.get(row.id)?.removeBlockedReason ?? null,
+        removedByCustomer: removedByCustomer.has(row.id) })),
       nextCursor: rows.length > limit ? encodeCursor(rows[limit - 1]!.publicId) : null,
       canUpload,
       phases: stages?.stages.filter((entry) => entry.viewable).map((entry) => ({ key: entry.key, label: staff ? entry.staffLabel : entry.customerLabel })) ?? [],
-      currentStageKey: statusStage(stages, order.statusKey),
+      currentStageKey,
       stageUploadsRequired: stages?.format === 3,
       canArchiveOrder: principal.role === "admin" && roleHasCapability(principal.role, "files.archive.order"),
     };
@@ -907,6 +929,22 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     }
   }
 
+  const customerRemoval = createCustomerRemoval({
+    clock, audit, currentTx, requireFull, requireCurrent, publicIdShape,
+    retentionDays: async (tx) => (await rules(tx)).retentionDays,
+    window: async (input, tx) => deps.services.orders.stages?.customerRemovalWindow ? deps.services.orders.stages.customerRemovalWindow(input, tx) : null,
+    assertMayUpload: ({ orderId, actor: principal, statusKey }, tx) =>
+      deps.services.orders.gates.assertCustomerMayWork({ tx, orderId, actor: principal, action: "upload", statusKey }),
+    assertCanReadOrderById: (principal, orderId, tx) => deps.services.orders.assertCanReadOrderById(principal, orderId, { tx }),
+    // Storage (identity_builder, ec7edf9c): read-only, covers route A and managed copies of the file and its derivatives.
+    // Absent in some test harnesses → "unknown".
+    externalCopyState: (filePublicId, tx) => {
+      const storageConnections = deps.services.storageConnections as Partial<Pick<typeof deps.services.storageConnections, "externalCopyState">> | undefined;
+      return storageConnections?.externalCopyState ? storageConnections.externalCopyState(filePublicId, tx) : Promise.resolve("unknown");
+    },
+    recordDenied: (principal, filePublicId, error) => recordWriteDenied(principal, filePublicId, "delete", error),
+  });
+
   function writeFileInTx(principal: SessionPrincipal, filePublicId: string, change: { visibility: FileVisibility } | "delete" | "restore", policy: FileRules | null) {
     return currentTx(async (tx) => {
       const initial = await findFile(filePublicId, tx);
@@ -1012,6 +1050,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         job.signal.throwIfAborted();
         await storage.delete(row.storageKey);
         await tx.update(orderFiles).set({ purgedAt: now }).where(eq(orderFiles.id, row.id));
+        // Inc18 L4: the customer-removal record (actor, key) goes with the purged file.
+        await tx.delete(orderFileCustomerRemovals).where(eq(orderFileCustomerRemovals.fileId, row.id));
         return true;
       });
       if (didPurge) purged++;
@@ -1761,6 +1801,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     }),
     setVisibility: (principal, publicId, visibility) => writeFile(principal, publicId, { visibility }),
     remove: (principal, publicId) => writeFile(principal, publicId, "delete"),
+    customerRemove: (principal, input) => customerRemoval.remove(principal, input),
     restore: (principal, publicId) => writeFile(principal, publicId, "restore"),
     async adminOverview(principal) {
       requireFull(principal);

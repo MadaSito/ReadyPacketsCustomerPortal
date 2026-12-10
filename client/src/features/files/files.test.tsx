@@ -11,11 +11,16 @@ import { expectNoAxeViolations, renderUi } from "@/ui/testing";
 import { describeFileRefusal, FileUploadPanel, UNKNOWN_FILE_REFUSAL } from "./FileUploadPanel";
 import { FilesAdminContent } from "./FilesAdminPage";
 import OrderFilesTab from "./OrderFilesTab";
-import { PhaseFileItems, PhaseUploadedFiles, PhaseUploadPanel } from "./PhaseFiles";
+import { PhaseFileItems, PhaseOverviewFiles, PhaseReviewFiles, PhaseUploadedFiles, PhaseUploadPanel } from "./PhaseFiles";
 import { RecordingPreflight } from "./RecordingPreflight";
 import { formatAudioTimeRemaining } from "./format";
 
-const { fetchMock, view, phasePolicy } = vi.hoisted(() => ({ fetchMock: vi.fn(), view: vi.fn(), phasePolicy: vi.fn() }));
+const { fetchMock, view, phasePolicy, customerRemoveMock } = vi.hoisted(() => ({
+  fetchMock: vi.fn(),
+  view: vi.fn(),
+  phasePolicy: vi.fn(),
+  customerRemoveMock: vi.fn(),
+}));
 vi.mock("@/lib/agreementGate", () => ({
   AgreementDialog: ({ onAccepted }: { onAccepted: () => Promise<void> }) => <button type="button" onClick={() => { void onAccepted(); }}>Accept test agreement</button>,
   parseAgreementRequiredDetails: () => null,
@@ -57,7 +62,10 @@ vi.mock("@/lib/trpc", async (original) => ({
         recording: { preflight: { queryOptions: () => ({ queryKey: ["preflight"], queryFn: async () => ({
           enabled: true, conversionAvailable: false, maxMinutes: 2, maxBytes: policy.maxFileBytes, acceptedTypes: ["wav"],
         }) }) } },
-        remove: mutation, restore: mutation, setVisibility: mutation,
+        remove: mutation,
+        customerRemove: { mutationOptions: () => ({ mutationFn: (input: unknown) => customerRemoveMock(input) }) },
+        restore: mutation,
+        setVisibility: mutation,
       },
     };
   },
@@ -87,6 +95,7 @@ const sample: FileRecord = {
 
 beforeEach(() => {
   fetchMock.mockReset();
+  customerRemoveMock.mockReset().mockResolvedValue({ filePublicId: sample.publicId, removedAt: new Date("2026-01-02T00:00:00.000Z") });
   view.mockReset().mockResolvedValue({ items: [sample], nextCursor: null, canUpload: false, uploadPolicy: null });
   phasePolicy.mockReset().mockResolvedValue(null);
 });
@@ -738,7 +747,14 @@ describe("order file tab", () => {
         label="Uploaded documents and recordings"
         empty="Nothing uploaded yet."
         files={{
-          data: { pages: [{ items: [sample, audioUpload] }] },
+          data: {
+            pages: [{
+              items: [
+                { ...sample, uploadedByTeam: false, canRemove: false, removeBlockedReason: null, removedByCustomer: false },
+                { ...audioUpload, uploadedByTeam: false, canRemove: false, removeBlockedReason: null, removedByCustomer: false },
+              ],
+            }],
+          },
           isPending: false,
           isError: false,
           hasNextPage: false,
@@ -750,6 +766,244 @@ describe("order file tab", () => {
     );
     expect(screen.getByRole("button", { name: `Download ${sample.displayName}` })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: `Listen to ${audioUpload.displayName}` })).toBeInTheDocument();
+  });
+
+  it("puts the current phase first in Order details -> Files and marks it Current phase (R14)", async () => {
+    const phase0File: FileRecord & { uploadedByTeam?: boolean } = {
+      ...sample,
+      publicId: `01JTEST${"8".repeat(19)}`,
+      logicalPublicId: `01JTEST${"8".repeat(19)}`,
+      groupStageKey: "phase_0",
+      displayName: "phase-0-intake.pdf",
+    };
+    const phase1File: FileRecord & { uploadedByTeam?: boolean } = {
+      ...sample,
+      publicId: `01JTEST${"9".repeat(19)}`,
+      logicalPublicId: `01JTEST${"9".repeat(19)}`,
+      groupStageKey: "phase_1",
+      displayName: "phase-1-current.pdf",
+    };
+    view.mockResolvedValue({
+      items: [phase0File, phase1File],
+      nextCursor: null,
+      canUpload: false,
+      uploadPolicy: policy,
+      stageUploadsRequired: false,
+      currentStageKey: "phase_1",
+      phases: [{ key: "phase_0", label: "Phase 0" }, { key: "phase_1", label: "Phase 1" }],
+      uploadSlots: null,
+    });
+    const { container } = renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
+    await screen.findByText("Current phase");
+    const phaseHeadings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
+    expect(phaseHeadings).toEqual(["Phase 1", "Phase 0"]);
+    await expectNoAxeViolations(container);
+  });
+
+  it("removes a customer-removable file on PhaseUploadedFiles with exact R7 dialog, idempotencyKey, and fixed live region (R7/R29)", async () => {
+    const user = userEvent.setup();
+    const removable = { ...sample, stageKey: "intake", canRemove: true, removeBlockedReason: null };
+    const earlier = {
+      ...sample,
+      publicId: `01JTEST${"7".repeat(19)}`,
+      logicalPublicId: `01JTEST${"7".repeat(19)}`,
+      displayName: "Earlier submission.pdf",
+      stageKey: "intake",
+      canRemove: false,
+      removeBlockedReason: "earlier_submission" as const,
+    };
+    let removed = false;
+    view.mockImplementation(async () => ({
+      items: removed ? [earlier] : [removable, earlier],
+      nextCursor: null,
+      canUpload: true,
+      uploadPolicy: policy,
+    }));
+    customerRemoveMock.mockImplementation(async () => {
+      removed = true;
+      return { filePublicId: removable.publicId, removedAt: new Date("2026-01-02T00:00:00.000Z") };
+    });
+
+    const { container } = renderUi(
+      <>
+        <h1>Ice Queen</h1>
+        <h2>Phase</h2>
+        <PhaseUploadedFiles orderId={orderId} stageKey="intake" intent="document" headingLevel={3} />
+      </>,
+    );
+
+    await screen.findByText(removable.displayName);
+    // R28: earlier-submission file has no Remove button and displays the hint.
+    expect(screen.queryByRole("button", { name: `Remove ${earlier.displayName}` })).toBeNull();
+    expect(screen.getByText("Files from an earlier submission can only be removed by our team.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: `Remove ${removable.displayName}` }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove this file?" });
+    expect(within(dialog).getByText(
+      `${removable.displayName} will be removed from your order. You can upload a different file before you submit this phase. We may keep a copy for a limited time under our retention policy.`,
+    )).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Keep file" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Remove file" }));
+
+    await waitFor(() => expect(customerRemoveMock).toHaveBeenCalledTimes(1));
+    const callArg = customerRemoveMock.mock.calls[0]?.[0] as {
+      orderPublicId: string;
+      filePublicId: string;
+      idempotencyKey: string;
+    };
+    expect(callArg.orderPublicId).toBe(orderId);
+    expect(callArg.filePublicId).toBe(removable.publicId);
+    expect(callArg.idempotencyKey).toMatch(/^[A-Za-z0-9_-]{16,80}$/);
+
+    await waitFor(() => expect(screen.queryByText(removable.displayName)).toBeNull());
+    // R29: polite live region uses fixed text "File removed".
+    const live = screen.getByText("File removed");
+    expect(live).toHaveAttribute("role", "status");
+    expect(live).toHaveAttribute("aria-live", "polite");
+    await expectNoAxeViolations(container);
+  });
+
+  it("passes derivedFromPublicId when removing converted audio and renders markup file names as text only (R7/R29)", async () => {
+    const user = userEvent.setup();
+    const originalId = `01JTEST${"6".repeat(19)}`;
+    const xssAudio = {
+      ...sample,
+      publicId: `01JTEST${"5".repeat(19)}`,
+      logicalPublicId: `01JTEST${"5".repeat(19)}`,
+      derivedFromPublicId: originalId,
+      stageKey: "intake",
+      displayName: `<img src=x onerror=alert(1)>.webm`,
+      contentType: "audio/webm",
+      extension: "webm",
+      canRemove: true,
+      removeBlockedReason: null,
+    };
+    view.mockResolvedValue({ items: [xssAudio], nextCursor: null, canUpload: true, uploadPolicy: policy });
+
+    const { container } = renderUi(
+      <>
+        <h1>Ice Queen</h1>
+        <PhaseReviewFiles orderId={orderId} stageKey="intake" kind="audio" label="Record or upload audio: files" />
+      </>,
+    );
+
+    await screen.findByText(xssAudio.displayName);
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("button", { name: `Listen to ${xssAudio.displayName}` })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: `Remove ${xssAudio.displayName}` }));
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove this file?" });
+    expect(dialog.querySelector("img")).toBeNull();
+    expect(within(dialog).getByText(new RegExp(`<img src=x onerror=alert\\(1\\)>\\.webm will be removed from your order\\.`))).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Remove file" }));
+
+    await waitFor(() => expect(customerRemoveMock).toHaveBeenCalledTimes(1));
+    expect((customerRemoveMock.mock.calls[0]?.[0] as { filePublicId: string }).filePublicId).toBe(originalId);
+  });
+
+  it("shows uniform plain error + refetches on FILE_NOT_FOUND and shows cap message on CUSTOMER_REMOVAL_LIMIT (R29)", async () => {
+    const user = userEvent.setup();
+    const removable = { ...sample, stageKey: "intake", canRemove: true, removeBlockedReason: null };
+    view.mockResolvedValue({ items: [removable], nextCursor: null, canUpload: true, uploadPolicy: policy });
+    customerRemoveMock.mockRejectedValueOnce({
+      data: { safe: { reasonCode: "FILE_NOT_FOUND", safeMessage: "File not found." } },
+    });
+
+    renderUi(
+      <>
+        <h1>Ice Queen</h1>
+        <PhaseOverviewFiles orderId={orderId} stageKey="intake" headingLevel={3} />
+      </>,
+    );
+
+    await screen.findByText(removable.displayName);
+    const readsBefore = view.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: `Remove ${removable.displayName}` }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove file" }));
+
+    await screen.findByText("This file can no longer be removed. Refresh the page to see the current files.");
+    await waitFor(() => expect(view.mock.calls.length).toBeGreaterThan(readsBefore));
+
+    customerRemoveMock.mockRejectedValueOnce({
+      data: {
+        safe: {
+          reasonCode: "CUSTOMER_REMOVAL_LIMIT",
+          safeMessage: "You have removed the maximum number of files on this order. Please contact us if you need to remove more.",
+        },
+      },
+    });
+    await user.click(screen.getByRole("button", { name: `Remove ${removable.displayName}` }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove file" }));
+    await screen.findByText("You have removed the maximum number of files on this order. Please contact us if you need to remove more.");
+  });
+
+  it("shows Remove on customer OrderFilesTab and Removed by customer badge on staff trash (R6/R7/R28)", async () => {
+    const user = userEvent.setup();
+    const customerFile = { ...sample, canRemove: true, removeBlockedReason: null };
+    const earlierFile = {
+      ...sample,
+      publicId: `01JTEST${"4".repeat(19)}`,
+      logicalPublicId: `01JTEST${"4".repeat(19)}`,
+      displayName: "Locked prior file.pdf",
+      canRemove: false,
+      removeBlockedReason: "earlier_submission" as const,
+    };
+    view.mockResolvedValue({ items: [customerFile, earlierFile], nextCursor: null, canUpload: true, uploadPolicy: policy });
+
+    const { container, unmount } = renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
+    await screen.findAllByText(customerFile.displayName);
+    const removeButtons = screen.getAllByRole("button", { name: `Remove ${customerFile.displayName}` });
+    expect(removeButtons.length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: `Remove ${earlierFile.displayName}` })).toBeNull();
+    expect(screen.getAllByText("Files from an earlier submission can only be removed by our team.").length).toBeGreaterThan(0);
+    await user.click(removeButtons[0]!);
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove file" }));
+    await waitFor(() => expect(customerRemoveMock).toHaveBeenCalledTimes(1));
+    const live = screen.getByText("File removed");
+    expect(live).toHaveAttribute("role", "status");
+    expect(live).toHaveAttribute("aria-live", "polite");
+    await expectNoAxeViolations(container);
+    unmount();
+
+    const staffTrashFile = {
+      ...sample,
+      deletedAt: new Date("2026-01-03T00:00:00.000Z"),
+      removedByCustomer: true,
+      canRemove: false,
+    };
+    view.mockResolvedValue({ items: [staffTrashFile], nextCursor: null, canUpload: true, uploadPolicy: policy });
+    renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="console" /></>);
+    expect((await screen.findAllByText("Removed by customer")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: `Remove ${staffTrashFile.displayName}` })).toBeNull();
+  });
+
+  it("shows a plain error and does not call customerRemove when Web Crypto is unavailable (L5)", async () => {
+    const user = userEvent.setup();
+    const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    const customerFile = { ...sample, canRemove: true, removeBlockedReason: null };
+    view.mockResolvedValue({ items: [customerFile], nextCursor: null, canUpload: true, uploadPolicy: policy });
+
+    try {
+      Object.defineProperty(globalThis, "crypto", {
+        configurable: true,
+        value: {},
+      });
+
+      renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
+      await screen.findAllByText(customerFile.displayName);
+      const removeButtons = screen.getAllByRole("button", { name: `Remove ${customerFile.displayName}` });
+      await user.click(removeButtons[0]!);
+      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove file" }));
+
+      expect(
+        await screen.findByText(/Your browser cannot generate a secure request token/i),
+      ).toBeInTheDocument();
+      expect(customerRemoveMock).not.toHaveBeenCalled();
+    } finally {
+      if (originalCrypto) {
+        Object.defineProperty(globalThis, "crypto", originalCrypto);
+      }
+    }
   });
 });
 

@@ -148,9 +148,16 @@ describe("sign-in behaviour", () => {
     expect(input).toHaveAttribute("type", "text");
   });
 
-  it("offers a Create an account link", () => {
+  it("offers a prominent New to ReadyPackets section with an outlined Create an account button link and one h1", () => {
     renderUi(<SignInPage />, { path: "/sign-in" });
-    expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/register");
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    const heading = screen.getByRole("heading", { level: 2, name: "New to ReadyPackets?" });
+    expect(heading).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Create an account" });
+    expect(link).toHaveAttribute("href", "/register");
+    expect(link.className).toContain("w-full");
+    expect(link.className).toContain("min-h-12");
+    expect(link.className).toContain("border-action");
   });
 });
 

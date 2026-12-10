@@ -543,7 +543,7 @@ File sync copies order files from the portal to SharePoint, one way, phase by ph
   Admitted means the file passed the portal's byte and file-type checks, and the configured scanner if one is set up. The default production setup does not configure an external antivirus scanner.
 - **Originals** receives staff-only files and originals that are still pending or not yet converted. These never go to intake delivery.
 
-Files land under `CustomerName-CustomerID/OrderNumber/<phase folder>`. The first two segments are fixed when an order is first exported. From increment 11 the phase folders are created before any file arrives; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365).
+From increment 18, files for new orders land under `customers/<customer ID>/orders/<order reference>/<phase folder>`, the same folder that order files (Route A) use. No folder name contains the customer's name. Orders first exported before increment 18 keep their earlier folder, `CustomerName-CustomerID/OrderNumber/`, until an administrator switches them; see [Customer-ID folders](#customer-id-folders-increment-18). The order's folder is fixed when the order is first exported. From increment 11 the phase folders are created before any file arrives; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365).
 
 ### Running and repairing
 
@@ -551,6 +551,95 @@ Files land under `CustomerName-CustomerID/OrderNumber/<phase folder>`. The first
 - **Resync.** **Dry run** first shows the count. Then queue a bounded resync of at most 100 existing failed or blocked items.
 - **Uncertain uploads.** An upload whose outcome is unknown is inspected and reconciled, never replayed blindly.
 - **Health and alerts.** Health shows the last success, the backlog and blocked items, and problems raise alerts on `/admin/alerts`. The order's **File sync** tab shows each file's role, destination and state.
+
+## Increment 18: order flow, decision message and customer-ID folders
+
+<!-- delivery_builder (increment 18). Checked against the code at 438cd069 (files 083356eb, daba7a3b, 5aa2372f; orders ea82a514, 71eecfd5; client 711e9d48, 407d17e8, 7914dfa0, 6a2f8cac). Folder details are in "Customer-ID folders (increment 18)" above (storage, 321fd4fa). -->
+
+### Customers removing their own files
+
+Before a phase is submitted, a customer can remove a document or recording they uploaded themselves in that phase:
+on the documents step, the audio step, the last step and the order's **Files** tab. The dialog is "Remove this file?"
+with **Remove file** and **Keep file**.
+
+- **Who and when.** Only the user who uploaded the file, and only while that user could still upload to the phase right
+  now: the order's current phase, open or reopened, not submitted or locked; the order not locked, not under legal hold
+  and not in the trash. A version chain is removed whole, and only if every version is that user's own; a converted
+  recording goes with its original.
+- **Not removable by customers.** Files from your team, deliverables, staff-only files, files uploaded by someone else,
+  and files that were part of an earlier submission or review of the phase, also after **changes requested** or a
+  reopen. The customer sees "Files from an earlier submission can only be removed by our team." Your team removes
+  those with **Move to trash** as before.
+- **Workflow formats.** Removal is offered only on orders bound to a format 3 workflow (phases with steps). Orders on
+  format 1 or 2 workflows do not show **Remove**, and the server refuses it there (`STAGE_ACTION_OFF`).
+- **Viewers.** A person the order is shared with as **Viewer** never sees **Remove**. A removal attempt on someone
+  else's file is refused as not removable; on a file they uploaded earlier with more access it is refused as read-only
+  (`GRANT_READ_ONLY`). Staff sessions never get **Remove** in the customer view; they use **Move to trash**.
+- **Not found.** An unknown file, a file of another order or customer, an already removed file and an order in the
+  trash all get the same "not found" answer, so the answer reveals nothing about other customers' files.
+- **Limits.** 20 removals per user per minute (`RATE_LIMITED`), and per order at most **50 files or 2 GiB** removed by
+  customers and not yet purged (`CUSTOMER_REMOVAL_LIMIT`). The customer then sees "You have removed the maximum number
+  of files on this order. Please contact us if you need to remove more." The limit counts each file once (its latest
+  removal) and only while it is still removed and not purged, so a restore followed by a second removal is not counted
+  twice, and purged files no longer count.
+- **What happens to the file.** It is soft-deleted under the normal file retention, so you can restore it within
+  retention: on the order's **Files** tab in the console, tick **Include trash**; it shows **Removed by customer**.
+  Download and playback links for it stop working. A copy already sent to SharePoint or OneDrive is not touched; the
+  order's **SharePoint sync** tab lists it under **Removed by customer** as "Removed by customer after copy", or
+  "Removed by customer; copy may exist" when the portal cannot tell. A copy that was waiting is not sent.
+- **Audit.** `file.removed` with actor role customer and `removed_by: customer`, `external_copy_retained`
+  (`true`, `false` or `unknown`) and the phase key, with counts of versions and derived files removed. No file names
+  or paths.
+
+### Removal records and retention
+
+Each customer removal keeps a record: who removed which file on which order, the request key used to make a retry
+safe, whether a cloud copy was kept, the size and the time (table `order_file_customer_removals`, migration `0016`).
+The records are deleted:
+
+- when the removed file's retention purge runs;
+- when the order is permanently deleted;
+- when the customer is erased, for that customer's records on every order.
+
+A restored file keeps its record until the file itself is purged.
+
+### Message when the customer's decision is needed
+
+In the workflow designer, each phase has **Message when the customer's decision is needed**: plain text only (no HTML
+or markdown), up to 1,000 characters. It replaces the default text inside the **Your decision is needed** notice,
+which also lists the phase's files and links to **See all files for this order** (the order's **Files** tab, current
+phase first).
+
+- **New version needed.** The message applies only to orders bound to a workflow version that contains it. Publish a
+  new workflow version; orders already in progress keep their version and the default text.
+- **Where it is used.** Only on the order page, shown as text. Never in e-mails, notifications, push, the audit log or
+  SIEM; workflow audits record counts only.
+- **Workflow transfer format 5.** A transfer package that contains a decision message is written as format 5; other
+  packages keep their earlier format. Import accepts formats 1 to 5. A package stamped 1 to 4 that contains a decision
+  message is refused (`PACKAGE_INVALID`). An installation that only reads formats 1 to 4 refuses format 5
+  (`PACKAGE_FORMAT_UNSUPPORTED`): upgrade it first. See [WORKFLOW_TRANSFER.md](WORKFLOW_TRANSFER.md).
+
+### Phase steps and button wording
+
+- **Steps.** In a format 3 phase the customer sees **Questions**, **Upload documents**, **Record or upload audio**, then
+  one last step: **Review and accept** when the phase asks for an acknowledgement, otherwise **Review and submit**. The
+  phase instructions and files from your team are at the top.
+- **Button on the last step.** **Continue to the next phase** when the next phase opens straight away; **Submit phase
+  N** with "Phase N+1 opens after our team has reviewed this phase." when a payment confirmation, team review or staff
+  status change comes first; **Finish order** only on the last phase. Entry points read **Open phase N: <phase
+  label>**.
+- **What is still needed.** When a phase can't move on (`REQUIREMENTS_UNMET`), the customer sees what is missing: an
+  alert with the missing uploads, documents and acknowledgements and buttons to their steps, and **Still needed before
+  you continue** on the last step. Earlier versions showed nothing in this case.
+- **Upload boxes.** A disabled upload box, for example on the staff order **Files** tab, keeps its hint text readable
+  (AA contrast).
+- **Format 1 and 2 workflows.** A transition label you wrote yourself is shown as written. Without one, the button reads
+  **Continue to the next phase**, or **Finish order** on the last phase.
+
+### Customer-ID order folders
+
+See [Customer-ID folders (increment 18)](#customer-id-folders-increment-18) for the folder layout, the reserved
+customer-ID refusal and **Use customer-ID folders for existing orders**.
 
 ## Increment 07.1: ordering for customers and the portal switch
 
@@ -1061,7 +1150,8 @@ The folder names come from the workflow version the order is bound to. Changing 
   - **Upload and recording slots.** If a slot has its own **Storage folder**, its folder is created too.
   - **Folders that depend on the file.** A part that depends on the file itself, such as `{slot}`, `{yyyy}` or `{mm}`, is not created in advance, and neither is anything after it. Those folders are made when the file is copied.
 - **Microsoft 365 file sync (phases chosen per destination).**
-  - For each phase that sends files to a destination (Originals, Conversion staging or Intake delivery), the phase's **Document folder** and **Audio folder** are created under `CustomerName-CustomerID/OrderNumber/`.
+  - For each phase that sends files to a destination (Originals, Conversion staging or Intake delivery), the phase's **Document folder** and **Audio folder** are created inside the order's folder: `customers/<customer ID>/orders/<order reference>/` for new orders, or the earlier `CustomerName-CustomerID/OrderNumber/` for orders not yet switched (see [Customer-ID folders](#customer-id-folders-increment-18)).
+  - From increment 18, a phase gets folders only in the tree that receives its files. A phase that sends its files by phase file sync no longer also gets an empty folder on a connection assigned to order files. A connection ticked only under **Where folders are created** still gets the full set of folders for every phase.
   - A phase left on **Do not transfer** gets no folders.
 
 **Limits.**
@@ -1092,7 +1182,26 @@ Any `unphased` folder created before increment 15 stays where it is, with its fi
 - **Nothing is deleted or renamed in Microsoft 365, ever.** An existing folder is reused and left as it is.
 - **Earlier copies keep their path.** A copy that was already recorded keeps its target path, so a retry goes where it first went.
 - **Do not transfer** still means no automatic copy of that phase's files.
-- **Permanently deleting an order** removes the portal's record of its folders. The folders in Microsoft 365 are left in place.
+- **Permanently deleting an order or a customer** removes the portal's record of the order's folders, including any earlier folder path recorded by the switch below. The folders and files in Microsoft 365 are left in place.
+
+### Customer-ID folders (increment 18)
+
+Before increment 18, phase file sync put an order's files under a top folder made of the customer's display name and an internal ID, while a second, empty tree `customers/<customer ID>/orders/<order reference>` was created for the order files route. From increment 18 there is one tree per order and connection.
+
+- **New orders** use `customers/<customer ID>/orders/<order reference>`, or the order folder of the workflow's **Default storage folder** (the part before `{phase}`) when that part uses only `{customer_ref}`, `{order_ref}` and fixed text. Any other placeholder there, such as `{order_name}`, is not used for the order's own folder: that order uses the default `customers/<customer ID>/orders/<order reference>` for phase file sync, while order files still follow the workflow's storage folder. Keep the default pattern to have one tree.
+- **The customer ID is the folder name, exactly.** It uses the customer ID recorded on the order (see [Customer IDs](#customer-ids-increment-16)). If the ID can't be used as a folder name in Microsoft 365 unchanged, for example a reserved name such as `CON`, `PRN`, `AUX`, `NUL`, `COM1` or `LPT1`, no folder is built and the copy is refused. The order's **SharePoint sync** tab says: "Not copied: this customer's ID can't be used as a folder name in Microsoft 365 (for example CON or NUL). Give the customer a different customer ID, then select Copy now." New or changed customer IDs with such names are refused.
+- **Depth.** The default order folder already uses 4 of the 8 folder levels, so a phase's **Document folder** or **Audio folder** can have at most 4 levels.
+- **Existing orders keep their folder.** An order first exported before increment 18 keeps `CustomerName-CustomerID/OrderNumber/` for later copies, so its files are not split. On the order's next change the portal stops creating, on the order files connection, folders for phases that send their files by phase file sync. Nothing is queued for all orders at upgrade, and only missing folders are ever created.
+
+**Switching existing orders.** On **Integrations → Order folders**, the card **Customer-ID order folders** shows how many orders use customer-ID folders and how many remain on earlier folders. Administrators with `storage.manage` can choose **Use customer-ID folders for existing orders**:
+
+1. The dialog **Use customer-ID folders for existing orders?** says: "Later copies go to customers/<customer ID>/orders/<order reference>. Files already copied stay where they are; nothing is moved or deleted."
+2. Choose **Switch existing orders** and verify it's you. The orders are switched in the background, 100 at a time. A copy that was waiting but not yet sent goes to the new folder.
+3. **View earlier folder paths** lists, 50 at a time, the earlier folder of each switched order, so you can tidy Microsoft 365 by hand. It needs a fresh verification, and the list is cleared when you close it.
+
+- **Left as they are.** Orders whose customer account is not active (including permanently deleted customers), whose customer ID can't be a folder name, or that moved to another customer since their folder was fixed. They are counted as skipped.
+- **Recorded.** The audit event `storage.file_sync.root_layout_switched` with counts only (earlier folders found, switched, skipped). Earlier paths are stored encrypted, never written to logs or the audit log, and not included in portable exports.
+- **Nothing in Microsoft 365 is moved, renamed or deleted**, before or after the switch.
 
 ### Existing orders
 
@@ -1305,6 +1414,7 @@ The Trash centre cannot place a legal hold. To put an order that is in the trash
 
 **Erased for a customer, in addition:**
 - name, e-mail address and password;
+- the records of files the customer removed themselves, on every order (increment 18; see [Removal records and retention](#removal-records-and-retention));
 - two-step factors, sessions, tokens and SSO links;
 - saved billing information and consent choices;
 - referral links, API keys and notification preferences.
@@ -1342,6 +1452,7 @@ The day settings allow 1 to 3,650 days. Changing them needs `trash.retention.man
 
 - **Due date.** An item is due on the day it was moved plus the setting **as it is now**. Changing the setting moves the due date of everything already in the trash. Orders moved together with a customer follow the customer's date.
 - **Shortening retention.** The panel shows how many items become due. It asks for the same confirmation as a permanent deletion.
+- **Customer removal records** (increment 18) are deleted together with the removed file when its retention purge runs, and with the order when it is permanently deleted; see [Removal records and retention](#removal-records-and-retention).
 - **The hourly job** `trash.retention_cleanup` deletes what is due, as the system, through the same path as a manual deletion. Only one run happens at a time, it works in bounded batches, and it continues after an interruption. Each run is audited as `trash.cleanup_completed`. Failures raise an operational alert with source `trash`.
   - It does not run during maintenance or an upgrade.
   - One failing item does not block the others. Failures raise an operational alert and are retried.
@@ -1704,12 +1815,13 @@ For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The
 - **One name field.** When a customer has a single name field, the first word is the first name and the last word the last name; middle words are not used. The preferred name is never used.
 - **The ID never changes by itself.** Changing a customer's name later does not change the ID.
 - **Typing your own.** On the create form and in **Change customer ID** you can still type an ID: 3–32 letters, digits or single hyphens. It does not have to follow the standard format. The portable import keeps the IDs it brings in.
+- **Names that are refused (increment 18).** A new or changed customer ID can't be a name reserved by Windows and Microsoft 365, such as `CON`, `PRN`, `AUX`, `NUL`, `COM1` or `LPT1` ("This customer ID is a reserved name. Choose another."), or 26 letters and digits shaped like an internal identifier ("This customer ID looks like an internal identifier. Choose another."). Existing IDs are not changed.
 - **Existing customers** keep their current ID until an administrator changes it, one at a time or all at once (below).
 - **Order numbers** use the last 4 characters of the customer ID. For a new customer such as Zeus Greene (`RPCUS-ZEUGREE-A1B2C3D4`), that is `C3D4`, so the first `Ice Queen` order would be `RP-C3D4-ZEUGRE-ICEQUE-001`.
 
 **Where the portal shows the label "Customer ID".** The customer's **Account** page, invoice pages (customer and admin) and the receipt view show a **Customer ID** row. The **Acceptance evidence record** dialog shows "Customer ID: …" or "No customer ID". **Open carts** search says "Search by cart ID, customer ID, or project", and the customer finder in the order tools says "Name, email or customer ID (at least 2 characters)."
 
-**Privacy: the customer ID now contains part of the customer's name.** Treat it as personal data whenever you share it, for example in a screenshot, an e-mail or a support ticket.
+**Privacy: the customer ID now contains part of the customer's name.** This is by design, and so do order references (see [Order numbers](#order-numbers-increment-08)). From increment 18 no Microsoft 365 folder name contains the customer's display name, but customer-ID folders contain these few letters. Treat it as personal data whenever you share it, for example in a screenshot, an e-mail or a support ticket.
 
 - **Old IDs are never reused.** A retired ID stays in the customer's **Customer ID history** and still finds the customer in search. After a permanent deletion, the portal keeps only a one-way token in place of the customer's IDs, so those IDs can never be issued again either.
 - **Kept after a deletion or an ID change.** Issued invoices and receipts keep the customer ID they were issued with, even after the customer is permanently deleted, like the rest of those retained records. SharePoint and OneDrive folder names already created are not changed by a deletion or an ID change.

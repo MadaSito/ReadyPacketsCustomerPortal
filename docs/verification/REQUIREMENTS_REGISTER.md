@@ -319,6 +319,20 @@ The owner's request of 2026-12-09 (message 52, [session log](../session-logs/202
 | INC17-03 | Default method for new customers (lead's D2, R15) | identity `identity.admin.mfaDefault` (`c18168b9`, `7c9cb03b`); client `dc4bedc0` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder |
 | INC17-04 | Administrators and single-sign-on accounts never use e-mail codes; e-mail-capable accounts never promoted (R1, R9, R16, R19–R21) | identity `b4df11db`; assurance `c3b73fd4` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder |
 
+## Increment 18
+
+The owner's request of 2026-12-10 (message 56, [session log](../session-logs/2026-12-10-session-01.md)).
+
+| ID | Requirement | Owner evidence and scope | Status |
+| --- | --- | --- | --- |
+| INC18-01 | "make the Create an account a more visible and enhanced button" and "New to ReadyPackets" larger (message 56) | client `ba11b102`; contract R1 | implemented; CI passed at `17c09f54` (read by the lead); live QA pass reported by the QA engineer (through `b85c1702`); not verified on the owner's server |
+| INC18-02 | "Move the review and accept to the end of the order phase" | client `711e9d48`; contract R2–R4 | implemented; CI passed at `17c09f54` (read by the lead); live QA pass reported by the QA engineer (through `b85c1702`); not verified on the owner's server |
+| INC18-03 | "remove audio and documents ... before submitting on the review page as well as the docs and audio pages" | files `e65acf88`, `083356eb`, `daba7a3b`, `5aa2372f`; client `407d17e8`, `6a2f8cac`; storage port `ec7edf9c`, `28413c7d`, `3ec1c84e`; migration 0016 `d83907e0`; tests `9803851e`, `438cd069`; contract R5–R7, R27–R29. Format 3 workflows only; formats 1/2 do not offer removal | implemented; CI passed at `17c09f54` (read by the lead); live QA pass reported by the QA engineer (through `b85c1702`); not verified on the owner's server |
+| INC18-04 | "It hsould not say "Finish Order" ... continue to the next phase or Open Phase Number" | orders `ea82a514`; client `711e9d48`, `89271f35`; contract R8–R11 | implemented; CI passed at `17c09f54` (read by the lead); live QA pass reported by the QA engineer (through `b85c1702`); not verified on the owner's server |
+| INC18-05 | "see the files for each phase easier ... where it says "Your decisions is needed"" | client `711e9d48`, `7914dfa0`; contract R12–R14 | implemented; CI passed at `17c09f54` (read by the lead); live QA pass reported by the QA engineer (through `b85c1702`); not verified on the owner's server |
+| INC18-06 | "Your decisions is needed" with a custom message | orders `71eecfd5` (incl. transfer format 5); client `7914dfa0`; contract R15–R16, R30 | implemented; CI passed at `17c09f54` (read by the lead); live QA pass reported by the QA engineer (through `b85c1702`); not verified on the owner's server |
+| INC18-07 | SharePoint folders: customer ID only, no name; no empty second folder tree | storage `20986433`, `46ce7578`, `319e3c1d`, `ec7edf9c`, `a506b512`, `29f1279d`, `ee8d2644`, `2940e6c6`, `e690755e`; migration 0016 `d83907e0`; SIEM/audit `75bc3a77`, `85bb836f`; tests `f1267489`, `7a429d13`, `60e1ef28`; contract R17–R23, R26, R31. Tested with the local fake Microsoft Graph only | implemented; CI passed at `17c09f54` (read by the lead); live QA pass reported by the QA engineer (through `b85c1702`); not verified on the owner's server |
+
 ## Summary
 
 Historical counts by primary status through Increment 03 (PI 17, MP 104, ARCH 9, INC02 4, INC03 10), computed from the

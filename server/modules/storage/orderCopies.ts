@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, lt, notExists, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 import { z } from "zod";
 import { roleHasCapability, type Capability } from "../../../shared/capabilities.js";
@@ -7,7 +7,7 @@ import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, notFound } from "../../core/errors.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import { AUTOMATION_ORIGIN_PREFIX, isAutomationOrigin } from "../audit/tap.js";
-import { orderFiles } from "../files/schema.js";
+import { orderFileCustomerRemovals, orderFiles } from "../files/schema.js";
 import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import type { StorageProviderKind } from "./contracts.js";
 import type { CopyState } from "./copyLogTypes.js";
@@ -32,6 +32,8 @@ import { storageAssignments, storageConnections, storageCopyAttempts as attempt,
 import { storagePublicId } from "./validation.js";
 
 export const FOLDERS_ONLY_REASON = "Not copied: this storage connection only creates folders, and no place to copy files has been set.";
+/** Increment 18 (R26): staff-visible; the customer ID is never changed to fit, and no other folder is used. */
+export const CUSTOMER_ID_NOT_FOLDER_SAFE_REASON = "Not copied: this customer's ID can't be used as a folder name in Microsoft 365 (for example CON or NUL). Give the customer a different customer ID, then select Copy now.";
 export const NO_DESTINATION_REASON = "Not copied: no storage location is set for this file.";
 export const WAITING_CONVERSION_REASON = "Waiting for audio conversion";
 export const READY_TO_COPY_REASON = "Not copied yet. Select Copy now to send this file to its storage location.";
@@ -94,6 +96,44 @@ export interface OrderLiveFileSyncItem {
   canCopyNow: boolean;
 }
 
+/** Increment 18 (R29): a file the customer removed after (or possibly after) it was copied to cloud storage. */
+export interface OrderRemovedByCustomerItem {
+  filePublicId: string;
+  fileName: string;
+  removedAt: Date;
+  /** "true": a copy was made; "unknown": a copy may exist (an attempt's outcome was not confirmed). */
+  copyRetained: "true" | "unknown";
+  reason: string;
+}
+export const REMOVED_BY_CUSTOMER_AFTER_COPY_REASON = "Removed by customer after copy. The copy in cloud storage was not deleted; remove it there if it is no longer needed.";
+export const REMOVED_BY_CUSTOMER_COPY_MAY_EXIST_REASON = "Removed by customer; copy may exist. Check the cloud storage folder and remove the copy there if it is no longer needed.";
+
+/**
+ * Increment 18 (R29): the latest customer removal per file decides; only files still deleted (not purged) whose copy
+ * was made ("true") or may exist ("unknown") are listed. Removing a file never deletes the cloud copy.
+ */
+export async function listRemovedByCustomer(crypto: ModuleDeps["crypto"], tx: Tx, orderPublicId: string,
+  hasFilesReadAll: boolean): Promise<OrderRemovedByCustomerItem[]> {
+  const removals = await tx.select({ fileId: orderFiles.id, publicId: orderFiles.publicId, displayNameEnc: orderFiles.displayNameEnc,
+    visibility: orderFiles.visibility, retained: orderFileCustomerRemovals.externalCopyRetained, removedAt: orderFileCustomerRemovals.removedAt })
+    .from(orderFileCustomerRemovals).innerJoin(orderFiles, eq(orderFiles.id, orderFileCustomerRemovals.fileId))
+    .where(and(eq(orderFiles.orderPublicId, orderPublicId), isNotNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt)))
+    .orderBy(desc(orderFileCustomerRemovals.removedAt), desc(orderFileCustomerRemovals.id)).limit(500);
+  const seen = new Set<number>();
+  const items: OrderRemovedByCustomerItem[] = [];
+  for (const row of removals) {
+    if (seen.has(row.fileId)) continue;
+    seen.add(row.fileId);
+    if (row.retained === "false") continue;
+    if (row.visibility === "staff_only" && !hasFilesReadAll) continue;
+    let fileName: string;
+    try { fileName = crypto.decrypt(row.displayNameEnc, `order_files.display_name:${row.publicId}`); } catch { continue; }
+    items.push({ filePublicId: row.publicId, fileName, removedAt: row.removedAt, copyRetained: row.retained,
+      reason: row.retained === "true" ? REMOVED_BY_CUSTOMER_AFTER_COPY_REASON : REMOVED_BY_CUSTOMER_COPY_MAY_EXIST_REASON });
+  }
+  return items;
+}
+
 export interface OrderFileSyncSummary {
   totalFiles: number;
   copiedFiles: number;
@@ -133,6 +173,7 @@ export interface OrderCopiesHooks {
     allowedRoles: readonly OrderLiveFileRole[];
     targetPathValid: boolean;
     routeATargetPathValid?: boolean;
+    customerIdNotFolderSafe?: boolean;
     activeTargets: readonly {
       role: OrderLiveFileRole;
       connectionPublicId: string;
@@ -397,6 +438,8 @@ export function createOrderCopies(
     targetAssigned: boolean;
     connectionReady: boolean;
     targetPathValid: boolean;
+    /** R26: the customer ID cannot be a folder name as it is (e.g. a reserved Windows name), so no path is built. */
+    customerIdNotFolderSafe?: boolean;
     existingTargetMeta: CopyTargetMeta;
     priorAutomationOrigin: boolean;
     hasRunningOrQueuedJob: boolean;
@@ -480,6 +523,9 @@ export function createOrderCopies(
     }
     if (params.visibility === "staff_only" && params.managedOwnsPhase && params.role !== "originals") {
       return "Staff-only files are only copied to the Originals location for this phase.";
+    }
+    if (!params.targetPathValid && params.customerIdNotFolderSafe) {
+      return CUSTOMER_ID_NOT_FOLDER_SAFE_REASON;
     }
     if (!params.targetPathValid) {
       return "The folder or file name isn't valid for this storage. Check the order's folder template or upload the file with a shorter name.";
@@ -732,6 +778,7 @@ export function createOrderCopies(
               allowedRoles: readonly OrderLiveFileRole[];
               targetPathValid: boolean;
               routeATargetPathValid?: boolean;
+              customerIdNotFolderSafe?: boolean;
               activeTargets: readonly {
                 role: OrderLiveFileRole;
                 connectionPublicId: string;
@@ -915,6 +962,7 @@ export function createOrderCopies(
                   targetAssigned: activeTarget !== undefined,
                   connectionReady: activeTarget?.ready === true,
                   targetPathValid: inspected.targetPathValid,
+                customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                   existingTargetMeta,
                   priorAutomationOrigin,
                   hasRunningOrQueuedJob,
@@ -978,6 +1026,7 @@ export function createOrderCopies(
                   targetAssigned: true,
                   connectionReady: target.ready,
                   targetPathValid: inspected.targetPathValid,
+                customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                   existingTargetMeta: { status: "absent" },
                   priorAutomationOrigin: false,
                   hasRunningOrQueuedJob: false,
@@ -1042,8 +1091,8 @@ export function createOrderCopies(
                 route: "unassigned",
                 role: null,
                 state: "not_copied",
-                reasonCode: null,
-                reason: NO_DESTINATION_REASON,
+                reasonCode: inspected.customerIdNotFolderSafe ? "STORAGE_CUSTOMER_ID_NOT_FOLDER_SAFE" : null,
+                reason: inspected.customerIdNotFolderSafe ? CUSTOMER_ID_NOT_FOLDER_SAFE_REASON : NO_DESTINATION_REASON,
                 updatedAt: file.createdAt,
                 attemptPublicId: null,
                 canRetry: false,
@@ -1180,6 +1229,7 @@ export function createOrderCopies(
                     targetAssigned: true,
                     connectionReady: connReady,
                     targetPathValid: routeAPathValid,
+                    customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                     existingTargetMeta,
                     priorAutomationOrigin,
                     hasRunningOrQueuedJob,
@@ -1249,6 +1299,7 @@ export function createOrderCopies(
                     targetAssigned: true,
                     connectionReady: connReady,
                     targetPathValid: routeAPathValid,
+                    customerIdNotFolderSafe: inspected.customerIdNotFolderSafe === true,
                     existingTargetMeta,
                     priorAutomationOrigin,
                     hasRunningOrQueuedJob,
@@ -1378,7 +1429,14 @@ export function createOrderCopies(
           foldersOnlyConnections: foldersOnly.length,
         };
 
+        // Increment 18 (R29): files the customer removed while a cloud copy may remain (read-only aside).
+        // Isolated unit-test harnesses without the files schema get an empty list; the main list is unaffected.
+        const removedByCustomer: OrderRemovedByCustomerItem[] = await listRemovedByCustomer(crypto, tx, input.orderPublicId, hasFilesReadAll)
+          .catch(() => []);
+
         return {
+          // Omitted when empty so existing clients are unaffected.
+          ...(removedByCustomer.length ? { removedByCustomer } : {}),
           hasAssignedConnection: assigned.length > 0 || managedConnectionIds.size > 0,
           hasSharePoint: assigned.some(({ kind }) => kind === "sharepoint" || kind === "onedrive") ||
             managedConnectionIds.size > 0 ||

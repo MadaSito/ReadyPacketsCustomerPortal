@@ -16,29 +16,35 @@ import {
   ACCEPT_STEP_ERROR_CODES,
   CONSENT_RESET_CODES,
   POLICY_UNAVAILABLE_MESSAGE,
-  STANDARD_ACK_MESSAGE,
   STATE_LABEL,
   ackText,
   buildSteps,
   currentStage,
   effectiveAckSource,
   enabledActions,
+  finalPhaseAction,
   isWritable,
+  missingRequirementsFromCatalog,
   normalizeTypedSignature,
+  openPhaseLabel,
   openRequirements,
+  parseUnmetRequirementsDetails,
   pendingUploadMessage,
   phaseReceiptHref,
   progressStages,
+  resolveNextPhase,
+  resolveUnmetRequirementItems,
   resumeIndex,
   stageUsesNote,
   stageUsesPolicy,
   wizardErrorMessage,
-  type AckPolicy,
   type AckSignatureMode,
   type PhasePolicyDetail,
   type PhasePolicyState,
+  type PhaseRequirementsCatalog,
   type StageAckInput,
   type StagePolicyAckInput,
+  type UnmetRequirementsDetails,
   type WaitingKind,
   type WizardStage,
   type WizardStepKey,
@@ -112,6 +118,13 @@ export interface PhaseWizardProps {
   renderAction: (action: StageActionKey, stage: WizardStage, readOnly: boolean) => ReactNode;
   /** Optional stage-level footer shown after the action panels on both open and locked stages (for example a phase ZIP download). */
   renderStageExtras?: (stage: WizardStage) => ReactNode;
+  /** Optional "Files for this phase" block rendered inside the phase overview on every step and waiting screen (R3/R12). */
+  renderPhaseOverviewFiles?: (stage: WizardStage) => ReactNode;
+  /** Optional rich file rows for the final review step (R7: name, size, Download/Listen, Remove). */
+  renderReviewFiles?: (kind: "documents" | "audio", stage: WizardStage) => ReactNode;
+  /** Opens Order details -> Files and moves focus to its heading (R13). */
+  allFilesHref?: string;
+  onSeeAllFiles?: () => void;
   onNext: (stage: WizardStage) => Promise<void>;
   onSubmit: (stage: WizardStage, ack?: StageAckInput, policyAck?: StagePolicyAckInput) => Promise<void>;
   busy: boolean;
@@ -119,10 +132,16 @@ export interface PhaseWizardProps {
   error: string | null;
   /** Server reason code from the last failed action, when known. */
   errorCode?: string | null;
+  /** Unmet requirement keys returned with `REQUIREMENTS_UNMET`, when present. */
+  errorDetails?: UnmetRequirementsDetails | null;
+  /** Incremented on each failed action so repeated identical errors still re-focus the alert. */
+  errorToken?: number;
   /** Expected account name when `SIGNER_NAME_MISMATCH` was returned or provided by `forPhase`. */
   expectedSignerName?: string | null;
   /** Current phase policy details from `compliance.acceptance.forPhase`, scoped to `(orderId, stageKey)`. */
   phasePolicy?: PhasePolicyState | null;
+  /** Current phase requirement definitions from `orders.requirements.forOrder`, when available. */
+  phaseRequirements?: PhaseRequirementsCatalog | null;
   /** Files selected, uploading or with an unknown outcome in a phase, optionally for one kind (files_engineer's `onPendingChange`). */
   pendingUploads?: (stageKey: string, kind?: "document" | "audio") => number;
   /** Files the customer already uploaded in a phase (documents / audio), for the step state and the summary. */
@@ -149,13 +168,20 @@ export function PhaseWizard({
   workspace,
   renderAction,
   renderStageExtras,
+  renderPhaseOverviewFiles,
+  renderReviewFiles,
+  allFilesHref,
+  onSeeAllFiles,
   onNext,
   onSubmit,
   busy,
   error,
   errorCode,
+  errorDetails,
+  errorToken,
   expectedSignerName,
   phasePolicy,
+  phaseRequirements,
   pendingUploads,
   unansweredRequired,
   questionCount,
@@ -275,6 +301,10 @@ export function PhaseWizard({
           focusToken={focusToken}
           renderAction={renderAction}
           renderStageExtras={renderStageExtras}
+          renderPhaseOverviewFiles={renderPhaseOverviewFiles}
+          renderReviewFiles={renderReviewFiles}
+          allFilesHref={allFilesHref}
+          onSeeAllFiles={onSeeAllFiles}
           onNext={(s) => after(onNext(s))}
           onSubmit={(s, ack, policyAck) =>
             after(
@@ -297,8 +327,11 @@ export function PhaseWizard({
           busy={busy}
           error={error}
           errorCode={errorCode}
+          errorDetails={errorDetails}
+          errorToken={errorToken}
           expectedSignerName={expectedSignerName}
           phasePolicy={phasePolicy}
+          phaseRequirements={phaseRequirements}
           consent={consents[viewed.key]}
           hasReloadNotice={Boolean(pendingNotices[viewed.key])}
           invalidationToken={invalidationTokens[viewed.key] ?? 0}
@@ -337,13 +370,20 @@ function StagePanel({
   focusToken,
   renderAction,
   renderStageExtras,
+  renderPhaseOverviewFiles,
+  renderReviewFiles,
+  allFilesHref,
+  onSeeAllFiles,
   onNext,
   onSubmit,
   busy,
   error,
   errorCode,
+  errorDetails,
+  errorToken,
   expectedSignerName,
   phasePolicy,
+  phaseRequirements,
   consent,
   hasReloadNotice,
   invalidationToken,
@@ -388,6 +428,24 @@ function StagePanel({
   useEffect(() => { if (leaveShown) leaveRef.current?.focus(); }, [leaveShown, leaveBlock]);
 
   const evidence = !working && stage.state !== "reopened" ? (stage.acknowledgement.evidence ?? null) : null;
+  const activeCurrent = currentStage(workspace);
+  const backToCurrentText =
+    activeCurrent && isWritable(workspace, activeCurrent)
+      ? openPhaseLabel(activeCurrent.index + 1, activeCurrent.customerLabel)
+      : "Back to the current phase";
+  const overviewFiles = renderPhaseOverviewFiles
+    ? renderPhaseOverviewFiles(stage)
+    : stage.actions.teamFileReview
+      ? (
+        <div className="min-w-0">
+          <h4 className="mb-2 text-sm font-semibold text-ink">Files from our team</h4>
+          {renderAction("teamFileReview", stage, !writable)}
+        </div>
+      )
+      : null;
+  const filesInDecisionNotice = waiting === "status_action" && Boolean(overviewFiles);
+  const hasPhaseOverview = Boolean(stage.contentMarkdown || (overviewFiles && !filesInDecisionNotice));
+  const readOnlyActions = actions.filter((a) => a.key !== "teamFileReview");
 
   return (
     <Card>
@@ -400,7 +458,7 @@ function StagePanel({
         </div>
         {onBackToCurrent ? (
           <div>
-            <Button variant="link" onClick={onBackToCurrent}>Back to the current phase</Button>
+            <Button variant="link" onClick={onBackToCurrent}>{backToCurrentText}</Button>
           </div>
         ) : null}
         {!isCurrent && stage.completed ? (
@@ -444,6 +502,21 @@ function StagePanel({
           </div>
         ) : null}
 
+        {hasPhaseOverview ? (
+          <section
+            aria-label="Phase overview"
+            className="flex min-w-0 flex-col gap-4 rounded-[var(--radius-control)] border border-line bg-surface-subtle/50 p-4"
+          >
+            {stage.contentMarkdown ? (
+              <div className="min-w-0 break-words">
+                <h4 className="mb-2 text-sm font-semibold text-ink">Instructions</h4>
+                <SafePolicyText bodyText={stage.contentMarkdown} format="safe_markdown" />
+              </div>
+            ) : null}
+            {!filesInDecisionNotice ? overviewFiles : null}
+          </section>
+        ) : null}
+
         {working ? (
           factsReady && !factsReady(stage) ? (
             <div role="status" aria-label="Loading the steps of this phase"><Skeleton lines={4} /></div>
@@ -453,13 +526,17 @@ function StagePanel({
               stage={stage}
               renderAction={renderAction}
               renderStageExtras={renderStageExtras}
+              renderReviewFiles={renderReviewFiles}
               onNext={onNext}
               onSubmit={onSubmit}
               busy={busy}
               error={error}
               errorCode={errorCode}
+              errorDetails={errorDetails}
+              errorToken={errorToken}
               expectedSignerName={expectedSignerName}
               phasePolicy={phasePolicy}
+              phaseRequirements={phaseRequirements}
               consent={consent}
               hasReloadNotice={hasReloadNotice}
               invalidationToken={invalidationToken}
@@ -476,19 +553,17 @@ function StagePanel({
               kind={waiting}
               headingLevel={4}
               nextLabel={nextPhaseLabel(workspace, stage)}
+              decisionMessage={waiting === "status_action" ? stage.decisionMessage ?? null : null}
+              files={filesInDecisionNotice ? overviewFiles : undefined}
+              allFilesHref={waiting === "status_action" ? allFilesHref : undefined}
+              onSeeAllFiles={waiting === "status_action" ? onSeeAllFiles : undefined}
               action={waiting === "payment" ? paymentAction : waitingAction?.(waiting)}
             />
             {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
           </>
         ) : (
           <>
-            {stage.contentMarkdown ? (
-              <div className="min-w-0 break-words">
-                <h4 className="mb-2 text-base font-semibold text-ink">Instructions</h4>
-                <SafePolicyText bodyText={stage.contentMarkdown} format="safe_markdown" />
-              </div>
-            ) : null}
-            {actions.map((a) => (
+            {readOnlyActions.map((a) => (
               <div key={a.key} className="min-w-0 border-t border-line pt-4">
                 {/* The questions panel brings its own heading (level 4, set by the container). */}
                 {a.key === "answerQuestions" ? null : <h4 className="mb-2 text-base font-semibold text-ink">{a.title}</h4>}
@@ -547,8 +622,10 @@ function evaluateAcknowledgement(
   const needsTypedName = policyAvailable && signatureMode === "typed_name" && (ackPolicy === "required" || consent.policyTicked);
 
   // Optional + unavailable: the policy part is left out so the phase can still submit (D2.3).
+  // Increment 18 (R2): instructions and team files live in the phase overview, so the final step is
+  // titled "Review and accept" only when the phase asks for an interactive acknowledgement.
   const activePolicyPart = usesPolicy && (policyAvailable || ackPolicy === "required");
-  const acceptPresent = Boolean(stage.contentMarkdown) || stage.actions.teamFileReview || usesNote || activePolicyPart;
+  const acceptPresent = usesNote || activePolicyPart;
 
   if (policyUnavailableRequired) {
     return {
@@ -621,13 +698,17 @@ function CurrentPhaseSteps({
   stage,
   renderAction,
   renderStageExtras,
+  renderReviewFiles,
   onNext,
   onSubmit,
   busy,
   error,
   errorCode,
+  errorDetails,
+  errorToken,
   expectedSignerName,
   phasePolicy,
+  phaseRequirements,
   consent: rawConsent,
   hasReloadNotice,
   invalidationToken,
@@ -647,19 +728,22 @@ function CurrentPhaseSteps({
   PhaseWizardProps,
   | "renderAction"
   | "renderStageExtras"
+  | "renderReviewFiles"
   | "onNext"
   | "onSubmit"
   | "busy"
   | "error"
   | "errorCode"
+  | "errorDetails"
+  | "errorToken"
   | "expectedSignerName"
   | "phasePolicy"
+  | "phaseRequirements"
   | "pendingUploads"
   | "unansweredRequired"
   | "questionCount"
   | "uploadCounts"
 >) {
-  const ackPolicy = stage.acknowledgement.policy;
   const scoped = scopedPhasePolicy(phasePolicy, workspace.orderId, stage.key);
   const { instanceKey, noteHash, policyKey } = stageConsentIdentity(workspace, stage, phasePolicy);
   const consent = resolveConsent(rawConsent, instanceKey, noteHash, policyKey);
@@ -667,11 +751,17 @@ function CurrentPhaseSteps({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [typedTouched, setTypedTouched] = useState(false);
   const [stepRequest, setStepRequest] = useState<{ key: WizardStepKey; token: number } | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localErrorDetails, setLocalErrorDetails] = useState<UnmetRequirementsDetails | null>(null);
+  const [localErrorToken, setLocalErrorToken] = useState(0);
   const summaryRef = useRef<HTMLDivElement>(null);
   const reloadNoticeRef = useRef<HTMLDivElement>(null);
+  const noteCheckboxId = useId();
+  const policyCheckboxId = useId();
+  const typedInputId = useId();
 
   // Whenever note/policy identity changes or parent invalidates stored consent, close any open confirm modal,
-  // clear touched state, and bring the user back to "Review and accept" when their prior consent was wiped.
+  // clear touched state, and bring the user to the final "Review and accept" step when their prior consent was wiped.
   const [prevSnapshot, setPrevSnapshot] = useState({ instanceKey, noteHash, policyKey, invalidationToken });
   if (
     prevSnapshot.instanceKey !== instanceKey ||
@@ -684,7 +774,7 @@ function CurrentPhaseSteps({
     setTypedTouched(false);
     setConfirmOpen(false);
     if (invalidated) {
-      setStepRequest((prev) => ({ key: "accept", token: (prev?.token ?? 0) + 1 }));
+      setStepRequest((prev) => ({ key: "review", token: (prev?.token ?? 0) + 1 }));
     }
   }
 
@@ -695,7 +785,7 @@ function CurrentPhaseSteps({
     if (showReloadNotice) reloadNoticeRef.current?.focus();
   }, [showReloadNotice, invalidationToken]);
 
-  // When a submit fails on an acknowledgement / changed-text code, clear touched state and reveal "Review and accept".
+  // When a submit fails on an acknowledgement / changed-text code, clear touched state and reveal the final step.
   const currentErrorSignature = error ? `${errorCode ?? ""}:${error}` : null;
   const [seenErrorSig, setSeenErrorSig] = useState<string | null>(null);
   if (currentErrorSignature !== seenErrorSig) {
@@ -705,10 +795,26 @@ function CurrentPhaseSteps({
         setTypedTouched(false);
       }
       if (errorCode && ACCEPT_STEP_ERROR_CODES.has(errorCode)) {
-        setStepRequest((prev) => ({ key: "accept", token: (prev?.token ?? 0) + 1 }));
+        setStepRequest((prev) => ({ key: "review", token: (prev?.token ?? 0) + 1 }));
       }
     }
   }
+
+  // R4: acknowledgement error codes send the customer to the final step and focus the first invalid field.
+  useEffect(() => {
+    if (!error || !errorCode || !ACCEPT_STEP_ERROR_CODES.has(errorCode)) return;
+    let targetId: string | null = null;
+    if (errorCode === "ACK_REQUIRED" || (errorCode === "ACK_TEXT_CHANGED" && evalAck.usesNote)) {
+      targetId = noteCheckboxId;
+    } else if (errorCode === "ACK_POLICY_REQUIRED" || (errorCode === "POLICY_TEXT_CHANGED" && evalAck.policyAvailable)) {
+      targetId = policyCheckboxId;
+    } else if (errorCode === "TYPED_NAME_REQUIRED" || errorCode === "SIGNER_NAME_MISMATCH") {
+      targetId = typedInputId;
+    }
+    if (targetId) {
+      document.getElementById(targetId)?.focus();
+    }
+  }, [error, errorCode, evalAck.usesNote, evalAck.policyAvailable, noteCheckboxId, policyCheckboxId, typedInputId]);
 
   const unanswered = stage.actions.answerQuestions ? (unansweredRequired?.(stage) ?? []) : [];
   const counts = uploadCounts?.(stage.key) ?? { documents: 0, audio: 0 };
@@ -724,14 +830,14 @@ function CurrentPhaseSteps({
     audio: { present: stage.actions.recordAudio || stage.actions.uploadAudio, required: 0, provided: counts.audio, pending: pendingUploads?.(stage.key, "audio") ?? 0 },
   });
   const [initialIndex] = useState(() => {
-    if (hasReloadNotice) {
-      const acceptIdx = steps.findIndex((s) => s.key === "accept");
-      if (acceptIdx >= 0) return acceptIdx;
-    }
+    if (hasReloadNotice) return steps.length - 1;
     return resumeIndex(steps);
   });
   const open = openRequirements(steps);
+  const reviewStep = steps[steps.length - 1];
   const submitLock = stage.progression === "submit_lock";
+  const nextPhase = resolveNextPhase(workspace, stage);
+  const finalAction = finalPhaseAction(stage.index + 1, nextPhase);
 
   const ackPayload: StageAckInput | undefined =
     evalAck.usesNote && consent.noteTicked && noteHash ? { accepted: true, textSha256: noteHash } : undefined;
@@ -745,62 +851,11 @@ function CurrentPhaseSteps({
       : undefined;
 
   const displayedExpectedName = expectedSignerName ?? scoped?.expectedSignerName ?? null;
-  const acceptHasStep = steps.some((s) => s.key === "accept");
-  const primaryErrorStep = errorCode && ACCEPT_STEP_ERROR_CODES.has(errorCode) && acceptHasStep ? ("accept" as const) : undefined;
+  const primaryErrorStep = errorCode && ACCEPT_STEP_ERROR_CODES.has(errorCode) ? ("review" as const) : undefined;
+  const preClickMissing = missingRequirementsFromCatalog(phaseRequirements, stage);
 
   const renderStep = (key: WizardStepKey): ReactNode => {
     switch (key) {
-      case "accept":
-        return (
-          <div className="flex min-w-0 flex-col gap-4">
-            {showReloadNotice ? (
-              <div ref={reloadNoticeRef} tabIndex={-1} className="outline-none">
-                <Callout tone="warning">{TEXT_UPDATED_NOTICE}</Callout>
-              </div>
-            ) : null}
-            {stage.contentMarkdown ? (
-              <div className="min-w-0 break-words">
-                <h5 className="mb-2 text-sm font-semibold text-ink">Instructions</h5>
-                <SafePolicyText bodyText={stage.contentMarkdown} format="safe_markdown" />
-              </div>
-            ) : null}
-            {stage.actions.teamFileReview ? (
-              <div className="min-w-0">
-                <h5 className="mb-2 text-sm font-semibold text-ink">Files from our team</h5>
-                {renderAction("teamFileReview", stage, false)}
-              </div>
-            ) : null}
-            <PhaseAcknowledgementFields
-              stage={stage}
-              evalAck={evalAck}
-              headingLevel={5}
-              noteTicked={consent.noteTicked}
-              onNoteTickedChange={(on) => {
-                onConsentChange({ ...consent, noteTicked: on });
-              }}
-              policyTicked={consent.policyTicked}
-              onPolicyTickedChange={(on) => {
-                onConsentChange({ ...consent, policyTicked: on });
-              }}
-              typedName={consent.typedName}
-              onTypedNameChange={(val) => {
-                onConsentChange({ ...consent, typedName: val });
-              }}
-              onTypedBlur={() => setTypedTouched(true)}
-              expectedSignerName={displayedExpectedName}
-              mismatchExpectedName={errorCode === "SIGNER_NAME_MISMATCH" ? displayedExpectedName : null}
-              noteError={errorCode === "ACK_REQUIRED" && !consent.noteTicked ? "Please tick the box to confirm." : undefined}
-              policyError={errorCode === "ACK_POLICY_REQUIRED" && !consent.policyTicked ? "Please tick the box to accept this policy." : undefined}
-              typedError={
-                errorCode === "SIGNER_NAME_MISMATCH" && error
-                  ? error
-                  : (errorCode === "TYPED_NAME_REQUIRED" || typedTouched) && evalAck.needsTypedName && !evalAck.typedValid
-                    ? "Enter your full name to sign."
-                    : undefined
-              }
-            />
-          </div>
-        );
       case "questions":
         return renderAction("answerQuestions", stage, false);
       case "documents":
@@ -825,35 +880,100 @@ function CurrentPhaseSteps({
       case "review":
         return (
           <div className="flex min-w-0 flex-col gap-4">
-            <ul className="grid min-w-0 gap-2" aria-label="What you provided">
-              {steps.filter((s) => s.key !== "review").map((s) => (
-                <li key={s.key} className="min-w-0 rounded-[var(--radius-control)] border border-line p-3">
-                  <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-3">
-                    <span className="font-medium text-ink">{s.title}</span>
-                    <span className="break-words text-sm text-body">
-                      {summaryLine(s.key, s.complete, {
-                        policy: ackPolicy,
-                        anyAccepted: evalAck.anyAccepted,
-                        policyUnavailableRequired: evalAck.policyUnavailableRequired,
-                        hasInteractiveAck: evalAck.usesNote || evalAck.policyAvailable,
-                        unanswered: unanswered.length,
-                        documents: counts.documents,
-                        audio: counts.audio,
-                      })}
-                    </span>
-                  </div>
-                  {/* Increment 15: the file names, not only a count. */}
-                  {s.key === "documents" ? <ReviewFileNames names={counts.documentNames} label={`${s.title}: files`} /> : null}
-                  {s.key === "audio" ? <ReviewFileNames names={counts.audioNames} label={`${s.title}: files`} /> : null}
-                </li>
-              ))}
-            </ul>
+            {showReloadNotice ? (
+              <div ref={reloadNoticeRef} tabIndex={-1} className="outline-none">
+                <Callout tone="warning">{TEXT_UPDATED_NOTICE}</Callout>
+              </div>
+            ) : null}
+            {steps.length > 1 ? (
+              <ul className="grid min-w-0 gap-2" aria-label="What you provided">
+                {steps.filter((s) => s.key !== "review").map((s) => (
+                  <li key={s.key} className="min-w-0 rounded-[var(--radius-control)] border border-line p-3">
+                    <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-3">
+                      <span className="font-medium text-ink">{s.title}</span>
+                      <span className="break-words text-sm text-body">
+                        {summaryLine(s.key, s.complete, {
+                          unanswered: unanswered.length,
+                          documents: counts.documents,
+                          audio: counts.audio,
+                        })}
+                      </span>
+                    </div>
+                    {s.key === "documents"
+                      ? (renderReviewFiles ? renderReviewFiles("documents", stage) : <ReviewFileNames names={counts.documentNames} label={`${s.title}: files`} />)
+                      : null}
+                    {s.key === "audio"
+                      ? (renderReviewFiles ? renderReviewFiles("audio", stage) : <ReviewFileNames names={counts.audioNames} label={`${s.title}: files`} />)
+                      : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {preClickMissing.length > 0 ? (
+              <Callout tone="warning" title="Still needed before you continue">
+                <ul className="ml-5 list-disc">
+                  {preClickMissing.map((item) => (
+                    <li key={`${item.kind}:${item.key}`} className="break-words">
+                      {item.step && item.step !== "review" ? (
+                        <Button
+                          variant="link"
+                          onClick={() => setStepRequest((prev) => ({ key: item.step!, token: (prev?.token ?? 0) + 1 }))}
+                        >
+                          {item.label}
+                        </Button>
+                      ) : (
+                        item.label
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </Callout>
+            ) : null}
             {renderStageExtras ? renderStageExtras(stage) : null}
-            <p className="text-sm text-body">
-              {submitLock
-                ? "When you submit, this phase is locked. You can still read what you sent; an administrator can reopen it if something needs to change."
-                : "When you finish this phase, the order moves on to the next phase."}
-            </p>
+            {evalAck.acceptPresent ? (
+              <PhaseAcknowledgementFields
+                stage={stage}
+                evalAck={evalAck}
+                headingLevel={5}
+                noteCheckboxId={noteCheckboxId}
+                policyCheckboxId={policyCheckboxId}
+                typedInputId={typedInputId}
+                noteTicked={consent.noteTicked}
+                onNoteTickedChange={(on) => {
+                  onConsentChange({ ...consent, noteTicked: on });
+                }}
+                policyTicked={consent.policyTicked}
+                onPolicyTickedChange={(on) => {
+                  onConsentChange({ ...consent, policyTicked: on });
+                }}
+                typedName={consent.typedName}
+                onTypedNameChange={(val) => {
+                  onConsentChange({ ...consent, typedName: val });
+                }}
+                onTypedBlur={() => setTypedTouched(true)}
+                expectedSignerName={displayedExpectedName}
+                mismatchExpectedName={errorCode === "SIGNER_NAME_MISMATCH" ? displayedExpectedName : null}
+                noteError={errorCode === "ACK_REQUIRED" && !consent.noteTicked ? "Please tick the box to confirm." : undefined}
+                policyError={errorCode === "ACK_POLICY_REQUIRED" && !consent.policyTicked ? "Please tick the box to accept this policy." : undefined}
+                typedError={
+                  errorCode === "SIGNER_NAME_MISMATCH" && error
+                    ? error
+                    : (errorCode === "TYPED_NAME_REQUIRED" || typedTouched) && evalAck.needsTypedName && !evalAck.typedValid
+                      ? "Enter your full name to sign."
+                      : undefined
+                }
+              />
+            ) : null}
+            {finalAction.hint ? <p className="text-sm text-body">{finalAction.hint}</p> : null}
+            {submitLock ? (
+              <p className="text-sm text-body">
+                When you submit, this phase is locked. You can still read what you sent; an administrator can reopen it if something needs to change.
+              </p>
+            ) : nextPhase?.opensImmediately ? (
+              <p className="text-sm text-body">When you continue, the next phase opens right away.</p>
+            ) : !finalAction.hint ? (
+              <p className="text-sm text-body">When you finish, your order moves on.</p>
+            ) : null}
           </div>
         );
     }
@@ -863,7 +983,42 @@ function CurrentPhaseSteps({
     ? POLICY_UNAVAILABLE_MESSAGE
     : open.length
       ? "Complete the steps marked Not done first."
-      : null;
+      : (reviewStep?.blockedReason ?? null);
+
+  const effectiveError = error ?? localError;
+  const effectiveErrorDetails = error ? errorDetails : localErrorDetails;
+  const effectiveErrorToken = (errorToken ?? 0) + localErrorToken;
+  const unmetItems = resolveUnmetRequirementItems(effectiveErrorDetails, stage, phaseRequirements);
+
+  const handleActionFailure = (cause: unknown) => {
+    const safe = safeError(cause);
+    const code = safe?.reasonCode;
+    setLocalError(wizardErrorMessage(code, safe?.safeMessage));
+    setLocalErrorDetails(code === "REQUIREMENTS_UNMET" ? parseUnmetRequirementsDetails(safe?.details) : null);
+    setLocalErrorToken((n) => n + 1);
+  };
+
+  const handleNext = async () => {
+    setLocalError(null);
+    setLocalErrorDetails(null);
+    try {
+      await onNext(stage);
+    } catch (cause) {
+      handleActionFailure(cause);
+    }
+  };
+
+  const handleConfirm = async () => {
+    setLocalError(null);
+    setLocalErrorDetails(null);
+    try {
+      await (policyAckPayload ? onSubmit(stage, ackPayload, policyAckPayload) : onSubmit(stage, ackPayload));
+      setConfirmOpen(false);
+    } catch (cause) {
+      setConfirmOpen(false);
+      handleActionFailure(cause);
+    }
+  };
 
   return (
     <>
@@ -874,34 +1029,32 @@ function CurrentPhaseSteps({
         renderStep={renderStep}
         summaryRef={summaryRef}
         activeStepRequest={stepRequest}
+        errorToken={effectiveErrorToken}
         errors={
-          error
+          effectiveError
             ? [
-                { message: error, ...(primaryErrorStep ? { step: primaryErrorStep } : {}) },
-                ...open
-                  .filter((s) => !(primaryErrorStep === "accept" && s.key === "accept" && error === s.blockedReason))
-                  .map((s) => ({ message: `${s.title}: ${s.blockedReason ?? ""}`, step: s.key })),
+                { message: effectiveError, ...(primaryErrorStep ? { step: primaryErrorStep } : {}) },
+                ...unmetItems.map((item) => ({ message: item.label, ...(item.step ? { step: item.step } : {}) })),
+                ...open.map((s) => ({ message: `${s.title}: ${s.blockedReason ?? ""}`, step: s.key })),
               ]
             : []
         }
         final={{
-          label: submitLock ? "Submit" : "Finish this phase",
+          label: finalAction.label,
           busy,
           disabledReason: finalDisabledReason,
-          run: () => (submitLock ? setConfirmOpen(true) : void onNext(stage).catch(() => undefined)),
+          run: () => (submitLock ? setConfirmOpen(true) : void handleNext()),
         }}
       />
       <SubmitConfirmDialog
         open={confirmOpen}
         stage={stage}
+        actionLabel={finalAction.label}
+        actionHint={finalAction.hint}
         busy={busy}
         returnFocusRef={summaryRef}
         onCancel={() => setConfirmOpen(false)}
-        onConfirm={async () => {
-          await (policyAckPayload ? onSubmit(stage, ackPayload, policyAckPayload) : onSubmit(stage, ackPayload))
-            .then(() => setConfirmOpen(false))
-            .catch(() => setConfirmOpen(false));
-        }}
+        onConfirm={handleConfirm}
       />
     </>
   );
@@ -921,10 +1074,6 @@ function summaryLine(
   key: WizardStepKey,
   complete: boolean,
   f: {
-    policy: AckPolicy;
-    anyAccepted: boolean;
-    policyUnavailableRequired: boolean;
-    hasInteractiveAck: boolean;
     unanswered: number;
     documents: number;
     audio: number;
@@ -932,11 +1081,6 @@ function summaryLine(
 ): string {
   const files = (n: number, noun: string) => (n === 0 ? `No ${noun}s uploaded yet` : n === 1 ? `1 ${noun} uploaded` : `${n} ${noun}s uploaded`);
   switch (key) {
-    case "accept":
-      if (f.policyUnavailableRequired) return "Policy unavailable";
-      if (f.policy === "none" || !f.hasInteractiveAck) return "Read";
-      if (complete && f.anyAccepted) return "Accepted";
-      return f.policy === "required" ? "Not accepted yet" : f.anyAccepted ? "Accepted" : "Read (not ticked)";
     case "questions":
       return complete ? "All required questions answered" : f.unanswered === 1 ? "1 required question not answered" : `${f.unanswered} required questions not answered`;
     case "documents":
@@ -1106,28 +1250,36 @@ function PhaseAcknowledgementFields({
   );
 }
 
-/** Last step: confirm that Submit locks the phase. The acknowledgement itself was given in "Review and accept". */
-export function SubmitConfirmDialog({ open, stage, busy, onCancel, onConfirm, returnFocusRef }: {
-  open: boolean; stage: WizardStage; busy: boolean; onCancel: () => void; onConfirm: () => Promise<void>;
+/** Last step: confirm that Submit locks the phase (R9 wording). */
+export function SubmitConfirmDialog({ open, stage, actionLabel, actionHint, busy, onCancel, onConfirm, returnFocusRef }: {
+  open: boolean; stage: WizardStage; actionLabel?: string; actionHint?: string | null; busy: boolean; onCancel: () => void; onConfirm: () => Promise<void>;
   /** On close, focus this (the error summary after a failed submit) before the Submit opener. */
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
+  const label = actionLabel ?? `Submit phase ${stage.index + 1}`;
+  const locksPhase = stage.progression === "submit_lock";
   return (
     <Dialog
       open={open}
       returnFocusRef={returnFocusRef}
       onOpenChange={(next) => { if (!next && !busy) onCancel(); }}
       dismissible={!busy}
-      title={`Submit and lock “${stage.customerLabel}”?`}
-      description="After you submit, this phase is locked for changes."
+      title={`${label}?`}
       footer={
         <>
           <Button variant="secondary" onClick={onCancel} disabled={busy}>Cancel</Button>
-          <Button onClick={() => void onConfirm()} loading={busy}>Submit</Button>
+          <Button onClick={() => void onConfirm()} loading={busy}>{label}</Button>
         </>
       }
     >
-      <p className="whitespace-pre-line break-words text-body">{STANDARD_ACK_MESSAGE}</p>
+      <div className="flex flex-col gap-2">
+        <p className="whitespace-pre-line break-words text-body">
+          {locksPhase
+            ? "After you submit, this phase is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase."
+            : "When you continue, your order moves on."}
+        </p>
+        {actionHint ? <p className="text-body">{actionHint}</p> : null}
+      </div>
     </Dialog>
   );
 }

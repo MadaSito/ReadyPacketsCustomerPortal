@@ -5,6 +5,8 @@ import type { TrashPurgeRun } from "../trash/ports.js";
 import type { CopyLogService } from "./copyLog.js";
 import type { OrderCopiesService } from "./orderCopies.js";
 import type { ManagedFileSync } from "./managedFileSync.js";
+import type { createRootLayoutSwitch } from "./rootLayout.js";
+type RootLayoutSwitch = ReturnType<typeof createRootLayoutSwitch>;
 import type { createOrderFolderTemplate } from "./orderFolderTemplate.js";
 import type { createBulkOrderFolders } from "./orderFoldersBulk.js";
 
@@ -170,7 +172,9 @@ export interface StorageModule extends ModuleLifecycle {
   }>;
   copies: CopyLogService;
   orderCopies: OrderCopiesService;
-  fileSync: ManagedFileSync;
+  fileSync: ManagedFileSync & Pick<RootLayoutSwitch, "rootLayoutStatus" | "switchRootLayout" | "earlierRoots">;
+  /** Increment 18 (R29): may a remote copy of this file (or its derived audio) exist? Read in the caller's tx. */
+  externalCopyState: RootLayoutSwitch["externalCopyState"];
   orderFolders: {
     forOrder(principal: SessionPrincipal, input: { orderPublicId: string }): Promise<{ items: OrderFolderStateView[] }>;
     ensureNow(principal: SessionPrincipal, input: { orderPublicId: string }, correlationId: string): Promise<{ queued: boolean; destinations: number }>;

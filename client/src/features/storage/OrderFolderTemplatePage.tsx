@@ -57,6 +57,7 @@ import {
   useToast,
   type Column,
 } from "@/ui";
+import { CustomerIdFolderSwitchCard } from "./CustomerIdFolderSwitchCard";
 import { OrderFolderOutlineDialog } from "./OrderFolderOutlineDialog";
 import {
   useOrderFolderTemplateMutations,
@@ -1979,6 +1980,16 @@ export function OrderFolderTemplatePage() {
                     </Callout>
                   ) : null}
 
+                  {wf.orderNameAnchorFallback ? (
+                    <Callout tone="info" title="Customer-ID folder used for Microsoft 365 file sync">
+                      This folder template uses the order name, so Microsoft 365 file sync uses{" "}
+                      <code className="break-all text-ink">
+                        {"customers/<customer ID>/orders/<order reference>"}
+                      </code>{" "}
+                      instead.
+                    </Callout>
+                  ) : null}
+
                   {wf.phases.length === 0 ? (
                     <p className="text-sm text-muted">No phases configured in this workflow.</p>
                   ) : (
@@ -1995,6 +2006,9 @@ export function OrderFolderTemplatePage() {
           </div>
         )}
       </Card>
+
+      {/* Section 5: Customer-ID order folders for existing orders (Increment 18 R21 + R31) */}
+      <CustomerIdFolderSwitchCard />
 
       {/* Dialog: Add several at once */}
       <OrderFolderOutlineDialog

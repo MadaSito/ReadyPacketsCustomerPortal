@@ -42,4 +42,7 @@ Exports, previews and imports are written to the audit log as `workflow.exported
 
 - Up to 50 workflows and 2 MiB per package.
 - Nesting depth is capped at 24.
-- Exports use format version 2 (customer tasks). Imports accept versions 1 and 2.
+- Exports use the lowest format version that can carry the package: 2 (customer tasks), 3 (phases), 4 (phase
+  policy references and colours) or, from increment 18, 5 when a phase has a **Message when the customer's decision
+  is needed**. Imports accept versions 1 to 5. A decision message in a package stamped 1 to 4 is refused
+  (`PACKAGE_INVALID`); an installation that reads only 1 to 4 refuses version 5 (`PACKAGE_FORMAT_UNSUPPORTED`).

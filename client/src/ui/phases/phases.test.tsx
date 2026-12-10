@@ -102,6 +102,20 @@ describe("PhaseEditor guided designer", () => {
     expect(screen.getByRole("textbox", { name: /Customer-facing phase label/ })).toHaveValue("Delivery");
     await expectNoAxeViolations();
   });
+
+  it("edits decisionMessage with a 1000-character counter in PhaseForm (R15/R16)", async () => {
+    const user = userEvent.setup();
+    const seen: string[] = [];
+    renderUi(<Harness initial={stages(["Intake"])} onChange={(next) => { seen.push(next[0]?.decisionMessage ?? ""); }} />);
+    const input = screen.getByLabelText(/Message when the customer's decision is needed/);
+    expect(screen.getByText("0 of 1000 characters")).toBeInTheDocument();
+    await user.type(input, "Please review the draft.");
+    expect(screen.getByText("24 of 1000 characters")).toBeInTheDocument();
+    expect(seen.at(-1)).toBe("Please review the draft.");
+    await user.clear(input);
+    expect(screen.getByText("0 of 1000 characters")).toBeInTheDocument();
+    await expectNoAxeViolations();
+  });
 });
 
 describe("OrderProgress dense layout", () => {

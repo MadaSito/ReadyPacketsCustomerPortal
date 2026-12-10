@@ -3,8 +3,8 @@
  * Owner: orders_engineer. The server decides visibility (customer view never contains internal notes).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Suspense, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useParams } from "wouter";
+import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useLocation, useParams } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
 import { FEATURES, ORDER_TABS } from "@/app/registry";
@@ -33,6 +33,24 @@ const ORDER_BANNERS = FEATURES.flatMap((feature) => feature.orderBanners ?? []).
 
 export function OrderDetailView({ area }: { area: Area }) {
   const { orderId = "", tab } = useParams<{ orderId: string; tab?: string }>();
+  const [, setLocation] = useLocation();
+  const [openFilesToken, setOpenFilesToken] = useState(0);
+  useEffect(() => {
+    if (!openFilesToken) return;
+    let attempts = 0;
+    const tryFocus = () => {
+      const heading = document.getElementById("order-files-order-files-h");
+      if (heading) {
+        if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+        heading.focus();
+        return;
+      }
+      attempts += 1;
+      if (attempts < 40) timer = window.setTimeout(tryFocus, 50);
+    };
+    let timer = window.setTimeout(tryFocus, 0);
+    return () => window.clearTimeout(timer);
+  }, [openFilesToken, tab]);
   const trpc = useTRPC();
   const consoleArea = area === "console";
   const base = consoleArea ? "/admin/orders" : "/orders";
@@ -150,11 +168,17 @@ export function OrderDetailView({ area }: { area: Area }) {
         return (
           <CustomerOrderLayout
             deepLink={tab ?? null}
+            openToken={openFilesToken}
             details={sections}
             wizard={
               <CustomerPhaseWizard
                 orderId={order.publicId}
                 fallback={<WorkflowRulesPanel orderId={order.publicId} area={area} />}
+                allFilesHref={`${base}/${order.publicId}/files`}
+                onSeeAllFiles={() => {
+                  setLocation(`${base}/${order.publicId}/files`);
+                  setOpenFilesToken((n) => n + 1);
+                }}
                 completion={
                   <Callout tone="success" title="Your order is complete">
                     <Link href={`${base}/${order.publicId}/files`} className="inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2">

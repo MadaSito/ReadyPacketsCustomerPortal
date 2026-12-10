@@ -382,6 +382,28 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 18: order flow, file removal, phase messages, SharePoint folder names
+
+Owner's message 56 of 2026-12-10 ([session log](../session-logs/2026-12-10-session-01.md)). Draft PR #54, branch `feat/increment-18-order-flow`. Migration `0016_increment_18`: additive columns on `storage_managed_order_roots` and one table, `order_file_customer_removals`; 17 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-18-and-migration-0016)). Code head at the docs commit: `b85c1702` (after the storage lint fix `17c09f54` and the QA fixes `6b2fe73d`, `b85c1702`).
+
+<!-- delivery_builder: commits from git log at 438cd069; facts checked against the code. -->
+
+| Item | What | Owner | State |
+| --- | --- | --- | --- |
+| O1 | Sign-in page: New to ReadyPackets panel, Create an account button (R1) | client_builder | landed; reported by the engineer (`ba11b102`) |
+| O2 | Phase step order, last step Review and accept / Review and submit, phase overview (R2–R4) | client_builder | landed; reported by the engineer (`711e9d48`) |
+| O3 | Customer removal of own documents and audio, format 3 only: `files.customerRemove`, `canRemove`, dialog, limits, removal records purge (R5–R7, R27–R29) | assurance_builder, client_builder | landed; reported by the engineer (`e65acf88`, `083356eb`, `daba7a3b`, `28413c7d`, `5aa2372f`, `438cd069`; client `407d17e8`, `6a2f8cac`) |
+| O4 | Button wording from the workspace field `next` (R8–R11) | assurance_builder, client_builder | landed; reported by the engineer (`ea82a514`, `711e9d48`, `89271f35`) |
+| O5 | Files for each phase: overview, decision notice, Order details → Files (R12–R14) | client_builder | landed; reported by the engineer (`7914dfa0`) |
+| O6 | Custom decision message per phase; workflow transfer format 5 (R15–R16, R30) | assurance_builder, client_builder | landed; reported by the engineer (`71eecfd5`, `7914dfa0`) |
+| O7 | SharePoint and OneDrive order folders by customer ID; migration 0016; reserved IDs refused; switch action and earlier paths (R17–R23, R26, R31) | storage_sync_builder | landed; reported by the engineer (`20986433`, `46ce7578`, `319e3c1d`, `d83907e0`, `ec7edf9c`, `a506b512`, `29f1279d`, `ee8d2644`, `2940e6c6`, `e690755e`, `3ec1c84e`, `321fd4fa`) |
+| O9 | QA fixes: `REQUIREMENTS_UNMET` alert with missing items, "Still needed before you continue", lock sentence once; disabled upload box contrast | client_builder | landed (`b85c1702`, `6b2fe73d`); live re-test pass reported by the QA engineer |
+| O8 | Audit and SIEM mapping (R24) | observability_builder | landed; reported by the engineer (`75bc3a77`, `85bb836f`) |
+| Tests | Integration journeys, isolation probe, R19 ruling; no-store on tRPC | delivery_builder, others | landed; reported by the engineer (`f1267489`, `7a429d13`, `9803851e`, `60e1ef28`, `2f8edf73`) |
+| Docs | CHANGELOG, this file, REQUIREMENTS_REGISTER, UPGRADE, ADMIN_GUIDE, ORDER_PHASES_HELP, CUSTOMER_GUIDE, WORKFLOW_TRANSFER, go-live OFL rows, session log | delivery_builder | this commit |
+
+Verification: see the [session log](../session-logs/2026-12-10-session-01.md#verification) (lead-verified, engineer-reported, not verified).
+
 ## Increment 17: e-mail codes as a second factor
 
 Owner's message 52 of 2026-12-09 ([session log](../session-logs/2026-12-09-session-01.md)). Migration `0015_increment_17`: additive columns, one table and a one-time marking of already-verified sessions; 16 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-17-and-migration-0015)). Merged: PR #51, merge commit `4be7480` on `main` (final head `b305605d`; code and tests final at `460639df`).

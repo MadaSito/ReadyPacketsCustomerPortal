@@ -13,7 +13,7 @@ import { portableExports } from "../portable/schema.js";
 import type { TrashEntityRef, TrashParticipant, TrashPurgeRun } from "../trash/ports.js";
 import { fileArchives, fileArchiveTickets } from "./archivesSchema.js";
 import { audioJob } from "./audio.js";
-import { fileDownloadTickets, filePlaybackGrants, orderFiles } from "./schema.js";
+import { fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles } from "./schema.js";
 
 export const archiveObjectAad = (id: string) => `file_archives.object_key:${id}`;
 const fileKey = /^files\/[a-f0-9]{32}$/u;
@@ -100,6 +100,24 @@ export function createFilesTrashParticipant(deps: ModuleDeps): TrashParticipant 
     }
   }
 
+  /** Id batches, each fenced in its own transaction; plain reads only (no lock before the order row). */
+  async function purgeRemovalRecords(entity: TrashEntityRef, run: TrashPurgeRun) {
+    const where = entity.kind === "order" ? eq(orderFileCustomerRemovals.orderId, Number(entity.id))
+      : eq(orderFileCustomerRemovals.actorUserId, Number(entity.id));
+    let deleted = 0;
+    for (;;) {
+      const step = await db.transaction(async (tx) => {
+        await run.assertCurrentInTx(tx);
+        const ids = (await tx.select({ id: orderFileCustomerRemovals.id }).from(orderFileCustomerRemovals).where(where)
+          .orderBy(orderFileCustomerRemovals.id).limit(batchSize)).map(({ id }) => id);
+        if (ids.length) await tx.delete(orderFileCustomerRemovals).where(and(inArray(orderFileCustomerRemovals.id, ids), where));
+        return ids.length;
+      });
+      deleted += step;
+      if (step < batchSize) return deleted;
+    }
+  }
+
   return {
     module: "files",
     async onTrashedInTx(tx, entity) {
@@ -128,6 +146,8 @@ export function createFilesTrashParticipant(deps: ModuleDeps): TrashParticipant 
       let deletedFiles = 0, recordings = 0, sharedObjects = zip.sharedObjects;
       let copies = { deleted: 0, external: 0, shared: 0, receipts: 0, providerRecycleBin: 0,
         unverifiedExternalCopies: {} as Record<string, number>, acknowledgedExternalCopies: {} as Record<string, number> };
+      // Inc18 L4: customer-removal records (actor, file, idempotency key) of the order, or made by the erased customer.
+      const removalRecords = await purgeRemovalRecords(entity, run);
       if (entity.kind === "order") {
         copies = await services.storageConnections.purgeOrderCopies(Number(entity.id), entity.publicId, run);
         for (;;) {
@@ -157,7 +177,7 @@ export function createFilesTrashParticipant(deps: ModuleDeps): TrashParticipant 
       }
       const destinations = Object.entries(copies.unverifiedExternalCopies);
       const acknowledged = Object.entries(copies.acknowledgedExternalCopies);
-      return { deleted: { files: deletedFiles, recordings, archives: zip.archives, storageCopies: copies.deleted },
+      return { deleted: { files: deletedFiles, recordings, archives: zip.archives, storageCopies: copies.deleted, customerRemovalRecords: removalRecords },
         kept: { sharedFileObjects: sharedObjects, externalCopies: copies.external, sharedCopies: copies.shared, receiptCopies: copies.receipts,
           providerRecycleBin: copies.providerRecycleBin, unverifiedExternalCopies: destinations.reduce((total, [, count]) => total + count, 0),
           acknowledgedExternalCopies: acknowledged.reduce((total, [, count]) => total + count, 0),

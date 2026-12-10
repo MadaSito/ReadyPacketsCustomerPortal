@@ -103,3 +103,31 @@ export const filePlaybackGrants = mysqlTable("file_playback_grants", {
   index("file_playback_grants_file_idx").on(t.fileId),
   index("file_playback_grants_exp_idx").on(t.expiresAt),
 ]);
+
+/** Increment 18 (R6, R29): whether a cloud copy existed when the customer removed the file (never deleted remotely). */
+export const externalCopyRetainedValues = ["true", "false", "unknown"] as const;
+export type ExternalCopyRetained = (typeof externalCopyRetainedValues)[number];
+
+/**
+ * Increment 18 (R5-R6, R27-R29): one row per customer removal of an own upload before phase submission. It is the
+ * stored outcome for idempotent replay (key scoped to actor; the row binds order and file), the "Removed by customer"
+ * marker for staff (row exists and the file is still deleted), and the base of the per-order cap on customer-removed,
+ * not yet purged files. No file names, paths or addresses. Migration 0016 (storage_sync_builder generates it).
+ */
+export const orderFileCustomerRemovals = mysqlTable("order_file_customer_removals", {
+  id: idColumn(),
+  publicId: publicIdColumn(),
+  orderId: refColumn("order_id").notNull(),
+  /** The original (a derivative is removed with it). */
+  fileId: refColumn("file_id").notNull(),
+  actorUserId: refColumn("actor_user_id").notNull(),
+  idempotencyKey: varchar("idempotency_key", { length: 80 }).notNull(),
+  externalCopyRetained: mysqlEnum("external_copy_retained", externalCopyRetainedValues).notNull(),
+  /** Original + derivative bytes, for the per-order cap. */
+  removedBytes: bigint("removed_bytes", { mode: "number", unsigned: true }).notNull(),
+  removedAt: utcDateTime("removed_at").notNull(),
+}, (t) => [
+  uniqueIndex("order_file_customer_removals_idem_uq").on(t.actorUserId, t.idempotencyKey),
+  index("order_file_customer_removals_order_idx").on(t.orderId, t.removedAt),
+  index("order_file_customer_removals_file_idx").on(t.fileId),
+]);

@@ -82,6 +82,7 @@ export interface WorkflowFolderSummaryView {
   storageFolderBase: string;
   hasOrderRef?: boolean;
   hasOrderToken: boolean;
+  orderNameAnchorFallback?: boolean;
   phases: WorkflowPhaseFolderSummary[];
 }
 

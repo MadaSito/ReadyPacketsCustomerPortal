@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Increment 18 — order flow, file removal, phase messages, SharePoint folder names
+
+Requested by the owner on 2026-12-10 (message 56). See the [session log](docs/session-logs/2026-12-10-session-01.md). Draft PR #54, branch `feat/increment-18-order-flow`; contract `docs/engineering/INCREMENT_18_CONTRACT.md` (cfca54e7, R11 amended 111eba70, security amendments R26–R31 c224a1c5).
+
+- **Sign-in page** (ba11b102): "New to ReadyPackets?" is larger, and **Create an account** is a full-width outlined button below the sign-in card.
+- **Phase steps** (711e9d48): Questions, Upload documents, Record or upload audio, then one last step, **Review and accept** (when the phase asks for an acknowledgement) or **Review and submit**. Phase instructions and files from our team are in an overview at the top of the phase.
+- **Customers can remove their own files** (083356eb, daba7a3b, 5aa2372f; client 407d17e8, 6a2f8cac) before they submit a phase: on the documents step, the audio step, the last step and the order's **Files** tab. Format 3 workflows only; uploader only; not files from an earlier submission; 20 per user per minute; per order 50 files or 2 GiB not yet purged. Soft delete under the file retention; staff see **Removed by customer** and can restore. Copies already in SharePoint or OneDrive are kept. Removal records are deleted with the file's retention purge, the order purge and customer erasure.
+- **Button wording** (ea82a514, 711e9d48, 89271f35): **Finish order** only on the last phase; otherwise **Continue to the next phase**, or **Submit phase N** when our team reviews first. Entry points read **Open phase N: <phase label>**. Format 1/2 transition labels written by an administrator stay as written.
+- **Files for each phase** (7914dfa0): at the top of the phase, in the **Your decision is needed** notice, and in **Order details → Files** with the current phase first.
+- **Custom decision message** (71eecfd5, 7914dfa0): an optional plain-text message per phase (up to 1,000 characters) in the workflow designer; applies to orders on a newly published workflow version. Workflow transfer writes format 5 when a phase has one; import accepts 1–5.
+- **SharePoint and OneDrive order folders** (20986433, 46ce7578, 319e3c1d, ec7edf9c, a506b512, 29f1279d, ee8d2644, 2940e6c6, e690755e, 3ec1c84e; docs 321fd4fa): new orders get one folder tree named by customer ID, `customers/<customer ID>/orders/<order reference>`; no empty second tree. Customer IDs that can't be a folder name (for example `CON`) are refused. Administrator action **Use customer-ID folders for existing orders** with a paged list of earlier folders. Nothing in Microsoft 365 is moved, renamed or deleted.
+- **What is still needed** (b85c1702): when the server refuses to move on because something is missing (`REQUIREMENTS_UNMET`), the customer now sees an alert listing the missing items with buttons that jump to their step, and the last step shows "Still needed before you continue". Before, the refusal was not shown (since increments 07 and 10). The confirmation dialog states the lock sentence once.
+- **Readable upload boxes** (6b2fe73d): a disabled upload box keeps its hint text at AA contrast (it was dimmed to 3.36:1 since 2026-11-20).
+- **Audit and SIEM** (75bc3a77, 85bb836f): `file.removed` customer attributes and `storage.file_sync.root_layout_switched` are mapped; audit filter for order folders.
+- **Database:** migration `0016_increment_18.sql` (d83907e0), additive.
+- **Tests:** integration journeys and isolation probe (f1267489, 7a429d13, 9803851e, 60e1ef28); retention test schema (438cd069).
+- **Verification:** live QA by the QA engineer passed after the two fixes above (engineer-reported); security source review: no open High or Medium issue at b85c1702 (engineer-reported); not verified against real Microsoft 365. See the [session log](docs/session-logs/2026-12-10-session-01.md#verification) for what is lead-verified, engineer-reported and not verified.
+
 ## Increment 17 — e-mail codes as a second factor
 
 Requested by the owner on 2026-12-09 (message 52). See the [session log](docs/session-logs/2026-12-09-session-01.md). Draft PR #51, branch `feat/increment-17-email-mfa`; contract `docs/engineering/INCREMENT_17_CONTRACT.md` (D1–D11, revisions 1–5, R1–R23).

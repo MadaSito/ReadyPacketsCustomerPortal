@@ -13,6 +13,8 @@ export const MAX_STAGES = 20;
 export const MAX_STAGE_STATUSES = 10;
 export const STAGE_ACK_MESSAGE_MAX = 2000;
 export const STAGE_MARKDOWN_MAX = 4000;
+/** Increment 18 (R15): the optional plain-text body of "Your decision is needed". */
+export const STAGE_DECISION_MESSAGE_MAX = 1000;
 export const STAGE_ALERT_TEXT_MAX = 280;
 export const STAGE_COMPLETION_DELAY_MAX_MINUTES = 43_200; // 30 days
 export const STAGE_WEIGHT_MAX = 100;
@@ -174,6 +176,12 @@ export const workflowStageSchema = z.strictObject({
   fileSync: stageFileSyncSchema,
   acknowledgement: stageAcknowledgementSchema.default({ policy: "none" }),
   content: stageContentSchema.optional(),
+  /**
+   * Increment 18 (R15, R30): replaces the default body of "Your decision is needed" for this phase. Plain text only
+   * (no markup, control characters stripped, NFC, line breaks kept), shown as text. Shared by designer save and
+   * transfer import. Never used in e-mails, notifications, push, audit or SIEM.
+   */
+  decisionMessage: stagePlainText(STAGE_DECISION_MESSAGE_MAX).optional(),
   progression: z.enum(STAGE_PROGRESSIONS).default("next"),
   adminTasks: z.array(z.enum(STAGE_ADMIN_TASKS)).max(STAGE_ADMIN_TASKS.length).default([]),
   /** Empty or absent = nothing runs (D5 default). */

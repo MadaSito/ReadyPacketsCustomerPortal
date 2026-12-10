@@ -31,6 +31,8 @@ export interface StepWizardProps {
   final: StepWizardFinal;
   /** Errors to summarise at the top (customer wording); `step` makes the line a button that opens that step. */
   errors?: readonly WizardError[];
+  /** Incremented on each refusal so repeated identical errors still move focus to the alert summary. */
+  errorToken?: number;
   headingLevel?: 3 | 4;
   /** Ref to the error summary, so a dialog that failed can hand focus back to it on close. */
   summaryRef?: RefObject<HTMLDivElement | null>;
@@ -40,7 +42,7 @@ export interface StepWizardProps {
 
 export interface WizardError { message: string; step?: WizardStepKey }
 
-export function StepWizard({ label, steps, initialIndex, renderStep, final, errors = [], headingLevel = 4, summaryRef, activeStepRequest }: StepWizardProps) {
+export function StepWizard({ label, steps, initialIndex, renderStep, final, errors = [], errorToken = 0, headingLevel = 4, summaryRef, activeStepRequest }: StepWizardProps) {
   const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), steps.length - 1));
   const [moved, setMoved] = useState(0);
   const [seenRequestToken, setSeenRequestToken] = useState(0);
@@ -64,18 +66,18 @@ export function StepWizard({ label, steps, initialIndex, renderStep, final, erro
   const primaryError = errors[0]?.message ?? "";
   useEffect(() => {
     if (primaryError) errorsRef.current?.focus();
-  }, [primaryError, errorsRef]);
+  }, [primaryError, errorToken, errorsRef]);
   const Heading = headingLevel === 3 ? "h3" : "h4";
   const reason = last ? (final.disabledReason ?? null) : step.blockedReason;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {errors.length ? (
-        <div ref={errorsRef} role="region" tabIndex={-1} className="outline-none" aria-labelledby={summaryId}>
+        <div ref={errorsRef} role="alert" tabIndex={-1} className="outline-none" aria-labelledby={summaryId}>
           <Callout tone="danger" title={<span id={summaryId}>Please check the following</span>}>
             <ul className="ml-5 list-disc">
-              {errors.map((e) => (
-                <li key={e.message} className="break-words">
+              {errors.map((e, i) => (
+                <li key={`${e.step ?? ""}:${e.message}:${i}`} className="break-words">
                   {e.step ? <Button variant="link" onClick={() => goToKey(e.step!)}>{e.message}</Button> : e.message}
                 </li>
               ))}

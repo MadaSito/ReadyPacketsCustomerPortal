@@ -1149,4 +1149,29 @@ describe("OrderFolderTemplatePage — tree editor, destinations, bulk runs, and 
     expect(await screen.findByText("Folder run stalled")).toBeInTheDocument();
     expect(screen.getByText(/made no progress for 6 hours/i)).toBeInTheDocument();
   });
+
+  it("shows the {order_name} fallback hint when orderNameAnchorFallback is true", async () => {
+    setupDefaultHandlers();
+    handlers["storage.orderFolderTemplate.workflowFolders"] = () => [
+      {
+        workflowPublicId: "01JEC13WF00000000000000099",
+        name: "Legacy Order Name Workflow",
+        format: 3,
+        storageFolderBase: "Orders/{order_name}",
+        hasOrderRef: true,
+        hasOrderToken: true,
+        orderNameAnchorFallback: true,
+        phases: [
+          { key: "intake", label: "Intake", documents: "Orders/{order_name}/Intake", audio: "" },
+        ],
+      },
+    ];
+    renderOrderFoldersPage();
+    expect(
+      (await screen.findAllByText(/This folder template uses the order name, so Microsoft 365 file sync uses/i)).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText("customers/<customer ID>/orders/<order reference>").length,
+    ).toBeGreaterThanOrEqual(1);
+  });
 });

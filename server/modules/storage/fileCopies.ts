@@ -11,7 +11,6 @@ import { AUTOMATION_ORIGIN_PREFIX, isAutomationOrigin } from "../audit/tap.js";
 import { jobRuns } from "../jobs/schema.js";
 import type { StorageModule } from "./contracts.js";
 import { copyAttemptPrivateAad, recordCopyAttempt } from "./copyLogWriter.js";
-import { managedOrderRootNames } from "./managedFileSync.js";
 import { storageCopyAttempts, storageFileCopies } from "./schema.js";
 import { copySegment, storagePublicId } from "./validation.js";
 
@@ -375,8 +374,11 @@ type File = Awaited<ReturnType<ModuleDeps["services"]["files"]["getOrderFileCopy
 export function registerFileCopies(
   deps: ModuleDeps,
   service: StorageModule,
-  readRoot: (file: File, tx: Tx) => Promise<{ customer: string; order: string } | null>,
+  /** Increment 18 (R17): the frozen root (format 3) or the live customer ID layout; null ⇒ no path (R26, erased). */
+  readRoot: (file: File, tx: Tx, frozen: boolean) => Promise<{ customer: string; order: string } | null>,
   isPhaseManagedByFileSync?: (file: File, tx: Tx) => Promise<boolean>,
+  /** R31: when the order's root was switched to customer-ID folders (root row locked), else null. */
+  rootSwitchedAt?: (orderPublicId: string, tx: Tx) => Promise<Date | null>,
 ) {
   const { audit, clock, crypto, db, jobs, storage } = deps;
   const currentTx = <T>(run: (tx: Tx) => Promise<T>) => db.transaction(run, { isolationLevel: "read committed" });
@@ -387,7 +389,8 @@ export function registerFileCopies(
       orderPublicId: source.orderPublicId, statusKey: source.statusKey ?? "", slotKey: source.slotKey, stageKey: source.stageKey, kind,
     }, tx) ?? null;
     const phase = routing?.phaseLabel?.slice(0, 160) ?? null;
-    const root = (routing?.source.format === 3 ? await readRoot(source, tx) : null) ?? managedOrderRootNames(source);
+    const root = await readRoot(source, tx, routing?.source.format === 3);
+    if (!root) return null;
     const path = resolveRouteAFileCopyPath(routing?.source ?? null, {
       stageKey: source.stageKey,
       statusKey: source.statusKey,
@@ -521,7 +524,17 @@ export function registerFileCopies(
         let target: z.infer<typeof encryptedTarget>;
         let needsTargetWrite = false;
         try {
-          if (parsedStored && !("pendingTarget" in parsedStored)) {
+          // R31: a copy queued (never sent) before the administrator switched this order's root is re-resolved under
+          // the root row lock, so it lands in customers/<ID>/orders/<ref>. Nothing already copied is moved.
+          const switchedAt = parsedStored && !("pendingTarget" in parsedStored) && row.state === "queued" && rootSwitchedAt
+            ? await rootSwitchedAt(source.orderPublicId, tx) : null;
+          if (switchedAt && switchedAt >= row.createdAt && parsedStored && !("pendingTarget" in parsedStored)) {
+            const resolved = await resolveRouteATarget(source, tx);
+            if (!resolved) throw new RangeError("ORDER_FILE_FOLDER_INVALID");
+            target = { ...resolved, ownerUserId: parsedStored.ownerUserId, visibility: parsedStored.visibility ?? "customer_visible",
+              ...(parsedStored.generationFloorAttemptId !== undefined ? { generationFloorAttemptId: parsedStored.generationFloorAttemptId } : {}) };
+            needsTargetWrite = true;
+          } else if (parsedStored && !("pendingTarget" in parsedStored)) {
             if (parsedStored.visibility) {
               target = parsedStored;
             } else {

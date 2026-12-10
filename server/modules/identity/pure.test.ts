@@ -245,3 +245,16 @@ describe("D1 name parts (increment 08)", () => {
     expect(namePartsFromClaims({ displayName: "  " })).toBeNull();
   });
 });
+
+describe("increment 18 (R26): new or changed customer IDs", () => {
+  it("refuses reserved device names and internal-id-shaped values; existing-ID validation is unchanged", async () => {
+    const { customerRefSchema, newCustomerRefSchema } = await import("./normalize.js");
+    for (const value of ["CON", "prn", "AUX", "NUL", "COM1", "LPT9", "01J00000000000000000000001", "01hzzzzzzzzzzzzzzzzzzzzzzz"]) {
+      expect(newCustomerRefSchema.safeParse(value).success).toBe(false);
+      expect(customerRefSchema.safeParse(value).success).toBe(true);
+    }
+    for (const value of ["CONTOSO", "COM10X", "RPCUS-ZEUGREE-A1B2CJJG", "ACME-1", "01J0000000000000000000000"])
+      expect(newCustomerRefSchema.safeParse(value).success).toBe(true);
+    expect(newCustomerRefSchema.parse(" acme-1 ")).toBe("ACME-1");
+  });
+});
