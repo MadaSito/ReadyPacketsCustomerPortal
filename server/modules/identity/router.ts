@@ -15,7 +15,7 @@ import {
   sessionProcedure,
   staffProcedure,
 } from "../../trpc/trpc.js";
-import { customerRefSchema, emailSchema, nameInputOf, nameInputShape, namePartsShape, refineNameInput, type NameParts } from "./normalize.js";
+import { emailSchema, newCustomerRefSchema, nameInputOf, nameInputShape, namePartsShape, refineNameInput, type NameParts } from "./normalize.js";
 import { billingDetailsSchema } from "../../../shared/billingDetails.js";
 import { AUTH_METHODS } from "../../../shared/domain.js";
 import { MFA_METHODS } from "../../../shared/mfaMethod.js";
@@ -356,7 +356,7 @@ export const identityRouter = router({
         .query(({ ctx, input }) => ctx.services.identity.admin.getCustomer(ctx.session, input.customerId)),
       create: adminProcedure
         .use(requireCapability("customers.manage"))
-        .input(z.strictObject({ email: emailSchema, ...nameInputShape, customerRef: customerRefSchema.optional() }).superRefine(refineNameInput))
+        .input(z.strictObject({ email: emailSchema, ...nameInputShape, customerRef: newCustomerRefSchema.optional() }).superRefine(refineNameInput))
         .mutation(({ ctx, input }) =>
           ctx.services.identity.admin.createCustomer(ctx.session, { email: input.email, ...nameInputOf(input), ...(input.customerRef ? { customerRef: input.customerRef } : {}) }),
         ),
@@ -397,7 +397,7 @@ export const identityRouter = router({
       }),
       changeReference: adminProcedure
         .use(requireCapability("customers.reference.change"))
-        .input(z.strictObject({ customerId: publicId, newReference: customerRefSchema, expectedVersion: z.number().int().min(1), reasonCode }))
+        .input(z.strictObject({ customerId: publicId, newReference: newCustomerRefSchema, expectedVersion: z.number().int().min(1), reasonCode }))
         .mutation(({ ctx, input }) =>
           ctx.services.identity.admin.changeReference(ctx.session, input.customerId, input.newReference, input.expectedVersion, input.reasonCode),
         ),

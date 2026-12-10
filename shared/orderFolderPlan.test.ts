@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { resolveOrderFileFolderWithPhase } from "./orderFileFolder.js";
+import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, resolveOrderFileFolderWithPhase } from "./orderFileFolder.js";
 import {
   folderKindOf, folderPlanSourceOf, orderFolderBaseOf, routeAOrderAnchorOk, phaseFolderFor, phaseFolderTemplateOf,
-  resolveOrderFolderPlan, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, routeASegmentCount,
+  managedPhaseKeysOf, orderStorageLayout, resolveOrderFolderPlan, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, routeASegmentCount,
   type FolderPlanDefinition,
 } from "./orderFolderPlan.js";
 
@@ -299,5 +299,75 @@ describe("file copy destination resolution from folder plan (increment 15, R1/R2
     const badSource = folderPlanSourceOf(format3({}, [stage("intake", ["new"], { folders: { documents: "{unknown_token}", audio: "Audio" } })]));
     expect(resolveRouteAFileCopyPath(badSource, { stageKey: "intake", statusKey: "new", kind: "documents" }, orderValues)).toBeNull();
     expect(resolveRouteAFileCopyPath(source, { stageKey: "intake", statusKey: "new", slotTemplate: "escape/../private", kind: "documents" }, orderValues)).toBeNull();
+  });
+});
+describe("increment 18 (R17-R19): customer-ID layout, one tree, no folders for phases that get no files there", () => {
+  // Synthetic: the full name must never become a folder segment.
+  const NAME = ["Zeus", "Greene"];
+  const ref = "RPCUS-ZEUGREE-A1B2CJJG";
+  const order = "RP-CJJG-ZEUGRE-ICEQUE-001";
+  const managedDef = (fileSync: object = { originals: "conn-A" }) => format3({}, [
+    stage("intake", ["new"], { fileSync }),
+    stage("work", ["work"]),
+  ]);
+  const anchor = ["customers", ref, "orders", order];
+  const hasName = (path: readonly string[]) => path.some((segment) => NAME.some((part) => segment.includes(part)));
+
+  it("orderStorageLayout: customer segment = customer ID, managed root = the workflow's order anchor", () => {
+    const layout = orderStorageLayout(folderPlanSourceOf(managedDef()), { customerRef: ref, orderReference: order });
+    expect(layout).toEqual({ layout: "customer_id", customer: ref, order, segments: anchor });
+    // A storage folder without {order_ref} cannot anchor the order: fall back to [customer ID, order reference].
+    const loose = orderStorageLayout({ template: "{customer_ref}/{phase}" }, { customerRef: ref, orderReference: order });
+    expect(loose?.segments).toEqual(anchor);
+    // R31: an anchor with any other token ({order_name}) falls back to the default customers/<ID>/orders/<ref>.
+    const named = orderStorageLayout({ template: "clients/{customer_ref}/{order_name}-{order_ref}/{phase}" }, { customerRef: ref, orderReference: order });
+    expect(named?.segments).toEqual(anchor);
+    const literal = orderStorageLayout({ template: "Clients/{customer_ref}/Jobs/{order_ref}/{phase}" }, { customerRef: ref, orderReference: order });
+    expect(literal?.segments).toEqual(["Clients", ref, "Jobs", order]);
+    // An unusable customer ID yields no layout (no path is built).
+    expect(orderStorageLayout({ template: DEFAULT_ORDER_FILE_FOLDER_TEMPLATE }, { customerRef: "", orderReference: order })).toBeNull();
+    // R26: a value that sanitising would change (reserved device names collapse to "unspecified") builds no path.
+    for (const reserved of ["CON", "PRN", "AUX", "NUL", "COM1", "LPT1", "con"])
+      expect(orderStorageLayout({ template: DEFAULT_ORDER_FILE_FOLDER_TEMPLATE }, { customerRef: reserved, orderReference: order })).toBeNull();
+    expect(orderStorageLayout({ template: DEFAULT_ORDER_FILE_FOLDER_TEMPLATE }, { customerRef: "A/B", orderReference: order })).toBeNull();
+  });
+
+  it("route B shares the route A tree, the default folders are created once, and no segment contains the name", () => {
+    const source = folderPlanSourceOf(managedDef());
+    const layout = orderStorageLayout(source, { customerRef: ref, orderReference: order })!;
+    const values = { customer_ref: ref, order_ref: order, order_name: "Ice Queen", customer_folder: layout.customer, order_number: layout.order, managed_root: layout.segments };
+    const plan = resolveOrderFolderPlan(source, values, [["Contracts"]], { managedPhaseKeys: managedPhaseKeysOf(source, () => true) });
+    const routeB = plan.managed[0]!.paths.map((path) => [...layout.segments, ...path]);
+    expect(routeB).toEqual([[...anchor, "intake", "Docs"], [...anchor, "intake", "Audio"], [...anchor, "Contracts"]]);
+    // Route A no longer pre-creates the managed phase "intake" (its files go to route B); "work" stays on route A.
+    expect(plan.orderFiles).toEqual([[...anchor, "work", "Docs"], [...anchor, "work", "Audio"], [...anchor, "Contracts"]]);
+    for (const path of [...plan.orderFiles, ...routeB]) expect(hasName(path)).toBe(false);
+    // The copy path equals a created folder.
+    expect(resolveRouteBFileCopyPath(layout, { key: "intake", folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" } }, "documents", values))
+      .toEqual(routeB[0]);
+  });
+
+  it("R19 applies to legacy roots too: no route A phase folder for a managed phase, legacy root unchanged", () => {
+    const source = folderPlanSourceOf(managedDef());
+    const legacy = { customer: "Zeus Greene-01J00000000000000000000001", order };
+    const values = { customer_ref: ref, order_ref: order, order_name: "Ice Queen", customer_folder: legacy.customer, order_number: legacy.order };
+    const plan = resolveOrderFolderPlan(source, values, undefined, { managedPhaseKeys: managedPhaseKeysOf(source, () => true) });
+    expect(plan.orderFiles).toEqual([[...anchor, "work", "Docs"], [...anchor, "work", "Audio"]]);
+    expect(plan.managed[0]!.paths).toEqual([["intake", "Docs"], ["intake", "Audio"]]);
+    expect(resolveRouteBFileCopyPath(legacy, { key: "intake", folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" } }, "documents", values))
+      .toEqual([legacy.customer, order, "intake", "Docs"]);
+    // A phase whose only destination is not a phase-files target still gets route A folders (files go there).
+    const notTarget = resolveOrderFolderPlan(source, values, undefined, { managedPhaseKeys: managedPhaseKeysOf(source, () => false) });
+    expect(notTarget.orderFiles).toHaveLength(4);
+  });
+
+  it("stays within the 80-folder cap with one shared tree", () => {
+    const source = folderPlanSourceOf(managedDef());
+    const layout = orderStorageLayout(source, { customerRef: ref, orderReference: order })!;
+    const values = { customer_ref: ref, order_ref: order, order_name: "Ice Queen", customer_folder: layout.customer, order_number: layout.order, managed_root: layout.segments };
+    const many = Array.from({ length: 79 }, (_, i) => [`Folder ${i}`]);
+    const plan = resolveOrderFolderPlan(source, values, many, { managedPhaseKeys: managedPhaseKeysOf(source, () => true) });
+    expect(plan.managed[0]!.paths).toHaveLength(80);
+    expect(plan.orderFiles).toHaveLength(80);
   });
 });

@@ -2,6 +2,7 @@
  * Normalization + validation primitives for identity values. Pure functions (unit tested).
  */
 import { z } from "zod";
+import { isReservedFolderName } from "../../../shared/orderFileFolder.js";
 
 /** Canonical e-mail form used for the blind index: trimmed, NFC, lower-cased. */
 export function normalizeEmail(raw: string): string {
@@ -142,11 +143,24 @@ export function normalizeCustomerRef(raw: string): string {
   return raw.normalize("NFC").trim().toUpperCase();
 }
 
+/** Validates an existing (stored or imported) customer ID. Existing IDs are never altered or refused for R26. */
 export const customerRefSchema = z
   .string()
   .max(64)
   .transform(normalizeCustomerRef)
   .refine((value) => CUSTOMER_REF_PATTERN.test(value), "Use 3–32 letters, digits or single hyphens.");
+
+/** 26 Crockford base-32 characters: the shape of an internal identifier (ULID public ID). */
+export const INTERNAL_ID_SHAPE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * Increment 18 (R26): a NEW or CHANGED customer ID. On top of customerRefSchema it refuses reserved device names
+ * (CON, PRN, AUX, NUL, COM1, LPT1, ...), which cannot be a folder name in Microsoft 365, and values shaped like a
+ * 26-character internal identifier, which could be mistaken for one.
+ */
+export const newCustomerRefSchema = customerRefSchema
+  .refine((value) => !isReservedFolderName(value), "This customer ID is a reserved name. Choose another.")
+  .refine((value) => !INTERNAL_ID_SHAPE.test(value), "This customer ID looks like an internal identifier. Choose another.");
 
 /** Lower-cased 3-letter prefixes of the first and last name tokens (for the encrypted-name search index). */
 export function namePrefixes(name: string): { first: string | null; last: string | null } {

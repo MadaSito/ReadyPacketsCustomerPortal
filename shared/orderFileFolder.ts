@@ -29,6 +29,11 @@ function validSegments(parts: string[]): boolean {
 }
 
 /** Replace untrusted names with a single NFC segment; never use the original as a path. */
+/** Increment 18 (R26): true for names SharePoint/OneDrive/Windows reserve (CON, PRN, AUX, NUL, COM1, LPT1, ...). */
+export function isReservedFolderName(value: string): boolean {
+  return reserved.test(value);
+}
+
 export function safeOrderFileFolderValue(value: string, maxBytes = 48): string {
   const normalized = value.normalize("NFC").replace(unsafeValue, "_").replace(/^[.\s]+|[.\s]+$/gu, "");
   let safe = "";
