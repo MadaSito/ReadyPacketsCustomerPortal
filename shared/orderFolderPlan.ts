@@ -578,6 +578,11 @@ export interface WorkflowFolderSummary {
   hasOrderRef: boolean;
   /** The base holds {order_ref} or {order_name} (hint only). */
   hasOrderToken: boolean;
+  /**
+   * Increment 18 (R31): the base uses {order_name}, so Microsoft 365 file sync (customer-ID layout) does not use it
+   * and falls back to customers/<customer ID>/orders/<order reference>; such a workflow has two trees. Hint only.
+   */
+  orderNameAnchorFallback: boolean;
   /** Phase Document / Audio folders with {phase_key} replaced; other tokens as written. Formats 1/2: the label. */
   phases: { key: string; label: string; documents: string; audio: string }[];
 }
@@ -594,6 +599,7 @@ export function workflowFolderSummaryOf(workflow: { publicId: string; name: stri
     storageFolderBase: base.segments.join("/"),
     hasOrderRef: base.hasOrderRef,
     hasOrderToken: base.hasOrderToken,
+    orderNameAnchorFallback: base.segments.some((part) => part.includes("{order_name}")),
     phases: source.phases.map((phase) => ({ key: phase.key, label: phase.label, documents: expand(phase, "documents"), audio: expand(phase, "audio") })),
   };
 }

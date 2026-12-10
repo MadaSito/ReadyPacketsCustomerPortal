@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, resolveOrderFileFolderWithPhase } from "./orderFileFolder.js";
 import {
   folderKindOf, folderPlanSourceOf, orderFolderBaseOf, routeAOrderAnchorOk, phaseFolderFor, phaseFolderTemplateOf,
-  managedPhaseKeysOf, orderStorageLayout, resolveOrderFolderPlan, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, routeASegmentCount,
+  managedPhaseKeysOf, orderStorageLayout, workflowFolderSummaryOf, resolveOrderFolderPlan, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, routeASegmentCount,
   type FolderPlanDefinition,
 } from "./orderFolderPlan.js";
 
@@ -382,6 +382,14 @@ describe("increment 18 (R17-R19): customer-ID layout, one tree, no folders for p
     expect(receivesFiles.orderFiles.some((path) => path.includes("intake"))).toBe(false);
     // Same customer-ID segment on every route; nothing new beyond that.
     for (const path of folderOnly.orderFiles) expect(path.slice(0, 4)).toEqual(anchor);
+  });
+
+  it("flags a base with {order_name} for the admin hint, matching the layout fallback (R31)", () => {
+    const named = folderPlanSourceOf({ ...managedDef(), storageFolder: "Projects/{customer_ref}/{order_name}/{phase}" });
+    expect(workflowFolderSummaryOf({ publicId: "01J00000000000000000000009", name: "Named" }, named).orderNameAnchorFallback).toBe(true);
+    expect(orderStorageLayout(named, { customerRef: ref, orderReference: order })?.segments).toEqual(anchor);
+    const plain = folderPlanSourceOf({ ...managedDef(), storageFolder: "Clients/{customer_ref}/Jobs/{order_ref}/{phase}" });
+    expect(workflowFolderSummaryOf({ publicId: "01J00000000000000000000009", name: "Plain" }, plain).orderNameAnchorFallback).toBe(false);
   });
 
   it("stays within the 80-folder cap with one shared tree", () => {
