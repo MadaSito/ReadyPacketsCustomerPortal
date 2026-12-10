@@ -384,7 +384,7 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 
 ## Increment 18: order flow, file removal, phase messages, SharePoint folder names
 
-Owner's message 56 of 2026-12-10 ([session log](../session-logs/2026-12-10-session-01.md)). Draft PR #54, branch `feat/increment-18-order-flow`. Migration `0016_increment_18`: additive columns on `storage_managed_order_roots` and one table, `order_file_customer_removals`; 17 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-18-and-migration-0016)). Code head at the docs commit: `b85c1702` (after the storage lint fix `17c09f54` and the QA fixes `6b2fe73d`, `b85c1702`).
+Owner's message 56 of 2026-12-10 ([session log](../session-logs/2026-12-10-session-01.md)). Merged: PR #54, merge commit `1632e97` on `main` (`1632e978d81103dde69395eb30fa30d0d78a4b7d`), final head `9a8e2d7d`; code final at `b85c1702`. Migration `0016_increment_18`: additive columns on `storage_managed_order_roots` and one table, `order_file_customer_removals`; 17 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-18-and-migration-0016)). Code head at the docs commit: `b85c1702` (after the storage lint fix `17c09f54` and the QA fixes `6b2fe73d`, `b85c1702`).
 
 <!-- delivery_builder: commits from git log at 438cd069; facts checked against the code. -->
 
@@ -400,9 +400,13 @@ Owner's message 56 of 2026-12-10 ([session log](../session-logs/2026-12-10-sessi
 | O9 | QA fixes: `REQUIREMENTS_UNMET` alert with missing items, "Still needed before you continue", lock sentence once; disabled upload box contrast | client_builder | landed (`b85c1702`, `6b2fe73d`); live re-test pass reported by the QA engineer |
 | O8 | Audit and SIEM mapping (R24) | observability_builder | landed; reported by the engineer (`75bc3a77`, `85bb836f`) |
 | Tests | Integration journeys, isolation probe, R19 ruling; no-store on tRPC | delivery_builder, others | landed; reported by the engineer (`f1267489`, `7a429d13`, `9803851e`, `60e1ef28`, `2f8edf73`) |
-| Docs | CHANGELOG, this file, REQUIREMENTS_REGISTER, UPGRADE, ADMIN_GUIDE, ORDER_PHASES_HELP, CUSTOMER_GUIDE, WORKFLOW_TRANSFER, go-live OFL rows, session log | delivery_builder | this commit |
+| Docs | CHANGELOG, this file, REQUIREMENTS_REGISTER, UPGRADE, ADMIN_GUIDE, ORDER_PHASES_HELP, CUSTOMER_GUIDE, WORKFLOW_TRANSFER, go-live OFL rows, session log | delivery_builder | done (`9a8e2d7d`); merge record in a follow-up pull request (dialog sentence in ORDER_PHASES_HELP, portable API.md coverage) |
 
-Verification: see the [session log](../session-logs/2026-12-10-session-01.md#verification) (lead-verified, engineer-reported, not verified).
+Verification:
+- **Lead-verified:** GitHub check runs for `9a8e2d7def47377f5c303e96b2ac8f5df8a7ebe8`, read by the lead: 18 runs, 16 success, 2 skipped (Dependency review, SBOM), 0 failure. This is after two runner-caused failures of "upgrade from 89c5cb8 (pre-existing admin, customer and order)" (job `149447823004`, first run; job `149463814180`, re-run): both stopped in the CI preparation step because the runner's own `outbound-proxy` process listened on `127.0.0.2:443`, before any portal code ran. The third attempt (job `149465012841`) passed every step. CI on the merge commit `1632e978`: 18 runs, 17 success, 1 skipped (Dependency review), 0 failure, as read by delivery_builder (the lead reads it again before this merge record is merged). The lead ran no tests locally; lead-verified items are GitHub reads only.
+- **Engineer-reported:** live browser QA through `b85c1702` (pass after two fixes for defects that predate increment 18); security source reviews, no open High or Medium issue at `b85c1702` and `9a8e2d7d`; integration tests at `438cd069` (24 files, 101 passed, 4 todo). Details in the [session log](../session-logs/2026-12-10-session-01.md#verification).
+- **Not verified:** real Microsoft 365, SharePoint and OneDrive; the owner's server; Safari, iOS, Android, screen readers; real mail; a live SIEM receiver; the rollback and side-by-side notes.
+- **Known issue (CI):** some GitHub-hosted runners have their own `outbound-proxy` process listening on `127.0.0.2:443`. The native-install preparation step (`scripts/ci/native-install-prepare.sh`) then stops with "a port the portal needs is still in use"; seen on the ARM install job at `438cd069` and twice on "upgrade from 89c5cb8" at `9a8e2d7d`. It is intermittent and not tied to an image version or region; a re-run on another runner passes. A CI-only follow-up gives this case its own message. The owner's installer check in `deploy/auto-install.sh` is unchanged.
 
 ## Increment 17: e-mail codes as a second factor
 

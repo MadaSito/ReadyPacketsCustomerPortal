@@ -24,7 +24,7 @@ If a phase has nothing for you to do, it says so. For example, "This step comple
 ## Next, or Submit and lock
 
 - From increment 18 the button that finishes a phase is on its last step and says what happens next; see [The last step and its button](#the-last-step-and-its-button). It finishes the phase and moves you on. You can still read it later.
-- When the phase is locked after you submit, the button opens a confirmation, **Submit and lock**, first. It warns you: "After you submit, this phase is locked for changes."
+- When the phase is locked after you submit, the button opens a confirmation, **Submit and lock**, first. It warns you: "After you submit, this phase is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase."
 - **Acknowledgement.** Some phases ask you to confirm a statement before you submit. Tick **I have read and accept this**. If the text changed while you were reading, the page asks you to read it again.
 - **Before you can continue,** the page tells you if something is missing: a required answer, a file, or an agreement or policy shown at the top of the page.
 

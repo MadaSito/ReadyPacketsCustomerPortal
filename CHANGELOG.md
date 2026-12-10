@@ -7,7 +7,7 @@ procedure.
 
 ## Increment 18 — order flow, file removal, phase messages, SharePoint folder names
 
-Requested by the owner on 2026-12-10 (message 56). See the [session log](docs/session-logs/2026-12-10-session-01.md). Draft PR #54, branch `feat/increment-18-order-flow`; contract `docs/engineering/INCREMENT_18_CONTRACT.md` (cfca54e7, R11 amended 111eba70, security amendments R26–R31 c224a1c5).
+Requested by the owner on 2026-12-10 (message 56). See the [session log](docs/session-logs/2026-12-10-session-01.md). Merged as PR #54, merge commit `1632e97`, branch `feat/increment-18-order-flow`; contract `docs/engineering/INCREMENT_18_CONTRACT.md` (cfca54e7, R11 amended 111eba70, security amendments R26–R31 c224a1c5).
 
 - **Sign-in page** (ba11b102): "New to ReadyPackets?" is larger, and **Create an account** is a full-width outlined button below the sign-in card.
 - **Phase steps** (711e9d48): Questions, Upload documents, Record or upload audio, then one last step, **Review and accept** (when the phase asks for an acknowledgement) or **Review and submit**. Phase instructions and files from our team are in an overview at the top of the phase.
@@ -21,6 +21,7 @@ Requested by the owner on 2026-12-10 (message 56). See the [session log](docs/se
 - **Audit and SIEM** (75bc3a77, 85bb836f): `file.removed` customer attributes and `storage.file_sync.root_layout_switched` are mapped; audit filter for order folders.
 - **Database:** migration `0016_increment_18.sql` (d83907e0), additive.
 - **Tests:** integration journeys and isolation probe (f1267489, 7a429d13, 9803851e, 60e1ef28); retention test schema (438cd069).
+- **Merge record:** the customer guide's lock-dialog sentence now matches the portal; `server/modules/portable/API.md` notes that `order_file_customer_removals` is not exported. CI on the final head `9a8e2d7d` passed (16 success, 2 skipped, read by the lead) after two runner-caused failures of one upgrade job; CI on the merge commit: 18 runs, 17 success, 1 skipped (Dependency review), 0 failure, as read by delivery_builder (the lead reads it again before this merge record is merged).
 - **Verification:** live QA by the QA engineer passed after the two fixes above (engineer-reported); security source review: no open High or Medium issue at b85c1702 (engineer-reported); not verified against real Microsoft 365. See the [session log](docs/session-logs/2026-12-10-session-01.md#verification) for what is lead-verified, engineer-reported and not verified.
 
 ## Increment 17 — e-mail codes as a second factor
