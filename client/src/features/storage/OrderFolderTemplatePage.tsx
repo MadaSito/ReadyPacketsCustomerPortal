@@ -1980,6 +1980,16 @@ export function OrderFolderTemplatePage() {
                     </Callout>
                   ) : null}
 
+                  {wf.orderNameAnchorFallback ? (
+                    <Callout tone="info" title="Customer-ID folder used for Microsoft 365 file sync">
+                      This folder template uses the order name, so Microsoft 365 file sync uses{" "}
+                      <code className="break-all text-ink">
+                        {"customers/<customer ID>/orders/<order reference>"}
+                      </code>{" "}
+                      instead.
+                    </Callout>
+                  ) : null}
+
                   {wf.phases.length === 0 ? (
                     <p className="text-sm text-muted">No phases configured in this workflow.</p>
                   ) : (

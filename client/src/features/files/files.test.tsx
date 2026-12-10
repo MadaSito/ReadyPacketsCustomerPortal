@@ -976,6 +976,35 @@ describe("order file tab", () => {
     expect((await screen.findAllByText("Removed by customer")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: `Remove ${staffTrashFile.displayName}` })).toBeNull();
   });
+
+  it("shows a plain error and does not call customerRemove when Web Crypto is unavailable (L5)", async () => {
+    const user = userEvent.setup();
+    const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    const customerFile = { ...sample, canRemove: true, removeBlockedReason: null };
+    view.mockResolvedValue({ items: [customerFile], nextCursor: null, canUpload: true, uploadPolicy: policy });
+
+    try {
+      Object.defineProperty(globalThis, "crypto", {
+        configurable: true,
+        value: {},
+      });
+
+      renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
+      await screen.findAllByText(customerFile.displayName);
+      const removeButtons = screen.getAllByRole("button", { name: `Remove ${customerFile.displayName}` });
+      await user.click(removeButtons[0]!);
+      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove file" }));
+
+      expect(
+        await screen.findByText(/Your browser cannot generate a secure request token/i),
+      ).toBeInTheDocument();
+      expect(customerRemoveMock).not.toHaveBeenCalled();
+    } finally {
+      if (originalCrypto) {
+        Object.defineProperty(globalThis, "crypto", originalCrypto);
+      }
+    }
+  });
 });
 
 describe("file administration", () => {

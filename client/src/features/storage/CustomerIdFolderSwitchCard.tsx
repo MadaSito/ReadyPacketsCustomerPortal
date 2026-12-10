@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
+import { createIdempotencyKey, CryptoUnavailableError } from "@/lib/idempotencyKey";
 import { errorMessage, useTRPC, useTRPCClient } from "@/lib/trpc";
 import {
   Button,
@@ -33,22 +34,10 @@ export type SwitchRootLayoutResult = FileSyncOutputs["switchRootLayout"];
 const EARLIER_ROOTS_PAGE_SIZE = 25;
 
 /**
- * Generates a URL-safe idempotency key matching /^[A-Za-z0-9_-]{16,80}$/ (32 chars).
+ * Generates a URL-safe CSPRNG idempotency key matching /^[A-Za-z0-9_-]{16,80}$/.
  */
 export function generateSwitchIdempotencyKey(): string {
-  const bytes = new Uint8Array(24);
-  if (typeof globalThis.crypto?.getRandomValues === "function") {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return createIdempotencyKey();
 }
 
 export function CustomerIdFolderSwitchCard() {
@@ -97,12 +86,34 @@ export function CustomerIdFolderSwitchCard() {
 
   function handleOpenConfirm() {
     setActionError(null);
-    setIdempotencyKey(generateSwitchIdempotencyKey());
+    try {
+      setIdempotencyKey(generateSwitchIdempotencyKey());
+    } catch (error) {
+      setActionError(
+        error instanceof CryptoUnavailableError
+          ? error.message
+          : "Could not switch existing order folders.",
+      );
+      return;
+    }
     setConfirmOpen(true);
   }
 
   async function handleConfirmSwitch() {
-    const key = idempotencyKey ?? generateSwitchIdempotencyKey();
+    let key = idempotencyKey;
+    if (!key) {
+      try {
+        key = generateSwitchIdempotencyKey();
+      } catch (error) {
+        setConfirmOpen(false);
+        setActionError(
+          error instanceof CryptoUnavailableError
+            ? error.message
+            : "Could not switch existing order folders.",
+        );
+        return;
+      }
+    }
     setConfirmOpen(false);
     setActionError(null);
     setSwitching(true);

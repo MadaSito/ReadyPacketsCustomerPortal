@@ -281,4 +281,39 @@ describe("CustomerIdFolderSwitchCard (Increment 18 R21 + R31)", () => {
       }),
     ).toEqual([]);
   });
+
+  it("shows a plain error instead of generating a weak key when Web Crypto is unavailable (L5)", async () => {
+    const user = userEvent.setup();
+    const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    const switchSpy = vi.fn();
+    handlers["storage.fileSync.switchRootLayout"] = switchSpy;
+
+    try {
+      Object.defineProperty(globalThis, "crypto", {
+        configurable: true,
+        value: {},
+      });
+
+      renderUi(<CustomerIdFolderSwitchCard />, {
+        api: fakeAuthApi({ assuranceState: enrolledAssuranceState }),
+        path: "/admin/storage/order-folders",
+      });
+
+      await user.click(
+        screen.getByRole("button", { name: "Use customer-ID folders for existing orders" }),
+      );
+
+      expect(
+        screen.getByText(/Your browser cannot generate a secure request token/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "Use customer-ID folders for existing orders?" }),
+      ).not.toBeInTheDocument();
+      expect(switchSpy).not.toHaveBeenCalled();
+    } finally {
+      if (originalCrypto) {
+        Object.defineProperty(globalThis, "crypto", originalCrypto);
+      }
+    }
+  });
 });

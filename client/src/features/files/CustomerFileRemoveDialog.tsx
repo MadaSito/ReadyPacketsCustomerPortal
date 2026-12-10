@@ -1,5 +1,6 @@
 import { useRef, useState, type RefObject } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { createIdempotencyKey, CryptoUnavailableError } from "@/lib/idempotencyKey";
 import { safeError, useTRPC } from "@/lib/trpc";
 import { Callout, ConfirmDialog } from "@/ui";
 
@@ -17,23 +18,8 @@ export interface RemovableFile {
   derivedFromPublicId?: string | null;
 }
 
-const KEY_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
-
 export function createRemovalIdempotencyKey(): string {
-  const length = 32;
-  const bytes = new Uint8Array(length);
-  if (typeof globalThis.crypto?.getRandomValues === "function") {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  let out = "";
-  for (let i = 0; i < length; i += 1) {
-    out += KEY_ALPHABET[bytes[i]! % KEY_ALPHABET.length]!;
-  }
-  return out;
+  return createIdempotencyKey();
 }
 
 /** Converted audio lists show the derivative; customerRemove expects the original file id. */
@@ -133,7 +119,16 @@ export function CustomerFileRemoveDialog({
         if (!file) return;
         const targetId = removableFilePublicId(file);
         if (!keyState.current || keyState.current.fileId !== targetId) {
-          keyState.current = { fileId: targetId, key: createRemovalIdempotencyKey() };
+          try {
+            keyState.current = { fileId: targetId, key: createRemovalIdempotencyKey() };
+          } catch (error) {
+            keyState.current = null;
+            onError(
+              error instanceof CryptoUnavailableError ? error.message : UNIFORM_NOT_FOUND_MESSAGE,
+              false,
+            );
+            return;
+          }
         }
         const idempotencyKey = keyState.current.key;
         setRetryNotice(null);

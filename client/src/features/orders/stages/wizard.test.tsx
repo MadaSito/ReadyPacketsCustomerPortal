@@ -303,11 +303,11 @@ describe("PhaseWizard", () => {
   });
 
   it("Submit and lock with a required acknowledgement needs the box on the final Review and accept step and sends the server's text hash", async () => {
-    const ws = workspace({}, [
+    const ws = workspace({ currentStageKey: "phase_1" }, [
       stage(0, { state: "open", viewable: true, progression: "submit_lock", canSubmit: true, acknowledgement: { policy: "required", message: "I confirm my story is true.", textSha256: HASH } }),
       stage(1),
     ]);
-    const props = setup({ ...ws, currentStageKey: "phase_1", progress: { ...ws.progress, currentIndex: 0 } });
+    const props = setup({ ...ws, progress: { ...ws.progress, currentIndex: 0 } });
     const user = userEvent.setup();
     // Single final step titled "Review and accept": acknowledgement box gates the final button.
     expect(screen.getByRole("heading", { level: 4, name: "Step 1 of 1: Review and accept" })).toBeInTheDocument();

@@ -1110,4 +1110,56 @@ describe("OrderFileSyncTab (Package W client / Decision B7 + Increment 15 D4)", 
       ),
     ).toBeInTheDocument();
   });
+
+  it("renders Removed by customer section from liveFiles with exact labels, plain text, masking, and no actions", async () => {
+    renderOrderSync({
+      role: "staff",
+      onForOrder: () => defaultPage({ items: [], totals: { total: 0, synced: 0, inProgress: 0, failed: 0 } }),
+      onLiveFiles: () => ({
+        hasAssignedConnection: true,
+        hasSharePoint: true,
+        summary: {
+          totalFiles: 0,
+          copiedFiles: 0,
+          inProgressFiles: 0,
+          attentionFiles: 0,
+          foldersOnlyConnections: 0,
+        },
+        items: [],
+        removedByCustomer: [
+          {
+            filePublicId: "01JREMFILE0000000000000001",
+            fileName: "zeus-removed-after-copy.pdf",
+            removedAt: new Date("2026-12-08T14:00:00.000Z"),
+            copyRetained: "true",
+            reason: "A copy already exists in Microsoft 365. ReadyPackets never deletes cloud copies.",
+          },
+          {
+            filePublicId: "01JREMFILE0000000000000002",
+            fileName: "zeus-<script>alert(1)</script>.pdf",
+            removedAt: new Date("2026-12-08T14:05:00.000Z"),
+            copyRetained: "unknown",
+            reason: "A copy may already exist in connected storage.",
+          },
+        ],
+      }),
+    });
+
+    const list = await screen.findByRole("list", { name: "Removed by customer" });
+    expect(list).toHaveClass("ph-no-capture");
+    expect(list).toHaveAttribute("data-clarity-mask", "true");
+    expect(within(list).getByText("Removed by customer after copy")).toBeInTheDocument();
+    expect(within(list).getByText("Removed by customer; copy may exist")).toBeInTheDocument();
+    expect(within(list).getByText("zeus-removed-after-copy.pdf")).toBeInTheDocument();
+    expect(within(list).getByText("zeus-<script>alert(1)</script>.pdf")).toBeInTheDocument();
+    expect(list.querySelector("script")).toBeNull();
+    expect(
+      within(list).getByText("A copy already exists in Microsoft 365. ReadyPackets never deletes cloud copies."),
+    ).toBeInTheDocument();
+    expect(
+      within(list).getByText("A copy may already exist in connected storage."),
+    ).toBeInTheDocument();
+    // No action buttons: ReadyPackets never deletes cloud copies.
+    expect(within(list).queryAllByRole("button")).toHaveLength(0);
+  });
 });

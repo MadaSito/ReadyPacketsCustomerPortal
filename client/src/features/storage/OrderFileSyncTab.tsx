@@ -365,6 +365,7 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
 
   const rows = query.data?.pages.flatMap((page) => page.items) ?? [];
   const liveFiles = liveData?.items;
+  const removedByCustomer = liveData?.removedByCustomer ?? [];
   const fileSummary = liveData?.summary;
   const totals: OrderFileSyncTotals = firstPage?.totals ?? {
     total: 0,
@@ -886,6 +887,39 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
                   </li>
                 );
               })}
+            </ul>
+          </div>
+        ) : null}
+
+        {removedByCustomer.length > 0 ? (
+          <div className="flex min-w-0 flex-col gap-3">
+            <h3 className="text-base font-semibold text-ink">Removed by customer</h3>
+            <ul
+              aria-label="Removed by customer"
+              className="ph-no-capture divide-y divide-line rounded-[var(--radius-card)] border border-line bg-surface rp-forced-border"
+              data-clarity-mask="true"
+            >
+              {removedByCustomer.map((item) => (
+                <li
+                  key={`${item.filePublicId}:${String(item.removedAt)}`}
+                  className="flex min-w-0 flex-col gap-1.5 px-4 py-3 text-sm"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <span className="min-w-0 font-medium text-ink [overflow-wrap:anywhere]">
+                      {item.fileName}
+                    </span>
+                    <Badge tone="warning">
+                      {item.copyRetained === "true"
+                        ? "Removed by customer after copy"
+                        : "Removed by customer; copy may exist"}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted [overflow-wrap:anywhere]">{item.reason}</p>
+                  <p className="text-xs text-muted">
+                    Removed <DateTime value={item.removedAt} format="datetime" />
+                  </p>
+                </li>
+              ))}
             </ul>
           </div>
         ) : null}
