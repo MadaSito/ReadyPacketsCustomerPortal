@@ -57,7 +57,7 @@ const owned = {
   policyVersionId: "", policyHash: "", receiptId: "", copyAttemptId: "", refundPaymentId: "", dispatchId: "",
   customerPublicId: "", productId: "", documentFileId: "", paymentReceiptId: "",
   enforcementDocumentId: "", enforcementVersionId: "", staffPolicyVersionId: "", staffPolicyHash: "", policyNoticeId: "",
-  phaseOrderId: "", questionId: "", archiveId: "",
+  phaseOrderId: "", phaseFileId: "", questionId: "", archiveId: "",
 };
 let cartVersion = 0;
 let policyNoticeRevision = 0;
@@ -229,6 +229,10 @@ function probes(): Record<string, Probe> {
     },
     "files.phasePolicy": { kind: "query", input: () => ({ orderPublicId: o.phaseOrderId, stageKey: intake, intent: "document" }) },
     "files.teamFiles": { kind: "query", input: () => ({ orderPublicId: o.phaseOrderId, stageKey: intake }) },
+    // Increment 18 (R5, R29): another customer's removal attempt gets the uniform not-found answer.
+    "files.customerRemove": {
+      kind: "mutation", input: () => ({ orderPublicId: o.phaseOrderId, filePublicId: o.phaseFileId, idempotencyKey: key("customer-remove") }),
+    },
     "fileArchives.request": { kind: "mutation", input: phaseRef },
     "fileArchives.latest": { kind: "query", input: phaseRef, denial: { code: "EMPTY" } },
     "fileArchives.status": { kind: "query", input: () => ({ archiveId: o.archiveId }) },
@@ -465,6 +469,7 @@ async function seedPhaseOrder(productPublicId: string) {
     .attach("files", exampleDocx(), "phase-document.docx");
   expect(upload.status).toBe(200);
   expect(upload.body.results[0]).toMatchObject({ outcome: "completed", file: { stageKey: intake } });
+  owned.phaseFileId = upload.body.results[0].file.publicId;
   owned.archiveId = Browser.ok(await a.browser.mutate<{ archiveId: string }>("fileArchives.request", phaseRef())).archiveId;
   ({ version: phaseOrderVersion } = Browser.ok(await a.browser.query<{ version: number }>("orders.stages.workspace", { orderId: owned.phaseOrderId })));
 }
