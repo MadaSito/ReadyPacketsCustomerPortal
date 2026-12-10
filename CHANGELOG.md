@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). See `docs/engineering/SDLC.md` for the release
 procedure.
 
+## Unreleased
+
+- **Upgrade guide** (docs): [UPGRADE.md](docs/operations/UPGRADE.md) now runs every `git` command for the root-owned `/opt/readypackets-src` with `sudo`. Before, `TARGET_SHA` stayed empty for a non-root user and `deploy/upgrade.sh` stopped with its usage text (exit 64) without changing anything. New sections: **Did the upgrade apply?** and **After upgrading to increment 18** (phases workflow needed for the new customer flow). The Docker README update hint uses `sudo git` too.
+- **CI** (PR #56, `8f1464c6`): the native install preparation names the runner's own `outbound-proxy` listener and exits 75 instead of reporting a port conflict.
+
 ## Increment 18 — order flow, file removal, phase messages, SharePoint folder names
 
 Requested by the owner on 2026-12-10 (message 56). See the [session log](docs/session-logs/2026-12-10-session-01.md). Merged as PR #54, merge commit `1632e97`, branch `feat/increment-18-order-flow`; contract `docs/engineering/INCREMENT_18_CONTRACT.md` (cfca54e7, R11 amended 111eba70, security amendments R26–R31 c224a1c5).

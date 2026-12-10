@@ -26,9 +26,12 @@ sudo sh -c '
   git checkout --detach origin/main
 '
 
-# 2. Inspect the exact commit you are about to deploy:
-git -C /opt/readypackets-src log -n 1
+# 2. Inspect the exact commit you are about to deploy (as root too; see below):
+sudo git -C /opt/readypackets-src log -n 1
 ```
+
+Run every `git` command for `/opt/readypackets-src` with `sudo`, including read-only ones. The clone belongs to root, so
+`git` run as your own user refuses it with `detected dubious ownership` and prints no commit.
 
 If `/opt/readypackets-src` had remote credentials stripped after installation (for a private repository), configure temporary read-only deploy access first and remove it again after step 2.
 
@@ -52,9 +55,18 @@ From `/opt/readypackets-src`, pass the full 40-character commit SHA checked out 
 
 ```bash
 cd /opt/readypackets-src
-TARGET_SHA=$(git rev-parse HEAD)
+TARGET_SHA=$(sudo git -C /opt/readypackets-src rev-parse HEAD)
+printf '%s\n' "$TARGET_SHA"
 sudo bash deploy/upgrade.sh "$TARGET_SHA"
 ```
+
+The `printf` line must print 40 characters (the commit from step 2). If it prints an empty line, stop: `git` did not
+run as root (see [section 2](#2-prepare-optreadypackets-src-at-the-reviewed-commit)). Without a commit,
+`deploy/upgrade.sh` only prints its usage text and exits with code 64. Nothing has changed on the server.
+
+`deploy/upgrade.sh --help` documents one option, `--yes` (or `-y`): "Skip interactive confirmation prompts (all
+custody, drain, backup and health gates still run)". Use it only for automation, after the pre-checks in this guide;
+the upgrades described here are run without `--yes`.
 
 What `deploy/upgrade.sh` does and asks at each gate:
 
@@ -96,6 +108,26 @@ What `deploy/upgrade.sh` does and asks at each gate:
    ```
 3. All new Increment 03 capabilities (external OIDC sign-in, e-mail template overrides, cloud storage connections, off-site backup copies, SharePoint order sync, and event/scheduled automations) **ship disabled by default** and change nothing until an administrator configures and enables them in the console.
 4. If an administrator loses access to their password or second factors on the host, see [Offline Administrator Recovery](ADMIN-RECOVERY.md).
+
+### Did the upgrade apply?
+
+After `REOPEN`, check which release the server runs:
+
+```bash
+readlink -f /opt/readypackets/current
+sudo cat /opt/readypackets/current/release.env
+```
+
+The first command must print `/opt/readypackets/releases/<sha>` and the second `RP_RELEASE_REF=<sha>`, both with the
+40-character `$TARGET_SHA` from step 4. If they still show the previous commit, the upgrade did not run to the end; use
+the table below.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `Usage:` text, then the prompt returns (exit code 64; `echo $?` prints `64`) | No commit was passed to `deploy/upgrade.sh`, usually because `TARGET_SHA` was empty. Nothing was changed. | Set `TARGET_SHA` with `sudo git` as in step 4, check that `printf` prints 40 characters, and run the upgrader again. |
+| `fatal: detected dubious ownership in repository at '/opt/readypackets-src'` | `git` ran as your own user in the root-owned clone. | Repeat the command with `sudo`, as in sections 2 and 4. Do not change the clone's owner: `deploy/upgrade.sh` refuses a clone that does not belong to root. |
+| `checked-out HEAD (…) does not match target commit (…)` | The clone is at a different commit from the one you passed. Nothing was changed. | Repeat section 2, then step 4. |
+| `current` points to the new commit, but the portal looks unchanged | The new release runs; an open browser tab or an installed app may still show the old page. | Reload the page (or reopen the installed app once). Increment 18 notes: see [After upgrading to increment 18](#after-upgrading-to-increment-18). |
 
 ## Increment 04 and migration `0003`
 
@@ -241,6 +273,7 @@ and changes the SharePoint and OneDrive folder names for new orders. It has **on
   error when it stages a scanned upload or a receipt for phase file sync. Order files (route A) and orders still on
   their earlier folder are not affected.
 - **After the upgrade:** run the `OFL` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#order-flow-and-phase-files).
+
 - **Rollback** (not tested). Don't drop the new columns or table by hand; increment 17 ignores them.
   - A rollback is safe only **before** increment 18 has created an order folder for phase file sync (a new order with
     phase file sync, or any switched order). After that, increment 17 fails on those orders as described above, and
@@ -249,6 +282,28 @@ and changes the SharePoint and OneDrive folder names for new orders. It has **on
   - **Run Use customer-ID folders for existing orders only once you are sure you won't roll back.**
   - Nothing is deleted in Microsoft 365. Folders created by increment 18 stay; increment 17 would create its own folder
     plan again on the next order change, including the empty second-tree phase folders.
+
+### After upgrading to increment 18
+
+<!-- delivery_builder: labels read from client/src/features/orders/pages/AdminWorkflowsPage.tsx and workflows/PublishDraftDialog.tsx, rules from server/modules/orders/stageStartup.ts, workflows.ts, files/index.ts and storage/index.ts at 8f1464c6. -->
+
+If the upgrade applied ([Did the upgrade apply?](#did-the-upgrade-apply)) but customers see no change, check which
+workflow their orders use. **Remove**, the new step order in a phase and the customer-ID-only order folders for phase
+file sync apply only to orders on a **phases workflow** (format 3).
+
+- Every order keeps the workflow version it was created on. The upgrade does not move an order to another version.
+- An upgraded server gets no new default workflow. Only a new installation (no workflow and no order yet) starts with
+  the ReadyPackets phases workflow.
+- To use phases for new orders:
+  1. Open **Workflows** (`/admin/workflows`). While the default workflow has no phases, the notice **Your default
+     workflow does not use phases yet** offers **Add the ReadyPackets phases workflow** (a new draft) and
+     **Convert … to phases** with your default workflow's name (a draft of your default, for example **Convert
+     Standard to phases**). Both only start a draft. If you dismissed the notice, use
+     **New workflow**, choose **ReadyPackets phases (recommended)** and press **Create draft**.
+  2. Check each phase in the draft, then publish it. In the **Publish “…”?** dialog (with the draft's
+     name), tick **Use for new orders (default workflow)** and press **Publish**. You can also do this later with **Set as default** on the
+     Workflows list.
+  3. Orders created after that use the phases workflow. Orders created before keep their version.
 
 ## Increment 17 and migration `0015`
 

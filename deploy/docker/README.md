@@ -47,7 +47,7 @@ If Docker is already installed, step 2 can be `bash deploy/docker/rp-docker.sh u
 | --- | --- |
 | `rp-docker.sh status` | Lists the containers and says whether the portal reports ready |
 | `rp-docker.sh logs [service]` | Recent log lines (`web`, `worker`, `db`, `caddy`, `migrate`, `init`); add `-f` to follow |
-| `rp-docker.sh up` | Rebuilds and restarts with the saved settings; use it after `git pull` to update (the portal is offline while it updates) |
+| `rp-docker.sh up` | Rebuilds and restarts with the saved settings; use it after `sudo git -C /opt/readypackets-src pull` to update (the clone belongs to root, so run `git` with `sudo`) (the portal is offline while it updates) |
 | `rp-docker.sh down` | Stops the stack; the database, files, keys and certificates are kept |
 | `rp-docker.sh destroy` | Stops the stack and deletes everything it stored, after you type the host name |
 
