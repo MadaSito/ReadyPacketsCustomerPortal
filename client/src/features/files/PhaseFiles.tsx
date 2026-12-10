@@ -103,6 +103,75 @@ export function PhaseUploadedFiles({ orderId, stageKey, intent, headingLevel = 5
   </div>;
 }
 
+const isPhaseVisibleFile = (file: ListedFileRecord) =>
+  file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt;
+
+const isPhaseTeamFile = (file: ListedFileRecord) =>
+  isPhaseVisibleFile(file) && (file.uploadedByTeam === true || file.category === "deliverable");
+
+const isPhaseCustomerUpload = (file: ListedFileRecord) =>
+  isPhaseVisibleFile(file) && file.uploadedByTeam !== true && file.category !== "deliverable";
+
+/**
+ * Increment 18 (R12/R13): "Files for this phase" with two groups ("From our team" and "Your uploads"),
+ * each with a count, Download or Listen, and Remove where allowed; plain empty state.
+ */
+export function PhaseOverviewFiles({ orderId, stageKey, headingLevel = 4 }: {
+  orderId: string;
+  stageKey: string;
+  headingLevel?: 3 | 4 | 5;
+}) {
+  const trpc = useTRPC();
+  const files = useInfiniteQuery(trpc.files.list.infiniteQueryOptions(
+    { orderId, stageKey, limit: 25 }, { getNextPageParam: (page) => page.nextCursor, retry: false },
+  ));
+  const allItems = files.data?.pages.flatMap((page) => page.items) ?? [];
+  const teamCount = allItems.filter(isPhaseTeamFile).length;
+  const uploadCount = allItems.filter(isPhaseCustomerUpload).length;
+  const Heading = `h${headingLevel}` as const;
+  const Subheading = `h${Math.min(6, headingLevel + 1) as 4 | 5 | 6}` as const;
+  return (
+    <div className="grid min-w-0 gap-3">
+      <Heading className="text-sm font-semibold text-ink">Files for this phase</Heading>
+      {files.isPending ? (
+        <p role="status" className="text-sm text-body">Loading phase files…</p>
+      ) : files.isError && !allItems.length ? (
+        <Callout tone="warning" title="Phase files unavailable">
+          <Button variant="secondary" onClick={() => { void files.refetch(); }}>Retry phase files</Button>
+        </Callout>
+      ) : (
+        <div className="grid min-w-0 gap-3">
+          <div className="grid min-w-0 gap-2">
+            <Subheading className="text-xs font-semibold uppercase tracking-wide text-muted">
+              From our team ({teamCount})
+            </Subheading>
+            <PhaseFileItems
+              files={{ ...files, hasNextPage: false }}
+              label="Files from our team"
+              empty="No files from our team for this phase yet."
+              orderId={orderId}
+              include={isPhaseTeamFile}
+            />
+          </div>
+          <div className="grid min-w-0 gap-2">
+            <Subheading className="text-xs font-semibold uppercase tracking-wide text-muted">
+              Your uploads ({uploadCount})
+            </Subheading>
+            <PhaseFileItems
+              files={{ ...files, hasNextPage: false }}
+              label="Your uploads for this phase"
+              empty="No uploads from you for this phase yet."
+              orderId={orderId}
+              include={isPhaseCustomerUpload}
+            />
+          </div>
+          <LoadMore hasMore={files.hasNextPage} loading={files.isFetchingNextPage} onLoadMore={() => { void files.fetchNextPage(); }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PhaseFileItems({ files, label, empty, include, orderId }: {
   files: { data?: { pages: Array<{ items: ListedFileRecord[] }> }; isPending: boolean; isError: boolean; hasNextPage: boolean;
     isFetchingNextPage: boolean; fetchNextPage: () => Promise<unknown>; refetch: () => Promise<unknown> };

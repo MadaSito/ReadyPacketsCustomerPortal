@@ -14,7 +14,7 @@ import { safeError, useTRPC } from "@/lib/trpc";
 import { Link } from "wouter";
 import { Skeleton, buttonClasses } from "@/ui";
 import { PhaseArchiveAction } from "../../files/archives/ArchiveAction";
-import { PhaseTeamFiles, PhaseUploadPanel, PhaseUploadedFiles } from "../../files/PhaseFiles";
+import { PhaseOverviewFiles, PhaseTeamFiles, PhaseUploadPanel, PhaseUploadedFiles } from "../../files/PhaseFiles";
 import { DerivedOrderWizard } from "./DerivedOrderWizard";
 import { OrderYourFiles, isCustomerUpload } from "./OrderUploads";
 import { PhaseWizard, type UnansweredQuestion } from "./PhaseWizard";
@@ -25,6 +25,7 @@ import {
   currentStage,
   describeWorkspaceChange,
   isWritable,
+  resolveNextPhase,
   stageUsesPolicy,
   wizardErrorMessage,
   type PhasePolicyState,
@@ -268,10 +269,12 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   ) : invoices.isSuccess && waitsForPayment ? <p>{INVOICE_PREPARING_MESSAGE}</p> : null;
   // Derived workflows (formats 1/2) have no phase actions: the order-level wizard offers what the server allows.
   const derivedKind = derivedWaitingKind(workspace);
+  const derivedHasNext = current ? resolveNextPhase(workspace, current) !== null : false;
   const derivedBody = workspace.derived ? (
     <DerivedOrderWizard
       orderId={orderId}
       waitingKind={derivedKind}
+      hasNextPhase={derivedHasNext}
       waitingAction={derivedKind === "payment" ? paymentAction : derivedKind === "delivered" ? completion : waitingAction?.(derivedKind)}
     />
   ) : undefined;
@@ -282,6 +285,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       workspace={workspace}
       currentBody={derivedBody}
       renderAction={renderAction}
+      renderPhaseOverviewFiles={(stage) => <PhaseOverviewFiles orderId={orderId} stageKey={stage.key} headingLevel={4} />}
       renderStageExtras={(stage) =>
         hasFileActions(stage) ? (
           <div className="border-t border-line pt-4">

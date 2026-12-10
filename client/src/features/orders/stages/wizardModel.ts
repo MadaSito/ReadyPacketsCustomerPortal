@@ -84,6 +84,14 @@ export interface WizardStage {
   canSubmit: boolean;
   /** Current phase only: why the customer has no Next / Submit here (server `waitingOn`). Old servers omit it. */
   waitingOn?: "payment" | "team" | "status_action" | null;
+  /** Optional plain-text message replacing the default body of "Your decision is needed" (R15). */
+  decisionMessage?: string | null;
+}
+
+export interface NextPhaseInfo {
+  number: number;
+  label: string;
+  opensImmediately: boolean;
 }
 
 export interface WizardWorkspace {
@@ -95,6 +103,8 @@ export interface WizardWorkspace {
   currentStageKey: string | null;
   orderLocked: boolean;
   stages: WizardStage[];
+  /** Following phase from the server (R8): null on the last phase or when no current phase exists. */
+  next?: NextPhaseInfo | null;
 }
 
 /** The standard warning shown (and hashed by the server) when a phase has no acknowledgement message of its own. */
@@ -187,7 +197,7 @@ export const REFRESH_CODES: ReadonlySet<string> = new Set([
   "STAGE_USE_STATUS_ACTION",
 ]);
 
-/** Codes whose remediation belongs on Step 1 ("Review and accept"). */
+/** Codes whose remediation belongs on the final step ("Review and accept"). */
 export const ACCEPT_STEP_ERROR_CODES: ReadonlySet<string> = new Set([
   "ACK_REQUIRED",
   "ACK_POLICY_REQUIRED",
@@ -280,17 +290,47 @@ export function phaseReceiptHref(acceptancePublicId: string): string {
 }
 
 /* ------------------------------------------------------------------------------------------------------------
- * Increment 08 (D6): steps inside the current phase. A step exists only when the workflow asks for it, always in
- * this order: review and accept → questions → documents → audio → review and submit. The server still checks
- * everything at Submit / Next; these helpers only decide what to show and where to resume.
+ * Increment 18 (R2, R8–R11): steps inside the current phase and phase-transition wording.
+ * Steps appear in order: questions → upload documents → record or upload audio → one final step
+ * ("Review and accept" when the phase asks for an acknowledgement, else "Review and submit").
  * ---------------------------------------------------------------------------------------------------------- */
 
-export type WizardStepKey = "accept" | "questions" | "documents" | "audio" | "review";
+/** Resolves the following phase for R9/R11 wording. Uses server `workspace.next` when present; derives from `workspace.stages` otherwise. */
+export function resolveNextPhase(workspace: WizardWorkspace, stage: WizardStage): NextPhaseInfo | null {
+  if (workspace.next !== undefined && stage.key === workspace.currentStageKey) return workspace.next;
+  const following = workspace.stages.find((s) => s.index === stage.index + 1);
+  return following ? { number: following.index + 1, label: following.customerLabel, opensImmediately: false } : null;
+}
 
-export const STEP_ORDER: readonly WizardStepKey[] = ["accept", "questions", "documents", "audio", "review"];
+/** Final-step button label and optional review hint (R9/R11). "Finish order" is never returned while another phase follows. */
+export function finalPhaseAction(stageNumber: number, next: NextPhaseInfo | null): { label: string; hint: string | null } {
+  if (next === null) return { label: "Finish order", hint: null };
+  if (next.opensImmediately) return { label: "Continue to the next phase", hint: null };
+  return {
+    label: `Submit phase ${stageNumber}`,
+    hint: `Phase ${stageNumber + 1} opens after our team has reviewed this phase.`,
+  };
+}
+
+/** Format 1/2 derived-order final button label (R11): admin-written transition labels stay as written; fallback never says "Finish order" while another phase follows. */
+export function derivedPhaseActionLabel(actionLabel: string | null | undefined, hasNextPhase: boolean): string {
+  const custom = actionLabel?.trim();
+  if (custom) return custom;
+  return hasNextPhase ? "Continue to the next phase" : "Finish order";
+}
+
+/** Entry point wording for an open phase (R10). */
+export function openPhaseLabel(stageNumber: number, label: string): string {
+  return `Open phase ${stageNumber}: ${label}`;
+}
+
+export type WizardStepKey = "questions" | "documents" | "audio" | "review";
+
+export const STEP_ORDER: readonly WizardStepKey[] = ["questions", "documents", "audio", "review"];
+
+export const REVIEW_ACCEPT_TITLE = "Review and accept";
 
 export const STEP_TITLE: Record<WizardStepKey, string> = {
-  accept: "Review and accept",
   questions: "Questions",
   documents: "Upload documents",
   audio: "Record or upload audio",
@@ -299,7 +339,7 @@ export const STEP_TITLE: Record<WizardStepKey, string> = {
 
 /** What one step needs, as far as the client can tell. `required` > 0 means Next waits until `provided` reaches it. */
 export interface StepFacts {
-  /** Accept: there is something to read or accept. Other steps: the workflow asks for it and the customer may do it. */
+  /** Accept: the phase asks for an acknowledgement (written note, policy document, or typed name). Other steps: the workflow asks for it and the customer may do it. */
   present: boolean;
   /** Accept: an acknowledgement must be ticked. Questions: unanswered required count. Uploads: minimum file count. */
   required: number;
@@ -321,9 +361,9 @@ export interface StepInputs {
 export interface WizardStep {
   key: WizardStepKey;
   title: string;
-  /** Done for resuming and for the summary: accepted, required answers saved, at least the minimum (or one) file. */
+  /** Done for resuming and for the summary: required answers saved, at least the minimum (or one) file. */
   complete: boolean;
-  /** Why Next is not available on this step (shown next to the disabled button), or null. */
+  /** Why Next or the final action is not available on this step, or null. */
   blockedReason: string | null;
 }
 
@@ -342,15 +382,6 @@ function uploadBlock(facts: StepFacts, noun: "file" | "audio file"): string | nu
 export function buildSteps(inputs: StepInputs): WizardStep[] {
   const steps: WizardStep[] = [];
   const { accept, questions, documents, audio } = inputs;
-  if (accept.present) {
-    const reason = accept.blockedReason !== undefined
-      ? accept.blockedReason
-      : accept.provided >= accept.required
-        ? null
-        : "Tick the box to accept before you continue.";
-    const done = accept.provided >= accept.required && reason === null;
-    steps.push({ key: "accept", title: STEP_TITLE.accept, complete: done, blockedReason: reason });
-  }
   if (questions.present) {
     const missing = Math.max(0, questions.required - questions.provided);
     steps.push({
@@ -364,7 +395,19 @@ export function buildSteps(inputs: StepInputs): WizardStep[] {
   if (audio.present) {
     steps.push({ key: "audio", title: STEP_TITLE.audio, complete: audio.provided >= Math.max(1, audio.required) && !(audio.pending ?? 0), blockedReason: uploadBlock(audio, "audio file") });
   }
-  steps.push({ key: "review", title: STEP_TITLE.review, complete: false, blockedReason: null });
+  const reviewBlocked = accept.present
+    ? (accept.blockedReason !== undefined
+      ? accept.blockedReason
+      : accept.provided >= accept.required
+        ? null
+        : "Tick the box to accept before you continue.")
+    : null;
+  steps.push({
+    key: "review",
+    title: accept.present ? REVIEW_ACCEPT_TITLE : STEP_TITLE.review,
+    complete: false,
+    blockedReason: reviewBlocked,
+  });
   return steps;
 }
 
