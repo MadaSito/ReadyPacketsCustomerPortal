@@ -747,7 +747,14 @@ describe("order file tab", () => {
         label="Uploaded documents and recordings"
         empty="Nothing uploaded yet."
         files={{
-          data: { pages: [{ items: [sample, audioUpload] }] },
+          data: {
+            pages: [{
+              items: [
+                { ...sample, uploadedByTeam: false, canRemove: false, removeBlockedReason: null, removedByCustomer: false },
+                { ...audioUpload, uploadedByTeam: false, canRemove: false, removeBlockedReason: null, removedByCustomer: false },
+              ],
+            }],
+          },
           isPending: false,
           isError: false,
           hasNextPage: false,

@@ -10,6 +10,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "@server/trpc/root";
 import { errorMessage, useTRPC, useTRPCClient } from "@/lib/trpc";
 import {
   Button,
@@ -23,24 +25,10 @@ import {
   useToast,
 } from "@/ui";
 
-export interface EarlierRootItem {
-  orderPublicId: string;
-  earlierPath: string;
-  currentPath: string;
-  switchedAt: string | null;
-}
-
-export interface RootLayoutStatusView {
-  legacyRoots: number;
-  customerIdRoots: number;
-  switchedRoots: number;
-}
-
-export interface SwitchRootLayoutResult {
-  queued: true;
-  jobId: string;
-  legacyRoots: number;
-}
+type FileSyncOutputs = inferRouterOutputs<AppRouter>["storage"]["fileSync"];
+export type EarlierRootItem = FileSyncOutputs["earlierRoots"]["items"][number];
+export type RootLayoutStatusView = FileSyncOutputs["rootLayoutStatus"];
+export type SwitchRootLayoutResult = FileSyncOutputs["switchRootLayout"];
 
 const EARLIER_ROOTS_PAGE_SIZE = 25;
 

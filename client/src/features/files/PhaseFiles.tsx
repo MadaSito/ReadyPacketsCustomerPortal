@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import { Download, Headphones, Trash2 } from "lucide-react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { FileRecord, UploadIntent } from "@server/modules/files/index";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { UploadIntent } from "@server/modules/files/index";
+import type { AppRouter } from "@server/trpc/root";
 import { apiUrl } from "@/lib/runtime";
 import { sessionFetch } from "@/lib/sessionTransport";
 import { useTRPC, useTRPCClient } from "@/lib/trpc";
@@ -89,16 +91,13 @@ export function PhaseTeamFiles({ orderId, stageKey }: { orderId: string; stageKe
   return <PhaseFileItems files={files} label="Team files" empty="There are no team files to review in this phase." />;
 }
 
-export type ListedFileRecord = FileRecord & {
-  uploadedByTeam?: boolean;
-  canRemove?: boolean;
-  removeBlockedReason?: "earlier_submission" | "removal_limit" | null;
-  removedByCustomer?: boolean;
-};
+export type ListedFileRecord =
+  | inferRouterOutputs<AppRouter>["files"]["list"]["items"][number]
+  | inferRouterOutputs<AppRouter>["files"]["teamFiles"]["items"][number];
 
 const isUploadedKind = (file: ListedFileRecord, phaseUploadKind: "document" | "audio") =>
   file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt &&
-  file.uploadedByTeam !== true && file.category !== "deliverable" &&
+  (!("uploadedByTeam" in file) || file.uploadedByTeam !== true) && file.category !== "deliverable" &&
   (file.contentType.split("/")[0] === "audio") === (phaseUploadKind === "audio");
 
 export function PhaseUploadedFiles({ orderId, stageKey, intent, headingLevel = 5 }:
@@ -151,10 +150,10 @@ const isPhaseVisibleFile = (file: ListedFileRecord) =>
   file.visibility === "customer_visible" && !file.deletedAt && !file.supersededAt;
 
 const isPhaseTeamFile = (file: ListedFileRecord) =>
-  isPhaseVisibleFile(file) && (file.uploadedByTeam === true || file.category === "deliverable");
+  isPhaseVisibleFile(file) && (("uploadedByTeam" in file && file.uploadedByTeam === true) || file.category === "deliverable");
 
 const isPhaseCustomerUpload = (file: ListedFileRecord) =>
-  isPhaseVisibleFile(file) && file.uploadedByTeam !== true && file.category !== "deliverable";
+  isPhaseVisibleFile(file) && (!("uploadedByTeam" in file) || file.uploadedByTeam !== true) && file.category !== "deliverable";
 
 /**
  * Increment 18 (R12/R13): "Files for this phase" with two groups ("From our team" and "Your uploads"),
@@ -288,7 +287,7 @@ export function PhaseFileItems({ files, label, empty, include, orderId }: {
           <span className="text-sm text-body">{orderId
             ? <>{file.extension.toUpperCase()} · {formatBytes(file.size)} · <DateTime value={file.createdAt} format="date" /></>
             : <>{formatBytes(file.size)} · Version {file.version}</>}</span>
-          {orderId && !file.canRemove && file.removeBlockedReason === "earlier_submission" ? (
+          {orderId && "canRemove" in file && !file.canRemove && file.removeBlockedReason === "earlier_submission" ? (
             <p className="mt-1 text-xs text-muted">{EARLIER_SUBMISSION_HINT}</p>
           ) : null}
         </div>
@@ -300,7 +299,7 @@ export function PhaseFileItems({ files, label, empty, include, orderId }: {
               listenTrigger.current = event.currentTarget;
               setPlaying(file);
             }}>Listen</Button> : null}
-          {orderId && file.canRemove === true ? (
+          {orderId && "canRemove" in file && file.canRemove === true ? (
             <Button
               size="sm"
               variant="secondary"

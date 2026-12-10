@@ -79,16 +79,26 @@ const ORDER = "01JTESTORDER00000000000001";
 const actions = { uploadDocuments: true, answerQuestions: true, recordAudio: false, uploadAudio: false, teamFileReview: false };
 const stage = (patch: Partial<WizardStage>): WizardStage => ({
   key: "intake", customerLabel: "Intake", index: 0, state: "open", completed: false, locked: false, viewable: true, progression: "next",
-  acknowledgement: { policy: "none", message: null, textSha256: null }, contentMarkdown: null, actions, submittedAt: null, review: null,
-  canNext: true, canSubmit: false, ...patch,
+  acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+  contentMarkdown: null, decisionMessage: null, governance: null, actions, submittedAt: null, review: null,
+  canNext: true, canSubmit: false, waitingOn: null, canReview: false, canReopen: false, ...patch,
 });
-const ws = (patch: Partial<WizardWorkspace> = {}): WizardWorkspace => ({
-  orderId: ORDER, version: 12, workflowFormat: 3, derived: false,
-  progress: { percent: 0, canceled: false, currentIndex: 0, total: 2, currentLabel: "Intake" },
-  currentStageKey: "intake", orderLocked: false,
-  stages: [stage({}), stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false, futureReason: "PREVIOUS_PHASE_OPEN" })],
-  ...patch,
-});
+const ws = (patch: Partial<WizardWorkspace> = {}): WizardWorkspace => {
+  const stages = patch.stages ?? [
+    stage({}),
+    stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false, futureReason: "PREVIOUS_PHASE_OPEN" }),
+  ];
+  const currentStageKey = patch.currentStageKey !== undefined ? patch.currentStageKey : "intake";
+  const current = stages.find((s) => s.key === currentStageKey);
+  const following = current ? stages.find((s) => s.index === current.index + 1) : undefined;
+  const defaultNext = following ? { number: following.index + 1, label: following.customerLabel, opensImmediately: false } : null;
+  return {
+    orderId: ORDER, version: 12, workflowFormat: 3, derived: false,
+    progress: { percent: 0, canceled: false, currentIndex: 0, total: stages.length, currentLabel: current?.customerLabel ?? null },
+    currentStageKey, orderLocked: false, next: defaultNext, stages,
+    ...patch,
+  };
+};
 const safeError = (reasonCode: string) => Object.assign(new Error(reasonCode), { data: { safe: { reasonCode, safeMessage: "Server says no.", domainCode: "CONFLICT", requestId: "r" } } });
 
 beforeEach(() => {
@@ -555,6 +565,7 @@ describe("CustomerPhaseWizard", () => {
               message: null,
               textSha256: null,
               policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+              evidence: null,
             },
           }),
         ],
@@ -634,6 +645,7 @@ describe("CustomerPhaseWizard", () => {
               message: "Confirm Ice Queen packet completeness.",
               textSha256: NOTE_H,
               policyDocument: { policyPublicId: POLICY_ID, signatureMode: "typed_name" },
+              evidence: null,
             },
           }),
         ],

@@ -19,12 +19,21 @@ import {
 const HASH = "a".repeat(64);
 const noActions = { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false };
 
-function stage(index: number, patch: Partial<WizardStage> = {}): WizardStage {
+type StagePatch = Omit<Partial<WizardStage>, "acknowledgement"> & {
+  acknowledgement?: Partial<WizardStage["acknowledgement"]>;
+};
+
+function stage(index: number, patch: StagePatch = {}): WizardStage {
+  const { acknowledgement, ...rest } = patch;
   return {
     key: `phase_${index + 1}`, customerLabel: ["Intake", "Synthesis", "Review"][index] ?? `Phase ${index + 1}`, index,
     state: "future", completed: false, locked: false, viewable: false, progression: "next",
-    acknowledgement: { policy: "none", message: null, textSha256: null }, contentMarkdown: null, actions: { ...noActions },
-    submittedAt: null, review: null, canNext: false, canSubmit: false, ...patch,
+    acknowledgement: {
+      policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null,
+      ...acknowledgement,
+    },
+    contentMarkdown: null, decisionMessage: null, governance: null, actions: { ...noActions },
+    submittedAt: null, review: null, canNext: false, canSubmit: false, waitingOn: null, canReview: false, canReopen: false, ...rest,
   };
 }
 
@@ -34,10 +43,14 @@ function workspace(patch: Partial<WizardWorkspace> = {}, stages?: WizardStage[])
     stage(1, { state: "open", viewable: true, contentMarkdown: "Please **record** your story.\n\n- One\n- Two", actions: { ...noActions, answerQuestions: true, recordAudio: true }, canNext: true }),
     stage(2, { futureReason: "PREVIOUS_PHASE_OPEN" }),
   ];
+  const currentStageKey = patch.currentStageKey !== undefined ? patch.currentStageKey : "phase_2";
+  const current = list.find((s) => s.key === currentStageKey);
+  const following = current ? list.find((s) => s.index === current.index + 1) : undefined;
+  const defaultNext = following ? { number: following.index + 1, label: following.customerLabel, opensImmediately: false } : null;
   return {
     orderId: "01JTESTORDER00000000000001", version: 7, workflowFormat: 3, derived: false,
     progress: { percent: 40, canceled: false, currentIndex: 1, total: 3, currentLabel: "Synthesis" },
-    currentStageKey: "phase_2", orderLocked: false, stages: list, ...patch,
+    currentStageKey, orderLocked: false, next: defaultNext, stages: list, ...patch,
   };
 }
 

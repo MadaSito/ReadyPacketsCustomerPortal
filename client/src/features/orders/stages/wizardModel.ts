@@ -3,25 +3,20 @@
  * Shapes follow server/modules/orders/API.md (`orders.stages.workspace`) and `compliance.acceptance.forPhase`.
  * The server decides everything; these helpers only present it.
  */
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "@server/trpc/root";
 import type { StageActionKey } from "@shared/workflowStages";
 import type { OrderProgressStage } from "@/ui";
 
-export type StageState = "future" | "open" | "submitted" | "in_review" | "accepted" | "reopened";
-export type AckPolicy = "required" | "optional" | "none";
-export type AckSource = "message" | "policy" | "both";
-export type AckSignatureMode = "checkbox" | "typed_name";
-
-export interface AckPolicyDocument {
-  policyPublicId: string;
-  signatureMode: AckSignatureMode;
-}
-
-export interface AckEvidence {
-  acceptancePublicId?: string;
-  policyTitle: string | null;
-  versionNumber: number;
-  acceptedAt: string;
-}
+export type WizardWorkspace = inferRouterOutputs<AppRouter>["orders"]["stages"]["workspace"];
+export type WizardStage = WizardWorkspace["stages"][number];
+export type NextPhaseInfo = NonNullable<WizardWorkspace["next"]>;
+export type StageState = WizardStage["state"];
+export type AckPolicy = WizardStage["acknowledgement"]["policy"];
+export type AckSource = WizardStage["acknowledgement"]["source"];
+export type AckSignatureMode = NonNullable<WizardStage["acknowledgement"]["policyDocument"]>["signatureMode"];
+export type AckPolicyDocument = NonNullable<WizardStage["acknowledgement"]["policyDocument"]>;
+export type AckEvidence = NonNullable<WizardStage["acknowledgement"]["evidence"]>;
 
 export interface StageAckInput {
   accepted: true;
@@ -56,55 +51,6 @@ export interface PhasePolicyState {
   available: boolean;
   policy: PhasePolicyDetail | null;
   acceptance?: { receiptId: string; acceptedAt: string; versionNumber: number } | null;
-}
-
-export interface WizardStage {
-  key: string;
-  customerLabel: string;
-  index: number;
-  state: StageState;
-  completed: boolean;
-  locked: boolean;
-  viewable: boolean;
-  futureReason?: "PREVIOUS_PHASE_OPEN" | "NOT_REACHED";
-  progression: "next" | "submit_lock";
-  acknowledgement: {
-    policy: AckPolicy;
-    message: string | null;
-    textSha256: string | null;
-    source?: AckSource;
-    policyDocument?: AckPolicyDocument | null;
-    evidence?: AckEvidence | null;
-  };
-  contentMarkdown: string | null;
-  actions: Record<StageActionKey, boolean>;
-  submittedAt: string | null;
-  review: { outcome: "accepted" | "changes_requested"; note: string | null; at: string } | null;
-  canNext: boolean;
-  canSubmit: boolean;
-  /** Current phase only: why the customer has no Next / Submit here (server `waitingOn`). Old servers omit it. */
-  waitingOn?: "payment" | "team" | "status_action" | null;
-  /** Optional plain-text message replacing the default body of "Your decision is needed" (R15). */
-  decisionMessage?: string | null;
-}
-
-export interface NextPhaseInfo {
-  number: number;
-  label: string;
-  opensImmediately: boolean;
-}
-
-export interface WizardWorkspace {
-  orderId: string;
-  version: number;
-  workflowFormat: 1 | 2 | 3;
-  derived: boolean;
-  progress: { percent: number; canceled: boolean; currentIndex: number; total: number; currentLabel: string | null };
-  currentStageKey: string | null;
-  orderLocked: boolean;
-  stages: WizardStage[];
-  /** Following phase from the server (R8): null on the last phase or when no current phase exists. */
-  next?: NextPhaseInfo | null;
 }
 
 /** The standard warning shown (and hashed by the server) when a phase has no acknowledgement message of its own. */
@@ -295,11 +241,9 @@ export function phaseReceiptHref(acceptancePublicId: string): string {
  * ("Review and accept" when the phase asks for an acknowledgement, else "Review and submit").
  * ---------------------------------------------------------------------------------------------------------- */
 
-/** Resolves the following phase for R9/R11 wording. Uses server `workspace.next` when present; derives from `workspace.stages` otherwise. */
+/** Resolves the following phase for R9/R11 wording directly from server `workspace.next`. */
 export function resolveNextPhase(workspace: WizardWorkspace, stage: WizardStage): NextPhaseInfo | null {
-  if (workspace.next !== undefined && stage.key === workspace.currentStageKey) return workspace.next;
-  const following = workspace.stages.find((s) => s.index === stage.index + 1);
-  return following ? { number: following.index + 1, label: following.customerLabel, opensImmediately: false } : null;
+  return stage.key === workspace.currentStageKey ? workspace.next : null;
 }
 
 /** Final-step button label and optional review hint (R9/R11). "Finish order" is never returned while another phase follows. */

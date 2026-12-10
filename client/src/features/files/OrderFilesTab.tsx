@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Download, FileText, MoreHorizontal, Trash2 } from "lucide-react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "wouter";
+import type { inferRouterOutputs } from "@trpc/server";
 import type { FileRecord, UploadIntent } from "@server/modules/files/index";
+import type { AppRouter } from "@server/trpc/root";
 import { orderDocumentEditHref } from "@/lib/docconvert";
 import { apiUrl } from "@/lib/runtime";
 import { sessionFetch } from "@/lib/sessionTransport";
@@ -25,12 +27,7 @@ import { saveFileBlob } from "./fileDownload";
 import { audioFileExtensions } from "./recordingDevice";
 
 type Props = { orderId: string; area: "customer" | "console" };
-type LibraryFileRecord = FileRecord & {
-  uploadedByTeam?: boolean;
-  canRemove?: boolean;
-  removeBlockedReason?: "earlier_submission" | "removal_limit" | null;
-  removedByCustomer?: boolean;
-};
+type LibraryFileRecord = inferRouterOutputs<AppRouter>["files"]["list"]["items"][number];
 type FileAction = { file: LibraryFileRecord; kind: "remove" | "restore" | "visibility" };
 type LibraryGroup = { category: string; visibility: string; items: LibraryFileRecord[] };
 
@@ -108,7 +105,14 @@ export default function OrderFilesTab({ orderId, area }: Props) {
     if (record.deletedAt && !(consoleArea && trash)) return [];
     if (record.supersededAt && !versions) return [];
     const fallbackGroupStage = record.groupStageKey ?? record.stageKey ?? first?.currentStageKey ?? null;
-    return [{ ...record, groupStageKey: fallbackGroupStage, uploadedByTeam: consoleArea }];
+    return [{
+      ...record,
+      groupStageKey: fallbackGroupStage,
+      uploadedByTeam: consoleArea,
+      canRemove: false,
+      removeBlockedReason: null,
+      removedByCustomer: false,
+    }];
   }) : [];
   const rows = fallbackUploadedRows.length ? [...loadedRows, ...fallbackUploadedRows] : loadedRows;
   const uploadPhase = phases.find((phase) => phase.key === (uploadPhaseKey || first?.currentStageKey)) ?? phases.at(-1);
