@@ -16,7 +16,6 @@ import {
   ACCEPT_STEP_ERROR_CODES,
   CONSENT_RESET_CODES,
   POLICY_UNAVAILABLE_MESSAGE,
-  STANDARD_ACK_MESSAGE,
   STATE_LABEL,
   ackText,
   buildSteps,
@@ -25,13 +24,16 @@ import {
   enabledActions,
   finalPhaseAction,
   isWritable,
+  missingRequirementsFromCatalog,
   normalizeTypedSignature,
   openPhaseLabel,
   openRequirements,
+  parseUnmetRequirementsDetails,
   pendingUploadMessage,
   phaseReceiptHref,
   progressStages,
   resolveNextPhase,
+  resolveUnmetRequirementItems,
   resumeIndex,
   stageUsesNote,
   stageUsesPolicy,
@@ -39,8 +41,10 @@ import {
   type AckSignatureMode,
   type PhasePolicyDetail,
   type PhasePolicyState,
+  type PhaseRequirementsCatalog,
   type StageAckInput,
   type StagePolicyAckInput,
+  type UnmetRequirementsDetails,
   type WaitingKind,
   type WizardStage,
   type WizardStepKey,
@@ -128,10 +132,16 @@ export interface PhaseWizardProps {
   error: string | null;
   /** Server reason code from the last failed action, when known. */
   errorCode?: string | null;
+  /** Unmet requirement keys returned with `REQUIREMENTS_UNMET`, when present. */
+  errorDetails?: UnmetRequirementsDetails | null;
+  /** Incremented on each failed action so repeated identical errors still re-focus the alert. */
+  errorToken?: number;
   /** Expected account name when `SIGNER_NAME_MISMATCH` was returned or provided by `forPhase`. */
   expectedSignerName?: string | null;
   /** Current phase policy details from `compliance.acceptance.forPhase`, scoped to `(orderId, stageKey)`. */
   phasePolicy?: PhasePolicyState | null;
+  /** Current phase requirement definitions from `orders.requirements.forOrder`, when available. */
+  phaseRequirements?: PhaseRequirementsCatalog | null;
   /** Files selected, uploading or with an unknown outcome in a phase, optionally for one kind (files_engineer's `onPendingChange`). */
   pendingUploads?: (stageKey: string, kind?: "document" | "audio") => number;
   /** Files the customer already uploaded in a phase (documents / audio), for the step state and the summary. */
@@ -167,8 +177,11 @@ export function PhaseWizard({
   busy,
   error,
   errorCode,
+  errorDetails,
+  errorToken,
   expectedSignerName,
   phasePolicy,
+  phaseRequirements,
   pendingUploads,
   unansweredRequired,
   questionCount,
@@ -314,8 +327,11 @@ export function PhaseWizard({
           busy={busy}
           error={error}
           errorCode={errorCode}
+          errorDetails={errorDetails}
+          errorToken={errorToken}
           expectedSignerName={expectedSignerName}
           phasePolicy={phasePolicy}
+          phaseRequirements={phaseRequirements}
           consent={consents[viewed.key]}
           hasReloadNotice={Boolean(pendingNotices[viewed.key])}
           invalidationToken={invalidationTokens[viewed.key] ?? 0}
@@ -363,8 +379,11 @@ function StagePanel({
   busy,
   error,
   errorCode,
+  errorDetails,
+  errorToken,
   expectedSignerName,
   phasePolicy,
+  phaseRequirements,
   consent,
   hasReloadNotice,
   invalidationToken,
@@ -513,8 +532,11 @@ function StagePanel({
               busy={busy}
               error={error}
               errorCode={errorCode}
+              errorDetails={errorDetails}
+              errorToken={errorToken}
               expectedSignerName={expectedSignerName}
               phasePolicy={phasePolicy}
+              phaseRequirements={phaseRequirements}
               consent={consent}
               hasReloadNotice={hasReloadNotice}
               invalidationToken={invalidationToken}
@@ -682,8 +704,11 @@ function CurrentPhaseSteps({
   busy,
   error,
   errorCode,
+  errorDetails,
+  errorToken,
   expectedSignerName,
   phasePolicy,
+  phaseRequirements,
   consent: rawConsent,
   hasReloadNotice,
   invalidationToken,
@@ -709,8 +734,11 @@ function CurrentPhaseSteps({
   | "busy"
   | "error"
   | "errorCode"
+  | "errorDetails"
+  | "errorToken"
   | "expectedSignerName"
   | "phasePolicy"
+  | "phaseRequirements"
   | "pendingUploads"
   | "unansweredRequired"
   | "questionCount"
@@ -723,6 +751,9 @@ function CurrentPhaseSteps({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [typedTouched, setTypedTouched] = useState(false);
   const [stepRequest, setStepRequest] = useState<{ key: WizardStepKey; token: number } | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localErrorDetails, setLocalErrorDetails] = useState<UnmetRequirementsDetails | null>(null);
+  const [localErrorToken, setLocalErrorToken] = useState(0);
   const summaryRef = useRef<HTMLDivElement>(null);
   const reloadNoticeRef = useRef<HTMLDivElement>(null);
   const noteCheckboxId = useId();
@@ -821,6 +852,7 @@ function CurrentPhaseSteps({
 
   const displayedExpectedName = expectedSignerName ?? scoped?.expectedSignerName ?? null;
   const primaryErrorStep = errorCode && ACCEPT_STEP_ERROR_CODES.has(errorCode) ? ("review" as const) : undefined;
+  const preClickMissing = missingRequirementsFromCatalog(phaseRequirements, stage);
 
   const renderStep = (key: WizardStepKey): ReactNode => {
     switch (key) {
@@ -877,6 +909,26 @@ function CurrentPhaseSteps({
                 ))}
               </ul>
             ) : null}
+            {preClickMissing.length > 0 ? (
+              <Callout tone="warning" title="Still needed before you continue">
+                <ul className="ml-5 list-disc">
+                  {preClickMissing.map((item) => (
+                    <li key={`${item.kind}:${item.key}`} className="break-words">
+                      {item.step && item.step !== "review" ? (
+                        <Button
+                          variant="link"
+                          onClick={() => setStepRequest((prev) => ({ key: item.step!, token: (prev?.token ?? 0) + 1 }))}
+                        >
+                          {item.label}
+                        </Button>
+                      ) : (
+                        item.label
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </Callout>
+            ) : null}
             {renderStageExtras ? renderStageExtras(stage) : null}
             {evalAck.acceptPresent ? (
               <PhaseAcknowledgementFields
@@ -913,13 +965,15 @@ function CurrentPhaseSteps({
               />
             ) : null}
             {finalAction.hint ? <p className="text-sm text-body">{finalAction.hint}</p> : null}
-            <p className="text-sm text-body">
-              {submitLock
-                ? "When you submit, this phase is locked. You can still read what you sent; an administrator can reopen it if something needs to change."
-                : nextPhase === null
-                  ? "When you finish, your order moves on."
-                  : "When you continue, the next phase opens right away."}
-            </p>
+            {submitLock ? (
+              <p className="text-sm text-body">
+                When you submit, this phase is locked. You can still read what you sent; an administrator can reopen it if something needs to change.
+              </p>
+            ) : nextPhase?.opensImmediately ? (
+              <p className="text-sm text-body">When you continue, the next phase opens right away.</p>
+            ) : !finalAction.hint ? (
+              <p className="text-sm text-body">When you finish, your order moves on.</p>
+            ) : null}
           </div>
         );
     }
@@ -931,6 +985,41 @@ function CurrentPhaseSteps({
       ? "Complete the steps marked Not done first."
       : (reviewStep?.blockedReason ?? null);
 
+  const effectiveError = error ?? localError;
+  const effectiveErrorDetails = error ? errorDetails : localErrorDetails;
+  const effectiveErrorToken = (errorToken ?? 0) + localErrorToken;
+  const unmetItems = resolveUnmetRequirementItems(effectiveErrorDetails, stage, phaseRequirements);
+
+  const handleActionFailure = (cause: unknown) => {
+    const safe = safeError(cause);
+    const code = safe?.reasonCode;
+    setLocalError(wizardErrorMessage(code, safe?.safeMessage));
+    setLocalErrorDetails(code === "REQUIREMENTS_UNMET" ? parseUnmetRequirementsDetails(safe?.details) : null);
+    setLocalErrorToken((n) => n + 1);
+  };
+
+  const handleNext = async () => {
+    setLocalError(null);
+    setLocalErrorDetails(null);
+    try {
+      await onNext(stage);
+    } catch (cause) {
+      handleActionFailure(cause);
+    }
+  };
+
+  const handleConfirm = async () => {
+    setLocalError(null);
+    setLocalErrorDetails(null);
+    try {
+      await (policyAckPayload ? onSubmit(stage, ackPayload, policyAckPayload) : onSubmit(stage, ackPayload));
+      setConfirmOpen(false);
+    } catch (cause) {
+      setConfirmOpen(false);
+      handleActionFailure(cause);
+    }
+  };
+
   return (
     <>
       <StepWizard
@@ -940,10 +1029,12 @@ function CurrentPhaseSteps({
         renderStep={renderStep}
         summaryRef={summaryRef}
         activeStepRequest={stepRequest}
+        errorToken={effectiveErrorToken}
         errors={
-          error
+          effectiveError
             ? [
-                { message: error, ...(primaryErrorStep ? { step: primaryErrorStep } : {}) },
+                { message: effectiveError, ...(primaryErrorStep ? { step: primaryErrorStep } : {}) },
+                ...unmetItems.map((item) => ({ message: item.label, ...(item.step ? { step: item.step } : {}) })),
                 ...open.map((s) => ({ message: `${s.title}: ${s.blockedReason ?? ""}`, step: s.key })),
               ]
             : []
@@ -952,7 +1043,7 @@ function CurrentPhaseSteps({
           label: finalAction.label,
           busy,
           disabledReason: finalDisabledReason,
-          run: () => (submitLock ? setConfirmOpen(true) : void onNext(stage).catch(() => undefined)),
+          run: () => (submitLock ? setConfirmOpen(true) : void handleNext()),
         }}
       />
       <SubmitConfirmDialog
@@ -963,11 +1054,7 @@ function CurrentPhaseSteps({
         busy={busy}
         returnFocusRef={summaryRef}
         onCancel={() => setConfirmOpen(false)}
-        onConfirm={async () => {
-          await (policyAckPayload ? onSubmit(stage, ackPayload, policyAckPayload) : onSubmit(stage, ackPayload))
-            .then(() => setConfirmOpen(false))
-            .catch(() => setConfirmOpen(false));
-        }}
+        onConfirm={handleConfirm}
       />
     </>
   );
@@ -1170,6 +1257,7 @@ export function SubmitConfirmDialog({ open, stage, actionLabel, actionHint, busy
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const label = actionLabel ?? `Submit phase ${stage.index + 1}`;
+  const locksPhase = stage.progression === "submit_lock";
   return (
     <Dialog
       open={open}
@@ -1177,7 +1265,6 @@ export function SubmitConfirmDialog({ open, stage, actionLabel, actionHint, busy
       onOpenChange={(next) => { if (!next && !busy) onCancel(); }}
       dismissible={!busy}
       title={`${label}?`}
-      description="After you submit, this phase is locked for changes."
       footer={
         <>
           <Button variant="secondary" onClick={onCancel} disabled={busy}>Cancel</Button>
@@ -1186,8 +1273,12 @@ export function SubmitConfirmDialog({ open, stage, actionLabel, actionHint, busy
       }
     >
       <div className="flex flex-col gap-2">
+        <p className="whitespace-pre-line break-words text-body">
+          {locksPhase
+            ? "After you submit, this phase is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase."
+            : "When you continue, your order moves on."}
+        </p>
         {actionHint ? <p className="text-body">{actionHint}</p> : null}
-        <p className="whitespace-pre-line break-words text-body">{STANDARD_ACK_MESSAGE}</p>
       </div>
     </Dialog>
   );

@@ -144,7 +144,7 @@ describe("CustomerPhaseWizard", () => {
     await user.click(await screen.findByRole("button", { name: "Next" }));
     await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     expect(await screen.findByText("Please answer every required question in this phase first.")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Please check the following" })).toHaveFocus();
+    expect(screen.getByRole("alert", { name: "Please check the following" })).toHaveFocus();
     handlers["orders.stages.next"] = () => { throw safeError("STALE_VERSION"); };
     await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     expect(await screen.findByText(/This order changed in the meantime/)).toBeInTheDocument();
@@ -725,6 +725,59 @@ describe("CustomerPhaseWizard", () => {
     expect(restoredBox).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: /^I have read and accept this/ })).not.toBeChecked();
     expect(screen.getByLabelText(/Type your full name/)).toHaveValue("");
+  });
+
+  it("surfaces REQUIREMENTS_UNMET details from orders.stages.next and orders.stages.submit with slot labels and focus", async () => {
+    const unmetErr = Object.assign(new Error("REQUIREMENTS_UNMET"), {
+      data: {
+        safe: {
+          domainCode: "VALIDATION",
+          reasonCode: "REQUIREMENTS_UNMET",
+          safeMessage: "Some items are still needed before this order can move on.",
+          details: { uploads: ["required_doc"], acknowledgements: [], documents: [] },
+          requestId: "r-unmet",
+        },
+      },
+    });
+    handlers["orders.requirements.forOrder"] = () => ({
+      phases: [],
+      status: { key: "intake", label: "Intake", phaseKey: "intake" },
+      uploads: [{ key: "required_doc", label: "Required evidence PDF", kind: "document", taskKind: "upload", minCount: 1, count: 0, met: false, waived: false }],
+      acknowledgements: [],
+      documents: [],
+    });
+
+    // 1. progression "next"
+    handlers["orders.stages.workspace"] = () => ws({ stages: [
+      stage({ progression: "next", canNext: true, canSubmit: false, actions: { ...actions, answerQuestions: false, uploadDocuments: true } }),
+      stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false }),
+    ] });
+    handlers["orders.stages.next"] = () => { throw unmetErr; };
+    const nextView = renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    const nextAlert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(nextAlert).toHaveTextContent("Some items are still needed before this order can move on.");
+    expect(nextAlert).toHaveTextContent("Required evidence PDF");
+    await waitFor(() => expect(nextAlert).toHaveFocus());
+    nextView.unmount();
+
+    // 2. progression "submit_lock"
+    handlers["orders.stages.workspace"] = () => ws({ stages: [
+      stage({ progression: "submit_lock", canNext: false, canSubmit: true, actions: { ...actions, answerQuestions: false, uploadDocuments: true } }),
+      stage({ key: "review", customerLabel: "Review", index: 1, state: "future", viewable: false, canNext: false }),
+    ] });
+    handlers["orders.stages.submit"] = () => { throw unmetErr; };
+    renderUi(<CustomerPhaseWizard orderId={ORDER} />);
+    await user.click(await screen.findByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(withinSnapshotDialog(dialog));
+    const submitAlert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(submitAlert).toHaveTextContent("Some items are still needed before this order can move on.");
+    expect(submitAlert).toHaveTextContent("Required evidence PDF");
+    await waitFor(() => expect(submitAlert).toHaveFocus());
   });
 });
 

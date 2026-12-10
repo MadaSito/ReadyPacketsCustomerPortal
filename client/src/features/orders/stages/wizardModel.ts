@@ -162,7 +162,157 @@ export const CONSENT_RESET_CODES: ReadonlySet<string> = new Set([
 ]);
 
 export function wizardErrorMessage(reasonCode: string | undefined, safeMessage: string | undefined): string {
+  if (reasonCode === "REQUIREMENTS_UNMET" && safeMessage?.trim()) return safeMessage.trim();
   return (reasonCode && WIZARD_ERROR_MESSAGES[reasonCode]) ?? safeMessage ?? "Something went wrong. Please try again.";
+}
+
+export interface UnmetRequirementsDetails {
+  uploads: string[];
+  documents: string[];
+  acknowledgements: string[];
+}
+
+export interface RequirementItem {
+  kind: "upload" | "document" | "acknowledgement";
+  key: string;
+  label: string;
+  step?: WizardStepKey;
+}
+
+export interface PhaseRequirementsCatalog {
+  uploads: ReadonlyArray<{
+    key: string;
+    label: string;
+    kind?: "document" | "audio";
+    taskKind?: "upload" | "record";
+    minCount?: number;
+    met?: boolean;
+    waived?: boolean;
+  }>;
+  documents?: ReadonlyArray<{
+    key: string;
+    label: string;
+    required?: boolean;
+    met?: boolean;
+    waived?: boolean;
+  }>;
+  acknowledgements: ReadonlyArray<{
+    key: string;
+    title: string;
+    met?: boolean;
+    waived?: boolean;
+  }>;
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/** Extracts `REQUIREMENTS_UNMET` detail buckets (`uploads`, `documents`, `acknowledgements`) from a server safe error. */
+export function parseUnmetRequirementsDetails(details: unknown): UnmetRequirementsDetails | null {
+  if (!details || typeof details !== "object") return null;
+  const record = details as Record<string, unknown>;
+  const uploads = stringList(record.uploads);
+  const documents = stringList(record.documents);
+  const acknowledgements = stringList(record.acknowledgements);
+  if (!uploads.length && !documents.length && !acknowledgements.length) return null;
+  return { uploads, documents, acknowledgements };
+}
+
+function uploadStepFor(
+  stage: Pick<WizardStage, "actions">,
+  upload?: { kind?: "document" | "audio"; taskKind?: "upload" | "record" },
+): WizardStepKey | undefined {
+  const isAudio = upload?.kind === "audio" || upload?.taskKind === "record";
+  const hasAudio = stage.actions.recordAudio || stage.actions.uploadAudio;
+  if (isAudio) return hasAudio ? "audio" : stage.actions.uploadDocuments ? "documents" : undefined;
+  if (stage.actions.uploadDocuments) return "documents";
+  return hasAudio ? "audio" : undefined;
+}
+
+/** Maps `REQUIREMENTS_UNMET` details to plain-text labels and target wizard steps without inventing data. */
+export function resolveUnmetRequirementItems(
+  details: UnmetRequirementsDetails | null | undefined,
+  stage: Pick<WizardStage, "actions">,
+  catalog?: PhaseRequirementsCatalog | null,
+): RequirementItem[] {
+  if (!details) return [];
+  const items: RequirementItem[] = [];
+  for (const key of details.uploads) {
+    const match = catalog?.uploads.find((u) => u.key === key);
+    items.push({
+      kind: "upload",
+      key,
+      label: match?.label?.trim() || key,
+      step: uploadStepFor(stage, match),
+    });
+  }
+  for (const key of details.documents) {
+    const match = catalog?.documents?.find((d) => d.key === key);
+    items.push({
+      kind: "document",
+      key,
+      label: match?.label?.trim() || key,
+      step: stage.actions.uploadDocuments ? "documents" : undefined,
+    });
+  }
+  for (const key of details.acknowledgements) {
+    const match = catalog?.acknowledgements.find((a) => a.key === key);
+    items.push({
+      kind: "acknowledgement",
+      key,
+      label: match?.title?.trim() || key,
+      step: "review",
+    });
+  }
+  return items;
+}
+
+/** Unmet required items already reported by `orders.requirements.forOrder` for the current phase. */
+export function missingRequirementsFromCatalog(
+  catalog: PhaseRequirementsCatalog | null | undefined,
+  stage: Pick<WizardStage, "actions">,
+): RequirementItem[] {
+  if (!catalog) return [];
+  const items: RequirementItem[] = [];
+  for (const upload of catalog.uploads) {
+    if (upload.met || upload.waived || (upload.minCount ?? 0) <= 0) continue;
+    items.push({
+      kind: "upload",
+      key: upload.key,
+      label: upload.label?.trim() || upload.key,
+      step: uploadStepFor(stage, upload),
+    });
+  }
+  for (const doc of catalog.documents ?? []) {
+    if (!doc.required || doc.met || doc.waived) continue;
+    items.push({
+      kind: "document",
+      key: doc.key,
+      label: doc.label?.trim() || doc.key,
+      step: stage.actions.uploadDocuments ? "documents" : undefined,
+    });
+  }
+  for (const ack of catalog.acknowledgements) {
+    if (ack.met || ack.waived) continue;
+    items.push({
+      kind: "acknowledgement",
+      key: ack.key,
+      label: ack.title?.trim() || ack.key,
+      step: "review",
+    });
+  }
+  return items;
 }
 
 export function currentStage(ws: WizardWorkspace): WizardStage | null {

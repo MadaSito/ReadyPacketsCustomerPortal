@@ -8,10 +8,10 @@ import { OrderListProgress } from "./OrderListProgress";
 import { CustomerOrderLayout } from "./CustomerOrderLayout";
 import { derivedWaitingKind } from "./CustomerPhaseWizard";
 import { finishTransition, uploadTotals } from "./DerivedOrderWizard";
-import { AcknowledgementDialog, PhaseWizard, type PhaseWizardProps } from "./PhaseWizard";
+import { AcknowledgementDialog, PhaseWizard, SubmitConfirmDialog, type PhaseWizardProps } from "./PhaseWizard";
 import { StepWizard } from "./StepWizard";
 import {
-  POLICY_UNAVAILABLE_MESSAGE, STANDARD_ACK_MESSAGE, buildSteps, derivedPhaseActionLabel, describeWorkspaceChange, finalPhaseAction, isWritable, normalizeTypedSignature,
+  POLICY_UNAVAILABLE_MESSAGE, buildSteps, derivedPhaseActionLabel, describeWorkspaceChange, finalPhaseAction, isWritable, normalizeTypedSignature,
   openPhaseLabel, openRequirements, phaseReceiptHref, progressStages, resumeIndex, stepExtensions, stepTitle,
   wizardErrorMessage, type PhasePolicyState, type WizardStage, type WizardWorkspace,
 } from "./wizardModel";
@@ -225,7 +225,7 @@ describe("StepWizard", () => {
   it("summarises errors at the top; a step error opens that step", async () => {
     renderUi(<StepWizard label="Steps" steps={steps} initialIndex={2} renderStep={() => null}
       final={{ label: "Submit phase 1", run: () => undefined, busy: false }} errors={[{ message: "Network problem." }, { message: "Answer questions first.", step: "questions" }]} />);
-    expect(screen.getByRole("region", { name: "Please check the following" })).toHaveFocus();
+    expect(screen.getByRole("alert", { name: "Please check the following" })).toHaveFocus();
     await userEvent.setup().click(screen.getByRole("button", { name: "Answer questions first." }));
     expect(screen.getByRole("heading", { name: "Step 1 of 3: Questions" })).toHaveFocus();
   });
@@ -317,7 +317,11 @@ describe("PhaseWizard", () => {
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
     await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(STANDARD_ACK_MESSAGE)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "After you submit, this phase is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase.",
+      ),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText("Phase 2 opens after our team has reviewed this phase.")).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole("button", { name: "Submit phase 1" }));
@@ -376,7 +380,7 @@ describe("PhaseWizard", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Finish order" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const summary = screen.getByRole("region", { name: "Please check the following" });
+    const summary = screen.getByRole("alert", { name: "Please check the following" });
     await waitFor(() => expect(summary).toHaveFocus());
     expect(within(summary).getByText("Someone else changed this order. Please try again.")).toBeInTheDocument();
   });
@@ -1442,6 +1446,160 @@ describe("Increment 18 phase flow, overview, and labels (R2–R4, R9–R11)", ()
     await user.click(links[0]!);
     expect(onSeeAllFiles).toHaveBeenCalledTimes(1);
     await expectNoAxeViolations(container);
+  });
+
+  it("surfaces REQUIREMENTS_UNMET on progression 'next' with role=alert, missing item links, focus, pre-click list, and clears on retry", async () => {
+    const reqErr = {
+      data: {
+        safe: {
+          domainCode: "VALIDATION",
+          reasonCode: "REQUIREMENTS_UNMET",
+          safeMessage: "Some items are still needed before this order can move on.",
+          details: { uploads: ["required_doc"], acknowledgements: [], documents: [] },
+        },
+      },
+    };
+    const ws = workspace(
+      { currentStageKey: "phase_2", next: { number: 3, label: "Review", opensImmediately: false } },
+      [
+        stage(0, { state: "accepted", completed: true, locked: true, viewable: true, customerLabel: "Intake" }),
+        stage(1, {
+          state: "open",
+          viewable: true,
+          progression: "next",
+          canNext: true,
+          canSubmit: false,
+          customerLabel: "Evidence",
+          actions: { ...noActions, uploadDocuments: true },
+        }),
+        stage(2, { state: "future", viewable: false, customerLabel: "Review" }),
+      ],
+    );
+    let fail = true;
+    const onNext = vi.fn(async () => {
+      if (fail) throw reqErr;
+    });
+    const phaseRequirements = {
+      uploads: [{ key: "required_doc", label: "Signed intake form", kind: "document" as const, minCount: 1, met: false, waived: false }],
+      documents: [],
+      acknowledgements: [],
+    };
+    const { container } = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={(action) => <div>{`panel:${action}`}</div>}
+        onNext={onNext}
+        onSubmit={async () => undefined}
+        busy={false}
+        error={null}
+        phaseRequirements={phaseRequirements}
+        uploadCounts={() => ({ documents: 1, audio: 0 })}
+      />,
+    );
+    const user = userEvent.setup();
+    // Pre-click missing required item is shown on the Review step.
+    expect(screen.getByText("Still needed before you continue")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Signed intake form" })).toBeInTheDocument();
+
+    // Clicking final button on progression "next" surfaces REQUIREMENTS_UNMET as role="alert" with focus.
+    await user.click(screen.getByRole("button", { name: "Submit phase 2" }));
+    const alert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(within(alert).getByText("Some items are still needed before this order can move on.")).toBeInTheDocument();
+    const itemBtn = within(alert).getByRole("button", { name: "Signed intake form" });
+    await waitFor(() => expect(alert).toHaveFocus());
+    await expectNoAxeViolations(container);
+
+    // Clicking the missing item navigates to the Upload documents step.
+    await user.click(itemBtn);
+    expect(screen.getByRole("heading", { name: "Step 1 of 2: Upload documents" })).toHaveFocus();
+
+    // Retrying and succeeding clears the alert.
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Submit phase 2" }));
+    await waitFor(() => expect(screen.queryByRole("alert", { name: "Please check the following" })).toBeNull());
+  });
+
+  it("surfaces REQUIREMENTS_UNMET on submit_lock confirm with role=alert, missing items, and focus; confirm dialog states lock once", async () => {
+    const reqErr = {
+      data: {
+        safe: {
+          domainCode: "VALIDATION",
+          reasonCode: "REQUIREMENTS_UNMET",
+          safeMessage: "Some items are still needed before this order can move on.",
+          details: { uploads: ["required_doc"], acknowledgements: ["terms"], documents: ["contract"] },
+        },
+      },
+    };
+    const ws = workspace(
+      { currentStageKey: "phase_2", next: { number: 3, label: "Review", opensImmediately: false } },
+      [
+        stage(0, { state: "accepted", completed: true, locked: true, viewable: true, customerLabel: "Intake" }),
+        stage(1, {
+          state: "open",
+          viewable: true,
+          progression: "submit_lock",
+          canNext: false,
+          canSubmit: true,
+          customerLabel: "Evidence",
+          actions: { ...noActions, uploadDocuments: true },
+        }),
+        stage(2, { state: "future", viewable: false, customerLabel: "Review" }),
+      ],
+    );
+    const { container } = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        renderAction={(action) => <div>{`panel:${action}`}</div>}
+        onNext={async () => undefined}
+        onSubmit={vi.fn(async () => { throw reqErr; })}
+        busy={false}
+        error={null}
+        phaseRequirements={{
+          uploads: [{ key: "required_doc", label: "Signed intake form", kind: "document", minCount: 1, met: false, waived: false }],
+          documents: [{ key: "contract", label: "Service agreement", required: true, met: false, waived: false }],
+          acknowledgements: [{ key: "terms", title: "Accuracy confirmation", met: false, waived: false }],
+        }}
+        uploadCounts={() => ({ documents: 1, audio: 0 })}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Submit phase 2" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "After you submit, this phase is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase.",
+    );
+    expect(dialog).toHaveTextContent("Phase 3 opens after our team has reviewed this phase.");
+    // Lock sentence appears only once (no duplicate "After you submit, this phase is locked for changes.").
+    expect(within(dialog).queryByText("After you submit, this phase is locked for changes.")).toBeNull();
+    expect(dialog.textContent?.match(/this phase is locked/g)).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "Submit phase 2" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const alert = await screen.findByRole("alert", { name: "Please check the following" });
+    expect(within(alert).getByText("Some items are still needed before this order can move on.")).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Signed intake form" })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Service agreement" })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Accuracy confirmation" })).toBeInTheDocument();
+    await waitFor(() => expect(alert).toHaveFocus());
+    await expectNoAxeViolations(container);
+  });
+
+  it("SubmitConfirmDialog does not claim a 'next' progression phase locks", () => {
+    const nextStage = stage(0, { progression: "next", canNext: true, canSubmit: false });
+    renderUi(
+      <SubmitConfirmDialog
+        open
+        stage={nextStage}
+        actionLabel="Continue to the next phase"
+        busy={false}
+        onCancel={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("When you continue, your order moves on.");
+    expect(dialog).not.toHaveTextContent(/locked/i);
   });
 });
 

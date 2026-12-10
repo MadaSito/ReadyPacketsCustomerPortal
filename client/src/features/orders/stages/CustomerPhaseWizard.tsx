@@ -25,10 +25,12 @@ import {
   currentStage,
   describeWorkspaceChange,
   isWritable,
+  parseUnmetRequirementsDetails,
   resolveNextPhase,
   stageUsesPolicy,
   wizardErrorMessage,
   type PhasePolicyState,
+  type UnmetRequirementsDetails,
   type WaitingKind,
   type WizardStage,
   type WizardWorkspace,
@@ -60,6 +62,8 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   const submit = useMutation(trpc.orders.stages.submit.mutationOptions());
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorDetails, setErrorDetails] = useState<UnmetRequirementsDetails | null>(null);
+  const [errorToken, setErrorToken] = useState(0);
   const [expectedSignerName, setExpectedSignerName] = useState<string | null>(null);
 
   // Upload panels report files that are selected, in flight or unknown; keyed by phase and intent.
@@ -96,6 +100,11 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
     enabled: policyOn,
     retry: false,
   });
+  const requirementsQuery = useQuery({
+    ...trpc.orders.requirements.forOrder.queryOptions({ orderId }),
+    enabled: writableCurrent && !data?.derived,
+    retry: false,
+  });
   const phasePolicy: PhasePolicyState | null =
     policyOn && !phasePolicyQuery.isError && phasePolicyQuery.data
       ? (!phasePolicyQuery.data.orderId || phasePolicyQuery.data.orderId === orderId) &&
@@ -106,11 +115,14 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
 
   // Each read of the workspace (30 s, focus, after an action) also refreshes the phase file lists and any phase policy.
   const readAt = workspaceQuery.dataUpdatedAt;
-  const firstRead = useRef(true);
+  const lastReadAt = useRef(0);
   useEffect(() => {
-    if (!readAt) return;
-    if (firstRead.current) { firstRead.current = false; return; }
+    if (!readAt || readAt === lastReadAt.current) return;
+    const isInitial = lastReadAt.current === 0;
+    lastReadAt.current = readAt;
+    if (isInitial) return;
     void client.invalidateQueries({ queryKey: trpc.files.list.pathKey() });
+    void client.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) });
     if (policyOn && current) {
       void client.invalidateQueries({ queryKey: trpc.compliance.acceptance.forPhase.queryKey({ orderId, stageKey: current.key }) });
     }
@@ -196,6 +208,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   const refresh = async (stageKey?: string) => {
     const tasks: Promise<unknown>[] = [
       client.invalidateQueries({ queryKey: trpc.orders.stages.workspace.queryKey({ orderId }) }),
+      client.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) }),
       client.invalidateQueries({ queryKey: trpc.orders.get.queryKey({ orderId }) }),
       client.invalidateQueries({ queryKey: trpc.orders.list.queryKey() }),
     ];
@@ -208,6 +221,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   const run = async (action: () => Promise<unknown>, stageKey?: string) => {
     setError(null);
     setErrorCode(null);
+    setErrorDetails(null);
     setExpectedSignerName(null);
     try {
       const result = await action();
@@ -217,6 +231,9 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       const safe = safeError(e);
       const code = safe?.reasonCode;
       setErrorCode(code ?? null);
+      if (code === "REQUIREMENTS_UNMET") {
+        setErrorDetails(parseUnmetRequirementsDetails(safe?.details));
+      }
       if (
         code === "SIGNER_NAME_MISMATCH" &&
         safe?.details &&
@@ -225,7 +242,11 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
         setExpectedSignerName((safe.details as { expectedName: string }).expectedName);
       }
       setError(wizardErrorMessage(code, safe?.safeMessage));
+      setErrorToken((n) => n + 1);
       if (code && REFRESH_CODES.has(code)) await refresh(stageKey);
+      else if (code === "REQUIREMENTS_UNMET") {
+        void client.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) });
+      }
       throw e;
     }
   };
@@ -234,6 +255,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
     const scope = { orderId, stageKey: stage.key };
     const changed = () => {
       void client.invalidateQueries({ queryKey: trpc.orders.stages.workspace.queryKey({ orderId }) });
+      void client.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) });
       void client.invalidateQueries({ queryKey: trpc.files.list.pathKey() });
     };
     // Editable: the upload form, then "Uploaded in this phase". Locked: PhaseUploadPanel(readOnly) is that list alone.
@@ -312,8 +334,11 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       busy={next.isPending || submit.isPending}
       error={error}
       errorCode={errorCode}
+      errorDetails={errorDetails}
+      errorToken={errorToken}
       expectedSignerName={expectedSignerName}
       phasePolicy={phasePolicy}
+      phaseRequirements={writableCurrent && !workspace.derived && !requirementsQuery.isError ? (requirementsQuery.data ?? null) : null}
       pendingUploads={pendingUploads}
       unansweredRequired={unansweredRequired}
       questionCount={questionCount}
