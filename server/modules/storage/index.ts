@@ -674,7 +674,9 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
   const copies = registerFileCopies(
     deps,
     service,
-    (file, tx, frozen) => frozen ? fileSync.getRoot(file, tx, false) : fileSync.liveRoot(file, tx),
+    // Route A only takes {customer_folder}/{order_number} from the root; a frozen root bound to an earlier owner
+    // (reassignment) falls back to the live customer ID layout, as before increment 18.
+    async (file, tx, frozen) => (frozen ? await fileSync.getRoot(file, tx, false) : null) ?? fileSync.liveRoot(file, tx),
     (file, tx) => fileSync.isPhaseManaged(file.filePublicId, file.orderPublicId, tx),
   );
   const egress = () => deps.services.integrations.egress;

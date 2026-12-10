@@ -215,10 +215,11 @@ describe("order folder provisioning with fake Graph", () => {
     await storage.fileSync.setTarget(admin, { ...mixed, mode: "phase_files", confirm: true }, "approve-mixed");
     source.phases[0]!.fileSync = [(await approve("phase_files", graph.libraryDrive.id)).publicId, r.publicId];
     const aRoot = ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN"];
-    const bRoot = [customerRoot, "SYN-ICE-QUEEN"];
+    // Increment 18 (R18/R19): one tree. Route B's managed root IS route A's order anchor, and route A creates no
+    // folders for the managed phase, so both connections get the same two folders once.
     const expected = new Map([
-      [r.publicId, [aRoot, bRoot]],
-      [source.phases[0]!.fileSync[0]!, [bRoot]],
+      [r.publicId, [aRoot]],
+      [source.phases[0]!.fileSync[0]!, [aRoot]],
     ]);
     await trigger();
     await run();
@@ -230,7 +231,7 @@ describe("order folder provisioning with fake Graph", () => {
         planHash: createHash("sha256").update(JSON.stringify(paths)).digest("hex"),
       });
     }
-    for (const root of [aRoot, bRoot]) {
+    for (const root of [aRoot]) {
       expect(graph.findByPath(graph.libraryDrive, [...root, "Straße"])?.folder).toBe(true);
       expect(graph.findByPath(graph.libraryDrive, [...root, "STRASSE"])?.folder).toBe(true);
     }
@@ -256,11 +257,14 @@ describe("order folder provisioning with fake Graph", () => {
     await trigger();
     const calls = graph.calls.length;
     await run();
-    for (const [drive, root] of [[graph.libraryDrive, aRoot], [b, [customerRoot, "SYN-ICE-QUEEN"]], [extra, aRoot]] as const) {
+    // Increment 18 (R18/R19): route B shares the order anchor; route A (and the extra library, which mirrors route
+    // A) no longer creates intake/Docs and intake/Audio because the managed phase sends its files to route B.
+    for (const [drive, root, below] of [[graph.libraryDrive, aRoot, 2], [b, aRoot, 5], [extra, aRoot, 2]] as const) {
       expect(graph.findByPath(drive, [...root, "Stage One", "Notes"])?.folder).toBe(true);
+      expect(graph.findByPath(drive, [...root, "intake", "Docs"])?.folder ?? false).toBe(drive === b);
       const byDrive = graph.calls.slice(calls).filter(({ path }) => path.includes(encodeURIComponent(drive.id)));
       const lookups = byDrive.filter(({ method, path }) => method === "GET" && path.includes("/root"));
-      const creates = root.length + 5;
+      const creates = root.length + below;
       expect(new Set(lookups.map(({ path }) => path)).size).toBe(creates + 1);
       expect(lookups).toHaveLength(2 * creates + 1); // a cached target lookup plus a live parent check for each write
       expect(byDrive.filter(({ method }) => method === "POST")).toHaveLength(creates);
@@ -373,8 +377,15 @@ describe("order folder provisioning with fake Graph", () => {
     await save(1);
     const calls = graph.calls.length;
     await run();
+    if (overlap) {
+      // Increment 18 (R18): route B still owns the same folders in the same tree, so revoking the extra approval does
+      // not change this connection's plan; only route B's own folders are created.
+      expect(await ledger()).toMatchObject({ state: "created" });
+      expect(graph.findByPath(graph.libraryDrive, ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN", "intake", "Docs"])?.folder).toBe(true);
+      return;
+    }
     expect(graph.calls).toHaveLength(calls);
-    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: overlap ? "PLAN_CHANGED" : "DESTINATION_INACTIVE" });
+    expect(await ledger()).toMatchObject({ state: "blocked", reasonCode: "DESTINATION_INACTIVE" });
   });
 
   it.each(["remote", "file", "too long"])("fails closed with an occupied or rejected location (%s)", async (kind) => {
@@ -624,7 +635,7 @@ describe("order folder provisioning with fake Graph", () => {
     const actor = { kind: "system", job: "test" } as const;
     const request = graph.request.bind(graph);
     const hook = vi.spyOn(graph, "request").mockImplementation(async (creds, req) => {
-      if (req.method === "GET" && req.path.includes("Zeus")) {
+      if (req.method === "GET" && req.path.includes("customers")) {
         live = false;
         await testDb.db.transaction((tx) => participant.onTrashedInTx!(tx, entity, actor));
       }
@@ -641,7 +652,7 @@ describe("order folder provisioning with fake Graph", () => {
     hook.mockRestore();
     await testDb.db.transaction((tx) => participant.onRestoredInTx!(tx, entity, actor));
     await run();
-    expect(graph.findByPath(drive, [customerRoot, "SYN-ICE-QUEEN", "intake", "Docs"])?.folder).toBe(true);
+    expect(graph.findByPath(drive, ["customers", "RPCUS-A1B2CJJG5", "orders", "SYN-ICE-QUEEN", "intake", "Docs"])?.folder).toBe(true);
     expect(await participant.purge!(entity, unfencedPurgeRunForTests(ulid()))).toEqual({ deleted: { storageOrderFolderSets: 1 } });
     expect(await ledger()).toBeUndefined();
     expect(graph.calls.slice(calls).some((c) => c.method === "DELETE")).toBe(false);
@@ -736,7 +747,8 @@ describe("order folder provisioning with fake Graph", () => {
     source.slots = [{ statusKey: "intake", slotKey: "documents", kind: "documents", template: "Fallback" }];
     source.phases = Array.from({ length: 20 }, (_, i) => ({
       key: `phase-${String(i).padStart(2, "0")}`, label: "Phase", literal: false, statusKeys: [],
-      folders: { documents: "{phase_key}/Deep/One/Two/Three/Docs", audio: "{phase_key}/Deep/One/Two/Three/Audio" },
+      // Increment 18: the customer ID root has four segments (customers/<ID>/orders/<ref>), like route A.
+      folders: { documents: "{phase_key}/Deep/One/Docs", audio: "{phase_key}/Deep/One/Audio" },
       fileSync: [r.publicId],
     }));
     const calls = graph.calls.length;
@@ -912,7 +924,9 @@ describe("managed Microsoft 365 file sync", () => {
     expect(h.jobs.enqueued).toHaveLength(4);
     const results = await h.jobs.runAll(copyJob);
     expect(results.every((r) => r.outcome === "completed")).toBe(true);
-    expect(graph.findByPath(graph.libraryDrive, [`Synthetic Customer-${customerId}`, "ORDER-101", "intake", "Audio"])).not.toBeNull();
+    // Increment 18 (R17): customer ID layout, never the name.
+    expect(graph.findByPath(graph.libraryDrive, ["customers", "CUS-1", "orders", "ORDER-101", "intake", "Audio"])).not.toBeNull();
+    expect(graph.findByPath(graph.libraryDrive, [`Synthetic Customer-${customerId}`])).toBeNull();
     expect(graph.findByPath(graph.libraryDrive, [`Renamed Customer-${customerId}`])).toBeNull();
     expect(await storage.fileSync.health(admin)).toEqual([expect.objectContaining({ lastSuccessAt: h.clock.now(), backlog: 0, blocked: 0 })]);
     expect(await storage.fileSync.statusSummary()).toMatchObject({
@@ -1132,7 +1146,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
     const unscopedLive = await addSourceFile({ stageKey: null, statusKey: "payment_received" });
     await testDb.db.transaction((tx) => storage.stageOrderFile(unscopedLive, tx, { orderPublicId: orderId }));
     expect((await h.jobs.runAll(copyJob)).every((r) => r.outcome === "completed")).toBe(true);
-    const frozenFolder = [`Zeus Greene-${customerId}`, orderRef, "intake", "Docs"];
+    const frozenFolder = [...orderRoot, "intake", "Docs"];
     expect(graph.findByPath(graph.libraryDrive, [...frozenFolder, `IntakePacket - originals - ${unscopedLive}.pdf`])).toMatchObject({ folder: false });
     expect(graph.findByPath(graph.libraryDrive, [...frozenFolder, `IntakePacket - intakeDelivery - ${unscopedLive}.pdf`])).toMatchObject({ folder: false });
 
@@ -2092,7 +2106,7 @@ describe("increment 15 order file routing and backfill with fake Graph", () => {
       role: "originals",
     })).toEqual({ queued: true });
     expect(await h.jobs.runAll(copyJob)).toMatchObject([{ outcome: "completed" }]);
-    const expectedManagedFolder = [`Zeus Greene-${customerId}`, orderRef, "p1", "Docs"];
+    const expectedManagedFolder = [...orderRoot, "p1", "Docs"];
     expect(
       graph.findByPath(phaseDrive, [...expectedManagedFolder, `Production internal note - originals - ${staffNoteManaged}.pdf`])?.folder,
     ).toBe(false);
@@ -4380,8 +4394,8 @@ describe("Increment 16 (D/E): durable owner_ref_history_id anchor + customerRefF
     ).toMatchObject({ folder: false });
     expect(
       graph.findByPath(routeBDrive, [
-        `Zeus Greene-${owner1PublicId}`,
-        oldOrderRef,
+        // Increment 18 (R17/R18): the frozen customer-ID root keeps the order-pinned (historical) ID.
+        "customers", legacyRef, "orders", oldOrderRef,
         legacyRef,
         "Docs",
         `RetryRouteB - originals - ${retryRouteBFile}.pdf`,
@@ -4390,7 +4404,10 @@ describe("Increment 16 (D/E): durable owner_ref_history_id anchor + customerRefF
     // Still ZERO folders under `convertedRef` for Old Order 1!
     expect(graph.findByPath(graph.libraryDrive, ["customers", convertedRef])).toBeNull();
     expect(
-      graph.findByPath(routeBDrive, [`Zeus Greene-${owner1PublicId}`, oldOrderRef, convertedRef]),
+      graph.findByPath(routeBDrive, ["customers", legacyRef, "orders", oldOrderRef, convertedRef]),
+    ).toBeNull();
+    expect(
+      graph.findByPath(routeBDrive, ["customers", convertedRef, "orders", oldOrderRef]),
     ).toBeNull();
 
     // R3.7 / E: Bulk conversion then NEW Order 2 at the EXACT SAME frozen millisecond (`newOrderCreatedAt === conversionAt`)
@@ -4458,8 +4475,7 @@ describe("Increment 16 (D/E): durable owner_ref_history_id anchor + customerRefF
     ).toMatchObject({ folder: false });
     expect(
       graph.findByPath(routeBDrive, [
-        `Zeus Greene-${owner1PublicId}`,
-        newOrderRef,
+        "customers", convertedRef, "orders", newOrderRef,
         convertedRef,
         "Docs",
         `NewOrderProd - originals - ${newOrderRouteBFile}.pdf`,

@@ -124,9 +124,13 @@ describe("folder plan source", () => {
     const hostile: FolderPlanDefinition = {
       states: [state("a", "../{order_ref}/..\\x"), state("b", "CON"), state("c", "\u0000\u202e"), state("d", "x".repeat(300))],
     };
-    const plan = resolveOrderFolderPlan(folderPlanSourceOf(hostile), { ...values, order_ref: "../../etc", customer_ref: "a/b" });
+    // Increment 18 (R26): a customer ID that sanitising would change builds no path at all.
+    const refused = resolveOrderFolderPlan(folderPlanSourceOf(hostile), { ...values, order_ref: "../../etc", customer_ref: "a/b" });
+    expect(refused.orderFiles).toEqual([]);
+    expect(refused.skippedInvalid).toBeGreaterThan(0);
+    const plan = resolveOrderFolderPlan(folderPlanSourceOf(hostile), { ...values, order_ref: "../../etc", customer_ref: "A-B" });
     for (const path of plan.orderFiles) {
-      expect(path.slice(0, 4)).toEqual(["customers", "a_b", "orders", "_.._etc"]);
+      expect(path.slice(0, 4)).toEqual(["customers", "A-B", "orders", "_.._etc"]);
       expect(path).toHaveLength(5);
       expect(path[4]).not.toMatch(/[/\\{}]/u);
       expect(path[4]).not.toBe("..");
@@ -369,5 +373,21 @@ describe("increment 18 (R17-R19): customer-ID layout, one tree, no folders for p
     const plan = resolveOrderFolderPlan(source, values, many, { managedPhaseKeys: managedPhaseKeysOf(source, () => true) });
     expect(plan.managed[0]!.paths).toHaveLength(80);
     expect(plan.orderFiles).toHaveLength(80);
+  });
+});
+
+describe("increment 18 (R26): route A refuses a customer ID that is not a usable folder name", () => {
+  it("builds no route A plan path or copy path for reserved device names; existing usable IDs are unchanged", () => {
+    const source = folderPlanSourceOf(format3({}, [stage("intake", ["new"])]));
+    const base = { order_ref: "RP-CJJG-ZEUGRE-ICEQUE-001", order_name: "Ice Queen", customer_folder: "x", order_number: "RP-CJJG-ZEUGRE-ICEQUE-001",
+      slot: "unslotted", yyyy: "2026", mm: "12" };
+    for (const reserved of ["CON", "PRN", "AUX", "NUL", "COM1", "LPT1"]) {
+      const values = { ...base, customer_ref: reserved };
+      expect(resolveOrderFolderPlan(source, values).orderFiles).toEqual([]);
+      expect(resolveRouteAFileCopyPath(source, { stageKey: "intake", statusKey: "new", kind: "documents" }, values)).toBeNull();
+      expect(JSON.stringify(resolveOrderFolderPlan(source, values))).not.toContain("unspecified");
+    }
+    expect(resolveRouteAFileCopyPath(source, { stageKey: "intake", statusKey: "new", kind: "documents" }, { ...base, customer_ref: "CONTOSO" }))
+      .toEqual(["customers", "CONTOSO", "orders", base.order_ref, "intake", "Docs"]);
   });
 });

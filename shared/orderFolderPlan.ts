@@ -197,6 +197,9 @@ type Resolved = { segments: string[]; truncated: boolean } | null;
 function tokenValue(token: string, values: OrderFolderPlanValues, phase: OrderFolderPlanPhase | null): string | undefined {
   switch (token) {
     case "customer_ref":
+      // Increment 18 (R26): a customer ID that sanitising would change (CON, PRN, AUX, NUL, COM1, LPT1, ...) is never
+      // collapsed into a shared folder such as "unspecified": the path is not built and the copy is refused.
+      return isRawFolderSegment(values.customer_ref) ? values.customer_ref : undefined;
     case "order_ref":
     case "order_name":
       return safeOrderFileFolderValue(values[token]);
@@ -230,7 +233,8 @@ function expandSegments(parts: readonly string[], values: OrderFolderPlanValues,
         return match;
       }
       const value = tokenValue(token, values, phase);
-      if (value === undefined) missing = true;
+      if (value === undefined && token === "customer_ref") unknown = true; // R26: refuse, never a partial path
+      else if (value === undefined) missing = true;
       return value ?? "";
     });
     if (unknown) return null;
@@ -389,10 +393,11 @@ export function orderStorageLayout(
   input: { customerRef: string; orderReference: string },
 ): OrderStorageRoot | null {
   const customer = input.customerRef;
-  const order = input.orderReference;
-  // R26: the segments must equal the raw values. Sanitising that would change them (reserved device names
-  // collapse to "unspecified", which would put different customers in one folder) builds NO path.
-  if (!customer || !order || !isRawFolderSegment(customer) || !isRawFolderSegment(order)) return null;
+  // R26: the customer segment must equal the raw customer ID. Sanitising that would change it (reserved device
+  // names collapse to "unspecified", which would put different customers in one folder) builds NO path.
+  if (!customer || !isRawFolderSegment(customer) || !input.orderReference) return null;
+  // Order references are system generated; an unusual one is sanitised as before (route A does the same).
+  const order = safeOrderFileFolderValue(input.orderReference, 80);
   const fallback = ["customers", customer, "orders", order];
   // R31: the anchor may be built only from {customer_ref}, {order_ref} and literal text; any other anchor
   // falls back to the default customers/<customer ID>/orders/<order reference>.

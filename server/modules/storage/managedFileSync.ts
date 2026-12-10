@@ -1123,9 +1123,8 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             const rootInput = { orderPublicId, orderReference: attrs.orderReference, customerReference: attrs.customerReference,
               ownerUserId: attrs.ownerUserId ?? 0 };
             // Increment 18 (R17): the frozen root (format 3) or the live customer ID layout; never names. Null ⇒ no path (R26).
-            const root = routing?.source.format === 3 && attrs.ownerUserId
-              ? await getRoot(rootInput, tx, false).catch(() => null)
-              : await liveRoot(rootInput, tx);
+            const root = (routing?.source.format === 3 && attrs.ownerUserId ? await getRoot(rootInput, tx, false).catch(() => null) : null)
+              ?? await liveRoot(rootInput, tx);
             const resolvedPath = resolveRouteAFileCopyPath(routing?.source ?? null, {
               stageKey: file.stageKey,
               statusKey: file.statusKey,
