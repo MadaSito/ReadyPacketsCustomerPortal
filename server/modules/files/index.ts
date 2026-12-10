@@ -20,7 +20,7 @@ import type { PublicApiProviders } from "../publicApi/ports.js";
 import { resolveOrderStorageCustomerRef } from "../storage/orderCustomerRef.js";
 import { acceptsDeclaredType, allowedExtensions, audioExtensions, classifyFile, displayExtension, documentExtensions, docxMime, sanitizeDisplayName, type FileClassification, type FileExtension } from "./classification.js";
 import { audioJob, AudioConversionError, convertAudio, maxAudioOutputBytes, measureTaskAudio, probeAudioBinary } from "./audio.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
 import { parseAudioRange, type AudioRange } from "./playback.js";
 import { assertPhaseRoom, limitsForPhase, verifyPhaseCapacity, type PhaseUsage, type UploadIntent } from "./governance.js";
 export type { UploadIntent } from "./governance.js";
@@ -1050,6 +1050,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         job.signal.throwIfAborted();
         await storage.delete(row.storageKey);
         await tx.update(orderFiles).set({ purgedAt: now }).where(eq(orderFiles.id, row.id));
+        // Inc18 L4: the customer-removal record (actor, key) goes with the purged file.
+        await tx.delete(orderFileCustomerRemovals).where(eq(orderFileCustomerRemovals.fileId, row.id));
         return true;
       });
       if (didPurge) purged++;

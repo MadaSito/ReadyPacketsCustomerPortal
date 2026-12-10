@@ -17,12 +17,12 @@ import { createTrashCopies } from "../storage/trashCopies.js";
 import { storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots } from "../storage/schema.js";
 import { unfencedPurgeRunForTests, type TrashEntityRef } from "../trash/ports.js";
 import { fileArchives, fileArchiveTickets } from "./archivesSchema.js";
-import { fileDownloadTickets, filePlaybackGrants, orderFiles } from "./schema.js";
+import { fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles } from "./schema.js";
 import { archiveObjectAad, createFilesTrashParticipant } from "./trash.js";
 
 const schema = { auditExports, users, jobRuns, knowledgeArticleAttachments, orders, platformPresentationImages, portableExports,
   storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots,
-  fileArchives, fileArchiveTickets, fileDownloadTickets, filePlaybackGrants, orderFiles };
+  fileArchives, fileArchiveTickets, fileDownloadTickets, filePlaybackGrants, orderFiles, orderFileCustomerRemovals };
 let t: TestDb;
 let h: TestHarness;
 let trash: ReturnType<typeof createFilesTrashParticipant>;
@@ -298,5 +298,25 @@ describe("Storage copy purge fence", () => {
     expect(remove).not.toHaveBeenCalled();
     expect(await t.db.select().from(storageManagedFileCopies)).toMatchObject([{ state: "copied", remoteIdEnc, reasonCode: null }]);
     expect(await t.db.select().from(storageCopyAttempts)).toHaveLength(0);
+  });
+
+  it("Increment 18 (L4): order purge and customer erasure delete the customer-removal records (actor, file, key)", async () => {
+    const now = h.clock.now();
+    await t.db.insert(users).values({ id: 43, publicId: ulid(), role: "customer", status: "active", emailEnc: "synthetic",
+      emailIndex: "b".repeat(64), nameEnc: "synthetic" });
+    const record = (entity: TrashEntityRef, fileId: number, actorUserId: number) => t.db.insert(orderFileCustomerRemovals).values({
+      publicId: ulid(), orderId: entity.id, fileId, actorUserId, idempotencyKey: `key_${ulid()}`, externalCopyRetained: "unknown", removedBytes: 1, removedAt: now,
+    });
+    const onA = await file(a), onB = await file(b), alsoB = await file(b);
+    await record(a, onA.id, 42);
+    await record(b, onB.id, 42);
+    await record(b, alsoB.id, 43);
+    await expect(trash.purge!(a, run())).resolves.toMatchObject({ deleted: { customerRemovalRecords: 1 } });
+    expect((await t.db.select().from(orderFileCustomerRemovals)).map((row) => row.fileId).sort()).toEqual([onB.id, alsoB.id].sort());
+    // Customer erasure of user 42: their records on other orders go, someone else's stay.
+    const customer: TrashEntityRef = { kind: "customer", id: 42, publicId: ulid(), batchId: ulid() };
+    await t.db.update(users).set({ publicId: customer.publicId, trashedAt: now, purgeStartedAt: now, trashBatchId: customer.batchId }).where(eq(users.id, 42));
+    await expect(trash.purge!(customer, run())).resolves.toMatchObject({ deleted: { customerRemovalRecords: 1 } });
+    expect(await t.db.select({ actor: orderFileCustomerRemovals.actorUserId }).from(orderFileCustomerRemovals)).toEqual([{ actor: 43 }]);
   });
 });

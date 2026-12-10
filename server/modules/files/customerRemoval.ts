@@ -51,14 +51,25 @@ export type RemovalRefusal = "not_found" | "not_removable" | "earlier_submission
 export type RemoveBlockedReason = "earlier_submission" | "removal_limit" | null;
 
 /**
+ * The part of the predicate that needs only the file row (L1): run before any order or phase check, so a deleted,
+ * purged or staff-only id gives the uniform not-found answer whatever the phase state.
+ */
+export function fileOnlyRefusal(file: FileRow, actorUserId: number): RemovalRefusal | null {
+  if (file.purgedAt || file.deletedAt || file.visibility !== "customer_visible") return "not_found";
+  if (file.uploadedByUserId !== actorUserId || file.derivedFromPublicId || file.supersededAt || !removable.has(file.category)) return "not_removable";
+  return null;
+}
+
+/**
  * The one predicate (R7, R27). `chain` = every unpurged version row of the file's logical document (including the
  * file itself); derivatives are not part of it. Pure: callers pass rows they read (locked for the mutation).
  */
 export function customerRemovalVerdict(input: { file: FileRow; chain: readonly FileRow[]; actorUserId: number; window: RemovalWindow }): RemovalRefusal | null {
   const { file, chain, actorUserId, window } = input;
-  if (file.purgedAt || file.deletedAt || file.orderId !== window.orderId || file.orderPublicId !== window.orderPublicId ||
-    file.ownerUserId !== window.ownerUserId || file.visibility !== "customer_visible") return "not_found";
-  if (file.derivedFromPublicId || file.supersededAt || !removable.has(file.category) || file.stageKey !== window.stageKey) return "not_removable";
+  if (file.orderId !== window.orderId || file.orderPublicId !== window.orderPublicId || file.ownerUserId !== window.ownerUserId) return "not_found";
+  const own = fileOnlyRefusal(file, actorUserId);
+  if (own) return own;
+  if (file.stageKey !== window.stageKey) return "not_removable";
   if (!(file.contentType.startsWith("audio/") ? window.audio : window.documents)) return "not_removable";
   const versions = chain.some((row) => row.id === file.id) ? chain : [...chain, file];
   for (const row of versions) {
@@ -93,21 +104,44 @@ export interface CustomerRemovalDeps {
   /** Orders: the order-level gates for an upload (agreement, acceptance). */
   assertMayUpload(input: { orderId: number; actor: SessionPrincipal; statusKey: string }, tx: Tx): Promise<void>;
   /** Orders: may this principal still read the order (replay)? Throws not-found otherwise. */
-  assertCanReadOrderById(principal: SessionPrincipal, orderId: number, tx: Tx): Promise<unknown>;
+  assertCanReadOrderById(principal: SessionPrincipal, orderId: number, tx: Tx): Promise<{ ownerUserId: number }>;
   /** Storage: "true" when a cloud copy exists, "unknown" while one is in flight; absent port → "unknown". */
   externalCopyState?(filePublicId: string, tx: Tx): Promise<ExternalCopyRetained>;
   recordDenied(principal: SessionPrincipal, filePublicId: string, error: unknown): Promise<void>;
 }
 
+/**
+ * Per-order usage for the R29 cap (L3): files removed by a customer and still deleted, not purged. A file restored by
+ * staff and removed again has several rows; it counts once, with the bytes of its latest removal.
+ */
+export async function customerRemovalUsage(orderId: number, tx: Tx): Promise<{ files: number; bytes: number }> {
+  const latest = tx.select({ fileId: orderFileCustomerRemovals.fileId, id: sql<number>`MAX(${orderFileCustomerRemovals.id})`.as("latest_id") })
+    .from(orderFileCustomerRemovals).where(eq(orderFileCustomerRemovals.orderId, orderId))
+    .groupBy(orderFileCustomerRemovals.fileId).as("latest_removal");
+  const [row] = await tx.select({ files: count(), bytes: sql<string>`COALESCE(SUM(${orderFileCustomerRemovals.removedBytes}), 0)` })
+    .from(latest)
+    .innerJoin(orderFileCustomerRemovals, eq(orderFileCustomerRemovals.id, latest.id))
+    .innerJoin(orderFiles, eq(orderFiles.id, orderFileCustomerRemovals.fileId))
+    .where(and(eq(orderFiles.orderId, orderId), isNotNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt)));
+  return { files: row?.files ?? 0, bytes: Number(row?.bytes ?? 0) };
+}
+
+const deadlock = (error: unknown) => {
+  const cause = (error as { cause?: { errno?: number; code?: string } } | null)?.cause ?? (error as { errno?: number; code?: string } | null);
+  return cause?.errno === 1213 || cause?.code === "ER_LOCK_DEADLOCK" || /ER_LOCK_DEADLOCK|Deadlock found/u.test(String((error as { message?: unknown })?.message ?? ""));
+};
+
 export function createCustomerRemoval(deps: CustomerRemovalDeps) {
   const day = 24 * 60 * 60 * 1000;
 
-  async function storedOutcome(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; idempotencyKey: string }, tx: Tx, lock: boolean) {
+  async function storedOutcome(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; idempotencyKey: string }, tx: Tx) {
     const query = tx.select({ removal: orderFileCustomerRemovals, filePublicId: orderFiles.publicId, orderPublicId: orderFiles.orderPublicId })
       .from(orderFileCustomerRemovals).innerJoin(orderFiles, eq(orderFiles.id, orderFileCustomerRemovals.fileId))
       .where(and(eq(orderFileCustomerRemovals.actorUserId, principal.userId), eq(orderFileCustomerRemovals.idempotencyKey, input.idempotencyKey)))
       .limit(1);
-    const [stored] = lock ? await query.for("update") : await query;
+    // Plain read (L2): a locking read on a missing key takes a gap lock and can deadlock parallel removals.
+    // A concurrent same-key insert is caught by the unique index (duplicate-entry path below).
+    const [stored] = await query;
     if (!stored) return null;
     // The key on another file or order: the same answer as a file that does not exist.
     if (stored.filePublicId !== input.filePublicId || stored.orderPublicId !== input.orderPublicId) throw notFound("FILE_NOT_FOUND");
@@ -116,11 +150,17 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
   }
 
   async function removeInTx(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; idempotencyKey: string }, tx: Tx): Promise<CustomerRemovalResult> {
-    const replay = await storedOutcome(principal, input, tx, false);
+    const replay = await storedOutcome(principal, input, tx);
     if (replay) return replay;
-    const [initial] = await tx.select({ orderPublicId: orderFiles.orderPublicId, stageKey: orderFiles.stageKey })
-      .from(orderFiles).where(eq(orderFiles.publicId, input.filePublicId)).limit(1);
+    const [initial] = await tx.select().from(orderFiles).where(eq(orderFiles.publicId, input.filePublicId)).limit(1);
     if (!initial || initial.orderPublicId !== input.orderPublicId || !initial.stageKey) throw notFound("FILE_NOT_FOUND");
+    // L1: file-only conditions first. Not-found ones answer before anything about the order or phase is revealed;
+    // "not removable" only once the actor is shown to read the order (otherwise it would confirm the id exists).
+    const early = fileOnlyRefusal(initial, principal.userId);
+    if (early === "not_found") throw notFound("FILE_NOT_FOUND");
+    const readable = await deps.assertCanReadOrderById(principal, initial.orderId, tx);
+    if (readable.ownerUserId !== initial.ownerUserId) throw notFound("FILE_NOT_FOUND");
+    if (early) throw refusalError(early);
     // 1. Order row FOR UPDATE (write policy, symmetry gate) and the phase progress row.
     const window = await deps.window({ orderPublicId: input.orderPublicId, actor: principal, stageKey: initial.stageKey }, tx);
     if (!window) throw notFound("FILE_NOT_FOUND");
@@ -128,7 +168,7 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
     await deps.requireCurrent(principal, tx);
     await deps.assertMayUpload({ orderId: window.orderId, actor: principal, statusKey: window.statusKey }, tx);
     // A concurrent first request with the same key finished while we waited for the order lock.
-    const raced = await storedOutcome(principal, input, tx, true);
+    const raced = await storedOutcome(principal, input, tx);
     if (raced) return raced;
     // 3. File, its version chain and derivatives FOR UPDATE; re-check everything after the locks.
     const [file] = await tx.select().from(orderFiles).where(eq(orderFiles.publicId, input.filePublicId)).limit(1).for("update");
@@ -148,12 +188,10 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
     if ((recent?.n ?? 0) >= CUSTOMER_REMOVAL_MAX_PER_MINUTE) {
       throw new DomainError("RATE_LIMITED", "RATE_LIMITED", "Too many requests. Please wait before trying again.", { retryAfterSeconds: 60 });
     }
-    const [held] = await tx.select({ n: count(), bytes: sql<string>`COALESCE(SUM(${orderFileCustomerRemovals.removedBytes}), 0)` })
-      .from(orderFileCustomerRemovals).innerJoin(orderFiles, eq(orderFiles.id, orderFileCustomerRemovals.fileId))
-      .where(and(eq(orderFileCustomerRemovals.orderId, window.orderId), isNotNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt)));
+    const held = await customerRemovalUsage(window.orderId, tx);
     const affected = [...chain, ...derivatives];
     const bytes = affected.filter((row) => !row.deletedAt).reduce((sum, row) => sum + row.byteSize, 0);
-    if ((held?.n ?? 0) + 1 > CUSTOMER_REMOVAL_MAX_FILES_PER_ORDER || Number(held?.bytes ?? 0) + bytes > CUSTOMER_REMOVAL_MAX_BYTES_PER_ORDER) {
+    if (held.files + 1 > CUSTOMER_REMOVAL_MAX_FILES_PER_ORDER || held.bytes + bytes > CUSTOMER_REMOVAL_MAX_BYTES_PER_ORDER) {
       throw new DomainError("CONFLICT", "CUSTOMER_REMOVAL_LIMIT", "You have removed the maximum number of files on this order. Please contact us if you need to remove more.");
     }
     // The cloud copy is never touched; only whether one exists is recorded (true | false | unknown).
@@ -189,11 +227,17 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
       if (principal.role !== "customer" || !deps.publicIdShape(input.orderPublicId) || !deps.publicIdShape(input.filePublicId) ||
         !CUSTOMER_REMOVAL_IDEMPOTENCY_KEY.test(input.idempotencyKey)) throw notFound("FILE_NOT_FOUND");
       try {
-        return await deps.currentTx((tx) => removeInTx(principal, input, tx));
+        try {
+          return await deps.currentTx((tx) => removeInTx(principal, input, tx));
+        } catch (error) {
+          // L2: InnoDB picked this transaction as a deadlock victim (rolled back): one retry, then the error.
+          if (!deadlock(error)) throw error;
+          return await deps.currentTx((tx) => removeInTx(principal, input, tx));
+        }
       } catch (error) {
         // A duplicate key from a concurrent request on another order: the uniform answer.
         if (!(error instanceof DomainError) && /Duplicate entry|ER_DUP_ENTRY/u.test(String((error as { message?: unknown })?.message ?? error))) {
-          const replay = await deps.currentTx((tx) => storedOutcome(principal, input, tx, false)).catch(() => null);
+          const replay = await deps.currentTx((tx) => storedOutcome(principal, input, tx)).catch(() => null);
           if (replay) return replay;
           throw notFound("FILE_NOT_FOUND");
         }
@@ -224,10 +268,7 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
       const logical = [...new Set(targets.map((row) => row.logicalPublicId))];
       const chains = logical.length ? await tx.select().from(orderFiles).where(and(inArray(orderFiles.logicalPublicId, logical),
         eq(orderFiles.orderId, window.orderId), isNull(orderFiles.purgedAt), isNull(orderFiles.derivedFromPublicId))) : [];
-      const [held] = await tx.select({ n: count() }).from(orderFileCustomerRemovals)
-        .innerJoin(orderFiles, eq(orderFiles.id, orderFileCustomerRemovals.fileId))
-        .where(and(eq(orderFileCustomerRemovals.orderId, window.orderId), isNotNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt)));
-      const atCap = (held?.n ?? 0) >= CUSTOMER_REMOVAL_MAX_FILES_PER_ORDER;
+      const atCap = (await customerRemovalUsage(window.orderId, tx)).files >= CUSTOMER_REMOVAL_MAX_FILES_PER_ORDER;
       for (const row of rows) {
         const target = sourceOf(row);
         const verdict = !target ? "not_found" : customerRemovalVerdict({ file: target,

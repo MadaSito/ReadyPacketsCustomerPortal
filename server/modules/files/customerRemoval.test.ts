@@ -16,7 +16,7 @@ import { orderGrants, orderPhaseLocks, orders, orderStageProgress, orderWorkflow
 import { STANDARD_V3_DEFINITION } from "../orders/stageModel.js";
 import { fakeIdentity, insertUser, ordersTestSchema, type TestUser } from "../orders/testSupport.js";
 import { DEFAULT_WORKFLOW, workflowDefinitionSchema, type WorkflowDefinition } from "../orders/workflowTypes.js";
-import { CUSTOMER_REMOVAL_MAX_PER_MINUTE, EARLIER_SUBMISSION_MESSAGE } from "./customerRemoval.js";
+import { CUSTOMER_REMOVAL_MAX_PER_MINUTE, customerRemovalUsage, EARLIER_SUBMISSION_MESSAGE } from "./customerRemoval.js";
 import { createFilesModule, type FilesModule } from "./index.js";
 import { filesRouter } from "./router.js";
 import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles } from "./schema.js";
@@ -181,7 +181,10 @@ describe("files.customerRemove", () => {
     const order = await newOrder();
     const own = await addFile(order, owner);
     expect(await reason(remove(staff, order, own.publicId))).toBe("FILE_NOT_FOUND");
-    expect(await reason(remove(viewer, order, own.publicId))).toBe("GRANT_READ_ONLY");
+    // A viewer: someone else's file is not removable; an own earlier upload meets the read-only grant.
+    expect(await reason(remove(viewer, order, own.publicId))).toBe("FILE_NOT_REMOVABLE");
+    const viewerUpload = await addFile(order, viewer);
+    expect(await reason(remove(viewer, order, viewerUpload.publicId))).toBe("GRANT_READ_ONLY");
     // The order owner cannot remove a contributor's upload; the contributor can.
     const theirs = await addFile(order, contributor);
     expect(await reason(remove(owner, order, theirs.publicId))).toBe("FILE_NOT_REMOVABLE");
@@ -382,4 +385,68 @@ describe("files.customerRemove", () => {
       services.storageConnections = saved;
     }
   });
+
+  it("L1: a deleted or staff-only id in the customer's own order answers not-found whatever the phase state", async () => {
+    const order = await newOrder();
+    const laterStaffOnly = await addFile(order, staff, { visibility: "staff_only", stageKey: "phase_3_review", statusKey: "awaiting_customer" });
+    const laterDeleted = await addFile(order, owner, { stageKey: "phase_3_review", statusKey: "awaiting_customer", deletedAt: h.clock.now() });
+    const laterPurged = await addFile(order, owner, { stageKey: "phase_3_review", statusKey: "awaiting_customer", deletedAt: h.clock.now(), purgedAt: h.clock.now() });
+    for (const row of [laterStaffOnly, laterDeleted, laterPurged]) expect(await reason(remove(owner, order, row.publicId))).toBe("FILE_NOT_FOUND");
+    await db.db.insert(orderPhaseLocks).values({ orderId: order.id, workflowVersionId: v3VersionId, phaseKey: PHASE, state: "locked", lockedAt: h.clock.now(), lockedFromStatus: "intake_open" });
+    const lockedStaffOnly = await addFile(order, staff, { visibility: "staff_only" });
+    const lockedDeleted = await addFile(order, owner, { deletedAt: h.clock.now() });
+    for (const row of [lockedStaffOnly, lockedDeleted]) expect(await reason(remove(owner, order, row.publicId))).toBe("FILE_NOT_FOUND");
+    // A visible file of another uploader in a later phase: not removable (the customer can see it), no phase detail.
+    const laterTheirs = await addFile(order, contributor, { stageKey: "phase_3_review", statusKey: "awaiting_customer" });
+    expect(await reason(remove(owner, order, laterTheirs.publicId))).toBe("FILE_NOT_REMOVABLE");
+    // Outsiders learn nothing either way.
+    expect(await reason(remove(outsider, order, laterTheirs.publicId))).toBe("FILE_NOT_FOUND");
+    // Derived workflow, staff-only id: not-found rather than STAGE_ACTION_OFF.
+    const legacy = await newOrder({ versionId: derivedVersionId, statusKey: "submitted" });
+    const legacyHidden = await addFile(legacy, staff, { stageKey: "submitted", statusKey: "submitted", slotKey: null, visibility: "staff_only" });
+    expect(await reason(remove(owner, legacy, legacyHidden.publicId))).toBe("FILE_NOT_FOUND");
+  });
+
+  it("L2: parallel removals by one user with new keys all succeed; one key on two files wins once", async () => {
+    const order = await newOrder();
+    const other = await newOrder();
+    h.clock.advance(120_000);
+    const rows = [...await Promise.all([0, 1, 2, 3].map(() => addFile(order, owner))), ...await Promise.all([0, 1].map(() => addFile(other, owner)))];
+    const outcomes = await Promise.all(rows.map((row) => reason(remove(owner, row.orderId === order.id ? order : other, row.publicId))));
+    expect(outcomes).toEqual(rows.map(() => "OK"));
+    const [x, y] = await Promise.all([addFile(order, owner), addFile(order, owner)]);
+    const shared = key();
+    const pair = await Promise.all([reason(remove(owner, order, x!.publicId, shared)), reason(remove(owner, order, y!.publicId, shared))]);
+    expect(pair.sort()).toEqual(["FILE_NOT_FOUND", "OK"]);
+    const crossOrder = await Promise.all([addFile(order, owner), addFile(other, owner)]);
+    const crossKey = key();
+    const cross = await Promise.all([reason(remove(owner, order, crossOrder[0]!.publicId, crossKey)), reason(remove(owner, other, crossOrder[1]!.publicId, crossKey))]);
+    expect(cross.sort()).toEqual(["FILE_NOT_FOUND", "OK"]);
+  });
+
+  it("L3: a file restored by staff and removed again counts once, with its latest bytes", async () => {
+    const order = await newOrder();
+    h.clock.advance(120_000);
+    const file = await addFile(order, owner);
+    await remove(owner, order, file.publicId);
+    await db.db.update(orderFiles).set({ deletedAt: null, purgeAfter: null }).where(eq(orderFiles.id, file.id));
+    expect(await db.db.transaction((tx) => customerRemovalUsage(order.id, tx))).toEqual({ files: 0, bytes: 0 });
+    await remove(owner, order, file.publicId);
+    expect(await db.db.select().from(orderFileCustomerRemovals).where(eq(orderFileCustomerRemovals.fileId, file.id))).toHaveLength(2);
+    expect(await db.db.transaction((tx) => customerRemovalUsage(order.id, tx))).toEqual({ files: 1, bytes: 1024 });
+  });
+
+  it("L4: the retention purge of a removed file deletes its removal record (actor, key)", async () => {
+    const order = await newOrder();
+    h.clock.advance(120_000);
+    const file = await addFile(order, owner);
+    await remove(owner, order, file.publicId);
+    expect(await db.db.select().from(orderFileCustomerRemovals).where(eq(orderFileCustomerRemovals.fileId, file.id))).toHaveLength(1);
+    await db.db.update(orderFiles).set({ purgeAfter: new Date(h.clock.now().getTime() - 1000) }).where(eq(orderFiles.id, file.id));
+    await h.jobs.enqueue("files.retention", {});
+    await h.jobs.runAll("files.retention");
+    expect((await db.db.select().from(orderFiles).where(eq(orderFiles.id, file.id)))[0]!.purgedAt).not.toBeNull();
+    expect(await db.db.select().from(orderFileCustomerRemovals).where(eq(orderFileCustomerRemovals.fileId, file.id))).toHaveLength(0);
+  });
 });
+
