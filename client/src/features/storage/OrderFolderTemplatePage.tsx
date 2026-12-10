@@ -57,6 +57,7 @@ import {
   useToast,
   type Column,
 } from "@/ui";
+import { CustomerIdFolderSwitchCard } from "./CustomerIdFolderSwitchCard";
 import { OrderFolderOutlineDialog } from "./OrderFolderOutlineDialog";
 import {
   useOrderFolderTemplateMutations,
@@ -1995,6 +1996,9 @@ export function OrderFolderTemplatePage() {
           </div>
         )}
       </Card>
+
+      {/* Section 5: Customer-ID order folders for existing orders (Increment 18 R21 + R31) */}
+      <CustomerIdFolderSwitchCard />
 
       {/* Dialog: Add several at once */}
       <OrderFolderOutlineDialog
