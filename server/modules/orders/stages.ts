@@ -100,7 +100,21 @@ export interface StageWorkspace {
   progress: { percent: number; canceled: boolean; currentIndex: number; total: number; currentLabel: string | null };
   currentStageKey: string | null;
   orderLocked: boolean;
+  /**
+   * Increment 18 (R8): the phase after the current one, so the customer button can read "Continue to the next phase"
+   * (`opensImmediately`) or "Open phase N"; null when the current phase is the last one (the only case for
+   * "Finish order"), or when there is no current phase (finished or canceled order). `number` is 1-based.
+   * `opensImmediately` = finishing the current phase moves the order straight into the next phase through an allowed
+   * customer transition, with no staff review or status change in between (the same rule Next / Submit apply).
+   */
+  next: StageWorkspaceNext | null;
   stages: StageWorkspaceStage[];
+}
+
+export interface StageWorkspaceNext {
+  number: number;
+  label: string;
+  opensImmediately: boolean;
 }
 
 const actorOf = (principal: SessionPrincipal) => ({ userId: principal.userId, role: principal.role });
@@ -251,6 +265,14 @@ export function createStagesService(deps: StagesDeps) {
     return model.stages[index + 1]?.statusKeys ?? [];
   }
 
+  /** R8: finishing stage `index` (Next, or Submit without a team review) moves the order straight into the next phase. */
+  function nextOpensImmediately(bound: BoundWorkflow, statusKey: string, model: StageModel, index: number): boolean {
+    const stage = model.stages[index];
+    if (!stage || !model.stages[index + 1]) return false;
+    if (stage.progression === "submit_lock" && stage.adminTasks.includes("review_submission")) return false;
+    return pickTransition(bound, statusKey, "customer", nextStageTargets(model, index)) !== null;
+  }
+
   async function record(tx: Tx, principal: SessionPrincipal | null, eventName: string, orderPublicId: string, attributes: Record<string, string | number | boolean>, category: "business" | "admin" = "business") {
     await deps.audit.record(
       {
@@ -361,6 +383,14 @@ export function createStagesService(deps: StagesDeps) {
       });
     }
     const currentStage = projection.currentIndex >= 0 ? projection.model.stages[projection.currentIndex]! : null;
+    const nextStage = currentStage && !projection.canceled ? projection.model.stages[projection.currentIndex + 1] ?? null : null;
+    const next: StageWorkspaceNext | null = currentStage && nextStage
+      ? {
+          number: projection.currentIndex + 2,
+          label: staff ? nextStage.staffLabel : nextStage.customerLabel,
+          opensImmediately: nextOpensImmediately(bound, view.statusKey, projection.model, projection.currentIndex),
+        }
+      : null;
     return {
       orderId: view.publicId,
       version: view.version,
@@ -375,6 +405,7 @@ export function createStagesService(deps: StagesDeps) {
       },
       currentStageKey: currentStage?.key ?? null,
       orderLocked: orderLockedNow,
+      next,
       stages,
     };
   }
