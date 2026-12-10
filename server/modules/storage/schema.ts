@@ -57,6 +57,14 @@ export const storageManagedOrderRoots = mysqlTable("storage_managed_order_roots"
   id: idColumn(),
   orderPublicId: char("order_public_id", { length: 26 }).notNull(),
   rootEnc: text("root_enc").notNull(),
+  /**
+   * Increment 18 (R20/R31): existing rows default to legacy_name ("Name-ID" customer segment, frozen); new rows
+   * write customer_id explicitly. The layout is also inside rootEnc and a mismatch is refused.
+   */
+  layout: mysqlEnum("layout", ["legacy_name", "customer_id"]).notNull().default("legacy_name"),
+  /** The legacy root before the administrator switch (same encryption and AAD scheme as rootEnc); never exported. */
+  previousRootEnc: text("previous_root_enc"),
+  layoutSwitchedAt: utcDateTime("layout_switched_at"),
   createdAt: createdAtColumn(),
 }, (t) => [uniqueIndex("storage_managed_order_roots_order_uq").on(t.orderPublicId)]);
 

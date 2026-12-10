@@ -1,7 +1,7 @@
 import { and, asc, count, eq, gt, inArray, isNotNull, or } from "drizzle-orm";
 import type { z } from "zod";
 import { isResolvedOrderFileFolder, resolveOrderFileFolder } from "../../../shared/orderFileFolder.js";
-import { ORDER_FOLDER_PLAN_MAX, orderFolderBaseOf, resolveOrderFolderPlan, routeAOrderAnchorOk, type OrderFolderPlan } from "../../../shared/orderFolderPlan.js";
+import { managedPhaseKeysOf, ORDER_FOLDER_PLAN_MAX, orderFolderBaseOf, resolveOrderFolderPlan, routeAOrderAnchorOk, type OrderFolderPlan } from "../../../shared/orderFolderPlan.js";
 import { flattenOrderFolderTemplate, orderFolderNameKey } from "../../../shared/orderFolderTemplate.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
@@ -23,7 +23,7 @@ import {
   isStorageConnectionAuthenticated,
   registerFileCopies,
 } from "./fileCopies.js";
-import { createManagedFileSync, isManagedFileSyncTargetEnabled, managedOrderRootNames } from "./managedFileSync.js";
+import { createManagedFileSync, isManagedFileSyncTargetEnabled } from "./managedFileSync.js";
 import { createOrderCopies } from "./orderCopies.js";
 import { resolveOrderStorageCustomerRef } from "./orderCustomerRef.js";
 import { createOrderFolderTemplate, currentOrderFolderTemplate, isMicrosoft, orderFilesAssignmentJoin, receiptDriveConflict } from "./orderFolderTemplate.js";
@@ -229,12 +229,19 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       { tx, logger: deps.logger },
     );
     if (!customerRef) return [];
-    const rootInput = { orderPublicId, orderReference: order.reference, customerName: owner.name,
-      customerPublicId: owner.publicId, ownerUserId: owner.id };
+    const rootInput = { orderPublicId, orderReference: order.reference, customerReference: customerRef, ownerUserId: owner.id };
+    // Increment 18 (R17/R18): one layout for plan, copies and retries. Frozen roots keep their layout; a missing
+    // root uses the customer ID layout. Null (R26: the customer ID is not a usable folder name) ⇒ no folders.
     const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0) : null;
-    const root = frozen ?? managedOrderRootNames(rootInput);
+    const hasRow = frozen !== null;
+    const live = frozen ?? await fileSync.liveRoot(rootInput, tx);
+    if (!live) return [];
+    const root = live;
     const values = { customer_ref: customerRef, order_ref: order.reference,
-      order_name: order.name, customer_folder: root.customer, order_number: root.order };
+      order_name: order.name, customer_folder: root.customer, order_number: root.order, managed_root: root.segments };
+    // R19: route A creates no phase folders for phases whose files go to route B.
+    const phaseFilesIds = new Set(routeB.map((row) => row.publicId));
+    const managedPhaseKeys = managedPhaseKeysOf(source, (id) => phaseFilesIds.has(id));
     let extraRoot: string[] | null = null;
     if (extra.length && routeAOrderAnchorOk(source, values)) {
       try {
@@ -281,14 +288,14 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       for (const connection of routeB) {
         const managed = plan.managed.find((entry) => entry.connectionPublicId === connection.publicId);
         if (managed) add(connection, "phase_files", withTemplate ? "ok" : "not_applicable",
-          frozen ? managed.paths.map((path) => [root.customer, root.order, ...path]) : [],
-          managed.skippedInvalid + (frozen ? 0 : managed.paths.length));
+          hasRow ? managed.paths.map((path) => [...root.segments, ...path]) : [],
+          managed.skippedInvalid + (hasRow ? 0 : managed.paths.length));
       }
       return destinations;
     }
     // Keep legacy folders and their priority in the existing budget. Add new template paths afterward in tree order.
-    const legacy = collect(resolveOrderFolderPlan(source, values), false);
-    const destinations = templatePaths.length ? collect(resolveOrderFolderPlan(source, values, templatePaths), true) : legacy;
+    const legacy = collect(resolveOrderFolderPlan(source, values, undefined, { managedPhaseKeys }), false);
+    const destinations = templatePaths.length ? collect(resolveOrderFolderPlan(source, values, templatePaths, { managedPhaseKeys }), true) : legacy;
     return [...destinations.values()].sort((a, b) => a.connection.publicId.localeCompare(b.connection.publicId)).map((item) => {
       // Graph creates every missing ancestor. Bound the total number of unique possible creates below
       // the provider's configured root, not merely the number of leaf paths in either route.
@@ -667,7 +674,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
   const copies = registerFileCopies(
     deps,
     service,
-    (file, tx) => fileSync.getRoot(file, tx, false),
+    (file, tx, frozen) => frozen ? fileSync.getRoot(file, tx, false) : fileSync.liveRoot(file, tx),
     (file, tx) => fileSync.isPhaseManaged(file.filePublicId, file.orderPublicId, tx),
   );
   const egress = () => deps.services.integrations.egress;

@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
-import { folderKindOf, phaseOf, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath } from "../../../shared/orderFolderPlan.js";
+import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isResolvedOrderFileFolder, safeOrderFileFolderValue } from "../../../shared/orderFileFolder.js";
+import { folderKindOf, orderStorageLayout, phaseOf, resolveRouteAFileCopyPath, resolveRouteBFileCopyPath, type OrderStorageLayoutKind, type OrderStorageRoot } from "../../../shared/orderFolderPlan.js";
 import type { ManagedFileSyncRole, StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
@@ -54,7 +54,7 @@ const jobBody = z.strictObject({
   uploadOrigin: z.literal(true).optional(),
 });
 type Target = z.infer<typeof target>;
-const rootAad = (id: string) => `storage_managed_order_roots.root_enc:${id}`;
+type RootInput = { orderPublicId: string; orderReference: string; customerReference: string | null; ownerUserId: number };
 const targetAad = (id: string) => `storage_managed_file_copies.target_enc:${id}`;
 const previewAad = (userId: number, sessionId: string) => `storage_managed_file_copies.resync_preview:${userId}:${sessionId}`;
 const previewProof = z.strictObject({ expiresAt: z.number().int(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/u) });
@@ -118,10 +118,23 @@ export function canStartFreshManagedCopy(input: {
   return !POTENTIALLY_WRITTEN_MANAGED_CODES.has(input.reasonCode ?? "");
 }
 
-export function managedOrderRootNames(input: { orderReference: string; customerName: string; customerPublicId: string }) {
-  return { customer: `${safeOrderFileFolderValue(input.customerName, 42)}-${input.customerPublicId}`,
-    order: safeOrderFileFolderValue(input.orderReference, 75) };
+/** Increment 18 (R17/R20): a frozen managed root. Legacy rows (no layout in the JSON) are legacy_name, segments [customer, order]. */
+export type FrozenOrderRoot = OrderStorageRoot & { ownerUserId: number };
+const frozenRootJson = z.union([
+  z.strictObject({ layout: z.enum(["legacy_name", "customer_id"]), customer: copySegment, order: copySegment,
+    segments: z.array(copySegment).min(1).max(6), ownerUserId: z.number().int().positive() }),
+  z.strictObject({ customer: copySegment, order: copySegment, ownerUserId: z.number().int().positive() }),
+]);
+/** Decodes a stored root; null when the layout inside the encrypted value does not match the column (R31). */
+export function decodeFrozenRoot(json: unknown, columnLayout: OrderStorageLayoutKind): FrozenOrderRoot | null {
+  const parsed = frozenRootJson.parse(json);
+  const root: FrozenOrderRoot = "layout" in parsed ? { ...parsed, segments: [...parsed.segments] }
+    : { layout: "legacy_name", customer: parsed.customer, order: parsed.order, segments: [parsed.customer, parsed.order], ownerUserId: parsed.ownerUserId };
+  return root.layout === columnLayout ? root : null;
 }
+export const managedRootAad = (orderPublicId: string) => `storage_managed_order_roots.root_enc:${orderPublicId}`;
+/** R31: the earlier root uses the same scheme, with its own column name in the AAD. */
+export const previousRootAad = (orderPublicId: string) => `storage_managed_order_roots.previous_root_enc:${orderPublicId}`;
 
 export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connection) => StorageAdapter) {
   const { clock, audit, db, crypto, services, jobs, storage } = deps;
@@ -141,22 +154,35 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
     if (!r || !enabled(r, modeFor(row.role)) || r.destinationVersion !== row.destinationVersion) throw targetInactive();
     return r;
   }
-  async function getRoot(input: { orderPublicId: string; orderReference: string; customerName: string; customerPublicId: string; ownerUserId: number },
-    tx: Tx, create = true) {
-    const { customer, order } = managedOrderRootNames(input);
-    const read = () => tx.select({ rootEnc: roots.rootEnc }).from(roots).where(eq(roots.orderPublicId, input.orderPublicId));
-    let [r] = await read();
-    if (!r && !create) return { customer, order, ownerUserId: input.ownerUserId };
+  /**
+   * Increment 18 (R17/R18/R20/R31): THE frozen managed root of an order. A missing row is built from
+   * orderStorageLayout (customer ID layout, never names) and frozen when `create`; existing rows keep their
+   * frozen layout. Null (no path, the copy is refused) when the customer ID is missing, erased or unusable as a
+   * folder name (R26), when the owner binding differs, or when the encrypted layout does not match the column.
+   * `lock` re-reads the row FOR UPDATE (copy and provisioning jobs at copy time).
+   */
+  async function liveRoot(input: RootInput, tx: Tx): Promise<FrozenOrderRoot | null> {
+    if (!input.customerReference) return null;
+    const source = await services.orders.getOrderFolderPlanSource?.({ orderPublicId: input.orderPublicId }, tx).catch(() => null) ?? null;
+    const layout = orderStorageLayout(source ?? { template: DEFAULT_ORDER_FILE_FOLDER_TEMPLATE },
+      { customerRef: input.customerReference, orderReference: input.orderReference });
+    return layout ? { ...layout, ownerUserId: input.ownerUserId } : null;
+  }
+  async function getRoot(input: RootInput, tx: Tx, create = true, lock = false): Promise<FrozenOrderRoot | null> {
+    const read = () => tx.select({ rootEnc: roots.rootEnc, layout: roots.layout }).from(roots).where(eq(roots.orderPublicId, input.orderPublicId));
+    let [r] = await (lock ? read().for("update") : read());
+    if (!r && !create) return liveRoot(input, tx);
     if (!r) {
-      await tx.insert(roots).values({ orderPublicId: input.orderPublicId, createdAt: clock.now(),
-        rootEnc: crypto.encrypt(JSON.stringify({ customer, order, ownerUserId: input.ownerUserId }), rootAad(input.orderPublicId)),
+      const live = await liveRoot(input, tx);
+      if (!live) return null;
+      await tx.insert(roots).values({ orderPublicId: input.orderPublicId, createdAt: clock.now(), layout: "customer_id",
+        rootEnc: crypto.encrypt(JSON.stringify(live), managedRootAad(input.orderPublicId)),
       }).onDuplicateKeyUpdate({ set: { id: sql`${roots.id}` } });
       [r] = await read().for("update");
     }
     if (!r) throw new Error("STORAGE_ORDER_ROOT_UNAVAILABLE");
-    const frozen = z.strictObject({ customer: copySegment, order: copySegment, ownerUserId: z.number().int().positive() })
-      .parse(JSON.parse(crypto.decrypt(r.rootEnc, rootAad(input.orderPublicId))));
-    return frozen.ownerUserId === input.ownerUserId ? frozen : null;
+    const frozen = decodeFrozenRoot(JSON.parse(crypto.decrypt(r.rootEnc, managedRootAad(input.orderPublicId))), r.layout);
+    return frozen && frozen.ownerUserId === input.ownerUserId ? frozen : null;
   }
   async function queue(
     row: Row, tx: Tx, correlationId?: string, inspect = false, tryNo = 1, delaySeconds = 0, uploadOrigin = false,
@@ -470,7 +496,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       mm: String(file.createdAt.getUTCMonth() + 1).padStart(2, "0"),
       customer_folder: frozen.customer, order_number: frozen.order,
     });
-    const path = resolvedPath ?? [frozen.customer, frozen.order];
+    const path = resolvedPath ?? frozen.segments;
     const invalidPath = resolvedPath ? undefined : (true as const); // Display a blocked transfer; never send to this fallback path.
     const ext = /^[a-z0-9]{1,12}$/u.test(file.extension) ? file.extension : "bin";
     const stem = safeOrderFileFolderValue(file.displayName.replace(/\.[^.]*$/u, ""), 75);
@@ -633,6 +659,7 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
 
   return {
     getRoot,
+    liveRoot,
     readCopyTargetMeta(row: Row): CopyTargetMeta {
       return readManagedTargetMeta(row);
     },
@@ -1088,25 +1115,17 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
         const managedOwnsPhase = !!stagePlan && PHASE_ROLES.some((role) => validTarget(stagePlan.fileSync[role]) !== null);
         if (!stagePlan || !managedOwnsPhase) {
           let routeATargetPathValid = false;
-          if (attrs && attrs.customerName && attrs.customerPublicId && attrs.orderReference) {
+          if (attrs && attrs.customerReference && attrs.orderReference) {
             const kind = folderKindOf(file.contentType);
             const routing = await services.orders.getOrderFileFolderRouting?.({
               orderPublicId, statusKey: file.statusKey ?? "", slotKey: file.slotKey, stageKey: file.stageKey, kind,
             }, tx).catch(() => null) ?? null;
-            const frozenRoot = routing?.source.format === 3 && attrs.ownerUserId
-              ? await getRoot({
-                  orderPublicId,
-                  orderReference: attrs.orderReference,
-                  customerName: attrs.customerName,
-                  customerPublicId: attrs.customerPublicId,
-                  ownerUserId: attrs.ownerUserId,
-                }, tx, false).catch(() => null)
-              : null;
-            const root = frozenRoot ?? managedOrderRootNames({
-              orderReference: attrs.orderReference,
-              customerName: attrs.customerName,
-              customerPublicId: attrs.customerPublicId,
-            });
+            const rootInput = { orderPublicId, orderReference: attrs.orderReference, customerReference: attrs.customerReference,
+              ownerUserId: attrs.ownerUserId ?? 0 };
+            // Increment 18 (R17): the frozen root (format 3) or the live customer ID layout; never names. Null ⇒ no path (R26).
+            const root = routing?.source.format === 3 && attrs.ownerUserId
+              ? await getRoot(rootInput, tx, false).catch(() => null)
+              : await liveRoot(rootInput, tx);
             const resolvedPath = resolveRouteAFileCopyPath(routing?.source ?? null, {
               stageKey: file.stageKey,
               statusKey: file.statusKey,
@@ -1114,19 +1133,19 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
               workflowTemplate: routing?.workflowTemplate,
               kind,
             }, {
-              customer_ref: attrs.customerReference ?? attrs.customerPublicId,
+              customer_ref: attrs.customerReference,
               order_ref: attrs.orderReference,
               order_name: attrs.orderName ?? attrs.orderReference,
               slot: file.slotKey ?? "unslotted",
               yyyy: String(attrs.createdAt.getUTCFullYear()).padStart(4, "0"),
               mm: String(attrs.createdAt.getUTCMonth() + 1).padStart(2, "0"),
-              customer_folder: root.customer,
-              order_number: root.order,
+              customer_folder: root?.customer ?? "",
+              order_number: root?.order ?? "",
             });
             const ext = /^[a-z0-9]{1,12}$/u.test(attrs.extension) ? attrs.extension : "bin";
             const basename = safeOrderFileFolderValue(attrs.displayName.replace(/\.[^.]*$/u, ""), 108);
             const name = `${basename} - ${file.filePublicId}.${ext}`;
-            routeATargetPathValid = !!resolvedPath && isResolvedOrderFileFolder(resolvedPath) && isResolvedOrderFileFolder([name]);
+            routeATargetPathValid = !!root && !!resolvedPath && isResolvedOrderFileFolder(resolvedPath) && isResolvedOrderFileFolder([name]);
           }
           result.set(file.filePublicId, {
             phaseLabel: phaseLabel ?? null,
@@ -1152,18 +1171,17 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
             })
           : ([] as const);
         let targetPathValid = false;
-        if (attrs && attrs.ownerUserId && attrs.customerName && attrs.customerPublicId && attrs.orderReference) {
+        if (attrs && attrs.ownerUserId && attrs.customerReference && attrs.orderReference) {
           const frozen = await getRoot({
             orderPublicId,
             orderReference: attrs.orderReference,
-            customerName: attrs.customerName,
-            customerPublicId: attrs.customerPublicId,
+            customerReference: attrs.customerReference,
             ownerUserId: attrs.ownerUserId,
           }, tx, false).catch(() => null);
           if (frozen) {
             const kind = folderKindOf(file.contentType);
             const resolvedPath = resolveRouteBFileCopyPath(frozen, stagePlan, kind, {
-              customer_ref: attrs.customerReference ?? attrs.customerPublicId,
+              customer_ref: attrs.customerReference,
               order_ref: attrs.orderReference,
               order_name: attrs.orderName ?? attrs.orderReference,
               slot: file.slotKey ?? "unslotted",
@@ -1236,11 +1254,12 @@ export function createManagedFileSync(deps: ModuleDeps, adapterFor: (row: Connec
       if (!order || order.lockState !== "none") return;
       const owner = await services.identity.getUser(order.ownerUserId, { tx, forUpdate: true });
       if (owner?.status !== "active") return;
-      const frozen = await getRoot({ orderPublicId: order.publicId, orderReference: order.reference,
-        customerName: owner.name, customerPublicId: owner.publicId, ownerUserId: owner.id }, tx);
+      const customerReference = await resolveOrderStorageCustomerRef(services.identity, owner,
+        { orderPublicId: order.publicId, refHistoryId: order.ownerRefHistoryId, createdAt: order.createdAt }, { tx, logger: deps.logger });
+      const frozen = await getRoot({ orderPublicId: order.publicId, orderReference: order.reference, customerReference, ownerUserId: owner.id }, tx);
       if (!frozen) return;
       await stage({ orderPublicId: input.orderPublicId, sourcePublicId: input.receiptPublicId, role: "receipt", destination,
-        target: { path: [frozen.customer, frozen.order, "Receipts"], name: `Receipt-${input.receiptPublicId}.pdf`, ownerUserId: owner.id, visibility: null } }, tx);
+        target: { path: [...frozen.segments, "Receipts"], name: `Receipt-${input.receiptPublicId}.pdf`, ownerUserId: owner.id, visibility: null } }, tx);
     },
     async validateStageFileSyncTargets(stages: readonly Pick<StageFileSyncPlan, "fileSync">[], tx: Tx) {
       const ids = [...new Set(stages.flatMap(({ fileSync }) => Object.values(fileSync).filter((value): value is string => !!value)))];
