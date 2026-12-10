@@ -403,6 +403,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256",
   // Increment 17: per-user MFA verification method & factor transitions (fixed enums and counts only; never codes).
   "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
+  // Increment 18: customer file removal (fixed enums & phase key only; never file names, paths or addresses).
+  "removed_by", "external_copy_retained", "stage_key",
 ]);
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {
