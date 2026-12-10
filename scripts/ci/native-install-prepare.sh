@@ -28,7 +28,30 @@ for tool in mysql mysqld nginx apache2 certbot; do
     if command -v "$tool" >/dev/null; then echo "still present after the clean-up: $tool" >&2; exit 1; fi
 done
 [[ ! -x /usr/bin/ffmpeg ]] || { echo 'packaged ffmpeg is still present after the clean-up' >&2; exit 1; }
-if ss -Hltn | awk '{print $4}' | grep -Eq ':(80|443|3306|5000)$'; then
+# A listener on a port the portal needs fails the job. One case gets its own message and exit code (75): some
+# GitHub-hosted runners run their own "outbound-proxy" on a loopback address other than 127.0.0.1 (seen on
+# 127.0.0.2:443). That runner can't be used for this job; a re-run gets another runner. deploy/auto-install.sh
+# keeps refusing such a host, so nothing is tolerated here: the job still fails, only the message differs.
+mapfile -t busy < <(ss -Hltnp | awk '$4 ~ /:(80|443|3306|5000)$/')
+if ((${#busy[@]})); then
+    runner_owned=true
+    for line in "${busy[@]}"; do
+        read -r _ _ _ local_address _ process <<<"$line"
+        address=${local_address%:*}
+        if [[ $address =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ && $address != 127.0.0.1 &&
+            ${process:-} =~ ^users:\(\(\"outbound-proxy\",pid=[0-9]+,fd=[0-9]+\)\)$ ]]; then
+            continue
+        fi
+        runner_owned=false
+    done
+    if $runner_owned; then
+        for line in "${busy[@]}"; do
+            read -r _ _ _ local_address _ <<<"$line"
+            echo "runner not usable: a runner-owned process (outbound-proxy) listens on $local_address; re-run this job" >&2
+        done
+        ss -Hltnp >&2
+        exit 75
+    fi
     echo 'a port the portal needs is still in use:' >&2
     ss -Hltnp >&2
     exit 1
