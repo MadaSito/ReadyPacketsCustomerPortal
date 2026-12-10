@@ -52,6 +52,8 @@ const phasePaths = [["Intake Packets", "intake", "Paper"], ["Intake Packets", "i
 // Increment 18 (R19): route A (and the extra libraries, which mirror it) creates no folders for the intake phase,
 // whose files go to the phase library (route B).
 const routeAPaths = [["Review Packets", "Paper"], ["Review Packets", "Sound"]];
+// Lead ruling on R19: folder-only libraries ("Where folders are created") keep the complete skeleton, managed phase included.
+const extraPaths = [...phasePaths, ...routeAPaths];
 const archiveName = "Zephyr Archive 314";
 const retiredName = "Cedar Annex 271";
 const notesName = "Birch Index 161";
@@ -536,17 +538,22 @@ async function coreJourney() {
   const added = [[archiveName], [archiveName, notesName], [retiredName]];
   assertHas(defaultDrive, routeARoot(live), [...routeAPaths, ...added]);
   assertHas(phaseDrive, routeBRoot(live), [...phasePaths, ...added]);
-  assertHas(extraDrive, routeARoot(live), [...routeAPaths, ...added]);
-  // One tree, shared anchor: the phase library holds only the intake phase folders, never route A's review folders.
+  assertHas(extraDrive, routeARoot(live), [...extraPaths, ...added]);
+  // One tree, shared anchor: route A (receives files) has no managed-phase folders; route B has them exactly once;
+  // the phase library never gets route A's review folders.
+  expect(graph.findByPath(defaultDrive, [...routeARoot(live), phasePaths[0]![0]!])).toBeNull();
+  const anchorOnB = physical(phaseDrive, routeBRoot(live));
+  const managedOnB = [...phaseDrive.items.values()].filter((item) => item.folder && item.name === phasePaths[0]![0]! &&
+    graph.findByPath(phaseDrive, [...routeBRoot(live), item.name])?.id === item.id);
+  expect(managedOnB.map((item) => item.parentId)).toEqual([anchorOnB.id]);
   expect(graph.findByPath(phaseDrive, [...routeBRoot(live), routeAPaths[0]![0]!])).toBeNull();
-  expect(graph.findByPath(extraDrive, [...routeARoot(live), phasePaths[0]![0]!])).toBeNull();
   expect(graph.findByPath(phaseDrive, [`${customerName}-${customerId}`])).toBeNull();
   const rows = Browser.ok(await getFolders(live)).items;
   expect(rows).toHaveLength(3);
   for (const [connection, route, base, expectedPaths] of [
     [defaultConnection, "order_files", routeARoot(live), routeAPaths],
     [phaseConnection, "phase_files", routeBRoot(live), phasePaths],
-    [extraConnection, "order_folders", routeARoot(live), routeAPaths],
+    [extraConnection, "order_folders", routeARoot(live), extraPaths],
   ] as const) {
     const view = rows.find((entry) => entry.connectionPublicId === connection.publicId);
     expect(view).toMatchObject({ route, state: "created", templateBase: "ok" });
