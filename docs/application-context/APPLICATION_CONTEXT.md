@@ -513,6 +513,17 @@ The owner requested this on 2026-12-04 (message 44): SharePoint should create th
 - **D7 Out of scope.** Per-workflow templates, tokens in names, moving files into template folders, deleting or renaming in Microsoft 365, Dropbox and Google Drive, and restoring an earlier template from the page.
 - **Tests** use `graphDriveFake`, including a provider error that echoes a folder name. Not verified against a real Microsoft 365 tenant.
 
+## Increment 18: order flow, customer file removal, decision message, customer-ID folders
+
+<!-- delivery_builder; facts from the merged code (1632e97), see STATUS.md (increment 18). -->
+
+Owner's message 56 ([contract](../engineering/INCREMENT_18_CONTRACT.md)). Migration `0016_increment_18` (additive). Merged as PR #54 (`1632e97`).
+
+- **Phase steps** (client): Questions → Upload documents → Record or upload audio → one last step, "Review and accept" or "Review and submit"; button wording from `stages.workspace.next` (`{ number, label, opensImmediately } | null`): "Continue to the next phase", "Submit phase N", "Finish order" only on the last phase. `REQUIREMENTS_UNMET` shows the missing items.
+- **Customer removal** (`files.customerRemove`, `server/modules/files/customerRemoval.ts`): format 3 only; uploader only; current open phase; not files from an earlier submission or review; one transaction in the upload lock order; uniform `FILE_NOT_FOUND`; 20 per user per minute; 50 files or 2 GiB per order not yet purged; soft delete; cloud copies kept; records in `order_file_customer_removals`, deleted with file retention purge, order purge and customer erasure; audit `file.removed` with `removed_by: customer`.
+- **Decision message:** optional plain-text `decisionMessage` per phase (≤ 1,000 characters, `shared/workflowStages.ts`); never in mail, notifications, audit or SIEM; workflow transfer format 5.
+- **Customer-ID folders** (`orderStorageLayout` in `shared/orderFolderPlan.ts`): one tree `customers/<customer ID>/orders/<order reference>`; `storage_managed_order_roots.layout` (`legacy_name` | `customer_id`); reserved customer IDs refused (R26); admin switch `storage.fileSync.switchRootLayout` and paged `earlierRoots` behind fresh step-up; nothing in Microsoft 365 moved, renamed or deleted; no rolling upgrade with increment 17 processes.
+
 ## Deployment profiles
 
 | Profile | Purpose | Session transport | Routing |

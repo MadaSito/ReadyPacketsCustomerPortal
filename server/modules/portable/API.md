@@ -131,3 +131,11 @@ Contract 3.0 gains one OPTIONAL field, `mfaMethod`, on `customers`. Older packag
 
 - **Export.** Live and trashed customer records carry only the per-user effective MFA method preference (`authenticator`, `email`, or `both`). External accounts export their effective method (`authenticator`). Tombstones omit `mfaMethod`. Codes, issuance rows, counters, session/step-up proof and `mfa_email_capable_since` are never exported and are refused at any depth by the archive exclusion scanner.
 - **Import.** `mfaMethod` is honoured only for a customer row that the import creates (non-tombstone), passing it through Identity's typed create port (which stamps `mfa_email_capable_since` in the same transaction when storing `email` or `both`). Existing, linked, tombstoned, staff and administrator rows are never modified. Unknown, null or missing values resolve to `authenticator`.
+
+## Increment 18 coverage
+
+Migration 0016 adds no record type and does not change contract 3.0. Older packages import unchanged.
+
+- **`order_file_customer_removals` is not exported.** Export collectors read only the tables they name (an allow-list), and none reads this table. A file the customer removed is soft-deleted, so it is not an active current version and is not exported either (`file-history`).
+- **`storage_managed_order_roots`** stays under the `installation-configuration` exclusion, including the new `layout`, `previous_root_enc` and `layout_switched_at` columns. Earlier folder paths are never exported.
+- **`decisionMessage`.** Portable packages carry an order's workflow key, not workflow definitions, so a phase's decision message is not in them; it travels by workflow transfer (format 5).
