@@ -193,6 +193,9 @@ Orders organised into phases guide you through each step; see [Working through y
 - **Download**: each download uses a single-use ticket that expires in 60 seconds, so download links cannot be
   copied and reused.
 - Files staff mark as internal are not shown to you.
+- **Remove** (increment 18): before you submit a phase, you can remove a document or recording you uploaded yourself
+  in that phase. See [Removing a file before you submit](./ORDER_PHASES_HELP.md#removing-a-file-before-you-submit).
+- **Files for each phase**: the current phase's files are listed first.
 
 ## Sharing an order
 
@@ -256,6 +259,18 @@ or files offline.
 - The portal never reloads by itself.
 
 These flows have not yet been checked in real browsers or on physical devices.
+
+## What's new (increment 18): phases and files
+
+- **Sign in.** New to ReadyPackets? **Create an account** is the full-width button below the sign-in card.
+- **Steps of a phase.** Questions, Upload documents, Record or upload audio, then **Review and accept** or **Review and
+  submit** last. The button there says what happens next: **Continue to the next phase**, **Submit phase N**, or
+  **Finish order** on the last phase. See [Working through your order's phases](./ORDER_PHASES_HELP.md).
+- **What is still needed.** If something is missing, the last step lists it under **Still needed before you
+  continue**, with a button to each step.
+- **Remove your own files** before you submit a phase.
+- **Your decision is needed** lists the phase's files, may include a message from our team, and links to **See all
+  files for this order**.
 
 ## What's new (increment 12): the welcome screens
 

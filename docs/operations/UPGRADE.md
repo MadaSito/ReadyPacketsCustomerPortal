@@ -196,6 +196,60 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 18 and migration `0016`
+
+<!-- delivery_builder: migration read from migrations/0016_increment_18.sql (d83907e0) at 438cd069. -->
+
+Increment 18 changes the order flow for customers, lets customers remove their own files before they submit a phase,
+and changes the SharePoint and OneDrive folder names for new orders. It has **one database migration**,
+`0016_increment_18`. After the upgrade, 17 migrations are applied (`0000` to `0016`).
+
+- **What the migration does.** Additive only, no data is changed:
+  - `storage_managed_order_roots` gains `layout` (`legacy_name` or `customer_id`, `NOT NULL DEFAULT 'legacy_name'`, no
+    backfill), `previous_root_enc` (nullable, encrypted; the earlier folder after a switch) and `layout_switched_at`
+    (nullable). Existing rows become `legacy_name` and keep their folder, so files of orders in progress are not split
+    between two folders. New orders get `customer_id`.
+  - New table `order_file_customer_removals` (one row per customer removal), with indexes by order and by file.
+- **No manual step.** Upgrade as for increment 17: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates.
+  `deploy/upgrade.sh` applies the migration as usual. Never run the SQL by hand.
+- **What changes on upgrade.**
+  - Customers see the new step order in every format 3 phase, the **Remove** button on their own files before they
+    submit (format 3 workflows only), and the new button wording. Nothing to configure.
+  - New orders synced to SharePoint or OneDrive get one folder tree, `customers/<customer ID>/orders/<order reference>`.
+  - **No mass re-provisioning.** Existing orders keep their current folder. Nothing is queued for all orders at
+    upgrade; an order's changed folder plan is applied the next time the order changes, and only missing folders are
+    ever created. Nothing in Microsoft 365 is moved, renamed or deleted.
+  - The last step of a phase now lists what is still needed before the customer can continue, and an alert names the
+    missing items when the portal refuses to move on.
+  - Disabled upload boxes keep readable hint text.
+  - The custom decision message appears only for orders on a workflow version published after you set it.
+  - Workflow transfer packages with a decision message are written as format 5; an installation still on
+    increment 17 refuses them. Upgrade the receiving installation first.
+- **Existing orders and the old folder names (optional).** To send later copies of existing orders to the customer-ID
+  folder, an administrator with `storage.manage` uses **Integrations → Order folders → Customer-ID order folders →
+  Use customer-ID folders for existing orders**, with a fresh verification, then **Switch existing orders**. The background worker must be running: the job
+  `storage.switch_root_layout` switches 100 orders per batch, each batch queuing the next, up to 3 attempts per batch.
+  It is finished when the card shows 0 remaining on earlier folders (skipped orders stay counted as remaining), the
+  **Jobs** page shows the chain done, and the audit log shows `storage.file_sync.root_layout_switched` attempted, then
+  completed with the switched and skipped counts. A second run touches only orders still on earlier folders. Read the
+  rollback note below first. Files already copied stay in the old folder. **View earlier folder paths**
+  lists the earlier folders, 50 at a time, so you can tidy them by hand. See
+  [Customer-ID folders](../guides/ADMIN_GUIDE.md#customer-id-folders-increment-18).
+- **Don't run old and new server processes side by side. No rolling upgrade.** Stop every increment 17 process (web
+  and worker) before you start increment 18. Increment 18 stores the order folder of new and switched orders in a new
+  format that an increment 17 process cannot read: on such an order, an increment 17 process fails with a server
+  error when it stages a scanned upload or a receipt for phase file sync. Order files (route A) and orders still on
+  their earlier folder are not affected.
+- **After the upgrade:** run the `OFL` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#order-flow-and-phase-files).
+- **Rollback** (not tested). Don't drop the new columns or table by hand; increment 17 ignores them.
+  - A rollback is safe only **before** increment 18 has created an order folder for phase file sync (a new order with
+    phase file sync, or any switched order). After that, increment 17 fails on those orders as described above, and
+    there is no tool to convert them back. Restore the pre-upgrade database backup (files uploaded since then are lost
+    from the portal) or fix forward.
+  - **Run Use customer-ID folders for existing orders only once you are sure you won't roll back.**
+  - Nothing is deleted in Microsoft 365. Folders created by increment 18 stay; increment 17 would create its own folder
+    plan again on the next order change, including the empty second-tree phase folders.
+
 ## Increment 17 and migration `0015`
 
 <!-- delivery_builder: migration read from migrations/0015_increment_17.sql on feat/increment-17-email-mfa. -->

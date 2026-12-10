@@ -552,6 +552,95 @@ From increment 18, files for new orders land under `customers/<customer ID>/orde
 - **Uncertain uploads.** An upload whose outcome is unknown is inspected and reconciled, never replayed blindly.
 - **Health and alerts.** Health shows the last success, the backlog and blocked items, and problems raise alerts on `/admin/alerts`. The order's **File sync** tab shows each file's role, destination and state.
 
+## Increment 18: order flow, decision message and customer-ID folders
+
+<!-- delivery_builder (increment 18). Checked against the code at 438cd069 (files 083356eb, daba7a3b, 5aa2372f; orders ea82a514, 71eecfd5; client 711e9d48, 407d17e8, 7914dfa0, 6a2f8cac). Folder details are in "Customer-ID folders (increment 18)" above (storage, 321fd4fa). -->
+
+### Customers removing their own files
+
+Before a phase is submitted, a customer can remove a document or recording they uploaded themselves in that phase:
+on the documents step, the audio step, the last step and the order's **Files** tab. The dialog is "Remove this file?"
+with **Remove file** and **Keep file**.
+
+- **Who and when.** Only the user who uploaded the file, and only while that user could still upload to the phase right
+  now: the order's current phase, open or reopened, not submitted or locked; the order not locked, not under legal hold
+  and not in the trash. A version chain is removed whole, and only if every version is that user's own; a converted
+  recording goes with its original.
+- **Not removable by customers.** Files from your team, deliverables, staff-only files, files uploaded by someone else,
+  and files that were part of an earlier submission or review of the phase, also after **changes requested** or a
+  reopen. The customer sees "Files from an earlier submission can only be removed by our team." Your team removes
+  those with **Move to trash** as before.
+- **Workflow formats.** Removal is offered only on orders bound to a format 3 workflow (phases with steps). Orders on
+  format 1 or 2 workflows do not show **Remove**, and the server refuses it there (`STAGE_ACTION_OFF`).
+- **Viewers.** A person the order is shared with as **Viewer** never sees **Remove**. A removal attempt on someone
+  else's file is refused as not removable; on a file they uploaded earlier with more access it is refused as read-only
+  (`GRANT_READ_ONLY`). Staff sessions never get **Remove** in the customer view; they use **Move to trash**.
+- **Not found.** An unknown file, a file of another order or customer, an already removed file and an order in the
+  trash all get the same "not found" answer, so the answer reveals nothing about other customers' files.
+- **Limits.** 20 removals per user per minute (`RATE_LIMITED`), and per order at most **50 files or 2 GiB** removed by
+  customers and not yet purged (`CUSTOMER_REMOVAL_LIMIT`). The customer then sees "You have removed the maximum number
+  of files on this order. Please contact us if you need to remove more." The limit counts each file once (its latest
+  removal) and only while it is still removed and not purged, so a restore followed by a second removal is not counted
+  twice, and purged files no longer count.
+- **What happens to the file.** It is soft-deleted under the normal file retention, so you can restore it within
+  retention: on the order's **Files** tab in the console, tick **Include trash**; it shows **Removed by customer**.
+  Download and playback links for it stop working. A copy already sent to SharePoint or OneDrive is not touched; the
+  order's **SharePoint sync** tab lists it under **Removed by customer** as "Removed by customer after copy", or
+  "Removed by customer; copy may exist" when the portal cannot tell. A copy that was waiting is not sent.
+- **Audit.** `file.removed` with actor role customer and `removed_by: customer`, `external_copy_retained`
+  (`true`, `false` or `unknown`) and the phase key, with counts of versions and derived files removed. No file names
+  or paths.
+
+### Removal records and retention
+
+Each customer removal keeps a record: who removed which file on which order, the request key used to make a retry
+safe, whether a cloud copy was kept, the size and the time (table `order_file_customer_removals`, migration `0016`).
+The records are deleted:
+
+- when the removed file's retention purge runs;
+- when the order is permanently deleted;
+- when the customer is erased, for that customer's records on every order.
+
+A restored file keeps its record until the file itself is purged.
+
+### Message when the customer's decision is needed
+
+In the workflow designer, each phase has **Message when the customer's decision is needed**: plain text only (no HTML
+or markdown), up to 1,000 characters. It replaces the default text inside the **Your decision is needed** notice,
+which also lists the phase's files and links to **See all files for this order** (the order's **Files** tab, current
+phase first).
+
+- **New version needed.** The message applies only to orders bound to a workflow version that contains it. Publish a
+  new workflow version; orders already in progress keep their version and the default text.
+- **Where it is used.** Only on the order page, shown as text. Never in e-mails, notifications, push, the audit log or
+  SIEM; workflow audits record counts only.
+- **Workflow transfer format 5.** A transfer package that contains a decision message is written as format 5; other
+  packages keep their earlier format. Import accepts formats 1 to 5. A package stamped 1 to 4 that contains a decision
+  message is refused (`PACKAGE_INVALID`). An installation that only reads formats 1 to 4 refuses format 5
+  (`PACKAGE_FORMAT_UNSUPPORTED`): upgrade it first. See [WORKFLOW_TRANSFER.md](WORKFLOW_TRANSFER.md).
+
+### Phase steps and button wording
+
+- **Steps.** In a format 3 phase the customer sees **Questions**, **Upload documents**, **Record or upload audio**, then
+  one last step: **Review and accept** when the phase asks for an acknowledgement, otherwise **Review and submit**. The
+  phase instructions and files from your team are at the top.
+- **Button on the last step.** **Continue to the next phase** when the next phase opens straight away; **Submit phase
+  N** with "Phase N+1 opens after our team has reviewed this phase." when a payment confirmation, team review or staff
+  status change comes first; **Finish order** only on the last phase. Entry points read **Open phase N: <phase
+  label>**.
+- **What is still needed.** When a phase can't move on (`REQUIREMENTS_UNMET`), the customer sees what is missing: an
+  alert with the missing uploads, documents and acknowledgements and buttons to their steps, and **Still needed before
+  you continue** on the last step. Earlier versions showed nothing in this case.
+- **Upload boxes.** A disabled upload box, for example on the staff order **Files** tab, keeps its hint text readable
+  (AA contrast).
+- **Format 1 and 2 workflows.** A transition label you wrote yourself is shown as written. Without one, the button reads
+  **Continue to the next phase**, or **Finish order** on the last phase.
+
+### Customer-ID order folders
+
+See [Customer-ID folders (increment 18)](#customer-id-folders-increment-18) for the folder layout, the reserved
+customer-ID refusal and **Use customer-ID folders for existing orders**.
+
 ## Increment 07.1: ordering for customers and the portal switch
 
 These changes are mostly in the web app. Server permissions are unchanged. Background is in the [session log of 2026-11-25](../session-logs/2026-11-25-session-01.md).
@@ -1325,6 +1414,7 @@ The Trash centre cannot place a legal hold. To put an order that is in the trash
 
 **Erased for a customer, in addition:**
 - name, e-mail address and password;
+- the records of files the customer removed themselves, on every order (increment 18; see [Removal records and retention](#removal-records-and-retention));
 - two-step factors, sessions, tokens and SSO links;
 - saved billing information and consent choices;
 - referral links, API keys and notification preferences.
@@ -1362,6 +1452,7 @@ The day settings allow 1 to 3,650 days. Changing them needs `trash.retention.man
 
 - **Due date.** An item is due on the day it was moved plus the setting **as it is now**. Changing the setting moves the due date of everything already in the trash. Orders moved together with a customer follow the customer's date.
 - **Shortening retention.** The panel shows how many items become due. It asks for the same confirmation as a permanent deletion.
+- **Customer removal records** (increment 18) are deleted together with the removed file when its retention purge runs, and with the order when it is permanently deleted; see [Removal records and retention](#removal-records-and-retention).
 - **The hourly job** `trash.retention_cleanup` deletes what is due, as the system, through the same path as a manual deletion. Only one run happens at a time, it works in bounded batches, and it continues after an interruption. Each run is audited as `trash.cleanup_completed`. Failures raise an operational alert with source `trash`.
   - It does not run during maintenance or an upgrade.
   - One failing item does not block the others. Failures raise an operational alert and are retried.
