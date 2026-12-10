@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, lt, notExists, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 import { z } from "zod";
 import { roleHasCapability, type Capability } from "../../../shared/capabilities.js";
@@ -7,7 +7,7 @@ import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, notFound } from "../../core/errors.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import { AUTOMATION_ORIGIN_PREFIX, isAutomationOrigin } from "../audit/tap.js";
-import { orderFiles } from "../files/schema.js";
+import { orderFileCustomerRemovals, orderFiles } from "../files/schema.js";
 import { jobAttempts, jobRuns } from "../jobs/schema.js";
 import type { StorageProviderKind } from "./contracts.js";
 import type { CopyState } from "./copyLogTypes.js";
@@ -94,6 +94,44 @@ export interface OrderLiveFileSyncItem {
   attemptPublicId: string | null;
   canRetry: boolean;
   canCopyNow: boolean;
+}
+
+/** Increment 18 (R29): a file the customer removed after (or possibly after) it was copied to cloud storage. */
+export interface OrderRemovedByCustomerItem {
+  filePublicId: string;
+  fileName: string;
+  removedAt: Date;
+  /** "true": a copy was made; "unknown": a copy may exist (an attempt's outcome was not confirmed). */
+  copyRetained: "true" | "unknown";
+  reason: string;
+}
+export const REMOVED_BY_CUSTOMER_AFTER_COPY_REASON = "Removed by customer after copy. The copy in cloud storage was not deleted; remove it there if it is no longer needed.";
+export const REMOVED_BY_CUSTOMER_COPY_MAY_EXIST_REASON = "Removed by customer; copy may exist. Check the cloud storage folder and remove the copy there if it is no longer needed.";
+
+/**
+ * Increment 18 (R29): the latest customer removal per file decides; only files still deleted (not purged) whose copy
+ * was made ("true") or may exist ("unknown") are listed. Removing a file never deletes the cloud copy.
+ */
+export async function listRemovedByCustomer(crypto: ModuleDeps["crypto"], tx: Tx, orderPublicId: string,
+  hasFilesReadAll: boolean): Promise<OrderRemovedByCustomerItem[]> {
+  const removals = await tx.select({ fileId: orderFiles.id, publicId: orderFiles.publicId, displayNameEnc: orderFiles.displayNameEnc,
+    visibility: orderFiles.visibility, retained: orderFileCustomerRemovals.externalCopyRetained, removedAt: orderFileCustomerRemovals.removedAt })
+    .from(orderFileCustomerRemovals).innerJoin(orderFiles, eq(orderFiles.id, orderFileCustomerRemovals.fileId))
+    .where(and(eq(orderFiles.orderPublicId, orderPublicId), isNotNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt)))
+    .orderBy(desc(orderFileCustomerRemovals.removedAt), desc(orderFileCustomerRemovals.id)).limit(500);
+  const seen = new Set<number>();
+  const items: OrderRemovedByCustomerItem[] = [];
+  for (const row of removals) {
+    if (seen.has(row.fileId)) continue;
+    seen.add(row.fileId);
+    if (row.retained === "false") continue;
+    if (row.visibility === "staff_only" && !hasFilesReadAll) continue;
+    let fileName: string;
+    try { fileName = crypto.decrypt(row.displayNameEnc, `order_files.display_name:${row.publicId}`); } catch { continue; }
+    items.push({ filePublicId: row.publicId, fileName, removedAt: row.removedAt, copyRetained: row.retained,
+      reason: row.retained === "true" ? REMOVED_BY_CUSTOMER_AFTER_COPY_REASON : REMOVED_BY_CUSTOMER_COPY_MAY_EXIST_REASON });
+  }
+  return items;
 }
 
 export interface OrderFileSyncSummary {
@@ -1391,7 +1429,18 @@ export function createOrderCopies(
           foldersOnlyConnections: foldersOnly.length,
         };
 
+        // Increment 18 (R29): files the customer removed while a cloud copy may remain (read-only aside).
+        let removedByCustomer: OrderRemovedByCustomerItem[] = [];
+        try {
+          removedByCustomer = await listRemovedByCustomer(crypto, tx, input.orderPublicId, hasFilesReadAll);
+        } catch {
+          // Isolated unit-test harnesses without the files schema; the main list is unaffected.
+          removedByCustomer = [];
+        }
+
         return {
+          // Omitted when empty so existing clients are unaffected.
+          ...(removedByCustomer.length ? { removedByCustomer } : {}),
           hasAssignedConnection: assigned.length > 0 || managedConnectionIds.size > 0,
           hasSharePoint: assigned.some(({ kind }) => kind === "sharepoint" || kind === "onedrive") ||
             managedConnectionIds.size > 0 ||

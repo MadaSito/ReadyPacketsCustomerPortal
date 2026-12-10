@@ -365,6 +365,25 @@ describe("increment 18 (R17-R19): customer-ID layout, one tree, no folders for p
     expect(notTarget.orderFiles).toHaveLength(4);
   });
 
+  it("a folder-only library keeps the full skeleton; the file-receiving connection gets one tree (R19 ruling)", () => {
+    const source = folderPlanSourceOf(managedDef());
+    const layout = orderStorageLayout(source, { customerRef: ref, orderReference: order })!;
+    const values = { customer_ref: ref, order_ref: order, order_name: "Ice Queen", customer_folder: layout.customer, order_number: layout.order, managed_root: layout.segments };
+    // The storage resolver uses the filtered plan for route A (receives files) and the unfiltered plan for
+    // folder-only ("Where folders are created") libraries, which receive no files.
+    const receivesFiles = resolveOrderFolderPlan(source, values, [["Contracts"]], { managedPhaseKeys: managedPhaseKeysOf(source, () => true) });
+    const folderOnly = resolveOrderFolderPlan(source, values, [["Contracts"]]);
+    expect(folderOnly.orderFiles).toEqual([[...anchor, "intake", "Docs"], [...anchor, "intake", "Audio"],
+      [...anchor, "work", "Docs"], [...anchor, "work", "Audio"], [...anchor, "Contracts"]]);
+    const routeB = receivesFiles.managed[0]!.paths.map((path) => [...layout.segments, ...path]);
+    const key = (path: string[]) => path.join("/");
+    // Route A and route B together hold each folder once: no duplicate tree for the managed phase.
+    expect(new Set([...receivesFiles.orderFiles, ...routeB].map(key)).size).toBe(receivesFiles.orderFiles.length + routeB.length - 1); // "Contracts" is shared
+    expect(receivesFiles.orderFiles.some((path) => path.includes("intake"))).toBe(false);
+    // Same customer-ID segment on every route; nothing new beyond that.
+    for (const path of folderOnly.orderFiles) expect(path.slice(0, 4)).toEqual(anchor);
+  });
+
   it("stays within the 80-folder cap with one shared tree", () => {
     const source = folderPlanSourceOf(managedDef());
     const layout = orderStorageLayout(source, { customerRef: ref, orderReference: order })!;

@@ -11,7 +11,7 @@ import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
-import { orderFiles } from "../files/schema.js";
+import { orderFileCustomerRemovals, orderFiles } from "../files/schema.js";
 import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
 import { createTrashRegistry, unfencedPurgeRunForTests } from "../trash/ports.js";
@@ -21,6 +21,7 @@ import { ROOT_LAYOUT_SWITCH_EVENT, ROOT_LAYOUT_SWITCH_JOB } from "./rootLayout.j
 import { storageRouter } from "./router.js";
 import { storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots as roots } from "./schema.js";
 import { createTrashCopies } from "./trashCopies.js";
+import { listRemovedByCustomer, REMOVED_BY_CUSTOMER_AFTER_COPY_REASON, REMOVED_BY_CUSTOMER_COPY_MAY_EXIST_REASON } from "./orderCopies.js";
 import { jobRuns } from "../jobs/schema.js";
 
 let testDb: TestDb;
@@ -29,7 +30,7 @@ let storage: StorageModule;
 let admin: SessionPrincipal;
 let customerRef: string | null;
 let ownerStatus: string;
-const tables = { roots, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, orderFiles, orders, users, jobRuns };
+const tables = { roots, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, orderFiles, orderFileCustomerRemovals, orders, users, jobRuns };
 const orderRows = new Map<string, { publicId: string; reference: string; ownerUserId: number }>();
 
 beforeAll(async () => { testDb = await createTestDb({ schema: tables }); });
@@ -207,5 +208,40 @@ describe("Increment 18: customer-ID folders for existing orders", () => {
     expect(await state(original)).toBe("unknown");
     await testDb.db.update(storageManagedFileCopies).set({ state: "copied" });
     expect(await state(original)).toBe("true");
+  });
+
+  it("lists files the customer removed while a cloud copy may remain, latest removal per file (R29)", async () => {
+    const orderId = await seedLegacy("ORDER-701");
+    const [order] = await testDb.db.select({ id: orders.id }).from(orders).where(eq(orders.publicId, orderId));
+    const now = h.clock.now();
+    const addRemoved = async (displayName: string, visibility: "customer_visible" | "staff_only", deleted = true, purged = false) => {
+      const publicId = ulid();
+      const [row] = await testDb.db.insert(orderFiles).values({ publicId, logicalPublicId: publicId, orderId: order!.id, orderPublicId: orderId,
+        ownerUserId: 42, uploadedByUserId: 42, storageKey: `s-${publicId}`, category: "supporting", visibility, byteSize: 1,
+        displayNameEnc: h.deps.crypto.encrypt(displayName, `order_files.display_name:${publicId}`), sha256: "e".repeat(64),
+        contentType: "application/pdf", extension: "pdf", deletedAt: deleted ? now : null, purgedAt: purged ? now : null }).$returningId();
+      return row!.id;
+    };
+    const remove = (fileId: number, retained: "true" | "false" | "unknown", at: Date) => testDb.db.insert(orderFileCustomerRemovals).values({
+      publicId: ulid(), orderId: order!.id, fileId, actorUserId: 42, idempotencyKey: ulid(), externalCopyRetained: retained, removedBytes: 1, removedAt: at });
+    const earlier = new Date(now.getTime() - 1000);
+    await remove(await addRemoved("CopiedPlan.pdf", "customer_visible"), "true", now);
+    const maybe = await addRemoved("MaybePlan.pdf", "customer_visible");
+    await remove(maybe, "false", earlier);
+    await remove(maybe, "unknown", now); // the latest removal decides
+    const flipped = await addRemoved("LaterNotCopied.pdf", "customer_visible");
+    await remove(flipped, "true", earlier);
+    await remove(flipped, "false", now);
+    await remove(await addRemoved("NeverCopied.pdf", "customer_visible"), "false", now);
+    await remove(await addRemoved("Restored.pdf", "customer_visible", false), "true", now);
+    await remove(await addRemoved("Purged.pdf", "customer_visible", true, true), "true", now);
+    await remove(await addRemoved("StaffOnly.pdf", "staff_only"), "true", now);
+    const list = (readAll: boolean) => testDb.db.transaction((tx) => listRemovedByCustomer(h.deps.crypto, tx, orderId, readAll));
+    const rows = (await list(false)).map((row) => [row.fileName, row.copyRetained, row.reason]).sort();
+    expect(rows).toEqual([
+      ["CopiedPlan.pdf", "true", REMOVED_BY_CUSTOMER_AFTER_COPY_REASON],
+      ["MaybePlan.pdf", "unknown", REMOVED_BY_CUSTOMER_COPY_MAY_EXIST_REASON],
+    ]);
+    expect((await list(true)).map((row) => row.fileName).sort()).toEqual(["CopiedPlan.pdf", "MaybePlan.pdf", "StaffOnly.pdf"]);
   });
 });

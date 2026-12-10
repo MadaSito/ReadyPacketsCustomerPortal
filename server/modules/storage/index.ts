@@ -260,7 +260,9 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       const path = connection.config.rootFolderPath;
       return typeof path === "string" ? splitRootFolderPath(path) ?? [] : [];
     };
-    function collect(plan: OrderFolderPlan, withTemplate: boolean) {
+    // `plan` is filtered for route A (R19); `full` keeps every phase for folder-only libraries ("Where folders are
+    // created"): the administrator chose them to hold the complete order skeleton, and no files go there.
+    function collect(plan: OrderFolderPlan, full: OrderFolderPlan, withTemplate: boolean) {
       const destinations = new Map<string, OrderFolderDestination>();
       const add = (connection: OrderFolderDestination["connection"], route: OrderFolderDestination["route"],
         templateBase: OrderFolderDestination["templateBase"], paths: string[][], skipped: number) => {
@@ -285,8 +287,8 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
         destinations.set(connection.publicId, current);
       };
       for (const connection of routeA) add(connection, "order_files", plan.templateBase, plan.orderFiles, plan.orderFilesSkippedInvalid);
-      for (const connection of extra) add(connection, "order_folders", extraRoot ? plan.templateBase : "missing",
-        plan.orderFiles, plan.orderFilesSkippedInvalid);
+      for (const connection of extra) add(connection, "order_folders", extraRoot ? full.templateBase : "missing",
+        full.orderFiles, full.orderFilesSkippedInvalid);
       for (const connection of routeB) {
         const managed = plan.managed.find((entry) => entry.connectionPublicId === connection.publicId);
         if (managed) add(connection, "phase_files", withTemplate ? "ok" : "not_applicable",
@@ -296,8 +298,14 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
       return destinations;
     }
     // Keep legacy folders and their priority in the existing budget. Add new template paths afterward in tree order.
-    const legacy = collect(resolveOrderFolderPlan(source, values, undefined, { managedPhaseKeys }), false);
-    const destinations = templatePaths.length ? collect(resolveOrderFolderPlan(source, values, templatePaths, { managedPhaseKeys }), true) : legacy;
+    const planOf = (paths: typeof templatePaths | undefined) => {
+      const filtered = resolveOrderFolderPlan(source, values, paths, { managedPhaseKeys });
+      return { filtered, full: extra.length && managedPhaseKeys.size ? resolveOrderFolderPlan(source, values, paths) : filtered };
+    };
+    const legacyPlans = planOf(undefined);
+    const legacy = collect(legacyPlans.filtered, legacyPlans.full, false);
+    const templatePlans = templatePaths.length ? planOf(templatePaths) : null;
+    const destinations = templatePlans ? collect(templatePlans.filtered, templatePlans.full, true) : legacy;
     return [...destinations.values()].sort((a, b) => a.connection.publicId.localeCompare(b.connection.publicId)).map((item) => {
       // Graph creates every missing ancestor. Bound the total number of unique possible creates below
       // the provider's configured root, not merely the number of leaf paths in either route.

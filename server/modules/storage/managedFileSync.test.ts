@@ -258,11 +258,13 @@ describe("order folder provisioning with fake Graph", () => {
     await trigger();
     const calls = graph.calls.length;
     await run();
-    // Increment 18 (R18/R19): route B shares the order anchor; route A (and the extra library, which mirrors route
-    // A) no longer creates intake/Docs and intake/Audio because the managed phase sends its files to route B.
-    for (const [drive, root, below] of [[graph.libraryDrive, aRoot, 2], [b, aRoot, 5], [extra, aRoot, 2]] as const) {
+    // Increment 18 (R18/R19): route B shares the order anchor; route A, which receives files, no longer creates
+    // intake/Docs and intake/Audio because the managed phase sends its files to route B (one tree for the files).
+    // The folder-only extra library keeps the complete skeleton, managed phases included, as before increment 18.
+    for (const [drive, root, below] of [[graph.libraryDrive, aRoot, 2], [b, aRoot, 5], [extra, aRoot, 5]] as const) {
       expect(graph.findByPath(drive, [...root, "Stage One", "Notes"])?.folder).toBe(true);
-      expect(graph.findByPath(drive, [...root, "intake", "Docs"])?.folder ?? false).toBe(drive === b);
+      expect(graph.findByPath(drive, [...root, "intake", "Docs"])?.folder ?? false).toBe(drive !== graph.libraryDrive);
+      expect(graph.findByPath(drive, [...root, "intake", "Audio"])?.folder ?? false).toBe(drive !== graph.libraryDrive);
       const byDrive = graph.calls.slice(calls).filter(({ path }) => path.includes(encodeURIComponent(drive.id)));
       const lookups = byDrive.filter(({ method, path }) => method === "GET" && path.includes("/root"));
       const creates = root.length + below;
