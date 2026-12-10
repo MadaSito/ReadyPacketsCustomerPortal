@@ -7,7 +7,6 @@ All tests ran against **local fakes only**: `FakeGraph` (`storage/adapters/graph
 | storage/adapters/graphDrive.test.ts | 16 passed |
 | storage/adapters/graphDriveGraph.test.ts | 5 passed |
 | storage/adapters/graphDriveQuickXor.test.ts | 2 passed. Vectors come from https://github.com/shawze/quickxorhash and https://pkg.go.dev/github.com/excelano/quickxorhash@v1.0.0 |
-| sharepoint/folderLabels.test.ts | 6 passed |
 | sharepoint/sharepoint.test.ts | 16 passed |
 
 The scoped typecheck (`tc.sh`) and lint are clean for these paths.
@@ -85,3 +84,7 @@ Not verified: the Copy log UI projection of these rows (owned by storage), and r
 
 Not verified: real SharePoint or OneDrive behaviour, which may differ from the fake. This covers commit-time 409s on upload sessions, eventual consistency after a 409 on folder create, the exact limits counted by the service, and case folding of non-ASCII names.
 
+
+## Increment 18 note
+
+The customer folder label helper (`sharepoint/folderLabels.ts`) and its test were deleted in increment 18 (R22); the increment 03 row for `folderLabels.test.ts` above was removed. The increment 18 folder layout is verified separately, in the increment 18 verification record, which keeps lead-verified, engineer-reported and not verified results apart (R25). None of it was run against a real Microsoft 365 tenant.

@@ -543,7 +543,7 @@ File sync copies order files from the portal to SharePoint, one way, phase by ph
   Admitted means the file passed the portal's byte and file-type checks, and the configured scanner if one is set up. The default production setup does not configure an external antivirus scanner.
 - **Originals** receives staff-only files and originals that are still pending or not yet converted. These never go to intake delivery.
 
-Files land under `CustomerName-CustomerID/OrderNumber/<phase folder>`. The first two segments are fixed when an order is first exported. From increment 11 the phase folders are created before any file arrives; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365).
+From increment 18, files for new orders land under `customers/<customer ID>/orders/<order reference>/<phase folder>`, the same folder that order files (Route A) use. No folder name contains the customer's name. Orders first exported before increment 18 keep their earlier folder, `CustomerName-CustomerID/OrderNumber/`, until an administrator switches them; see [Customer-ID folders](#customer-id-folders-increment-18). The order's folder is fixed when the order is first exported. From increment 11 the phase folders are created before any file arrives; see [Order folders in Microsoft 365](#order-folders-in-microsoft-365).
 
 ### Running and repairing
 
@@ -1061,7 +1061,8 @@ The folder names come from the workflow version the order is bound to. Changing 
   - **Upload and recording slots.** If a slot has its own **Storage folder**, its folder is created too.
   - **Folders that depend on the file.** A part that depends on the file itself, such as `{slot}`, `{yyyy}` or `{mm}`, is not created in advance, and neither is anything after it. Those folders are made when the file is copied.
 - **Microsoft 365 file sync (phases chosen per destination).**
-  - For each phase that sends files to a destination (Originals, Conversion staging or Intake delivery), the phase's **Document folder** and **Audio folder** are created under `CustomerName-CustomerID/OrderNumber/`.
+  - For each phase that sends files to a destination (Originals, Conversion staging or Intake delivery), the phase's **Document folder** and **Audio folder** are created inside the order's folder: `customers/<customer ID>/orders/<order reference>/` for new orders, or the earlier `CustomerName-CustomerID/OrderNumber/` for orders not yet switched (see [Customer-ID folders](#customer-id-folders-increment-18)).
+  - From increment 18, a phase gets folders only in the tree that receives its files. A phase that sends its files by phase file sync no longer also gets an empty folder on a connection assigned to order files. A connection ticked only under **Where folders are created** still gets the full set of folders for every phase.
   - A phase left on **Do not transfer** gets no folders.
 
 **Limits.**
@@ -1092,7 +1093,26 @@ Any `unphased` folder created before increment 15 stays where it is, with its fi
 - **Nothing is deleted or renamed in Microsoft 365, ever.** An existing folder is reused and left as it is.
 - **Earlier copies keep their path.** A copy that was already recorded keeps its target path, so a retry goes where it first went.
 - **Do not transfer** still means no automatic copy of that phase's files.
-- **Permanently deleting an order** removes the portal's record of its folders. The folders in Microsoft 365 are left in place.
+- **Permanently deleting an order or a customer** removes the portal's record of the order's folders, including any earlier folder path recorded by the switch below. The folders and files in Microsoft 365 are left in place.
+
+### Customer-ID folders (increment 18)
+
+Before increment 18, phase file sync put an order's files under a top folder made of the customer's display name and an internal ID, while a second, empty tree `customers/<customer ID>/orders/<order reference>` was created for the order files route. From increment 18 there is one tree per order and connection.
+
+- **New orders** use `customers/<customer ID>/orders/<order reference>`, or the order folder of the workflow's **Default storage folder** (the part before `{phase}`) when that part uses only `{customer_ref}`, `{order_ref}` and fixed text. Any other placeholder there, such as `{order_name}`, is not used for the order's own folder: that order uses the default `customers/<customer ID>/orders/<order reference>` for phase file sync, while order files still follow the workflow's storage folder. Keep the default pattern to have one tree.
+- **The customer ID is the folder name, exactly.** It uses the customer ID recorded on the order (see [Customer IDs](#customer-ids-increment-16)). If the ID can't be used as a folder name in Microsoft 365 unchanged, for example a reserved name such as `CON`, `PRN`, `AUX`, `NUL`, `COM1` or `LPT1`, no folder is built and the copy is refused. The order's **SharePoint sync** tab says: "Not copied: this customer's ID can't be used as a folder name in Microsoft 365 (for example CON or NUL). Give the customer a different customer ID, then select Copy now." New or changed customer IDs with such names are refused.
+- **Depth.** The default order folder already uses 4 of the 8 folder levels, so a phase's **Document folder** or **Audio folder** can have at most 4 levels.
+- **Existing orders keep their folder.** An order first exported before increment 18 keeps `CustomerName-CustomerID/OrderNumber/` for later copies, so its files are not split. On the order's next change the portal stops creating, on the order files connection, folders for phases that send their files by phase file sync. Nothing is queued for all orders at upgrade, and only missing folders are ever created.
+
+**Switching existing orders.** On **Integrations → Order folders**, the card **Customer-ID order folders** shows how many orders use customer-ID folders and how many remain on earlier folders. Administrators with `storage.manage` can choose **Use customer-ID folders for existing orders**:
+
+1. The dialog **Use customer-ID folders for existing orders?** says: "Later copies go to customers/<customer ID>/orders/<order reference>. Files already copied stay where they are; nothing is moved or deleted."
+2. Choose **Switch existing orders** and verify it's you. The orders are switched in the background, 100 at a time. A copy that was waiting but not yet sent goes to the new folder.
+3. **View earlier folder paths** lists, 50 at a time, the earlier folder of each switched order, so you can tidy Microsoft 365 by hand. It needs a fresh verification, and the list is cleared when you close it.
+
+- **Left as they are.** Orders whose customer account is not active (including permanently deleted customers), whose customer ID can't be a folder name, or that moved to another customer since their folder was fixed. They are counted as skipped.
+- **Recorded.** The audit event `storage.file_sync.root_layout_switched` with counts only (earlier folders found, switched, skipped). Earlier paths are stored encrypted, never written to logs or the audit log, and not included in portable exports.
+- **Nothing in Microsoft 365 is moved, renamed or deleted**, before or after the switch.
 
 ### Existing orders
 
@@ -1704,12 +1724,13 @@ For example, John Smithsonville gets an ID such as `RPCUS-JOHSMIT-F8DU0JR2`. The
 - **One name field.** When a customer has a single name field, the first word is the first name and the last word the last name; middle words are not used. The preferred name is never used.
 - **The ID never changes by itself.** Changing a customer's name later does not change the ID.
 - **Typing your own.** On the create form and in **Change customer ID** you can still type an ID: 3–32 letters, digits or single hyphens. It does not have to follow the standard format. The portable import keeps the IDs it brings in.
+- **Names that are refused (increment 18).** A new or changed customer ID can't be a name reserved by Windows and Microsoft 365, such as `CON`, `PRN`, `AUX`, `NUL`, `COM1` or `LPT1` ("This customer ID is a reserved name. Choose another."), or 26 letters and digits shaped like an internal identifier ("This customer ID looks like an internal identifier. Choose another."). Existing IDs are not changed.
 - **Existing customers** keep their current ID until an administrator changes it, one at a time or all at once (below).
 - **Order numbers** use the last 4 characters of the customer ID. For a new customer such as Zeus Greene (`RPCUS-ZEUGREE-A1B2C3D4`), that is `C3D4`, so the first `Ice Queen` order would be `RP-C3D4-ZEUGRE-ICEQUE-001`.
 
 **Where the portal shows the label "Customer ID".** The customer's **Account** page, invoice pages (customer and admin) and the receipt view show a **Customer ID** row. The **Acceptance evidence record** dialog shows "Customer ID: …" or "No customer ID". **Open carts** search says "Search by cart ID, customer ID, or project", and the customer finder in the order tools says "Name, email or customer ID (at least 2 characters)."
 
-**Privacy: the customer ID now contains part of the customer's name.** Treat it as personal data whenever you share it, for example in a screenshot, an e-mail or a support ticket.
+**Privacy: the customer ID now contains part of the customer's name.** This is by design, and so do order references (see [Order numbers](#order-numbers-increment-08)). From increment 18 no Microsoft 365 folder name contains the customer's display name, but customer-ID folders contain these few letters. Treat it as personal data whenever you share it, for example in a screenshot, an e-mail or a support ticket.
 
 - **Old IDs are never reused.** A retired ID stays in the customer's **Customer ID history** and still finds the customer in search. After a permanent deletion, the portal keeps only a one-way token in place of the customer's IDs, so those IDs can never be issued again either.
 - **Kept after a deletion or an ID change.** Issued invoices and receipts keep the customer ID they were issued with, even after the customer is permanently deleted, like the rest of those retained records. SharePoint and OneDrive folder names already created are not changed by a deletion or an ID change.
