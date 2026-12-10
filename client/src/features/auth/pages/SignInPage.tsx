@@ -1,3 +1,4 @@
+import { UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useSearch } from "wouter";
 import { useAuthApi } from "@/lib/authApi";
@@ -55,13 +56,34 @@ export default function SignInPage() {
       title="Sign in"
       description="Welcome back. Sign in to manage your orders, files and messages."
       below={
-        <>
-          New to ReadyPackets?{" "}
-          <Link href="/register" className="font-semibold text-action underline-offset-2 hover:underline">
-            Create an account
-          </Link>
-          {" "}<PwaInstallEntry />
-        </>
+        <div className="flex flex-col gap-4">
+          <section
+            aria-labelledby="new-to-readypackets-heading"
+            className="rounded-2xl border border-line bg-surface p-5 text-center shadow-[var(--shadow-card)] sm:p-6 rp-forced-border"
+          >
+            <h2 id="new-to-readypackets-heading" className="text-lg font-semibold tracking-tight text-ink">
+              New to ReadyPackets?
+            </h2>
+            <p className="mt-1 text-sm text-body">
+              Set up your customer portal account to place orders and manage your files.
+            </p>
+            <Button
+              asChild
+              variant="secondary"
+              size="lg"
+              block
+              className="mt-4 border-2 border-action text-action hover:bg-action-soft"
+            >
+              <Link href="/register">
+                <UserPlus aria-hidden="true" />
+                Create an account
+              </Link>
+            </Button>
+          </section>
+          <div className="empty:hidden">
+            <PwaInstallEntry />
+          </div>
+        </div>
       }
     >
       {reason === "idle" ? (
