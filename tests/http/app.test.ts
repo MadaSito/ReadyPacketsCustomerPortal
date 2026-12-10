@@ -214,6 +214,7 @@ describe("HTTP edge: authority, headers, proxy and probes", () => {
       .set("X-Request-Id", "untrusted-id").set("X-Forwarded-For", "203.0.113.43").set("traceparent", TRACE).expect(200);
     const payload = first.body.result.data.json;
     expect(payload.requestId).toBe(first.headers["x-request-id"]);
+    expect(first.headers["cache-control"]).toBe("no-store");
     expect(payload.requestId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(payload.traceId).not.toBe(TRACE_ID);
     expect(payload.ipAddress).not.toBe("203.0.113.43");
