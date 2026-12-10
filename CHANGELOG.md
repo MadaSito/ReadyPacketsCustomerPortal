@@ -7,7 +7,7 @@ procedure.
 
 ## Unreleased
 
-- **Upgrade guide** (docs): [UPGRADE.md](docs/operations/UPGRADE.md) now runs every `git` command for the root-owned `/opt/readypackets-src` with `sudo`. Before, `TARGET_SHA` stayed empty for a non-root user and `deploy/upgrade.sh` stopped with its usage text (exit 64) without changing anything. New sections: **Did the upgrade apply?** and **After upgrading to increment 18** (phases workflow needed for the new customer flow). The Docker README update hint uses `sudo git` too.
+- **Upgrade guide** (docs): [UPGRADE.md](docs/operations/UPGRADE.md) now runs every `git` command for the root-owned `/opt/readypackets-src` with `sudo`. Before, `TARGET_SHA` stayed empty for a non-root user and `deploy/upgrade.sh` stopped with its usage text (exit 64) without changing anything. New sections: **Did the upgrade apply?** and **After upgrading to increment 18** (phases workflow needed for the new customer flow). The Docker README update hint uses `sudo git` too. The guide also explains the **Unknown outcome** jobs gate that stopped an increment 18 upgrade, and how to reconcile them in **Jobs** before upgrading again.
 - **CI** (PR #56, `8f1464c6`): the native install preparation names the runner's own `outbound-proxy` listener and exits 75 instead of reporting a port conflict.
 
 ## Increment 18 — order flow, file removal, phase messages, SharePoint folder names

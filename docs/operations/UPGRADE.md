@@ -47,6 +47,14 @@ Before running `upgrade.sh` (or while it builds the release, before confirming `
    - If **Unresolved outcomes** is greater than `0`, open **Administration → Jobs** (`/admin/jobs`) and reconcile those items before upgrading (`deploy/upgrade.sh` refuses to proceed while unresolved `unknown` jobs exist).
    - If no administrator has enrolled MFA yet on a brand-new server, confirm no external writers are active; `deploy/upgrade.sh` still verifies `running = 0` and `unresolved = 0` in MySQL directly.
 
+**Why there can be unresolved outcomes.** A background job that is not safe to run twice (for example an e-mail, a
+copy to SharePoint or OneDrive, or a webhook) is marked **Unknown outcome** when the worker stops while it runs: a
+restart, a reboot or a service stop. This is by design. The portal cannot tell whether the effect happened, so it does
+not repeat it, and `deploy/upgrade.sh` refuses to start until an administrator has recorded a reconciliation for each
+one. Check before you upgrade: on **Jobs** (`/admin/jobs`), set **Job status** to **Unknown outcome**. If any job shows
+no **Reconciliation recorded** on its **Details** page, follow the first row of the
+[troubleshooting table](#did-the-upgrade-apply) first.
+
 ---
 
 ## 4. Run `deploy/upgrade.sh`
@@ -125,9 +133,28 @@ the table below.
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | `Usage:` text, then the prompt returns (exit code 64; `echo $?` prints `64`) | No commit was passed to `deploy/upgrade.sh`, usually because `TARGET_SHA` was empty. Nothing was changed. | Set `TARGET_SHA` with `sudo git` as in step 4, check that `printf` prints 40 characters, and run the upgrader again. |
+| `there are N unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading` | Background jobs were interrupted (often by a restart or reboot) and their outcome is unknown. The script stopped at this check, before it fenced anything: nothing was stopped, traffic was not fenced, and no backup or migration ran. The new release is already built and is reused. | Sign in as an administrator. Open **Jobs**, set **Job status** to **Unknown outcome**, and press **Details** on each job. Work only on jobs whose **Reconciliation recorded** is empty; the filter also lists jobs already reconciled. For a job that reaches another system (see the list below), check that system first. Press **Record reconciliation**, type `RECONCILED`, and confirm in **Confirm it's you** with your **Password** and **6-digit code**. This re-runs nothing, and the job cannot be retried afterwards. Redo a missing effect through its own feature instead. There is no bulk action. Then start Maintenance (section 3), wait for **Queue drained**, and run the same upgrade command again. |
+| `queue is not cleanly drained after stopping services (running=N, unknown=M); inspect job_runs before upgrading` | Traffic is fenced and the services are stopped (`phase=draining`). Jobs were still running, or became unknown, when the worker stopped. No backup or migration ran. | Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in [section 6](#6-recovery-if-an-upgrade-stops-mid-way), then reconcile as in the row above. To prevent it, start Maintenance and wait for **Queue drained** before a `--yes` run. With `--yes` and Maintenance off, the script does not wait for running jobs, and stopping the worker during a job can create a new unknown outcome. |
 | `fatal: detected dubious ownership in repository at '/opt/readypackets-src'` | `git` ran as your own user in the root-owned clone. | Repeat the command with `sudo`, as in sections 2 and 4. Do not change the clone's owner: `deploy/upgrade.sh` refuses a clone that does not belong to root. |
 | `checked-out HEAD (…) does not match target commit (…)` | The clone is at a different commit from the one you passed. Nothing was changed. | Repeat section 2, then step 4. |
 | `current` points to the new commit, but the portal looks unchanged | The new release runs; an open browser tab or an installed app may still show the old page. | Reload the page (or reopen the installed app once). Increment 18 notes: see [After upgrading to increment 18](#after-upgrading-to-increment-18). |
+
+Before you record a reconciliation, check by job type (shown in the **Job type** column):
+
+- **Housekeeping in the portal** (`audit.*`, `security.*`, `trash.*`, and `backup.*` except `backup.remote_copy`):
+  record the reconciliation. Scheduled work runs again at its next time; an export or backup started by hand can be
+  started again.
+- **`backup.remote_copy`** (off-site backup copy): check the off-site destination. If the copy is missing, make a new
+  backup copy after the upgrade.
+- **Copies to SharePoint or OneDrive** (`storage.copy_*`): check the destination folder first. If the file is missing,
+  copy it again from the portal after reconciling.
+- **E-mail** (`jobs.mail.deliver`): check with the recipient or the mail provider. If the message did not arrive, use
+  **Resend** on **Mail** (`/admin/mail`).
+- **Webhooks and production stage webhooks** (`integrations.webhooks.deliver`, `integrations.production.deliver`, the
+  P101–P401 targets): check the receiving system. If the delivery is missing, use **Redeliver webhook** on the webhook
+  deliveries page, or **Redeliver** on the order's production tab.
+- **Sign-in code e-mail** (`jobs.mail.deliver_email_code`): record the reconciliation. These are never resent; the
+  user asks for a new code.
 
 ## Increment 04 and migration `0003`
 
