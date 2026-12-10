@@ -40,7 +40,11 @@ it("workspace next is null on the last phase and tells immediate from deferred n
       return orderId;
     }
     const buyer = as(customer.principal);
-    const v3 = await orderOn(STANDARD_V3_DEFINITION, "awaiting_payment");
+    const withMessage: WorkflowDefinition = {
+      ...STANDARD_V3_DEFINITION,
+      stages: STANDARD_V3_DEFINITION.stages!.map((stage) => (stage.key === "phase_3_review" ? { ...stage, decisionMessage: "Please approve the draft." } : stage)),
+    };
+    const v3 = await orderOn(withMessage, "awaiting_payment");
     const at = async (statusKey: string) => {
       await db.db.update(orders).set({ statusKey }).where(eq(orders.publicId, v3));
       return buyer.stages.workspace({ orderId: v3 });
@@ -51,7 +55,11 @@ it("workspace next is null on the last phase and tells immediate from deferred n
     // Submit and lock with a team review: the next phase opens after the review.
     expect((await at("intake_open")).next).toEqual({ number: 3, label: "Phase 2 synthesis", opensImmediately: false });
     // Customer review: Approve (a customer transition) moves straight into delivery.
-    expect((await at("awaiting_customer")).next).toEqual({ number: 5, label: "Phase 4 delivery", opensImmediately: true });
+    const review = await at("awaiting_customer");
+    expect(review.next).toEqual({ number: 5, label: "Phase 4 delivery", opensImmediately: true });
+    // R15: the phase's decision message (plain text) for "Your decision is needed"; null = default text.
+    expect(review.stages.find((stage) => stage.key === "phase_3_review")).toMatchObject({ waitingOn: "status_action", decisionMessage: "Please approve the draft." });
+    expect(review.stages.find((stage) => stage.key === "phase_1_intake")!.decisionMessage).toBeNull();
     expect((await at("delivered")).next).toEqual({ number: 7, label: "Closed", opensImmediately: true });
     // Last phase: null, the only case for "Finish order".
     const last = await at("completed");

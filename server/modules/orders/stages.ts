@@ -62,6 +62,8 @@ export interface StageWorkspaceStage {
   progression: WorkflowStage["progression"];
   acknowledgement: StageWorkspaceAcknowledgement;
   contentMarkdown: string | null;
+  /** Increment 18 (R15): plain text for "Your decision is needed"; null = the default text. Render as text only. */
+  decisionMessage: string | null;
   actions: WorkflowStage["actions"];
   governance: StageGovernance | null;
   adminTasks?: StageAdminTask[];
@@ -365,6 +367,7 @@ export function createStagesService(deps: StagesDeps) {
         progression: stage.progression,
         acknowledgement: await workspaceAck(db, stage, row, staff || owner),
         contentMarkdown: staff || viewable ? (stage.content?.markdown ?? null) : null,
+        decisionMessage: staff || viewable ? (stage.decisionMessage || null) : null,
         actions: stage.actions,
         governance: v3 ? (stage.governance ?? {}) : null,
         ...(staff ? { adminTasks: [...stage.adminTasks] } : {}),

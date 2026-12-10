@@ -43,10 +43,17 @@ export const TRANSFER_FORMAT_VERSION_STAGES = 3;
  * increment 07-09 installations.
  */
 export const TRANSFER_FORMAT_VERSION_COLORS = 4;
+/**
+ * Increment 18 (R16, R30): version 5 adds an optional phase `decisionMessage`. Written only when an exported workflow
+ * uses one, so other files stay readable by increment 10-17 installations (which refuse version 5 cleanly).
+ */
+export const TRANSFER_FORMAT_VERSION_DECISION = 5;
 /** Versions this installation can import. Each version's files are a subset of the next. */
-export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3, 4];
+export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3, 4, 5];
 /** The version to write for a set of exported (package) definitions. */
 export function transferFormatVersionFor(definitions: readonly { stages?: readonly unknown[]; states?: readonly { color?: unknown }[] }[]): number {
+  if (definitions.some((definition) => (definition.stages ?? []).some((stage) => stageDecisionMessage(stage) !== null)))
+    return TRANSFER_FORMAT_VERSION_DECISION;
   if (definitions.some((definition) => (definition.states ?? []).some((state) => typeof state.color === "string") ||
     (definition.stages ?? []).some((stage) => stagePolicyRef(stage) !== null))) return TRANSFER_FORMAT_VERSION_COLORS;
   return definitions.some((definition) => (definition.stages?.length ?? 0) > 0) ? TRANSFER_FORMAT_VERSION_STAGES : TRANSFER_FORMAT_VERSION;
@@ -58,6 +65,27 @@ function stageAck(stage: unknown): Record<string, unknown> | null {
   const ack = (stage as Record<string, unknown>).acknowledgement;
   return ack && typeof ack === "object" && !Array.isArray(ack) ? ack as Record<string, unknown> : null;
 }
+/** R30: own-property read of a phase `decisionMessage` (untrusted, unknown shape); null when absent. */
+export function stageDecisionMessage(stage: unknown): unknown {
+  if (!stage || typeof stage !== "object" || Array.isArray(stage) || !Object.hasOwn(stage, "decisionMessage")) return null;
+  const value = (stage as Record<string, unknown>).decisionMessage;
+  return value === undefined ? null : value;
+}
+
+/** Path of the first phase `decisionMessage` in raw package workflows (untrusted), or null. */
+function decisionMessagePath(workflows: unknown): string | null {
+  if (!Array.isArray(workflows)) return null;
+  for (const [w, workflow] of workflows.entries()) {
+    if (!workflow || typeof workflow !== "object" || Array.isArray(workflow) || !Object.hasOwn(workflow, "definition")) continue;
+    const definition = (workflow as Record<string, unknown>).definition;
+    if (!definition || typeof definition !== "object" || Array.isArray(definition) || !Object.hasOwn(definition, "stages")) continue;
+    const stages = (definition as Record<string, unknown>).stages;
+    if (!Array.isArray(stages)) continue;
+    for (const [s, stage] of stages.entries()) if (stageDecisionMessage(stage) !== null) return `workflows.${w}.definition.stages.${s}.decisionMessage`;
+  }
+  return null;
+}
+
 /** The package reference of a phase policy, or null. */
 export function stagePolicyRef(stage: unknown): string | null {
   const ack = stageAck(stage);
@@ -138,7 +166,7 @@ export type PackagePolicy = z.output<typeof packagePolicySchema>;
 
 const packageSchema = z.strictObject({
   format: z.literal(TRANSFER_FORMAT),
-  formatVersion: z.union([z.literal(1), z.literal(TRANSFER_FORMAT_VERSION), z.literal(TRANSFER_FORMAT_VERSION_STAGES), z.literal(TRANSFER_FORMAT_VERSION_COLORS)]),
+  formatVersion: z.union([z.literal(1), z.literal(TRANSFER_FORMAT_VERSION), z.literal(TRANSFER_FORMAT_VERSION_STAGES), z.literal(TRANSFER_FORMAT_VERSION_COLORS), z.literal(TRANSFER_FORMAT_VERSION_DECISION)]),
   exportedAt: z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), "Use an ISO date."),
   source: z.strictObject({ release: z.string().max(80), label: z.string().max(120) }),
   // Bounded far above the product limit so "51 workflows" is reported as a plain blocking error, not a schema dump.
@@ -260,6 +288,13 @@ export function parsePackage(packageText: string): ParsedPackage {
   if (head.format !== TRANSFER_FORMAT) throw refuse("PACKAGE_FORMAT_UNSUPPORTED", "The file is not a ReadyPackets workflow export.");
   if (typeof head.formatVersion !== "number" || !TRANSFER_READABLE_VERSIONS.includes(head.formatVersion))
     throw refuse("PACKAGE_FORMAT_UNSUPPORTED", "The file was made by a version of ReadyPackets this installation cannot read. Update this installation or export again.");
+  const decisionPath = head.formatVersion < TRANSFER_FORMAT_VERSION_DECISION ? decisionMessagePath(head.workflows) : null;
+  if (decisionPath) {
+    // R30: a phase decision message exists only from version 5; an older stamp with one was edited by hand.
+    throw refuse("PACKAGE_INVALID", "The file does not match the workflow export format. It may have been edited by hand.", {
+      issuePaths: [decisionPath], issueCodes: ["unrecognized_keys"],
+    });
+  }
   const badColor = unknownColorPath(head.workflows);
   if (badColor) {
     throw refuse("PACKAGE_COLOR_UNKNOWN", `A status in the file has a badge colour this installation does not know (${badColor}). Use one of the named colours, or leave it on Automatic.`, {
