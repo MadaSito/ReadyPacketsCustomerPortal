@@ -7,6 +7,7 @@ import {
   Skeleton, StepUpCancelledError, useStepUp,
 } from "@/ui";
 import { CustomerMaintenanceControls } from "./CustomerMaintenanceControls";
+import { ScheduleAttentionCallouts } from "../ScheduleAttentionCallouts";
 
 export default function MaintenancePage() {
   const trpc = useTRPC();
@@ -37,6 +38,7 @@ export default function MaintenancePage() {
   };
   return <>
     <PageHeader title="Maintenance" description="Manage customer access and background worker admission independently." />
+    <ScheduleAttentionCallouts />
     <CustomerMaintenanceControls />
     {query.isError ? <ErrorState error={query.error} onRetry={() => void query.refetch()} /> : null}
     {query.isPending ? <Skeleton lines={5} /> : null}

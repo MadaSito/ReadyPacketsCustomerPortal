@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useParams } from "wouter";
+import { JOB_INTERRUPTED_SUPERSEDED, JOB_INTERRUPTED_SUPERSEDED_LABEL } from "@shared/jobInterruptions";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import {
   Breadcrumbs, Button, Callout, Card, ConfirmDialog, DateTime, EmptyState, ErrorState,
@@ -72,7 +73,12 @@ export default function JobDetailPage() {
         <KeyValueList columns={2} items={[
           { label: "Job ID", value: <Id value={job.publicId} /> },
           { label: "Correlation ID", value: <Id value={job.correlationId} /> },
-          { label: "Reason", value: <Id value={job.reasonCode} /> },
+          {
+            label: "Reason",
+            value: job.reasonCode === JOB_INTERRUPTED_SUPERSEDED
+              ? <span className="break-words text-body">{JOB_INTERRUPTED_SUPERSEDED_LABEL}</span>
+              : <Id value={job.reasonCode} />,
+          },
           { label: "Attempts used", value: `${job.attempt} of ${job.maxAttempts}` },
           { label: "Queued", value: <DateTime value={job.createdAt} /> },
           { label: "Updated", value: <DateTime value={job.updatedAt} /> },

@@ -6,6 +6,7 @@ import superjson from "superjson";
 import { describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
 import type { AppRouter } from "@server/trpc/root";
+import { JOB_INTERRUPTED_SUPERSEDED, JOB_INTERRUPTED_SUPERSEDED_LABEL, SCHEDULE_ATTENTION_TITLE } from "@shared/jobInterruptions";
 import { RouteFocus } from "@/app/RouteFocus";
 import { TRPCProvider } from "@/lib/trpc";
 import { pageA11y } from "@/test/a11y";
@@ -52,6 +53,7 @@ function renderConsole(page: ReactElement, records: Record<string, (input: unkno
 describe("Jobs administration pages", () => {
   it("displays unknown outcomes distinctly in the list and links to job details", async () => {
     renderConsole(<JobsPage />, {
+      "jobs.admin.scheduleAttention": () => ({ items: [] }),
       "jobs.admin.list": () => ({
         items: [{ publicId: jobId, type: "test.delivery", state: "unknown", attempt: 1, maxAttempts: 1, updatedAt: date }],
         nextCursor: null,
@@ -207,6 +209,7 @@ describe("Jobs administration pages", () => {
       return { active };
     });
     renderConsole(<MaintenancePage />, {
+      "jobs.admin.scheduleAttention": () => ({ items: [] }),
       "jobs.admin.maintenance": () => active
         ? { active, running: 0, unresolved: 1, state: "unproved" }
         : { active, running: 0, unresolved: 0, state: "open" },
@@ -234,6 +237,7 @@ describe("Jobs administration pages", () => {
     });
     const end = vi.fn(() => ({ ended: 3 }));
     renderConsole(<MaintenancePage />, {
+      "jobs.admin.scheduleAttention": () => ({ items: [] }),
       "jobs.admin.maintenance": () => workerOpen,
       "jobs.admin.customerMaintenance": () => settings,
       "jobs.admin.setCustomerMaintenance": save,
@@ -280,10 +284,116 @@ describe("Jobs administration pages", () => {
       <RouteFocus title="Maintenance" path="/admin/maintenance" />
     </main>, {
       "jobs.maintenance.customerAccess": () => ({ active: true, message: "Planned maintenance", expectedEnd: date.toISOString() }),
+      "jobs.admin.scheduleAttention": () => ({ items: [] }),
       "jobs.admin.maintenance": () => workerOpen,
       "jobs.admin.customerMaintenance": () => ({ ...customerOff, enabled: true, active: true, phase: "active" }),
     }, "/admin/maintenance");
     await screen.findByText("Planned maintenance");
     await screen.findByRole("button", { name: "End customer sessions now" });
+  });
+
+  it("shows the superseded reason under Status in the list and in Summary Reason on detail", async () => {
+    const view = renderConsole(<JobsPage />, {
+      "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.list": () => ({
+        items: [
+          { publicId: jobId, type: "audit.chain.seal", state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED, attempt: 1, maxAttempts: 1, updatedAt: date },
+        ],
+        nextCursor: null,
+      }),
+    });
+    const table = await screen.findByRole("table", { name: "Background jobs" });
+    expect(within(table).getByText(JOB_INTERRUPTED_SUPERSEDED_LABEL)).toBeInTheDocument();
+    // No new column added: Job type, Status, Attempts, Updated, Actions (5 headers).
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(5);
+    await expectNoAxeViolations();
+    view.unmount();
+
+    renderConsole(<Route path="/admin/jobs/:jobId" component={JobDetailPage} />, {
+      "jobs.admin.detail": () => ({
+        publicId: jobId, type: "audit.chain.seal", state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED,
+        correlationId: "corr_superseded", allowRetry: false,
+        attempt: 1, maxAttempts: 1, createdAt: date, updatedAt: date, runAt: date, reconciledAt: null,
+        attempts: [{ attempt: 1, state: "interrupted", reasonCode: "JOB_WORKER_STOPPED", startedAt: date, finishedAt: date }],
+      }),
+    }, `/admin/jobs/${jobId}`);
+    expect(await screen.findByText(JOB_INTERRUPTED_SUPERSEDED_LABEL)).toBeInTheDocument();
+    await expectNoAxeViolations();
+  });
+
+  it("renders R12 schedule attention callouts on /admin/jobs with 99+ cap and filters the list via Show these runs", async () => {
+    const user = userEvent.setup();
+    const list = vi.fn((input: unknown) => ({
+      items: [
+        { publicId: jobId, type: (input as { type?: string } | undefined)?.type ?? "audit.chain.seal", state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED, attempt: 1, maxAttempts: 1, updatedAt: date },
+      ],
+      nextCursor: null,
+    }));
+    renderConsole(<JobsPage />, {
+      "jobs.admin.scheduleAttention": () => ({
+        items: [
+          {
+            scheduleName: "audit.chain.seal",
+            jobType: "audit.chain.seal",
+            streakLength: 4,
+            since: date,
+            lastReasonCode: JOB_INTERRUPTED_SUPERSEDED,
+            latestJobPublicId: jobId,
+          },
+          {
+            scheduleName: "http.rate_limit.cleanup",
+            jobType: "http.rate_limit.cleanup",
+            streakLength: 120,
+            since: date,
+            lastReasonCode: JOB_INTERRUPTED_SUPERSEDED,
+            latestJobPublicId: mailId,
+          },
+        ],
+      }),
+      "jobs.admin.list": list,
+    });
+    await screen.findAllByText(SCHEDULE_ATTENTION_TITLE);
+    const attention = document.querySelector("[data-rp-schedule-attention]") as HTMLElement;
+    const alerts = within(attention).getAllByRole("alert");
+    expect(alerts).toHaveLength(2);
+    expect(within(alerts[0]!).getByText(SCHEDULE_ATTENTION_TITLE)).toBeInTheDocument();
+    expect(alerts[0]).toHaveTextContent("audit.chain.seal has not completed for 4 scheduled runs in a row, since");
+    expect(alerts[0]).toHaveTextContent("Open its runs below and check the reason of the latest one.");
+    expect(within(alerts[0]!).queryByRole("button")).not.toBeInTheDocument();
+
+    expect(alerts[1]).toHaveTextContent("http.rate_limit.cleanup has not completed for more than 99 scheduled runs in a row, since");
+    expect(within(alerts[1]!).queryByRole("button")).not.toBeInTheDocument();
+
+    await user.click(within(alerts[0]!).getByRole("link", { name: "Show these runs" }));
+    expect(await screen.findByText(/Job type:/)).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ type: "audit.chain.seal" }));
+    await expectNoAxeViolations();
+  });
+
+  it("renders R12 schedule attention callout on /admin/maintenance linking to /admin/jobs with no button", async () => {
+    renderConsole(<MaintenancePage />, {
+      "jobs.admin.scheduleAttention": () => ({
+        items: [
+          {
+            scheduleName: "audit.chain.seal",
+            jobType: "audit.chain.seal",
+            streakLength: 3,
+            since: date,
+            lastReasonCode: JOB_INTERRUPTED_SUPERSEDED,
+            latestJobPublicId: jobId,
+          },
+        ],
+      }),
+      "jobs.admin.maintenance": () => workerOpen,
+      "jobs.admin.customerMaintenance": () => customerOff,
+    });
+    await screen.findByText(SCHEDULE_ATTENTION_TITLE);
+    const attention = document.querySelector("[data-rp-schedule-attention]") as HTMLElement;
+    const alert = within(attention).getByRole("alert");
+    expect(within(alert).getByText(SCHEDULE_ATTENTION_TITLE)).toBeInTheDocument();
+    expect(alert).toHaveTextContent("audit.chain.seal has not completed for 3 scheduled runs in a row, since");
+    expect(within(alert).getByRole("link", { name: "Open Jobs" })).toHaveAttribute("href", "/admin/jobs");
+    expect(within(alert).queryByRole("button")).not.toBeInTheDocument();
+    await expectNoAxeViolations();
   });
 });
