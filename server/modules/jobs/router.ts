@@ -46,6 +46,7 @@ export const jobsRouter = router({
     acknowledgeUnknown: maintenanceManage.input(z.strictObject({ publicId, confirmation: z.literal("RECONCILED") })).mutation(({ ctx, input }) =>
       ctx.services.jobAdmin.acknowledgeUnknown(ctx.session, input.publicId)),
     schedules: read.query(({ ctx }) => ctx.services.jobAdmin.schedules(ctx.session)),
+    scheduleAttention: read.query(({ ctx }) => ctx.services.jobAdmin.scheduleAttention(ctx.session)),
     listMail: read.input(z.strictObject({ ...page, state: z.enum(MAIL_STATES).optional() }))
       .query(({ ctx, input }) => ctx.services.jobAdmin.listMail(ctx.session, input)),
     mailDetail: read.input(idInput).query(({ ctx, input }) => ctx.services.jobAdmin.mailDetail(ctx.session, input.publicId)),

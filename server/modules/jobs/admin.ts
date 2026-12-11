@@ -331,6 +331,11 @@ export function createJobsAdmin(deps: ModuleDeps) {
         })),
       };
     },
+    /** R12: derived attention items for allow-listed schedules with 3 or more non-completed slots in a row. */
+    async scheduleAttention(principal: SessionPrincipal | null) {
+      await authorize(principal, "jobs.read");
+      return { items: await engineFor(deps.jobs)?.scheduleAttention() ?? [] };
+    },
     async listMail(principal: SessionPrincipal | null, input: MailList) {
       await authorize(principal, "jobs.read");
       const limit = pageLimit(input);

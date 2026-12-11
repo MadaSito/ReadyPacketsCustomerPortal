@@ -1816,4 +1816,177 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(oov.attributes).toEqual({});
     expect(oov.dropped_attributes).toBe(2);
   });
+
+  it("maps Increment 20 interrupted housekeeping job and schedule attention events with closed vocabularies and numeric keys (R10/R10a/R12)", () => {
+    expect(findSiemCatalogueEntry("job.interrupted.superseded")).toMatchObject({
+      category: "job",
+      defaultSeverity: "WARN",
+      resourceType: "job",
+      forwardable: true,
+      increment: "20",
+      forwardedAttributes: ["job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt"],
+    });
+    expect(findSiemCatalogueEntry("job.interrupted.superseded.ongoing")).toMatchObject({
+      category: "job",
+      defaultSeverity: "WARN",
+      resourceType: "job",
+      forwardable: true,
+      increment: "20",
+      forwardedAttributes: ["job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt", "superseded_count"],
+    });
+    expect(findSiemCatalogueEntry("job.schedule.not_completing")).toMatchObject({
+      category: "job",
+      defaultSeverity: "ERROR",
+      resourceType: "job",
+      forwardable: true,
+      increment: "20",
+      forwardedAttributes: ["job_type", "schedule_key", "slot_epoch_s", "streak_length"],
+    });
+    expect(findSiemCatalogueEntry("job.schedule.recovered")).toMatchObject({
+      category: "job",
+      defaultSeverity: "INFO",
+      resourceType: "job",
+      forwardable: true,
+      increment: "20",
+      forwardedAttributes: ["job_type", "schedule_key", "slot_epoch_s", "streak_length"],
+    });
+
+    const superseded = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.interrupted.superseded",
+        severity_text: "WARN",
+        action: "transition",
+        outcome: "failed",
+        reason_code: "JOB_INTERRUPTED_SUPERSEDED",
+        actor_role: "system",
+        resource_type: "job",
+      }),
+      attributes: {
+        job_type: "audit.chain.seal",
+        schedule_key: "audit.chain.seal",
+        original_reason: "JOB_WORKER_STOPPED",
+        slot_epoch_s: 1765440000,
+        attempt: 1,
+        schedule_slot: "2026-12-11T08:00:00.000Z",
+        payload: "secret-payload",
+      },
+    });
+    expect(superseded.attributes).toEqual({
+      job_type: "audit.chain.seal",
+      schedule_key: "audit.chain.seal",
+      original_reason: "JOB_WORKER_STOPPED",
+      slot_epoch_s: 1765440000,
+      attempt: 1,
+    });
+    expect(superseded.dropped_attributes).toBe(2);
+
+    const ongoing = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.interrupted.superseded.ongoing",
+        severity_text: "WARN",
+        action: "transition",
+        outcome: "failed",
+        reason_code: "JOB_INTERRUPTED_SUPERSEDED",
+        actor_role: "system",
+        resource_type: "job",
+      }),
+      attributes: {
+        job_type: "backup.remote_copy.sweep",
+        schedule_key: "backup.scheduled.remote_sweep",
+        original_reason: "JOB_LEASE_EXPIRED",
+        slot_epoch_s: 1765443600,
+        attempt: 1,
+        superseded_count: 12,
+      },
+    });
+    expect(ongoing.attributes).toEqual({
+      job_type: "backup.remote_copy.sweep",
+      schedule_key: "backup.scheduled.remote_sweep",
+      original_reason: "JOB_LEASE_EXPIRED",
+      slot_epoch_s: 1765443600,
+      attempt: 1,
+      superseded_count: 12,
+    });
+    expect(ongoing.dropped_attributes).toBe(0);
+
+    const notCompleting = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.schedule.not_completing",
+        severity_text: "ERROR",
+        action: "transition",
+        outcome: "failed",
+        reason_code: "JOB_SCHEDULE_NOT_COMPLETING",
+        actor_role: "system",
+        resource_type: "job",
+      }),
+      attributes: {
+        job_type: "security.correlation.run",
+        schedule_key: "security.correlation.minute",
+        slot_epoch_s: 1765447200,
+        streak_length: 3,
+      },
+    });
+    expect(notCompleting.severity_text).toBe("ERROR");
+    expect(notCompleting.attributes).toEqual({
+      job_type: "security.correlation.run",
+      schedule_key: "security.correlation.minute",
+      slot_epoch_s: 1765447200,
+      streak_length: 3,
+    });
+    expect(notCompleting.dropped_attributes).toBe(0);
+
+    const recovered = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.schedule.recovered",
+        severity_text: "INFO",
+        action: "transition",
+        outcome: "completed",
+        reason_code: "JOB_SCHEDULE_RECOVERED",
+        actor_role: "system",
+        resource_type: "job",
+      }),
+      attributes: {
+        job_type: "audit.retention.run",
+        schedule_key: "audit.retention.daily",
+        slot_epoch_s: 1765450800,
+        streak_length: 3,
+      },
+    });
+    expect(recovered.attributes).toEqual({
+      job_type: "audit.retention.run",
+      schedule_key: "audit.retention.daily",
+      slot_epoch_s: 1765450800,
+      streak_length: 3,
+    });
+    expect(recovered.dropped_attributes).toBe(0);
+
+    // Non-allow-listed job_type (e.g. backup.create via jobAudit) and OOV values are dropped without rejecting the event
+    const gated = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.unknown",
+        severity_text: "WARN",
+        action: "transition",
+        outcome: "unknown",
+        reason_code: "JOB_WORKER_STOPPED",
+        actor_role: "system",
+        resource_type: "job",
+      }),
+      attributes: {
+        job_type: "backup.create",
+        schedule_key: "backup.scheduled.daily",
+        original_reason: "CHAIN_KEY_MISMATCH",
+        slot_epoch_s: "2026-12-11T08:00:00.000Z" as unknown as number,
+        streak_length: "3" as unknown as number,
+        attempt: 1,
+      },
+    });
+    expect(gated.event_name).toBe("job.unknown");
+    expect(gated.attributes).toEqual({ attempt: 1 });
+    expect(gated.dropped_attributes).toBe(5);
+  });
 });

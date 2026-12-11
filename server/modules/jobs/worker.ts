@@ -102,7 +102,7 @@ export function startWorker(engine: JobEngine, stopWindows = { grace: GRACE_MS, 
     clearInterval(pollTimer);
     try {
       if (!await settled(stopWindows.grace)) {
-        for (const claim of active.keys()) claim.controller.abort();
+        for (const claim of active.keys()) engine.abortForStop(claim);
         await settled(stopWindows.abort);
       }
     } finally {

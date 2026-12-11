@@ -2193,6 +2193,21 @@ the delivery and ordering guarantees.
 - **Jobs** (`/admin/jobs`) and **Job details**: state, attempts and outcome. Cancel queued jobs; retry only jobs
   classified as safe. A job with an **unknown** outcome is never retried automatically. Check the provider, then
   **acknowledge** it; that is an attestation and does not change the outcome.
+  - **Interrupted housekeeping (increment 20).** A scheduled run of one of ten database-only housekeeping jobs
+    (`audit.chain.seal`, `audit.chain.sweep`, `audit.checkpoint.create`, `audit.retention.run`,
+    `security.correlation.run`, `http.rate_limit.cleanup`, `protection.cleanup`, `protection.signin_bans.cleanup`,
+    `orders.increment07.startup`, `backup.remote_copy.sweep`) that is interrupted by a worker stop, a lost or expired
+    lease, an interrupted settlement or a short database fault shows as **Failed** with the line "Interrupted; the next
+    scheduled run does this work" under Status, and in the **Reason** row of **Job details**. It needs no
+    acknowledgement and is not run again; the next scheduled run does the work. Any other error still gives an
+    **unknown** outcome.
+  - **A scheduled job is not completing (increment 20).** When one of those schedules has 3 runs in a row that did not
+    complete (failed, interrupted or unknown; canceled runs are not counted), a callout with that title appears above
+    the list on **Jobs** and on **Maintenance**: "{schedule} has not completed for {n} scheduled runs in a row, since
+    {time}." On **Jobs**, **Show these runs** filters the list by that job type; on **Maintenance**, **Open Jobs** goes
+    to the list. Open the latest run and check its reason. The callout has no button and is not cleared by
+    acknowledging runs: it disappears when a run of that schedule completes. The audit log and SIEM get
+    `job.schedule.not_completing` (ERROR) when it appears and `job.schedule.recovered` (INFO) when it clears.
 - **Schedules** (`/admin/schedules`): recurring jobs. Missed slots are skipped, not replayed.
 - **Mail** (`/admin/mail`): the outgoing queue and attempts without recipients or content. "Accepted" means the SMTP
   server accepted the message, not that it was delivered. Held or refused messages can be resent while still valid.

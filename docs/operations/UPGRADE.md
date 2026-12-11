@@ -7,9 +7,36 @@ Step-by-step operator guide for upgrading an active native installation (created
 ## 1. Prerequisites before starting
 
 1. **Interactive SSH session** to the server with `sudo` access (use `tmux` or `screen` on unstable links so a dropped SSH connection cannot interrupt the prompt sequence).
-2. **Disk and memory headroom**: at least **3 GB** free under `/opt` for staging and promoting the new release, plus at least **2× the size of `/var/lib/readypackets/storage` + 1 GB** free under `/var` for the verified `pre_upgrade` backup. (`deploy/upgrade.sh` checks both before stopping services, and automatically re-enables `/swapfile.readypackets` if present.)
+2. **Disk and memory headroom**: at least **3 GB** free under `/opt` for staging and promoting the new release, plus at least **2× the size of `/var/lib/readypackets/storage` + 1 GB** free under `/var` for the verified `pre_upgrade` backup. (`deploy/upgrade.sh` checks both before stopping services. If `/swapfile.readypackets` exists and is switched off, it switches it back on; it never creates a swap file. See [Add swap on a small server](#add-swap-on-a-small-server).)
 3. **Separate key custody**: ensure you already hold a separate off-host copy of `/etc/readypackets/` (specifically `/etc/readypackets/secrets/rp_backup_key` and `/etc/readypackets/secrets/rp_data_keyring`). Encrypted `.rpbk` backup archives **never** embed the backup key.
-4. **Node.js**: Run `/usr/local/bin/node --version` before enabling maintenance. The release requires Node.js `>=22.13.0 <23`; update that executable using a trusted distribution channel if needed, then rerun the upgrader. The upgrader stops during preflight if the installed Node version is unsupported, before it stages the release or drains traffic. The fresh-install pin (`22.23.5`) is already compatible.
+4. **Start maintenance before you run the upgrade.** Open Administration → Maintenance, click "Start maintenance", and wait until Drain status reads "Queue drained". The upgrade builds the new release before it stops anything. On a small server the build can slow the database and the background worker enough that scheduled jobs are interrupted. With maintenance on, no background job runs during the build, so none can be interrupted. The steps are in [section 3](#3-switch-on-maintenance-mode-in-the-portal-if-mfa-is-enrolled).
+5. **Node.js**: Run `/usr/local/bin/node --version` before enabling maintenance. The release requires Node.js `>=22.13.0 <23`; update that executable using a trusted distribution channel if needed, then rerun the upgrader. The upgrader stops during preflight if the installed Node version is unsupported, before it stages the release or drains traffic. The fresh-install pin (`22.23.5`) is already compatible.
+
+### Add swap on a small server
+
+Building a release needs about 2 GB of memory. On a server with less than 3 GB of memory plus swap, add swap before you upgrade.
+`deploy/upgrade.sh` switches this file back on before each build, but only if it is exactly what `deploy/auto-install.sh` creates:
+`/swapfile.readypackets`, a regular file (not a link) owned by root with mode `0600` and one link.
+
+1. Check what you have: `swapon --show`, `free -m`, `ls -l /swapfile.readypackets`. If `swapon --show` already lists swap of 2 GB or more, stop here.
+2. Check free space: `df -h /` needs at least 2.5 GB free.
+3. Create, switch on and keep the swap file:
+
+   ```bash
+   sudo sh -c 'umask 077 && dd if=/dev/zero of=/swapfile.readypackets bs=1M count=2048 status=progress'
+   sudo chmod 0600 /swapfile.readypackets
+   sudo mkswap /swapfile.readypackets
+   sudo swapon /swapfile.readypackets
+   grep -q '^/swapfile.readypackets ' /etc/fstab || echo '/swapfile.readypackets none swap sw,nofail 0 0' | sudo tee -a /etc/fstab
+   ```
+
+4. Confirm: `stat -c '%a %U %h' /swapfile.readypackets` prints `600 root 1`, and `swapon --show` lists the file.
+
+`deploy/auto-install.sh` writes the same file the same way and adds the same `/etc/fstab` line (`sw,nofail`), so the file stays on after a restart. Some virtual servers do not allow swap; if `swapon` fails, remove the file (`sudo rm /swapfile.readypackets`) and the `/etc/fstab` line, then use a server with more memory or start maintenance before the upgrade. To remove the swap later: `sudo swapoff /swapfile.readypackets`, delete the `/etc/fstab` line, delete the file.
+
+**What "swap: 0B" in the build output means.** Lines such as `Memory peak: 994.5M (swap: 0B)` are systemd's accounting
+for the build step itself: how much swap that step used. They do not say whether the server has swap. The line
+`ReadyPackets: swap: …` that `deploy/upgrade.sh` prints before the build does (see [section 4](#4-run-deployupgradesh)).
 
 ---
 
@@ -39,7 +66,7 @@ If `/opt/readypackets-src` had remote credentials stripped after installation (f
 
 ## 3. Switch on Maintenance mode in the portal (if MFA is enrolled)
 
-Before running `upgrade.sh` (or while it builds the release, before confirming `DRAINED`):
+Before running `upgrade.sh` (see [section 1](#1-prerequisites-before-starting), step 4). Starting it only while the release builds leaves the build and the background jobs competing for memory and the database.
 
 1. Sign in to the portal as an administrator and open **Administration → Maintenance** (`/admin/maintenance`).
 2. Click **Start maintenance** and confirm with fresh MFA.
@@ -54,6 +81,17 @@ not repeat it, and `deploy/upgrade.sh` refuses to start until an administrator h
 one. Check before you upgrade: on **Jobs** (`/admin/jobs`), set **Job status** to **Unknown outcome**. If any job shows
 no **Reconciliation recorded** on its **Details** page, follow the first row of the
 [troubleshooting table](#did-the-upgrade-apply) first.
+
+**From increment 20, interrupted housekeeping settles by itself.** Ten scheduled housekeeping jobs work only inside the
+portal database (`audit.chain.seal`, `audit.chain.sweep`, `audit.checkpoint.create`, `audit.retention.run`,
+`security.correlation.run`, `http.rate_limit.cleanup`, `protection.cleanup`, `protection.signin_bans.cleanup`,
+`orders.increment07.startup` and `backup.remote_copy.sweep`). When one of their scheduled runs is interrupted by a
+worker stop, a lost or expired lease, an interrupted settlement or a short database fault (a deadlock, a lock wait
+timeout, a lost connection or a query timeout), it is marked **Failed** with the line "Interrupted; the next scheduled
+run does this work" instead of **Unknown outcome**. Nothing runs twice: the next scheduled run does the work. Any other
+error of these jobs still gives **Unknown outcome**, and every other job type (e-mail, copies, webhooks, backups,
+`files.retention`) is unchanged. Attempts that were already **Unknown outcome** before the upgrade stay that way and
+are reconciled one by one, as below.
 
 ---
 
@@ -80,12 +118,18 @@ What `deploy/upgrade.sh` does and asks at each gate:
 
 1. **Preflight and isolated build (portal still online)**:
    - Verifies root custody of `/opt/readypackets-src`, `HEAD == $TARGET_SHA`, clean tracked files, Nginx config (`nginx -t`), TLS files, database/key secret files, swap, and free disk space.
+   - Prints one swap line, for information only: `ReadyPackets: swap: active N MB`, `ReadyPackets: swap: none`, or `ReadyPackets: swap: /swapfile.readypackets present but could not be switched on`.
    - Installs Ubuntu's `ffmpeg` and `util-linux` packages if needed, before stopping services or starting database work. On minimal hosts the kit enables the `universe` package component if FFmpeg has no candidate. Allow access to your approved Ubuntu mirrors.
-   - Builds and promotes `/opt/readypackets/releases/$TARGET_SHA` under the unprivileged `readypackets-build` sandbox (`InaccessiblePaths=/etc/readypackets`).
+   - Checks for unresolved **Unknown outcome** jobs and stops if there are any, before it builds anything (see the [troubleshooting table](#did-the-upgrade-apply)).
+   - If the release still has to be built and memory plus swap is under 3 GB, prints a warning (it does not stop): `Low memory and no swap: building now can slow the portal and interrupt background jobs. Start maintenance first, or add swap (see UPGRADE.md).` or, with some swap, `Low memory: building now can slow the portal and interrupt background jobs. Start maintenance first (see UPGRADE.md).`
+   - Builds and promotes `/opt/readypackets/releases/$TARGET_SHA` under the unprivileged `readypackets-build` sandbox (`InaccessiblePaths=/etc/readypackets`). A release that is already built is reused without building again.
+     - From increment 20 the build runs at a lower priority than the portal, the worker and MySQL: `Nice=10`, `CPUWeight=20` and `OOMScoreAdjust=800`, so that if memory runs out the kernel stops the build rather than the database or the worker. A stopped build removes its staging directory, and the script stops before any service is stopped. With swap active the build also gets a memory ceiling (`MemoryHigh` and `MemoryMax`). The I/O settings (`IOWeight=20`, best-effort class, priority 7) are best effort: the kernel applies them only with the BFQ scheduler or I/O cost control, which most virtual disks do not use.
+     - If this server's systemd refuses these settings, the script prints `build priority settings not supported here; building without them` and builds with the usual sandbox only. A failing build step still stops the upgrade.
+   - Checks for unresolved **Unknown outcome** jobs again after the build, before it stops anything, so a job interrupted during the build is caught while the portal is still online.
    - Prints live MySQL queue counts (`Current release`, `Target release`, `Portal maintenance`, `Running jobs`, `Unresolved unknown`) and prompts:
      - Each of the three questions accepts only its exact word. A wrong answer asks again; `EXIT` offers to stop (see the box at the top of [section 6](#6-recovery-if-an-upgrade-stops-mid-way)).
      - Type **`DRAINED`** to fence public traffic (`/etc/nginx/readypackets-maintenance` → HTTP `503` externally) and stop `readypackets-portal.service` and `readypackets-worker.service`.
-   - Verifies clean zero-exit shutdown of both services (`ExecMainStatus=0`) and re-verifies `running_jobs = 0` and `unknown_jobs = 0` in MySQL.
+   - Verifies clean zero-exit shutdown of both services (`ExecMainStatus=0`) and re-verifies `running_jobs = 0` and `unknown_jobs = 0` in MySQL (the third unknown-jobs check).
 
 2. **Verified pre-upgrade encrypted backup**:
    - Runs `readypackets-backup@pre_upgrade.service` (`run-backup.js --trigger pre_upgrade --verify`).
@@ -133,7 +177,7 @@ the table below.
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | `Usage:` text, then the prompt returns (exit code 64; `echo $?` prints `64`) | No commit was passed to `deploy/upgrade.sh`, usually because `TARGET_SHA` was empty. Nothing was changed. | Set `TARGET_SHA` with `sudo git` as in step 4, check that `printf` prints 40 characters, and run the upgrader again. |
-| `there are N unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading` | Background jobs were interrupted (often by a restart or reboot) and their outcome is unknown. The script stopped at this check, before it fenced anything: nothing was stopped, traffic was not fenced, and no backup or migration ran. The new release is already built and is reused. | Sign in as an administrator. Open **Jobs**, set **Job status** to **Unknown outcome**, and press **Details** on each job. Work only on jobs whose **Reconciliation recorded** is empty; the filter also lists jobs already reconciled. For a job that reaches another system (see the list below), check that system first. Press **Record reconciliation**, type `RECONCILED`, and confirm in **Confirm it's you** with your **Password** and **6-digit code**. This re-runs nothing, and the job cannot be retried afterwards. Redo a missing effect through its own feature instead. There is no bulk action. Then start Maintenance (section 3), wait for **Queue drained**, and run the same upgrade command again. |
+| `there are N unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading`, followed (from increment 20) by one indented line per job type, for example `audit.chain.seal: 6`, and `(unrecognised type): N` for type names that are not only lower-case letters, digits, `_` and `.` | Background jobs were interrupted (often by a restart or reboot) and their outcome is unknown. The script stopped at this check, before it fenced anything: nothing was stopped, traffic was not fenced, and no backup or migration ran. From increment 20 the check runs before the build and again after it. If it stopped before the build, nothing was built; if it stopped after the build, the new release is built and is reused next time. | Sign in as an administrator. Open **Jobs**, set **Job status** to **Unknown outcome**, and press **Details** on each job. Work only on jobs whose **Reconciliation recorded** is empty; the filter also lists jobs already reconciled. For a job that reaches another system (see the list below), check that system first. Press **Record reconciliation**, type `RECONCILED`, and confirm in **Confirm it's you** with your **Password** and **6-digit code**. This re-runs nothing, and the job cannot be retried afterwards. Redo a missing effect through its own feature instead. There is no bulk action. Then start Maintenance (section 3), wait for **Queue drained**, and run the same upgrade command again. |
 | `queue is not cleanly drained after stopping services (running=N, unknown=M); inspect job_runs before upgrading` | Traffic is fenced and the services are stopped (`phase=draining`). Jobs were still running, or became unknown, when the worker stopped. No backup or migration ran. | Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in [section 6](#6-recovery-if-an-upgrade-stops-mid-way), then reconcile as in the row above. To prevent it, start Maintenance and wait for **Queue drained** before a `--yes` run. With `--yes` and Maintenance off, the script does not wait for running jobs, and stopping the worker during a job can create a new unknown outcome. |
 | `fatal: detected dubious ownership in repository at '/opt/readypackets-src'` | `git` ran as your own user in the root-owned clone. | Repeat the command with `sudo`, as in sections 2 and 4. Do not change the clone's owner: `deploy/upgrade.sh` refuses a clone that does not belong to root. |
 | `checked-out HEAD (…) does not match target commit (…)` | The clone is at a different commit from the one you passed. Nothing was changed. | Repeat section 2, then step 4. |
@@ -143,7 +187,10 @@ Before you record a reconciliation, check by job type (shown in the **Job type**
 
 - **Housekeeping in the portal** (`audit.*`, `security.*`, `trash.*`, and `backup.*` except `backup.remote_copy`):
   record the reconciliation. Scheduled work runs again at its next time; an export or backup started by hand can be
-  started again.
+  started again. On increment 20 or later, an interruption of the ten housekeeping jobs listed in
+  [section 3](#3-switch-on-maintenance-mode-in-the-portal-if-mfa-is-enrolled) no longer gives **Unknown outcome**, so
+  a new unknown attempt of one of them means the job stopped on another error. Check **Integrity** in the audit centre
+  and the worker log (`sudo journalctl -u readypackets-worker.service`) before you record it.
 - **`backup.remote_copy`** (off-site backup copy): check the off-site destination. If the copy is missing, make a new
   backup copy after the upgrade.
 - **Copies to SharePoint or OneDrive** (`storage.copy_*`): check the destination folder first. If the file is missing,
@@ -254,6 +301,70 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Your own values.** Check **Invoices → Company profile**. Values you set yourself are kept.
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
+
+## Increment 20: no migration
+
+<!-- delivery_builder: facts from feat/increment-20-job-interruptions at 0e3a6e5a (deploy/upgrade.sh, deploy/lib.sh, server/modules/jobs/housekeeping.ts, queue.ts, admin.ts, server/modules/siem/catalogue.ts, server/modules/audit/envelope.ts, client/src/features/jobs/**) and docs/engineering/INCREMENT_20_CONTRACT.md. -->
+
+Increment 20 stops interrupted scheduled housekeeping jobs from blocking the next upgrade, and makes the upgrade
+safer on small servers. It has **no database migration and no schema change**: 17 migrations stay applied (`0000` to
+`0016`).
+
+- **Before you upgrade TO increment 20, clear today's unknown jobs one by one.** The new `deploy/upgrade.sh` runs its
+  unknown-jobs check while the old release is still live, and attempts that are already **Unknown outcome** stay that
+  way. So:
+  1. Start maintenance and wait for **Queue drained** ([section 3](#3-switch-on-maintenance-mode-in-the-portal-if-mfa-is-enrolled)).
+     From then on nothing new is claimed, so no new unknown can appear.
+  2. On **Jobs** (`/admin/jobs`), record a reconciliation for each unknown job, as in the
+     [troubleshooting table](#did-the-upgrade-apply). Check first that it is a housekeeping type; if it is
+     `backup.create`, `backup.verify`, `backup.retention.prune`, `files.retention` or a job that reaches another
+     system, check that effect first. There is no bulk action. Do not set `reconciled_at` in SQL: that skips the audit
+     trail.
+  3. Run the upgrade (sections 2–5). If the refusal appears, it now lists the job types with counts.
+- **What changes for administrators.**
+  - An interrupted scheduled run of one of the ten housekeeping jobs listed in
+    [section 3](#3-switch-on-maintenance-mode-in-the-portal-if-mfa-is-enrolled) shows as **Failed** with the line
+    "Interrupted; the next scheduled run does this work", under Status in the list and in the **Reason** row of the
+    job details. It does not block **End maintenance** or the upgrade, and it is not run again.
+  - **A scheduled job is not completing.** When one of those ten schedules has 3 runs in a row that did not complete
+    (failed, interrupted or unknown), a callout appears at the top of **Jobs** and on **Maintenance**. It names the
+    schedule, the number of runs and since when. It has no button: it clears by itself when a run of that schedule
+    completes. See [Jobs, schedules, mail and maintenance](../guides/ADMIN_GUIDE.md#jobs-schedules-mail-and-maintenance).
+- **Upgrade script.** Three unknown-jobs checks (before the build, after the build, after the services stop) with the
+  job types and counts; one swap line before the build; a low-memory warning; a lower build priority with a
+  fallback notice. See [section 4](#4-run-deployupgradesh) and [Add swap on a small server](#add-swap-on-a-small-server).
+  `--yes` keeps its meaning, no check is relaxed, and the script never switches maintenance on or off itself.
+- **SIEM.** Four new audit events in category `job`: `job.interrupted.superseded` (WARN, the first interrupted run of
+  a streak), `job.interrupted.superseded.ongoing` (WARN, at most one summary per schedule per 60 minutes, with
+  `superseded_count`), `job.schedule.not_completing` (ERROR, 3 runs in a row not completed, with `streak_length`) and
+  `job.schedule.recovered` (INFO, the first completed run after that). They carry only closed vocabularies
+  (`job_type`, `schedule_key`, `original_reason`) and numbers (`slot_epoch_s`, `attempt`, `superseded_count`,
+  `streak_length`). If a SIEM rule lists event names, add them; alert on `job.schedule.not_completing`. See
+  [SIEM / syslog forwarding](LOGGING_AND_AUDIT.md#6-siem--syslog-forwarding).
+- **Rollback** (not tested). No schema change, so increment 19 code runs on the increment 20 database. Rows already
+  marked **Failed** with the new reason stay failed; audit records already written stay.
+
+### Known limits (increment 20)
+
+- **Existing unknown rows stay.** Attempts that were **Unknown outcome** before the upgrade, or that come back with a
+  restored older backup, are reconciled one by one in `/admin/jobs`.
+- **Docker.** The Docker update path (`rp-docker.sh up`) has no unknown-jobs gate, no drain check and no pre-upgrade
+  backup. Before updating a Docker install, start maintenance and wait for 'Queue drained', take a backup, then run
+  `rp-docker.sh up`. Attempts left 'unknown' after a restore or a Docker update are reconciled one by one in
+  /admin/jobs. The backup steps are in [Where the data lives](../../deploy/docker/README.md#where-the-data-lives).
+- **Only the engine's own stop signal counts.** A handler error after the engine has stopped a run settles as
+  interrupted only when the handler passes on the engine's own lease-lost error unchanged. A handler that wraps or
+  rebuilds that error leaves the run **Unknown outcome**, which is the safe side.
+- **Audit retention history.** An interrupted `audit.retention.run` can leave its entry in the retention history
+  showing "running". Nothing reads it as a lock, and the next daily run removes whatever is still due.
+- **I/O priority is best effort** (see [section 4](#4-run-deployupgradesh)). The protections that always apply are the
+  lower CPU priority, the out-of-memory preference and, with swap, the memory ceiling.
+- **Audit export of the new numbers.** The audit centre's external export (`projectForExternal` in
+  `server/modules/audit/envelope.ts`) lets the new numeric keys through by name without checking that the value is a
+  number. The portal writes only numbers there, and SIEM delivery checks the type separately
+  (`server/modules/siem/projection.ts`).
+- **Attention event after a crash.** If the worker process dies between settling a run and the attention check, the
+  `job.schedule.not_completing` event for that streak can be skipped. The callout in the portal still shows.
 
 ## Increment 19: no migration
 

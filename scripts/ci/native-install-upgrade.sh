@@ -277,6 +277,69 @@ if bash "$repo_dir/deploy/upgrade.sh" --yes "$baseline_sha" >"$work/refusal.out"
 fi
 grep -qF 'does not match target commit' "$work/refusal.out" || fail 'unexpected HEAD mismatch refusal message'
 
+# Increment 20: unresolved 'unknown' job attempts stop the upgrade before anything is built. The refusal
+# lists the types with counts; a type name that is not a plain identifier (here one with a terminal escape
+# sequence and one with a line break) is counted as "(unrecognised type)" and never printed.
+step 'verifying the unknown-jobs check refuses before the build and lists the job types'
+jobs_sql() { mysql --no-defaults --protocol=socket --batch --skip-column-names readypackets --execute="$1"; }
+jobs_sql "INSERT INTO job_runs (public_id, type, state, correlation_id, max_attempts, run_at) VALUES
+    ('01CI20UNKNOWNJOBSGATE00001', 'audit.chain.seal', 'unknown', 'ci-increment-20', 1, NOW(3)),
+    ('01CI20UNKNOWNJOBSGATE00002', CONCAT('ci.bad', CHAR(27), '[31m'), 'unknown', 'ci-increment-20', 1, NOW(3)),
+    ('01CI20UNKNOWNJOBSGATE00003', CONCAT('ci.newline', CHAR(10)), 'unknown', 'ci-increment-20', 1, NOW(3))"
+releases_before=$(ls -A /opt/readypackets/releases)
+if bash "$repo_dir/deploy/upgrade.sh" --yes "$candidate_sha" >"$work/unknown-jobs.out" 2>&1; then
+    fail 'upgrade.sh continued with unresolved unknown job attempts'
+fi
+grep -qF "unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading" \
+    "$work/unknown-jobs.out" || { cat -v "$work/unknown-jobs.out"; fail 'unexpected unknown-jobs refusal message'; }
+expect 'listed known type' "$(grep -cxF '  audit.chain.seal: 1' "$work/unknown-jobs.out")" 1
+expect 'listed unrecognised types' "$(grep -cxF '  (unrecognised type): 2' "$work/unknown-jobs.out")" 1
+expect 'unsanitised type names printed' "$(grep -c 'ci\.bad\|ci\.newline' "$work/unknown-jobs.out" || true)" 0
+expect 'escape bytes printed' "$(LC_ALL=C grep -c $'\x1b' "$work/unknown-jobs.out" || true)" 0
+expect 'swap information lines' "$(grep -c '^ReadyPackets: swap: ' "$work/unknown-jobs.out")" 1
+expect 'build started before the refusal' "$(find /opt/readypackets/releases -mindepth 1 -maxdepth 1 \( -name '.reviewed.*' -o -name '.build.*' \) | wc -l)" 0
+expect 'releases after the refusal' "$(ls -A /opt/readypackets/releases)" "$releases_before"
+jobs_sql "DELETE FROM job_runs WHERE correlation_id = 'ci-increment-20'"
+expect 'synthetic job rows left' "$(jobs_sql "SELECT COUNT(*) FROM job_runs WHERE correlation_id = 'ci-increment-20'")" 0
+
+# The check runs again after the build: an attempt that becomes 'unknown' while the release is being built
+# stops the upgrade there, with the services still running and no traffic fence. The row is inserted as
+# soon as the build directory exists, so the check before the build has already passed. The release built
+# here is reused by the upgrade below.
+step 'verifying the unknown-jobs check runs again after the build, before anything is stopped'
+(
+    for ((i = 0; i < 3600; i++)); do
+        if compgen -G '/opt/readypackets/releases/.build.*' >/dev/null; then
+            jobs_sql "INSERT INTO job_runs (public_id, type, state, correlation_id, max_attempts, run_at) VALUES
+                ('01CI20UNKNOWNJOBSGATE00004', 'audit.chain.seal', 'unknown', 'ci-increment-20', 1, NOW(3))"
+            exit 0
+        fi
+        sleep 0.5
+    done
+    exit 1
+) &
+inserter=$!
+if bash "$repo_dir/deploy/upgrade.sh" --yes "$candidate_sha" >"$work/unknown-jobs-after-build.out" 2>&1; then
+    fail 'upgrade.sh continued with an unknown job attempt that appeared during the build'
+fi
+if kill -0 "$inserter" 2>/dev/null; then
+    kill "$inserter" 2>/dev/null || true
+    cat -v "$work/unknown-jobs-after-build.out"
+    fail 'upgrade.sh stopped before the build started'
+fi
+wait "$inserter" || fail 'the row was not inserted during the build'
+grep -qF "unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading" \
+    "$work/unknown-jobs-after-build.out" || { cat -v "$work/unknown-jobs-after-build.out"; fail 'unexpected post-build refusal message'; }
+expect 'listed type after the build' "$(grep -cxF '  audit.chain.seal: 1' "$work/unknown-jobs-after-build.out")" 1
+[[ -d /opt/readypackets/releases/$candidate_sha ]] || fail 'the refusal did not come after the build'
+expect 'portal service after the post-build refusal' "$(systemctl is-active readypackets-portal.service)" active
+expect 'worker service after the post-build refusal' "$(systemctl is-active readypackets-worker.service)" active
+[[ ! -e /etc/nginx/readypackets-maintenance ]] || fail 'the post-build refusal left a traffic fence'
+[[ ! -e /etc/readypackets/upgrade-state ]] || fail 'the post-build refusal wrote an upgrade state'
+expect 'current release after the post-build refusal' "$(readlink -f /opt/readypackets/current)" "/opt/readypackets/releases/$baseline_sha"
+jobs_sql "DELETE FROM job_runs WHERE correlation_id = 'ci-increment-20'"
+expect 'synthetic job rows left' "$(jobs_sql "SELECT COUNT(*) FROM job_runs WHERE correlation_id = 'ci-increment-20'")" 0
+
 query_release_journal() { mysql --no-defaults --protocol=socket --batch --skip-column-names --execute="$1"; }
 order_pins_sql='SELECT id, workflow_version_id FROM readypackets.orders ORDER BY id'
 order_pins_before=$(query_release_journal "$order_pins_sql")

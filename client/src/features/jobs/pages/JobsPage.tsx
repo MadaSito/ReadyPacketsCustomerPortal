@@ -2,9 +2,11 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { ListChecks } from "lucide-react";
 import { useState } from "react";
 import { Link } from "wouter";
+import { JOB_INTERRUPTED_SUPERSEDED, JOB_INTERRUPTED_SUPERSEDED_LABEL } from "@shared/jobInterruptions";
 import { useTRPC } from "@/lib/trpc";
 import { Button, DataTable, DateTime, EmptyState, Field, FilterBar, LoadMore, PageHeader, Select, StatusBadge } from "@/ui";
 import { Id, jobStates } from "../controls";
+import { ScheduleAttentionCallouts } from "../ScheduleAttentionCallouts";
 
 const jobType = /^[a-z][a-z0-9_]*(?:[.-][a-z0-9_]+)*$/;
 const stateOptions = [{ value: "", label: "All states" }, ...jobStates.map((state) => ({
@@ -24,6 +26,7 @@ export default function JobsPage() {
   return <>
     <PageHeader title="Jobs" description="Inspect background work, attempts, and unknown outcomes."
       actions={<Button asChild variant="secondary"><Link href="/admin/schedules">View schedules</Link></Button>} />
+    <ScheduleAttentionCallouts onShowRuns={(nextType) => { setDraft(nextType); setKind(nextType); setInvalid(false); }} />
     <FilterBar search={draft} onSearchChange={setDraft} onSearchSubmit={(value) => {
       const normalized = value.trim();
       const valid = !normalized || (jobType.test(normalized) && normalized.length <= 100);
@@ -41,7 +44,18 @@ export default function JobsPage() {
       error={result.error} onRetry={() => void result.refetch()}
       columns={[
         { key: "type", header: "Job type", primary: true, cell: (row) => <Id value={row.type} /> },
-        { key: "status", header: "Status", cell: (row) => <StatusBadge state={row.state} /> },
+        {
+          key: "status",
+          header: "Status",
+          cell: (row) => (
+            <div className="flex min-w-0 flex-col items-start gap-1">
+              <StatusBadge state={row.state} />
+              {row.reasonCode === JOB_INTERRUPTED_SUPERSEDED ? (
+                <span className="max-w-full break-words text-xs text-body">{JOB_INTERRUPTED_SUPERSEDED_LABEL}</span>
+              ) : null}
+            </div>
+          ),
+        },
         { key: "attempts", header: "Attempts", align: "end", cell: (row) => <span className="tabular-nums">{row.attempt}/{row.maxAttempts}</span> },
         { key: "updated", header: "Updated", cell: (row) => <DateTime value={row.updatedAt} format="relative" /> },
       ]}

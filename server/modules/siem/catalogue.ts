@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20";
 }
 
 /**
@@ -2113,6 +2113,56 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: ["order_public_id", "actor_user_id", "url", "web_url", "path", "remote_path", "folder_name", "site_url", "library_name", "connection_name", "customer_id"],
     forwardable: true,
     increment: "19",
+  },
+
+  /* ------------------- Increment 20: interrupted housekeeping jobs & schedule attention (R10–R12) */
+  {
+    eventName: "job.interrupted.superseded",
+    category: "job",
+    defaultSeverity: "WARN",
+    resourceType: "job",
+    description: "First interrupted attempt of an allow-listed scheduled database-only housekeeping job in a non-completed streak settled as failed (JOB_INTERRUPTED_SUPERSEDED); closed vocabularies and numeric slot/attempt only.",
+    forwardedAttributes: ["job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["payload", "schedule_slot"],
+    forwardable: true,
+    increment: "20",
+  },
+  {
+    eventName: "job.interrupted.superseded.ongoing",
+    category: "job",
+    defaultSeverity: "WARN",
+    resourceType: "job",
+    description: "Volume-bounded 60-minute summary for continued superseded housekeeping interruptions within a non-completed streak (JOB_INTERRUPTED_SUPERSEDED); carries closed vocabularies and numeric superseded_count.",
+    forwardedAttributes: ["job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt", "superseded_count"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["payload", "schedule_slot"],
+    forwardable: true,
+    increment: "20",
+  },
+  {
+    eventName: "job.schedule.not_completing",
+    category: "job",
+    defaultSeverity: "ERROR",
+    resourceType: "job",
+    description: "Allow-listed scheduled housekeeping job reached 3 consecutive settled non-completed slots (JOB_SCHEDULE_NOT_COMPLETING); carries closed vocabularies, newest slot epoch, and streak_length.",
+    forwardedAttributes: ["job_type", "schedule_key", "slot_epoch_s", "streak_length"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["payload", "schedule_slot"],
+    forwardable: true,
+    increment: "20",
+  },
+  {
+    eventName: "job.schedule.recovered",
+    category: "job",
+    defaultSeverity: "INFO",
+    resourceType: "job",
+    description: "Allow-listed scheduled housekeeping job completed after a non-completed streak of at least 3 slots (JOB_SCHEDULE_RECOVERED); carries closed vocabularies, completed slot epoch, and prior streak_length.",
+    forwardedAttributes: ["job_type", "schedule_key", "slot_epoch_s", "streak_length"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["payload", "schedule_slot"],
+    forwardable: true,
+    increment: "20",
   },
 
   /* ------------------------------------------------------- Baseline auth, audit & SIEM events */

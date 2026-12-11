@@ -407,16 +407,50 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "removed_by", "external_copy_retained", "stage_key",
   // Increment 19: SharePoint/OneDrive order folder link issuance (closed enums only; see EXTERNAL_ENUM_VOCABULARIES).
   "route", "library_kind",
+  // Increment 20: interrupted housekeeping jobs & schedule attention (closed enums + numeric counters; R10/R10a/R12).
+  "job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt", "superseded_count", "streak_length",
 ]);
 
 /**
  * Closed string vocabularies for allow-listed external attribute keys whose names are shared with other
- * internal events (e.g. `api.request.*` emits `route: routeTemplate`). A value outside the closed set
- * is withheld by `projectForExternal` so adding a key never widens unrelated events.
+ * internal events (e.g. `api.request.*` emits `route: routeTemplate`, `jobAudit` emits `job_type` for all
+ * scheduled jobs). A value outside the closed set is withheld by `projectForExternal` so adding a key
+ * never widens unrelated events.
  */
 export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<string>>> = {
   route: new Set(["order_files", "phase_files", "order_folders"]),
   library_kind: new Set(["sharepoint", "onedrive"]),
+  job_type: new Set([
+    "audit.chain.seal",
+    "audit.chain.sweep",
+    "audit.checkpoint.create",
+    "audit.retention.run",
+    "security.correlation.run",
+    "http.rate_limit.cleanup",
+    "protection.cleanup",
+    "protection.signin_bans.cleanup",
+    "orders.increment07.startup",
+    "backup.remote_copy.sweep",
+  ]),
+  schedule_key: new Set([
+    "audit.chain.seal",
+    "audit.chain.sweep",
+    "audit.checkpoint.hourly",
+    "audit.retention.daily",
+    "security.correlation.minute",
+    "http.rate_limit.cleanup",
+    "protection.cleanup",
+    "protection.signin_bans.cleanup",
+    "orders.increment07.startup",
+    "backup.scheduled.remote_sweep",
+  ]),
+  original_reason: new Set([
+    "JOB_WORKER_STOPPED",
+    "JOB_LEASE_EXPIRED",
+    "JOB_LEASE_INTERRUPTED",
+    "JOB_SETTLEMENT_INTERRUPTED",
+    "JOB_HANDLER_INTERRUPTED",
+  ]),
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {

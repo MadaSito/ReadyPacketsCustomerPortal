@@ -1,5 +1,5 @@
 import { createHash, randomInt } from "node:crypto";
-import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, ne, sql } from "drizzle-orm";
 import type { AppConfig } from "../../config/env.js";
 import { conflict, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -8,6 +8,12 @@ import type {
   AuditEmitter, AuditOutcome, ClaimedJob, Clock, Db, DbOrTx, EnqueueOptions, FieldCrypto,
   JobHandlerOptions, JobQueue, JobResult, Logger, SettingsStore, Tx,
 } from "../../core/types.js";
+import { auditEvents } from "../audit/schema.js";
+import {
+  ATTENTION_STREAK, HANDLER_INTERRUPTED, isTransientDatabaseError, JOB_INTERRUPTED_SUPERSEDED, JOB_SCHEDULE_NOT_COMPLETING,
+  JOB_SCHEDULE_RECOVERED, STREAK_LENGTH_CAP, SUPERSEDABLE_REASONS, SUPERSEDABLE_SCHEDULED_TYPES, SUPERSEDED_COUNT_CAP,
+  SUPERSEDED_SUMMARY_WINDOW_MS,
+} from "./housekeeping.js";
 import { jobAttempts, jobMaintenance, jobRuns, mailAttempts, mailOutbox, mailTransportAttempts } from "./schema.js";
 import { EMAIL_CODE_DELIVERY_JOB } from "./mailPorts.js";
 
@@ -27,6 +33,11 @@ type JobRow = typeof jobRuns.$inferSelect;
 type Handler = { run: (job: ClaimedJob<unknown>) => Promise<JobResult>; retrySafe: boolean };
 type Schedule = Parameters<JobQueue["registerSchedule"]>[0];
 type Slot = { name: string; start: Date };
+/** A settled slot row of a listed schedule whose streak must be re-evaluated after commit (R12). */
+type StreakCheck = { id: number; publicId: string; type: string; scheduleName: string; scheduleSlot: Date; state: "completed" | "failed" | "unknown" };
+const SETTLED_SLOT_STATES = ["completed", "failed", "unknown"] as const;
+const NOT_COMPLETED_STATES = ["failed", "unknown"] as const;
+const slotSeconds = (slot: Date) => Math.floor(slot.getTime() / 1000);
 export type ActiveClaim = { job: ClaimedJob; controller: AbortController; startedAtMs: number };
 
 export const JOB_TYPE = /^[a-z][a-z0-9_]*(?:[.-][a-z0-9_]+)*$/;
@@ -116,6 +127,15 @@ function safeCounts(counts: Record<string, number> | undefined): Record<string, 
 }
 
 const engines = new WeakMap<JobQueue, JobEngine>();
+/**
+ * Increment 20 (limit (a), reviewer conditions 1-5): the reason the ENGINE itself aborted an attempt. Module-private:
+ * no constructor, type guard or helper is exported, and handlers can never make the engine record an object.
+ */
+class EngineAbort {
+  constructor(readonly reasonCode: "JOB_LEASE_INTERRUPTED" | "JOB_WORKER_STOPPED") {}
+}
+type EngineAbortReason = EngineAbort["reasonCode"];
+
 export const engineFor = (queue: JobQueue): JobEngine | undefined => engines.get(queue);
 
 export function createJobQueue(deps: QueueDeps): JobQueue {
@@ -127,6 +147,8 @@ export function createJobQueue(deps: QueueDeps): JobQueue {
 export class JobEngine implements JobQueue {
   readonly #handlers = new Map<string, Handler>();
   readonly #schedules = new Map<string, Schedule>();
+  /** Condition 2: one sentinel set per claim, keyed by the claim object; never shared between claims. */
+  readonly #sentinels = new WeakMap<ActiveClaim, WeakSet<object>>();
 
   constructor(readonly deps: QueueDeps) {}
 
@@ -135,6 +157,10 @@ export class JobEngine implements JobQueue {
       throw new Error("INVALID_OR_DUPLICATE_JOB_HANDLER");
     }
     this.#handlers.set(type, { run: (job) => handler(job as ClaimedJob<P>), retrySafe: options?.retrySafe === true });
+    if (options?.retrySafe === true && SUPERSEDABLE_SCHEDULED_TYPES.has(type)) {
+      // R13 boot assertion: log only. A retry-safe handler is queued as today and is never superseded.
+      this.deps.logger.error("allow-listed housekeeping type registered retry-safe", { component: "jobs.queue", jobType: type });
+    }
   }
 
   registerSchedule(schedule: Schedule): void {
@@ -239,6 +265,8 @@ export class JobEngine implements JobQueue {
     }, { isolationLevel: "read committed" });
     if (!row) return null;
     const controller = new AbortController();
+    // Per-claim record of the exact JOB_LEASE_LOST objects the abort branch of assertStillOwned created (condition 2).
+    const sentinels = new WeakSet<object>();
     // Decryption occurs inside the handler run; an unreadable payload still has a truthful,
     // fenced disposition and cannot escape as an untracked claim.
     const job: ClaimedJob = {
@@ -249,7 +277,12 @@ export class JobEngine implements JobQueue {
         return JSON.parse(deps.crypto.decrypt(row.payloadEnc, `job_runs.payload_enc:${row.publicId}`)) as unknown;
       },
       assertStillOwned: async (tx?: Tx) => {
-        if (controller.signal.aborted) throw conflict("JOB_LEASE_LOST", "This job no longer owns its lease.");
+        if (controller.signal.aborted) {
+          // Only this branch records, and only the object it has just created (condition 1).
+          const lost = conflict("JOB_LEASE_LOST", "This job no longer owns its lease.");
+          sentinels.add(lost);
+          throw lost;
+        }
         try {
           const query = async (inner: Tx) => {
             if (!await this.#owned(inner, job)) throw conflict("JOB_LEASE_LOST", "This job no longer owns its lease.");
@@ -262,7 +295,25 @@ export class JobEngine implements JobQueue {
         }
       },
     };
-    return { job, controller, startedAtMs: performance.now() };
+    const active: ActiveClaim = { job, controller, startedAtMs: performance.now() };
+    this.#sentinels.set(active, sentinels);
+    return active;
+  }
+
+  /** The worker's stop path aborts through here so the abort is attributable to the engine (worker.ts). */
+  abortForStop(claim: ActiveClaim): void {
+    if (!claim.controller.signal.aborted) claim.controller.abort(new EngineAbort("JOB_WORKER_STOPPED"));
+  }
+
+  /**
+   * Condition 3: all of signal.aborted, an EngineAbort reason, and the thrown value being this claim's recorded
+   * sentinel by identity. No unwrapping and no name, message or code matching; anything else returns undefined.
+   */
+  #engineAbortOf(claim: ActiveClaim, error: unknown): EngineAbortReason | undefined {
+    const { signal } = claim.controller;
+    if (!signal.aborted || !(signal.reason instanceof EngineAbort)) return undefined;
+    if (typeof error !== "object" || error === null || this.#sentinels.get(claim)?.has(error) !== true) return undefined;
+    return signal.reason.reasonCode;
   }
 
   async #owned(tx: Tx, job: ClaimedJob): Promise<JobRow | undefined> {
@@ -283,9 +334,9 @@ export class JobEngine implements JobQueue {
           .where(eq(jobRuns.id, row.id));
         return true;
       }, { isolationLevel: "read committed" });
-      if (!owned) claim.controller.abort();
+      if (!owned) claim.controller.abort(new EngineAbort("JOB_LEASE_INTERRUPTED"));
     } catch {
-      claim.controller.abort();
+      claim.controller.abort(new EngineAbort("JOB_LEASE_INTERRUPTED"));
       workerContext(this.deps, claim.job, () =>
         this.deps.logger.warn("job heartbeat unavailable", { component: "jobs.queue", jobId: claim.job.jobId }));
     }
@@ -308,10 +359,13 @@ export class JobEngine implements JobQueue {
         if (!handler) throw new Error("JOB_HANDLER_UNAVAILABLE");
         // Bind the validated decoded payload once for the execution.
         result = await handler.run({ ...claim.job, payload });
-      } catch {
+      } catch (error) {
         // A throw may have followed a provider send. Requeue only through the
-        // explicit retry-safety policy; otherwise surface uncertainty.
-        await this.interrupt(claim, "JOB_HANDLER_INTERRUPTED");
+        // explicit retry-safety policy; otherwise surface uncertainty. Only the closed
+        // transient-database classification is passed on (R9a); the error itself is not kept.
+        // isTransientDatabaseError is checked first; the engine-abort rule (condition 4) applies only otherwise.
+        const transient = isTransientDatabaseError(error);
+        await this.#interrupt(claim, HANDLER_INTERRUPTED, transient, transient ? undefined : this.#engineAbortOf(claim, error));
         return;
       }
       if (claim.controller.signal.aborted) {
@@ -333,11 +387,12 @@ export class JobEngine implements JobQueue {
         : SAFE_REASON.test(result.reasonCode) ? result.reasonCode : "JOB_RESULT_UNAVAILABLE";
       const retry = result.outcome === "failed" && result.retryable;
       const counts = result.outcome === "completed" ? safeCounts(result.safeCounts) : undefined;
-      await this.#settle(tx, row, result.outcome, reason, retry, counts);
-      return { row, counts };
+      const check = await this.#settle(tx, row, result.outcome, reason, retry, counts);
+      return { row, counts, check };
     }, { isolationLevel: "read committed" });
     if (!settled) return false;
-    const { row, counts } = settled;
+    const { row, counts, check } = settled;
+    await this.#afterSettle([check]);
     if (result.outcome === "completed" && isRoutineScheduledAttempt(row)) {
       // The run and attempt are committed; operational logging must not affect disposition.
       try {
@@ -352,28 +407,40 @@ export class JobEngine implements JobQueue {
     return true;
   }
 
-  async interrupt(claim: ActiveClaim, reason = "JOB_WORKER_STOPPED"): Promise<boolean> {
+  async interrupt(claim: ActiveClaim, reason = "JOB_WORKER_STOPPED", transientDatabaseError = false): Promise<boolean> {
+    return this.#interrupt(claim, reason, transientDatabaseError, undefined);
+  }
+
+  async #interrupt(
+    claim: ActiveClaim, reason: string, transientDatabaseError: boolean, engineAbort: EngineAbortReason | undefined,
+  ): Promise<boolean> {
     claim.controller.abort();
-    return this.deps.db.transaction(async (tx) => {
+    const check = await this.deps.db.transaction(async (tx) => {
       const row = await this.#owned(tx, claim.job);
       if (!row) return false;
-      await this.#settle(tx, row, "interrupted", reason, row.retrySafe && this.#handlers.get(row.type)?.retrySafe === true);
-      return true;
+      return this.#settle(tx, row, "interrupted", reason, row.retrySafe && this.#handlers.get(row.type)?.retrySafe === true,
+        undefined, transientDatabaseError, engineAbort);
     }, { isolationLevel: "read committed" });
+    if (check === false) return false;
+    await this.#afterSettle([check]);
+    return true;
   }
 
   async reap(): Promise<number> {
     const { deps } = this;
     // Keep each transaction small and hold no gate: stale claims must settle even while draining.
-    return deps.db.transaction(async (tx) => {
+    const result = await deps.db.transaction(async (tx) => {
       const stale = await tx.select().from(jobRuns).where(and(
         eq(jobRuns.state, "running"), lte(jobRuns.leaseUntil, dbNow),
       )).orderBy(asc(jobRuns.leaseUntil), asc(jobRuns.id)).limit(16).for("update", { skipLocked: true });
+      const checks: (StreakCheck | null)[] = [];
       for (const row of stale) {
-        await this.#settleExpired(tx, row, row.retrySafe && this.#handlers.get(row.type)?.retrySafe === true);
+        checks.push(await this.#settleExpired(tx, row, row.retrySafe && this.#handlers.get(row.type)?.retrySafe === true));
       }
-      return stale.length;
+      return { count: stale.length, checks };
     }, { isolationLevel: "read committed" });
+    await this.#afterSettle(result.checks);
+    return result.count;
   }
 
   /** Internal port for Jobs admin: the caller already holds the running row lock. */
@@ -384,27 +451,183 @@ export class JobEngine implements JobQueue {
     return { state: "settled_unknown" };
   }
 
-  async #settleExpired(tx: Tx, row: JobRow, safeToRetry: boolean): Promise<void> {
-    await workerContext(this.deps, row, async () => {
+  async #settleExpired(tx: Tx, row: JobRow, safeToRetry: boolean): Promise<StreakCheck | null> {
+    return workerContext(this.deps, row, async () => {
       await jobAudit(this.deps, tx, row, "job.lease.expired", "attempted", "JOB_LEASE_EXPIRED", true);
-      await this.#settle(tx, row, "interrupted", "JOB_LEASE_EXPIRED", safeToRetry);
+      return this.#settle(tx, row, "interrupted", "JOB_LEASE_EXPIRED", safeToRetry);
     });
+  }
+
+  /** R9: the single superseding decision, on the interrupted branch of #settle only. */
+  #supersedes(row: JobRow, reasonCode: string | undefined, transientDatabaseError: boolean, engineAbort?: EngineAbortReason): boolean {
+    if (!this.#listedSlot(row) || reasonCode === undefined || !SUPERSEDABLE_REASONS.has(reasonCode)) return false;
+    if (reasonCode === HANDLER_INTERRUPTED && !transientDatabaseError && engineAbort === undefined) return false;
+    const handler = this.#handlers.get(row.type);
+    return handler !== undefined && !handler.retrySafe && !row.retrySafe;
+  }
+
+  /** A slot row of an allow-listed type whose registered schedule has that same type. */
+  #listedSlot(row: Pick<JobRow, "type" | "scheduleName" | "scheduleSlot">): boolean {
+    if (row.scheduleName === null || row.scheduleSlot === null || !SUPERSEDABLE_SCHEDULED_TYPES.has(row.type)) return false;
+    return this.#schedules.get(row.scheduleName)?.type === row.type;
+  }
+
+  /** R10: at most one event per superseded attempt; one at the start of a streak, then one count per window. */
+  async #recordSuperseded(tx: Tx, row: JobRow, originalReason: string): Promise<void> {
+    const name = row.scheduleName!;
+    const slot = row.scheduleSlot!;
+    const [lastCompleted] = await tx.select({ slot: jobRuns.scheduleSlot }).from(jobRuns).where(and(
+      eq(jobRuns.scheduleName, name), eq(jobRuns.state, "completed"), lt(jobRuns.scheduleSlot, slot),
+    )).orderBy(desc(jobRuns.scheduleSlot)).limit(1);
+    const inStreak = lastCompleted?.slot ? gt(jobRuns.scheduleSlot, lastCompleted.slot) : undefined;
+    const supersededOthers = and(eq(jobRuns.scheduleName, name), eq(jobRuns.state, "failed"),
+      eq(jobRuns.reasonCode, JOB_INTERRUPTED_SUPERSEDED), ne(jobRuns.id, row.id), inStreak);
+    const [prior] = await tx.select({ id: jobRuns.id }).from(jobRuns).where(supersededOthers).limit(1);
+    const attributes = {
+      job_type: row.type, schedule_key: name, original_reason: originalReason, slot_epoch_s: slotSeconds(slot), attempt: row.attempt,
+    };
+    const base = {
+      category: "job" as const, action: "transition", outcome: "failed" as const, severity: "WARN" as const,
+      reasonCode: JOB_INTERRUPTED_SUPERSEDED, resource: { type: "job", publicId: row.publicId }, jobId: row.publicId,
+      correlationId: row.correlationId, actor: { role: "system" as const },
+    };
+    if (!prior) {
+      await this.deps.audit.record({ ...base, eventName: "job.interrupted.superseded", attributes }, tx);
+      return;
+    }
+    const [first] = await tx.select({ slot: jobRuns.scheduleSlot }).from(jobRuns).where(and(
+      eq(jobRuns.scheduleName, name), inArray(jobRuns.state, [...NOT_COMPLETED_STATES]), inStreak,
+    )).orderBy(asc(jobRuns.scheduleSlot)).limit(1);
+    const start = Math.min(first?.slot?.getTime() ?? slot.getTime(), slot.getTime());
+    const windowStart = start + Math.floor((slot.getTime() - start) / SUPERSEDED_SUMMARY_WINDOW_MS) * SUPERSEDED_SUMMARY_WINDOW_MS;
+    const [inWindow] = await tx.select({ id: jobRuns.id }).from(jobRuns).where(and(supersededOthers,
+      gte(jobRuns.scheduleSlot, new Date(windowStart)), lt(jobRuns.scheduleSlot, new Date(windowStart + SUPERSEDED_SUMMARY_WINDOW_MS)),
+    )).limit(1);
+    if (inWindow) return;
+    const counted = tx.select({ id: jobRuns.id }).from(jobRuns).where(supersededOthers).limit(SUPERSEDED_COUNT_CAP - 1).as("counted");
+    const [count] = await tx.select({ n: sql<number>`count(*)`.mapWith(Number) }).from(counted);
+    await this.deps.audit.record({
+      ...base, eventName: "job.interrupted.superseded.ongoing",
+      attributes: { ...attributes, superseded_count: (count?.n ?? 0) + 1 },
+    }, tx);
+  }
+
+  /** R12: re-evaluate streaks after the settling transaction committed. Disposition never depends on this. */
+  async #afterSettle(checks: (StreakCheck | null)[]): Promise<void> {
+    for (const check of checks) {
+      if (!check) continue;
+      try {
+        await this.#evaluateStreak(check);
+      } catch {
+        this.deps.logger.warn("job schedule attention check unavailable", {
+          component: "jobs.queue", jobId: check.publicId, scheduleName: check.scheduleName,
+        });
+      }
+    }
+  }
+
+  /** Count settled non-completed slots after the newest completed slot before `before` (capped). */
+  async #streakSince(tx: Tx, name: string, before?: Date): Promise<{ first: { publicId: string; slot: Date } | null; length: number }> {
+    const upper = before ? lt(jobRuns.scheduleSlot, before) : undefined;
+    const [lastCompleted] = await tx.select({ slot: jobRuns.scheduleSlot }).from(jobRuns).where(and(
+      eq(jobRuns.scheduleName, name), eq(jobRuns.state, "completed"), upper,
+    )).orderBy(desc(jobRuns.scheduleSlot)).limit(1);
+    const range = and(eq(jobRuns.scheduleName, name), inArray(jobRuns.state, [...NOT_COMPLETED_STATES]), upper,
+      lastCompleted?.slot ? gt(jobRuns.scheduleSlot, lastCompleted.slot) : undefined);
+    const [first] = await tx.select({ publicId: jobRuns.publicId, slot: jobRuns.scheduleSlot }).from(jobRuns).where(range)
+      .orderBy(asc(jobRuns.scheduleSlot)).limit(1);
+    if (!first?.slot) return { first: null, length: 0 };
+    const counted = tx.select({ id: jobRuns.id }).from(jobRuns).where(range).limit(STREAK_LENGTH_CAP).as("counted");
+    const [count] = await tx.select({ n: sql<number>`count(*)`.mapWith(Number) }).from(counted);
+    return { first: { publicId: first.publicId, slot: first.slot }, length: count?.n ?? 0 };
+  }
+
+  async #evaluateStreak(check: StreakCheck): Promise<void> {
+    const { deps } = this;
+    await workerContext(deps, { correlationId: check.publicId }, () => deps.db.transaction(async (tx) => {
+      // N1: lock the newest settled slot rows of the schedule so concurrent evaluations serialise.
+      const newest = await tx.select({ publicId: jobRuns.publicId, state: jobRuns.state, slot: jobRuns.scheduleSlot })
+        .from(jobRuns).where(and(eq(jobRuns.scheduleName, check.scheduleName), inArray(jobRuns.state, [...SETTLED_SLOT_STATES])))
+        .orderBy(desc(jobRuns.scheduleSlot)).limit(ATTENTION_STREAK).for("update");
+      const base = {
+        category: "job" as const, action: "transition", actor: { role: "system" as const },
+        correlationId: check.publicId,
+      };
+      if (check.state === "completed") {
+        const [previous] = await tx.select({ state: jobRuns.state }).from(jobRuns).where(and(
+          eq(jobRuns.scheduleName, check.scheduleName), inArray(jobRuns.state, [...SETTLED_SLOT_STATES]),
+          lt(jobRuns.scheduleSlot, check.scheduleSlot),
+        )).orderBy(desc(jobRuns.scheduleSlot)).limit(1);
+        if (!previous || previous.state === "completed") return;
+        const streak = await this.#streakSince(tx, check.scheduleName, check.scheduleSlot);
+        if (streak.length < ATTENTION_STREAK || await this.#eventExists(tx, "job.schedule.recovered", check.publicId)) return;
+        await deps.audit.record({
+          ...base, eventName: "job.schedule.recovered", outcome: "completed", severity: "INFO", reasonCode: JOB_SCHEDULE_RECOVERED,
+          resource: { type: "job", publicId: check.publicId }, jobId: check.publicId,
+          attributes: { job_type: check.type, schedule_key: check.scheduleName, slot_epoch_s: slotSeconds(check.scheduleSlot), streak_length: streak.length },
+        }, tx);
+        return;
+      }
+      if (newest.length < ATTENTION_STREAK || newest.some((row) => row.state === "completed")) return;
+      const streak = await this.#streakSince(tx, check.scheduleName);
+      if (!streak.first || streak.length < ATTENTION_STREAK) return;
+      if (await this.#eventExists(tx, "job.schedule.not_completing", streak.first.publicId)) return;
+      await deps.audit.record({
+        ...base, eventName: "job.schedule.not_completing", outcome: "failed", severity: "ERROR", reasonCode: JOB_SCHEDULE_NOT_COMPLETING,
+        resource: { type: "job", publicId: streak.first.publicId }, jobId: streak.first.publicId,
+        attributes: {
+          job_type: check.type, schedule_key: check.scheduleName, slot_epoch_s: slotSeconds(newest[0]!.slot!), streak_length: streak.length,
+        },
+      }, tx);
+    }, { isolationLevel: "read committed" }));
+  }
+
+  async #eventExists(tx: Tx, eventName: string, jobPublicId: string): Promise<boolean> {
+    const [row] = await tx.select({ id: auditEvents.id }).from(auditEvents)
+      .where(and(eq(auditEvents.jobId, jobPublicId), eq(auditEvents.eventName, eventName))).limit(1);
+    return row !== undefined;
+  }
+
+  /** R12: derived attention items; at most one per listed schedule, read through the unique slot index. */
+  async scheduleAttention(): Promise<{ scheduleName: string; jobType: string; streakLength: number; since: Date; lastReasonCode: string | null; latestJobPublicId: string }[]> {
+    const items = [];
+    for (const schedule of this.schedules()) {
+      if (!SUPERSEDABLE_SCHEDULED_TYPES.has(schedule.type)) continue;
+      const item = await this.deps.db.transaction(async (tx) => {
+        const newest = await tx.select({ publicId: jobRuns.publicId, state: jobRuns.state, reasonCode: jobRuns.reasonCode })
+          .from(jobRuns).where(and(eq(jobRuns.scheduleName, schedule.name), inArray(jobRuns.state, [...SETTLED_SLOT_STATES])))
+          .orderBy(desc(jobRuns.scheduleSlot)).limit(ATTENTION_STREAK);
+        if (newest.length < ATTENTION_STREAK || newest.some((row) => row.state === "completed")) return null;
+        const streak = await this.#streakSince(tx, schedule.name);
+        if (!streak.first || streak.length < ATTENTION_STREAK) return null;
+        return {
+          scheduleName: schedule.name, jobType: schedule.type, streakLength: streak.length, since: streak.first.slot,
+          lastReasonCode: newest[0]!.reasonCode, latestJobPublicId: newest[0]!.publicId,
+        };
+      }, { isolationLevel: "read committed" });
+      if (item) items.push(item);
+    }
+    return items;
   }
 
   async #settle(
     tx: Tx, row: JobRow, outcome: "completed" | "failed" | "canceled" | "unknown" | "interrupted",
-    reasonCode: string | undefined, safeToRetry: boolean, counts?: Record<string, number>,
-  ): Promise<void> {
+    reasonCode: string | undefined, safeToRetry: boolean, counts?: Record<string, number>, transientDatabaseError = false,
+    engineAbort?: EngineAbortReason,
+  ): Promise<StreakCheck | null> {
     const { deps } = this;
     const now = deps.clock.now();
     const queued = safeToRetry && row.attempt < row.maxAttempts;
     // A later failed/canceled attempt may not establish what happened during an
     // earlier interrupted one. Only a definitive completion resolves it.
     const inheritedUnknown = row.interruptionPending && (outcome === "failed" || outcome === "canceled") && !queued;
-    const state = queued ? "queued" : outcome === "interrupted" || inheritedUnknown ? "unknown" : outcome;
-    const allowRetry = state === "failed" && safeToRetry;
+    // R9: superseding is decided here only, on the interrupted branch; never for a returned "unknown" or inheritedUnknown.
+    const superseded = outcome === "interrupted" && !queued && this.#supersedes(row, reasonCode, transientDatabaseError, engineAbort);
+    const state = queued ? "queued" : superseded ? "failed" : outcome === "interrupted" || inheritedUnknown ? "unknown" : outcome;
+    const allowRetry = state === "failed" && safeToRetry && !superseded;
     await tx.update(jobRuns).set({
-      state, allowRetry, reasonCode: inheritedUnknown ? "JOB_PRIOR_ATTEMPT_UNKNOWN" : reasonCode ?? null,
+      state, allowRetry,
+      reasonCode: superseded ? JOB_INTERRUPTED_SUPERSEDED : inheritedUnknown ? "JOB_PRIOR_ATTEMPT_UNKNOWN" : reasonCode ?? null,
       interruptionPending: queued && (row.interruptionPending || outcome === "interrupted"),
       leaseUntil: null, updatedAt: now,
       ...(queued ? { runAt: backoff(now, row.attempt) } : {}),
@@ -415,7 +638,10 @@ export class JobEngine implements JobQueue {
     if ((row.type === "jobs.mail.deliver" || row.type === EMAIL_CODE_DELIVERY_JOB) && !queued) {
       await this.#settleInterruptedMail(tx, row, now);
     }
-    if (outcome === "interrupted") {
+    if (superseded) {
+      // original_reason stays in the closed 5-value vocabulary: the engine's abort reason when that rule applied.
+      await this.#recordSuperseded(tx, row, engineAbort ?? reasonCode!);
+    } else if (outcome === "interrupted") {
       await jobAudit(deps, tx, row, state === "unknown" ? "job.unknown" : "job.failed",
         state === "unknown" ? "unknown" : "failed", reasonCode, true);
     } else if (outcome !== "completed" || !isRoutineScheduledAttempt(row)) {
@@ -424,6 +650,11 @@ export class JobEngine implements JobQueue {
       if (inheritedUnknown) await jobAudit(deps, tx, row, "job.unknown", "unknown", "JOB_PRIOR_ATTEMPT_UNKNOWN", true);
     }
     if (queued) await jobAudit(deps, tx, row, "job.retry.queued", "completed", reasonCode, true);
+    // R12/N3: only completed, failed and unknown slot rows of a listed schedule take part; canceled is neutral.
+    if ((state === "completed" || state === "failed" || state === "unknown") && this.#listedSlot(row)) {
+      return { id: row.id, publicId: row.publicId, type: row.type, scheduleName: row.scheduleName!, scheduleSlot: row.scheduleSlot!, state };
+    }
+    return null;
   }
 
   async #settleInterruptedMail(tx: Tx, row: JobRow, now: Date): Promise<void> {
