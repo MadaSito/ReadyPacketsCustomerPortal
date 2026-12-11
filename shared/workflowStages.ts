@@ -270,9 +270,10 @@ export function deriveStages(definition: DerivableDefinition): WorkflowStage[] {
     // phase group, so an initial status without a phase was treated as the LAST stage (phases ahead shown as done,
     // progress counted them, "Finish order" while phases followed). Keys, labels and statusKeys are unchanged; only
     // the order differs. Existing format-2 orders: stepper states and the next-phase label follow the new order at
-    // once (computed per request); the stored progress percent is recomputed on the order's next event. Format-3
-    // workflows converted from format 2 before this change keep the order they were saved with until an
-    // administrator reorders their phases.
+    // once (computed per request); the stored progress percent is recomputed on the order's next event but is never
+    // lowered there (recalculation keeps the higher value outside an administrator reopen), so a percent over-counted
+    // by the old order stays as stored. Format-3 workflows converted from format 2 before this change keep the order
+    // they were saved with until an administrator reorders their phases.
     const byKey = new Map(phases.map((phase) => [phase.key, phase] as const));
     const isLoose = (state: DerivableDefinition["states"][number]) => state.phase === undefined || !byKey.has(state.phase);
     const grouped = new Set(definition.states.filter((state) => !isLoose(state)).map((state) => state.phase!));

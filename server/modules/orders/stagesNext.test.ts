@@ -80,22 +80,28 @@ it("workspace next is null on the last phase and tells immediate from deferred n
       await db.db.update(orders).set({ statusKey }).where(eq(orders.publicId, derived));
       const workspace = await buyer.stages.workspace({ orderId: derived });
       const index = stageIndexOfStatus(model, statusKey);
-      const following = index >= 0 ? model.stages[index + 1] : undefined;
+      // Increment 19: derived next skips stages whose statuses are all terminal.
+      const terminal = new Set(legacy.states.filter((state) => state.kind === "terminal").map((state) => state.key));
+      const followingIndex = index < 0 ? -1 : model.stages.findIndex((stage, at) => at > index && stage.statusKeys.some((key) => !terminal.has(key)));
+      const following = followingIndex >= 0 ? model.stages[followingIndex] : undefined;
       if (!following) {
         expect(workspace.next, statusKey).toBeNull();
         continue;
       }
       const customerTargets = new Set(transitionsFrom(legacy, statusKey, "customer").map((t) => t.to));
       expect(workspace.next, statusKey).toEqual({
-        number: index + 2,
+        number: followingIndex + 1,
         label: following.customerLabel,
         opensImmediately: following.statusKeys.some((key) => key !== statusKey && customerTargets.has(key)),
       });
     }
-    await db.db.update(orders).set({ statusKey: "delivered" }).where(eq(orders.publicId, derived));
-    const deliveredIndex = stageIndexOfStatus(model, "delivered");
-    if (model.stages[deliveredIndex + 1]?.statusKeys.includes("completed"))
-      expect((await buyer.stages.workspace({ orderId: derived })).next?.opensImmediately).toBe(true);
+    // Format 1: the last working status and the terminal status show no next phase ("Finish order").
+    for (const statusKey of ["delivered", "completed"]) {
+      await db.db.update(orders).set({ statusKey }).where(eq(orders.publicId, derived));
+      expect((await buyer.stages.workspace({ orderId: derived })).next, statusKey).toBeNull();
+    }
+    await db.db.update(orders).set({ statusKey: "in_progress" }).where(eq(orders.publicId, derived));
+    expect((await buyer.stages.workspace({ orderId: derived })).next).toMatchObject({ number: stageIndexOfStatus(model, "delivered") + 1, label: "Delivered" });
 
     // Increment 19: format 2 with an initial status outside every phase. Stages follow the flow order, so at
     // "submitted" the next phase is the first phase group (not null / "Finish order") and later phases are future.
@@ -118,7 +124,29 @@ it("workspace next is null on the last phase and tells immediate from deferred n
     await db.db.update(orders).set({ statusKey: "in_progress" }).where(eq(orders.publicId, flow));
     const working = await buyer.stages.workspace({ orderId: flow });
     expect(working.progress.currentIndex).toBe(2);
-    expect(working.next).toMatchObject({ number: 4 });
+    // Last working phase: no next phase; completed: none either (canceled is never offered).
+    expect(working.next).toBeNull();
+    for (const statusKey of ["delivered", "completed"]) {
+      await db.db.update(orders).set({ statusKey }).where(eq(orders.publicId, flow));
+      expect((await buyer.stages.workspace({ orderId: flow })).next, statusKey).toBeNull();
+    }
+    await db.db.update(orders).set({ statusKey: "in_review" }).where(eq(orders.publicId, flow));
+    expect((await buyer.stages.workspace({ orderId: flow })).next).toMatchObject({ number: 3, label: "Work" });
+
+    // A terminal status between two phases in states order is skipped: mid phase → the following working phase.
+    const between: WorkflowDefinition = {
+      ...phased,
+      states: [
+        ...phased.states.filter((state) => state.key === "submitted" || state.phase === "phase_review"),
+        phased.states.find((state) => state.key === "canceled")!,
+        ...phased.states.filter((state) => state.phase === "phase_work"),
+        phased.states.find((state) => state.key === "completed")!,
+      ],
+    };
+    expect(stageModelOf(workflowDefinitionSchema.parse(between)).stages.map((stage) => stage.key))
+      .toEqual(["submitted", "phase_review", "canceled", "phase_work", "completed"]);
+    const mid = await orderOn(between, "in_review");
+    expect((await buyer.stages.workspace({ orderId: mid })).next).toMatchObject({ number: 4, label: "Work" });
   } finally {
     await db.cleanup();
   }

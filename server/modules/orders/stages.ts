@@ -268,11 +268,24 @@ export function createStagesService(deps: StagesDeps) {
   }
 
   /** R8: finishing stage `index` (Next, or Submit without a team review) moves the order straight into the next phase. */
-  function nextOpensImmediately(bound: BoundWorkflow, statusKey: string, model: StageModel, index: number): boolean {
+  function nextOpensImmediately(bound: BoundWorkflow, statusKey: string, model: StageModel, index: number, target = index + 1): boolean {
     const stage = model.stages[index];
-    if (!stage || !model.stages[index + 1]) return false;
+    if (!stage || !model.stages[target]) return false;
     if (stage.progression === "submit_lock" && stage.adminTasks.includes("review_submission")) return false;
-    return pickTransition(bound, statusKey, "customer", nextStageTargets(model, index)) !== null;
+    return pickTransition(bound, statusKey, "customer", target === index + 1 ? nextStageTargets(model, index) : model.stages[target]!.statusKeys) !== null;
+  }
+
+  /**
+   * Increment 19 (display only): the stage `workspace.next` names. Format 3 keeps the following stage. Derived
+   * models (formats 1/2) skip stages whose statuses are all terminal (completed, canceled …), so the last working
+   * stage and a terminal status show no next phase ("Finish order") instead of "Canceled"/"Completed".
+   */
+  function displayNextIndex(bound: BoundWorkflow, model: StageModel, index: number): number {
+    if (!model.derived) return index + 1;
+    const kindOf = new Map(bound.definition.states.map((state) => [state.key, state.kind] as const));
+    for (let at = index + 1; at < model.stages.length; at += 1)
+      if (model.stages[at]!.statusKeys.some((key) => kindOf.get(key) !== "terminal")) return at;
+    return -1;
   }
 
   async function record(tx: Tx, principal: SessionPrincipal | null, eventName: string, orderPublicId: string, attributes: Record<string, string | number | boolean>, category: "business" | "admin" = "business") {
@@ -386,12 +399,14 @@ export function createStagesService(deps: StagesDeps) {
       });
     }
     const currentStage = projection.currentIndex >= 0 ? projection.model.stages[projection.currentIndex]! : null;
-    const nextStage = currentStage && !projection.canceled ? projection.model.stages[projection.currentIndex + 1] ?? null : null;
+    // `next` is display only: returned by this query and read by the client wording; no server decision uses it.
+    const nextIndex = currentStage && !projection.canceled ? displayNextIndex(bound, projection.model, projection.currentIndex) : -1;
+    const nextStage = nextIndex >= 0 ? projection.model.stages[nextIndex] ?? null : null;
     const next: StageWorkspaceNext | null = currentStage && nextStage
       ? {
-          number: projection.currentIndex + 2,
+          number: nextIndex + 1,
           label: staff ? nextStage.staffLabel : nextStage.customerLabel,
-          opensImmediately: nextOpensImmediately(bound, view.statusKey, projection.model, projection.currentIndex),
+          opensImmediately: nextOpensImmediately(bound, view.statusKey, projection.model, projection.currentIndex, nextIndex),
         }
       : null;
     return {
