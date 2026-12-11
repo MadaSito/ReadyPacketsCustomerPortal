@@ -405,17 +405,34 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
   // Increment 18: customer file removal (fixed enums & phase key only; never file names, paths or addresses).
   "removed_by", "external_copy_retained", "stage_key",
-  // Increment 19: SharePoint/OneDrive order folder link issuance (fixed enums only; never URLs, paths, sites, or names).
+  // Increment 19: SharePoint/OneDrive order folder link issuance (closed enums only; see EXTERNAL_ENUM_VOCABULARIES).
   "route", "library_kind",
 ]);
+
+/**
+ * Closed string vocabularies for allow-listed external attribute keys whose names are shared with other
+ * internal events (e.g. `api.request.*` emits `route: routeTemplate`). A value outside the closed set
+ * is withheld by `projectForExternal` so adding a key never widens unrelated events.
+ */
+export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<string>>> = {
+  route: new Set(["order_files", "phase_files", "order_folders"]),
+  library_kind: new Set(["sharepoint", "onedrive"]),
+};
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {
   const { actor_user_id: _a, resource_public_id: _r, session_ref: _s, source_address_ref: _ip, durability: _d, ...rest } = envelope;
   const attributes: Record<string, SafeAttributeValue> = {};
   let withheld = 0;
   for (const [key, value] of Object.entries(rest.attributes)) {
-    if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) attributes[key] = value;
-    else withheld += 1;
+    const closedVocab = EXTERNAL_ENUM_VOCABULARIES[key];
+    if (closedVocab) {
+      if (typeof value === "string" && closedVocab.has(value)) attributes[key] = value;
+      else withheld += 1;
+    } else if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) {
+      attributes[key] = value;
+    } else {
+      withheld += 1;
+    }
   }
   return { ...rest, attributes, safe_counts: { ...rest.safe_counts }, dropped_attributes: rest.dropped_attributes + withheld };
 }

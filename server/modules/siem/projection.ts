@@ -9,6 +9,7 @@ import {
   type Severity,
 } from "../../core/types.js";
 import { scanValue } from "../../observability/redact.js";
+import { EXTERNAL_ENUM_VOCABULARIES as AUDIT_EXTERNAL_ENUM_VOCABULARIES } from "../audit/envelope.js";
 import type { AuditEnvelopeLike, ExternalAuditEvent } from "./types.js";
 
 export const OTEL_SEVERITY_NUMBER: Record<Severity, number> = {
@@ -418,6 +419,8 @@ const SAFE_PURGE_COUNT_KEY_RE = /^(?:deleted|kept)_[a-z0-9_]{1,31}$/;
  */
 export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<string>>> = {
   access: new Set(["owner", "grantee", "staff", "none"]),
+  route: AUDIT_EXTERNAL_ENUM_VOCABULARIES.route!,
+  library_kind: AUDIT_EXTERNAL_ENUM_VOCABULARIES.library_kind!,
   category: new Set([...VALID_CATEGORIES, "start", "working", "waiting", "done", "canceled"]),
   status_category: new Set(["start", "working", "waiting", "done", "canceled"]),
   status_tone: new Set(["neutral", "info", "success", "warning", "danger"]),
@@ -649,9 +652,10 @@ export function sanitizeProjectedEvent(input: AuditEnvelopeLike | ExternalAuditE
       }
       if (val === null || typeof val === "boolean") {
         if (
-          EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS.has(key) ||
-          EXTERNAL_STRING_ATTRIBUTE_KEYS.has(key) ||
-          EXTERNAL_NUMERIC_ATTRIBUTE_KEYS.has(key)
+          !AUDIT_EXTERNAL_ENUM_VOCABULARIES[key] &&
+          (EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS.has(key) ||
+            EXTERNAL_STRING_ATTRIBUTE_KEYS.has(key) ||
+            EXTERNAL_NUMERIC_ATTRIBUTE_KEYS.has(key))
         ) {
           cleanAttributes[key] = val;
           attrKeys += 1;

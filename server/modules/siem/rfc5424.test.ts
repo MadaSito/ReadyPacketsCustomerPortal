@@ -1756,4 +1756,64 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(wire).not.toContain("Secret Client Folder");
     expect(wire).not.toContain("01JORDER000000000000000001");
   });
+
+  it("enforces closed vocabularies for route and library_kind in SIEM projection (SX1): drops api.request.* route templates and out-of-vocabulary values", () => {
+    for (const route of ["order_files", "phase_files", "order_folders"]) {
+      for (const library_kind of ["sharepoint", "onedrive"]) {
+        const projected = sanitizeProjectedEvent({
+          ...sampleEvent({
+            category: "integration",
+            event_name: "storage.order_folder.link_issued",
+            action: "open_folder_link",
+            outcome: "completed",
+            actor_role: "admin",
+            resource_type: "order",
+          }),
+          attributes: { route, library_kind },
+        });
+        expect(projected.attributes).toEqual({ route, library_kind });
+        expect(projected.dropped_attributes).toBe(0);
+      }
+    }
+
+    // api.request.* events emitting routeTemplate must NOT forward route in SIEM projection (same as main 8b922a92)
+    for (const [eventName, routeTemplate] of [
+      ["api.request.write", "/api/v1/orders/:publicId"],
+      ["api.request.replayed", "/api/v1/orders/:publicId/files"],
+      ["api.request.read", "orders.list"],
+    ] as const) {
+      const projected = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "integration",
+          event_name: eventName,
+          action: "create",
+          outcome: "completed",
+          actor_role: "system",
+          resource_type: "order",
+        }),
+        attributes: { route: routeTemplate, method: "post", status: 201, replay: false },
+      });
+      expect(projected.attributes).not.toHaveProperty("route");
+      expect(projected.attributes).toEqual({ method: "post" });
+      expect(projected.dropped_attributes).toBe(3); // route (OOV), numeric status, non-allowlisted replay
+    }
+
+    // Out-of-vocabulary route and library_kind values are dropped
+    const oov = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "integration",
+        event_name: "storage.order_folder.link_issued",
+        action: "open_folder_link",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "order",
+      }),
+      attributes: {
+        route: "custom_route",
+        library_kind: "s3",
+      },
+    });
+    expect(oov.attributes).toEqual({});
+    expect(oov.dropped_attributes).toBe(2);
+  });
 });
