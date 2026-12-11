@@ -96,6 +96,29 @@ it("workspace next is null on the last phase and tells immediate from deferred n
     const deliveredIndex = stageIndexOfStatus(model, "delivered");
     if (model.stages[deliveredIndex + 1]?.statusKeys.includes("completed"))
       expect((await buyer.stages.workspace({ orderId: derived })).next?.opensImmediately).toBe(true);
+
+    // Increment 19: format 2 with an initial status outside every phase. Stages follow the flow order, so at
+    // "submitted" the next phase is the first phase group (not null / "Finish order") and later phases are future.
+    const phased: WorkflowDefinition = {
+      ...DEFAULT_WORKFLOW,
+      phases: [{ key: "phase_review", label: "Review" }, { key: "phase_work", label: "Work" }],
+      states: DEFAULT_WORKFLOW.states.map((state) =>
+        state.key === "in_review" || state.key === "awaiting_customer" ? { ...state, phase: "phase_review" }
+          : state.key === "in_progress" || state.key === "delivered" ? { ...state, phase: "phase_work" } : state),
+    };
+    expect(stageModelOf(workflowDefinitionSchema.parse(phased)).stages.map((stage) => stage.key))
+      .toEqual(["submitted", "phase_review", "phase_work", "completed", "canceled"]);
+    const flow = await orderOn(phased, "submitted");
+    const start = await buyer.stages.workspace({ orderId: flow });
+    expect(start.next).toMatchObject({ number: 2, label: "Review" });
+    expect(start.progress.currentIndex).toBe(0);
+    expect(start.stages.find((stage) => stage.key === "submitted")!.state).toBe("open");
+    for (const key of ["phase_review", "phase_work", "completed"])
+      expect(start.stages.find((stage) => stage.key === key)!.state, key).toBe("future");
+    await db.db.update(orders).set({ statusKey: "in_progress" }).where(eq(orders.publicId, flow));
+    const working = await buyer.stages.workspace({ orderId: flow });
+    expect(working.progress.currentIndex).toBe(2);
+    expect(working.next).toMatchObject({ number: 4 });
   } finally {
     await db.cleanup();
   }

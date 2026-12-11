@@ -244,8 +244,8 @@ export interface DerivableDefinition {
 }
 
 /**
- * Derived stages for formats 1 and 2: one per phase group (statuses in order of first appearance), else one per
- * non-terminal status. Derived stages never lock, never run actions and have weight 1.
+ * Derived stages for formats 1 and 2: format 2 gives one per phase group and one per loose status, in order of first
+ * appearance in `states`; format 1 gives one per non-terminal status. Derived stages never lock, never run actions and have weight 1.
  */
 export function deriveStages(definition: DerivableDefinition): WorkflowStage[] {
   const base = (key: string, customerLabel: string, staffLabel: string, statusKeys: string[]): WorkflowStage => ({
@@ -264,13 +264,42 @@ export function deriveStages(definition: DerivableDefinition): WorkflowStage[] {
   });
   const phases = definition.phases ?? [];
   if (phases.length > 0) {
-    const out: WorkflowStage[] = [];
-    for (const phase of phases) {
-      const statusKeys = definition.states.filter((state) => state.phase === phase.key).map((state) => state.key);
-      if (statusKeys.length) out.push(base(phase.key, phase.label, phase.label, statusKeys));
+    // Increment 19: stages follow the order in which their statuses FIRST APPEAR in `states` (the flow order).
+    // A phase group is emitted once, at its first status, with all its statuses; a loose status (no phase, or an
+    // unknown phase) is its own stage at its own position. Before this, loose statuses were appended after every
+    // phase group, so an initial status without a phase was treated as the LAST stage (phases ahead shown as done,
+    // progress counted them, "Finish order" while phases followed). Keys, labels and statusKeys are unchanged; only
+    // the order differs. Existing format-2 orders: stepper states and the next-phase label follow the new order at
+    // once (computed per request); the stored progress percent is recomputed on the order's next event. Format-3
+    // workflows converted from format 2 before this change keep the order they were saved with until an
+    // administrator reorders their phases.
+    const byKey = new Map(phases.map((phase) => [phase.key, phase] as const));
+    const isLoose = (state: DerivableDefinition["states"][number]) => state.phase === undefined || !byKey.has(state.phase);
+    const grouped = new Set(definition.states.filter((state) => !isLoose(state)).map((state) => state.phase!));
+    // Design validation does not forbid a loose status key equal to a phase key. Lookups by stage key take the first
+    // match, so such a definition keeps the earlier order (phase groups first) rather than flip which stage wins.
+    if (definition.states.some((state) => isLoose(state) && grouped.has(state.key))) {
+      const legacy: WorkflowStage[] = [];
+      for (const phase of phases) {
+        const statusKeys = definition.states.filter((state) => state.phase === phase.key).map((state) => state.key);
+        if (statusKeys.length) legacy.push(base(phase.key, phase.label, phase.label, statusKeys));
+      }
+      for (const state of definition.states.filter(isLoose)) legacy.push(base(state.key, state.customerLabel, state.label, [state.key]));
+      return legacy.slice(0, MAX_STAGES);
     }
-    const loose = definition.states.filter((state) => !state.phase || !phases.some((phase) => phase.key === state.phase));
-    for (const state of loose) out.push(base(state.key, state.customerLabel, state.label, [state.key]));
+    const out: WorkflowStage[] = [];
+    const emitted = new Set<string>();
+    for (const state of definition.states) {
+      const phase = isLoose(state) ? undefined : byKey.get(state.phase!);
+      if (!phase) {
+        out.push(base(state.key, state.customerLabel, state.label, [state.key]));
+        continue;
+      }
+      if (emitted.has(phase.key)) continue;
+      emitted.add(phase.key);
+      const statusKeys = definition.states.filter((candidate) => candidate.phase === phase.key).map((candidate) => candidate.key);
+      out.push(base(phase.key, phase.label, phase.label, statusKeys));
+    }
     return out.slice(0, MAX_STAGES);
   }
   return definition.states

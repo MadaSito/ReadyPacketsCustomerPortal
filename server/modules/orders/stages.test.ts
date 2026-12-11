@@ -15,7 +15,7 @@ import { completedStageKeys, createStageRuntime } from "./stageRuntime.js";
 import { createStageStartup } from "./stageStartup.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
 import { transferFormatVersionFor } from "./workflowTransfer.js";
-import { validateDraft } from "./workflowDesign.js";
+import { toPhasesDraft, validateDraft } from "./workflowDesign.js";
 import { DEFAULT_WORKFLOW, workflowDefinitionSchema } from "./workflowTypes.js";
 
 describe("stored shapes", () => {
@@ -53,6 +53,23 @@ describe("stored shapes", () => {
     expect(run(["a", "b", "c"])).toEqual({ derived: 99, shown: 99 });
     expect(run(["a", "b", "c"], "done")).toEqual({ derived: 100, shown: 100 });
     expect(run(["a"], "working", 60)).toEqual({ derived: 25, shown: 60 });
+  });
+
+  it("increment 19: a format-2 workflow converts to phases in flow order (loose statuses at their own position)", () => {
+    const legacy = workflowDefinitionSchema.parse({
+      ...DEFAULT_WORKFLOW,
+      phases: [{ key: "phase_review", label: "Review" }, { key: "phase_work", label: "Work" }],
+      states: DEFAULT_WORKFLOW.states.map((state) =>
+        state.key === "in_review" || state.key === "awaiting_customer" ? { ...state, phase: "phase_review" }
+          : state.key === "in_progress" || state.key === "delivered" ? { ...state, phase: "phase_work" } : state),
+    });
+    const expected = ["submitted", "phase_review", "phase_work", "completed", "canceled"];
+    expect(stageModelOf(legacy).stages.map((stage) => stage.key)).toEqual(expected);
+    const draft = toPhasesDraft(legacy);
+    expect((draft.stages as { key: string; statusKeys: string[] }[]).map((stage) => [stage.key, stage.statusKeys])).toEqual([
+      ["submitted", ["submitted"]], ["phase_review", ["in_review", "awaiting_customer"]], ["phase_work", ["in_progress", "delivered"]],
+      ["completed", ["completed"]], ["canceled", ["canceled"]],
+    ]);
   });
 
   it("transfer writes version 3 only when a workflow has phases", () => {
