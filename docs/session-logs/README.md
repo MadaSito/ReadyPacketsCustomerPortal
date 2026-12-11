@@ -25,3 +25,5 @@ values redacted. Newest last.
 | 2026-12-05 | [2026-12-05-session-02.md](2026-12-05-session-02.md) | Stripe webhook notice answered; increment 15: order files visible through the flow, Word files over 32 KB, staff uploads, SharePoint phase folders |
 | 2026-12-08 | [2026-12-08-session-01.md](2026-12-08-session-01.md) | Increment 16: customer ID built from the name (`RPCUS-` + 3 + 4 name characters + 8 random) |
 | 2026-12-09 | [2026-12-09-session-01.md](2026-12-09-session-01.md) | Increment 17: e-mail codes as a second factor and a per-user verification method (app, e-mail or both) |
+| 2026-12-10 | [2026-12-10-session-01.md](2026-12-10-session-01.md) | Increment 18: order flow, customer file removal, decision message, customer-ID folders; increment 19: Open SharePoint folder link, flow order for older-format workflows |
+| 2026-12-11 | [2026-12-11-session-01.md](2026-12-11-session-01.md) | Upgrade stopped at the unknown-jobs check; increment 20: interrupted housekeeping jobs settle by themselves, safer upgrade on small servers |

@@ -127,6 +127,12 @@ before starting the web and worker services. Do not run migration SQL by hand. I
 leave the portal stopped and inspect the journal and schema before retrying. See the
 [Increment 05 upgrade notes](../../docs/operations/UPGRADE.md#increment-05-and-migration-0005).
 
+**Known limit: no job checks on this path.** The Docker update path (`rp-docker.sh up`) has no unknown-jobs gate, no
+drain check and no pre-upgrade backup. Before updating a Docker install, start maintenance and wait for 'Queue
+drained', take a backup (see [Where the data lives](#where-the-data-lives)), then run `rp-docker.sh up`. Attempts left
+'unknown' after a restore or a Docker update are reconciled one by one in /admin/jobs. The portal is offline while it
+updates, and a job that was running when the worker stopped can be left 'unknown'.
+
 Updating also restarts Caddy with the reviewed, bind-mounted `Caddyfile`. If you run Compose manually,
 recreate `caddy` after changing that file. Workflow imports above 256 KiB need the two scoped POST
 exceptions; do not raise the global body limit.

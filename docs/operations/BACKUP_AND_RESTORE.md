@@ -117,6 +117,9 @@ pnpm tsx scripts/ops/restore/restore-isolated.ts \
   - Revokes **100% of sessions** (`auth_sessions`) in the restored target.
   - Deletes/revokes **all outstanding single-use tokens, password-reset tokens, email verification tokens, magic links, MFA challenge tickets, and file download tickets** so historic tokens captured in the backup cannot be replayed.
   - Cancels in-flight background job leases (`job_runs`) so restored workers do not double-execute side effects.
+    Attempts that already had an **Unknown outcome** when the backup was taken come back as they were. Reconcile them
+    one by one in **Administration → Jobs** (`/admin/jobs`); `deploy/upgrade.sh` refuses to upgrade until then (see
+    [Upgrading](UPGRADE.md#did-the-upgrade-apply)).
   - Advances TOTP replay watermarks (`assurance_accounts.last_totp_step`) past wall-clock restore time.
   - If `--live-db-url` / `DATABASE_URL` is reachable during a partial recovery or DR drill:
     - Verifies audit hash-chain ancestry (`audit_events` + `audit_chain_epochs`) against the live ledger and seals a new epoch boundary (`RESTORE_CONTINUITY_SEAL`) with a durable `backup.restore_completed` audit event.
@@ -142,9 +145,9 @@ Before re-pointing `DATABASE_URL` and `STORAGE_LOCAL_DIR` in `/etc/readypackets/
 3. **Verify Audit Chain Continuity**:
    Sign in as `system_admin`, navigate to **Admin -> Audit Center**, and run **Verify Chain Integrity** across the restored epoch boundary.
 4. **Cut Over Application Configuration**:
-   - Stop `readypackets.service` and `readypackets-worker.service`.
+   - Stop `readypackets-portal.service` and `readypackets-worker.service`.
    - Provision/grant the live application MySQL user least-privilege DML access to `rp_restore_<YYYYMMDD>` (and revoke write access to the retired schema).
-   - Update `DATABASE_URL` and `STORAGE_LOCAL_DIR`, then start `readypackets.service` and `readypackets-worker.service`.
+   - Update `DATABASE_URL` and `STORAGE_LOCAL_DIR`, then start `readypackets-portal.service` and `readypackets-worker.service`.
    - Immediately trigger a fresh baseline backup (`run-backup.ts --label "post-restore-baseline"`).
 
 ---
