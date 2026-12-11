@@ -2,12 +2,16 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { createTRPCClient, httpBatchLink } from "@trpc/client";
+import superjson from "superjson";
+import type { AppRouter } from "@server/trpc/root";
+import { TRPCProvider } from "@/lib/trpc";
 import { pageA11y } from "@/test/a11y";
-import { expectNoAxeViolations, renderUi } from "@/ui/testing";
+import { createTestQueryClient, expectNoAxeViolations, renderUi } from "@/ui/testing";
 import { OrderListProgress } from "./OrderListProgress";
 import { CustomerOrderLayout } from "./CustomerOrderLayout";
 import { derivedWaitingKind } from "./CustomerPhaseWizard";
-import { finishTransition, uploadTotals } from "./DerivedOrderWizard";
+import { DerivedOrderWizard, finishTransition, uploadTotals } from "./DerivedOrderWizard";
 import { AcknowledgementDialog, PhaseWizard, SubmitConfirmDialog, type PhaseWizardProps } from "./PhaseWizard";
 import { StepWizard } from "./StepWizard";
 import {
@@ -1600,6 +1604,113 @@ describe("Increment 18 phase flow, overview, and labels (R2–R4, R9–R11)", ()
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("When you continue, your order moves on.");
     expect(dialog).not.toHaveTextContent(/locked/i);
+  });
+
+  it("DerivedOrderWizard shows a disabled 'Continue to the next phase' when finish is null and next exists, and 'Finish order' on the last stage", async () => {
+    const orderId = "01JD0000000000000000000777";
+    const renderDerived = (opts: {
+      transitions: Array<{ to: string; label: string; destructive: boolean; requiresNote: boolean; actionLabel?: string | null }>;
+      next: { number: number; label: string; opensImmediately: boolean } | null;
+    }) => {
+      const queryClient = createTestQueryClient();
+      const trpcClient = createTRPCClient<AppRouter>({
+        links: [
+          httpBatchLink({
+            url: "/api/trpc",
+            transformer: superjson,
+            fetch: async (url) => {
+              const parsed = new URL(typeof url === "string" ? url : url.toString(), "http://localhost");
+              const procs = parsed.pathname.replace(/^\/api\/trpc\//, "").split(",");
+              const body = procs.map((proc) => {
+                if (proc === "orders.get") {
+                  return {
+                    result: {
+                      data: superjson.serialize({
+                        publicId: orderId,
+                        version: 1,
+                        statusKind: "active",
+                        transitions: opts.transitions,
+                      }),
+                    },
+                  };
+                }
+                if (proc === "orders.requirements.forOrder") {
+                  return {
+                    result: {
+                      data: superjson.serialize({
+                        status: { key: "intake", label: "Intake" },
+                        acknowledgements: [
+                          {
+                            id: "ack-1",
+                            title: "Accuracy confirmation",
+                            acceptedBy: "customer",
+                            met: true,
+                            canAccept: true,
+                          },
+                        ],
+                        uploads: [],
+                      }),
+                    },
+                  };
+                }
+                if (proc === "files.list") {
+                  return {
+                    result: {
+                      data: superjson.serialize({
+                        items: [],
+                        nextCursor: null,
+                        canUpload: false,
+                        uploadPolicy: null,
+                        uploadSlots: null,
+                      }),
+                    },
+                  };
+                }
+                if (proc === "compliance.intake.listForOrder") {
+                  return { result: { data: superjson.serialize({ items: [] }) } };
+                }
+                if (proc === "compliance.acceptance.forOrder") {
+                  return { result: { data: superjson.serialize({ gates: [] }) } };
+                }
+                return { result: { data: superjson.serialize({}) } };
+              });
+              return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+            },
+          }),
+        ],
+      });
+
+      return renderUi(
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          <DerivedOrderWizard
+            orderId={orderId}
+            waitingKind="team"
+            hasNextPhase={opts.next !== null}
+          />
+        </TRPCProvider>,
+        { queryClient },
+      );
+    };
+
+    // Stage 1: finish transition null + next = { number: 2, label: "Review", opensImmediately: false }
+    // -> disabled "Continue to the next phase" button (no "Finish order").
+    const first = renderDerived({
+      transitions: [],
+      next: { number: 2, label: "Review", opensImmediately: false },
+    });
+    const continueBtn = await screen.findByRole("button", { name: "Continue to the next phase" });
+    expect(continueBtn).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Finish order" })).toBeNull();
+    first.unmount();
+
+    // Last stage: next null + finish transition present -> "Finish order".
+    renderDerived({
+      transitions: [{ to: "completed", label: "Completed", destructive: false, requiresNote: false }],
+      next: null,
+    });
+    const finishBtn = await screen.findByRole("button", { name: "Finish order" });
+    expect(finishBtn).not.toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Continue to the next phase" })).toBeNull();
   });
 });
 

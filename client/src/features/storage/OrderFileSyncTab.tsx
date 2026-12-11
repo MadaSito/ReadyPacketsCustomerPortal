@@ -41,6 +41,7 @@ import {
 } from "@/ui";
 import { ManagedOrderFileSync } from "./ManagedFileSyncPage";
 import { OrderFoldersSection } from "./OrderFoldersSection";
+import { SharePointFolderLinkControl, useOrderFolderLinks } from "./OrderSharePointFolderLink";
 
 export type OrderFileSyncPage = inferRouterOutputs<AppRouter>["storage"]["copies"]["forOrder"];
 export type OrderFileSyncItem = OrderFileSyncPage["items"][number];
@@ -296,6 +297,8 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
 
   const query = useOrderFileSyncPages(orderId, canRead);
   const liveQuery = useOrderLiveFiles(orderId, canManageFiles);
+  const folderLinks = useOrderFolderLinks(orderId, canManageFiles);
+  const primaryFolderLink = folderLinks.items.find((item) => item.primary && item.route !== "order_folders") ?? null;
   const retryMutation = useMutation(trpc.storage.copies.retryOrderFile.mutationOptions());
   const copyNowMutation = useMutation(trpc.storage.copies.copyNow.mutationOptions());
 
@@ -669,16 +672,33 @@ export function OrderFileSyncTab({ orderId, area }: OrderFileSyncTabProps) {
       title={sectionTitle}
       description="Copies of this order's uploads, saved recordings and converted audio in your connected storage. The original files always stay in ReadyPackets."
       actions={
-        canReadCopyLog ? (
-          <Link href={copyLogHref} className={buttonClasses("secondary", "sm")}>
-            <ScrollText aria-hidden="true" />
-            Open Copy log
-          </Link>
+        primaryFolderLink || canReadCopyLog ? (
+          <div className="flex min-w-0 flex-wrap items-start gap-2">
+            {primaryFolderLink ? (
+              <SharePointFolderLinkControl
+                target={primaryFolderLink}
+                orderId={orderId}
+                placement="sync-tab"
+                onRequestLink={folderLinks.openLink}
+              />
+            ) : null}
+            {canReadCopyLog ? (
+              <Link href={copyLogHref} className={buttonClasses("secondary", "sm")}>
+                <ScrollText aria-hidden="true" />
+                Open Copy log
+              </Link>
+            ) : null}
+          </div>
         ) : undefined
       }
     >
       <div ref={containerRef} className="flex flex-col gap-4">
-        <OrderFoldersSection orderId={orderId} canManage={canManageFiles} />
+        <OrderFoldersSection
+          orderId={orderId}
+          canManage={canManageFiles}
+          linkTargets={folderLinks.items}
+          onRequestFolderLink={folderLinks.openLink}
+        />
         {firstPage?.managedCount ? <ManagedOrderFileSync orderId={orderId} canManage={canManageStorage} /> : null}
         <div role="alert">
           {retryError ? (
