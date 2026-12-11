@@ -8,7 +8,8 @@ import { createTestDeps, fakePrincipal } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { testConfig } from "../../config/env.js";
 import { createContainer } from "../../container.js";
-import type { JobResult } from "../../core/types.js";
+import type { ClaimedJob, JobResult } from "../../core/types.js";
+import { conflict } from "../../core/errors.js";
 import { ChainKeyMismatchError } from "../audit/chain.js";
 import { createAuditEmitter } from "../audit/emitter.js";
 import { auditEvents } from "../audit/schema.js";
@@ -17,8 +18,8 @@ import {
   GATED_SCHEDULED_TYPES, isTransientDatabaseError, JOB_INTERRUPTED_SUPERSEDED, NEVER_TRANSIENT_ERRNOS,
   SUPERSEDABLE_REASONS, SUPERSEDABLE_SCHEDULE_NAMES, SUPERSEDABLE_SCHEDULED_TYPES,
 } from "./housekeeping.js";
-import { createJobQueue, createMailer, engineFor, ensureMaintenanceGate, JobEngine } from "./queue.js";
-import { jobAttempts, jobMaintenance, jobRuns } from "./schema.js";
+import { type ActiveClaim, createJobQueue, createMailer, engineFor, ensureMaintenanceGate, JobEngine } from "./queue.js";
+import { jobAttempts, jobMaintenance, jobRuns, mailOutbox, mailTransportAttempts } from "./schema.js";
 
 const server = (code: number, sqlState = "HY000") => Object.assign(new Error("synthetic"), { errno: code, sqlState, code: `ER_${code}` });
 const connection = (code: string, errno?: number) => Object.assign(new Error("synthetic"), { code, fatal: true, ...(errno ? { errno } : {}) });
@@ -54,7 +55,7 @@ describe("isTransientDatabaseError (R9a, closed classification)", () => {
 
 let t: TestDb;
 beforeAll(async () => {
-  t = await createTestDb({ schema: { jobRuns, jobAttempts, jobMaintenance, auditEvents } });
+  t = await createTestDb({ schema: { jobRuns, jobAttempts, jobMaintenance, auditEvents, mailOutbox, mailTransportAttempts } });
 });
 afterAll(async () => t?.cleanup());
 beforeEach(async () => {
@@ -77,8 +78,8 @@ async function fixture(everyMs = 10_000, type = "audit.chain.seal", name = "audi
   const operator = fakePrincipal({ role: "admin", stepUpAt: h.clock.now() });
   const assertCurrent = vi.fn(async () => ({ pendingSteps: [], role: operator.role, stepUpAt: h.clock.now(), mfaVerifiedAt: h.clock.now() }));
   h.services.identity = { sessions: { assertCurrent } } as unknown as typeof h.services.identity;
-  let next: () => Promise<JobResult> = async () => ({ outcome: "completed" });
-  jobs.register(type, () => next());
+  let next: (job: ClaimedJob) => Promise<JobResult> = async () => ({ outcome: "completed" });
+  jobs.register(type, (job) => next(job));
   jobs.registerSchedule({ name, type, everyMs });
   async function slot(mode: Mode): Promise<string> {
     await engine.scheduleTick();
@@ -106,7 +107,16 @@ async function fixture(everyMs = 10_000, type = "audit.chain.seal", name = "audi
   const row = async (publicId: string) => (await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, publicId)))[0]!;
   const events = async (eventName?: string) => (await t.db.select().from(auditEvents)
     .where(eventName ? eq(auditEvents.eventName, eventName) : undefined)).sort((a, b) => a.id - b.id);
-  return { h, jobs, engine, admin, operator, slot, row, events, setNext: (fn: () => Promise<JobResult>) => { next = fn; } };
+  /** Runs one slot with a handler that also sees its own claim (to abort or heartbeat mid-run). */
+  async function run(handler: (job: ClaimedJob, claim: ActiveClaim) => Promise<JobResult>): Promise<string> {
+    await engine.scheduleTick();
+    const claim = (await engine.claim())!;
+    next = (job) => handler(job, claim);
+    await engine.execute(claim);
+    h.clock.advance(everyMs);
+    return claim.job.jobId;
+  }
+  return { h, jobs, engine, admin, operator, slot, run, row, events, setNext: (fn: (job: ClaimedJob) => Promise<JobResult>) => { next = fn; } };
 }
 
 const completed: Mode = { kind: "result", result: { outcome: "completed" } };
@@ -206,6 +216,27 @@ describe("Superseded settlement (R9, R10, R14)", () => {
     expect(await f.row(mismatched.job.jobId)).toMatchObject({ state: "unknown" });
   });
 
+  it("never supersedes a mail job, even on a schedule slot with a transient error or a worker stop", async () => {
+    const f = await fixture(10_000, "jobs.mail.deliver", "test.mail.slot");
+    const stopped = await f.slot({ kind: "stop" });
+    const thrown = await f.slot(deadlock);
+    expect(await f.row(stopped)).toMatchObject({ state: "unknown", reasonCode: "JOB_WORKER_STOPPED" });
+    expect(await f.row(thrown)).toMatchObject({ state: "unknown", reasonCode: "JOB_HANDLER_INTERRUPTED" });
+    expect(await f.events("job.interrupted.superseded")).toHaveLength(0);
+  });
+
+  it("never supersedes an inheritedUnknown: a later failed attempt after an interruption stays unknown", async () => {
+    const f = await fixture();
+    await f.engine.scheduleTick();
+    const claim = (await f.engine.claim())!;
+    await t.db.update(jobRuns).set({ interruptionPending: true }).where(eq(jobRuns.publicId, claim.job.jobId));
+    f.setNext(async () => ({ outcome: "failed", reasonCode: "SYNTHETIC_FAILED", retryable: false }));
+    await f.engine.execute(claim);
+    expect(await f.row(claim.job.jobId)).toMatchObject({ state: "unknown", reasonCode: "JOB_PRIOR_ATTEMPT_UNKNOWN" });
+    expect(await f.events("job.interrupted.superseded")).toHaveLength(0);
+    expect(await f.events("job.unknown")).toHaveLength(1);
+  });
+
   it("lets End maintenance succeed after a superseded attempt", async () => {
     const f = await fixture();
     await f.slot({ kind: "stop" });
@@ -225,6 +256,101 @@ describe("Superseded settlement (R9, R10, R14)", () => {
     await f.slot(completed);
     await f.slot({ kind: "stop" });
     expect(await f.events("job.interrupted.superseded")).toHaveLength(2);
+  });
+});
+
+describe("Engine-abort sentinel (limit (a), reviewer conditions 1-6)", () => {
+  /** A heartbeat whose transaction fails while the lease is still live (queue.ts heartbeat catch). */
+  async function failedHeartbeat(f: Awaited<ReturnType<typeof fixture>>, claim: ActiveClaim): Promise<void> {
+    const spy = vi.spyOn(t.db, "transaction").mockRejectedValueOnce(server(2013));
+    try { await f.engine.heartbeat(claim); } finally { spy.mockRestore(); }
+    expect(claim.controller.signal.aborted).toBe(true);
+  }
+  const attemptReason = async (publicId: string) => {
+    const run = (await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, publicId)))[0]!;
+    return (await t.db.select().from(jobAttempts).where(eq(jobAttempts.jobId, run.id)))[0]!.reasonCode;
+  };
+
+  it("supersedes the engine's own pre-handler check after a lease-live heartbeat failure", async () => {
+    const f = await fixture();
+    await f.engine.scheduleTick();
+    const claim = (await f.engine.claim())!;
+    await failedHeartbeat(f, claim);
+    await f.engine.execute(claim);
+    expect(await f.row(claim.job.jobId)).toMatchObject({ state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED });
+    // Condition 4: the attempt keeps JOB_HANDLER_INTERRUPTED; original_reason is the engine's abort reason.
+    expect(await attemptReason(claim.job.jobId)).toBe("JOB_HANDLER_INTERRUPTED");
+    expect(await f.events("job.interrupted.superseded")).toMatchObject([{ attributes: { original_reason: "JOB_LEASE_INTERRUPTED" } }]);
+  });
+
+  it("supersedes a mid-run check inside the handler's transaction, rethrown by identity (the remote sweep pattern)", async () => {
+    const f = await fixture(10_000, "backup.remote_copy.sweep", "backup.scheduled.remote_sweep");
+    const id = await f.run(async (job, claim) => {
+      await failedHeartbeat(f, claim);
+      try {
+        await t.db.transaction(async (tx) => { await job.assertStillOwned(tx); });
+      } catch (error) {
+        if (error instanceof Error && (error as { reasonCode?: string }).reasonCode === "JOB_LEASE_LOST") throw error;
+      }
+      return { outcome: "completed" };
+    });
+    expect(await f.row(id)).toMatchObject({ state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED });
+  });
+
+  it("supersedes a throw in the worker-stop abort window with JOB_WORKER_STOPPED", async () => {
+    const f = await fixture();
+    const id = await f.run(async (job, claim) => {
+      f.engine.abortForStop(claim);
+      await job.assertStillOwned();
+      return { outcome: "completed" };
+    });
+    expect(await f.row(id)).toMatchObject({ state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED });
+    expect(await f.events("job.interrupted.superseded")).toMatchObject([{ attributes: { original_reason: "JOB_WORKER_STOPPED" } }]);
+  });
+
+  it("keeps every non-qualifying throw after an abort unknown", async () => {
+    const f = await fixture();
+    let foreign: unknown;
+    const cases: ((job: ClaimedJob, claim: ActiveClaim) => Promise<JobResult>)[] = [
+      // ChainKeyMismatchError after an engine abort.
+      async (_job, claim) => { f.engine.abortForStop(claim); throw new ChainKeyMismatchError(); },
+      // A JOB_LEASE_LOST the handler built itself.
+      async (_job, claim) => { f.engine.abortForStop(claim); throw conflict("JOB_LEASE_LOST", "synthetic"); },
+      // The recorded sentinel, wrapped (no unwrapping).
+      async (job, claim) => {
+        f.engine.abortForStop(claim);
+        try { await job.assertStillOwned(); } catch (error) { throw new Error("wrapped", { cause: error }); }
+        return { outcome: "completed" };
+      },
+      // A reason-less abort (as at the other abort sites): the sentinel is recorded, but the reason is not EngineAbort.
+      async (job, claim) => { claim.controller.abort(); await job.assertStillOwned(); return { outcome: "completed" }; },
+      // (6a) A handler that throws signal.reason: an EngineAbort, not the recorded error.
+      async (job, claim) => { f.engine.abortForStop(claim); throw job.signal.reason; },
+      // (6b, step 1) Capture a sentinel recorded on claim A, which itself qualifies (this row is superseded).
+      async (job, claim) => {
+        f.engine.abortForStop(claim);
+        try { await job.assertStillOwned(); } catch (error) { foreign = error; throw error; }
+        return { outcome: "completed" };
+      },
+      // (6b, step 2) Claim A's sentinel thrown under claim B, which the engine did abort.
+      async (_job, claim) => { f.engine.abortForStop(claim); throw foreign; },
+    ];
+    const states: string[] = [];
+    for (const handler of cases) states.push((await f.row(await f.run(handler))).state);
+    expect(states).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown", "failed", "unknown"]);
+  });
+
+  it("does not change non-listed types: an ad-hoc listed row and a gated slot stay unknown", async () => {
+    const gated = await fixture(86_400_000, "backup.create", "backup.scheduled.daily");
+    const id = await gated.run(async (job, claim) => { gated.engine.abortForStop(claim); await job.assertStillOwned(); return { outcome: "completed" }; });
+    expect(await gated.row(id)).toMatchObject({ state: "unknown", reasonCode: "JOB_HANDLER_INTERRUPTED" });
+    const f = await fixture();
+    const adhoc = await f.jobs.enqueue("audit.chain.seal", null);
+    const claim = (await f.engine.claim())!;
+    expect(claim.job.jobId).toBe(adhoc.jobId);
+    f.setNext(async (job) => { f.engine.abortForStop(claim); await job.assertStillOwned(); return { outcome: "completed" }; });
+    await f.engine.execute(claim);
+    expect(await f.row(adhoc.jobId)).toMatchObject({ state: "unknown", reasonCode: "JOB_HANDLER_INTERRUPTED" });
   });
 });
 

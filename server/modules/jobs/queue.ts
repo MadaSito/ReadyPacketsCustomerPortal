@@ -127,6 +127,15 @@ function safeCounts(counts: Record<string, number> | undefined): Record<string, 
 }
 
 const engines = new WeakMap<JobQueue, JobEngine>();
+/**
+ * Increment 20 (limit (a), reviewer conditions 1-5): the reason the ENGINE itself aborted an attempt. Module-private:
+ * no constructor, type guard or helper is exported, and handlers can never make the engine record an object.
+ */
+class EngineAbort {
+  constructor(readonly reasonCode: "JOB_LEASE_INTERRUPTED" | "JOB_WORKER_STOPPED") {}
+}
+type EngineAbortReason = EngineAbort["reasonCode"];
+
 export const engineFor = (queue: JobQueue): JobEngine | undefined => engines.get(queue);
 
 export function createJobQueue(deps: QueueDeps): JobQueue {
@@ -138,6 +147,8 @@ export function createJobQueue(deps: QueueDeps): JobQueue {
 export class JobEngine implements JobQueue {
   readonly #handlers = new Map<string, Handler>();
   readonly #schedules = new Map<string, Schedule>();
+  /** Condition 2: one sentinel set per claim, keyed by the claim object; never shared between claims. */
+  readonly #sentinels = new WeakMap<ActiveClaim, WeakSet<object>>();
 
   constructor(readonly deps: QueueDeps) {}
 
@@ -254,6 +265,8 @@ export class JobEngine implements JobQueue {
     }, { isolationLevel: "read committed" });
     if (!row) return null;
     const controller = new AbortController();
+    // Per-claim record of the exact JOB_LEASE_LOST objects the abort branch of assertStillOwned created (condition 2).
+    const sentinels = new WeakSet<object>();
     // Decryption occurs inside the handler run; an unreadable payload still has a truthful,
     // fenced disposition and cannot escape as an untracked claim.
     const job: ClaimedJob = {
@@ -264,7 +277,12 @@ export class JobEngine implements JobQueue {
         return JSON.parse(deps.crypto.decrypt(row.payloadEnc, `job_runs.payload_enc:${row.publicId}`)) as unknown;
       },
       assertStillOwned: async (tx?: Tx) => {
-        if (controller.signal.aborted) throw conflict("JOB_LEASE_LOST", "This job no longer owns its lease.");
+        if (controller.signal.aborted) {
+          // Only this branch records, and only the object it has just created (condition 1).
+          const lost = conflict("JOB_LEASE_LOST", "This job no longer owns its lease.");
+          sentinels.add(lost);
+          throw lost;
+        }
         try {
           const query = async (inner: Tx) => {
             if (!await this.#owned(inner, job)) throw conflict("JOB_LEASE_LOST", "This job no longer owns its lease.");
@@ -277,7 +295,25 @@ export class JobEngine implements JobQueue {
         }
       },
     };
-    return { job, controller, startedAtMs: performance.now() };
+    const active: ActiveClaim = { job, controller, startedAtMs: performance.now() };
+    this.#sentinels.set(active, sentinels);
+    return active;
+  }
+
+  /** The worker's stop path aborts through here so the abort is attributable to the engine (worker.ts). */
+  abortForStop(claim: ActiveClaim): void {
+    if (!claim.controller.signal.aborted) claim.controller.abort(new EngineAbort("JOB_WORKER_STOPPED"));
+  }
+
+  /**
+   * Condition 3: all of signal.aborted, an EngineAbort reason, and the thrown value being this claim's recorded
+   * sentinel by identity. No unwrapping and no name, message or code matching; anything else returns undefined.
+   */
+  #engineAbortOf(claim: ActiveClaim, error: unknown): EngineAbortReason | undefined {
+    const { signal } = claim.controller;
+    if (!signal.aborted || !(signal.reason instanceof EngineAbort)) return undefined;
+    if (typeof error !== "object" || error === null || this.#sentinels.get(claim)?.has(error) !== true) return undefined;
+    return signal.reason.reasonCode;
   }
 
   async #owned(tx: Tx, job: ClaimedJob): Promise<JobRow | undefined> {
@@ -298,9 +334,9 @@ export class JobEngine implements JobQueue {
           .where(eq(jobRuns.id, row.id));
         return true;
       }, { isolationLevel: "read committed" });
-      if (!owned) claim.controller.abort();
+      if (!owned) claim.controller.abort(new EngineAbort("JOB_LEASE_INTERRUPTED"));
     } catch {
-      claim.controller.abort();
+      claim.controller.abort(new EngineAbort("JOB_LEASE_INTERRUPTED"));
       workerContext(this.deps, claim.job, () =>
         this.deps.logger.warn("job heartbeat unavailable", { component: "jobs.queue", jobId: claim.job.jobId }));
     }
@@ -327,7 +363,9 @@ export class JobEngine implements JobQueue {
         // A throw may have followed a provider send. Requeue only through the
         // explicit retry-safety policy; otherwise surface uncertainty. Only the closed
         // transient-database classification is passed on (R9a); the error itself is not kept.
-        await this.interrupt(claim, HANDLER_INTERRUPTED, isTransientDatabaseError(error));
+        // isTransientDatabaseError is checked first; the engine-abort rule (condition 4) applies only otherwise.
+        const transient = isTransientDatabaseError(error);
+        await this.#interrupt(claim, HANDLER_INTERRUPTED, transient, transient ? undefined : this.#engineAbortOf(claim, error));
         return;
       }
       if (claim.controller.signal.aborted) {
@@ -370,12 +408,18 @@ export class JobEngine implements JobQueue {
   }
 
   async interrupt(claim: ActiveClaim, reason = "JOB_WORKER_STOPPED", transientDatabaseError = false): Promise<boolean> {
+    return this.#interrupt(claim, reason, transientDatabaseError, undefined);
+  }
+
+  async #interrupt(
+    claim: ActiveClaim, reason: string, transientDatabaseError: boolean, engineAbort: EngineAbortReason | undefined,
+  ): Promise<boolean> {
     claim.controller.abort();
     const check = await this.deps.db.transaction(async (tx) => {
       const row = await this.#owned(tx, claim.job);
       if (!row) return false;
       return this.#settle(tx, row, "interrupted", reason, row.retrySafe && this.#handlers.get(row.type)?.retrySafe === true,
-        undefined, transientDatabaseError);
+        undefined, transientDatabaseError, engineAbort);
     }, { isolationLevel: "read committed" });
     if (check === false) return false;
     await this.#afterSettle([check]);
@@ -415,9 +459,9 @@ export class JobEngine implements JobQueue {
   }
 
   /** R9: the single superseding decision, on the interrupted branch of #settle only. */
-  #supersedes(row: JobRow, reasonCode: string | undefined, transientDatabaseError: boolean): boolean {
+  #supersedes(row: JobRow, reasonCode: string | undefined, transientDatabaseError: boolean, engineAbort?: EngineAbortReason): boolean {
     if (!this.#listedSlot(row) || reasonCode === undefined || !SUPERSEDABLE_REASONS.has(reasonCode)) return false;
-    if (reasonCode === HANDLER_INTERRUPTED && !transientDatabaseError) return false;
+    if (reasonCode === HANDLER_INTERRUPTED && !transientDatabaseError && engineAbort === undefined) return false;
     const handler = this.#handlers.get(row.type);
     return handler !== undefined && !handler.retrySafe && !row.retrySafe;
   }
@@ -569,6 +613,7 @@ export class JobEngine implements JobQueue {
   async #settle(
     tx: Tx, row: JobRow, outcome: "completed" | "failed" | "canceled" | "unknown" | "interrupted",
     reasonCode: string | undefined, safeToRetry: boolean, counts?: Record<string, number>, transientDatabaseError = false,
+    engineAbort?: EngineAbortReason,
   ): Promise<StreakCheck | null> {
     const { deps } = this;
     const now = deps.clock.now();
@@ -577,7 +622,7 @@ export class JobEngine implements JobQueue {
     // earlier interrupted one. Only a definitive completion resolves it.
     const inheritedUnknown = row.interruptionPending && (outcome === "failed" || outcome === "canceled") && !queued;
     // R9: superseding is decided here only, on the interrupted branch; never for a returned "unknown" or inheritedUnknown.
-    const superseded = outcome === "interrupted" && !queued && this.#supersedes(row, reasonCode, transientDatabaseError);
+    const superseded = outcome === "interrupted" && !queued && this.#supersedes(row, reasonCode, transientDatabaseError, engineAbort);
     const state = queued ? "queued" : superseded ? "failed" : outcome === "interrupted" || inheritedUnknown ? "unknown" : outcome;
     const allowRetry = state === "failed" && safeToRetry && !superseded;
     await tx.update(jobRuns).set({
@@ -594,7 +639,8 @@ export class JobEngine implements JobQueue {
       await this.#settleInterruptedMail(tx, row, now);
     }
     if (superseded) {
-      await this.#recordSuperseded(tx, row, reasonCode!);
+      // original_reason stays in the closed 5-value vocabulary: the engine's abort reason when that rule applied.
+      await this.#recordSuperseded(tx, row, engineAbort ?? reasonCode!);
     } else if (outcome === "interrupted") {
       await jobAudit(deps, tx, row, state === "unknown" ? "job.unknown" : "job.failed",
         state === "unknown" ? "unknown" : "failed", reasonCode, true);

@@ -189,6 +189,45 @@ A superseded attempt:
 
 An ad-hoc enqueue of a listed type (no schedule slot) keeps today's behaviour and becomes `unknown`.
 
+R9b. **A throw of the engine's own abort sentinel (amendment 2; lead decision after the reviewer rated it "accept with conditions").**
+- **Why.** The owner's worker ran without a restart, so their unknown rows came from lease expiry, a handler throw or a settlement interruption. A slow database during a build can fail a heartbeat while the lease is still live; the handler then stops by throwing, and before this rule the row stayed `unknown`.
+- **Answers on file (lines at the increment 20 code head before this amendment, e135a327):**
+  - *Which listed handlers observe the abort.* The engine aborts with no reason object, and the only thing an abort makes anyone throw is `assertStillOwned`'s fresh `conflict("JOB_LEASE_LOST")` (queue.ts:267). Nothing throws `signal.reason`.
+    - The engine itself calls `assertStillOwned()` before every handler (queue.ts:322). That applies to all 10 types, in a small window.
+    - `audit.chain.seal`, `audit.chain.sweep`, `audit.checkpoint.create`, `audit.retention.run` and `security.correlation.run` (audit/index.ts:117-138) never read `job.signal` or call `assertStillOwned`. They run to the end, and execute then settles `JOB_LEASE_INTERRUPTED` (queue.ts:329-330), which is supersedable.
+    - `http.rate_limit.cleanup` (rateLimiter.ts:199), `protection.cleanup` (protection/index.ts:192), `protection.signin_bans.cleanup` (signInBans.ts:251) and `orders.increment07.startup` (orders/index.ts:240) check once, at the start.
+    - `backup.remote_copy.sweep` checks at the start (offsite.ts:1502) and in each candidate transaction (:1526). It rethrows `JOB_LEASE_LOST` by identity (:1562-1563).
+  - *Lease-expiry ordering.* If the heartbeat finds the lease already past (queue.ts:301), the handler's settle fails `#owned` and returns false, so the reaper settles `JOB_LEASE_EXPIRED`. Both orderings end superseded. If the heartbeat transaction throws while the lease is live (queue.ts:303), the handler's throw settles FIRST, because `#owned` succeeds and the reaper cannot win. The row was `unknown`; this is the case R9b closes.
+  - *Worker-stop ordering.* After the 12 s grace the worker aborts and waits 3 s (worker.ts:104-106), then calls `interrupt(JOB_WORKER_STOPPED)` (:116).
+    - A throw inside the 3 s window settles first (it was `unknown`; R9b closes this).
+    - A return inside the window gives `JOB_LEASE_INTERRUPTED`.
+    - A handler still running after it gives `JOB_WORKER_STOPPED`.
+    - Both of the last two are superseded.
+- **The rule (reviewer conditions 1-5, binding):**
+  - `EngineAbort { reasonCode: "JOB_LEASE_INTERRUPTED" | "JOB_WORKER_STOPPED" }` is module-private in queue.ts. Nothing exports a constructor, type guard or helper.
+  - The heartbeat aborts with `EngineAbort("JOB_LEASE_INTERRUPTED")`, both when the lease is not owned and when its transaction throws. The worker stop aborts through `engine.abortForStop(claim)` with `EngineAbort("JOB_WORKER_STOPPED")`. Every other abort site stays reason-less.
+  - Only the aborted branch of `assertStillOwned` records, and only the `JOB_LEASE_LOST` object it has just created. It records into a per-claim `WeakSet`, held by the engine per claim object.
+  - A `JOB_HANDLER_INTERRUPTED` throw that is not a transient database error (`isTransientDatabaseError` is checked first) qualifies only if all three hold:
+    - `signal.aborted`;
+    - `signal.reason instanceof EngineAbort`;
+    - the thrown value `===` an object recorded for THIS claim.
+    - There is no `.cause` unwrapping and no matching by name, message or code.
+  - The effect is confined to `#supersedes` for listed slot rows. The attempt's reasonCode stays `JOB_HANDLER_INTERRUPTED`. The event's `original_reason` is the EngineAbort reason, so the 5-value vocabulary is unchanged. Nothing about the thrown value is logged or stored.
+- **Known limit:** rethrowing the same object is the only qualifying path. The remote sweep's `isJobLeaseLostError` rethrow (offsite.ts:1562-1563) qualifies because it rethrows by identity; a handler that wraps or rebuilds the error stays `unknown`, which fails loud.
+- **Tests (housekeeping.test.ts):**
+  - **Superseded:**
+    - the engine's pre-handler check after a lease-live heartbeat failure;
+    - a mid-run check in the handler's transaction, rethrown by identity;
+    - a stop-window throw (`JOB_WORKER_STOPPED`).
+  - **Stay `unknown`:**
+    - a `ChainKeyMismatchError` after an engine abort;
+    - a handler-built `JOB_LEASE_LOST`;
+    - a wrapped sentinel;
+    - a reason-less abort;
+    - a thrown `signal.reason`;
+    - claim A's sentinel thrown under claim B;
+    - an ad-hoc listed row and a gated slot.
+
 R10. **Audit and volume bound (L2).** Instead of `job.unknown`, the same transaction writes AT MOST one event, by these rules. The counter is derived from `job_runs` itself through the existing unique index `job_runs_schedule_slot_uq (schedule_name, schedule_slot)`. **No schema change.**
 - **Streak.** For one schedule name, the streak is the run of consecutive slot rows, newest first, whose final state is not `completed`. Its start is the first slot after the newest `completed` slot of that schedule (one indexed `MAX(schedule_slot)` query).
 - **First superseded attempt of a streak:** `job.interrupted.superseded`, outcome `failed`, severity WARN.
@@ -257,7 +296,8 @@ R14. **Unit tests** in `server/modules/jobs/housekeeping.test.ts` (a new file, s
 - **End maintenance** is no longer blocked by a superseded attempt.
 - **N1:** two slots settled concurrently write exactly one `job.schedule.not_completing`.
 - **N3:** a canceled slot between non-completed slots is neutral.
-- **Not covered by a unit test:** a mail job and an `inheritedUnknown` row as stay-unknown cases; both are excluded structurally (mail jobs are not scheduled types on the allow-list, and `inheritedUnknown` is checked before the superseded branch).
+- A mail job on a schedule slot (worker stop and a 1213 throw) and an `inheritedUnknown` row both stay unknown.
+- **R9b engine abort (amendment 2):** see R9b for its tests.
 
 ## D. Backlog action: DROPPED
 
