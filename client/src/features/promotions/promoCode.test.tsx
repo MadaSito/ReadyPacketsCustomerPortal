@@ -129,7 +129,7 @@ describe("PromoCodeField", () => {
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(input.getAttribute("aria-describedby")).toContain(message.parentElement!.id);
     expect(document.body.textContent).not.toContain("Leaky detail");
-    expect(document.activeElement).toBe(input);
+    await waitFor(() => expect(document.activeElement).toBe(input));
   });
 
   it("shows the server message for cart-specific reasons", async () => {
