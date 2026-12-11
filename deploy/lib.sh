@@ -230,8 +230,58 @@ root_directory() {
     [[ -d "$dir" && $(stat -c '%a:%u:%g' -- "$dir") == "$mode:0:0" && $(realpath -e -- "$dir") == "$dir" ]] ||
         die "unexpected owner, permissions or resolved path: $dir"
 }
+# Increment 20 (R22): the build runs next to the live database and worker, so it gets a lower CPU and I/O
+# priority and is the first process the kernel kills when memory runs out. The I/O settings are best
+# effort (the kernel applies them only with the BFQ scheduler or I/O cost control). Memory ceilings are set
+# only when swap is active: without swap, a ceiling would make an ordinary build fail.
+meminfo_kb() { awk -v key="$1:" '$1 == key { print $2; found = 1 } END { if (!found) print 0 }' /proc/meminfo; }
+# build_priority_compute <MemTotal kB> <SwapTotal kB>: fills build_priority_props (no other effect).
+build_priority_compute() {
+    local mem_kb=$1 swap_kb=$2 high_kb max_kb
+    build_priority_props=(--property=Nice=10 --property=CPUWeight=20 --property=IOWeight=20
+        --property=IOSchedulingClass=best-effort --property=IOSchedulingPriority=7 --property=OOMScoreAdjust=800)
+    if ((swap_kb > 0)); then
+        high_kb=$((mem_kb - 786432))
+        ((high_kb >= 786432)) || high_kb=786432
+        max_kb=$((mem_kb + swap_kb - 524288))
+        # With very little swap the formula would fall below the memory itself; never cap the build below that.
+        ((max_kb >= mem_kb)) || max_kb=$mem_kb
+        # Whole MiB (rounded down), so systemd stores exactly these values.
+        high_kb=$((high_kb / 1024)) max_kb=$((max_kb / 1024))
+        build_priority_props+=("--property=MemoryHigh=$((high_kb * 1048576))" "--property=MemoryMax=$((max_kb * 1048576))")
+    fi
+}
+# build_memory_warning <MemTotal kB> <SwapTotal kB>: prints the low-memory warning, or nothing. Never a gate.
+build_memory_warning() {
+    local mem_kb=$1 swap_kb=$2
+    ((mem_kb + swap_kb < 3000000)) || return 0
+    if ((swap_kb == 0)); then
+        printf 'ReadyPackets: %s\n' 'Low memory and no swap: building now can slow the portal and interrupt background jobs. Start maintenance first, or add swap (see UPGRADE.md).'
+    else
+        printf 'ReadyPackets: %s\n' 'Low memory: building now can slow the portal and interrupt background jobs. Start maintenance first (see UPGRADE.md).'
+    fi
+}
+# Run once before the first build step (in the same shell as the build steps). If this systemd cannot start
+# a unit with the priority settings, the build runs with the sandbox settings only. The preflight decides
+# only which settings are used: a failing build step still stops the script.
+build_priority=unset build_unit=''
+build_priority_props=()
+build_priority_prepare() {
+    ((${#build_priority_props[@]})) || build_priority_compute "$(meminfo_kb MemTotal)" "$(meminfo_kb SwapTotal)"
+    if systemd-run --wait --collect --quiet --service-type=exec "${build_priority_props[@]}" /bin/true >/dev/null 2>&1; then
+        build_priority=on
+    else
+        build_priority=off
+        printf 'ReadyPackets: %s\n' 'build priority settings not supported here; building without them'
+    fi
+}
 build_as_user() {
+    [[ $build_priority != unset ]] || build_priority_prepare
+    local -a priority=()
+    if [[ $build_priority == on ]]; then priority=("${build_priority_props[@]}"); fi
+    # The sandbox settings below are always applied; only the priority settings above can fall away.
     systemd-run --wait --collect --pipe --service-type=exec --expand-environment=no \
+        ${build_unit:+"--unit=$build_unit"} "${priority[@]}" \
         --property=User=readypackets-build --property=Group=readypackets-build \
         --property=UMask=0022 --property=NoNewPrivileges=yes --property=ProtectSystem=strict \
         --property=ProtectHome=yes --property=PrivateTmp=yes --property=PrivateDevices=yes \
@@ -279,6 +329,7 @@ build_release() (
         [[ "$expected" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'invalid reviewed packageManager version'
         chown readypackets-build:readypackets-build "$stage"
         cd "$stage"
+        build_priority_prepare
         git -C "$repo" archive "$commit" | build_as_user /usr/bin/tar --no-same-owner --no-same-permissions -xf -
         [[ $(build_as_user "$pnpm" --version) == "$expected" ]] || die "install pnpm $expected at $pnpm"
         # A hoisted production tree avoids publishing pnpm's development-store symlinks.

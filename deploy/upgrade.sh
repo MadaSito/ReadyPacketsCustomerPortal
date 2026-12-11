@@ -104,6 +104,15 @@ if [[ -f $swap_file && ! -L $swap_file && $(stat -c '%a:%u:%h' -- "$swap_file") 
         swapon -- "$swap_file" 2>/dev/null || true
     fi
 fi
+# Information only, never a gate: say what swap the build will have.
+mem_kb=$(meminfo_kb MemTotal) swap_kb=$(meminfo_kb SwapTotal)
+if [[ -f $swap_file && ! -L $swap_file ]] && ! swapon --show=NAME --noheadings | grep -qxF -- "$swap_file"; then
+    printf 'ReadyPackets: swap: %s present but could not be switched on\n' "$swap_file"
+elif ((swap_kb > 0)); then
+    printf 'ReadyPackets: swap: active %s MB\n' "$((swap_kb / 1024))"
+else
+    printf 'ReadyPackets: swap: none\n'
+fi
 
 # Verify disk headroom before building or stopping services.
 if [[ ! -d "$release" ]]; then
@@ -129,13 +138,26 @@ process.stdout.write(name);
 ' < "$conf/secrets/database_url") || die 'could not read schema name from database_url'
 mysql_schema() { mysql --no-defaults --protocol=socket --batch --raw --skip-column-names "$db_schema" "$@"; }
 
+# Unresolved 'unknown' job attempts stop the upgrade: before the build (so the operator learns it before a
+# long build), again after it, and once more after the services are stopped. The refusal lists the job
+# types with their counts. Only names made of a-z, 0-9, "_" and "." reach the terminal (mysql --raw prints
+# values unescaped); any other value is counted as "(unrecognised type)". The total is always the full count.
+unknown_jobs_gate() {
+    local count by_type
+    unknown_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'unknown' AND reconciled_at IS NULL")
+    ((unknown_jobs == 0)) && return 0
+    by_type=$(mysql_schema -e "SELECT t, COUNT(*) FROM (SELECT CASE WHEN REGEXP_LIKE(type, '^[a-z0-9_.]{1,64}\$', 'c') AND INSTR(type, CHAR(10)) = 0 THEN type ELSE '(unrecognised type)' END AS t FROM job_runs WHERE state = 'unknown' AND reconciled_at IS NULL) AS u GROUP BY t ORDER BY t = '(unrecognised type)', t" |
+        while IFS=$'\t' read -r name count; do printf '\n  %s: %s' "$name" "$count"; done)
+    die "there are $unknown_jobs unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading$by_type"
+}
+unknown_jobs_gate
+if [[ ! -d "$release" ]]; then build_memory_warning "$mem_kb" "$swap_kb"; fi
+
 build_release
 
 maint_active=$(mysql_schema -e 'SELECT COALESCE((SELECT active FROM job_maintenance WHERE id = 1), 0)')
 running_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'running'")
-unknown_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'unknown' AND reconciled_at IS NULL")
-((unknown_jobs == 0)) ||
-    die "there are $unknown_jobs unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading"
+unknown_jobs_gate
 
 if ((assume_yes && running_jobs > 0 && maint_active == 1)); then
     for _ in $(seq 1 30); do
