@@ -641,6 +641,14 @@ phase first).
 See [Customer-ID folders (increment 18)](#customer-id-folders-increment-18) for the folder layout, the reserved
 customer-ID refusal and **Use customer-ID folders for existing orders**.
 
+## Increment 19: step order in older-format workflows
+
+Workflows in the old format with phases (format 2) now show their steps in flow order. In both old formats (1 and 2),
+the next-phase name never points at Completed or Canceled; at the last working phase and once completed, the customer
+sees **Finish order**.
+Existing orders whose progress was over-counted keep that percentage until their real progress passes it. Details and
+edge cases: [UPGRADE.md, Increment 19](../operations/UPGRADE.md#increment-19-no-migration).
+
 ## Increment 07.1: ordering for customers and the portal switch
 
 These changes are mostly in the web app. Server permissions are unchanged. Background is in the [session log of 2026-11-25](../session-logs/2026-11-25-session-01.md).
@@ -1246,6 +1254,9 @@ When the link can't be made, the reason shows next to the button:
 | The portal's Microsoft 365 connection can no longer read this library. | Check the connection on **Storage connections** (`/admin/storage`). |
 | Microsoft 365 returned an address the portal doesn't trust, so it isn't shown. | Check the connection's site and library. Tenants outside `sharepoint.com` (for example government clouds) aren't supported. |
 | Microsoft 365 couldn't be reached. | Try again later. |
+
+Upgrade notes for this change: [UPGRADE.md, Increment 19](../operations/UPGRADE.md#increment-19-no-migration). The
+audit event is listed for SIEM rules in the same place.
 
 ### Troubleshooting
 

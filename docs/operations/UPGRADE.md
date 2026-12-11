@@ -255,6 +255,38 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 19: no migration
+
+<!-- delivery_builder: facts from feat/increment-19-sharepoint-folder-link at c640293d (server/modules/storage/orderFolderLinks.ts, shared/workflowStages.ts, server/modules/orders/stages.ts, stageRuntime.ts; client/src/features/storage/OrderSharePointFolderLink.tsx). -->
+
+Increment 19 adds an **Open SharePoint folder** link for staff and administrators on the order page and fixes the step
+order of older-format workflows. It has **no database migration**: 17 migrations stay applied (`0000` to `0016`).
+
+- **No manual step.** Upgrade as for increment 18: sections 2–5, with the backup, fence and `BACKUP-VERIFIED` gates.
+- **No new setting, capability or permission in Microsoft 365.** The link uses the existing storage connections. It
+  appears for administrators and staff with both `orders.read_all` and `files.manage`; customers never see it. The
+  portal reads the folder's own address from Microsoft 365 and never creates sharing links or changes permissions.
+  See [Open SharePoint folder](../guides/ADMIN_GUIDE.md#open-sharepoint-folder-increment-19).
+- **SIEM.** A new audit event, `storage.order_folder.link_issued` (category `integration`, attributes `route` and
+  `library_kind`, reason code on failure; never the address or path), is in the SIEM catalogue. If a SIEM rule lists
+  event names, add it there.
+- **Older-format workflows (formats 1 and 2).**
+  - Workflows in the old format with phases now show their steps in flow order: a status outside every phase appears
+    at its own position (for example, Submitted first) instead of after all phases. Phases are also shown in the
+    order their first status appears in the flow.
+  - For workflows in the old formats, the next-phase name no longer points at a closing status (Completed,
+    Canceled): at the last working phase and once completed, the customer sees **Finish order**.
+  - Existing orders on older-format workflows whose stored progress was over-counted keep that percentage until the
+    order moves far enough for its real progress to pass it (the percentage never goes down). The steps and the
+    next-phase wording are correct straight away. Moving one step further does not reset it: the stored value is
+    the higher of the old and the new.
+  - Phase-based workflows converted from the old format before this release keep the order they were saved with
+    until an administrator reorders their phases.
+  - Edge cases: a workflow whose status without a phase has the same key as a phase keeps the earlier order; a
+    workflow that would show more than 20 steps may show a different set of the first 20.
+- **Rollback** (not tested). No schema change, so increment 18 code runs on the increment 19 database. Going back
+  removes the link and brings back the earlier step order; audit records already written stay.
+
 ## Increment 18 and migration `0016`
 
 <!-- delivery_builder: migration read from migrations/0016_increment_18.sql (d83907e0) at 438cd069. -->
@@ -301,11 +333,24 @@ and changes the SharePoint and OneDrive folder names for new orders. It has **on
   their earlier folder are not affected.
 - **After the upgrade:** run the `OFL` rows of [GO_LIVE_CHECKLIST.md](GO_LIVE_CHECKLIST.md#order-flow-and-phase-files).
 
-- **Rollback** (not tested). Don't drop the new columns or table by hand; increment 17 ignores them.
-  - A rollback is safe only **before** increment 18 has created an order folder for phase file sync (a new order with
-    phase file sync, or any switched order). After that, increment 17 fails on those orders as described above, and
-    there is no tool to convert them back. Restore the pre-upgrade database backup (files uploaded since then are lost
-    from the portal) or fix forward.
+- **Rollback** (not tested). The supported install is single-node; there is no rolling or mixed-version mode. Don't
+  drop the new columns or table by hand; increment 17 ignores them.
+  <!-- delivery_builder: wording agreed with identity_builder (2026-12-10, 8:14 PM EST); order checked against deploy/upgrade.sh lines 237-242 and the exit trap (lines 172-182) at 8b922a92. -->
+  - **What the script does on failure.** `deploy/upgrade.sh` never rolls back by itself.
+    - If it stops at or before `BACKUP-VERIFIED`, no migration has run and the old release is still current. Follow
+      the [section 6](#6-recovery-if-an-upgrade-stops-mid-way) row for the question or message where it stopped.
+    - If it stops after migrations started, it keeps public traffic fenced and stops and disables the web and worker
+      services and the backup timer. With `phase=migration_started` in `/etc/readypackets/upgrade-state`,
+      `/opt/readypackets/current` still points to the old release, but the database may be partly migrated. With
+      `phase=verifying`, `current` already points to increment 18 and `/opt/readypackets/previous` to the old
+      release. In both cases follow [section 6](#6-recovery-if-an-upgrade-stops-mid-way).
+  - **Code-only rollback is not supported** once increment 18 has created a customer-ID order folder for phase file
+    sync (a new order with phase file sync, or a switched order). Pointing `current` back to `previous` then runs
+    increment 17 code on an increment 18 database. Symptom: a scanned upload or a receipt for phase file sync fails
+    with a generic error for the customer and an internal error in the server log; other orders and order files
+    (route A) keep working. To go back, restore the pre-upgrade database backup with the old code
+    ([section 6](#6-recovery-if-an-upgrade-stops-mid-way)); files uploaded since then are lost from the portal.
+    Otherwise fix forward.
   - **Run Use customer-ID folders for existing orders only once you are sure you won't roll back.**
   - Nothing is deleted in Microsoft 365. Folders created by increment 18 stay; increment 17 would create its own folder
     plan again on the next order change, including the empty second-tree phase folders.
