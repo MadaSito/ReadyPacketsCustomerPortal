@@ -228,9 +228,14 @@ export function createOrderFolderLinks(
         return { url };
       } catch (error) {
         if (!(error instanceof Refusal)) throw error;
-        await auditIssue(principal, orderPublicId, correlationId, target, error.reason);
         // Reason code and correlation only: never the address, path, folder, site or library.
         logger.info("Order folder link refused", { reasonCode: error.reason, correlationId });
+        // SL2: an audit failure on a refusal must not replace the refusal's uniform error (no url is returned either way).
+        try {
+          await auditIssue(principal, orderPublicId, correlationId, target, error.reason);
+        } catch {
+          logger.warn("Order folder link refusal audit failed", { reasonCode: error.reason, correlationId });
+        }
         throw domainErrorOf(error);
       }
     },

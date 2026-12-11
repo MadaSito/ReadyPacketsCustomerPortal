@@ -270,9 +270,12 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
 
   /** Library server-relative path ("sites/Orders/Shared Documents"), counted in the 400-character limit. */
   let driveInfo: { tenant: string | null; prefix: string; webUrl: string | null } | null = null;
-  const describeDrive = async (signal?: AbortSignal) => {
+  const describeDrive = async (signal?: AbortSignal, busyOn503 = false) => {
     if (driveInfo) return driveInfo;
-    const body = expectOk(await call({ method: "GET", path: drive, query: { $select: "id,webUrl" }, signal }), 200);
+    const res = await call({ method: "GET", path: drive, query: { $select: "id,webUrl" }, signal });
+    // Increment 19 (R11, SL1): the folder-link lookup treats a 503 on the drive GET like a 429 too.
+    if (busyOn503 && res.status === 503) throw fromStatus(429, res.headers["retry-after"]);
+    const body = expectOk(res, 200);
     const url = (() => {
       try {
         return new URL(str(body.webUrl) ?? "");
@@ -482,8 +485,8 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
     async folderWebUrl(path: readonly string[], signal: AbortSignal) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
       try {
+        const { webUrl: driveWebUrl } = await describeDrive(deadline, true);
         const { folders } = await prepare(path, undefined, deadline);
-        const { webUrl: driveWebUrl } = await describeDrive(deadline);
         const full = [...root, ...folders];
         if (!driveWebUrl || !full.length) throw new StorageAdapterError("DESTINATION_NOT_FOUND");
         const res = await call({ method: "GET", path: `${drive}/root:/${encodeDrivePath(full)}:`,

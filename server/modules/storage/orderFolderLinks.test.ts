@@ -346,6 +346,33 @@ describe("storage.orderFolders.links and openLink (increment 19)", () => {
     for (const secret of ["contoso.sharepoint.com", "Shared", "RPCUS-A1B2CJJG5", "SYN-ICE-QUEEN", "Renamed"]) expect(recorded).not.toContain(secret);
   });
 
+  it("treats a 503 on the drive GET like a 429 and starts the cool-down (SL1)", async () => {
+    const a = await routeA();
+    await provision();
+    const id = `${a.publicId}:order_files`;
+    const drivePath = `/drives/${encodeURIComponent(graph.libraryDrive.id)}`;
+    const start = graph.calls.length;
+    graph.intercept(({ method, path }) => (method === "GET" && path === drivePath ? { status: 503, headers: { "retry-after": "12" }, body: null } : undefined));
+    await expect(open(id)).rejects.toMatchObject({ cause: { reasonCode: "STORAGE_FOLDER_LINK_BUSY", code: "RATE_LIMITED", details: { retryAfterSeconds: 12 } } });
+    expect(graph.calls.slice(start).some(({ path }) => path.includes("/root:/"))).toBe(false);
+    graph.clearInterceptors();
+    const calls = graph.calls.length;
+    h.clock.advance(5_000);
+    await expect(open(id)).rejects.toMatchObject({ cause: { reasonCode: "STORAGE_FOLDER_LINK_BUSY", details: { retryAfterSeconds: 7 } } });
+    expect(graph.calls.length).toBe(calls);
+    h.clock.advance(8_000);
+    expect((await open(id)).url).toBe(ITEM);
+  });
+
+  it("keeps the refusal's uniform error and log line when the audit store is down (SL2)", async () => {
+    const a = await routeA();
+    h.audit.failRecords = true;
+    await expect(open(`${a.publicId}:order_files`)).rejects.toMatchObject({ cause: { reasonCode: "STORAGE_FOLDER_LINK_NOT_CREATED", code: "CONFLICT" } });
+    expect(logs.some((line) => line.includes("Order folder link refused") && line.includes("STORAGE_FOLDER_LINK_NOT_CREATED"))).toBe(true);
+    expect(logs.some((line) => line.includes("Order folder link refusal audit failed"))).toBe(true);
+    h.audit.failRecords = false;
+  });
+
   it("refuses an untrusted provider address and an unknown target", async () => {
     const a = await routeA();
     await provision();
