@@ -11,7 +11,9 @@
 - SIEM catalogue: observability_builder.
 - Design and code review: mfa_security_reviewer.
 
-**Gate.** No feature code until the design verdict has no open High or Medium.
+**Gate.** No feature code until the design verdict has no open High or Medium, and the lead's GO.
+
+**Amendment 1 (2026-12-11, about 04:05 EST).** This folds in, in one commit, the lead's rulings (Q1-Q6, challenges 1-3), the reviewer's M1 fix as chosen by the lead and confirmed by the reviewer with five binding conditions (R9a, R12, R14), the reviewer's lows L1-L6 and delivery_builder's deploy points. Section D (the bulk backlog action) is DROPPED. Section L records the challenge answers with evidence.
 
 **Data.** Synthetic examples only.
 
@@ -27,6 +29,17 @@ An attempt ends as `unknown` when the job type is not retry-safe AND one of thes
   - The lease lasts 30 s (queue.ts:35) and is renewed every 6 s (worker.ts:12).
   - Any worker reaps rows where `state='running' AND lease_until <= now` (queue.ts:365-390) once a second (worker.ts:11, :33).
 - **Settlement is interrupted.** The reasons are `JOB_SETTLEMENT_INTERRUPTED` and `JOB_LEASE_INTERRUPTED` (worker.ts:38, queue.ts:318).
+
+**Every code path that writes `job_runs.state='unknown'`** (from a source read of every `update(jobRuns)` in `server/**`, test files excluded; no other module writes `job_runs`):
+
+| # | Writer | Reason codes | Superseding (R9) |
+|---|---|---|---|
+| W1 | `#settle`, `outcome === "interrupted"` branch (queue.ts:404). Callers: `interrupt` (queue.ts:355) from the handler throw (:314), the lease abort (:318), settlement (worker.ts:38) and worker stop (worker.ts:116); `#settleExpired` (queue.ts:387) from `reap` (:373) and `reconcileOutboxLease` (:383). | `JOB_HANDLER_INTERRUPTED`, `JOB_LEASE_INTERRUPTED`, `JOB_SETTLEMENT_INTERRUPTED`, `JOB_WORKER_STOPPED`, `JOB_LEASE_EXPIRED` | The ONLY place the decision is made. |
+| W2 | `#settle`, `inheritedUnknown` (queue.ts:402-404) | `JOB_PRIOR_ATTEMPT_UNKNOWN` | Never. It needs `interruption_pending`, which is only set on a queued retry of a retry-safe type. |
+| W3 | `#settle` with `outcome === "unknown"` returned by the handler through `finish` | handler's own | Never. The handler declared uncertainty. |
+| W4 | `cancelQueued` with `interruptionPending` (admin.ts:167-184) | `JOB_RETRY_CANCELED_UNCERTAIN` | Never. Retry-safe rows only. |
+
+Other `update(jobRuns)` calls only write `running` (claim, queue.ts:231), a lease renewal (:282), `queued` for an admin retry (admin.ts:299) and `reconciled_at` (admin.ts:315).
 
 At most 2 jobs run at once per worker (`CONCURRENCY`, worker.ts:13). So one stop or crash leaves at most 2 unknowns, and a batch of about 10 needs several episodes.
 
@@ -144,10 +157,28 @@ The other scheduled types are already retry-safe and unaffected.
 
 ### Settlement rule
 
-R9. In `JobEngine.interrupt` and `#settleExpired` (queue.ts:355-391), an attempt is superseded when ALL of these hold:
-- the row has `schedule_name` and `schedule_slot` set (a schedule-slot row);
-- `row.type` is in the allow-list;
-- the job would otherwise be settled to `unknown` (not retry-safe).
+R9. **Where.** The decision lives in `#settle`, on the `outcome === "interrupted"` branch only (queue.ts:403-420, writer W1), so `interrupt`, `reap` and `reconcileOutboxLease` share it. An attempt is superseded when ALL of these hold:
+- `row.schedule_name` and `row.schedule_slot` are set;
+- the schedule registered under that name exists and its `type === row.type`;
+- `row.type` is in `SUPERSEDABLE_SCHEDULED_TYPES`;
+- the registered handler is not retry-safe (otherwise it would be queued, as today);
+- the reason is supersedable (R9a);
+- it is not `inheritedUnknown` (W2), and never a handler-returned `unknown` (W3).
+
+R9a. **Supersedable reasons (M1 as chosen by the lead, confirmed by the reviewer).**
+- Always supersedable: `JOB_WORKER_STOPPED`, `JOB_LEASE_EXPIRED`, `JOB_LEASE_INTERRUPTED`, `JOB_SETTLEMENT_INTERRUPTED`.
+- `JOB_HANDLER_INTERRUPTED` is supersedable ONLY when the thrown error is a transient MySQL driver error, recognised by `isTransientDatabaseError(error)` in `housekeeping.ts`:
+  - **Which object is read (reviewer condition 1).**
+    - It reads only the database error itself. That is either the thrown error, or, when the thrown error is a Drizzle `DrizzleQueryError` (`instanceof`, drizzle-orm errors.js:10-16), its `.cause`, one level and never deeper.
+    - The object read must be a mysql2 error: a server error has a numeric `errno` and a string `sqlState`; a connection error has `fatal === true` and a string `code`.
+    - It never reads `message`. It never accepts a bare Node code (for example an `ECONNRESET` from an HTTP client or a file call) on an object that is not a mysql2 error.
+  - **The closed list (condition 2):**
+    - lock: errno `1213` (ER_LOCK_DEADLOCK), `1205` (ER_LOCK_WAIT_TIMEOUT);
+    - connection: code `PROTOCOL_CONNECTION_LOST`, code `ECONNRESET` on the pool connection (`fatal === true`), errno `2006` (CR_SERVER_GONE_ERROR), `2013` (CR_SERVER_LOST). mysql2 marks connection-level errors fatal (mysql2 lib/base/connection.js:172-173, :255, :264);
+    - query time: errno `1317` (ER_QUERY_INTERRUPTED), `3024` (ER_QUERY_TIMEOUT).
+  - **Explicitly never superseded (condition 3; named in the code and tested):** `1044`, `1045`, `1142`, `1143`, `1290`, `1836`, `1146`, `1054`, `1062`, `1451`, `1452`, `3819`, any error without a listed code, and every non-database error including `ChainKeyMismatchError` (chain.ts:422).
+  - To make this possible, the catch at queue.ts:311 becomes `catch (error)` and passes `isTransientDatabaseError(error)` to `interrupt` as a boolean. The error object itself is not stored or logged by this change.
+- **Every other throw stays `unknown` exactly as today.** It still blocks End maintenance and the upgrade gate. No handler is changed; none catches `ChainKeyMismatchError`. No existing loud signal becomes quieter.
 
 A superseded attempt:
 - settles as `failed` with reason `JOB_INTERRUPTED_SUPERSEDED`, `allow_retry=false`, the payload cleared and `interruption_pending=false`;
@@ -156,70 +187,79 @@ A superseded attempt:
 
 An ad-hoc enqueue of a listed type (no schedule slot) keeps today's behaviour and becomes `unknown`.
 
-R10. **Audit.** Instead of `job.unknown`, the same transaction writes one `job.interrupted.superseded` event:
-- category `job`, outcome `failed`, severity WARN;
-- attributes `job_type`, `schedule_name`, `schedule_slot`, `original_reason` (one of `JOB_WORKER_STOPPED`, `JOB_HANDLER_INTERRUPTED`, `JOB_LEASE_EXPIRED`, `JOB_LEASE_INTERRUPTED`, `JOB_SETTLEMENT_INTERRUPTED`) and `attempt`;
-- no payload.
+R10. **Audit and volume bound (L2).** Instead of `job.unknown`, the same transaction writes AT MOST one event, by these rules. The counter is derived from `job_runs` itself through the existing unique index `job_runs_schedule_slot_uq (schedule_name, schedule_slot)`. **No schema change.**
+- **Streak.** For one schedule name, the streak is the run of consecutive slot rows, newest first, whose final state is not `completed`. Its start is the first slot after the newest `completed` slot of that schedule (one indexed `MAX(schedule_slot)` query).
+- **First superseded attempt of a streak:** `job.interrupted.superseded`, outcome `failed`, severity WARN.
+- **Later superseded attempts of the same streak:** no per-attempt event. Instead, when the slot is the first in a new 60-minute window counted from the streak start, write `job.interrupted.superseded.ongoing` (WARN) with `superseded_count`, the number of superseded rows since the streak start. That is at most 24 summary events per schedule per day; today's worst case for `audit.chain.seal` (every 10 s) would be 8,640 `job.unknown` events per day.
+- Each superseded row is still a `failed` row with an attempt record in /admin/jobs, so nothing becomes invisible. Only the audit event volume is bounded.
+- `#settleExpired` keeps writing `job.lease.expired` first, as today. That is an existing per-attempt event; this increment does not change it.
 
-`#settleExpired` keeps writing `job.lease.expired` first. observability_builder adds both events to the SIEM catalogue.
+R10a. **SIEM keys (L6), closed or numeric.** Both new events, and the R12 events, carry only:
+- `job_type`: a closed vocabulary equal to `SUPERSEDABLE_SCHEDULED_TYPES`;
+- `schedule_name`: a closed vocabulary equal to the schedule names registered for those types. The R13 test asserts the vocabulary matches the registrations;
+- `original_reason`: closed, the 5 R9a reasons;
+- `slot_epoch_s`, `attempt`, `superseded_count`, `streak_length`: numeric. `slot_epoch_s` is a new key, because the existing local `schedule_slot` attribute (queue.ts:88-89) is an ISO string and keys are global. The existing `jobAudit` attributes are not changed.
+- No payload, no error text, no IDs other than the standard job resource.
 
-R11. **Fencing.** This changes no fencing or lease rule. A process whose lease was reaped can, today, still finish database work in a transaction that does not re-check ownership. That is true whether the row becomes unknown or superseded. All listed handlers are idempotent, so an overlap with the next slot is harmless. That is the reason they qualify.
+observability_builder adds the events and keys to the SIEM catalogue (`server/modules/siem/projection.ts`).
 
-R12. **Visibility.** Superseded attempts show in /admin/jobs as Failed with the reason text in section G. The ops "attention" check is not changed in this increment (open question Q4: alert after N consecutive superseded slots of one schedule).
+R11. **Fencing (L5).** This changes no fencing or lease rule. Not every handler re-checks ownership. Some do, with `job.assertStillOwned(tx)` and the fencing token (for example the sweep at offsite.ts); others commit database work without re-checking. In both cases, a process whose lease was reaped can still finish committed database work, whether the row becomes unknown or superseded. An unknown row never blocks the next slot (`scheduleTick` checks only the slot's own row), so superseding adds no overlap that does not exist today. All listed handlers are idempotent, so an overlap with the next slot is harmless. That is the reason they qualify.
+
+R12. **Attention after 3 non-completed slots (Q4, mandatory; answers challenge 3).**
+- **Mandatory (reviewer condition 4).** It counts superseded, failed and unknown slots alike. That is what catches a held chain-head lock that repeats 1205 every slot.
+- **Trigger.** When a slot row of an allow-listed schedule settles as non-completed (superseded, other `failed`, or `unknown`), the same transaction reads the newest 3 slot rows of that schedule name through the unique index. If all 3 are settled non-completed and the streak has just reached length 3, it writes `job.schedule.not_completing` at ERROR severity (outcome `failed`, keys from R10a plus `streak_length`). This applies to every reason, including a `ChainKeyMismatchError` unknown, which adds a signal instead of removing one.
+- **Where it shows.** The attention item is derived, not stored: `jobs.admin.scheduleAttention` (capability `jobs.read`) returns, for each allow-listed schedule whose newest 3 settled slot rows are all non-completed, `{ scheduleName, jobType, streakLength, since, lastReasonCode }`. That is at most 10 schedules times 3 rows, read through the unique index, with no new table. client_builder shows it:
+  - as a callout at the top of /admin/jobs;
+  - as the same callout on /admin/maintenance.
+  The ERROR SIEM event reaches external monitoring.
+- **Clearing.** The next `completed` slot of that schedule ends the streak. In that transaction, if the previous slot row was non-completed and the streak had reached 3, it writes `job.schedule.recovered` (INFO, with `streak_length`). The derived item disappears by definition. There is no manual clear; acknowledging individual rows does not clear it, only a completed run does.
+- **Alternative not chosen.** Using the operational alerts centre (`opsAlerts.emit` and `resolve`, /admin/alerts) would need a new `source` enum value, meaning a migration on `operational_alerts.source` (opsAlerts/schema.ts:6-8, :16). It is not proposed, to keep this increment free of schema changes. It is open question Q7.
 
 ### Drift guard
 
-R13. A test enumerates the real container's registrations, the same way as the investigation: wrap `JobEngine.prototype.register`, then `createContainer(testConfig(...))`, then `schedules()`. It fails if:
-- any allow-listed type is not registered as a schedule;
-- any allow-listed type is retry-safe (the entry would be pointless);
-- any of the R8 never-list types is in the allow-list;
-- any scheduled, non-retry-safe type is in neither the allow-list nor the explicit `GATED_SCHEDULED_TYPES` set. Today that set is the 4 R8 scheduled types, each with a one-line reason. So every new scheduled type needs an explicit decision.
+R13. **Registration test (Q6: both a runtime enumeration and a source scan).**
+- **Runtime.** Wrap `JobEngine.prototype.register` and `registerSchedule`, call `createContainer(testConfig(...))`, then `schedules()`. It fails if:
+  - any allow-listed type is not registered as a schedule, or is registered retry-safe;
+  - any R8 never-list type is in the allow-list;
+  - any scheduled, non-retry-safe type is in neither the allow-list nor `GATED_SCHEDULED_TYPES` (today the 4 R8 scheduled types, each with a one-line reason);
+  - the R10a `schedule_name` vocabulary differs from the registered names of the listed types.
+- **Source scan.** The test reads every non-test `server/**/*.ts` file. It collects each `registerSchedule(` call site and asserts that each one's file is in the set of files whose schedules appeared at runtime, or in an explicit `CONDITIONAL_SCHEDULE_SITES` list with a one-line reason. So a module that registers a schedule only under a production setting cannot be missed silently.
+- Either way this fails safe: a type that is not on the list keeps the gate.
+- **Writer scan (challenge 2).** The same test asserts that the only non-test files containing `update(jobRuns)` are queue.ts and admin.ts. It also asserts that the literal `"unknown"` is assigned as a job state only in `#settle` (W1-W3) and `cancelQueued` (W4). A new writer of `unknown` therefore fails the test until it is classified here.
+- **Boot-time assertion (optional, from the reviewer).** At `JobEngine` start, an allow-listed type registered retry-safe logs one `log.error` and is treated as NOT supersedable (it is simply queued, as retry-safe). It does not throw, so a false positive can never stop a production start.
 
-R14. Unit tests in `server/modules/jobs/jobs.test.ts`. Each of these cases becomes `failed JOB_INTERRUPTED_SUPERSEDED`, writes one `job.interrupted.superseded`, and is not requeued:
-- a listed schedule-slot attempt interrupted by stop;
-- the same, interrupted by a handler throw;
-- the same, interrupted by lease expiry.
+R14. **Unit tests** in `server/modules/jobs/jobs.test.ts`.
+- **Superseded** (each becomes `failed JOB_INTERRUPTED_SUPERSEDED`, is not requeued, and follows the R10 event rule):
+  - a listed slot attempt for each of the 5 reasons: worker stop, lease expiry through `reap`, lease interruption, settlement interruption, and a handler throw of errno 1213;
+  - a thrown `DrizzleQueryError`-shaped error whose `.cause` has errno 1205;
+  - each remaining listed code: 2006, 2013, 1317, 3024, `PROTOCOL_CONNECTION_LOST`, and `ECONNRESET` with `fatal: true`.
+- **Stay `unknown`, exactly as today**, and still block End maintenance (`JOB_DRAIN_UNPROVED`) and the gate query:
+  - `ChainKeyMismatchError` from `audit.chain.seal`;
+  - errno 1045, and each of 1044, 1142, 1143, 1290, 1836, 1146, 1054, 1062, 1451, 1452 and 3819;
+  - `ECONNRESET` without `fatal`, and a non-mysql2 `Error` with `code: "ECONNRESET"` (a bare Node code);
+  - a plain `Error` whose message contains "Deadlock" (to prove there is no message matching);
+  - a code nested two `.cause` levels deep;
+  - an ad-hoc listed attempt, a gated slot attempt (`backup.create`), a mail job, and a slot row whose schedule's registered type differs from `row.type`;
+  - a handler-returned `unknown` and an `inheritedUnknown`.
+- **Volume.** 5 consecutive superseded slots write one `job.interrupted.superseded`, and an `.ongoing` only once the 60-minute window passes, with the right `superseded_count`.
+- **Attention.**
+  - 3 consecutive superseded slots write one `job.schedule.not_completing` at ERROR and `scheduleAttention` lists the schedule (condition 5).
+  - 3 consecutive 1205 throws (a held chain-head lock) are superseded and raise it the same way (condition 4).
+  - 3 consecutive non-completed slots of mixed kinds (superseded, failed and unknown) also write one `job.schedule.not_completing` at ERROR, and `scheduleAttention` lists the schedule.
+  - A 4th does not write it again.
+  - A completed slot writes `job.schedule.recovered` and empties `scheduleAttention`.
+  - 2 non-completed slots then a completed one write neither event.
+- **End maintenance** is no longer blocked by a superseded attempt.
 
-These stay `unknown`, as today:
-- an ad-hoc listed attempt;
-- a gated schedule-slot attempt (`backup.create`);
-- a mail job.
+## D. Backlog action: DROPPED
 
-Also: End maintenance is no longer blocked by a superseded attempt.
-
-## D. Backlog action (server, assurance_builder; UI, client_builder)
-
-R15. **Query `jobs.admin.housekeepingBacklog`** (`jobs.read`). It returns:
-- `{ items: { type, count }[] }` for unknown, unreconciled schedule-slot rows whose type is in the allow-list, ordered by type;
-- `otherUnresolved`: the count of every other unknown, unreconciled row;
-- `maintenanceActive`;
-- `total`.
-
-It returns no payloads, IDs or reasons.
-
-R16. **Mutation `jobs.admin.reconcileHousekeeping`.**
-- **Access:** the `maintenance.manage` capability, which needs a full admin session and step-up within 10 minutes. Open question Q1: require a fresher step-up, for example 5 minutes.
-- **Input:** `{ confirmation: z.literal("RECONCILE HOUSEKEEPING"), expectedTotal: int 1..10000 }`.
-- **Preconditions:** worker maintenance must be ON, else `MAINTENANCE_REQUIRED`. Then, in one transaction, it locks the gate row with `gateDraining(tx, "share")` and selects matching rows `FOR UPDATE`. If the matching total differs from `expectedTotal`, it refuses with `HOUSEKEEPING_BACKLOG_CHANGED`.
-- **Effect:**
-  - Sets `reconciled_at` and clears `payload_enc` on at most 200 rows, oldest first.
-  - Writes one `job.unknown.acknowledged` per row, with reason `JOB_RECONCILIATION_HOUSEKEEPING` and attributes `job_type` and `schedule_name`.
-  - Writes one summary event, `job.unknown.bulk_acknowledged`, with the counts per type.
-- **Returns:** `{ reconciled, remaining }`.
-- Rows that are not on the list (external effects) are never touched, and stay one by one through `acknowledgeUnknown`.
-
-R17. **Tests:**
-- refused without maintenance, without step-up, for a non-admin, with the wrong confirmation, and with a stale `expectedTotal`;
-- reconciles only listed schedule-slot rows (an ad-hoc listed row, a `backup.create` row and a mail row are untouched);
-- caps at 200;
-- one audit event per row, plus the summary event;
-- `/admin/maintenance` reaches `queue_drained` afterwards when nothing else is unresolved.
+R15-R17 are removed by the lead's ruling (answer to challenge 1, section L). There is no `jobs.admin.housekeepingBacklog`, no `jobs.admin.reconcileHousekeeping` and no bulk panel. The reviewer's L1 (the dialog total against the cap) goes with it. Reconciliation stays one by one through `jobs.admin.acknowledgeUnknown`, as today.
 
 ## E. Existing unknown rows at the upgrade to increment 20
 
 R18. Rows already `unknown` stay `unknown`. Superseding applies only to attempts settled after the new release starts. There is no data migration and no schema change; the 64-character `reason_code` fits `JOB_INTERRUPTED_SUPERSEDED`.
 
-R19. The upgrade TO increment 20 runs the gate of the new `upgrade.sh` while the OLD release is still live. The new backlog action does not exist yet, so the owner clears today's 10 one by one first (section H). After increment 20, the backlog action (R16) clears any later listed rows.
+R19. The upgrade TO increment 20 runs the gate of the new `upgrade.sh` while the OLD release is still live, so the owner clears today's 10 one by one first (section H). Rows that appear later, after restoring an older backup or after a Docker update (section L), are also reconciled one by one in /admin/jobs.
 
 R20. **The gate message names the types.** For example:
 
@@ -231,6 +271,8 @@ there are 10 unresolved 'unknown' job attempt(s) in job_runs; reconcile them in 
 ```
 
 It shows type names and counts only, from `SELECT type, COUNT(*) … GROUP BY type ORDER BY type`. It shows no payloads, IDs or reasons.
+
+**Sanitising (reviewer L4).** `upgrade.sh` uses `mysql --raw`, so the per-type query selects `type` only where `type REGEXP '^[a-z0-9_.]{1,64}$'`. Rows with any other type are counted on one line, `(unrecognised type): N`. The total in the refusal line stays the full count.
 
 ## F. Upgrade path (deploy/, delivery_builder implements)
 
@@ -250,6 +292,12 @@ Without swap, no memory ceiling is set, because a ceiling would make a 1 GB buil
 - with `SwapTotal > 0`: "Low memory: building now can slow the portal and interrupt background jobs. Start maintenance first (see UPGRADE.md)."
 
 `build_as_user` is also used by `install.sh:90` (fresh installs, with MySQL live). The same properties therefore apply there, which is intended. The warning is printed only by `upgrade.sh`.
+
+**Preflight.** Before the first build step, `upgrade.sh` and `install.sh` (through `build_as_user`) run `systemd-run --wait --collect --quiet <the R22 properties> /bin/true` once. If that fails, they print "build priority settings not supported here; building without them" and use today's property set for this run. The preflight decides only which property set is used; a failure of any real build step still stops the script as today.
+
+**I/O is best effort.** The I/O settings (`IOWeight`, `IOSchedulingClass`, `IOSchedulingPriority`) are best effort: the kernel applies them only with the BFQ scheduler or io cost control, and most virtual disks use neither. systemd skips unsupported controller writes with a log line only. The stated protections are `Nice`, `CPUWeight`, `OOMScoreAdjust` and, with swap, `MemoryHigh` and `MemoryMax`.
+
+**Swap information line.** Before the build, `upgrade.sh` prints exactly one of: "swap: active N MB" (SwapTotal), "swap: none", or "swap: /swapfile.readypackets present but could not be switched on". It is information only, never a gate.
 
 `migrate_release` and `ops_run` are not changed.
 
@@ -271,6 +319,9 @@ R24. **CI**, in the existing native-install workflow, on a real systemd runner:
   - Assert that neither `releases/.reviewed.*` nor `releases/.build.*` appeared and that `releases/` is unchanged. The pre-build check sits before `build_release` (upgrade.sh:132), after `db_schema` and `mysql_schema` are defined (:125-130).
   - Then delete the synthetic row (test-only); the existing upgrade checks continue unchanged.
 
+- **Preflight fallback.** A CI case forces the preflight to fail (an unsupported property injected only in the test). It asserts the one line, a successful build with today's properties, and that a deliberately failing build step still stops the script with a non-zero exit.
+- The synthetic-row case also inserts one row with a type outside `^[a-z0-9_.]{1,64}$` and asserts `(unrecognised type): 1` with the raw value not printed.
+
 No existing gate or confirmation is removed or relaxed.
 
 R25. **UPGRADE.md** (delivery_builder). A new first step, before running `upgrade.sh`:
@@ -278,38 +329,23 @@ R25. **UPGRADE.md** (delivery_builder). A new first step, before running `upgrad
 > **Start maintenance before you run the upgrade.** Open Administration → Maintenance, click "Start maintenance", and wait until Drain status reads "Queue drained". The upgrade builds the new release before it stops anything. On a small server the build can slow the database and the background worker enough that scheduled jobs are interrupted. With maintenance on, no background job runs during the build, so none can be interrupted.
 
 Also:
-- The table row for the unknown-jobs refusal gets the per-type output and points to the backlog action (increment 20 and later) or the one-by-one acknowledgement.
+- The table row for the unknown-jobs refusal gets the per-type output and points only to the one-by-one acknowledgement in /admin/jobs.
+- Known limits (docs and merge record): "The Docker update path (`rp-docker.sh up`) has no unknown-jobs gate, no drain check and no pre-upgrade backup. Before updating a Docker install, start maintenance and wait for 'Queue drained', take a backup, then run `rp-docker.sh up`. Attempts left 'unknown' after a restore or a Docker update are reconciled one by one in /admin/jobs."
+- Known limit (Q3): the audit retention history can show an interrupted run as "running"; that is out of scope for this increment.
 - A note explains "swap: 0B" (R23).
 
 ## G. Exact UI strings (client_builder)
 
-Panel on /admin/jobs, above the job list. Rules settled with client_builder on 2026-12-11:
+The bulk panel is dropped with section D. Remaining UI:
 
-- **Housekeeping rows exist (`total > 0`).**
-  - Title: "Housekeeping jobs awaiting reconciliation"
-  - Intro: "These scheduled housekeeping jobs only change the portal database, and each later run repeats their work. Recording reconciliation marks the interrupted attempts as checked. Nothing is run again."
-  - Table headers: "Job type", "Interrupted attempts"
-- **Only other rows (`total === 0` and `otherUnresolved > 0`).** No intro, table or button; only a warning callout.
-  - Title: "Unresolved job attempts"
-  - Text: the `otherUnresolved` sentence below.
-- **Other rows.** When `otherUnresolved > 0`: "1 other unresolved job attempt can have effects outside the portal, such as e-mail, file storage, webhooks or backups. Review it in the list below." The plural is "{n} other unresolved job attempts can have effects outside the portal, such as e-mail, file storage, webhooks or backups. Review them one by one in the list below."
-- **The button.**
-  - It is shown only to users with `maintenance.manage`. Users with only `jobs.read` see the table read-only.
-  - When maintenance is off, the button is disabled with: "Start maintenance first. This action is available only while maintenance is on." The words "Start maintenance" link to /admin/maintenance.
-  - Label: "Record reconciliation for housekeeping jobs"
-- **The dialog.**
-  - Title: "Record reconciliation for {k} housekeeping job attempt(s)?", where `k = min(total, 200)`. When `total > 200`: "Record reconciliation for 200 of {total} housekeeping job attempts?" Use proper singular and plural ("1 attempt" / "{n} attempts").
-  - Text: "This records that you have checked these interrupted housekeeping attempts. It does not run them again."
-  - The typed confirmation `RECONCILE HOUSEKEEPING` comes from the existing ConfirmDialog `confirmText` prompt. Do not repeat it in the dialog text.
-  - Buttons: "Record reconciliation", "Cancel"
-- **Success:** "Recorded reconciliation for {reconciled} job attempt(s)." (singular and plural as above). If `remaining > 0`, add: "{remaining} more remain. Run the action again."
-- **Errors.**
-  - `HOUSEKEEPING_BACKLOG_CHANGED`: "The list changed. Review the updated counts and try again."
-  - `MAINTENANCE_REQUIRED`: "Start maintenance first. This action is available only while maintenance is on."
-  - Step-up uses the existing prompt.
 - **Reason label.** `jobs.admin.list` and `detail` already return `reasonCode` (admin.ts:38-45).
   - In the list, when `reasonCode === "JOB_INTERRUPTED_SUPERSEDED"`, show "Interrupted; the next scheduled run does this work" as a secondary line under Status. There is no new column.
   - In job detail, show the same text in the Summary "Reason" row.
+- **Attention callout (R12)**, on /admin/jobs above the list and on /admin/maintenance, one per item from `jobs.admin.scheduleAttention`, severity error:
+  - Title: "A scheduled job is not completing"
+  - Text: "{scheduleName} has not completed for {streakLength} scheduled runs in a row, since {since}. Open its runs below and check the reason of the latest one." Format `{since}` with the existing date format. When `streakLength` exceeds 99, show "more than 99".
+  - On /admin/jobs, a link "Show these runs" filters the list by that job type. On /admin/maintenance, the link "Open Jobs" goes to /admin/jobs.
+  - It is visible to users with `jobs.read`. It has no button; it clears by itself once a run completes.
 
 ## H. Interim for the owner (before increment 20)
 
@@ -343,18 +379,22 @@ swapon --show; free -m; ls -l /swapfile.readypackets
 ## I. Security notes
 
 - **Superseding (R9) never re-executes.** The worst case of a wrong allow-list entry is a hidden partial external effect. It is mitigated by the code-only list with per-type proof, the R8 never-list, the R13 drift test, and the restriction to schedule-slot rows.
-- **The backlog action (R16) keeps human attestation.** It needs an admin, step-up, maintenance on, typed confirmation, a stale-count check, one audit event per row and a 200-row cap. It is limited to the allow-list, so external-effect rows cannot be bulk-attested.
+- **Only transient database errors are superseded (R9a).** Any other throw, including `ChainKeyMismatchError`, stays `unknown` and keeps blocking End maintenance and the upgrade gate, as today.
+- **Persistent faults become louder, not quieter (R12).** After 3 non-completed slots there is an ERROR event and a visible callout.
+- **No bulk attestation surface.** Section D is dropped, so no filter could attest a security-relevant `unknown` row in bulk.
 - **No command-line path exists**, so no root shell can bypass MFA.
 - **The deploy change (R22) only lowers the build's priority.** The out-of-memory preference makes the build, not the database or worker, the victim.
 
-## J. Open questions
+## J. Decisions and open questions
 
-- Q1. Should the backlog action require a fresher step-up (5 min) than the 10-minute `maintenance.manage` window?
-- Q2. Should the backlog action require maintenance ON (proposed), or also be allowed while it is off?
-- Q3. Audit owner: should the retention history show an old `running` row as "Interrupted"? (This is outside the jobs scope.)
-- Q4. Should an ops attention alert fire after N (for example 3) consecutive superseded slots of one schedule, so a persistently throwing housekeeping job is not quiet?
-- Q5. Are the memory values in R22 acceptable, and should a `NODE_OPTIONS=--max-old-space-size` limit also apply to the build steps? It is not proposed by default, because it could make the build fail.
-- Q6. Production registrations could differ from the test config if a module registers only when it is enabled. Can the R13 test also run with a production-like config?
+- Q1 (decided): there is no bulk action, so no step-up question remains. `acknowledgeUnknown` keeps the existing 10-minute `maintenance.manage` window.
+- Q2 (decided): moot with section D dropped. Maintenance ON remains the recommended practice before an upgrade (R25).
+- Q3 (decided): out of scope. It is listed as a known limit in the docs (R25).
+- Q4 (decided): mandatory, as R12.
+- Q5 (decided): no `NODE_OPTIONS` memory limit in this increment.
+- Q6 (decided): both a runtime enumeration and a source scan, as R13. The boot assertion only logs, it never throws.
+- Q7 (open, lead): keep the R12 attention item derived (no schema change, proposed), or put it into the operational alerts centre (/admin/alerts), which needs a migration adding a `source` value?
+- Q8 (open, lead and reviewer): the 60-minute summary window in R10. Is it acceptable, or should it be shorter?
 
 ## K. What cannot be verified off the owner's server
 
@@ -365,3 +405,19 @@ swapon --show; free -m; ls -l /swapfile.readypackets
 - Whether the worker restarted during the build.
 
 All of these are covered by the read-only checks in R27.
+
+## L. Answers to the lead's challenges (amendment 1)
+
+**Challenge 1: is the bulk action reachable?** Only in one-off cases, so section D is dropped (lead's ruling, 04:00 EST).
+- **Native path: never.** `upgrade.sh` refuses while unresolved unknown rows exist, before the build (:136-138) and after the services stop (:198-200). So the first increment 20 start sees none, and afterwards R9 settles listed slot interruptions as `failed`.
+- **Docker update path: once per update.** `rp-docker.sh cmd_up` (:121-196) has no unknown-jobs gate, no drain check and no pre-upgrade backup. It builds at :185 and stops `caddy web worker` at :189-193; the old worker's code writes `unknown` for a listed job that was running. It then migrates through the compose `migrate` service (compose.yaml:138-140). This leaves 0-2 rows (CONCURRENCY 2). It is documented as a known limit (R25).
+- **Restoring an older database backup.** offlineRestore.ts has no release or schema compatibility check on `job_runs` rows, so rows that were unknown when that backup was taken come back.
+- **Rollback.** A code-only symlink rollback is not supported (UPGRADE.md:193); a database rollback is the restore case.
+- **New unknown rows on increment 20.** Under R9a, non-transient throws of listed types (for example `ChainKeyMismatchError`) still become `unknown`. The section D filter would have matched them and allowed bulk attestation of exactly the signal M1 protects. That decided the drop.
+
+**Challenge 2: all paths to unknown.** See the W1-W4 table in section A. Only W1 can supersede (R9). The R13 writer scan stops a new writer from bypassing the classification, and R14 covers all 5 reasons.
+
+**Challenge 3: a persistently failing handler.**
+- What the operator sees: each superseded slot is a Failed row with the reason line (section G). After 3 non-completed slots in a row, a callout on /admin/jobs and /admin/maintenance appears and an ERROR `job.schedule.not_completing` event goes to the audit log and SIEM; it clears on the next completed slot (R12).
+- A non-transient throw such as `ChainKeyMismatchError` additionally stays `unknown` and blocks End maintenance and the gate, as today.
+- Flood bound: one WARN event at the start of a streak, then at most one `.ongoing` count per 60 minutes per schedule, instead of up to 8,640 events per day for `audit.chain.seal` (R10).
