@@ -20,7 +20,9 @@ Owners: design and server — identity_builder (storage paths); UI — client_bu
 
 ## B. Scope
 
-R1. Console only. The feature adds "Open SharePoint folder" to the admin and staff order page (order header and the order's SharePoint sync tab). Nothing is added to customer pages, customer tabs, customer payloads, e-mails, notifications, the public API, webhooks, portable export, logs or the audit log.
+R1. Console only. Disclosure (DL4): the address contains the customer ID, and for `legacy_name` roots the customer's display name. Once opened it stays in the staff member's browser history and in Microsoft 365's own access logs. `rel` and `referrerPolicy` keep the portal's address from Microsoft 365. The admin guide says: "The folder address shows the customer ID, or for older orders the customer's name. It stays in your browser history." No code change.
+
+R1a. The feature adds "Open SharePoint folder" to the admin and staff order page (order header and the order's SharePoint sync tab). Nothing is added to customer pages, customer tabs, customer payloads, e-mails, notifications, the public API, webhooks, portable export, logs or the audit log.
 
 R2. Folder link only. A per-file "Open in SharePoint" is NOT built in this increment (see R22 for its cost). No sharing links: the server never calls `createLink`, `invite`, `permissions` or any write endpoint, and no Microsoft 365 permission changes. The link works only for people who already have their own Microsoft 365 access to that library.
 
@@ -71,7 +73,11 @@ R9. **Address validation (all must pass, else refuse).** The `webUrl` is parsed 
 - Tenant lineage for that host: `sharePointTenantOf(host)` is not null.
   - SharePoint: the host is `<t>.sharepoint.com`, and when the connection has a `siteUrl`, equals that site's host.
   - OneDrive: the host is `<t>-my.sharepoint.com`.
-- Path: the item's decoded path starts with the drive `webUrl`'s decoded path followed by `/`.
+- Path (DL1): compare on `URL.pathname`, which WHATWG has already normalised, segment by segment.
+  - Split both the drive and the item pathname on `/`.
+  - The item's segments must begin with all of the drive's segments, compared case-insensitively after `decodeURIComponent`, and have at least one more.
+  - Refuse the address if any item segment contains `%2F`, `%5C` (either case), a backslash, or an encoded control character (`%00`–`%1F`, `%7F`), or decodes to `.`, `..` or an empty string.
+  - A `decodeURIComponent` throw is a refusal.
 
 The server returns the `URL.href` it validated, never a string it built or concatenated. It is not stored, not cached and not logged. A failure gives `STORAGE_FOLDER_LINK_ADDRESS_REFUSED`.
 
@@ -92,7 +98,10 @@ R10. **Reasons (staff-visible, fixed text, no path).** `FolderLinkReason`:
 
 R5 refusals are `DomainError`s with the code and the R25 text, and `retryAfterSeconds` for BUSY. They never carry provider bodies, addresses or names.
 
-R11. **Throttling.** On a Graph 429 the server keeps an in-memory cool-down per connection: Retry-After seconds, default 30 s, clamped to 5–300 s. Until it ends, `openLink` for that connection answers BUSY with the remaining seconds and makes no Graph call. There is no automatic retry, client or server, and the client disables the button until the time has passed. This sits on top of the per-session `expensive` budget. The cool-down is per process; the supported install is single-node.
+R11. **Throttling.**
+- (DL3) Before any Graph call, `openLink` consumes a durable, restart-safe per-user budget from the database-backed limiter: `rateLimiter.consume("expensive", "storage-folder-link:u:<userId>")`, so 30 per 60 s per user across all sessions (the `expensive` defaults, server/security/rateLimiter.ts:51). This is on top of the per-session tRPC budget.
+- It also takes a token from an in-process per-connection bucket, 30 per minute, refilled continuously. An empty bucket answers BUSY with the seconds until the next token, and no Graph call is made. Both limits protect the app registration's Graph budget that file sync shares.
+- On a Graph 429 or 503 the server keeps an in-memory cool-down per connection: Retry-After seconds, default 30 s, clamped to 5–300 s. Until it ends, `openLink` for that connection answers BUSY with the remaining seconds and makes no Graph call. There is no automatic retry, client or server, and the client disables the button until the time has passed. This sits on top of the per-session `expensive` budget. The cool-down is per process; the supported install is single-node.
 
 R12. **404 does not mutate.** A NOT_FOUND result changes no ledger row and queues nothing. The UI offers **Create folders now** to users with `files.manage`; it creates a new, empty folder at the planned place and moves nothing.
 
@@ -133,7 +142,7 @@ R19. **Two-step open (popup-safe, exact address), made to feel like one action (
 3. The user activates the anchor to open the folder.
 4. **Lifetime.** The anchor reverts to the button after 5 minutes, when the user leaves the page or the order changes, and on unmount.
 
-The client opens exactly the returned address. It re-checks `new URL(url).protocol === "https:"` before rendering and renders nothing otherwise. It never calls `window.open` after an `await`, because Safari and others block that. The address lives in component state only: it is not in the React Query cache, is cleared on unmount, on order change and after 5 minutes, and is never logged or sent to analytics. The element is masked for PostHog and Clarity, as for folder names (increment 13).
+The client opens exactly the returned address. It re-checks `new URL(url).protocol === "https:"` before rendering and renders nothing otherwise. It never calls `window.open` after an `await`, because Safari and others block that. The address lives in component state only (DL2). `openLink` is called through the vanilla tRPC client (`client.storage.orderFolders.openLink.mutate`), not `useMutation`, so neither the MutationCache nor the QueryCache ever holds the address. A client test asserts both caches hold no address after success. It is is cleared on unmount, on order change and after 5 minutes, and is never logged or sent to analytics. The element is masked for PostHog and Clarity, as for folder names (increment 13).
 
 R20. **Isolation.** No customer-area component, customer tab, wizard or customer route imports or queries these procedures (client tests assert no call in the customer area).
 
@@ -143,6 +152,7 @@ R21. **Accessibility and layout.**
 - The anchor and the live region are masked for analytics with `className="ph-no-capture"` and `data-clarity-mask="true"`, as at OrderFoldersSection.tsx:305.
 - Disabled reasons are visible text tied by `aria-describedby`, never tooltip-only.
 - A polite live region announces the fixed text "Folder link ready".
+- `connectionName` is admin-defined and rendered strictly as text.
 - Minimum target height 44 px, 0 axe violations, no horizontal overflow at 320 and 1280.
 
 ## F. Not built, and costs
@@ -177,6 +187,9 @@ R24. Server (storage):
   - 429 with Retry-After gives BUSY, and a second call within the window makes no Graph call;
   - wrong host, `http:`, userinfo, fragment, query, a path outside the drive and an over-long address all give ADDRESS_REFUSED;
   - an unknown `targetId`.
+- **Address refusal (DL1):** encoded separator `%2F` / `%5C`, backslash, `%00`-style control character, `.`/`..` segment, empty segment, a malformed percent-encoding, and a path whose segments only share a string prefix with the drive (`/Shared Documents2/...`).
+- **Budgets (DL3):** the per-user durable budget refusal, an empty per-connection bucket answering BUSY with no Graph call, and a 503 with Retry-After starting the cool-down.
+- **Logs:** the captured logger output for a successful and a failed `openLink` contains neither the drive path nor the webUrl.
 - **Guarantees:**
   - no write, `createLink` or `invite` calls in the fake Graph log;
   - the audit event's attributes are exact and contain no address;
@@ -228,4 +241,8 @@ R25. Strings:
 | ADDRESS_REFUSED | Microsoft 365 returned an address the portal doesn't trust, so it isn't shown. Ask an administrator to check Storage connections. |
 | UNSUPPORTED | This storage connection has no folder link. |
 
-The admin guide gets a section "Open SharePoint folder (increment 19)", and storage API.md documents both procedures.
+The admin guide gets a section "Open SharePoint folder (increment 19)", with the DL4 disclosure sentence, and storage API.md documents both procedures.
+
+## K. Security design review
+
+mfa_security_reviewer, design review of 3ae9f34f: no High, no Medium. Lows DL1–DL4 are folded in above (R9 path rule, R19 caches, R11 budgets, R1 disclosure). Advisories are folded in at R24 (logs), R19 and R21 (masking, `connectionName` as text). Step-up: not warranted, per the reviewer (H1).
