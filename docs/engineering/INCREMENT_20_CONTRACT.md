@@ -397,6 +397,8 @@ The bulk panel is dropped with section D. Remaining UI:
   - Title: "A scheduled job is not completing"
   - Text: "{scheduleName} has not completed for {streakLength} scheduled runs in a row, since {since}. Open its runs below and check the reason of the latest one." Format `{since}` with the existing date format. When `streakLength` exceeds 99, show "more than 99".
   - On /admin/jobs, a link "Show these runs" filters the list by that job type. On /admin/maintenance, the link "Open Jobs" goes to /admin/jobs.
+  - **Maintenance wording (code-time review CL2):** on /admin/maintenance only, the text's last sentence is "Open Jobs and check the reason of the latest run." instead of "Open its runs below and check the reason of the latest one."
+  - **Accessibility (code-time review CL1):** the items are static callouts under one heading, "A scheduled job is not completing". A single polite `role="status"` count line reads "1 scheduled job is not completing" or "{n} scheduled jobs are not completing". There is no `role="alert"` on load.
   - It is visible to users with `jobs.read`. It has no button; it clears by itself once a run completes.
 
 ## H. Interim for the owner (before increment 20)

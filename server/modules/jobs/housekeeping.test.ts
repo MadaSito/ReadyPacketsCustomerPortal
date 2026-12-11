@@ -11,6 +11,7 @@ import { createContainer } from "../../container.js";
 import type { ClaimedJob, JobResult } from "../../core/types.js";
 import { conflict } from "../../core/errors.js";
 import { ChainKeyMismatchError } from "../audit/chain.js";
+import { EXTERNAL_ENUM_VOCABULARIES } from "../audit/envelope.js";
 import { createAuditEmitter } from "../audit/emitter.js";
 import { auditEvents } from "../audit/schema.js";
 import { createJobsAdmin } from "./admin.js";
@@ -466,6 +467,10 @@ describe("Registration drift guard (R13)", () => {
     }
     expect(new Set(schedules.filter(({ type }) => SUPERSEDABLE_SCHEDULED_TYPES.has(type)).map(({ name }) => name)))
       .toEqual(SUPERSEDABLE_SCHEDULE_NAMES);
+    // R10a/R13: the SIEM closed vocabularies (audit/envelope.ts) equal the jobs allow-lists exactly.
+    expect(EXTERNAL_ENUM_VOCABULARIES.job_type).toEqual(SUPERSEDABLE_SCHEDULED_TYPES);
+    expect(EXTERNAL_ENUM_VOCABULARIES.schedule_key).toEqual(SUPERSEDABLE_SCHEDULE_NAMES);
+    expect(EXTERNAL_ENUM_VOCABULARIES.original_reason).toEqual(SUPERSEDABLE_REASONS);
     for (const type of ["backup.create", "backup.verify", "backup.retention.prune", "files.retention"]) {
       expect(SUPERSEDABLE_SCHEDULED_TYPES.has(type)).toBe(false);
       expect(GATED_SCHEDULED_TYPES.has(type)).toBe(true);
