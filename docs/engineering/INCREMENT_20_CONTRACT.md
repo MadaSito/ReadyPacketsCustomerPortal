@@ -177,6 +177,8 @@ R9a. **Supersedable reasons (M1 as chosen by the lead, confirmed by the reviewer
     - connection: code `PROTOCOL_CONNECTION_LOST`, code `ECONNRESET` on the pool connection (`fatal === true`), errno `2006` (CR_SERVER_GONE_ERROR), `2013` (CR_SERVER_LOST). mysql2 marks connection-level errors fatal (mysql2 lib/base/connection.js:172-173, :255, :264);
     - query time: errno `1317` (ER_QUERY_INTERRUPTED), `3024` (ER_QUERY_TIMEOUT).
   - **Explicitly never superseded (condition 3; named in the code and tested):** `1044`, `1045`, `1142`, `1143`, `1290`, `1836`, `1146`, `1054`, `1062`, `1451`, `1452`, `3819`, any error without a listed code, and every non-database error including `ChainKeyMismatchError` (chain.ts:422).
+  - **N2 (binding, code time): the never-list is checked first.** `isTransientDatabaseError` checks the never-list errnos (and their codes) before any transient rule, so an error that is both fatal and on the never-list (for example `1045` at the connection handshake, which mysql2 marks fatal) is never superseded.
+  - **Code-time precision:** the connection errnos `2006` and `2013` count only on a connection-shaped error (`fatal === true`); a server-shaped object carrying errno 2006 without `fatal` stays unknown. The lock and query-time errnos require a numeric `errno` and a string `sqlState`.
   - To make this possible, the catch at queue.ts:311 becomes `catch (error)` and passes `isTransientDatabaseError(error)` to `interrupt` as a boolean. The error object itself is not stored or logged by this change.
 - **Every other throw stays `unknown` exactly as today.** It still blocks End maintenance and the upgrade gate. No handler is changed; none catches `ChainKeyMismatchError`. No existing loud signal becomes quieter.
 
@@ -196,7 +198,7 @@ R10. **Audit and volume bound (L2).** Instead of `job.unknown`, the same transac
 
 R10a. **SIEM keys (L6), closed or numeric.** Both new events, and the R12 events, carry only:
 - `job_type`: a closed vocabulary equal to `SUPERSEDABLE_SCHEDULED_TYPES`;
-- `schedule_name`: a closed vocabulary equal to the schedule names registered for those types. The R13 test asserts the vocabulary matches the registrations;
+- `schedule_key` (renamed from `schedule_name` at code time: the audit sanitiser drops any key containing `name` as a possible personal field, and `schedule_key` is the key the existing job events already use): a closed vocabulary equal to the schedule names registered for those types. The R13 test asserts the vocabulary matches the registrations;
 - `original_reason`: closed, the 5 R9a reasons;
 - `slot_epoch_s`, `attempt`, `superseded_count`, `streak_length`: numeric. `slot_epoch_s` is a new key, because the existing local `schedule_slot` attribute (queue.ts:88-89) is an ISO string and keys are global. The existing `jobAudit` attributes are not changed.
 - No payload, no error text, no IDs other than the standard job resource.
@@ -207,12 +209,15 @@ R11. **Fencing (L5).** This changes no fencing or lease rule. Not every handler 
 
 R12. **Attention after 3 non-completed slots (Q4, mandatory; answers challenge 3).**
 - **Mandatory (reviewer condition 4).** It counts superseded, failed and unknown slots alike. That is what catches a held chain-head lock that repeats 1205 every slot.
-- **Trigger.** When a slot row of an allow-listed schedule settles as non-completed (superseded, other `failed`, or `unknown`), the same transaction reads the newest 3 slot rows of that schedule name through the unique index. If all 3 are settled non-completed and the streak has just reached length 3, it writes `job.schedule.not_completing` at ERROR severity (outcome `failed`, keys from R10a plus `streak_length`). This applies to every reason, including a `ChainKeyMismatchError` unknown, which adds a signal instead of removing one.
+- **Trigger.** When a slot row of an allow-listed schedule settles as non-completed (superseded, other `failed`, or `unknown`), a check (see N1 below for where it runs) reads the newest 3 slot rows of that schedule name through the unique index. If all 3 are settled non-completed and the streak has just reached length 3, it writes `job.schedule.not_completing` at ERROR severity (outcome `failed`, keys from R10a plus `streak_length`). This applies to every reason, including a `ChainKeyMismatchError` unknown, which adds a signal instead of removing one.
 - **Where it shows.** The attention item is derived, not stored: `jobs.admin.scheduleAttention` (capability `jobs.read`) returns, for each allow-listed schedule whose newest 3 settled slot rows are all non-completed, `{ scheduleName, jobType, streakLength, since, lastReasonCode }`. That is at most 10 schedules times 3 rows, read through the unique index, with no new table. client_builder shows it:
   - as a callout at the top of /admin/jobs;
   - as the same callout on /admin/maintenance.
   The ERROR SIEM event reaches external monitoring.
 - **Clearing.** The next `completed` slot of that schedule ends the streak. In that transaction, if the previous slot row was non-completed and the streak had reached 3, it writes `job.schedule.recovered` (INFO, with `streak_length`). The derived item disappears by definition. There is no manual clear; acknowledging individual rows does not clear it, only a completed run does.
+- **N1 (binding, code time): concurrent settles cannot miss the event.** The check runs in its own read-committed transaction right after the settling transaction commits (running it inside the settling transaction would make two concurrent settles of the same schedule deadlock on each other's rows). It locks the newest 3 settled slot rows of the schedule `FOR UPDATE` before reading them, so two settles that commit together are serialised: the second one sees both rows and raises the event. A duplicate is prevented by checking for an existing `job.schedule.not_completing` (or `recovered`) event with the same `job_id` (the streak's first run, through `ix_audit_job`). A test settles two slots concurrently and asserts exactly one event. Residual limit: a process crash between the commit and the check skips the event for that slot; the derived `scheduleAttention` item still shows, and the next non-completed slot does not re-raise it (the streak is past 3), so the in-app callout is the reliable signal.
+- **N3 (binding, code time): a canceled slot is neutral.** A `canceled` slot row (for example a slot canceled while draining) neither extends nor ends a streak; the check and the streak length skip it. Only `completed` ends a streak.
+- **Streak length** counts the consecutive non-completed settled slot rows back from the newest, skipping canceled ones, capped at 1000; `since` is the slot time of the first of them.
 - **Alternative not chosen.** Using the operational alerts centre (`opsAlerts.emit` and `resolve`, /admin/alerts) would need a new `source` enum value, meaning a migration on `operational_alerts.source` (opsAlerts/schema.ts:6-8, :16). It is not proposed, to keep this increment free of schema changes. It is open question Q7.
 
 ### Drift guard
@@ -222,13 +227,13 @@ R13. **Registration test (Q6: both a runtime enumeration and a source scan).**
   - any allow-listed type is not registered as a schedule, or is registered retry-safe;
   - any R8 never-list type is in the allow-list;
   - any scheduled, non-retry-safe type is in neither the allow-list nor `GATED_SCHEDULED_TYPES` (today the 4 R8 scheduled types, each with a one-line reason);
-  - the R10a `schedule_name` vocabulary differs from the registered names of the listed types.
+  - the R10a `schedule_key` vocabulary differs from the registered names of the listed types.
 - **Source scan.** The test reads every non-test `server/**/*.ts` file. It collects each `registerSchedule(` call site and asserts that each one's file is in the set of files whose schedules appeared at runtime, or in an explicit `CONDITIONAL_SCHEDULE_SITES` list with a one-line reason. So a module that registers a schedule only under a production setting cannot be missed silently.
 - Either way this fails safe: a type that is not on the list keeps the gate.
 - **Writer scan (challenge 2).** The same test asserts that the only non-test files containing `update(jobRuns)` are queue.ts and admin.ts. It also asserts that the literal `"unknown"` is assigned as a job state only in `#settle` (W1-W3) and `cancelQueued` (W4). A new writer of `unknown` therefore fails the test until it is classified here.
 - **Boot-time assertion (optional, from the reviewer).** At `JobEngine` start, an allow-listed type registered retry-safe logs one `log.error` and is treated as NOT supersedable (it is simply queued, as retry-safe). It does not throw, so a false positive can never stop a production start.
 
-R14. **Unit tests** in `server/modules/jobs/jobs.test.ts`.
+R14. **Unit tests** in `server/modules/jobs/housekeeping.test.ts` (a new file, so the large jobs.test.ts is unchanged and still passes).
 - **Superseded** (each becomes `failed JOB_INTERRUPTED_SUPERSEDED`, is not requeued, and follows the R10 event rule):
   - a listed slot attempt for each of the 5 reasons: worker stop, lease expiry through `reap`, lease interruption, settlement interruption, and a handler throw of errno 1213;
   - a thrown `DrizzleQueryError`-shaped error whose `.cause` has errno 1205;
@@ -250,6 +255,9 @@ R14. **Unit tests** in `server/modules/jobs/jobs.test.ts`.
   - A completed slot writes `job.schedule.recovered` and empties `scheduleAttention`.
   - 2 non-completed slots then a completed one write neither event.
 - **End maintenance** is no longer blocked by a superseded attempt.
+- **N1:** two slots settled concurrently write exactly one `job.schedule.not_completing`.
+- **N3:** a canceled slot between non-completed slots is neutral.
+- **Not covered by a unit test:** a mail job and an `inheritedUnknown` row as stay-unknown cases; both are excluded structurally (mail jobs are not scheduled types on the allow-list, and `inheritedUnknown` is checked before the superseded branch).
 
 ## D. Backlog action: DROPPED
 
@@ -285,7 +293,9 @@ R22. **The build must not starve live services.** `build_as_user` gets these pro
 
 When swap is active (`SwapTotal > 0`):
 - `MemoryHigh=<max(768M, MemTotal - 768M)>` to throttle the build into swap;
-- `MemoryMax=<MemTotal + SwapTotal - 512M>` as the hard ceiling.
+- `MemoryMax=<max(MemTotal + SwapTotal - 512M, MemTotal)>` as the hard ceiling.
+
+**Deviation accepted by the lead at code time:** MemoryMax is floored at MemTotal. With very little swap, `MemTotal + SwapTotal - 512M` would fall below RAM and below MemoryHigh. Both MemoryHigh and MemoryMax are rounded down to whole MiB. Implemented in `deploy/lib.sh` `build_priority_compute`.
 
 Without swap, no memory ceiling is set, because a ceiling would make a 1 GB build fail every time. When `MemTotal + SwapTotal < 3 GB`, `upgrade.sh` prints one warning line. It is a warning, not a gate:
 - with `SwapTotal == 0`: "Low memory and no swap: building now can slow the portal and interrupt background jobs. Start maintenance first, or add swap (see UPGRADE.md)."
@@ -294,6 +304,8 @@ Without swap, no memory ceiling is set, because a ceiling would make a 1 GB buil
 `build_as_user` is also used by `install.sh:90` (fresh installs, with MySQL live). The same properties therefore apply there, which is intended. The warning is printed only by `upgrade.sh`.
 
 **Preflight.** Before the first build step, `upgrade.sh` and `install.sh` (through `build_as_user`) run `systemd-run --wait --collect --quiet <the R22 properties> /bin/true` once. If that fails, they print "build priority settings not supported here; building without them" and use today's property set for this run. The preflight decides only which property set is used; a failure of any real build step still stops the script as today.
+
+**N4 (binding, code time): the fallback keeps the sandbox.** When the preflight fails, the fallback drops ONLY the R22 priority properties: `Nice`, `CPUWeight`, `IOWeight`, `IOSchedulingClass`, `IOSchedulingPriority`, `OOMScoreAdjust`, `MemoryHigh` and `MemoryMax`. It never drops the existing build sandbox properties (lib.sh:234-241): `User`, `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, the empty `CapabilityBoundingSet`, `InaccessiblePaths` and `ReadWritePaths`. CI asserts this with `systemctl show` on the transient unit for both the full and the fallback set.
 
 **I/O is best effort.** The I/O settings (`IOWeight`, `IOSchedulingClass`, `IOSchedulingPriority`) are best effort: the kernel applies them only with the BFQ scheduler or io cost control, and most virtual disks use neither. systemd skips unsupported controller writes with a log line only. The stated protections are `Nice`, `CPUWeight`, `OOMScoreAdjust` and, with swap, `MemoryHigh` and `MemoryMax`.
 
@@ -393,8 +405,9 @@ swapon --show; free -m; ls -l /swapfile.readypackets
 - Q4 (decided): mandatory, as R12.
 - Q5 (decided): no `NODE_OPTIONS` memory limit in this increment.
 - Q6 (decided): both a runtime enumeration and a source scan, as R13. The boot assertion only logs, it never throws.
-- Q7 (open, lead): keep the R12 attention item derived (no schema change, proposed), or put it into the operational alerts centre (/admin/alerts), which needs a migration adding a `source` value?
-- Q8 (open, lead and reviewer): the 60-minute summary window in R10. Is it acceptable, or should it be shorter?
+- Q7 (decided): the R12 attention item stays derived. No migration.
+- Q8 (decided): the 60-minute summary window in R10 is accepted.
+- N1-N4 (binding reviewer lows, recorded at code time): N1 and N3 in R12, N2 in R9a, N4 in R22.
 
 ## K. What cannot be verified off the owner's server
 
@@ -405,6 +418,12 @@ swapon --show; free -m; ls -l /swapfile.readypackets
 - Whether the worker restarted during the build.
 
 All of these are covered by the read-only checks in R27.
+
+**Evidence received after the upgrade (general terms only).** The owner's upgrade completed and was verified, with migrations up to date. Read-only checks showed:
+- no out-of-memory kill in a kernel log window that included the build;
+- the worker ran continuously between the previous upgrade and this one and stopped cleanly on SIGTERM, so the 10 unknown rows of that period are not worker-stop interruptions. That leaves lease expiry, a handler throw or a settlement interruption;
+- scheduled jobs just before maintenance were healthy (tens of milliseconds).
+Starvation during the build is still unproven: the log window received did not cover it. This changes nothing in the design; the R22 OOM preference stays as a harmless safeguard.
 
 ## L. Answers to the lead's challenges (amendment 1)
 
