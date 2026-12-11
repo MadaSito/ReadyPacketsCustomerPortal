@@ -205,20 +205,11 @@ export function sortFolderLinkTargets(items: readonly FolderLinkTarget[]): Folde
 }
 
 /**
- * Typed runtime bridge to `storage.orderFolders.links` and `storage.orderFolders.openLink`.
- * Uses the vanilla tRPC client for `openLink` so the returned URL never enters any React Query cache (DL2).
+ * Loads `storage.orderFolders.links` (metadata only, no URLs) and exposes a vanilla tRPC `openLink`
+ * caller so the returned folder URL never enters any React Query query or mutation cache (DL2).
  */
-interface OrderFolderLinksProcedureClient {
-  storage?: {
-    orderFolders?: {
-      links?: { query: (input: { orderPublicId: string }) => Promise<FolderLinksResult> };
-      openLink?: { mutate: (input: { orderPublicId: string; targetId: string }) => Promise<{ url: string }> };
-    };
-  };
-}
-
 export function useOrderFolderLinks(orderId: string, enabled: boolean) {
-  const trpcClient = useTRPCClient() as unknown as OrderFolderLinksProcedureClient;
+  const trpcClient = useTRPCClient();
   const { view } = useSession();
   const canUse =
     enabled &&
@@ -229,23 +220,14 @@ export function useOrderFolderLinks(orderId: string, enabled: boolean) {
 
   const query = useQuery<FolderLinksResult>({
     queryKey: ["storage", "orderFolders", "links", orderId],
-    queryFn: async () => {
-      const proc = trpcClient.storage?.orderFolders?.links;
-      if (!proc) return { items: [] };
-      return proc.query({ orderPublicId: orderId });
-    },
+    queryFn: () => trpcClient.storage.orderFolders.links.query({ orderPublicId: orderId }),
     enabled: canUse,
     retry: false,
   });
 
   const openLink = useCallback(
-    async (targetId: string): Promise<{ url: string }> => {
-      const proc = trpcClient.storage?.orderFolders?.openLink;
-      if (!proc) {
-        throw { reasonCode: "STORAGE_FOLDER_LINK_UNAVAILABLE" };
-      }
-      return proc.mutate({ orderPublicId: orderId, targetId });
-    },
+    (targetId: string): Promise<{ url: string }> =>
+      trpcClient.storage.orderFolders.openLink.mutate({ orderPublicId: orderId, targetId }),
     [orderId, trpcClient],
   );
 
