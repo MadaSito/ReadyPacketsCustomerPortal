@@ -352,19 +352,21 @@ describe("Jobs administration pages", () => {
       }),
       "jobs.admin.list": list,
     });
-    await screen.findAllByText(SCHEDULE_ATTENTION_TITLE);
+    await screen.findByRole("heading", { name: SCHEDULE_ATTENTION_TITLE });
     const attention = document.querySelector("[data-rp-schedule-attention]") as HTMLElement;
-    const alerts = within(attention).getAllByRole("alert");
-    expect(alerts).toHaveLength(2);
-    expect(within(alerts[0]!).getByText(SCHEDULE_ATTENTION_TITLE)).toBeInTheDocument();
-    expect(alerts[0]).toHaveTextContent("audit.chain.seal has not completed for 4 scheduled runs in a row, since");
-    expect(alerts[0]).toHaveTextContent("Open its runs below and check the reason of the latest one.");
-    expect(within(alerts[0]!).queryByRole("button")).not.toBeInTheDocument();
+    const statusRegions = within(attention).getAllByRole("status");
+    expect(statusRegions).toHaveLength(1);
+    expect(statusRegions[0]).toHaveTextContent("2 scheduled jobs are not completing");
+    expect(within(attention).queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(attention).queryByRole("button")).not.toBeInTheDocument();
 
-    expect(alerts[1]).toHaveTextContent("http.rate_limit.cleanup has not completed for more than 99 scheduled runs in a row, since");
-    expect(within(alerts[1]!).queryByRole("button")).not.toBeInTheDocument();
+    expect(attention).toHaveTextContent("audit.chain.seal has not completed for 4 scheduled runs in a row, since");
+    expect(attention).toHaveTextContent("Open its runs below and check the reason of the latest one.");
+    expect(attention).toHaveTextContent("http.rate_limit.cleanup has not completed for more than 99 scheduled runs in a row, since");
 
-    await user.click(within(alerts[0]!).getByRole("link", { name: "Show these runs" }));
+    const showLinks = within(attention).getAllByRole("link", { name: "Show these runs" });
+    expect(showLinks).toHaveLength(2);
+    await user.click(showLinks[0]!);
     expect(await screen.findByText(/Job type:/)).toBeInTheDocument();
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ type: "audit.chain.seal" }));
     await expectNoAxeViolations();
@@ -387,13 +389,17 @@ describe("Jobs administration pages", () => {
       "jobs.admin.maintenance": () => workerOpen,
       "jobs.admin.customerMaintenance": () => customerOff,
     });
-    await screen.findByText(SCHEDULE_ATTENTION_TITLE);
+    await screen.findByRole("heading", { name: SCHEDULE_ATTENTION_TITLE });
     const attention = document.querySelector("[data-rp-schedule-attention]") as HTMLElement;
-    const alert = within(attention).getByRole("alert");
-    expect(within(alert).getByText(SCHEDULE_ATTENTION_TITLE)).toBeInTheDocument();
-    expect(alert).toHaveTextContent("audit.chain.seal has not completed for 3 scheduled runs in a row, since");
-    expect(within(alert).getByRole("link", { name: "Open Jobs" })).toHaveAttribute("href", "/admin/jobs");
-    expect(within(alert).queryByRole("button")).not.toBeInTheDocument();
+    const statusRegions = within(attention).getAllByRole("status");
+    expect(statusRegions).toHaveLength(1);
+    expect(statusRegions[0]).toHaveTextContent("1 scheduled job is not completing");
+    expect(within(attention).queryByRole("alert")).not.toBeInTheDocument();
+    expect(attention).toHaveTextContent("audit.chain.seal has not completed for 3 scheduled runs in a row, since");
+    expect(attention).toHaveTextContent("Open Jobs and check the reason of the latest run.");
+    expect(attention).not.toHaveTextContent("Open its runs below");
+    expect(within(attention).getByRole("link", { name: "Open Jobs" })).toHaveAttribute("href", "/admin/jobs");
+    expect(within(attention).queryByRole("button")).not.toBeInTheDocument();
     await expectNoAxeViolations();
   });
 });
