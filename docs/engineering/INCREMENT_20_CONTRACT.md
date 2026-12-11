@@ -245,7 +245,11 @@ When swap is active (`SwapTotal > 0`):
 - `MemoryHigh=<max(768M, MemTotal - 768M)>` to throttle the build into swap;
 - `MemoryMax=<MemTotal + SwapTotal - 512M>` as the hard ceiling.
 
-Without swap, no memory ceiling is set, because a ceiling would make a 1 GB build fail every time. When `MemTotal + SwapTotal < 3 GB`, `upgrade.sh` instead prints one warning line: "Low memory and no swap: building now can slow the portal and interrupt background jobs. Start maintenance first, or add swap (see UPGRADE.md)." It is a warning, not a gate.
+Without swap, no memory ceiling is set, because a ceiling would make a 1 GB build fail every time. When `MemTotal + SwapTotal < 3 GB`, `upgrade.sh` prints one warning line. It is a warning, not a gate:
+- with `SwapTotal == 0`: "Low memory and no swap: building now can slow the portal and interrupt background jobs. Start maintenance first, or add swap (see UPGRADE.md)."
+- with `SwapTotal > 0`: "Low memory: building now can slow the portal and interrupt background jobs. Start maintenance first (see UPGRADE.md)."
+
+`build_as_user` is also used by `install.sh:90` (fresh installs, with MySQL live). The same properties therefore apply there, which is intended. The warning is printed only by `upgrade.sh`.
 
 `migrate_release` and `ops_run` are not changed.
 
@@ -257,13 +261,15 @@ R23. **Why "swap: 0B".** That figure is systemd's per-unit accounting for the tr
 
 R24. **CI**, in the existing native-install workflow, on a real systemd runner:
 - `shellcheck`, as today.
-- A probe that sources `deploy/lib.sh` and runs `build_as_user /bin/sh -c 'cat /proc/self/oom_score_adj; nice'`. It asserts `800` and `10`, and asserts through `systemctl show` on the transient unit, or the probe's own cgroup files, that `cpu.weight` is 20 and `io.weight` is 20.
-- In `native-install-upgrade.sh`, insert one synthetic `unknown` row of type `audit.chain.seal`. Run `upgrade.sh --yes`, then assert:
-  - it stops before any new `releases/.build.*` directory exists;
-  - its output contains the per-type line `audit.chain.seal: 1`;
-  - exactly the existing refusal text is printed.
-
-  Then delete the synthetic row (test-only), and the existing upgrade checks continue unchanged.
+- **Build-unit probe.** Source `deploy/lib.sh` and run `build_as_user` with an explicit `--unit=<name>` and a probe command. The probe prints `/proc/self/oom_score_adj` and `nice`, then sleeps briefly.
+  - It asserts `800` and `10` itself.
+  - While the unit runs, the parent asserts `systemctl show -p CPUWeight,IOWeight,Nice,OOMScoreAdjust,IOSchedulingClass,IOSchedulingPriority <unit>` (expect 20, 20, 10, 800, best-effort, 7). `--collect` removes the unit afterwards.
+  - It checks `cpu.weight` from the cgroup file only if that file exists. It does not check `io.weight` from cgroup files, because that depends on the runner's kernel and controllers.
+- **Synthetic-row test** in `native-install-upgrade.sh`.
+  - Insert one synthetic `unknown` row of type `audit.chain.seal`.
+  - Run `upgrade.sh --yes`, then assert that it stops with exactly the existing refusal text plus the per-type line `audit.chain.seal: 1`.
+  - Assert that neither `releases/.reviewed.*` nor `releases/.build.*` appeared and that `releases/` is unchanged. The pre-build check sits before `build_release` (upgrade.sh:132), after `db_schema` and `mysql_schema` are defined (:125-130).
+  - Then delete the synthetic row (test-only); the existing upgrade checks continue unchanged.
 
 No existing gate or confirmation is removed or relaxed.
 
@@ -310,7 +316,7 @@ Panel on /admin/jobs, above the job list. Rules settled with client_builder on 2
 R26. **The order of steps.**
 1. Start maintenance and wait for "Queue drained". From here nothing new is claimed or queued, so no new unknown can appear.
 2. In /admin/jobs, acknowledge each of the 10 with `RECONCILED`. First check that their types are housekeeping types (section C). If any is `backup.create`, `backup.verify`, `backup.retention.prune`, `files.retention` or an external type, check that effect first.
-3. Run the same `deploy/upgrade.sh --yes <commit>`. It reuses the already-built release, so there is no new build.
+3. Run the same `deploy/upgrade.sh --yes <commit>`. It reuses the already-built release, so there is no new build (lib.sh:267-274). If the earlier build had been interrupted, `releases/<sha>` does not exist and it builds again. With maintenance on, that is harmless.
 4. After "Upgrade verified", end maintenance with fresh MFA.
 
 Do not set `reconciled_at` directly in SQL; that skips the audit trail.
