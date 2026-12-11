@@ -16,8 +16,8 @@ import { managedRootAad } from "../../server/modules/storage/managedFileSync.js"
 import { storageManagedOrderRoots } from "../../server/modules/storage/schema.js";
 import { setLogSink } from "../../server/observability/logger.js";
 import {
-  Browser, bootstrapAdmin, createSystem, enrolTotp, linkToken, seedProduct, stepUp, STRONG_PASSWORD,
-  type ReadyAdmin, type System, type TrpcResult,
+  Browser, bootstrapAdmin, createSystem, enrolTotp, freshProbeAddress, linkToken, nextTotpStep, seedProduct, stepUp, STRONG_PASSWORD,
+  totpCode, type ReadyAdmin, type System, type TrpcResult,
 } from "./harness.js";
 
 // Keep the real SharePoint factory, including its adapter registration. Only replace its network port.
@@ -152,8 +152,8 @@ async function createOrder(label: string) {
 
 const links = (order: Order, browser = admin.browser) =>
   browser.query<{ items: LinkItem[] }>(`${endpoint}.links`, { orderPublicId: order.publicId });
-const openLink = (order: Order, targetId: string, browser = admin.browser) =>
-  browser.mutate<{ url: string }>(`${endpoint}.openLink`, { orderPublicId: order.publicId, targetId });
+const openLink = (order: Order, targetId: string, browser = admin.browser, extra: { csrf?: string | null; address?: string } = {}) =>
+  browser.mutate<{ url: string }>(`${endpoint}.openLink`, { orderPublicId: order.publicId, targetId }, extra);
 const folderUrl = (drive: Drive, path: string[]) => `${drive.webUrl}/${encodeDrivePath(path)}`;
 const issued = async (order: Order) => (await sys.audit({ eventName })).filter((event) => event.resourcePublicId === order.publicId);
 const graphSince = (mark: number) => graph.calls.slice(mark).filter((call) => call.kind === "graph");
@@ -325,3 +325,138 @@ it("keeps both procedures out of the customer area and needs both grants, a read
   expect(graphSince(mark)).toHaveLength(0);
   expect(await issued(order)).toHaveLength(auditBefore);
 });
+
+it("refuses a session with a pending sign-in step, then applies the durable per-user budget across two sessions", async () => {
+  await publish("budget", 3);
+  const order = await createOrder("budget");
+  await sys.drainJobs();
+  const targetId = `${routeAId}:order_files`;
+  // Leave every earlier window and the per-connection bucket behind.
+  sys.clock.advance(61_000);
+
+  const second = sys.browser();
+  Browser.ok(await second.mutate("identity.signIn", { email: admin.email, password: admin.password }));
+  expect(Browser.ok(await second.query<{ pendingSteps: string[] }>("identity.me")).pendingSteps).toContain("mfa_challenge");
+  const auditBefore = (await issued(order)).length;
+  const mark = graph.calls.length;
+  for (const result of [await links(order, second), await openLink(order, targetId, second)]) {
+    expect(reasonOf(result)).toMatchObject({ domainCode: "REMEDIATION_REQUIRED", reasonCode: "ACCOUNT_STEP_PENDING" });
+  }
+  expect(graphSince(mark)).toHaveLength(0);
+  expect(await issued(order)).toHaveLength(auditBefore);
+  nextTotpStep(sys.clock);
+  Browser.ok(await second.mutate("assurance.challenge", { method: "totp", code: totpCode(admin.secret, sys.clock) }));
+  expect(second.sessionToken).not.toBe(admin.browser.sessionToken);
+
+  // Separate addresses keep the per-address edge and per-session budgets below the limit: only the per-user key
+  // (storage-folder-link:u:<user>) is shared by both sessions.
+  const [first, other] = [freshProbeAddress(), freshProbeAddress()];
+  const settings = sys.container.services.settings;
+  sys.clock.advance(61_000);
+  // 6 is the lowest the budget accepts (RATE_LIMIT_BOUNDS.expensive.min).
+  await settings.set("http.rate_limit.expensive", { maxRequests: 6, windowSeconds: 60 });
+  try {
+    for (const [browser, address] of [[admin.browser, first], [second, other], [admin.browser, first], [second, other], [admin.browser, first], [second, other]] as const) {
+      expect(Browser.ok(await openLink(order, targetId, browser, { address })).url).toContain(order.reference);
+    }
+    const refusedMark = graph.calls.length;
+    for (const [browser, address] of [[admin.browser, first], [second, other]] as const) {
+      expect(reasonOf(await openLink(order, targetId, browser, { address }))).toMatchObject({
+        status: 429, domainCode: "RATE_LIMITED", reasonCode: "STORAGE_FOLDER_LINK_BUSY",
+      });
+    }
+    expect(graphSince(refusedMark)).toHaveLength(0);
+  } finally {
+    await settings.set("http.rate_limit.expensive", { maxRequests: 100_000, windowSeconds: 60 });
+    sys.clock.advance(61_000);
+  }
+}, 30_000);
+
+it("refuses openLink without the CSRF header and over GET, with no Graph call and no audit record", async () => {
+  await publish("transport", 3);
+  const order = await createOrder("transport");
+  await sys.drainJobs();
+  const input = { orderPublicId: order.publicId, targetId: `${routeAId}:order_files` };
+  const auditBefore = (await issued(order)).length;
+  const mark = graph.calls.length;
+  const noCsrf = await openLink(order, input.targetId, admin.browser, { csrf: null });
+  expect(noCsrf.status).toBe(403);
+  expect(noCsrf.error?.safe.reasonCode).toBe("CSRF_INVALID");
+  const overGet = await admin.browser.query<{ url: string }>(`${endpoint}.openLink`, input);
+  expect(overGet.status).toBeGreaterThanOrEqual(400);
+  expect(overGet.data).toBeUndefined();
+  for (const result of [noCsrf, overGet]) expect(result.res.text).not.toContain("sharepoint.com");
+  expect(graphSince(mark)).toHaveLength(0);
+  expect(await issued(order)).toHaveLength(auditBefore);
+});
+
+it("refuses a OneDrive connection whose address is not on a personal (-my) host", async () => {
+  const lookalike = graph.addDrive("Synthetic OneDrive lookalike", "business",
+    "https://contoso.sharepoint.com/personal/ops_contoso_example_test/Documents");
+  type Connection = { publicId: string; version: number };
+  const created = Browser.ok(await admin.browser.mutate<Connection>("storage.connections.create", {
+    kind: "onedrive", name: "Synthetic personal library", config: {
+      tenantId: "33333333-3333-4333-8333-333333333333", clientId: "44444444-4444-4444-8444-444444444444",
+      userPrincipalName: "", driveId: lookalike.id, driveName: lookalike.name, rootFolderPath: "",
+    }, credentials: { clientSecret: graph.validSecret },
+  }));
+  const tested = Browser.ok(await admin.browser.mutate<Connection>("storage.connections.test", {
+    publicId: created.publicId, expectedVersion: created.version,
+  }));
+  const oneDrive = Browser.ok(await admin.browser.mutate<Connection>("storage.connections.update", {
+    publicId: created.publicId, expectedVersion: tested.version, enabled: true,
+  }));
+  Browser.ok(await admin.browser.mutate("storage.assignments.set", { purpose: "order_files", connectionPublicIds: [oneDrive.publicId] }));
+  try {
+    await publish("onedrive", 3);
+    const order = await createOrder("onedrive");
+    await sys.drainJobs();
+    const [item] = Browser.ok(await links(order)).items;
+    expect(item).toMatchObject({ targetId: `${oneDrive.publicId}:order_files`, kind: "onedrive", available: true });
+    expect(graph.findByPath(lookalike, [routeRoot, customerRef, order.reference])).toMatchObject({ folder: true });
+    const refused = await openLink(order, item!.targetId);
+    expect(reasonOf(refused)).toMatchObject({ status: 409, domainCode: "CONFLICT", reasonCode: "STORAGE_FOLDER_LINK_ADDRESS_REFUSED" });
+    expect(refused.res.text).not.toContain(lookalike.webUrl);
+    const [event] = (await issued(order)).filter((candidate) => candidate.outcome === "failed");
+    expect(event).toMatchObject({ reasonCode: "STORAGE_FOLDER_LINK_ADDRESS_REFUSED", attributes: { route: "order_files", library_kind: "onedrive" } });
+  } finally {
+    Browser.ok(await admin.browser.mutate("storage.assignments.set", { purpose: "order_files", connectionPublicIds: [routeAId] }));
+  }
+});
+
+it("starts the per-connection cool-down on a 503 from the drive GET, with no item lookup after it (SL1)", async () => {
+  await publish("drive_busy", 3);
+  const order = await createOrder("drive_busy");
+  await sys.drainJobs();
+  const targetId = `${routeAId}:order_files`;
+  const drivePath = `/drives/${routeA.id}`;
+  sys.clock.advance(61_000);
+  let retryAfter: string | null = "12";
+  graph.intercept(({ method, path }): GraphResponse | undefined => method === "GET" && path === drivePath
+    ? { status: 503, headers: retryAfter === null ? {} : { "retry-after": retryAfter }, body: { error: { message: "synthetic outage" } } }
+    : undefined);
+  try {
+    for (const [header, seconds] of [["12", 12], [null, 30], ["Fri, 11 Dec 2026 02:00:00 GMT", 30]] as const) {
+      retryAfter = header;
+      const mark = graph.calls.length;
+      expect(reasonOf(await openLink(order, targetId)), String(header)).toMatchObject({
+        status: 429, domainCode: "RATE_LIMITED", reasonCode: "STORAGE_FOLDER_LINK_BUSY", details: { retryAfterSeconds: seconds },
+      });
+      const calls = graphSince(mark);
+      expect(calls.some((call) => call.path === drivePath), String(header)).toBe(true);
+      expect(calls.some((call) => call.path.includes("/root:/")), String(header)).toBe(false);
+      // Inside the window: the remaining seconds, and no Graph call.
+      sys.clock.advance(5_000);
+      const held = graph.calls.length;
+      expect(reasonOf(await openLink(order, targetId)), String(header)).toMatchObject({
+        status: 429, reasonCode: "STORAGE_FOLDER_LINK_BUSY", details: { retryAfterSeconds: seconds - 5 },
+      });
+      expect(graphSince(held), String(header)).toHaveLength(0);
+      sys.clock.advance((seconds - 5) * 1000 + 1);
+    }
+  } finally { graph.clearInterceptors(); }
+  expect(Browser.ok(await openLink(order, targetId)).url).toBe(folderUrl(routeA, [routeRoot, customerRef, order.reference]));
+  const busy = (await issued(order)).filter((event) => event.reasonCode === "STORAGE_FOLDER_LINK_BUSY");
+  expect(busy).toHaveLength(6);
+  expect(JSON.stringify(busy)).not.toContain("synthetic outage");
+}, 30_000);
