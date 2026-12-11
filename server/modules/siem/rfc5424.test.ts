@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ORDER_STATUS_COLORS } from "../../../shared/orderStatusCatalog.js";
+import { EXTERNAL_ATTRIBUTE_KEYS } from "../audit/envelope.js";
 import {
   EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS,
   EXTERNAL_HEX_DIGEST_ATTRIBUTE_KEYS,
@@ -1676,5 +1677,143 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(wire).not.toContain("Zeus Greene");
     expect(wire).not.toContain("RPCUS-ZEUGREE-A1B2C3D4");
     expect(wire).not.toContain("RPORD-1001");
+  });
+
+  it("maps Increment 19 storage.order_folder.link_issued with route, library_kind and top-level reason_code only", () => {
+    const entry = findSiemCatalogueEntry("storage.order_folder.link_issued");
+    expect(entry).toBeDefined();
+    expect(entry!.category).toBe("integration");
+    expect(entry!.resourceType).toBe("order");
+    expect(entry!.forwardable).toBe(true);
+    expect(entry!.increment).toBe("19");
+    expect(entry!.forwardedAttributes).toEqual(["route", "library_kind"]);
+    expect(EXTERNAL_ATTRIBUTE_KEYS.has("route")).toBe(true);
+    expect(EXTERNAL_ATTRIBUTE_KEYS.has("library_kind")).toBe(true);
+    expect(EXTERNAL_STRING_ATTRIBUTE_KEYS.has("route")).toBe(true);
+    expect(EXTERNAL_STRING_ATTRIBUTE_KEYS.has("library_kind")).toBe(true);
+
+    const completed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "integration",
+        event_name: "storage.order_folder.link_issued",
+        action: "open_folder_link",
+        outcome: "completed",
+        actor_role: "staff",
+        resource_type: "order",
+        reason_code: null,
+      }),
+      attributes: {
+        route: "order_files",
+        library_kind: "sharepoint",
+        url: "https://contoso.sharepoint.com/sites/client/Shared%20Documents/Order-1",
+        remote_path: "/Orders/Order-1",
+        site_url: "https://contoso.sharepoint.com/sites/client",
+        connection_name: "Primary SharePoint",
+        order_public_id: "01JORDER000000000000000001",
+      },
+    });
+    expect(completed.attributes).toEqual({
+      route: "order_files",
+      library_kind: "sharepoint",
+    });
+    expect(completed.dropped_attributes).toBe(5);
+
+    const failed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "integration",
+        event_name: "storage.order_folder.link_issued",
+        action: "open_folder_link",
+        outcome: "failed",
+        actor_role: "admin",
+        resource_type: "order",
+        reason_code: "STORAGE_FOLDER_LINK_NOT_FOUND",
+      }),
+      attributes: {
+        route: "phase_files",
+        library_kind: "onedrive",
+        web_url: "https://contoso-my.sharepoint.com/personal/ops/Documents/Order-2",
+        folder_name: "Secret Client Folder",
+      },
+    });
+    expect(failed.reason_code).toBe("STORAGE_FOLDER_LINK_NOT_FOUND");
+    expect(failed.attributes).toEqual({
+      route: "phase_files",
+      library_kind: "onedrive",
+    });
+    expect(failed.dropped_attributes).toBe(2);
+
+    const wire = [
+      formatRfc5424Message(completed).text,
+      formatJsonlRecord(completed).toString("utf8"),
+      formatCefSyslogFrame(failed).cefText,
+      formatOtlpLogsPayload([completed, failed]).toString("utf8"),
+    ].join("\n");
+    expect(wire).toContain("order_files");
+    expect(wire).toContain("sharepoint");
+    expect(wire).toContain("STORAGE_FOLDER_LINK_NOT_FOUND");
+    expect(wire).not.toContain("contoso.sharepoint.com");
+    expect(wire).not.toContain("Primary SharePoint");
+    expect(wire).not.toContain("Secret Client Folder");
+    expect(wire).not.toContain("01JORDER000000000000000001");
+  });
+
+  it("enforces closed vocabularies for route and library_kind in SIEM projection (SX1): drops api.request.* route templates and out-of-vocabulary values", () => {
+    for (const route of ["order_files", "phase_files", "order_folders"]) {
+      for (const library_kind of ["sharepoint", "onedrive"]) {
+        const projected = sanitizeProjectedEvent({
+          ...sampleEvent({
+            category: "integration",
+            event_name: "storage.order_folder.link_issued",
+            action: "open_folder_link",
+            outcome: "completed",
+            actor_role: "admin",
+            resource_type: "order",
+          }),
+          attributes: { route, library_kind },
+        });
+        expect(projected.attributes).toEqual({ route, library_kind });
+        expect(projected.dropped_attributes).toBe(0);
+      }
+    }
+
+    // api.request.* events emitting routeTemplate must NOT forward route in SIEM projection (same as main 8b922a92)
+    for (const [eventName, routeTemplate] of [
+      ["api.request.write", "/api/v1/orders/:publicId"],
+      ["api.request.replayed", "/api/v1/orders/:publicId/files"],
+      ["api.request.read", "orders.list"],
+    ] as const) {
+      const projected = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "integration",
+          event_name: eventName,
+          action: "create",
+          outcome: "completed",
+          actor_role: "system",
+          resource_type: "order",
+        }),
+        attributes: { route: routeTemplate, method: "post", status: 201, replay: false },
+      });
+      expect(projected.attributes).not.toHaveProperty("route");
+      expect(projected.attributes).toEqual({ method: "post" });
+      expect(projected.dropped_attributes).toBe(3); // route (OOV), numeric status, non-allowlisted replay
+    }
+
+    // Out-of-vocabulary route and library_kind values are dropped
+    const oov = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "integration",
+        event_name: "storage.order_folder.link_issued",
+        action: "open_folder_link",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "order",
+      }),
+      attributes: {
+        route: "custom_route",
+        library_kind: "s3",
+      },
+    });
+    expect(oov.attributes).toEqual({});
+    expect(oov.dropped_attributes).toBe(2);
   });
 });

@@ -23,6 +23,12 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AppRouter } from "@server/trpc/root";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import { Badge, Button, DateTime, Skeleton, type Tone } from "@/ui";
+import {
+  folderLibraryLabel,
+  SharePointFolderLinkControl,
+  sortFolderLinkTargets,
+  type FolderLinkTarget,
+} from "./OrderSharePointFolderLink";
 
 /** One destination row (D4 `storage.orderFolders.forOrder` item). */
 export type OrderFolderSetView = inferRouterOutputs<AppRouter>["storage"]["orderFolders"]["forOrder"]["items"][number];
@@ -145,13 +151,59 @@ export interface OrderFoldersPanelProps {
   /** Text announced after "Create folders now" succeeded. */
   ensureResult?: string | null;
   ensureError?: string | null;
+  /** Increment 19: folder link targets for this order (matched per row by `${connectionPublicId}:${route}`). */
+  orderId?: string;
+  linkTargets?: readonly FolderLinkTarget[];
+  onRequestFolderLink?: (targetId: string) => Promise<{ url: string }>;
 }
 
-export function OrderFoldersPanel({ items, loading, loadError, onRetryLoad, onReload, canManage, onEnsure, ensuring = false, ensureResult, ensureError }: OrderFoldersPanelProps) {
+export function OrderFoldersPanel({
+  items,
+  loading,
+  loadError,
+  onRetryLoad,
+  onReload,
+  canManage,
+  onEnsure,
+  ensuring = false,
+  ensureResult,
+  ensureError,
+  orderId = "",
+  linkTargets,
+  onRequestFolderLink,
+}: OrderFoldersPanelProps) {
   const uid = useId().replace(/:/g, "");
   const headingId = `${uid}-h`;
   const errorId = `${uid}-err`;
-  const rows = items ?? [];
+  const sortedTargets = linkTargets ? sortFolderLinkTargets(linkTargets) : [];
+  const targetById = new Map(sortedTargets.map((target, index) => [target.targetId, { target, index }]));
+  const rawRows = items ?? [];
+  const rows =
+    sortedTargets.length > 0
+      ? [...rawRows].sort((a, b) => {
+          const aMeta = targetById.get(`${a.connectionPublicId}:${a.route}`);
+          const bMeta = targetById.get(`${b.connectionPublicId}:${b.route}`);
+          if (aMeta && bMeta) return aMeta.index - bMeta.index;
+          if (aMeta) return -1;
+          if (bMeta) return 1;
+          return 0;
+        })
+      : rawRows;
+  const matchedRowKeys = new Set(rows.map((row) => `${row.connectionPublicId}:${row.route}`));
+  const attachedPhaseTargets = new Map<string, FolderLinkTarget>();
+  for (const row of rows) {
+    if (row.route === "order_files") {
+      const phaseKey = `${row.connectionPublicId}:phase_files`;
+      if (!matchedRowKeys.has(phaseKey)) {
+        const phaseEntry = targetById.get(phaseKey);
+        if (phaseEntry) {
+          attachedPhaseTargets.set(row.connectionPublicId, phaseEntry.target);
+          matchedRowKeys.add(phaseKey);
+        }
+      }
+    }
+  }
+  const extraTargets = onRequestFolderLink ? sortedTargets.filter((target) => !matchedRowKeys.has(target.targetId)) : [];
   const showButton = canManage && !loading && !loadError && rows.length > 0;
 
   return (
@@ -220,26 +272,71 @@ export function OrderFoldersPanel({ items, loading, loadError, onRetryLoad, onRe
         </p>
       ) : (
         <ul aria-label="Microsoft 365 destinations" className="flex min-w-0 flex-col gap-2">
-          {rows.map((row) => (
-            <FolderRow canManage={canManage} key={`${row.connectionPublicId}-${row.route}`} row={row} />
-          ))}
+          {rows.map((row) => {
+            const linkTarget = targetById.get(`${row.connectionPublicId}:${row.route}`)?.target;
+            const extraPhaseTarget = row.route === "order_files" ? attachedPhaseTargets.get(row.connectionPublicId) : undefined;
+            return (
+              <FolderRow
+                canManage={canManage}
+                key={`${row.connectionPublicId}-${row.route}`}
+                row={row}
+                orderId={orderId}
+                linkTarget={linkTarget}
+                extraPhaseTarget={extraPhaseTarget}
+                onRequestFolderLink={onRequestFolderLink}
+              />
+            );
+          })}
         </ul>
       )}
+      {extraTargets.length > 0 && onRequestFolderLink ? (
+        <ul aria-label="Additional SharePoint folder links" className="flex min-w-0 flex-col gap-2">
+          {extraTargets.map((target) => (
+            <li
+              key={target.targetId}
+              className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-surface-soft p-3 rp-forced-border"
+            >
+              <p className="font-medium break-words text-ink">{folderLibraryLabel(target)}</p>
+              <SharePointFolderLinkControl
+                target={target}
+                orderId={orderId}
+                placement="row"
+                onRequestLink={onRequestFolderLink}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }
 
-function FolderRow({ row, canManage }: { row: OrderFolderSetView; canManage: boolean }) {
+function FolderRow({
+  row,
+  canManage,
+  orderId,
+  linkTarget,
+  extraPhaseTarget,
+  onRequestFolderLink,
+}: {
+  row: OrderFolderSetView;
+  canManage: boolean;
+  orderId: string;
+  linkTarget?: FolderLinkTarget;
+  extraPhaseTarget?: FolderLinkTarget;
+  onRequestFolderLink?: (targetId: string) => Promise<{ url: string }>;
+}) {
   const fresh = neverAttempted(row);
   const meta = fresh ? { ...STATE_META.pending, label: NOT_CREATED_LABEL } : (STATE_META[row.state] ?? STATE_META.pending);
   const reason = fresh ? notCreatedText(canManage) : folderReasonText(row);
   const kind = Object.hasOwn(KIND_LABELS, row.kind) ? KIND_LABELS[row.kind] : null;
   const displayName = row.name.trim() || "Unnamed destination";
+  const headingLabel = row.route === "order_folders" ? `${displayName} (folders only)` : displayName;
   return (
     <li className="min-w-0 rounded-[var(--radius-control)] border border-line bg-surface-soft p-3 rp-forced-border" data-rp-order-folder-row={row.state}>
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 basis-48">
-          <p className="font-medium break-words text-ink">{displayName}</p>
+          <p className="font-medium break-words text-ink">{headingLabel}</p>
           {kind ? <p className="text-xs text-muted">{kind}</p> : null}
         </div>
         <Badge tone={meta.tone} icon={meta.icon} className="whitespace-normal">
@@ -270,6 +367,29 @@ function FolderRow({ row, canManage }: { row: OrderFolderSetView; canManage: boo
         </p>
       ) : null}
       {row.paths ? <FolderPaths name={displayName} paths={row.paths} /> : null}
+      {(linkTarget || extraPhaseTarget) && onRequestFolderLink ? (
+        <div className="mt-3 flex flex-col gap-3 border-t border-line pt-2.5">
+          {linkTarget ? (
+            <SharePointFolderLinkControl
+              target={linkTarget}
+              orderId={orderId}
+              placement="row"
+              onRequestLink={onRequestFolderLink}
+            />
+          ) : null}
+          {extraPhaseTarget ? (
+            <div className="flex min-w-0 flex-col gap-1">
+              <p className="text-xs font-medium text-muted">Phase files folder</p>
+              <SharePointFolderLinkControl
+                target={extraPhaseTarget}
+                orderId={orderId}
+                placement="row"
+                onRequestLink={onRequestFolderLink}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -324,11 +444,15 @@ export function OrderFoldersSection({
   orderId,
   canManage,
   pollWindowMs = FOLDER_POLL_WINDOW_MS,
+  linkTargets,
+  onRequestFolderLink,
 }: {
   orderId: string;
   canManage: boolean;
   /** Automatic refresh window; tests pass a short one. */
   pollWindowMs?: number;
+  linkTargets?: readonly FolderLinkTarget[];
+  onRequestFolderLink?: (targetId: string) => Promise<{ url: string }>;
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -394,6 +518,9 @@ export function OrderFoldersSection({
       ensuring={ensure.isPending}
       ensureResult={shown}
       ensureError={error}
+      orderId={orderId}
+      linkTargets={linkTargets}
+      onRequestFolderLink={onRequestFolderLink}
     />
   );
 }

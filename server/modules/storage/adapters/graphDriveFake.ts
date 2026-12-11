@@ -15,6 +15,10 @@ interface FakeItem {
   parentId: string | null;
   folder: boolean;
   content?: Buffer;
+  /** Increment 19: replaces the derived `webUrl` (hostile-address tests). */
+  webUrl?: string;
+  /** Increment 19: report the item as a shortcut (`remoteItem`). */
+  remote?: boolean;
 }
 
 interface FakeDrive {
@@ -139,6 +143,7 @@ export class FakeGraph implements GraphHttpPort {
 
   private itemJson(item: FakeItem, withHashes = true, drive?: FakeDrive) {
     const base: Record<string, unknown> = { id: item.id, name: item.name, size: item.content?.length ?? 0 };
+    if (item.remote) base.remoteItem = { id: "remote-item" };
     if (item.folder) base.folder = { childCount: 0 };
     else base.file = withHashes ? { hashes: { quickXorHash: new QuickXorHash().update(item.content ?? Buffer.alloc(0)).digestBase64() } } : {};
     if (drive && item.parentId) {
@@ -150,6 +155,8 @@ export class FakeGraph implements GraphHttpPort {
       }
       if (node?.id === drive.rootId) {
         base.parentReference = { driveId: drive.id, id: item.parentId, path: `/drive/root:/${encodeDrivePath(names)}` };
+        // Like Graph: the item's address is the drive's address plus the percent-encoded item path.
+        base.webUrl = item.webUrl ?? `${drive.webUrl}/${encodeDrivePath([...names, item.name])}`;
       }
     }
     return base;

@@ -83,6 +83,57 @@ describe("external projection allowlist", () => {
     expect(local.attributes).toMatchObject({ previous_reference: "RP-1001", total_minor: 1200 });
     expect(local.dropped_attributes).toBe(1);
   });
+
+  it("enforces closed vocabularies for route and library_kind (SX1): forwards storage.order_folder.link_issued enums and drops api.request.* route templates and out-of-vocabulary values", async () => {
+    const { projectForExternal } = await import("./envelope.js");
+    const { exportRecord } = await import("./formats.js");
+    const makeEnv = (event_name: string, attributes: Record<string, unknown>) =>
+      ({
+        ...base,
+        event_name,
+        actor_user_id: 7,
+        resource_public_id: "01JD0000000000000000000009",
+        session_ref: "s".repeat(32),
+        source_address_ref: null,
+        durability: "durable",
+        dropped_attributes: 0,
+        attributes,
+      }) as unknown as Parameters<typeof projectForExternal>[0];
+
+    // storage.order_folder.link_issued forwards all closed-vocabulary route & library_kind combinations
+    for (const route of ["order_files", "phase_files", "order_folders"]) {
+      for (const library_kind of ["sharepoint", "onedrive"]) {
+        const ext = projectForExternal(makeEnv("storage.order_folder.link_issued", { route, library_kind }));
+        expect(ext.attributes).toEqual({ route, library_kind });
+        expect(ext.dropped_attributes).toBe(0);
+      }
+    }
+
+    // api.request.* events emitting routeTemplate must NOT forward route externally (same as main 8b922a92)
+    for (const [eventName, routeTemplate] of [
+      ["api.request.write", "/api/v1/orders/:publicId"],
+      ["api.request.replayed", "/api/v1/orders/:publicId/files"],
+      ["api.request.read", "orders.list"],
+    ] as const) {
+      const ext = exportRecord(
+        makeEnv(eventName, { route: routeTemplate, method: "POST", status: 201, replay: false }),
+        "external",
+      );
+      expect(ext.attributes).not.toHaveProperty("route");
+      expect(ext.attributes).toEqual({ method: "POST", status: 201, replay: false });
+      expect(ext.dropped_attributes).toBe(1);
+    }
+
+    // Out-of-vocabulary route and library_kind values are dropped even on storage.order_folder.link_issued
+    const oov = projectForExternal(
+      makeEnv("storage.order_folder.link_issued", {
+        route: "custom_route",
+        library_kind: "s3",
+      }),
+    );
+    expect(oov.attributes).toEqual({});
+    expect(oov.dropped_attributes).toBe(2);
+  });
 });
 
 describe("audit envelope safeCounts filtering", () => {

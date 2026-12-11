@@ -25,6 +25,7 @@ import { OrderPhaseConsolePanel } from "../stages/OrderPhaseConsolePanel";
 // ── end increment 07 panel imports ──
 import { ACCESS_ROLE_LABELS, LOCK_DESCRIPTIONS, LockBadge, OrderStatusBadge, money, type LockState } from "../shared";
 import { AddPacketsLink, OrderGroupPanel } from "./OrderGroupPanel";
+import { OrderSharePointHeaderAction } from "@/features/storage/OrderSharePointFolderLink";
 
 type Area = "customer" | "console";
 
@@ -105,7 +106,9 @@ export function OrderDetailView({ area }: { area: Area }) {
           </span>
         }
         actions={
-          consoleArea ? undefined : (
+          consoleArea ? (
+            <OrderSharePointHeaderAction orderId={order.publicId} syncTabHref={`${base}/${order.publicId}/sync`} />
+          ) : (
             <span className="flex flex-wrap gap-2">
               <AddPacketsLink orderPublicId={order.publicId} canAddPackets={order.canAddPackets} />
               <TransitionControl order={order} />

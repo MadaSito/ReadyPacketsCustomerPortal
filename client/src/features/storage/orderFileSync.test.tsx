@@ -323,6 +323,9 @@ function renderOrderSync({
               if (route === "storage.orderFolders.forOrder") {
                 return { result: { data: superjson.serialize({ items: [] }) } };
               }
+              if (route === "storage.orderFolders.links") {
+                return { result: { data: superjson.serialize({ items: [] }) } };
+              }
               throw new Error(`Unexpected synthetic tRPC request: ${route}`);
             }),
           );

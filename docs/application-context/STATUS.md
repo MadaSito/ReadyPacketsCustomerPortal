@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, PR #58 ready for review, not merged; `main` is at `8b922a92`). Earlier: 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -381,6 +381,31 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   `bundle_scope_manifest` as a JSON string); a second "Start Phase I" was refused; Phase II was offered and
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
+
+## Increment 19: Open SharePoint folder link; flow order for older-format workflows
+
+Owner's prompt of 2026-12-10, 8:05 PM EST ([session log](../session-logs/2026-12-10-session-01.md#increment-19)). PR #58, branch `feat/increment-19-sharepoint-folder-link`, from `main` at `8b922a92`; contract [INCREMENT_19_CONTRACT](../engineering/INCREMENT_19_CONTRACT.md). No migration; 17 migrations stay applied ([UPGRADE](../operations/UPGRADE.md#increment-19-no-migration)). Code head `c640293d`; the docs commit sits on top of it.
+
+<!-- delivery_builder: commits from git log 8b922a92..HEAD on the branch; facts checked against the code. -->
+
+| Item | What | Owner | State |
+| --- | --- | --- | --- |
+| F1 | Contract, lead decisions H1–H5, security design review DL1–DL4 | identity_builder, mfa_security_reviewer | done (`3ae9f34f`, `39ae1f74`, `af55cf1a`) |
+| F2 | `storage.orderFolders.links` (query) and `storage.orderFolders.openLink` (mutation): orders.read_all + files.manage, live session, readable order; one read-only Graph lookup; address check; per-user and per-connection budgets; cool-down on Graph 429/503 (R4–R16) | identity_builder | landed; reported by the engineer (`0e69d808`, review fixes SL1/SL2 `cb60aca4`) |
+| F3 | Client: Find SharePoint folder / Open SharePoint folder in the order header and on the SharePoint sync tab (R17–R21) | client_builder | landed; reported by the engineer (`1265db9c`, `107f2bd9`) |
+| F4 | Audit `storage.order_folder.link_issued` and SIEM catalogue (R14–R15) | observability_builder | landed; reported by the engineer (`cb29621a`) |
+| F5 | Older-format workflows: steps in flow order; next phase never a closing status | assurance_builder | landed; reported by the engineer (`d30b4f7d`, `0aa96fb3`) |
+| Tests | Unit (`orderFolderLinks.test.ts`), integration journey over HTTP (`journey-folder-link.test.ts`, 9 tests), client tests | identity_builder, delivery_builder, client_builder | landed; reported by the engineer (`0e69d808`, `550063a2`, `c640293d`, `1265db9c`) |
+| Docs | ADMIN_GUIDE, storage API.md (`c95d2c60`); CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, session log | identity_builder, delivery_builder | done (this docs commit) |
+
+Verification:
+
+- Live QA by observability_builder at `cb29621a` (`c640293d` adds tests only): 8 cases passed, no defects, on a fresh local database with a production-profile build behind local HTTPS, a fake Microsoft Graph and headless Chromium with axe; upgrade from `main` `8b922a92` with 5 seeded orders passed (reported by the engineer, not independently verified).
+- Integration journey `journey-folder-link.test.ts` 9/9 at `c640293d`, lint 0 findings, type-check clean (delivery_builder); the drive-lookup 503 test fails at `107f2bd9` and passes from `cb60aca4`. assurance_builder reported `shared/workflowStages` and orders tests 403/403 at `0aa96fb3` (reported by the engineers, not independently verified).
+- CI on `c640293d` as read by delivery_builder: 18 runs, 16 success, 2 skipped (SBOM, Dependency review), 0 failure, no re-runs. CI on the docs commit is recorded in the PR #58 merge record.
+- Not tested by QA: real Microsoft 365; an order with both phase files and order files folders in the browser (unit tests and integration test 3 only); the real 5-minute lifetime on the wall clock (the clock was moved forward).
+- Open item (pre-existing, not caused by this increment): on older-format (format 2) workflows the stepper lists **Canceled** as a trailing step.
+- **Not verified:** real Microsoft 365, SharePoint and OneDrive, including the real folder address format, sovereign clouds (refused), `Sites.Selected` access and real throttling (contract section I); what a person with or without library access sees on opening the link; Safari, iOS, Android and screen readers; the owner's server; the rollback notes.
 
 ## Increment 18: order flow, file removal, phase messages, SharePoint folder names
 

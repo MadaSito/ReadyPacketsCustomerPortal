@@ -641,6 +641,14 @@ phase first).
 See [Customer-ID folders (increment 18)](#customer-id-folders-increment-18) for the folder layout, the reserved
 customer-ID refusal and **Use customer-ID folders for existing orders**.
 
+## Increment 19: step order in older-format workflows
+
+Workflows in the old format with phases (format 2) now show their steps in flow order. In both old formats (1 and 2),
+the next-phase name never points at Completed or Canceled; at the last working phase and once completed, the customer
+sees **Finish order**.
+Existing orders whose progress was over-counted keep that percentage until their real progress passes it. Details and
+edge cases: [UPGRADE.md, Increment 19](../operations/UPGRADE.md#increment-19-no-migration).
+
 ## Increment 07.1: ordering for customers and the portal switch
 
 These changes are mostly in the web app. Server permissions are unchanged. Background is in the [session log of 2026-11-25](../session-logs/2026-11-25-session-01.md).
@@ -1218,6 +1226,37 @@ Open the order in the console. On its **SharePoint sync** tab (called **File syn
 You need `orders.read_all` to see the section.
 
 **Create folders now** asks for the folders to be created again. It answers "Folder creation started for N destination(s). This list updates when it finishes.", or "Nothing to create: no Microsoft 365 destination applies to this order." It also restores a folder that someone deleted in SharePoint. It needs `files.manage`, and is rate limited. Each use is recorded in the audit log.
+
+### Open SharePoint folder (increment 19)
+
+Staff and administrators can open an order's folder in Microsoft 365 straight from the order page.
+
+- **Where.** In the order header (the main folder only), and on the order's **SharePoint sync** tab next to **Open Copy log** and on each destination under **Folders in Microsoft 365**. When the order has more than one folder, the header shows **See all folders on the SharePoint sync tab**. Folder-only libraries (**Where folders are created**) appear on the tab only, labelled "(folders only)". Nothing is shown to customers.
+- **Who.** Administrators and staff with both `orders.read_all` and `files.manage`, signed in with MFA completed.
+- **How.**
+  1. Choose **Find SharePoint folder** (**Find OneDrive folder** for OneDrive). The portal asks Microsoft 365 for the folder's own address, which takes a moment ("Finding folder…").
+  2. The button becomes the link **Open SharePoint folder**, which opens in a new tab.
+  3. The link lasts 5 minutes, or until you leave the page.
+- **Which folder.** The order's own folder, not a phase folder. Order files and folder-only libraries use the part of the workflow's storage folder before `{phase}`. Phase file sync uses the order's customer-ID folder, or for older orders `CustomerName-CustomerID/OrderNumber`. If the storage folder has no `{order_ref}` before `{phase}`, there is no order folder to open.
+- **Access.** Opens in Microsoft 365. You need your own access to this library; the portal does not share it. The portal never creates sharing links or changes permissions.
+- **Privacy.** The folder address shows the customer ID, or for older orders the customer's name. It stays in your browser history and in Microsoft 365's own access logs. The portal doesn't store it, doesn't write it to its logs or audit log, and keeps the portal's address out of the request to Microsoft 365.
+- **Recorded.** Each use is in the audit log as `storage.order_folder.link_issued`, with the route, library kind and, on failure, the reason. It never holds the address or the folder path.
+- **Limits.** 30 a minute per person, and 30 a minute per connection. When Microsoft 365 asks the portal to slow down, the button shows "Microsoft 365 is busy. Try again in N seconds."
+
+When the link can't be made, the reason shows next to the button:
+
+| Message | What to do |
+| --- | --- |
+| The order's folder hasn't been created in Microsoft 365 yet. | Wait for **Folders ready**, or choose **Create folders now**. |
+| This workflow's storage folder has no folder for each order, so there is no order folder to open. | Add `{order_ref}` before `{phase}` in the workflow's storage folder. |
+| No folder can be built for this order. | Check the customer's account and customer ID. |
+| The folder wasn't found in Microsoft 365. It may have been moved, renamed or deleted there. | **Create folders now** makes a new, empty folder at the planned place; nothing is moved. |
+| The portal's Microsoft 365 connection can no longer read this library. | Check the connection on **Storage connections** (`/admin/storage`). |
+| Microsoft 365 returned an address the portal doesn't trust, so it isn't shown. | Check the connection's site and library. Tenants outside `sharepoint.com` (for example government clouds) aren't supported. |
+| Microsoft 365 couldn't be reached. | Try again later. |
+
+Upgrade notes for this change: [UPGRADE.md, Increment 19](../operations/UPGRADE.md#increment-19-no-migration). The
+audit event is listed for SIEM rules in the same place.
 
 ### Troubleshooting
 

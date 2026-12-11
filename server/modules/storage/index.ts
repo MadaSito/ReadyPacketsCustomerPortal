@@ -28,7 +28,8 @@ import { createRootLayoutSwitch } from "./rootLayout.js";
 import { createOrderCopies } from "./orderCopies.js";
 import { resolveOrderStorageCustomerRef } from "./orderCustomerRef.js";
 import { createOrderFolderTemplate, currentOrderFolderTemplate, isMicrosoft, orderFilesAssignmentJoin, receiptDriveConflict } from "./orderFolderTemplate.js";
-import { createOrderFolders, type OrderFolderDestination } from "./orderFolders.js";
+import { createOrderFolderLinks } from "./orderFolderLinks.js";
+import { createOrderFolders, type OrderFolderDestination, type OrderFolderResolver } from "./orderFolders.js";
 import { createBulkOrderFolders } from "./orderFoldersBulk.js";
 import { storageAssignments, storageConnections } from "./schema.js";
 import { createTrashCopies } from "./trashCopies.js";
@@ -195,7 +196,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
   const fileSync = createManagedFileSync(deps, configuredAdapter);
   const rootLayout = createRootLayoutSwitch(deps, fileSync.liveRoot);
   const orderFolderTemplate = createOrderFolderTemplate(deps, (row, receiptConflict) => activeForPurpose(row, "order_files", receiptConflict), view);
-  const orderFolders = createOrderFolders(deps, configuredAdapter, async (orderPublicId, tx, freeze, pinnedTemplate) => {
+  const resolveOrderFolders: OrderFolderResolver = async (orderPublicId, tx, freeze, pinnedTemplate, probe) => {
     const orders = deps.services.orders;
     const order = await orders.getOrderRefByPublicId(orderPublicId, tx);
     if (!order) return null;
@@ -222,22 +223,37 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     const routeB = candidates.map(({ connection }) => connection).filter(isMicrosoft)
       .filter((row) => selected.has(row.publicId) && providers.has(row.kind) && isManagedFileSyncTargetEnabled(row, "phase_files"));
     if (!routeA.length && !routeB.length && !extra.length) return [];
+    // Increment 19 (R10): which destinations apply although no order path can be built.
+    const noPath = () => {
+      if (probe) probe.noPath = [...routeA.map((connection) => ({ connection, route: "order_files" as const })),
+        ...routeB.map((connection) => ({ connection, route: "phase_files" as const })),
+        ...extra.map((connection) => ({ connection, route: "order_folders" as const }))];
+    };
     const owner = await deps.services.identity.getUser(order.ownerUserId, { tx });
-    if (!owner || owner.status !== "active") return null;
+    if (!owner || owner.status !== "active") {
+      noPath();
+      return null;
+    }
     const customerRef = await resolveOrderStorageCustomerRef(
       deps.services.identity,
       owner,
       { orderPublicId, refHistoryId: order.ownerRefHistoryId, createdAt: order.createdAt },
       { tx, logger: deps.logger },
     );
-    if (!customerRef) return [];
+    if (!customerRef) {
+      noPath();
+      return [];
+    }
     const rootInput = { orderPublicId, orderReference: order.reference, customerReference: customerRef, ownerUserId: owner.id };
     // Increment 18 (R17/R18): one layout for plan, copies and retries. Frozen roots keep their layout; a missing
     // root uses the customer ID layout. Null (R26: the customer ID is not a usable folder name) ⇒ no folders.
     const frozen = source.format === 3 ? await fileSync.getRoot(rootInput, tx, freeze && routeB.length > 0, freeze) : null;
     const hasRow = frozen !== null;
     const live = frozen ?? await fileSync.liveRoot(rootInput, tx);
-    if (!live) return [];
+    if (!live) {
+      noPath();
+      return [];
+    }
     const root = live;
     const values = { customer_ref: customerRef, order_ref: order.reference,
       order_name: order.name, customer_folder: root.customer, order_number: root.order, managed_root: root.segments };
@@ -245,7 +261,7 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     const phaseFilesIds = new Set(routeB.map((row) => row.publicId));
     const managedPhaseKeys = managedPhaseKeysOf(source, (id) => phaseFilesIds.has(id));
     let extraRoot: string[] | null = null;
-    if (extra.length && routeAOrderAnchorOk(source, values)) {
+    if (routeAOrderAnchorOk(source, values)) {
       try {
         extraRoot = resolveOrderFileFolder(orderFolderBaseOf(source.template).segments.join("/"),
           { ...values, phase: "", slot: "", yyyy: "", mm: "" });
@@ -253,6 +269,8 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
         // An invalid workflow base never authorizes a path on an extra library.
       }
     }
+    // Increment 19 (R6): the order anchor, the same for route A and folder-only libraries.
+    const orderAnchor = extraRoot && extraRoot.length > 0 && isResolvedOrderFileFolder(extraRoot) ? extraRoot : null;
     const keyOf = (path: readonly string[]) => path.map(orderFolderNameKey).join("/");
     const legacyKeyOf = (path: readonly string[]) => path.join("/").toLowerCase();
     const shallowFirst = (a: string[], b: string[]) => a.length - b.length || a.join("/").localeCompare(b.join("/"));
@@ -348,9 +366,20 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
         seen.add(key);
         paths.push(path);
       }
-      return { ...item, paths };
+      // Increment 19 (R6): one anchor per route on this connection; a shared anchor is listed once.
+      const anchors: NonNullable<OrderFolderDestination["anchors"]> = [];
+      const id = item.connection.publicId;
+      if (routeA.some((row) => row.publicId === id)) anchors.push({ route: "order_files", segments: orderAnchor });
+      if (extra.some((row) => row.publicId === id)) anchors.push({ route: "order_folders", segments: orderAnchor });
+      if (routeB.some((row) => row.publicId === id)) {
+        const segments = hasRow && root.segments.length ? [...root.segments] : null;
+        const same = anchors.some((anchor) => anchor.segments && segments && legacyKeyOf(anchor.segments) === legacyKeyOf(segments));
+        if (!same) anchors.push({ route: "phase_files", segments });
+      }
+      return { ...item, paths, anchors };
     });
-  });
+  };
+  const orderFolders = createOrderFolders(deps, configuredAdapter, resolveOrderFolders);
   const service: StorageModule = {
     init() { orderFolders.init(); rootLayout.init(); },
     ...createTrashCopies(deps, configuredAdapter),
@@ -447,7 +476,8 @@ export function createStorageModule(deps: ModuleDeps): StorageModule {
     fileSync: { ...fileSync, rootLayoutStatus: rootLayout.rootLayoutStatus, switchRootLayout: rootLayout.switchRootLayout,
       earlierRoots: rootLayout.earlierRoots },
     externalCopyState: rootLayout.externalCopyState,
-    orderFolders: { ...orderFolders, ...createBulkOrderFolders(deps, orderFolders.stageForBulk) },
+    orderFolders: { ...orderFolders, ...createBulkOrderFolders(deps, orderFolders.stageForBulk),
+      ...createOrderFolderLinks(deps, configuredAdapter, resolveOrderFolders) },
     orderFolderTemplate,
     stageReceiptPdf: fileSync.stageReceiptPdf,
     validateStageFileSyncTargets: fileSync.validateStageFileSyncTargets,

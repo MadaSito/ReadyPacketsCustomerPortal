@@ -61,6 +61,41 @@ The following procedures require a full live admin session and `storage.manage`.
 - **Purge.** Order purge deletes the order's root row, even when receipts are retained. Customer purge participant `storage-managed-roots` deletes every root bound to the customer and returns `{ deleted: { storageManagedOrderRoots } }`. Nothing in Microsoft 365 is moved, renamed or deleted.
 - **Verification.** Tested against the local fake Graph and the local MySQL test database only.
 
+## Open SharePoint folder (Increment 19)
+
+Contract: docs/engineering/INCREMENT_19_CONTRACT.md. Service `orderFolderLinks.ts`, validator `orderFolderLinkUrl.ts`.
+
+- **Authorisation (both procedures).**
+  - Admin or staff with `orders.read_all` AND `files.manage` (router middleware, then re-checked in the service).
+  - Full session; a live `identity.sessions.assertCurrent` with no pending steps; `orders.assertCanReadOrder` (trash gate).
+  - Other principals get the uniform FORBIDDEN or NOT_FOUND.
+- **`storage.orderFolders.links`** (query, `api` rate limit, no Graph call). `{ orderPublicId }` → `{ items: FolderLinkTarget[] }`.
+  - Fields: `targetId` (`<connectionPublicId>:<route>`), `connectionName`, `kind`, `route` (`order_files` | `phase_files` | `order_folders`), `primary`, `available`, `reasonCode`.
+  - Order: route (order files, then phase files, then folder-only), then connection name, then public ID. At most 16 items.
+  - `primary` is the first available non-folder-only item, else the first non-folder-only item. Folder-only items are never primary.
+  - Each item comes from the resolver's per-route `anchors`. Order files and folder-only use the order anchor; phase files use the frozen root's segments. When one connection is both route A and route B with different anchors, it gets two items.
+  - Availability needs a ledger row in state `created` for the current destination version and plan hash. Reasons in the list: `NO_ORDER_FOLDER`, `NOT_CREATED`, `NO_PATH`. An empty list means no destination.
+  - The resolver runs with `freeze = false`, so asking creates nothing.
+- **`storage.orderFolders.openLink`** (mutation, `expensive` rate limit). `{ orderPublicId, targetId }` → `{ url }`. The steps:
+  1. The target is re-derived on the server; `targetId` only selects one. An unknown target gives `UNAVAILABLE`.
+  2. A durable per-user budget: `rateLimiter.consume("expensive", "storage-folder-link:u:<userId>")`.
+  3. An in-process per-connection token bucket (30, refilled 30/min). A Graph 429 or 503 starts a per-connection cool-down: Retry-After, default 30 s, clamped to 5–300 s. Until it ends there is no Graph call.
+  4. The optional adapter method `folderWebUrl(path, signal)`, Graph drive only, makes two GETs (the drive's `webUrl`, then the item by path) with a 10 s deadline and no retry. The item must be an ordinary folder at the expected place (`checkedFolderAt`).
+  5. `validateFolderLinkUrl` returns the parsed `URL.href`, or null. It requires:
+     - https, no userinfo, port 443 or empty, no query or fragment, at most 2,048 characters;
+     - the same host as the drive's `webUrl`, a `sharepoint.com` tenant host (OneDrive: `-my`), and the site's host when configured;
+     - the path's segments starting with the drive's segments (caseless) plus at least one more;
+     - no `%2F`, `%5C`, backslash, encoded control character, dot segment or empty segment, and decodable percent-encoding.
+- **Errors** (`DomainError.reasonCode`, fixed text, no provider data):
+  - `STORAGE_FOLDER_LINK_BUSY` → `RATE_LIMITED`, with `details.retryAfterSeconds`;
+  - `STORAGE_FOLDER_LINK_UNAVAILABLE` → `UNAVAILABLE`;
+  - `NO_ORDER_FOLDER`, `NOT_CREATED`, `NO_PATH`, `NOT_FOUND`, `DENIED`, `ADDRESS_REFUSED` and `UNSUPPORTED` → `CONFLICT`.
+  - The list of codes is `FOLDER_LINK_REASONS` in `contracts.ts`.
+- **No side effects.** No write, `createLink`, `invite` or permission call. NOT_FOUND changes no ledger row and queues nothing. Nothing is stored, so there is no migration and no purge.
+- **Audit.** `storage.order_folder.link_issued`, category `integration`, action `open_folder_link`, outcome `completed` or `failed`, `reasonCode` on failure, attributes `{ route, library_kind }`. Recorded for every call that passes authorisation. The log line on refusal carries the reason code and correlation ID only. Never the address, path, site, library or connection name.
+- **Caching.** The central `/api` `Cache-Control: no-store` covers both procedures.
+- **Verification.** Fake Graph and local MySQL only (`orderFolderLinks.test.ts`). Real Microsoft 365 `webUrl` formats, `Sites.Selected` read of `webUrl`, and throttling behaviour are not verified (contract section I).
+
 ## Copy log (Increment 04, package R)
 
 Owner modules keep their authoritative ledgers and policy. Call `recordCopyAttempt(deps, input, tx)` from `storage/copyLogWriter.ts` in the owner transaction, after checking existing fences. It returns `Promise<void>`.
