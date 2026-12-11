@@ -1,7 +1,7 @@
 /** Export encoding: CSV formula injection, CEF header/extension escaping, JSONL line safety. */
 import { describe, expect, it } from "vitest";
 import { cefHeader, cefValue, csvCell, toCefLine, toCsvRow, toJsonLine } from "./formats.js";
-import type { ExternalAuditEvent } from "./envelope.js";
+import type { AuditEnvelope, ExternalAuditEvent } from "./envelope.js";
 
 const base = {
   event_id: "01JD0000000000000000000001",
@@ -133,6 +133,107 @@ describe("external projection allowlist", () => {
     );
     expect(oov.attributes).toEqual({});
     expect(oov.dropped_attributes).toBe(2);
+  });
+
+  it("enforces closed vocabularies and numeric keys for Increment 20 job events without rejecting other job_type values", async () => {
+    const { exportRecord } = await import("./formats.js");
+    const makeJobEnv = (
+      eventName: string,
+      outcome: string,
+      reasonCode: string,
+      attributes: Record<string, string | number | boolean | null>,
+    ) =>
+      ({
+        ...base,
+        category: "job",
+        event_name: eventName,
+        action: "transition",
+        outcome,
+        reason_code: reasonCode,
+        actor_role: "system",
+        actor_user_id: null,
+        resource_type: "job",
+        resource_public_id: "01JD0000000000000000000010",
+        session_ref: null,
+        source_address_ref: null,
+        durability: "durable",
+        attributes,
+        dropped_attributes: 0,
+      }) as unknown as AuditEnvelope;
+
+    const supersededExt = exportRecord(
+      makeJobEnv("job.interrupted.superseded", "failed", "JOB_INTERRUPTED_SUPERSEDED", {
+        job_type: "audit.chain.seal",
+        schedule_key: "audit.chain.seal",
+        original_reason: "JOB_WORKER_STOPPED",
+        slot_epoch_s: 1765440000,
+        attempt: 1,
+        schedule_slot: "2026-12-11T08:00:00.000Z",
+      }),
+      "external",
+    );
+    expect(supersededExt.attributes).toEqual({
+      job_type: "audit.chain.seal",
+      schedule_key: "audit.chain.seal",
+      original_reason: "JOB_WORKER_STOPPED",
+      slot_epoch_s: 1765440000,
+      attempt: 1,
+    });
+    expect(supersededExt.dropped_attributes).toBe(1); // schedule_slot stays local
+
+    const ongoingExt = exportRecord(
+      makeJobEnv("job.interrupted.superseded.ongoing", "failed", "JOB_INTERRUPTED_SUPERSEDED", {
+        job_type: "backup.remote_copy.sweep",
+        schedule_key: "backup.scheduled.remote_sweep",
+        original_reason: "JOB_HANDLER_INTERRUPTED",
+        slot_epoch_s: 1765443600,
+        attempt: 1,
+        superseded_count: 4,
+      }),
+      "external",
+    );
+    expect(ongoingExt.attributes).toEqual({
+      job_type: "backup.remote_copy.sweep",
+      schedule_key: "backup.scheduled.remote_sweep",
+      original_reason: "JOB_HANDLER_INTERRUPTED",
+      slot_epoch_s: 1765443600,
+      attempt: 1,
+      superseded_count: 4,
+    });
+
+    const attentionExt = exportRecord(
+      makeJobEnv("job.schedule.not_completing", "failed", "JOB_SCHEDULE_NOT_COMPLETING", {
+        job_type: "audit.checkpoint.create",
+        schedule_key: "audit.checkpoint.hourly",
+        slot_epoch_s: 1765447200,
+        streak_length: 3,
+      }),
+      "external",
+    );
+    expect(attentionExt.attributes).toEqual({
+      job_type: "audit.checkpoint.create",
+      schedule_key: "audit.checkpoint.hourly",
+      slot_epoch_s: 1765447200,
+      streak_length: 3,
+    });
+
+    // Non-allow-listed job_type (e.g. backup.create via jobAudit) and OOV values are withheld without rejecting the event
+    const gatedExt = exportRecord(
+      makeJobEnv("job.unknown", "unknown", "JOB_WORKER_STOPPED", {
+        job_type: "backup.create",
+        schedule_key: "backup.scheduled.daily",
+        original_reason: "CHAIN_KEY_MISMATCH",
+        schedule_slot: "2026-12-11T08:00:00.000Z",
+        attempt: 1,
+      }),
+      "external",
+    );
+    expect(gatedExt.event_name).toBe("job.unknown");
+    expect(gatedExt.attributes).toEqual({ attempt: 1 });
+    expect(gatedExt.attributes).not.toHaveProperty("job_type");
+    expect(gatedExt.attributes).not.toHaveProperty("schedule_key");
+    expect(gatedExt.attributes).not.toHaveProperty("original_reason");
+    expect(gatedExt.dropped_attributes).toBe(4);
   });
 });
 
