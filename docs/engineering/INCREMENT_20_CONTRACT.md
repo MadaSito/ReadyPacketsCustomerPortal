@@ -277,23 +277,33 @@ Also:
 
 ## G. Exact UI strings (client_builder)
 
-These go in a panel on /admin/jobs, above the job list, shown only when `total > 0` or `otherUnresolved > 0`.
+Panel on /admin/jobs, above the job list. Rules settled with client_builder on 2026-12-11:
 
-- Title: "Housekeeping jobs awaiting reconciliation"
-- Intro: "These scheduled housekeeping jobs only change the portal database, and each later run repeats their work. Recording reconciliation marks the interrupted attempts as checked. Nothing is run again."
-- Table headers: "Job type", "Interrupted attempts"
-- When `otherUnresolved > 0`: "{n} other unresolved job attempt(s) can have effects outside the portal, such as e-mail, file storage, webhooks or backups. Review them one by one in the list below."
-- When maintenance is off, the button is disabled with: "Start maintenance first. This action is available only while maintenance is on."
-- Button: "Record reconciliation for housekeeping jobs"
-- Dialog title: "Record reconciliation for {total} housekeeping job attempt(s)?"
-- Dialog text: "This records that you have checked these interrupted housekeeping attempts. It does not run them again. Type RECONCILE HOUSEKEEPING to confirm."
-- Dialog buttons: "Record reconciliation", "Cancel"
-- Success: "Recorded reconciliation for {reconciled} job attempt(s)."
-- If `remaining > 0`, add: "{remaining} more remain. Run the action again."
-- Error `HOUSEKEEPING_BACKLOG_CHANGED`: "The list changed. Review the updated counts and try again."
-- Error `MAINTENANCE_REQUIRED`: "Start maintenance first. This action is available only while maintenance is on."
-- Step-up uses the existing prompt.
-- Reason label for `JOB_INTERRUPTED_SUPERSEDED` in job detail and list: "Interrupted; the next scheduled run does this work"
+- **Housekeeping rows exist (`total > 0`).**
+  - Title: "Housekeeping jobs awaiting reconciliation"
+  - Intro: "These scheduled housekeeping jobs only change the portal database, and each later run repeats their work. Recording reconciliation marks the interrupted attempts as checked. Nothing is run again."
+  - Table headers: "Job type", "Interrupted attempts"
+- **Only other rows (`total === 0` and `otherUnresolved > 0`).** No intro, table or button; only a warning callout.
+  - Title: "Unresolved job attempts"
+  - Text: the `otherUnresolved` sentence below.
+- **Other rows.** When `otherUnresolved > 0`: "1 other unresolved job attempt can have effects outside the portal, such as e-mail, file storage, webhooks or backups. Review it in the list below." The plural is "{n} other unresolved job attempts can have effects outside the portal, such as e-mail, file storage, webhooks or backups. Review them one by one in the list below."
+- **The button.**
+  - It is shown only to users with `maintenance.manage`. Users with only `jobs.read` see the table read-only.
+  - When maintenance is off, the button is disabled with: "Start maintenance first. This action is available only while maintenance is on." The words "Start maintenance" link to /admin/maintenance.
+  - Label: "Record reconciliation for housekeeping jobs"
+- **The dialog.**
+  - Title: "Record reconciliation for {k} housekeeping job attempt(s)?", where `k = min(total, 200)`. When `total > 200`: "Record reconciliation for 200 of {total} housekeeping job attempts?" Use proper singular and plural ("1 attempt" / "{n} attempts").
+  - Text: "This records that you have checked these interrupted housekeeping attempts. It does not run them again."
+  - The typed confirmation `RECONCILE HOUSEKEEPING` comes from the existing ConfirmDialog `confirmText` prompt. Do not repeat it in the dialog text.
+  - Buttons: "Record reconciliation", "Cancel"
+- **Success:** "Recorded reconciliation for {reconciled} job attempt(s)." (singular and plural as above). If `remaining > 0`, add: "{remaining} more remain. Run the action again."
+- **Errors.**
+  - `HOUSEKEEPING_BACKLOG_CHANGED`: "The list changed. Review the updated counts and try again."
+  - `MAINTENANCE_REQUIRED`: "Start maintenance first. This action is available only while maintenance is on."
+  - Step-up uses the existing prompt.
+- **Reason label.** `jobs.admin.list` and `detail` already return `reasonCode` (admin.ts:38-45).
+  - In the list, when `reasonCode === "JOB_INTERRUPTED_SUPERSEDED"`, show "Interrupted; the next scheduled run does this work" as a secondary line under Status. There is no new column.
+  - In job detail, show the same text in the Summary "Reason" row.
 
 ## H. Interim for the owner (before increment 20)
 
