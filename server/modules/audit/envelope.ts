@@ -405,6 +405,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
   // Increment 18: customer file removal (fixed enums & phase key only; never file names, paths or addresses).
   "removed_by", "external_copy_retained", "stage_key",
+  // Increment 19: SharePoint/OneDrive order folder link issuance (fixed enums only; never URLs, paths, sites, or names).
+  "route", "library_kind",
 ]);
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {

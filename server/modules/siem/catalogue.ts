@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19";
 }
 
 /**
@@ -2099,6 +2099,20 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: ["order_public_id", "target_public_id", "remote_path", "previous_root", "customer_ref", "order_ref"],
     forwardable: true,
     increment: "18",
+  },
+
+  /* ------------------------------ Increment 19: SharePoint/OneDrive order folder links (R14–R15) */
+  {
+    eventName: "storage.order_folder.link_issued",
+    category: "integration",
+    defaultSeverity: "INFO",
+    resourceType: "order",
+    description: "Staff or administrator requested a validated SharePoint/OneDrive folder link for an order (completed or failed with STORAGE_FOLDER_LINK_* reasonCode; never carries URL, path, folder name, site, library, connection name, or customer ID).",
+    forwardedAttributes: ["route", "library_kind"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["order_public_id", "actor_user_id", "url", "web_url", "path", "remote_path", "folder_name", "site_url", "library_name", "connection_name", "customer_id"],
+    forwardable: true,
+    increment: "19",
   },
 
   /* ------------------------------------------------------- Baseline auth, audit & SIEM events */
