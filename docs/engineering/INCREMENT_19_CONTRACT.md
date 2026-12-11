@@ -52,7 +52,7 @@ R6. **Which folder.** For the selected target the folder is:
 - `order_files` and `order_folders`: the order anchor (`orderFolderBaseOf(template)` expanded with the order's values);
 - `phase_files`: the frozen root's `segments`, whether `legacy_name` or `customer_id`.
 
-It is always prefixed by the connection's configured **Root folder**. The phase folders below the anchor are not linked: the order folder shows them. If one connection is both Route A and Route B for an order with different anchors (the `{order_name}` two-trees case, increment 18 `orderNameAnchorFallback`), the list has two items for that connection, one per route.
+It is always prefixed by the connection's configured **Root folder**. The phase folders below the anchor are not linked: the order folder shows them. If one connection is both Route A and Route B for an order with different anchors (the `{order_name}` two-trees case, increment 18 `orderNameAnchorFallback`), the list has two items for that connection, one per route. Note (as built, 0e69d808): the folder ledger and `forOrder` keep one row per connection, whose `route` is `order_files`. The client therefore shows the extra `phase_files` item under that same row, matching on `targetId`.
 
 R7. **Order of the list and primary.**
 1. `order_files` first, then `phase_files`, then `order_folders`.
