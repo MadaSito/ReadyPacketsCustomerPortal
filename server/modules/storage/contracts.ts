@@ -73,6 +73,11 @@ export interface StorageAdapter {
     options?: { requireExistingRoot?: boolean; cacheLookups?: boolean }): Promise<void>;
   put(input: StoragePutInput): Promise<StoragePutResult>;
   /**
+   * Increment 19 (R8): Microsoft 365 only, read-only. The provider-reported addresses of the drive and of the ordinary
+   * folder at root + path. Unvalidated: callers must validate both (orderFolderLinkUrl.ts) before use. Never logged.
+   */
+  folderWebUrl?(path: readonly string[], signal: AbortSignal): Promise<{ itemWebUrl: string; driveWebUrl: string }>;
+  /**
    * Explicit removal only, including a permanent Trash purge. Availability errors may be raised only
    * before a delete can take effect; use OUTCOME_UNKNOWN if submission or verification is ambiguous.
    */
@@ -164,6 +169,26 @@ export interface OrderFolderStateView {
   updatedAt: string | null;
 }
 
+/** Increment 19 (R10): staff-visible reasons for the folder link. */
+export const FOLDER_LINK_REASONS = [
+  "STORAGE_FOLDER_LINK_NO_DESTINATION", "STORAGE_FOLDER_LINK_NO_ORDER_FOLDER", "STORAGE_FOLDER_LINK_NOT_CREATED",
+  "STORAGE_FOLDER_LINK_NO_PATH", "STORAGE_FOLDER_LINK_NOT_FOUND", "STORAGE_FOLDER_LINK_DENIED", "STORAGE_FOLDER_LINK_BUSY",
+  "STORAGE_FOLDER_LINK_UNAVAILABLE", "STORAGE_FOLDER_LINK_ADDRESS_REFUSED", "STORAGE_FOLDER_LINK_UNSUPPORTED",
+] as const;
+export type FolderLinkReason = (typeof FOLDER_LINK_REASONS)[number];
+
+/** Increment 19 (R4): one linkable order folder. No address and no path. */
+export interface FolderLinkTarget {
+  /** Opaque `${connectionPublicId}:${route}`; only selects among server-derived targets. */
+  targetId: string;
+  connectionName: string;
+  kind: "sharepoint" | "onedrive";
+  route: OrderFolderStateView["route"];
+  primary: boolean;
+  available: boolean;
+  reasonCode: FolderLinkReason | null;
+}
+
 export interface StorageModule extends ModuleLifecycle {
   trashOrderCopiesInTx(tx: Tx, orderId: number, orderPublicId: string): Promise<void>;
   purgeOrderCopies(orderId: number, orderPublicId: string, run: TrashPurgeRun): Promise<{
@@ -178,6 +203,10 @@ export interface StorageModule extends ModuleLifecycle {
   orderFolders: {
     forOrder(principal: SessionPrincipal, input: { orderPublicId: string }): Promise<{ items: OrderFolderStateView[] }>;
     ensureNow(principal: SessionPrincipal, input: { orderPublicId: string }, correlationId: string): Promise<{ queued: boolean; destinations: number }>;
+    /** Increment 19 (R4): no Graph call. */
+    links(principal: SessionPrincipal, input: { orderPublicId: string }): Promise<{ items: FolderLinkTarget[] }>;
+    /** Increment 19 (R5): one validated Graph lookup; the address is never stored, cached or logged. */
+    openLink(principal: SessionPrincipal, input: { orderPublicId: string; targetId: string }, correlationId: string): Promise<{ url: string }>;
   } & ReturnType<typeof createBulkOrderFolders>;
   orderFolderTemplate: ReturnType<typeof createOrderFolderTemplate>;
   validateStageFileSyncTargets: ManagedFileSync["validateStageFileSyncTargets"];

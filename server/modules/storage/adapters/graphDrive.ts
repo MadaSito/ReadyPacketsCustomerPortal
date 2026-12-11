@@ -269,7 +269,7 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
   };
 
   /** Library server-relative path ("sites/Orders/Shared Documents"), counted in the 400-character limit. */
-  let driveInfo: { tenant: string | null; prefix: string } | null = null;
+  let driveInfo: { tenant: string | null; prefix: string; webUrl: string | null } | null = null;
   const describeDrive = async (signal?: AbortSignal) => {
     if (driveInfo) return driveInfo;
     const body = expectOk(await call({ method: "GET", path: drive, query: { $select: "id,webUrl" }, signal }), 200);
@@ -288,7 +288,7 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
         return url.pathname.replace(/^\/+|\/+$/gu, "");
       }
     })();
-    driveInfo = { tenant: url ? sharePointTenantOf(url.hostname) : null, prefix };
+    driveInfo = { tenant: url ? sharePointTenantOf(url.hostname) : null, prefix, webUrl: str(body.webUrl) };
     return driveInfo;
   };
 
@@ -472,6 +472,31 @@ export function createGraphDriveAdapter(graph: GraphHttpPort, config: DriveConfi
             ? "PROVIDER_UNAVAILABLE"
             : e.code;
         return { ok: false, code };
+      }
+    },
+
+    /**
+     * Increment 19 (R8): read-only. The drive's and the folder's provider-reported addresses, unvalidated; the caller
+     * validates them (orderFolderLinkUrl.ts). Two GETs, no retry, 10 s deadline. A 503 is treated like a 429.
+     */
+    async folderWebUrl(path: readonly string[], signal: AbortSignal) {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+      try {
+        const { folders } = await prepare(path, undefined, deadline);
+        const { webUrl: driveWebUrl } = await describeDrive(deadline);
+        const full = [...root, ...folders];
+        if (!driveWebUrl || !full.length) throw new StorageAdapterError("DESTINATION_NOT_FOUND");
+        const res = await call({ method: "GET", path: `${drive}/root:/${encodeDrivePath(full)}:`,
+          query: { $select: "id,name,webUrl,folder,file,remoteItem,package,parentReference" }, signal: deadline });
+        if (res.status === 503) throw fromStatus(429, res.headers["retry-after"]);
+        const item = expectOk(res, 200);
+        if (!checkedFolderAt(item, full)) throw new StorageAdapterError("DESTINATION_NOT_FOUND");
+        const itemWebUrl = str(item.webUrl);
+        if (!itemWebUrl) throw new StorageAdapterError("DESTINATION_NOT_FOUND");
+        return { itemWebUrl, driveWebUrl };
+      } catch (error) {
+        signal.throwIfAborted();
+        throw toAdapterError(error);
       }
     },
 

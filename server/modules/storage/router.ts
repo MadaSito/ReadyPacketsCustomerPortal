@@ -3,6 +3,7 @@ import type { RequestContext } from "../../core/types.js";
 import { adminProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { copyLogConnections, copyLogDetail, copyLogFilters, copyLogList } from "./copyLog.js";
 import { orderCopyList, orderCopyNowInput, orderCopyRetry, orderLiveFilesInput } from "./orderCopies.js";
+import { folderLinksInput, openFolderLinkInput } from "./orderFolderLinks.js";
 import { orderFolderInput } from "./orderFolders.js";
 import { saveOrderFolderTemplateInput } from "./orderFolderTemplate.js";
 import { bulkRunInput, bulkStartInput } from "./orderFoldersBulk.js";
@@ -27,6 +28,13 @@ export const storageRouter = router({
       .query(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderFolders.forOrder(ctx.session, input))),
     ensureNow: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "expensive" }).input(orderFolderInput)
       .mutation(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderFolders.ensureNow(ctx.session, input, ctx.request.requestId))),
+    // Increment 19 (R4/R5): "Open SharePoint folder". orders.read_all + files.manage; re-checked in the service.
+    links: staffProcedure.use(requireCapability("orders.read_all")).use(requireCapability("files.manage")).meta({ rateLimit: "api" })
+      .input(folderLinksInput)
+      .query(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderFolders.links(ctx.session, input))),
+    openLink: staffProcedure.use(requireCapability("orders.read_all")).use(requireCapability("files.manage")).meta({ rateLimit: "expensive" })
+      .input(openFolderLinkInput)
+      .mutation(({ ctx, input }) => withReq(ctx.request, () => ctx.services.storageConnections.orderFolders.openLink(ctx.session, input, ctx.request.requestId))),
     bulkStart: admin.meta({ rateLimit: "expensive" }).input(bulkStartInput)
       .mutation(({ ctx, input }) => ctx.services.storageConnections.orderFolders.bulkStart(ctx.session, input, ctx.request.requestId)),
     bulkStatus: adminProcedure.query(({ ctx }) => ctx.services.storageConnections.orderFolders.bulkStatus(ctx.session)),

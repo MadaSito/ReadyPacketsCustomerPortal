@@ -18,7 +18,18 @@ export interface OrderFolderDestination {
   templateBase: OrderFolderStateView["templateBase"];
   paths: string[][];
   skippedInvalid: number;
+  /**
+   * Increment 19 (R6): the order's own folder per route on this connection, relative to its Root folder.
+   * Null segments: the route has no per-order folder (route A/folder-only) or no frozen root yet (route B).
+   */
+  anchors?: { route: OrderFolderStateView["route"]; segments: string[] | null }[];
 }
+/** Increment 19: filled by the resolver when destinations apply but no order path can be built (R10 NO_PATH). */
+export interface OrderFolderResolveProbe {
+  noPath?: { connection: Connection; route: OrderFolderStateView["route"] }[];
+}
+export type OrderFolderResolver = (orderPublicId: string, tx: Tx, freeze: boolean, template?: FolderTemplateSnapshot,
+  probe?: OrderFolderResolveProbe) => Promise<OrderFolderDestination[] | null>;
 
 export const ENSURE_ORDER_FOLDERS_JOB = "storage.ensure_order_folders";
 export const orderFolderInput = z.strictObject({ orderPublicId: storagePublicId });
@@ -32,6 +43,7 @@ type StopCode = typeof reason.order | typeof reason.destination | typeof reason.
 class Stop extends Error {
   constructor(readonly code: StopCode) { super(code); }
 }
+export const orderFolderPlanHash = (paths: string[][]) => hash(paths);
 const hash = (paths: string[][]) => createHash("sha256").update(JSON.stringify(paths.map((path) => JSON.stringify(path)).sort())).digest("hex");
 const scope = (orderId: string) => eq(folderSets.orderPublicId, orderId);
 const ownerScope = (row: FolderSet, job: ClaimedJob) => and(eq(folderSets.id, row.id), eq(folderSets.jobPublicId, job.jobId));
@@ -41,7 +53,7 @@ const mysqlError = (error: unknown) => error instanceof DrizzleQueryError ||
 export function createOrderFolders(
   deps: ModuleDeps,
   adapterFor: (row: Connection) => StorageAdapter,
-  resolve: (orderPublicId: string, tx: Tx, freeze: boolean, template?: FolderTemplateSnapshot) => Promise<OrderFolderDestination[] | null>,
+  resolve: OrderFolderResolver,
 ) {
   const { audit, clock, db, jobs, services } = deps;
   const transaction = <T>(fn: (tx: Tx) => Promise<T>) => db.transaction(fn, { isolationLevel: "read committed" });
