@@ -48,7 +48,7 @@ export function RestoreVersionButton({
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={`Restore version ${versionNumber}?`}
-        description={`This creates a new draft copied from version ${versionNumber}. Existing orders stay on their current version until you publish.`}
+        description={`This creates a new draft copied from version ${versionNumber}. Nothing changes until you publish. Publishing creates a new version used by new orders only; orders already started keep the version they started on.`}
         confirmLabel={`Create draft from version ${versionNumber}`}
         onConfirm={async () => {
           try {

@@ -175,6 +175,11 @@ describe("Increment 21 UI: R18 RestoreVersionButton", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
     expect(screen.getByText("Restore version 1?")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This creates a new draft copied from version 1. Nothing changes until you publish. Publishing creates a new version used by new orders only; orders already started keep the version they started on.",
+      ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Create draft from version 1" }));
 
     await waitFor(() => expect(restoreSpy).toHaveBeenCalledWith({ workflowId: "wf_1", versionId: "ver_1" }));
