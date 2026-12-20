@@ -275,7 +275,7 @@ export function WorkflowRulesPanel({ orderId, area }: { orderId: string; area: "
  * (explicit-phase and derived-phase orders alike) directly above the status choice buttons, driven solely by
  * `orders.requirements.forOrder`. Ignores format-2 `phases`.
  */
-export function StatusActionRequirements({ orderId }: { orderId: string }) {
+export function StatusActionRequirements({ orderId, derived = false }: { orderId: string; derived?: boolean }) {
   const trpc = useTRPC();
   const query = useQuery({
     ...trpc.orders.requirements.forOrder.queryOptions({ orderId }),
@@ -294,17 +294,22 @@ export function StatusActionRequirements({ orderId }: { orderId: string }) {
   const pausedId = `status-action-rules-paused-${orderId}`;
   const pausedProps = { disabled: true, "aria-describedby": pausedId } as const;
 
-  const unmetUploads = data.uploads.filter(
+  const allCustomerUploads = data.uploads.filter(
     (slot) => !slot.met && slot.minCount > 0 && slot.uploadedBy.includes("customer"),
   );
-  const unmetAcks = data.acknowledgements.filter(
+  const allCustomerAcks = data.acknowledgements.filter(
     (item) => !item.met && item.acceptedBy === "customer",
   );
   const unmetDocs = (data.documents ?? []).filter((doc) => doc.required && !doc.met);
-  const hasCustomerItems = unmetUploads.length > 0 || unmetAcks.length > 0 || unmetDocs.length > 0;
-  const hasOnlyStaffUnmet = !hasCustomerItems && data.unmet > 0;
+  // Derived workspaces (formats 1/2) already present customer uploads and acknowledgements in DerivedOrderWizard;
+  // only respond_document tasks (which DerivedOrderWizard does not render) and staff-only notices belong here.
+  const unmetUploads = derived ? [] : allCustomerUploads;
+  const unmetAcks = derived ? [] : allCustomerAcks;
+  const hasVisibleItems = unmetUploads.length > 0 || unmetAcks.length > 0 || unmetDocs.length > 0;
+  const hasAnyCustomerUnmet = allCustomerUploads.length > 0 || allCustomerAcks.length > 0 || unmetDocs.length > 0;
+  const hasOnlyStaffUnmet = !hasAnyCustomerUnmet && data.unmet > 0;
 
-  if (!hasCustomerItems && !hasOnlyStaffUnmet && !paused) return null;
+  if (!hasVisibleItems && !hasOnlyStaffUnmet && !(paused && !derived)) return null;
 
   const actionGroup = (...nodes: ReactNode[]) => {
     const shown = nodes.filter(Boolean);

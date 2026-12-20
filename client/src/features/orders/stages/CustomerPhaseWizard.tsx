@@ -43,7 +43,7 @@ type UploadIntent = "document" | "recording" | "prerecorded_audio";
 export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion, allFilesHref, onSeeAllFiles }: {
   orderId: string; fallback?: ReactNode;
   /** The single useful action on a waiting screen (other than payment), supplied by the page. */
-  waitingAction?: (kind: WaitingKind) => ReactNode;
+  waitingAction?: (kind: WaitingKind, options?: { derived?: boolean }) => ReactNode;
   /** Shown when every phase is complete (for example the deliverables link). */
   completion?: ReactNode;
   /** Opens Order details -> Files and moves focus to its heading (R13). */
@@ -306,7 +306,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       overviewFiles={current ? <PhaseOverviewFiles orderId={orderId} stageKey={current.key} headingLevel={4} /> : undefined}
       allFilesHref={allFilesHref}
       onSeeAllFiles={onSeeAllFiles}
-      waitingAction={derivedKind === "payment" ? paymentAction : derivedKind === "delivered" ? completion : waitingAction?.(derivedKind)}
+      waitingAction={derivedKind === "payment" ? paymentAction : derivedKind === "delivered" ? completion : waitingAction?.(derivedKind, { derived: true })}
     />
   ) : undefined;
 

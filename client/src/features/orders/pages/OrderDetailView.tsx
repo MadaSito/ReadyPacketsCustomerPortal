@@ -204,10 +204,10 @@ export function OrderDetailView({ area }: { area: Area }) {
                       <WorkflowRulesPanel orderId={order.publicId} area={area} />
                     </>
                   }
-                  waitingAction={(kind) =>
+                  waitingAction={(kind, options) =>
                     kind === "status_action" ? (
                       <div className="flex flex-col gap-3">
-                        <StatusActionRequirements orderId={order.publicId} />
+                        <StatusActionRequirements orderId={order.publicId} derived={options?.derived} />
                         <TransitionControl order={order} filter="non_destructive" />
                       </div>
                     ) : null
