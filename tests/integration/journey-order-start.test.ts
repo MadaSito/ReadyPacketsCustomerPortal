@@ -3,9 +3,13 @@
  * automatic and team acceptance, and the exit guard for a phase waiting on the team. Synthetic data only. Real HTTP,
  * CSRF, sessions, audit and MySQL through the assembled harness.
  */
+import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { orders, orderStatusHistory } from "../../server/modules/orders/schema.js";
+import { ulid } from "../../server/core/ids.js";
+import { orders, orderStatusHistory, orderWorkflows, orderWorkflowVersions } from "../../server/modules/orders/schema.js";
+import { STANDARD_V3_DEFINITION } from "../../server/modules/orders/stageModel.js";
+import { acknowledgementText, workflowDefinitionSchema } from "../../server/modules/orders/workflowTypes.js";
 import { isPlatformSettingsStore } from "../../server/modules/platform/settingsStore.js";
 import {
   Browser, bootstrapAdmin, createSystem, registerCustomer, seedProduct, stepUp,
@@ -298,3 +302,48 @@ it("two customer choices: the customer decides after an automatic and after a te
   expect(await view(orderId)).toMatchObject({ statusKey: "completed", customerOrderAction: "view" });
   expect(await percent(orderId)).toBe(100);
 }, 180_000);
+
+/**
+ * QA (3:18 PM): an older-format order (the standard workflow without its phases, as pinned by orders placed before
+ * increment 07 or imported from a format 1/2 export) at a customer-decision status. Before this fix the workspace
+ * said nothing (waitingOn null) and the customer screen showed "We are working on this phase" with no choice.
+ */
+it("older-format order at a customer-decision status: the customer is offered Approve / Request changes and approves", async () => {
+  const terms = { key: "terms", title: "Synthetic older-format terms", body: "Synthetic: I have read the review terms.", acceptedBy: "customer" as const, requireTypedName: false };
+  const { stages: _stages, ...withoutPhases } = STANDARD_V3_DEFINITION;
+  void _stages;
+  const legacy = workflowDefinitionSchema.parse({
+    ...withoutPhases,
+    states: withoutPhases.states.map((st) => (st.key === "awaiting_customer" ? { ...st, requirements: { uploads: [], acknowledgements: [terms] } } : st)),
+  });
+  const { publicId: placed } = Browser.ok(await owner.browser.mutate<{ publicId: string }>("orders.create", {
+    items: [{ productPublicId, quantity: 1 }], idempotencyKey: "older-format-synthetic-order", projectName: "Synthetic older-format order",
+  }));
+  const orderId = ulid();
+  await sys.t.db.transaction(async (tx) => {
+    const [mine] = await tx.select({ userId: orders.ownerUserId }).from(orders).where(eq(orders.publicId, placed));
+    const [workflow] = await tx.insert(orderWorkflows).values({ publicId: ulid(), workflowKey: "journey_older_format", name: "Synthetic older-format workflow", isDefault: false }).$returningId();
+    const [version] = await tx.insert(orderWorkflowVersions).values({ publicId: ulid(), workflowId: workflow!.id, versionNumber: 1, definition: legacy }).$returningId();
+    await tx.update(orderWorkflows).set({ currentVersionId: version!.id }).where(eq(orderWorkflows.id, workflow!.id));
+    await tx.insert(orders).values({
+      publicId: orderId, reference: orderId, projectName: "Synthetic older-format order", ownerUserId: mine!.userId, workflowVersionId: version!.id,
+      statusKey: "awaiting_customer", subtotalMinor: 100, totalMinor: 100, currency: "USD", paymentState: "paid", customerStartedAt: new Date(),
+    });
+  });
+  const ws = Browser.ok(await owner.browser.query<Workspace & { derived: boolean; workflowFormat: number }>("orders.stages.workspace", { orderId }));
+  expect(ws).toMatchObject({ derived: true, workflowFormat: 2 }); // status requirements make it format 2 (as the tester's copy)
+  expect(ws.stages.find((candidate) => candidate.key === "awaiting_customer")).toMatchObject({ state: "open", canSubmit: false, canNext: false, waitingOn: "status_action" });
+  const detail = await view(orderId);
+  expect(detail.transitions.map((t) => t.to)).toEqual(expect.arrayContaining(["delivery_preparing", "revisions"]));
+  expect(detail.customerOrderAction).toBe("continue");
+  expect(await listed(orderId)).toBe("continue");
+  // The status requirement is listed for the customer, who meets it and then approves by the offered choice.
+  const needed = Browser.ok(await owner.browser.query<{ unmet: number; acknowledgements: { key: string; canAccept: boolean; textSha256: string }[] }>("orders.requirements.forOrder", { orderId }));
+  expect(needed.acknowledgements).toEqual([expect.objectContaining({ key: "terms", canAccept: true })]);
+  Browser.ok(await owner.browser.mutate("orders.requirements.acknowledge", {
+    orderId, statusKey: "awaiting_customer", ackKey: "terms", textSha256: createHash("sha256").update(acknowledgementText(terms)).digest("hex"),
+  }));
+  Browser.ok(await owner.browser.mutate("orders.transition", { orderId, expectedVersion: (await view(orderId)).version, toStatus: "delivery_preparing" }));
+  expect(await view(orderId)).toMatchObject({ statusKey: "delivery_preparing", customerOrderAction: "open" });
+  expect((await workspace(orderId)).stages.find((candidate) => candidate.key === "delivery_preparing")).toMatchObject({ waitingOn: "team" });
+}, 120_000);

@@ -2171,7 +2171,8 @@ async function customerExitBlocked(
 
 /**
  * QA click-through 3d314197: whether the order's owner has a Submit, a Next or a status choice on the current
- * format-3 phase (the shared `customerPhaseStep`); null outside every format-3 phase (formats 1/2: `attention` decides).
+ * format-3 phase (the shared `customerPhaseStep`); null outside every phase. Formats 1/2 (QA 3:18 PM): true when the
+ * customer has a status choice, else null (`attention` decides, as before).
  */
 async function ownerCanActOnPhase(
   db: DbOrTx,
@@ -2191,7 +2192,6 @@ export async function ownerCanActForOrders(
 ): Promise<Map<number, boolean>> {
   const phased = entries.flatMap(({ order, definition }) => {
     const model = stageModelOf(definition);
-    if (model.derived) return [];
     const index = stageIndexOfStatus(model, order.statusKey);
     return index < 0 ? [] : [{ order, definition, model, stage: model.stages[index]! }];
   });
@@ -2213,10 +2213,13 @@ export async function ownerCanActForOrders(
       stage,
       state: (row?.state ?? "open") as PhaseRunState,
       active: order.lockState === "none" && findState(definition, order.statusKey)?.kind !== "terminal",
-      phaseLocked: lock?.state === "locked",
+      // Derived formats: a format-2 phase lock never blocks the current status (only format 3 locks the phase).
+      phaseLocked: !model.derived && lock?.state === "locked",
       choices: customerChoicesFrom(definition, model, order.statusKey),
     });
-    result.set(order.id, step.canSubmit || step.canNext || step.waitingOn === "status_action");
+    const canAct = step.canSubmit || step.canNext || step.waitingOn === "status_action";
+    // Formats 1/2: only a customer status choice is decided here ("continue"); otherwise `attention` decides, as before.
+    if (!model.derived || canAct) result.set(order.id, canAct);
   }
   return result;
 }

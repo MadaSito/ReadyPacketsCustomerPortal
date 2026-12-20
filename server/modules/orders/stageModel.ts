@@ -124,10 +124,11 @@ export function phaseExitBlock(stage: Pick<WorkflowStage, "progression" | "compl
   return null;
 }
 
-/** The customer's non-cancel status choices from `statusKey` (format 3; definition order), classified against the
- *  phase owning `statusKey`. Cancel is never a "choice": it is always offered separately. */
+/** The customer's non-cancel status choices from `statusKey` (definition order), classified against the phase owning
+ *  `statusKey`. Cancel is never a "choice": it is always offered separately. QA (3:18 PM, older formats): derived
+ *  formats 1/2 too, so a customer-decision status there (e.g. Approve / Request changes) is offered, not a dead end;
+ *  the format-3 automatic moves never run on derived orders (their stage actions are refused with STAGE_ACTION_OFF). */
 export function customerChoicesFrom(definition: WorkflowDefinition, model: StageModel, statusKey: string): CustomerChoice[] {
-  if (model.derived) return [];
   const index = stageIndexOfStatus(model, statusKey);
   const nextKeys = index >= 0 ? (model.stages[index + 1]?.statusKeys ?? []) : [];
   const choices: CustomerChoice[] = [];
@@ -177,7 +178,7 @@ export function teamAcceptMove(choices: readonly CustomerChoice[]): { kind: "cus
 export interface CustomerPhaseStepInput {
   stage: Pick<WorkflowStage, "progression" | "completesOn" | "adminTasks" | "actions">;
   state: PhaseRunState;
-  /** Format 3, the order's owner, the current phase, the order not locked, canceled or at a terminal status. */
+  /** The order's owner, the current phase, the order not locked, canceled or at a terminal status (any format). */
   active: boolean;
   /** The phase is locked by Submit and lock. */
   phaseLocked: boolean;

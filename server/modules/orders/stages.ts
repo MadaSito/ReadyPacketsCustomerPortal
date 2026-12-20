@@ -406,9 +406,11 @@ export function createStagesService(deps: StagesDeps) {
       const step = customerPhaseStep({
         stage,
         state,
-        active: v3 && owner && current && !orderLockedNow && !projection.canceled && findState(bound.definition, view.statusKey)?.kind !== "terminal",
+        // QA (3:18 PM): derived formats 1/2 included, so an older-format order at a customer-decision status reports
+        // waitingOn "status_action" (the choices on orders.get) instead of nothing (a pre-existing dead end).
+        active: owner && current && !orderLockedNow && !projection.canceled && findState(bound.definition, view.statusKey)?.kind !== "terminal",
         phaseLocked: locked,
-        choices: v3 && owner && current ? customerChoicesFrom(bound.definition, projection.model, view.statusKey) : [],
+        choices: owner && current ? customerChoicesFrom(bound.definition, projection.model, view.statusKey) : [],
       });
       stages.push({
         key: stage.key,

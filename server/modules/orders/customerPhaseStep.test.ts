@@ -20,12 +20,13 @@ import {
   customerPhaseStep,
   customerStepKind,
   phaseExitBlock,
+  stageIndexOfStatus,
   stageModelOf,
   teamAcceptMove,
   type CustomerChoice,
   type PhaseRunState,
 } from "./stageModel.js";
-import type { WorkflowDefinition } from "./workflowTypes.js";
+import { DEFAULT_WORKFLOW, type WorkflowDefinition } from "./workflowTypes.js";
 
 type StageShape = Pick<WorkflowStage, "progression" | "completesOn" | "adminTasks" | "actions">;
 
@@ -277,7 +278,7 @@ describe("customerChoicesFrom on a format-3 definition", () => {
     for (const state of [null, ...STATES]) expect(customerExitBlockReason(model, "p1_review", state)).toBe(phaseExitBlock(stage, state, false));
   });
 
-  it("formats 1/2 (derived phases) are never blocked and have no choices from the new rule", () => {
+  it("formats 1/2 (derived phases) are never blocked by the format-3 exit guard", () => {
     const derived = {
       states: [
         { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
@@ -287,9 +288,48 @@ describe("customerChoicesFrom on a format-3 definition", () => {
     } as unknown as WorkflowDefinition;
     const model = stageModelOf(derived);
     expect(model.derived).toBe(true);
-    expect(customerChoicesFrom(derived, model, "new")).toEqual([]);
     for (const state of [null, ...STATES]) expect(customerExitBlockReason(model, "new", state)).toBeNull();
   });
+});
+
+/** QA (3:18 PM): older-format orders (formats 1 and 2, derived phases) at a customer-decision status. */
+describe("matrix dimension 'older format' (formats 1/2): a customer status choice is offered, never a dead end", () => {
+  const phaseOf: Record<string, string> = { submitted: "intake", in_review: "intake", awaiting_customer: "work", in_progress: "work", delivered: "work", completed: "work" };
+  const formats: [1 | 2, WorkflowDefinition][] = [
+    [1, DEFAULT_WORKFLOW],
+    [2, { ...DEFAULT_WORKFLOW, phases: [{ key: "intake", label: "Intake" }, { key: "work", label: "Work" }], states: DEFAULT_WORKFLOW.states.map((st) => (phaseOf[st.key] ? { ...st, phase: phaseOf[st.key] } : st)) }],
+  ];
+  // The shipped default before phases: awaiting_customer → in_review (customer "Return to review"); delivered → completed.
+  const cells: [string, string[], CustomerChoice["kind"][] | null][] = [
+    ["submitted", [], null], // only cancel for the customer: waits for the team
+    ["in_review", [], null],
+    ["awaiting_customer", ["in_review"], null],
+    ["in_progress", [], null],
+    ["delivered", ["completed"], ["terminal"]],
+  ];
+  for (const [format, definition] of formats) {
+    it(`format ${format}: owner on the current status gets status_action exactly when a non-cancel customer choice exists`, () => {
+      const model = stageModelOf(definition);
+      expect(model.derived).toBe(true);
+      expect(model.format).toBe(format);
+      for (const [statusKey, targets, kinds] of cells) {
+        const stage = model.stages[stageIndexOfStatus(model, statusKey)]!;
+        const choices = customerChoicesFrom(definition, model, statusKey);
+        expect(choices.map((c) => c.to), statusKey).toEqual(targets);
+        if (kinds) expect(choices.map((c) => c.kind), statusKey).toEqual(kinds);
+        const step = customerPhaseStep({ stage, state: "open", active: true, phaseLocked: false, choices });
+        const affordances = [step.canSubmit, step.canNext, step.waitingOn !== null].filter(Boolean).length;
+        expect(affordances, statusKey).toBe(1);
+        expect(step.canSubmit || step.canNext, statusKey).toBe(false); // derived phases have no Submit/Next
+        expect(step.waitingOn, statusKey).toBe(targets.length > 0 ? "status_action" : "team");
+        expect(step.offered.map((c) => c.to), statusKey).toEqual(targets);
+        // Never blocked by the format-3 guard.
+        for (const target of targets) expect(customerExitBlockReason(model, statusKey, "open"), `${statusKey}→${target}`).toBeNull();
+        // Not the customer's turn: nothing.
+        expect(customerPhaseStep({ stage, state: "open", active: false, phaseLocked: false, choices })).toMatchObject({ canSubmit: false, canNext: false, waitingOn: null });
+      }
+    });
+  }
 });
 
 describe("publish-time validation (R12c)", () => {
