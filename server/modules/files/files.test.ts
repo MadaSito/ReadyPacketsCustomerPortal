@@ -1460,6 +1460,40 @@ describe("increment 21 customer version (R20-R23)", () => {
     expect(ids(await files.list(owner, orderPublicId, {}))).toHaveLength(1);
   });
 
+  it("L-F5: a document hidden while its edit upload streams stays hidden; the saved version is staff only", async () => {
+    const customer = filesRouter.createCaller({ services: h.services, session: owner, request: newRequestContext("test"), transport: { issue() {}, clear() {} } });
+    const initial = await request(appFor(staff)).post(`/api/files/upload/${orderPublicId}`)
+      .attach("files", exampleDocx("Shared"), "shared.docx").expect(200);
+    const source = initial.body.results[0].file.publicId as string;
+    const plan = await files.beginEditedVersion(staff, { orderPublicId, filePublicId: source });
+    expect(plan.visibility).toBe("customer_visible");
+    const staged = await files.stageUpload("shared.docx", Readable.from([exampleDocx("Shared v2")]), plan.rules);
+    // Another staff member hides the document while the edit is streaming.
+    await files.setVisibility(staff, source, "staff_only");
+    const saved = await files.saveEditedVersion(staff, plan, staged).finally(() => files.cleanUpload(staged));
+    expect(saved).toMatchObject({ visibility: "staff_only", version: 2 });
+    const listed = (await customer.list({ orderId: orderPublicId, includeVersions: true })).items.map((item) => item.publicId);
+    expect(listed).not.toContain(source);
+    expect(listed).not.toContain(saved.publicId);
+    for (const fileId of [source, saved.publicId]) {
+      await expect(customer.issueDownloadTicket({ fileId })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await request(appFor(owner)).get(`/api/files/orders/${orderPublicId}/${fileId}/document`).expect(404);
+    }
+    expect(h.audit.named("file.uploaded").at(-1)).toMatchObject({ attributes: expect.objectContaining({ file_visibility: "staff_only" }) });
+    // An explicit 'updated' keeps its meaning and its capability check against the re-read row.
+    const shownPlan = await files.beginEditedVersion(staff, { orderPublicId, filePublicId: saved.publicId });
+    const grants = ROLE_CAPABILITIES.staff as Set<Capability>;
+    const again = await files.stageUpload("shared.docx", Readable.from([exampleDocx("Shared v3")]), shownPlan.rules);
+    grants.delete("files.visibility.change");
+    try {
+      await expect(files.saveEditedVersion(staff, { ...shownPlan, customerVersion: "updated" }, again))
+        .rejects.toMatchObject({ reasonCode: "CAPABILITY_NOT_GRANTED" });
+    } finally {
+      grants.add("files.visibility.change");
+      await files.cleanUpload(again);
+    }
+  });
+
   it("L-F4: with a customer pointer, a staff-only replacement of a visible head still needs files.visibility.change", async () => {
     const first = await add();
     const head = await keepOriginal(first);

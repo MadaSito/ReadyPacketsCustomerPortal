@@ -1689,6 +1689,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
               (edit.slot?.key ?? edit.row.slotKey ?? undefined) !== request.slotKey)) {
             throw conflict("DOCUMENT_EDIT_RULES_CHANGED", "The document editing rules changed. Reload the order and try again.");
           }
+          // L-F5: without an explicit 'updated', an edit takes the visibility of the source row as re-read (FOR UPDATE) here,
+          // not as captured at begin, so a document hidden while the upload streams stays hidden.
+          const visibility: FileVisibility = edit && request.customerVersion !== "updated" ? edit.row.visibility : request.visibility;
           const previous = edit?.row ?? (request.versionOf ? await findFile(request.versionOf, tx, true) : undefined);
           if (previous) {
             if (previous.orderId !== order.id || previous.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
@@ -1730,7 +1733,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             verifyPhaseCapacity(effective.phaseLimits, usage, isAudio, staged.info.size, durationMs);
           }
           if (slot) {
-            if (request.visibility !== "customer_visible" || !slotAllows(slot, staged.classification)) {
+            if (visibility !== "customer_visible" || !slotAllows(slot, staged.classification)) {
               throw validation("UPLOAD_SLOT_FILE_TYPE", "This file type or visibility does not meet the workflow slot requirements.");
             }
             if (!previous && await countFilesInSlot(order.id, slot.key, tx, { statusKey: order.statusKey }) >= slot.maxCount) throw slotRoomError();
@@ -1738,7 +1741,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           if (source === "recording" && !audio.enabled) throw forbidden("RECORDING_DISABLED");
           const needsConversion = isAudio && (staged.classification.mime !== "audio/webm" || staged.classification.requiresReencode === true);
           const convert = needsConversion && audio.enabled;
-          const choice = await planCustomerVersion(principal, request, previous, !!edit?.replyBranch, order.id, tx);
+          const choice = await planCustomerVersion(principal, { ...request, visibility }, previous, !!edit?.replyBranch, order.id, tx);
           const file = await insertVersion(tx, principal, { ...request, visibility: choice.visibility, source,
             statusKey: previous?.statusKey ?? stage?.statusKey ?? request.statusKey,
             staged, storageKey, previous, phasePublicId: previous?.phasePublicId,

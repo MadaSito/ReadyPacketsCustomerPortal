@@ -105,7 +105,9 @@
   - `updated` on a file with a pointer clears it, which needs `files.visibility.change`.
   - Word document edits (`POST .../document`) keep the visibility of the row they were edited from, so a staff_only document
     stays staff_only through any number of edits. Only an explicit `updated` makes the new version customer_visible; that is
-    a visibility change and needs `files.visibility.change` (otherwise `CAPABILITY_NOT_GRANTED`).
+    a visibility change and needs `files.visibility.change` (otherwise `CAPABILITY_NOT_GRANTED`). The visibility is taken
+    from the source row as re-read and locked in the commit transaction, so a document hidden while the edit streams stays
+    hidden (L-F5).
   - Any replacement whose visibility differs from the replaced row needs `files.visibility.change`, whether or not a
     customer pointer exists.
   - Task/slot files have no choice (`FILE_CUSTOMER_VERSION_UNAVAILABLE`).
