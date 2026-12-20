@@ -5,6 +5,7 @@ import {
   AcceptedCopyView,
   NO_STAMPED_COPY_MESSAGE,
   PRE_ACCEPTANCE_STAMP_NOTE,
+  PRINTING_ACCEPTED_COPY_CLASS,
   PreAcceptanceStampPlaceholder,
   type StampedAcceptedCopyData,
 } from "./AcceptedCopyView";
@@ -41,8 +42,16 @@ describe("AcceptedCopyView (Increment 21 R28 / LA3 / T7)", () => {
     expect(screen.getByText("2026-12-20T15:30:00Z UTC")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy fingerprint" })).toBeTruthy();
 
+    let sawPrintClassDuringPrint = false;
+    printSpy.mockImplementation(() => {
+      sawPrintClassDuringPrint = document.body.classList.contains(PRINTING_ACCEPTED_COPY_CLASS);
+    });
     fireEvent.click(screen.getByRole("button", { name: "Print or save as PDF" }));
     expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(sawPrintClassDuringPrint).toBe(true);
+    expect(document.body.classList.contains(PRINTING_ACCEPTED_COPY_CLASS)).toBe(true);
+    window.dispatchEvent(new Event("afterprint"));
+    expect(document.body.classList.contains(PRINTING_ACCEPTED_COPY_CLASS)).toBe(false);
     printSpy.mockRestore();
   });
 

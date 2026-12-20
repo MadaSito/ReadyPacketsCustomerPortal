@@ -6,9 +6,11 @@
  * - Supports "Print or save as PDF" (`window.print()` with `.rp-no-print` / `.rp-print-avoid-break`) and "Copy fingerprint".
  */
 import { Check, Copy, Printer } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Callout } from "@/ui";
 import { SafePolicyText } from "./shared";
+
+export const PRINTING_ACCEPTED_COPY_CLASS = "rp-printing-accepted-copy";
 
 export interface StampedAcceptedCopyData {
   bodyText: string;
@@ -62,7 +64,15 @@ export function AcceptedCopyView({
   headingLevel?: 2 | 3 | 4;
 }) {
   const [copied, setCopied] = useState(false);
+  const printCleanupRef = useRef<(() => void) | null>(null);
   const Heading = `h${headingLevel}` as const;
+
+  useEffect(() => {
+    return () => {
+      printCleanupRef.current?.();
+      document.body.classList.remove(PRINTING_ACCEPTED_COPY_CLASS);
+    };
+  }, []);
 
   if (!copy) {
     return (
@@ -71,6 +81,23 @@ export function AcceptedCopyView({
       </Callout>
     );
   }
+
+  const handlePrint = () => {
+    printCleanupRef.current?.();
+    document.body.classList.add(PRINTING_ACCEPTED_COPY_CLASS);
+    const cleanup = () => {
+      window.clearTimeout(fallbackTimer);
+      window.removeEventListener("afterprint", cleanup);
+      document.body.classList.remove(PRINTING_ACCEPTED_COPY_CLASS);
+      if (printCleanupRef.current === cleanup) {
+        printCleanupRef.current = null;
+      }
+    };
+    const fallbackTimer = window.setTimeout(cleanup, 60_000);
+    printCleanupRef.current = cleanup;
+    window.addEventListener("afterprint", cleanup, { once: true });
+    window.print();
+  };
 
   const copyFingerprint = async () => {
     if (!copySha256) return;
@@ -84,7 +111,7 @@ export function AcceptedCopyView({
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div className="rp-accepted-copy-print-root flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <Heading className="text-lg font-semibold text-ink break-words">Your accepted copy</Heading>
@@ -97,7 +124,7 @@ export function AcceptedCopyView({
             size="sm"
             variant="secondary"
             leadingIcon={<Printer aria-hidden="true" />}
-            onClick={() => window.print()}
+            onClick={handlePrint}
           >
             Print or save as PDF
           </Button>

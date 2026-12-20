@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type * as SlotsModule from "./slots";
+import type * as TrpcModule from "@/lib/trpc";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ME_QUERY_KEY, type MeResult } from "@/lib/authApi";
 import { __resetRealmTaintForTests, __setHardNavigateForTests, cleanRealmPath, isRealmTainted, markRealmTainted, requestCleanRealm, subscribeRealmTaint } from "@/lib/realmTaint";
@@ -14,6 +15,22 @@ vi.mock("./slots", async (importOriginal) => {
   const silent = Object.fromEntries(Object.keys(real).filter((name) => name.endsWith("Slot")).map((name) => [name, () => null]));
   return { ...real, ...silent };
 });
+
+vi.mock("@/lib/trpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof TrpcModule>()),
+  useTRPC: () => ({
+    compliance: {
+      policies: {
+        publicTerms: {
+          queryOptions: () => ({
+            queryKey: ["rp", "compliance", "policies", "publicTerms"],
+            queryFn: async () => null,
+          }),
+        },
+      },
+    },
+  }),
+}));
 
 const unauthError = () => Object.assign(new Error("UNAUTHENTICATED"), { data: { safe: { domainCode: "UNAUTHENTICATED" } } });
 const full: MeResult = {

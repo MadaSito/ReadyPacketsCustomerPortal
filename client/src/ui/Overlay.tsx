@@ -77,7 +77,7 @@ export function Dialog({ open, onOpenChange, trigger, title, description, childr
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       {trigger ? <RDialog.Trigger asChild>{trigger}</RDialog.Trigger> : null}
       <RDialog.Portal>
-        <RDialog.Overlay className={overlayClass} />
+        <RDialog.Overlay className={cn(overlayClass, "rp-no-print")} />
         <RDialog.Content
           onCloseAutoFocus={trigger ? undefined : onCloseAutoFocus}
           onEscapeKeyDown={(e) => !dismissible && e.preventDefault()}
@@ -109,7 +109,7 @@ export function Dialog({ open, onOpenChange, trigger, title, description, childr
             ) : null}
           </div>
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">{children}</div> : null}
-          {footer ? <div className="flex flex-col-reverse gap-2 border-t border-line px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex-row sm:justify-end">{footer}</div> : null}
+          {footer ? <div className="rp-no-print flex flex-col-reverse gap-2 border-t border-line px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex-row sm:justify-end">{footer}</div> : null}
         </RDialog.Content>
       </RDialog.Portal>
     </RDialog.Root>
@@ -161,7 +161,7 @@ export function ConfirmDialog({ open, onOpenChange, title, description, children
   return (
     <RDialog.Root open={open} onOpenChange={(next) => !busy && (setTyped(""), onOpenChange(next))}>
       <RDialog.Portal>
-        <RDialog.Overlay className={overlayClass} />
+        <RDialog.Overlay className={cn(overlayClass, "rp-no-print")} />
         <RDialog.Content
           role="alertdialog"
           onCloseAutoFocus={onCloseAutoFocus}
@@ -232,7 +232,7 @@ export function Drawer({ open, onOpenChange, trigger, title, description, side =
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       {trigger ? <RDialog.Trigger asChild>{trigger}</RDialog.Trigger> : null}
       <RDialog.Portal>
-        <RDialog.Overlay className={overlayClass} />
+        <RDialog.Overlay className={cn(overlayClass, "rp-no-print")} />
         <RDialog.Content
           onCloseAutoFocus={trigger ? undefined : onCloseAutoFocus}
           className={cn(
