@@ -42,7 +42,11 @@ describe("bulk policy helpers", () => {
       expect(hasForbiddenLabelChars(`Terms${ch}x`)).toBe(true);
       expect(analyzeBulkFile(0, file("t.md", body(`Terms${ch}evil`))).issues).toContain("TITLE_INVALID_CHARACTERS");
     }
+    for (const ch of ["\u2028", "\u2029", "\u180E", "\u2061", "\u2064", "\uFFF9", "\uFFFB", "\u{E0041}", "\u200B", "\u00AD"]) {
+      expect(hasForbiddenLabelChars(`Terms${ch}x`)).toBe(true);
+    }
     expect(hasForbiddenLabelChars("Plain Terms")).toBe(false);
+    expect(hasForbiddenLabelChars("Café Übersicht – Terms")).toBe(false);
   });
 
   it("strips a leading BOM, normalises the body and hashes the normalised text", () => {

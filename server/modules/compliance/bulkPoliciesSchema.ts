@@ -18,11 +18,11 @@ const TITLE_MIN = 2;
 const TITLE_MAX = 160;
 
 /**
- * C0 and C1 controls, plus bidi and invisible format characters (Trojan Source style spoofing):
- * U+061C, U+200E/F, U+202A-202E, U+2066-2069 and U+FEFF. Also covers U+200B-200D and U+2060.
+ * C0 and C1 controls (\p{Cc}), every format character (\p{Cf}: bidi marks and embeddings such as U+061C,
+ * U+200E/F, U+202A-202E, U+2066-2069, plus zero-width and invisible characters U+200B-200D, U+2060-2064,
+ * U+180E, U+FEFF, U+FFF9-FFFB and the tag characters), and the line/paragraph separators U+2028/U+2029.
  */
-// eslint-disable-next-line no-control-regex
-const FORBIDDEN_LABEL_CHARS = /[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/u;
+const FORBIDDEN_LABEL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 export function hasForbiddenLabelChars(value: string): boolean {
   return FORBIDDEN_LABEL_CHARS.test(value);

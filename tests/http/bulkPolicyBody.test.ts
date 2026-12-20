@@ -20,13 +20,21 @@ vi.mock("../../server/modules/integrations/http.js", () => ({ registerSignedInte
 const HOST = "my.readypackets.test";
 const ORIGIN = `https://${HOST}`;
 const TOKEN = "synthetic-session-bulk";
-const principal = fakePrincipal({ sessionId: "synthetic-session-id-bulk" });
+const principal = fakePrincipal({ sessionId: "synthetic-session-id-bulk", role: "admin" });
 const csrf = deriveSessionCsrfToken(principal.sessionId, principal.csrfSecret);
+const TOKEN_CUSTOMER = "synthetic-session-customer";
+const customer = fakePrincipal({ sessionId: "synthetic-session-id-customer", role: "customer" });
+const csrfCustomer = deriveSessionCsrfToken(customer.sessionId, customer.csrfSecret);
+const TOKEN_PENDING = "synthetic-session-pending";
+const pending = fakePrincipal({ sessionId: "synthetic-session-id-pending", role: "admin", state: "remediation", pendingSteps: ["mfa_challenge"] });
+const csrfPending = deriveSessionCsrfToken(pending.sessionId, pending.csrfSecret);
 const BASE = "/api/trpc/compliance.policies.admin";
 
 function harness() {
   const h = createTestDeps();
-  h.services.sessionResolver = { resolve: vi.fn(async ({ token }: { token: string | undefined }) => (token === TOKEN ? principal : null)) };
+  h.services.sessionResolver = { resolve: vi.fn(async ({ token }: { token: string | undefined }) => (
+    token === TOKEN ? principal : token === TOKEN_CUSTOMER ? customer : token === TOKEN_PENDING ? pending : null
+  )) };
   h.services.platform = { readiness: vi.fn(async () => ({ ready: true, state: "ok" })) } as unknown as typeof h.services.platform;
   h.services.logger = { ...silentLogger };
   const effect = vi.fn();
@@ -40,6 +48,7 @@ function harness() {
       publicTerms: publicProcedure.input(z.object({ text: z.string() }).optional()).mutation(() => { effect(); return null; }),
       admin: router({ bulkPreview: sized, bulkCreate: sized, createDocument: sized }),
     }) }),
+    orders: router({ admin: router({ workflows: router({ transfer: router({ preview: sized, applyImport: sized }) }) }) }),
   });
   return { h, effect, http: request(createApp(h.services, { trpcRouter, moduleRouter: Router() })) };
 }
@@ -89,6 +98,20 @@ describe("R24 bulk policy request bodies", () => {
       .set("Cookie", cookies(h.config, TOKEN, csrf)).set(HEADER_CSRF, csrf)
       .send({ json: { text: "x".repeat(4 * 1024 * 1024 + 256 * 1024) } }).expect(413);
     expect(oversized.body.error.json.data.safe.reasonCode).toBe("BODY_TOO_LARGE");
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it("refuses a customer session and an MFA-pending session BEFORE buffering, on policy and workflow paths", async () => {
+    const { h, http, effect } = harness();
+    for (const path of [`${BASE}.bulkPreview`, `${BASE}.bulkCreate`, "/api/trpc/orders.admin.workflows.transfer.preview", "/api/trpc/orders.admin.workflows.transfer.applyImport"]) {
+      for (const [token, token_csrf] of [[TOKEN_CUSTOMER, csrfCustomer], [TOKEN_PENDING, csrfPending]] as const) {
+        const res = await http.post(path).set("Host", HOST).set("Origin", ORIGIN)
+          .set("Cookie", cookies(h.config, token, token_csrf)).set(HEADER_CSRF, token_csrf)
+          // Malformed on purpose: a refusal before buffering never reaches the JSON parser.
+          .type("application/json").send(`{"json":"${"x".repeat(300 * 1024)}`).expect(403);
+        expect(res.body.error.json.data.safe.reasonCode).toBe("CAPABILITY_NOT_GRANTED");
+      }
+    }
     expect(effect).not.toHaveBeenCalled();
   });
 });

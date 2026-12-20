@@ -20,7 +20,8 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { HEADER_CSRF } from "../../shared/sessionTransportHeaders.js";
 import { MAX_REQUEST_TARGET_LENGTH, TRPC_MAX_BATCH_SIZE } from "../../shared/apiLimits.js";
 import type { Services } from "../container.js";
-import { DomainError, notFound, validation } from "../core/errors.js";
+import { roleHasCapability, type Capability } from "../../shared/capabilities.js";
+import { DomainError, forbidden, notFound, validation } from "../core/errors.js";
 import { getRequestContext, newRequestContext, runWithRequestContext, setRequestActor, traceFromHeader } from "../core/requestContext.js";
 import type { AuditEventInput, RateLimitCategory } from "../core/types.js";
 import { createSamlAcsHandler } from "../modules/identity/http.js";
@@ -65,13 +66,15 @@ export interface AppOptions {
 const JSON_LIMIT_BYTES = 256 * 1024;
 // A 2 MiB workflow JSON document may nearly double when encoded as a JSON string; allow an apply envelope.
 const WORKFLOW_IMPORT_JSON_LIMIT_BYTES = 4 * 1024 * 1024 + JSON_LIMIT_BYTES;
-const WORKFLOW_IMPORT_PROCEDURES = new Set([
-  "orders.admin.workflows.transfer.preview",
-  "orders.admin.workflows.transfer.applyImport",
+// Procedure -> the role capability it needs. The expanded body is buffered only for a full session whose
+// role holds that capability (the procedure still re-checks it, step-up included).
+const WORKFLOW_IMPORT_PROCEDURES = new Map<string, Capability>([
+  ["orders.admin.workflows.transfer.preview", "workflows.import"],
+  ["orders.admin.workflows.transfer.applyImport", "workflows.import"],
   // Increment 21 (R24): bulk policy text (3 MB of text max, schema-enforced) uses the same expanded,
   // session + CSRF gated, single-call path and cap. No new limit is introduced.
-  "compliance.policies.admin.bulkPreview",
-  "compliance.policies.admin.bulkCreate",
+  ["compliance.policies.admin.bulkPreview", "policies.manage"],
+  ["compliance.policies.admin.bulkCreate", "policies.manage"],
 ]);
 const MAX_BATCH_SIZE = TRPC_MAX_BATCH_SIZE;
 const MAX_REQUEST_TARGET = MAX_REQUEST_TARGET_LENGTH;
@@ -157,7 +160,7 @@ export function createApp(services: Services, options: AppOptions = {}): Express
   const admission = createEdgeAdmission(anonymousKey);
   const limitedRequests = new WeakMap<Request, RateLimitBucket>();
   const archiveFormDenials = new WeakMap<Request, string>();
-  const expandedWorkflowBodies = new WeakSet<Request>();
+  const expandedWorkflowBodies = new WeakMap<Request, Capability>();
   const admissionBucket = (req: Request) => options.staticDir ? edgeAdmissionBucket(req.method, req.path) : "edge_requests";
   const currentAddress = () => rateLimitAddress(getRequestContext()?.ipAddress);
   async function applyRateLimit(req: Request, category: RateLimitCategory, key: string, cost = 1): Promise<void> {
@@ -364,7 +367,7 @@ export function createApp(services: Services, options: AppOptions = {}): Express
       if (calls.length > MAX_BATCH_SIZE) throw validation("BATCH_TOO_LARGE", "This batch includes too many operations.");
       await applyRateLimit(req, tRpcBudget(router, calls), `edge:${subject}`, calls.length);
       if (workflowImport && req.method === "POST" && req.path === `${TRPC_PATH}/${calls[0]}`) {
-        expandedWorkflowBodies.add(req);
+        expandedWorkflowBodies.set(req, WORKFLOW_IMPORT_PROCEDURES.get(calls[0]!)!);
       }
     } else if (API_PATH.test(req.path)) {
       const category = pathIn("/api/files", req.path) || pathIn("/api/knowledge/attachments", req.path.toLowerCase()) ||
@@ -435,9 +438,15 @@ export function createApp(services: Services, options: AppOptions = {}): Express
   // The normal tRPC capability, step-up, and package validation rules remain authoritative.
   const workflowImportJson = express.json({ limit: WORKFLOW_IMPORT_JSON_LIMIT_BYTES, inflate: false, strict: true });
   app.use((req, res, next) => {
-    if (!expandedWorkflowBodies.has(req)) return next();
-    if (!getHttpState(req).session) {
+    const capability = expandedWorkflowBodies.get(req);
+    if (!capability) return next();
+    const session = getHttpState(req).session;
+    if (!session) {
       throw new DomainError("UNAUTHENTICATED", "NO_SESSION", "Please sign in to continue.");
+    }
+    // Refuse before buffering: only a full session whose role holds the procedure's capability.
+    if (session.state !== "full" || session.pendingSteps.length > 0 || !roleHasCapability(session.role, capability)) {
+      throw forbidden("CAPABILITY_NOT_GRANTED");
     }
     if (!req.is("application/json")) {
       throw validation("UNSUPPORTED_WORKFLOW_IMPORT_CONTENT", "Workflow imports require a JSON request.");

@@ -42,6 +42,10 @@ const a = fakePrincipal({ sessionId: "synthetic-session-id-a" });
 const b = fakePrincipal({ sessionId: "synthetic-session-id-b", csrfSecret: a.csrfSecret });
 const csrfA = deriveSessionCsrfToken(a.sessionId, a.csrfSecret);
 const csrfB = deriveSessionCsrfToken(b.sessionId, b.csrfSecret);
+// Expanded workflow-import bodies are buffered only for a full session whose role holds workflows.import.
+const TOKEN_ADMIN = "synthetic-session-admin";
+const adminA = fakePrincipal({ sessionId: "synthetic-session-id-admin", role: "admin" });
+const csrfAdmin = deriveSessionCsrfToken(adminA.sessionId, adminA.csrfSecret);
 const STATIC = fileURLToPath(new URL("./fixtures", import.meta.url));
 const TRACE_ID = "0123456789abcdef0123456789abcdef";
 const TRACE = `00-${TRACE_ID}-0123456789abcdef-01`;
@@ -49,7 +53,7 @@ const TRACE = `00-${TRACE_ID}-0123456789abcdef-01`;
 function harness(options: AppOptions = {}, config: Partial<AppConfig> = {}) {
   const h = createTestDeps({ config });
   const sessionResolver = vi.fn(async ({ token }: { token: string | undefined }) => (
-    token === TOKEN_A ? a : token === TOKEN_B ? b : null
+    token === TOKEN_A ? a : token === TOKEN_B ? b : token === TOKEN_ADMIN ? adminA : null
   ));
   h.services.sessionResolver = { resolve: sessionResolver };
   h.services.platform = {
@@ -431,24 +435,24 @@ describe("HTTP edge: cookie CSRF, sessions and tRPC", () => {
   it("expands JSON limits only for the two exact non-batched workflow import POST paths", async () => {
     const h = harness();
     const base = "/api/trpc/orders.admin.workflows.transfer";
-    const cookie = requestCookies(h.config, TOKEN_A, csrfA);
+    const cookie = requestCookies(h.config, TOKEN_ADMIN, csrfAdmin);
     const packageText = `{${"\t".repeat(2 * 1024 * 1024 - 2)}}`;
     const envelope = { json: { packageText } };
     expect(Buffer.byteLength(JSON.stringify(envelope))).toBeGreaterThan(4 * 1024 * 1024);
     for (const path of [`${base}.preview`, `${base}.applyImport`]) {
       const result = await h.http.post(path).set("Host", HOST).set("Origin", ORIGIN)
-        .set("Cookie", cookie).set(HEADER_CSRF, csrfA).send(envelope).expect(200);
+        .set("Cookie", cookie).set(HEADER_CSRF, csrfAdmin).send(envelope).expect(200);
       expect(result.body.result.data.json.bytes).toBe(2 * 1024 * 1024);
     }
     const smaller = { json: { packageText: "x".repeat(256 * 1024) } };
     for (const path of ["/api/trpc/update", "/api/mutate", `${base}.%70review`]) {
       await h.http.post(path).set("Host", HOST).set("Origin", ORIGIN)
-        .set("Cookie", cookie).set(HEADER_CSRF, csrfA).send(smaller).expect(413);
+        .set("Cookie", cookie).set(HEADER_CSRF, csrfAdmin).send(smaller).expect(413);
     }
     await h.http.put(`${base}.applyImport`).set("Host", HOST).set("Origin", ORIGIN)
-      .set("Cookie", cookie).set(HEADER_CSRF, csrfA).send(smaller).expect(413);
+      .set("Cookie", cookie).set(HEADER_CSRF, csrfAdmin).send(smaller).expect(413);
     const oversized = await h.http.post(`${base}.applyImport`).set("Host", HOST).set("Origin", ORIGIN)
-      .set("Cookie", cookie).set(HEADER_CSRF, csrfA)
+      .set("Cookie", cookie).set(HEADER_CSRF, csrfAdmin)
       .send({ json: { packageText: "x".repeat(4 * 1024 * 1024 + 256 * 1024) } }).expect(413);
     expect(oversized.body.error.json.data.safe.reasonCode).toBe("BODY_TOO_LARGE");
     expect(h.effect).toHaveBeenCalledTimes(2);
@@ -458,16 +462,16 @@ describe("HTTP edge: cookie CSRF, sessions and tRPC", () => {
     const h = harness();
     const path = "/api/trpc/orders.admin.workflows.transfer.preview";
     const malformed = () => `{"json":"${"x".repeat(256 * 1024)}`;
-    const cookie = requestCookies(h.config, TOKEN_A, csrfA);
+    const cookie = requestCookies(h.config, TOKEN_ADMIN, csrfAdmin);
     for (const [target, count] of [[`${path}?batch=1`, 1], [`${path}%2Cupdate?batch=1`, 2], [`${path}?%62atch=1&batch=0`, 0]] as const) {
       const result = await h.http.post(target).set("Host", HOST).set("Origin", ORIGIN)
-        .set("Cookie", cookie).set(HEADER_CSRF, csrfA).type("application/json").send(malformed()).expect(400);
+        .set("Cookie", cookie).set(HEADER_CSRF, csrfAdmin).type("application/json").send(malformed()).expect(400);
       if (count > 0) expect(result.body).toHaveLength(count);
       const item = count > 0 ? result.body[0] : result.body;
       expect(item.error.json.data.safe.reasonCode).toBe("WORKFLOW_IMPORT_BATCH_NOT_ALLOWED");
     }
     await h.http.post(path).set("Host", HOST).set("Origin", "https://outside.example.test")
-      .set("Cookie", cookie).set(HEADER_CSRF, csrfA).type("application/json").send(malformed()).expect(403);
+      .set("Cookie", cookie).set(HEADER_CSRF, csrfAdmin).type("application/json").send(malformed()).expect(403);
     expect(h.sessionResolver).not.toHaveBeenCalled();
     const invalidCsrf = await h.http.post(path).set("Host", HOST).set("Origin", ORIGIN)
       .set("Cookie", cookie).set(HEADER_CSRF, csrfB).type("application/json").send(malformed()).expect(403);
@@ -479,7 +483,7 @@ describe("HTTP edge: cookie CSRF, sessions and tRPC", () => {
       .type("application/json").send(malformed()).expect(401);
     expect(anonymous.body.error.json.data.safe.reasonCode).toBe("NO_SESSION");
     const invalidJson = await h.http.post(path).set("Host", HOST).set("Origin", ORIGIN)
-      .set("Cookie", cookie).set(HEADER_CSRF, csrfA).type("application/json").send(malformed()).expect(400);
+      .set("Cookie", cookie).set(HEADER_CSRF, csrfAdmin).type("application/json").send(malformed()).expect(400);
     expect(invalidJson.body.error.json.data.safe.reasonCode).toBe("INVALID_JSON");
     expect(h.effect).not.toHaveBeenCalled();
   });
