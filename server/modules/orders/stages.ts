@@ -124,7 +124,7 @@ export interface StageWorkspace {
    * The client shows "Complete these items before continuing" from this field, never from workflow settings.
    * Set by `orders.stages.workspace` (optional in the type for older clients and fixtures; absent = 0).
    */
-  customerAcknowledgementsPending?: number;
+  customerAcknowledgementsPending: number;
 }
 
 export interface StageWorkspaceNext {
@@ -478,6 +478,7 @@ export function createStagesService(deps: StagesDeps) {
       orderLocked: orderLockedNow,
       next,
       stages,
+      customerAcknowledgementsPending: 0,
     };
   }
 

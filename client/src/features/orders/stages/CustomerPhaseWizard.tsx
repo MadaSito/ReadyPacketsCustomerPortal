@@ -15,6 +15,7 @@ import { Link } from "wouter";
 import { Skeleton, buttonClasses } from "@/ui";
 import { PhaseArchiveAction } from "../../files/archives/ArchiveAction";
 import { PhaseOverviewFiles, PhaseReviewFiles, PhaseTeamFiles, PhaseUploadPanel, PhaseUploadedFiles } from "../../files/PhaseFiles";
+import { StatusActionRequirements } from "../WorkflowRulesPanel";
 import { DerivedOrderWizard } from "./DerivedOrderWizard";
 import { OrderYourFiles, isCustomerUpload } from "./OrderUploads";
 import { PhaseWizard, type UnansweredQuestion } from "./PhaseWizard";
@@ -310,6 +311,20 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
     />
   ) : undefined;
 
+  const hasPendingCustomerAcks = (workspace.customerAcknowledgementsPending ?? 0) > 0;
+  const phaseWaitingAction = (kind: WaitingKind): ReactNode => {
+    const base = waitingAction?.(kind);
+    if (kind === "status_action" || !hasPendingCustomerAcks) return base;
+    return base ? (
+      <div className="flex flex-col gap-3">
+        <StatusActionRequirements orderId={orderId} />
+        {base}
+      </div>
+    ) : (
+      <StatusActionRequirements orderId={orderId} />
+    );
+  };
+
   return (
     <>
     <PhaseWizard
@@ -346,7 +361,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       questionCount={questionCount}
       uploadCounts={uploadCounts}
       factsReady={factsReady}
-      waitingAction={waitingAction}
+      waitingAction={phaseWaitingAction}
       completion={completion}
       announcement={announcement}
       paymentAction={paymentAction}

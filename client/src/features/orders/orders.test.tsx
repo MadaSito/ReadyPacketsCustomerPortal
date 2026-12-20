@@ -1930,4 +1930,190 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     expect(acceptButtons[0]).toHaveAccessibleDescription("This completes your order.");
     expect(screen.queryByText("Complete these items before continuing")).not.toBeInTheDocument();
   });
+
+  it("QA Case 8: shows Read and accept under a locked team phase when customerAcknowledgementsPending > 0 without TransitionControl, and returns to plain team waiting after accept", async () => {
+    session.role = "customer";
+    let accepted = false;
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "in_review",
+      statusLabel: "In review",
+      transitions: [
+        { to: "approved", label: "Approved", actionLabel: "Approve draft", tone: "success", color: null, requiresNote: false, destructive: false, forward: true, forwardWording: "continue" },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 3,
+      derived: false,
+      currentStageKey: "phase_1",
+      customerAcknowledgementsPending: accepted ? 0 : 1,
+      progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1" },
+      next: null,
+      stages: [
+        {
+          key: "phase_1",
+          customerLabel: "Phase 1",
+          index: 0,
+          state: "in_review",
+          completed: false,
+          locked: true,
+          viewable: true,
+          progression: "submit_lock",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "team",
+          submittedAt: now,
+          reopenedAt: null,
+          review: null,
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "in_review", label: "In review", phaseKey: "phase_1" },
+      uploads: [],
+      acknowledgements: [
+        {
+          key: "review_ack",
+          title: "Review acknowledgement",
+          body: "Synthetic review acknowledgement text.",
+          textSha256: "a".repeat(64),
+          acceptedBy: "customer",
+          requireTypedName: false,
+          met: accepted,
+          acceptedAt: accepted ? now : null,
+          canAccept: !accepted,
+          waived: false,
+          source: "workflow",
+          orderNote: null,
+          canEditNote: false,
+        },
+      ],
+      documents: [],
+      unmet: accepted ? 0 : 1,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+    handlers.set("orders.requirements.acknowledge", () => {
+      accepted = true;
+      return { ok: true };
+    });
+
+    const { container } = renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const notice = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("[data-wizard-waiting='team']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(await within(notice).findByText("Complete these items before continuing")).toBeInTheDocument();
+    const acceptBtn = within(notice).getByRole("button", { name: "Read and accept: Review acknowledgement" });
+    expect(acceptBtn).toBeInTheDocument();
+    // Locked team phase must never expose TransitionControl choice buttons.
+    expect(within(notice).queryByRole("button", { name: "Approve draft" })).not.toBeInTheDocument();
+
+    // Accept the acknowledgement; workspace + forOrder refresh back to plain team-waiting screen.
+    await userEvent.click(acceptBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Review acknowledgement" });
+    await userEvent.click(within(dialog).getByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: /Accept/i }));
+
+    await waitFor(() => {
+      expect(within(notice).queryByText("Complete these items before continuing")).not.toBeInTheDocument();
+    });
+    expect(within(notice).queryByRole("button", { name: /Read and accept/i })).not.toBeInTheDocument();
+  });
+
+  it("QA Case 8: omits the acknowledgement block under a locked team phase when customerAcknowledgementsPending is 0 or absent", async () => {
+    session.role = "customer";
+    for (const pendingCount of [0, undefined] as const) {
+      handlers.set("orders.get", () => ({
+        ...detail,
+        statusKey: "in_review",
+        statusLabel: "In review",
+        transitions: [],
+      }));
+      handlers.set("orders.stages.workspace", () => ({
+        workflowFormat: 3,
+        derived: false,
+        currentStageKey: "phase_1",
+        ...(pendingCount !== undefined ? { customerAcknowledgementsPending: pendingCount } : {}),
+        progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1" },
+        next: null,
+        stages: [
+          {
+            key: "phase_1",
+            customerLabel: "Phase 1",
+            index: 0,
+            state: "in_review",
+            completed: false,
+            locked: true,
+            viewable: true,
+            progression: "submit_lock",
+            acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+            contentMarkdown: null,
+            decisionMessage: null,
+            governance: null,
+            canNext: false,
+            canSubmit: false,
+            waitingOn: "team",
+            submittedAt: now,
+            reopenedAt: null,
+            review: null,
+            canReview: false,
+            canReopen: false,
+            actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+          },
+        ],
+      }));
+      handlers.set("orders.requirements.forOrder", () => ({
+        phases: [],
+        status: { key: "in_review", label: "In review", phaseKey: "phase_1" },
+        uploads: [],
+        acknowledgements: [
+          { key: "review_ack", title: "Review acknowledgement", body: "Synthetic.", textSha256: "a".repeat(64), acceptedBy: "customer", requireTypedName: false, met: false, acceptedAt: null, canAccept: true, waived: false, source: "workflow", orderNote: null, canEditNote: false },
+        ],
+        documents: [],
+        unmet: 1,
+        readOnly: false,
+        readOnlyReason: null,
+        canUnlock: false,
+        canWaive: false,
+        acceptancePending: false,
+        agreementPending: null,
+      }));
+
+      const { container, unmount } = renderUi(
+        <Route path="/orders/:orderId">
+          <OrderDetailPage />
+        </Route>,
+        { path: `/orders/${ORDER_ID}` },
+      );
+
+      const notice = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>("[data-wizard-waiting='team']");
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(within(notice).queryByText("Complete these items before continuing")).not.toBeInTheDocument();
+      expect(within(notice).queryByRole("button", { name: /Read and accept/i })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
 });

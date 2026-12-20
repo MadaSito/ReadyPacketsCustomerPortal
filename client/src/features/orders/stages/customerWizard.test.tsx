@@ -95,7 +95,7 @@ const ws = (patch: Partial<WizardWorkspace> = {}): WizardWorkspace => {
   return {
     orderId: ORDER, version: 12, workflowFormat: 3, derived: false,
     progress: { percent: 0, canceled: false, currentIndex: 0, total: stages.length, currentLabel: current?.customerLabel ?? null },
-    currentStageKey, orderLocked: false, next: defaultNext, stages,
+    currentStageKey, orderLocked: false, next: defaultNext, stages, customerAcknowledgementsPending: 0,
     ...patch,
   };
 };

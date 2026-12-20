@@ -54,7 +54,7 @@ function workspace(patch: Partial<WizardWorkspace> = {}, stages?: WizardStage[])
   return {
     orderId: "01JTESTORDER00000000000001", version: 7, workflowFormat: 3, derived: false,
     progress: { percent: 40, canceled: false, currentIndex: 1, total: 3, currentLabel: "Synthesis" },
-    currentStageKey, orderLocked: false, next: defaultNext, stages: list, ...patch,
+    currentStageKey, orderLocked: false, next: defaultNext, stages: list, customerAcknowledgementsPending: 0, ...patch,
   };
 }
 
