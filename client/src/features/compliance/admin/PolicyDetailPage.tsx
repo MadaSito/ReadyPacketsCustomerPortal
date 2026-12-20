@@ -394,7 +394,14 @@ function SettingsDialog({
   const guarded = useGuardedAction();
   const update = useMutation(trpc.compliance.policies.admin.updateDocument.mutationOptions());
   const isCustomAcceptance = doc.kind === "custom_acceptance";
-  const [values, setValues] = useState({ title: doc.title, audience: doc.audience, requiresAcceptance: doc.requiresAcceptance, requiresTypedSignature: doc.requiresTypedSignature, active: doc.active });
+  const [values, setValues] = useState({
+    title: doc.title,
+    audience: doc.audience,
+    requiresAcceptance: doc.requiresAcceptance,
+    requiresTypedSignature: doc.requiresTypedSignature,
+    stampAcceptedCopy: doc.stampAcceptedCopy ?? false,
+    active: doc.active,
+  });
   const [error, setError] = useState<string | null>(null);
   const makesUnavailableToCustomers = !values.active || values.audience === "staff";
   const submit = async (event?: FormEvent) => {
@@ -415,6 +422,7 @@ function SettingsDialog({
           audience: effectiveAudience,
           requiresAcceptance: effectiveRequiresAcceptance,
           requiresTypedSignature: effectiveRequiresTypedSignature,
+          stampAcceptedCopy: values.stampAcceptedCopy,
           active: values.active,
         }),
       { reason: REASON, success: "Policy settings saved" },
@@ -456,6 +464,17 @@ function SettingsDialog({
             {values.requiresAcceptance ? <Checkbox label="Require a typed signature" checked={values.requiresTypedSignature} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresTypedSignature: checked }))} /> : null}
           </>
         )}
+        {doc.stampedByAgreementGate ? (
+          <Callout tone="info">
+            Stamped accepted copies are currently on because this policy is selected as the active order agreement (MNDA).
+          </Callout>
+        ) : null}
+        <Checkbox
+          label="Save a stamped accepted copy for each customer"
+          description="Stamped copies are saved for acceptances on the account and in the welcome wizard, not for per-order acknowledgements."
+          checked={values.stampAcceptedCopy}
+          onCheckedChange={(checked) => setValues((c) => ({ ...c, stampAcceptedCopy: checked }))}
+        />
         <Checkbox label="Active" description="Retired policies are no longer shown or required." checked={values.active} onCheckedChange={(checked) => setValues((c) => ({ ...c, active: checked }))} />
       </form>
     </Dialog>

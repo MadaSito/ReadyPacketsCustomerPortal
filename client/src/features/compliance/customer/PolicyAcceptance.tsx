@@ -5,6 +5,7 @@ import type { RequiredPolicySummary } from "@server/modules/compliance/policiesS
 import { ME_QUERY_KEY, type MeResult } from "@/lib/authApi";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Button, Callout, Card, Checkbox, DateTime, Dialog, ErrorState, Field, Input, PageHeader, Skeleton } from "@/ui";
+import { PreAcceptanceStampPlaceholder } from "../AcceptedCopyView";
 import { SafePolicyText } from "../shared";
 
 function PolicyAcceptanceForm({
@@ -112,6 +113,7 @@ function PolicyAcceptanceForm({
           onScroll={checkEnd} className="max-h-72 overflow-auto rounded-[var(--radius-control)] border border-line bg-surface-sunken p-4">
           <div ref={documentBody}>
             <SafePolicyText bodyText={policy.bodyText} format={policy.contentFormat} />
+            <PreAcceptanceStampPlaceholder />
             <p ref={end} tabIndex={-1} className="mt-4 text-sm font-medium text-muted">End of policy</p>
           </div>
         </div>

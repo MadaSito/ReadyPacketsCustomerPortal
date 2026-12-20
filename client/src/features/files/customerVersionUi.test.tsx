@@ -88,6 +88,7 @@ describe("FileUploadPanel R22 staff customer-version choice on replace", () => {
       />,
     );
 
+    expect(screen.getByText("Which version should the customer see?")).toBeTruthy();
     const keepOriginal = screen.getByRole("radio", { name: /Keep original for customer/i });
     fireEvent.click(keepOriginal);
 

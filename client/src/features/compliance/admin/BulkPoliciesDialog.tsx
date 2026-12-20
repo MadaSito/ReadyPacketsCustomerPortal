@@ -7,7 +7,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Upload } from "lucide-react";
 import { useRef, useState } from "react";
-import { importDocumentFile } from "@/lib/docconvert";
+import { importDocumentFile, MAX_DOCCONVERT_BYTES } from "@/lib/docconvert";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Badge, Button, Callout, DataTable, Dialog, Select, StepUpCancelledError, useStepUp, useToast } from "@/ui";
 
@@ -112,9 +112,16 @@ export function BulkPoliciesDialog({ onClose }: { onClose: () => void }) {
     }
 
     for (const file of rawFiles) {
-      if (file.size > MAX_BULK_FILE_BODY_BYTES) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".txt") || lower.endsWith(".md")) {
+        if (file.size > MAX_BULK_FILE_BODY_BYTES) {
+          setPrepared([]);
+          setError(`"${file.name}" exceeds the ${MAX_BULK_FILE_BODY_BYTES.toLocaleString()}-byte per-file limit.`);
+          return;
+        }
+      } else if (file.size > MAX_DOCCONVERT_BYTES) {
         setPrepared([]);
-        setError(`"${file.name}" exceeds the ${MAX_BULK_FILE_BODY_BYTES.toLocaleString()}-byte per-file limit.`);
+        setError(`"${file.name}" exceeds the 10 MB file size limit.`);
         return;
       }
     }

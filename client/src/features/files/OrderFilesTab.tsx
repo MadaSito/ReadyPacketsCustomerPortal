@@ -374,7 +374,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                         })();
                       }}
                     >
-                      Show this version
+                      Show this version to the customer
                       <span className="sr-only">: {file.displayName} v{file.version}</span>
                     </Button>
                   ) : null}

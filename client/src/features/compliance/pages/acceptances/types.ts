@@ -9,6 +9,7 @@ import type {
   UseQueryOptions,
 } from "@tanstack/react-query";
 import { useTRPC } from "@/lib/trpc";
+import type { StampedAcceptedCopyData } from "../../AcceptedCopyView";
 import type { PolicyContentFormat } from "../../shared";
 
 export type PolicyAudience = "all" | "customer" | "staff";
@@ -256,10 +257,37 @@ interface MutationProc<TInput, TOutput> {
   ) => UseMutationOptions<TOutput, unknown, TInput>;
 }
 
+export interface AcceptedCopyHistoryEntry {
+  copyPublicId: string;
+  sequence: number;
+  method: string;
+  createdAt: Date | string;
+  erased?: boolean;
+}
+
+export interface StaffAcceptedCopyReadView {
+  acceptancePublicId: string;
+  state: "available" | "erased" | "none";
+  copyPublicId: string | null;
+  sequence?: number | null;
+  method?: string | null;
+  superseded?: boolean;
+  sourceContentHash: string | null;
+  createdAt: Date | string | null;
+  erasedAt: Date | string | null;
+  copy: StampedAcceptedCopyData | null;
+  fingerprint: string | null;
+  history?: AcceptedCopyHistoryEntry[];
+}
+
 export interface AcceptanceLogProcedures {
   filterOptions: VoidQueryProc<AcceptanceFilterOptionsView>;
   list: InfiniteQueryProc<AcceptanceLogListInput, AcceptanceLogListOutput>;
   detail: QueryProc<{ publicId: string }, AcceptanceLogDetailView>;
+  acceptedCopy?: QueryProc<
+    { acceptancePublicId: string; copyPublicId?: string },
+    StaffAcceptedCopyReadView
+  >;
   coverage: QueryProc<{ documentPublicId?: string; outstandingLimit?: number }, PolicyCoverageView>;
   updates: QueryProc<{ documentPublicId?: string }, { items: PolicyUpdateHistoryItem[] }>;
   forCustomer: InfiniteQueryProc<

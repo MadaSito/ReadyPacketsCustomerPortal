@@ -136,7 +136,7 @@ function CreatePolicyDialog({ onClose }: { onClose: () => void }) {
   const [, navigate] = useLocation();
   const guarded = useGuardedAction();
   const create = useMutation(trpc.compliance.policies.admin.createDocument.mutationOptions());
-  const [values, setValues] = useState({ slug: "", title: "", audience: "customer" as PolicyAudience, requiresAcceptance: true, requiresTypedSignature: false, versionLabel: "1.0", contentFormat: "safe_markdown" as PolicyFormat, bodyText: "", changeSummary: "" });
+  const [values, setValues] = useState({ slug: "", title: "", audience: "customer" as PolicyAudience, requiresAcceptance: true, requiresTypedSignature: false, stampAcceptedCopy: false, versionLabel: "1.0", contentFormat: "safe_markdown" as PolicyFormat, bodyText: "", changeSummary: "" });
   const [error, setError] = useState<string | null>(null);
   const set = (key: keyof typeof values) => (event: { target: { value: string } }) => setValues((current) => ({ ...current, [key]: event.target.value }));
   const submit = async (event?: FormEvent) => {
@@ -154,6 +154,7 @@ function CreatePolicyDialog({ onClose }: { onClose: () => void }) {
           audience: values.audience,
           requiresAcceptance: values.requiresAcceptance,
           requiresTypedSignature: values.requiresAcceptance && values.requiresTypedSignature,
+          stampAcceptedCopy: values.stampAcceptedCopy,
           versionLabel: values.versionLabel.trim(),
           contentFormat: values.contentFormat,
           bodyText: values.bodyText,
@@ -195,6 +196,12 @@ function CreatePolicyDialog({ onClose }: { onClose: () => void }) {
         {values.requiresAcceptance ? (
           <Checkbox label="Require a typed signature" checked={values.requiresTypedSignature} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresTypedSignature: checked }))} />
         ) : null}
+        <Checkbox
+          label="Save a stamped accepted copy for each customer"
+          description="Stamped copies are saved for acceptances on the account and in the welcome wizard, not for per-order acknowledgements."
+          checked={values.stampAcceptedCopy}
+          onCheckedChange={(checked) => setValues((c) => ({ ...c, stampAcceptedCopy: checked }))}
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Version label" required>
             <Input value={values.versionLabel} onChange={set("versionLabel")} maxLength={32} />
@@ -350,6 +357,11 @@ function OrderAgreementForm({
         disabled={!policyPublicId || saving}
         onCheckedChange={setEnabled}
       />
+      {Boolean(policyPublicId) && enabled ? (
+        <Callout tone="info">
+          Stamped accepted copies are automatically saved for customers who accept this agreement while the order agreement requirement is turned on.
+        </Callout>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <Checkbox
           label="Apply when placing an order"

@@ -595,7 +595,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
       </div> : null}
       {replace && staff && !slot && replace.canChangeCustomerVersion ? (
         <fieldset className="grid gap-2 rounded-[var(--radius-control)] border border-line bg-surface-muted p-3">
-          <legend className="px-1 text-sm font-medium text-ink">What the customer sees</legend>
+          <legend className="px-1 text-sm font-medium text-ink">Which version should the customer see?</legend>
           <div className="flex items-start gap-2 text-sm text-body">
             <input
               id="replace-customer-version-updated"

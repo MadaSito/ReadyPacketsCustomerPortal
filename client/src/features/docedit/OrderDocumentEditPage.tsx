@@ -668,7 +668,7 @@ export function OrderDocumentEditView({ area }: OrderDocumentEditPageProps) {
             >
               {canPickCustomerVersion && canEditNow ? (
                 <fieldset className="mb-4 grid gap-2 rounded-[var(--radius-control)] border border-line bg-surface-muted p-3">
-                  <legend className="px-1 text-sm font-medium text-ink">What the customer sees after saving</legend>
+                  <legend className="px-1 text-sm font-medium text-ink">Which version should the customer see?</legend>
                   <div className="flex items-start gap-2 text-sm text-body">
                     <input
                       id="docedit-customer-version-updated"

@@ -12,11 +12,11 @@ import { SafePolicyText } from "./shared";
 
 export interface StampedAcceptedCopyData {
   bodyText: string;
-  contentFormat: "plain_text" | "safe_markdown";
+  contentFormat: string;
   title: string;
   versionLabel: string;
   legalEntity: string;
-  signerName: string;
+  signerName: string | null;
   acceptedAtUtc: string;
   displayTimeZone: string;
   displayedAt: string;
@@ -45,7 +45,7 @@ export function AcceptedCopySignatureBlock({ copy }: { copy: Pick<StampedAccepte
     >
       <p className="font-semibold text-ink">Accepted and agreed</p>
       <p className="mt-2 break-words">{copy.legalEntity}</p>
-      <p className="mt-1 break-words">{`Client: ${copy.signerName}`}</p>
+      <p className="mt-1 break-words">{`Client: ${copy.signerName ?? "Account holder"}`}</p>
       <p className="mt-1 break-words">{`Date: ${copy.displayedAt}`}</p>
       <p className="mt-0.5 break-all font-mono text-xs text-body">{`${copy.acceptedAtUtc} UTC`}</p>
     </section>
@@ -115,7 +115,10 @@ export function AcceptedCopyView({
       </div>
 
       <div className="rounded-[var(--radius-control)] border border-line bg-surface p-4 sm:p-6">
-        <SafePolicyText bodyText={copy.bodyText} format={copy.contentFormat} />
+        <SafePolicyText
+          bodyText={copy.bodyText}
+          format={copy.contentFormat === "plain_text" ? "plain_text" : "safe_markdown"}
+        />
         <AcceptedCopySignatureBlock copy={copy} />
       </div>
 

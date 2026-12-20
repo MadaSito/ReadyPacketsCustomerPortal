@@ -40,6 +40,7 @@ vi.mock("@/lib/session", () => ({
 }));
 
 vi.mock("@/lib/docconvert", () => ({
+  MAX_DOCCONVERT_BYTES: 10 * 1024 * 1024,
   importDocumentFile: vi.fn(async (file: File) => ({
     sourceFormat: file.name.endsWith(".pdf") ? "pdf" : "markdown",
     sourceKind: file.name.endsWith(".pdf") ? "pdf" : "markdown",
@@ -246,6 +247,30 @@ describe("BulkPoliciesDialog (R24 preview and commit)", () => {
     });
     expect(importDocumentFile).not.toHaveBeenCalled();
     expect(bulkPreview).not.toHaveBeenCalled();
+
+    // L-C5: 400 KB .docx with a logo and a few pages of text must be accepted (goes to docconvert + text limit).
+    const logoDocx = new File(["x"], "illustrated-policy.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    Object.defineProperty(logoDocx, "size", { value: 400 * 1024 });
+    fireEvent.change(input, { target: { files: [logoDocx] } });
+
+    await waitFor(() => {
+      expect(importDocumentFile).toHaveBeenCalledWith(logoDocx);
+    });
+
+    // Over-limit .docx (> 10 MB MAX_DOCCONVERT_BYTES) is rejected BEFORE reading.
+    vi.mocked(importDocumentFile).mockClear();
+    const hugeDocx = new File(["x"], "oversized-policy.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    Object.defineProperty(hugeDocx, "size", { value: 10 * 1024 * 1024 + 1 });
+    fireEvent.change(input, { target: { files: [hugeDocx] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/oversized-policy\.docx.*10 MB/i)).toBeTruthy();
+    });
+    expect(importDocumentFile).not.toHaveBeenCalled();
   });
 });
 
