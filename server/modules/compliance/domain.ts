@@ -179,6 +179,12 @@ export const acceptedCopyInputSchema = z.strictObject({
   acceptancePublicId: publicIdSchema,
 });
 
+/** Staff: latest copy by default, or one earlier copy of the same acceptance by its public id. */
+export const staffAcceptedCopyInputSchema = z.strictObject({
+  acceptancePublicId: publicIdSchema,
+  copyPublicId: publicIdSchema.optional(),
+});
+
 export const acceptPolicySchema = z.strictObject({
   versionPublicId: publicIdSchema,
   contentHash: sha256HexSchema,

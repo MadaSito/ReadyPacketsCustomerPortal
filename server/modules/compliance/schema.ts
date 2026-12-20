@@ -254,6 +254,10 @@ export const policyDeclines = mysqlTable(
  * (AAD `policy_accepted_copies.copy:<publicId>`); `copyMac` is the keyed HMAC of that JSON
  * (`crypto.pseudonym(json, "compliance.policy_accepted_copy")`), so a database reader cannot confirm a guessed name.
  * Not exported by portable migrations (personal data).
+ *
+ * Lead ruling (typed-signature upgrade): an acceptance can have several copies, `sequence` 1, 2, ... assigned in the
+ * acceptance transaction under the acceptance row lock. A checkbox acceptance later upgraded to a typed signature gets
+ * a NEW copy; earlier copies are never rewritten and stay as history. Reads return the latest.
  */
 export const policyAcceptedCopies = mysqlTable(
   "policy_accepted_copies",
@@ -262,6 +266,10 @@ export const policyAcceptedCopies = mysqlTable(
     publicId: publicIdColumn(),
     acceptanceId: refColumn("acceptance_id").notNull(),
     policyVersionId: refColumn("policy_version_id").notNull(),
+    /** 1 for the first copy of the acceptance, then 2, 3, ... (typed-signature upgrades). */
+    sequence: int("sequence", { unsigned: true }).notNull().default(1),
+    /** The acceptance method this copy records (not personal data; lets staff list history without decrypting). */
+    method: varchar("method", { length: 32 }).notNull(),
     /** Must equal the version's `contentHash` at insert. */
     sourceContentHash: char("source_content_hash", { length: 64 }).notNull(),
     stampFormat: int("stamp_format", { unsigned: true }).notNull(),
@@ -282,7 +290,7 @@ export const policyAcceptedCopies = mysqlTable(
       columns: [t.policyVersionId],
       foreignColumns: [policyVersions.id],
     }),
-    uniqueIndex("cmp_pol_copy_acc_uq").on(t.acceptanceId),
+    uniqueIndex("cmp_pol_copy_acc_seq_uq").on(t.acceptanceId, t.sequence),
   ],
 );
 export type PolicyAcceptedCopyRow = typeof policyAcceptedCopies.$inferSelect;

@@ -2677,7 +2677,7 @@ export function createAcceptanceLogService(
   /** Increment 21 (R28): staff read of a stamped accepted copy (`policies.acceptances.read`). */
   async function acceptedCopy(
     principal: SessionPrincipal,
-    input: { acceptancePublicId: string },
+    input: { acceptancePublicId: string; copyPublicId?: string | undefined },
   ): Promise<AcceptedCopyView> {
     const liveActor = await authorizeRead(
       principal,

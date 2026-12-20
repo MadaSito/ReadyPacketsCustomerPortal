@@ -274,6 +274,20 @@ describe("increment 21 stamped accepted copies (R25-R28)", () => {
     expect(alerts).toEqual([expect.objectContaining({ source: "compliance", code: "ACCEPTED_COPY_INTEGRITY", dedupKey: `accepted_copy:${row!.publicId}` })]);
     expect(JSON.stringify([alerts, errors.mock.calls])).not.toMatch(/Zeus|Synthetic terms/u);
     errors.mockRestore();
+    // L-C1: security audit event, recorded before the throw; acceptance id + reason code only.
+    const failed = h.audit.named("policy.accepted_copy.integrity_failed");
+    expect(failed).toEqual([expect.objectContaining({
+      category: "security", outcome: "failed", reasonCode: "ACCEPTED_COPY_MAC_MISMATCH",
+      resource: { type: "policy_acceptance", publicId: acc.acceptancePublicId }, attributes: { viewer_role: "customer" },
+    })]);
+    expect(JSON.stringify(failed)).not.toMatch(/Zeus|Synthetic terms/u);
+    // Decrypt failure is also audited, with its own reason code, even when the alert emit fails.
+    h.services.opsAlerts = { async emit() { throw new Error("synthetic alert outage"); } } as unknown as typeof h.services.opsAlerts;
+    await tdb.db.update(policyAcceptedCopies).set({ copyEnc: "AAAA" }).where(eq(policyAcceptedCopies.id, row!.id));
+    await expect(compliance.policies.admin.acceptanceLog.acceptedCopy(staff, acc))
+      .rejects.toMatchObject({ reasonCode: "ACCEPTED_COPY_INTEGRITY" });
+    expect(h.audit.named("policy.accepted_copy.integrity_failed").at(-1))
+      .toMatchObject({ reasonCode: "ACCEPTED_COPY_DECRYPT_FAILED", attributes: { viewer_role: "staff" } });
   });
 
   it("customer purge erases copyEnc and keeps the evidence; legacy and imported acceptances have no copy", async () => {
@@ -303,8 +317,8 @@ describe("increment 21 stamped accepted copies (R25-R28)", () => {
     await expect(compliance.policies.myAcceptedCopy(zeus, { acceptancePublicId: importedId })).resolves.toMatchObject({ state: "none" });
   });
 
-  it("updateDocument: omitting stampAcceptedCopy keeps it; setting it changes it", async () => {
-    const { compliance } = harness();
+  it("updateDocument: omitting stampAcceptedCopy keeps it; setting it changes it; both are audited", async () => {
+    const { h, compliance } = harness();
     const doc = await publish(compliance, { stamp: true });
     const base = { documentPublicId: doc.documentPublicId, title: "Ice Queen Agreement kept", audience: "customer" as const,
       requiresAcceptance: true, requiresTypedSignature: false, active: true };
@@ -313,7 +327,138 @@ describe("increment 21 stamped accepted copies (R25-R28)", () => {
     expect((await compliance.policies.admin.getDocument(admin, doc.documentPublicId)).document.stampAcceptedCopy).toBe(true);
     await compliance.policies.admin.updateDocument(admin, { ...base, expectedVersion: await version(), stampAcceptedCopy: false });
     expect((await compliance.policies.admin.getDocument(admin, doc.documentPublicId)).document.stampAcceptedCopy).toBe(false);
+    const updates = h.audit.named("policy.document.updated").filter((e) => e.resource?.publicId === doc.documentPublicId);
+    expect(updates.map((e) => e.attributes?.stamp_accepted_copy)).toEqual([undefined, false]);
+    expect(h.audit.named("policy.document.created").find((e) => e.resource?.publicId === doc.documentPublicId)?.attributes)
+      .toMatchObject({ stamp_accepted_copy: true });
     const fresh = await publish(compliance);
     expect((await compliance.policies.admin.getDocument(admin, fresh.documentPublicId)).document.stampAcceptedCopy).toBe(false);
+  });
+
+  describe("typed-signature upgrade (lead ruling; reviewer M-C1)", () => {
+    const typed = (name: string) => ({ method: "typed_signature" as const, signerName: name });
+
+    it("A: flag on, checkbox then typed with a different name -> copy 2 is the latest; replay adds none; history", async () => {
+      const { h, compliance, caller } = harness();
+      const doc = await publish(compliance, { stamp: true });
+      const ver = { versionPublicId: doc.draftVersionPublicId, contentHash: doc.contentHash };
+      const first = await compliance.policies.accept(clara, ver);
+      const [copy1] = await copiesFor(first.acceptancePublicId);
+      expect(copy1).toMatchObject({ sequence: 1, method: "portal_checkbox" });
+
+      // The gate now requires a typed name on this policy; Clara was renamed in between.
+      await h.settings.set("orders.agreement_gate", { enabled: true, policyPublicId: doc.documentPublicId, signatureMode: "typed_name" });
+      names.set(clara.userId, "Clara Winter");
+      try {
+        const upgraded = await compliance.policies.accept(clara, { ...ver, ...typed("Clara Winter") });
+        expect(upgraded).toMatchObject({ acceptancePublicId: first.acceptancePublicId, duplicate: false });
+        const replay = await compliance.policies.accept(clara, { ...ver, ...typed("Clara Winter") });
+        expect(replay.duplicate).toBe(true);
+      } finally {
+        names.set(clara.userId, "Clara Frost");
+      }
+      const rows = (await copiesFor(first.acceptancePublicId)).sort((a, b) => a.sequence - b.sequence);
+      expect(rows.map((r) => [r.sequence, r.method])).toEqual([[1, "portal_checkbox"], [2, "typed_signature"]]);
+      // Copy 1 is never rewritten.
+      expect(rows[0]).toEqual(copy1);
+      const [accRow] = await tdb.db.select().from(policyAcceptances).where(eq(policyAcceptances.publicId, first.acceptancePublicId));
+
+      const mine = await compliance.policies.myAcceptedCopy(clara, { acceptancePublicId: first.acceptancePublicId });
+      expect(mine).toMatchObject({
+        state: "available", sequence: 2, superseded: false, history: [], copyPublicId: rows[1]!.publicId,
+        copy: { method: "typed_signature", signerName: "Clara Winter", acceptedAtUtc: accRow!.acceptedAt.toISOString() },
+      });
+      // Customers can't select a copy (strict input) and can't read another customer's acceptance.
+      await expect(caller(clara).policies.myAcceptedCopy({ acceptancePublicId: first.acceptancePublicId, copyPublicId: rows[0]!.publicId } as never))
+        .rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(caller(zeus).policies.myAcceptedCopy({ acceptancePublicId: first.acceptancePublicId })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(caller(zeus).policies.admin.acceptanceLog.acceptedCopy({ acceptancePublicId: first.acceptancePublicId, copyPublicId: rows[0]!.publicId }))
+        .rejects.toMatchObject({ code: "FORBIDDEN" });
+
+      // Staff: latest by default plus history; open the earlier copy by its public id (same audit event).
+      const latest = await caller(staff).policies.admin.acceptanceLog.acceptedCopy({ acceptancePublicId: first.acceptancePublicId });
+      expect(latest).toMatchObject({ sequence: 2, superseded: false });
+      expect(latest.history).toEqual([
+        { copyPublicId: rows[0]!.publicId, sequence: 1, method: "portal_checkbox", createdAt: rows[0]!.createdAt, erased: false },
+      ]);
+      const earlier = await caller(staff).policies.admin.acceptanceLog.acceptedCopy({ acceptancePublicId: first.acceptancePublicId, copyPublicId: rows[0]!.publicId });
+      expect(earlier).toMatchObject({
+        sequence: 1, superseded: true, copy: { method: "portal_checkbox", signerName: "Clara Frost" },
+        history: [expect.objectContaining({ sequence: 2, method: "typed_signature" })],
+      });
+      expect(h.audit.named("policy.accepted_copy.viewed").slice(-2).map((e) => e.attributes)).toEqual([{ viewer_role: "staff" }, { viewer_role: "staff" }]);
+      // A copy id from another acceptance is NOT_FOUND.
+      const other = await publish(compliance, { stamp: true });
+      const otherAcc = await compliance.policies.accept(clara, { versionPublicId: other.draftVersionPublicId, contentHash: other.contentHash });
+      const [otherCopy] = await copiesFor(otherAcc.acceptancePublicId);
+      await expect(compliance.policies.admin.acceptanceLog.acceptedCopy(staff, {
+        acceptancePublicId: first.acceptancePublicId, copyPublicId: otherCopy!.publicId,
+      })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await h.settings.set("orders.agreement_gate", { enabled: false, policyPublicId: null, signatureMode: "checkbox" });
+    });
+
+    it("B: flag off, checkbox (no copy), then the gate policy with a typed name -> copy 1 at upgrade", async () => {
+      const { h, compliance } = harness();
+      const doc = await publish(compliance, { stamp: false });
+      const ver = { versionPublicId: doc.draftVersionPublicId, contentHash: doc.contentHash };
+      const first = await compliance.policies.accept(zeus, ver);
+      expect(await copiesFor(first.acceptancePublicId)).toEqual([]);
+      await h.settings.set("orders.agreement_gate", { enabled: true, policyPublicId: doc.documentPublicId, signatureMode: "typed_name" });
+      await compliance.policies.accept(zeus, { ...ver, ...typed("Zeus Greene") });
+      const rows = await copiesFor(first.acceptancePublicId);
+      expect(rows.map((r) => [r.sequence, r.method])).toEqual([[1, "typed_signature"]]);
+      await expect(compliance.policies.myAcceptedCopy(zeus, { acceptancePublicId: first.acceptancePublicId })).resolves.toMatchObject({
+        state: "available", sequence: 1, copy: { method: "typed_signature", signerName: "Zeus Greene" },
+      });
+      await h.settings.set("orders.agreement_gate", { enabled: false, policyPublicId: null, signatureMode: "checkbox" });
+    });
+
+    it("a failed copy write fails the upgrade (row stays checkbox, no new copy)", async () => {
+      const { h, compliance } = harness();
+      const doc = await publish(compliance, { stamp: true });
+      const ver = { versionPublicId: doc.draftVersionPublicId, contentHash: doc.contentHash };
+      const first = await compliance.policies.accept(zeus, ver);
+      await h.settings.set("orders.agreement_gate", { enabled: true, policyPublicId: doc.documentPublicId, signatureMode: "typed_name" });
+      const original = h.deps.crypto.encrypt.bind(h.deps.crypto);
+      const spy = vi.spyOn(h.deps.crypto, "encrypt").mockImplementation((plain, aad) => {
+        if (aad.startsWith("policy_accepted_copies.copy:")) throw new Error("synthetic copy failure");
+        return original(plain, aad);
+      });
+      try {
+        await expect(compliance.policies.accept(zeus, { ...ver, ...typed("Zeus Greene") })).rejects.toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+      const [accRow] = await tdb.db.select().from(policyAcceptances).where(eq(policyAcceptances.publicId, first.acceptancePublicId));
+      expect(accRow!.method).toBe("portal_checkbox");
+      expect((await copiesFor(first.acceptancePublicId)).map((r) => r.sequence)).toEqual([1]);
+      await h.settings.set("orders.agreement_gate", { enabled: false, policyPublicId: null, signatureMode: "checkbox" });
+    });
+
+    it("welcome-wizard upgrade writes the next copy; purge erases the text of both copies", async () => {
+      const { h, compliance, trash } = harness();
+      await compliance.init?.();
+      const doc = await publish(compliance, { stamp: true });
+      const base = { userId: clara.userId, actorRole: "customer" as const, versionPublicId: doc.draftVersionPublicId,
+        contentHash: doc.contentHash, expectedKind: "standard" as const };
+      const first = await tdb.db.transaction((tx) => compliance.policies.acceptOnboardingInTx(tx, { ...base, signatureMode: "checkbox" }));
+      await tdb.db.transaction((tx) => compliance.policies.acceptOnboardingInTx(tx, { ...base, signatureMode: "typed_name", signerName: "Clara Frost" }));
+      const rows = await copiesFor(first.acceptancePublicId);
+      expect(rows.map((r) => [r.sequence, r.method]).sort()).toEqual([[1, "portal_checkbox"], [2, "typed_signature"]]);
+
+      const participant = trash.find((p) => p.module === "compliance")!;
+      await participant.purge!({ kind: "customer", id: clara.userId, publicId: clara.userPublicId, batchId: ulid() } as never,
+        unfencedPurgeRunForTests(ulid()));
+      const after = await copiesFor(first.acceptancePublicId);
+      expect(after).toHaveLength(2);
+      for (const r of after) {
+        const was = rows.find((x) => x.id === r.id)!;
+        expect(r).toMatchObject({ copyEnc: null, copyMac: was.copyMac, sequence: was.sequence, method: was.method, sourceContentHash: was.sourceContentHash });
+        expect(r.erasedAt).not.toBeNull();
+      }
+      const staffView = await compliance.policies.admin.acceptanceLog.acceptedCopy(staff, { acceptancePublicId: first.acceptancePublicId });
+      expect(staffView).toMatchObject({ state: "erased", sequence: 2, history: [expect.objectContaining({ sequence: 1, erased: true })] });
+      void h;
+    });
   });
 });

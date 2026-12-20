@@ -767,6 +767,13 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             acceptedAt: now,
           })
           .where(eq(policyAcceptances.id, persisted.id));
+        // Lead ruling: a typed signature is a new signing event; it gets its own copy (earlier copies stay as history).
+        if (stampsAcceptedCopy(doc, gateSnapshot)) {
+          await writeAcceptedCopyInTx(deps, tx, {
+            acceptance: { id: persisted.id, userId: input.userId, acceptedAt: now, method: "typed_signature" },
+            doc, ver, cleanedSignerName,
+          });
+        }
         return { acceptancePublicId: persisted.publicId, duplicate: false };
       }
       return { acceptancePublicId: persisted.publicId, duplicate: true };
@@ -1395,6 +1402,13 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             acceptedAt: now,
           })
           .where(eq(policyAcceptances.id, persisted.id));
+        // Lead ruling: the typed upgrade gets its own copy (welcome-wizard site).
+        if (stampsAcceptedCopy(doc, gateSnapshot)) {
+          await writeAcceptedCopyInTx(deps, tx, {
+            acceptance: { id: persisted.id, userId: input.userId, acceptedAt: now, method: "typed_signature" },
+            doc, ver, cleanedSignerName,
+          });
+        }
 
         await deps.audit.record(
           {
@@ -1864,6 +1878,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             slug: input.slug,
             audience: input.audience,
             requires_acceptance: input.requiresAcceptance,
+            stamp_accepted_copy: input.stampAcceptedCopy ?? false,
             draft_version_public_id: draftVersionPublicId,
           },
         },
@@ -2131,6 +2146,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             audience: input.audience,
             requires_acceptance: input.requiresAcceptance,
             requires_typed_signature: input.requiresTypedSignature,
+            ...(input.stampAcceptedCopy === undefined ? {} : { stamp_accepted_copy: input.stampAcceptedCopy }),
             active: input.active,
           },
         },

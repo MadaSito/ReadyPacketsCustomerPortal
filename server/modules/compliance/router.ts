@@ -19,6 +19,7 @@ import {
   acceptanceLogUpdatesSchema,
   acceptedCopyInputSchema,
   acceptPolicySchema,
+  staffAcceptedCopyInputSchema,
   createCustomAcceptanceSchema,
   createInvoiceDraftSchema,
   createPolicyDocumentSchema,
@@ -281,7 +282,7 @@ export const complianceRouter = router({
         /** Increment 21 (R28): staff read of a stamped accepted copy. */
         acceptedCopy: acceptanceLogReadProc
           .meta({ rateLimit: "api" })
-          .input(acceptedCopyInputSchema)
+          .input(staffAcceptedCopyInputSchema)
           .query(async ({ ctx, input }) => {
             return ctx.services.compliance.policies.admin.acceptanceLog.acceptedCopy(ctx.session, input);
           }),

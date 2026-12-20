@@ -778,7 +778,7 @@ export interface AcceptanceLogExportResult {
 ### 15.4 Stamped accepted copies (R25-R28, identity_builder)
 
 - **Flag**: `createDocument` takes an optional `stampAcceptedCopy: boolean` (default `false`). `updateDocument` takes an optional `stampAcceptedCopy`, and omitting it keeps the stored value. `listDocuments` and `getDocument` return `stampAcceptedCopy` (the stored flag) and `stampedByAgreementGate`. `stampedByAgreementGate` is true while `orders.agreement_gate` is enabled on this document, and copies are then made whatever the flag says (S28).
-- **Rule**: a copy is written when the flag is on OR the document is the enabled agreement-gate policy at acceptance time. It is written only for a NEW portal `policy_acceptances` row, at both insert sites: `accept` / registration / checkout through `acceptPolicyInTx`, and the welcome wizard through `acceptOnboardingInTx`. It is written in the same transaction, and if the copy fails, the acceptance fails. Replays, typed-signature upgrades of an existing row, portable imports and per-order acknowledgements (`order_policy_acceptances`) get no copy (LA4/L11). Nothing is backfilled.
+- **Rule**: a copy is written when the flag is on OR the document is the enabled agreement-gate policy at acceptance time. It is written for a NEW portal `policy_acceptances` row and for a typed-signature upgrade of an existing portal row (a new signing event), at both sites: `accept` / registration / checkout through `acceptPolicyInTx`, and the welcome wizard through `acceptOnboardingInTx`. It is written in the same transaction, and if the copy fails, the acceptance (or upgrade) fails. Replays, portable imports and per-order acknowledgements (`order_policy_acceptances`) get no copy (LA4/L11). Nothing is backfilled.
 - **Copy**: canonical JSON (keys sorted) with these fields:
   - `bodyText`, `contentFormat`, `title`, `versionLabel`;
   - `legalEntity`: a snapshot of `compliance.invoices.issuer_name`;
@@ -786,16 +786,18 @@ export interface AcceptanceLogExportResult {
   - `acceptedAtUtc`, `displayTimeZone` (a snapshot of `platform.business_time_zone`), `displayedAt`, `method`.
 
   `displayedAt` looks like `December 20, 2026, 3:49 AM EST (UTC-05:00)`. The abbreviation and offset come from the instant, so America/New_York gives EST or EDT.
+- **Several copies per acceptance**: `sequence` 1, 2, ... is assigned in the transaction under the acceptance row lock (unique `(acceptance_id, sequence)`, index `cmp_pol_copy_acc_seq_uq`; migration 0019). A checkbox acceptance later upgraded to a typed signature gets copy 2 with the typed name, the upgrade time and `typed_signature`; copy 1 is never rewritten and stays as history. If no copy existed (stamping was off at the first acceptance, then the document became the gate policy), the upgrade writes copy 1. A replay never adds a copy. Each row also stores the plain `method` it records (not personal data).
 - **Storage**: `policy_accepted_copies`, stamp format 1.
   - `copyEnc` uses AES-GCM with AAD `policy_accepted_copies.copy:<publicId>`.
   - `copyMac` = `crypto.pseudonym(json, "compliance.policy_accepted_copy")`.
   - `sourceContentHash` must equal the version's `contentHash`, which is recomputed from the body (`ACCEPTED_COPY_SOURCE_MISMATCH` otherwise).
-  - A customer purge sets `copyEnc` NULL and `erasedAt` (purge count `policyAcceptedCopyTexts`) and keeps the other columns. Portable export does not include copies.
+  - A customer purge sets `copyEnc` NULL and `erasedAt` on ALL copies of the acceptance (purge count `policyAcceptedCopyTexts`) and keeps the other columns. Portable export does not include copies.
 - **Reads**:
   - `compliance.policies.myAcceptedCopy({ acceptancePublicId })` (signed in): the caller's own acceptance only, otherwise `NOT_FOUND`.
-  - `compliance.policies.admin.acceptanceLog.acceptedCopy({ acceptancePublicId })` (`policies.acceptances.read`).
-  - Both return `{ acceptancePublicId, state: "available" | "erased" | "none", copyPublicId, sourceContentHash, createdAt, erasedAt, copy, fingerprint }`. `fingerprint` is a SHA-256 of the decrypted JSON computed at read time.
-  - The MAC is verified first. A mismatch or a decryption failure gives `CONFLICT` / `ACCEPTED_COPY_INTEGRITY` and an ops alert (source `compliance`, dedup `accepted_copy:<copyPublicId>`). The copy is never returned or logged.
+  - `compliance.policies.admin.acceptanceLog.acceptedCopy({ acceptancePublicId, copyPublicId? })` (`policies.acceptances.read`). Without `copyPublicId` it returns the latest copy; with it, that copy of the same acceptance (otherwise `NOT_FOUND` / `ACCEPTED_COPY_NOT_FOUND`).
+  - The customer read always returns the latest copy; its input is strict and takes no `copyPublicId` (`BAD_REQUEST`).
+  - Both return `{ acceptancePublicId, state: "available" | "erased" | "none", copyPublicId, sequence, method, superseded, sourceContentHash, createdAt, erasedAt, copy, fingerprint, history }`. `superseded` is true when a later copy exists. `history` lists the other copies of the acceptance, newest first, as `{ copyPublicId, sequence, method, createdAt, erased }`; it is always `[]` for the customer read. `fingerprint` is a SHA-256 of the decrypted JSON computed at read time.
+  - The MAC is verified first. A mismatch or a decryption failure gives `CONFLICT` / `ACCEPTED_COPY_INTEGRITY`. First a security audit event `policy.accepted_copy.integrity_failed` is recorded (outcome `failed`, reason code `ACCEPTED_COPY_MAC_MISMATCH` or `ACCEPTED_COPY_DECRYPT_FAILED`, resource = the acceptance public id, `viewer_role`; no copy, no name), then an ops alert (source `compliance`, dedup `accepted_copy:<copyPublicId>`). The copy is never returned or logged.
   - An available copy read is audited as `policy.accepted_copy.viewed` (`viewer_role` customer|staff).
   - Session responses are `Cache-Control: no-store` (http/app.ts).
   - `myStatus.acceptances[].acceptedCopy` is `"available"`, `"erased"` or `null` (S23).
