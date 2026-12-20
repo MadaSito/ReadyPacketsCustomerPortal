@@ -84,6 +84,11 @@ export const policyDocuments = mysqlTable(
     kind: mysqlEnum("kind", POLICY_DOCUMENT_KINDS).notNull().default("standard"),
     requiresAcceptance: boolean("requires_acceptance").notNull().default(true),
     requiresTypedSignature: boolean("requires_typed_signature").notNull().default(false),
+    /**
+     * Increment 21 (R25, LA2): write a stamped accepted copy (`policy_accepted_copies`) for each new portal acceptance.
+     * A copy is also written, whatever this flag says, when the document is the `orders.agreement_gate` policy at acceptance time.
+     */
+    stampAcceptedCopy: boolean("stamp_accepted_copy").notNull().default(false),
     active: boolean("active").notNull().default(true),
     /** Pointer to latest published policy_versions.id (nullable until first publication). */
     currentPublishedVersionId: refColumn("current_published_version_id"),
@@ -241,6 +246,46 @@ export const policyDeclines = mysqlTable(
     index("cmp_pol_dec_time_pub_idx").on(t.declinedAt, t.publicId),
   ],
 );
+
+/**
+ * Increment 21 (R26-R28): the stamped accepted copy of a policy, written in the same transaction as a NEW portal
+ * `policy_acceptances` row (never for imported rows, never backfilled). Append-only, except that a customer purge
+ * erases `copyEnc` (set NULL) and keeps the evidence columns. `copyEnc` is AES-256-GCM over the canonical JSON copy
+ * (AAD `policy_accepted_copies.copy:<publicId>`); `copyMac` is the keyed HMAC of that JSON
+ * (`crypto.pseudonym(json, "compliance.policy_accepted_copy")`), so a database reader cannot confirm a guessed name.
+ * Not exported by portable migrations (personal data).
+ */
+export const policyAcceptedCopies = mysqlTable(
+  "policy_accepted_copies",
+  {
+    id: idColumn(),
+    publicId: publicIdColumn(),
+    acceptanceId: refColumn("acceptance_id").notNull(),
+    policyVersionId: refColumn("policy_version_id").notNull(),
+    /** Must equal the version's `contentHash` at insert. */
+    sourceContentHash: char("source_content_hash", { length: 64 }).notNull(),
+    stampFormat: int("stamp_format", { unsigned: true }).notNull(),
+    /** NULL only after customer purge erasure. */
+    copyEnc: mediumtext("copy_enc"),
+    copyMac: varchar("copy_mac", { length: 64 }).notNull(),
+    erasedAt: utcDateTime("erased_at"),
+    createdAt: createdAtColumn(),
+  },
+  (t) => [
+    foreignKey({
+      name: "cmp_pol_copy_acc_fk",
+      columns: [t.acceptanceId],
+      foreignColumns: [policyAcceptances.id],
+    }),
+    foreignKey({
+      name: "cmp_pol_copy_ver_fk",
+      columns: [t.policyVersionId],
+      foreignColumns: [policyVersions.id],
+    }),
+    uniqueIndex("cmp_pol_copy_acc_uq").on(t.acceptanceId),
+  ],
+);
+export type PolicyAcceptedCopyRow = typeof policyAcceptedCopies.$inferSelect;
 
 /* ------------------------------------------------------------------ intake */
 
