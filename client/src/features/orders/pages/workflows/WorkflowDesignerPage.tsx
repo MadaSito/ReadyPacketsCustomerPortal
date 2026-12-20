@@ -282,7 +282,15 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
       />
       {publishOpen ? (
         <PublishDraftDialog
-          draft={{ publicId: initial.publicId, name: work.name.trim() || initial.name, rowVersion, newWorkflow: initial.workflowPublicId === null }}
+          draft={{
+            publicId: initial.publicId,
+            name: work.name.trim() || initial.name,
+            rowVersion,
+            newWorkflow: initial.workflowPublicId === null,
+            customerLabelWarnings: work.definition.transitions
+              .filter((t) => t.allowedBy.includes("customer") && /finish order|start phase/i.test(t.actionLabel ?? ""))
+              .map((t) => `${stateLabel(work.definition, t.from)} to ${stateLabel(work.definition, t.to)}: “${t.actionLabel}”`),
+          }}
           open
           onOpenChange={onPublishOpenChange}
           returnFocusRef={publishButton}

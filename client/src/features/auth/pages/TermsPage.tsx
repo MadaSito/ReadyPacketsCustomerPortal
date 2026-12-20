@@ -68,7 +68,8 @@ export default function TermsPage() {
 
       <LegalSection id="changes" title="Changes and contact">
         <p>
-          We may update these terms. When we do, we will change the date at the top of this page. Questions:{" "}
+          Ready Packets Consulting LLC may change these terms at any time, with or without notice. The date at the top of this page shows the latest
+          change. If you keep using the portal after a change, the changed terms apply. Questions:{" "}
           <EmailLink email={PRIVACY_CONTACT_EMAIL} />
           .
         </p>

@@ -9,7 +9,7 @@ import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
 import { FEATURES, ORDER_TABS } from "@/app/registry";
 import { AgreementDialog, parseAgreementRequiredDetails, type AgreementRequiredDetails } from "@/lib/agreementGate";
-import { errorMessage, useTRPC } from "@/lib/trpc";
+import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
   Badge, Breadcrumbs, Button, Callout, Card, DataTable, DateTime, Dialog, ErrorState, Field, KeyValueList, Money, PageHeader, Select,
   OrderProgress, RouteTabPanel, RouteTabs, Skeleton, Spinner, Textarea, formatDateTime, useToast, type Tone,
@@ -111,7 +111,6 @@ export function OrderDetailView({ area }: { area: Area }) {
           ) : (
             <span className="flex flex-wrap gap-2">
               <AddPacketsLink orderPublicId={order.publicId} canAddPackets={order.canAddPackets} />
-              <TransitionControl order={order} />
             </span>
           )
         }
@@ -168,28 +167,47 @@ export function OrderDetailView({ area }: { area: Area }) {
         );
         // Customers land on the wizard; the former tabs sit behind "Order details" (a tab URL opens them).
         if (consoleArea) return sections;
+        const nonDestructiveTransitions = order.transitions.filter((t) => !t.destructive);
+        const nextStepCard = nonDestructiveTransitions.length > 0 ? (
+          <Card title="Your next step" className="mb-6">
+            <TransitionControl order={order} filter="non_destructive" />
+          </Card>
+        ) : null;
         return (
           <CustomerOrderLayout
             deepLink={tab ?? null}
             openToken={openFilesToken}
             details={sections}
             wizard={
-              <CustomerPhaseWizard
-                orderId={order.publicId}
-                fallback={<WorkflowRulesPanel orderId={order.publicId} area={area} />}
-                allFilesHref={`${base}/${order.publicId}/files`}
-                onSeeAllFiles={() => {
-                  setLocation(`${base}/${order.publicId}/files`);
-                  setOpenFilesToken((n) => n + 1);
-                }}
-                completion={
-                  <Callout tone="success" title="Your order is complete">
-                    <Link href={`${base}/${order.publicId}/files`} className="inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2">
-                      Download your deliverables
-                    </Link>
-                  </Callout>
-                }
-              />
+              <div id="order-wizard-anchor" tabIndex={-1} className="outline-none">
+                <CustomerPhaseWizard
+                  orderId={order.publicId}
+                  fallback={
+                    <>
+                      {nextStepCard}
+                      <WorkflowRulesPanel orderId={order.publicId} area={area} />
+                    </>
+                  }
+                  waitingAction={(kind) =>
+                    kind === "status_action" ? <TransitionControl order={order} filter="non_destructive" /> : null
+                  }
+                  allFilesHref={`${base}/${order.publicId}/files`}
+                  onSeeAllFiles={() => {
+                    setLocation(`${base}/${order.publicId}/files`);
+                    setOpenFilesToken((n) => n + 1);
+                  }}
+                  completion={
+                    <div className="flex flex-col gap-4">
+                      {nextStepCard}
+                      <Callout tone="success" title="Your order is complete">
+                        <Link href={`${base}/${order.publicId}/files`} className="inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2">
+                          Download your deliverables
+                        </Link>
+                      </Callout>
+                    </div>
+                  }
+                />
+              </div>
             }
           />
         );
@@ -345,6 +363,11 @@ function Overview({ order, area }: { order: OrderDetail; area: Area }) {
           empty={<p className="text-body">This order has no items.</p>}
         />
       </div>
+      {area === "customer" && order.transitions.some((t) => t.destructive) ? (
+        <div className="flex flex-wrap justify-start border-t border-line pt-4 lg:col-span-3">
+          <TransitionControl order={order} filter="destructive" cancelSecondary />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -519,7 +542,15 @@ function transitionButtons(options: TransitionOption[]) {
   return options.map((option) => ({ ...option, text: (counts.get(option.actionLabel) ?? 0) > 1 ? `${option.actionLabel} (${option.label})` : option.actionLabel }));
 }
 
-function TransitionControl({ order }: { order: OrderDetail }) {
+function TransitionControl({
+  order,
+  filter = "all",
+  cancelSecondary = false,
+}: {
+  order: OrderDetail;
+  filter?: "all" | "non_destructive" | "destructive";
+  cancelSecondary?: boolean;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -530,8 +561,11 @@ function TransitionControl({ order }: { order: OrderDetail }) {
   // Increment 06 (D14): a refusal with AGREEMENT_REQUIRED opens the order agreement; after acceptance the exact same
   // request (same expectedVersion, so it can never apply twice) is sent once more.
   const [agreement, setAgreement] = useState<{ details: AgreementRequiredDetails; request: TransitionRequest } | null>(null);
-  if (order.transitions.length === 0) return null;
-  const buttons = transitionButtons(order.transitions);
+  const filtered = order.transitions.filter((option) =>
+    filter === "non_destructive" ? !option.destructive : filter === "destructive" ? option.destructive : true,
+  );
+  if (filtered.length === 0) return null;
+  const buttons = transitionButtons(filtered);
   const close = () => {
     if (transition.isPending) return;
     setTarget(null);
@@ -549,6 +583,11 @@ function TransitionControl({ order }: { order: OrderDetail }) {
     } catch (err) {
       const details = parseAgreementRequiredDetails(err);
       if (details) return setAgreement({ details, request });
+      const safe = safeError(err);
+      if (safe?.reasonCode === "STAGE_REVIEW_PENDING") {
+        setError("Our team is still reviewing this phase. You can continue once they accept it.");
+        return;
+      }
       setError(errorMessage(err));
     }
   };
@@ -565,7 +604,11 @@ function TransitionControl({ order }: { order: OrderDetail }) {
     <>
       <div className="flex flex-wrap gap-2">
         {buttons.map((option) => (
-          <Button key={option.to} variant={option.destructive ? "danger" : "secondary"} onClick={() => (setTarget(option), setNote(""), setError(null))}>
+          <Button
+            key={option.to}
+            variant={option.destructive ? (cancelSecondary ? "secondary" : "danger") : "secondary"}
+            onClick={() => (setTarget(option), setNote(""), setError(null))}
+          >
             {option.text}
           </Button>
         ))}

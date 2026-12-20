@@ -616,7 +616,13 @@ describe("order detail host", () => {
     handlers.set("orders.get", () => detail);
     handlers.set("orders.transition", () => ({ version: 4 }));
     const user = userEvent.setup();
-    renderDetail(`/orders/${ORDER_ID}`);
+    const { container } = renderDetail(`/orders/${ORDER_ID}`);
+    const header = container.querySelector("header");
+    expect(header).not.toBeNull();
+    await screen.findByRole("heading", { level: 1, name: "Synthetic project" });
+    // R2: customer header never renders TransitionControl buttons.
+    expect(within(header!).queryByRole("button", { name: "Cancel order" })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Order details" }));
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     const dialog = await screen.findByRole("dialog", { name: "Cancel this order?" });
     expectStatusBadge("Canceled", "brown", "danger", dialog);
@@ -639,6 +645,7 @@ describe("order detail host", () => {
     });
     const user = userEvent.setup();
     renderDetail(`/orders/${ORDER_ID}`);
+    await user.click(await screen.findByRole("button", { name: "Order details" }));
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     let dialog = await screen.findByRole("dialog", { name: "Cancel this order?" });
     await user.type(within(dialog).getByLabelText(/Note/), "No longer needed");
@@ -660,6 +667,7 @@ describe("order detail host", () => {
     handlers.set("orders.get", () => detail);
     const user = userEvent.setup();
     renderDetail(`/orders/${ORDER_ID}`);
+    await user.click(await screen.findByRole("button", { name: "Order details" }));
     const action = await screen.findByRole("button", { name: "Cancel order" });
     expect(screen.queryByRole("button", { name: "Canceled" })).not.toBeInTheDocument();
     await user.click(action);

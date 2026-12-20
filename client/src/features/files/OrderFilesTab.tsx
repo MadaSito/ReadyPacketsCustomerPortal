@@ -34,6 +34,11 @@ type LibraryGroup = { category: string; visibility: string; items: LibraryFileRe
 const ORDER_FILE_LIBRARY_LIMIT = 100;
 const MAX_AUTO_UPLOAD_PAGES = 10;
 
+const rowVisibilityLabels = {
+  customer_visible: "Visible to customer",
+  staff_only: "Staff only",
+} as const;
+
 const descriptions = {
   remove: "This version will stop being available to order readers. Staff may restore it until the retention window closes.",
   restore: "This version will become available again according to its existing visibility.",
@@ -300,7 +305,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   {file.statusKey ? <span className="block break-all text-sm text-muted">Status: {file.statusKey.replace(/[_-]/gu, " ")}</span> : null}
                   {file.slotKey ? <span className="block break-all text-sm text-muted">Slot: {slots?.slots.find((slot) => slot.key === file.slotKey)?.label ?? file.slotKey.replace(/[_-]/gu, " ")}</span> : null}
                 </div> },
-                { key: "visibility", header: "Visibility", cell: (file) => <Badge tone={file.visibility === "staff_only" ? "warning" : "neutral"}>{visibilityLabels[file.visibility]}</Badge> },
+                { key: "visibility", header: "Visibility", cell: (file) => <Badge tone={file.visibility === "staff_only" ? "warning" : "neutral"}>{rowVisibilityLabels[file.visibility]}</Badge> },
                 { key: "version", header: "Version", cell: (file) => <span className="tabular-nums">v{file.version}{file.deletedAt ? " · Trash" : file.supersededAt ? " · Previous" : ""}</span> },
                 { key: "created", header: "Uploaded", hideOnMobile: true, cell: (file) => <DateTime value={file.createdAt} format="date" /> },
               ]}
@@ -331,12 +336,17 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                       Remove
                     </Button>
                   ) : null}
+                  {staffActions && !file.deletedAt ? (
+                    <Button size="sm" variant="secondary" onClick={() => setAction({ file, kind: "visibility" })}>
+                      {file.visibility === "staff_only" ? "Show to customer" : "Hide from customer"}
+                      <span className="sr-only">: {file.displayName}</span>
+                    </Button>
+                  ) : null}
                   {canReplace || staffActions ? <DropdownMenu
                     trigger={<IconButton variant="ghost" label={`Actions for ${file.displayName}`} icon={<MoreHorizontal aria-hidden />} />}
                     items={[
                       ...(canReplace ? [{ label: "Upload new version", onSelect: () => setReplacement(file) }] : []),
                       ...(staffActions && !file.deletedAt ? [
-                        { label: file.visibility === "staff_only" ? "Make customer-visible" : "Make staff only", onSelect: () => setAction({ file, kind: "visibility" }) },
                         { label: "Move to trash", destructive: true, onSelect: () => setAction({ file, kind: "remove" }) },
                       ] : []),
                       ...(staffActions && file.deletedAt ? [{ label: "Restore file", onSelect: () => setAction({ file, kind: "restore" }) }] : []),

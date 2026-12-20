@@ -127,7 +127,8 @@ export const WIZARD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   POLICY_ACCEPTANCE_REQUIRED: "Please accept the required policy shown at the top of the page first.",
   STAGE_NOT_CUSTOMER_ACTIONABLE: "Nothing is needed from you in this phase. It moves on when our team or your payment completes it.",
   STAGE_SUBMIT_REQUIRED: "Please submit and lock this phase first.",
-  STAGE_USE_STATUS_ACTION: "Use one of the actions at the top of the page to continue, such as Approve or Request changes.",
+  STAGE_USE_STATUS_ACTION: "Use one of the actions below to continue, such as Approve or Request changes.",
+  STAGE_REVIEW_PENDING: "Our team is still reviewing this phase. You can continue once they accept it.",
 };
 
 /** Codes after which the workspace (and any phase policy) should be read again. */
@@ -141,6 +142,7 @@ export const REFRESH_CODES: ReadonlySet<string> = new Set([
   "STAGE_LOCKED",
   "STAGE_NOT_CUSTOMER_ACTIONABLE",
   "STAGE_USE_STATUS_ACTION",
+  "STAGE_REVIEW_PENDING",
 ]);
 
 /** Codes whose remediation belongs on the final step ("Review and accept"). */
@@ -396,9 +398,17 @@ export function resolveNextPhase(workspace: WizardWorkspace, stage: WizardStage)
   return stage.key === workspace.currentStageKey ? workspace.next : null;
 }
 
-/** Final-step button label and optional review hint (R9/R11). "Finish order" is never returned while another phase follows. */
+/** Q2: non-blocking warning pattern for customer-visible transition labels in workflow editor and publish dialog. */
+export const CUSTOMER_TRANSITION_LABEL_WARNING_RE = /finish order|start phase/i;
+
+/** S2a: hint shown under "Submit phase N" when submitting completes the order. */
+export const ORDER_COMPLETE_HINT = "This completes your order.";
+
+export type ForwardWording = "complete" | "submit" | "continue" | null;
+
+/** Final-step button label and optional hint (R1/R4b/S2–S4). Never renders "Finish order". */
 export function finalPhaseAction(stageNumber: number, next: NextPhaseInfo | null): { label: string; hint: string | null } {
-  if (next === null) return { label: "Finish order", hint: null };
+  if (next === null) return { label: `Submit phase ${stageNumber}`, hint: ORDER_COMPLETE_HINT };
   if (next.opensImmediately) return { label: "Continue to the next phase", hint: null };
   return {
     label: `Submit phase ${stageNumber}`,
@@ -406,11 +416,35 @@ export function finalPhaseAction(stageNumber: number, next: NextPhaseInfo | null
   };
 }
 
-/** Format 1/2 derived-order final button label (R11): admin-written transition labels stay as written; fallback never says "Finish order" while another phase follows. */
-export function derivedPhaseActionLabel(actionLabel: string | null | undefined, hasNextPhase: boolean): string {
+/**
+ * Format 1/2 derived-order final button label (R1/R4a/R4b/LA1):
+ * - When the server marks the single transition as `forward: true`, uses system wording from `forwardWording`
+ *   ("Continue to the next phase" for "continue", "Submit phase N" for "submit" or "complete"), never the admin label.
+ * - Otherwise uses the admin-written label when present, falling back to "Continue to the next phase" / "Submit phase N".
+ */
+export function derivedPhaseActionLabel(
+  actionLabel: string | null | undefined,
+  hasNextPhase: boolean,
+  stageNumber = 1,
+  options?: { forward?: boolean; forwardWording?: ForwardWording },
+): string {
+  const systemLabel =
+    options?.forwardWording === "continue"
+      ? "Continue to the next phase"
+      : options?.forwardWording === "submit" || options?.forwardWording === "complete"
+        ? `Submit phase ${stageNumber}`
+        : hasNextPhase
+          ? "Continue to the next phase"
+          : `Submit phase ${stageNumber}`;
+  if (options?.forward) return systemLabel;
   const custom = actionLabel?.trim();
   if (custom) return custom;
-  return hasNextPhase ? "Continue to the next phase" : "Finish order";
+  return systemLabel;
+}
+
+/** S2a hint for derived-order final button when the single forward transition targets a terminal non-cancel state. */
+export function derivedPhaseActionHint(options?: { forward?: boolean; forwardWording?: ForwardWording }): string | null {
+  return options?.forward && options.forwardWording === "complete" ? ORDER_COMPLETE_HINT : null;
 }
 
 /** Entry point wording for an open phase (R10). */

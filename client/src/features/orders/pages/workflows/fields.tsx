@@ -1,6 +1,7 @@
 /** Workflow designer — form fields shared by the wizard steps and the canvas side panel. */
 import { AlertTriangle, CircleAlert, ExternalLink } from "lucide-react";
 import { Callout, Checkbox, Field, Input, Select, StatusColorPicker } from "@/ui";
+import { CUSTOMER_TRANSITION_LABEL_WARNING_RE } from "../../stages/wizardModel";
 import { ACTORS, fieldError, KIND_OPTIONS, stateLabel, toggleActor, TONE_OPTIONS, type DraftDefinition, type DraftState, type DraftTransition, type WorkflowIssue } from "./model";
 
 export function StatusFields({ state, index, issues, onChange }: { state: DraftState; index: number; issues: readonly WorkflowIssue[]; onChange: (patch: Partial<DraftState>) => void }) {
@@ -91,18 +92,30 @@ export function TransitionWhoFields({ definition, transition, index, issues, onC
 
 export function TransitionNoticeFields({ definition, transition, index, issues, onChange }: { definition: DraftDefinition; transition: DraftTransition; index: number; issues: readonly WorkflowIssue[]; onChange: (patch: Partial<DraftTransition>) => void }) {
   const name = `${stateLabel(definition, transition.from)} to ${stateLabel(definition, transition.to)}`;
+  const customerLabelWarning =
+    transition.allowedBy.includes("customer") &&
+    CUSTOMER_TRANSITION_LABEL_WARNING_RE.test(transition.actionLabel ?? "");
   return (
     <fieldset className="flex flex-col gap-3">
       <legend className="mb-1 text-sm font-medium text-ink">{name}</legend>
       <Checkbox label="Notify the customer" description="Sends the order status e-mail and an in-app notice." checked={transition.notifyCustomer} onCheckedChange={(on) => onChange({ notifyCustomer: on })} />
       <Checkbox label="Require a note" description="The person moving the order must explain why." checked={transition.requiresNote} onCheckedChange={(on) => onChange({ requiresNote: on })} />
-      <Field label="Button label (optional)" hint="For example “Start review”. Leave empty to use “Move to …”." error={fieldError(issues, `transitions.${index}.actionLabel`)}>
+      <Field
+        label="Button label (optional)"
+        hint="Customers see this on the phase's submit step when choosing between actions or outside a single forward move. Use words like “Submit” or “Approve”; avoid “Finish order”."
+        error={fieldError(issues, `transitions.${index}.actionLabel`)}
+      >
         <Input
           value={transition.actionLabel ?? ""}
           maxLength={60}
           onChange={(event) => onChange({ actionLabel: event.target.value || undefined })}
         />
       </Field>
+      {customerLabelWarning ? (
+        <Callout tone="warning" title="Check this customer-facing label">
+          Avoid phrases like “Finish order” or “Start phase” on customer actions. Use clear wording such as “Submit” or “Approve”. You can still save and publish.
+        </Callout>
+      ) : null}
     </fieldset>
   );
 }

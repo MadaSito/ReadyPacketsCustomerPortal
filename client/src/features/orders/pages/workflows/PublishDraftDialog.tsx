@@ -18,6 +18,10 @@ export interface PublishDraftTarget {
   rowVersion: number;
   /** The draft proposes a new workflow (not a new version of a published one). */
   newWorkflow: boolean;
+  /** Optional prefilled change note (for example "Restored from version N"). */
+  initialChangeNote?: string | null;
+  /** Non-blocking warnings for customer-allowed transition labels matching /finish order|start phase/i (Q2). */
+  customerLabelWarnings?: readonly string[];
 }
 
 export interface PublishResult {
@@ -70,7 +74,7 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
   const stepUp = useStepUp();
   const publish = useMutation(trpc.orders.admin.workflows.drafts.publish.mutationOptions());
   const [makeDefault, setMakeDefault] = useState(false);
-  const [changeNote, setChangeNote] = useState("");
+  const [changeNote, setChangeNote] = useState(() => draft.initialChangeNote ?? "");
   const [problem, setProblem] = useState<string | null>(null);
   const [published, setPublished] = useState<PublishResult | null>(null);
   const confirmationRef = useRef<HTMLDivElement>(null);
@@ -173,6 +177,18 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
         {problem ? (
           <Callout tone="danger" live="assertive">
             {problem}
+          </Callout>
+        ) : null}
+        {draft.customerLabelWarnings && draft.customerLabelWarnings.length > 0 ? (
+          <Callout tone="warning" title="Check customer-facing transition labels">
+            <p>
+              Avoid phrases like “Finish order” or “Start phase” on customer actions. You can still publish, or cancel to rename them first:
+            </p>
+            <ul className="mt-1 list-disc ps-5">
+              {draft.customerLabelWarnings.map((item) => (
+                <li key={item} className="break-words">{item}</li>
+              ))}
+            </ul>
           </Callout>
         ) : null}
         <Checkbox

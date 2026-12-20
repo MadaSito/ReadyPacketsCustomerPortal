@@ -964,7 +964,6 @@ function CurrentPhaseSteps({
                 }
               />
             ) : null}
-            {finalAction.hint ? <p className="text-sm text-body">{finalAction.hint}</p> : null}
             {submitLock ? (
               <p className="text-sm text-body">
                 When you submit, this phase is locked. You can still read what you sent; an administrator can reopen it if something needs to change.
@@ -972,7 +971,7 @@ function CurrentPhaseSteps({
             ) : nextPhase?.opensImmediately ? (
               <p className="text-sm text-body">When you continue, the next phase opens right away.</p>
             ) : !finalAction.hint ? (
-              <p className="text-sm text-body">When you finish, your order moves on.</p>
+              <p className="text-sm text-body">When you submit, your order moves on.</p>
             ) : null}
           </div>
         );
@@ -1041,6 +1040,7 @@ function CurrentPhaseSteps({
         }
         final={{
           label: finalAction.label,
+          hint: finalAction.hint,
           busy,
           disabledReason: finalDisabledReason,
           run: () => (submitLock ? setConfirmOpen(true) : void handleNext()),

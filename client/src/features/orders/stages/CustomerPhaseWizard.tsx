@@ -295,11 +295,13 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   // Derived workflows (formats 1/2) have no phase actions: the order-level wizard offers what the server allows.
   const derivedKind = derivedWaitingKind(workspace);
   const derivedHasNext = current ? resolveNextPhase(workspace, current) !== null : false;
+  const derivedStageNumber = current ? current.index + 1 : 1;
   const derivedBody = workspace.derived ? (
     <DerivedOrderWizard
       orderId={orderId}
       waitingKind={derivedKind}
       hasNextPhase={derivedHasNext}
+      stageNumber={derivedStageNumber}
       decisionMessage={current?.decisionMessage ?? null}
       overviewFiles={current ? <PhaseOverviewFiles orderId={orderId} stageKey={current.key} headingLevel={4} /> : undefined}
       allFilesHref={allFilesHref}
