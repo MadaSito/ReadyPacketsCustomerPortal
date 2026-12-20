@@ -1318,4 +1318,39 @@ describe("invoices", () => {
     await expectNoAxeViolations(rcptView.container);
     rcptView.unmount();
   });
+
+  it("opens step-up prompt and then BulkPoliciesDialog when clicking Add policies from files during verification required", async () => {
+    let verified = false;
+    const stepUpError = Object.assign(new Error("Verification required"), {
+      data: { safe: { domainCode: "STEP_UP_REQUIRED", reasonCode: "STEP_UP_REQUIRED", safeMessage: "Verification required.", requestId: "req_1" } },
+    });
+    handlers.set("compliance.policies.admin.listDocuments", () => {
+      if (!verified) throw stepUpError;
+      return [];
+    });
+    const api = fakeAuthApi({
+      assuranceState: async () => ({
+        mfaEnrolled: true,
+        recoveryCodesAcknowledged: true,
+        totpEnrolled: true,
+        passkeyCount: 0,
+        recoveryCodesRemaining: 8,
+      }),
+      stepUp: vi.fn(async () => {
+        verified = true;
+        return { ok: true as const };
+      }),
+    });
+    const user = userEvent.setup();
+    renderUi(<PoliciesAdminPage />, { path: "/admin/policies", api });
+    expect(await screen.findByText("Verification required")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add policies from files" }));
+    const stepUpDialog = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await user.type(within(stepUpDialog).getByLabelText(/^Password/), "SyntheticPass123!");
+    await user.type(within(stepUpDialog).getByLabelText(/^6-digit code/), "123456");
+    await user.click(within(stepUpDialog).getByRole("button", { name: "Verify" }));
+
+    expect(await screen.findByRole("dialog", { name: "Add policies from files" })).toBeInTheDocument();
+  });
 });

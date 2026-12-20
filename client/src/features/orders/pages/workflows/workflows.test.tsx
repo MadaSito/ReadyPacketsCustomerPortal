@@ -957,4 +957,18 @@ describe("increment 10 (D1): status colours", () => {
     expect(saved!.definition.states[0]).toMatchObject({ key: "submitted", color: "teal" });
     expect(saved!.definition.states[1]!.color ?? null).toBeNull();
   });
+
+  it("shows Restored from version N in the draft header when restoredFromVersionNumber is present", async () => {
+    handlers.set("orders.statusCatalog.list", () => catalog);
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      ...draftView(),
+      baseVersionNumber: 3,
+      restoredFromVersionNumber: 2,
+    }));
+    handlers.set("orders.admin.workflows.drafts.list", () => []);
+    handlers.set("orders.admin.workflows.list", () => []);
+    designer();
+    expect(await screen.findByText(/Draft of a new version \(Restored from version 2\)\./)).toBeInTheDocument();
+    expect(screen.queryByText(/based on version 3/)).toBeNull();
+  });
 });

@@ -369,9 +369,32 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
               }}
               options={[{ value: "none", label: "No phase message" }, { value: "message", label: "Show a message" }]} />
           </Field>
-          <Field id={id("progression")} label="Customer progression" error={errors.progression}>
-            <Select value={stage.progression} disabled={disabled} onChange={(event) => set("progression", event.currentTarget.value as WorkflowStage["progression"])}
-              options={[{ value: "next", label: "Next (nothing locks)" }, { value: "submit_lock", label: "Submit and lock before the next phase" }]} />
+          <Field
+            id={id("progression")}
+            label={stage.completesOn === "customer" ? "After the customer submits" : "Customer progression"}
+            hint={
+              stage.completesOn === "customer"
+                ? "Choose whether the customer can keep editing after submitting, or whether the phase locks until an administrator reopens it."
+                : undefined
+            }
+            error={errors.progression}
+          >
+            <Select
+              value={stage.progression}
+              disabled={disabled}
+              onChange={(event) => set("progression", event.currentTarget.value as WorkflowStage["progression"])}
+              options={
+                stage.completesOn === "customer"
+                  ? [
+                      { value: "next", label: "Keep it editable" },
+                      { value: "submit_lock", label: "Lock the phase" },
+                    ]
+                  : [
+                      { value: "next", label: "Next (nothing locks)" },
+                      { value: "submit_lock", label: "Submit and lock before the next phase" },
+                    ]
+              }
+            />
           </Field>
         </div>
         {stage.content ? (

@@ -3,7 +3,7 @@
  * Owner: orders_engineer. The server decides visibility (customer view never contains internal notes).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
@@ -21,6 +21,7 @@ import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
 import { CustomerOrderActionButton, focusOrderWizardAnchor, ORDER_WIZARD_ANCHOR_ID } from "../CustomerOrderActionButton";
 import { CustomerOrderLayout } from "../stages/CustomerOrderLayout";
 import { CustomerPhaseWizard } from "../stages/CustomerPhaseWizard";
+import { ORDER_COMPLETE_HINT } from "../stages/wizardModel";
 // ── increment 07 panel imports (other owners: one import line each, below this anchor) ──
 import { OrderPhaseConsolePanel } from "../stages/OrderPhaseConsolePanel";
 // ── end increment 07 panel imports ──
@@ -570,6 +571,7 @@ function TransitionControl({
   const queryClient = useQueryClient();
   const toast = useToast();
   const transition = useMutation(trpc.orders.transition.mutationOptions());
+  const hintPrefix = useId();
   const [target, setTarget] = useState<(TransitionOption & { text: string }) | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -614,19 +616,32 @@ function TransitionControl({
   const title = target ? (target.destructive ? "Cancel this order?" : `Change status to “${target.label}”?`) : "Change status";
   const description = target?.destructive
     ? "The order will be canceled and can't be resumed. Everyone with access to the order will be notified."
-    : "Everyone with access to the order will be notified.";
+    : target?.forwardWording === "complete"
+      ? `${ORDER_COMPLETE_HINT} Everyone with access to the order will be notified.`
+      : "Everyone with access to the order will be notified.";
   return (
     <>
-      <div className="flex flex-wrap gap-2">
-        {buttons.map((option) => (
-          <Button
-            key={option.to}
-            variant={option.destructive ? (cancelSecondary ? "secondary" : "danger") : "secondary"}
-            onClick={() => (setTarget(option), setNote(""), setError(null))}
-          >
-            {option.text}
-          </Button>
-        ))}
+      <div className="flex flex-wrap items-start gap-3">
+        {buttons.map((option) => {
+          const completesOrder = option.forwardWording === "complete" && !option.destructive;
+          const hintId = completesOrder ? `${hintPrefix}-${option.to}` : undefined;
+          return (
+            <div key={option.to} className="inline-flex flex-col items-start gap-1">
+              <Button
+                variant={option.destructive ? (cancelSecondary ? "secondary" : "danger") : "secondary"}
+                aria-describedby={hintId}
+                onClick={() => (setTarget(option), setNote(""), setError(null))}
+              >
+                {option.text}
+              </Button>
+              {completesOrder ? (
+                <span id={hintId} className="text-xs text-muted">
+                  {ORDER_COMPLETE_HINT}
+                </span>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
       {agreement && target ? (
         <AgreementDialog

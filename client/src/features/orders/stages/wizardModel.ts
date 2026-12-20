@@ -81,7 +81,7 @@ export const FUTURE_REASON_LABEL: Partial<Record<NonNullable<WizardStage["future
 export const WAITING_MESSAGE: Record<NonNullable<WizardStage["waitingOn"]>, string> = {
   payment: "This step completes when your payment is confirmed.",
   team: "Our team is working on this step. Nothing is needed from you right now.",
-  status_action: "When you're ready, use one of the actions at the top of the page, such as Approve or Request changes.",
+  status_action: "When you're ready, choose one of the options below.",
 };
 
 /** Shown under the payment message when no open invoice exists yet. */
@@ -407,12 +407,16 @@ export const ORDER_COMPLETE_HINT = "This completes your order.";
 export type ForwardWording = "complete" | "submit" | "continue" | null;
 
 /** Final-step button label and optional hint (R1/R4b/S2–S4). Never renders "Finish order". */
-export function finalPhaseAction(stageNumber: number, next: NextPhaseInfo | null): { label: string; hint: string | null } {
+export function finalPhaseAction(
+  stageNumber: number,
+  next: NextPhaseInfo | null,
+  options?: { canSubmit?: boolean },
+): { label: string; hint: string | null } {
   if (next === null) return { label: `Submit phase ${stageNumber}`, hint: ORDER_COMPLETE_HINT };
-  if (next.opensImmediately) return { label: "Continue to the next phase", hint: null };
+  if (next.opensImmediately && !options?.canSubmit) return { label: "Continue to the next phase", hint: null };
   return {
     label: `Submit phase ${stageNumber}`,
-    hint: `Phase ${stageNumber + 1} opens after our team has reviewed this phase.`,
+    hint: next.opensImmediately ? null : `Phase ${stageNumber + 1} opens after our team has reviewed this phase.`,
   };
 }
 

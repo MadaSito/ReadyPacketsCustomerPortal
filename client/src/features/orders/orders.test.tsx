@@ -1262,3 +1262,49 @@ describe("console order workspace — page axe (light & dark)", () => {
   pageA11y("console order page", () => prepare(false));
   pageA11y("console order page with Rename dialog open", () => prepare(true));
 });
+
+describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
+  it("shows 'This completes your order.' with aria-describedby next to a terminal customer choice and in its dialog", async () => {
+    handlers.set("orders.get", () => ({
+      ...detail,
+      transitions: [
+        {
+          to: "synthesis",
+          label: "Synthesis",
+          actionLabel: "Send for team synthesis",
+          tone: "info",
+          color: null,
+          requiresNote: false,
+          destructive: false,
+          forwardWording: "next",
+        },
+        {
+          to: "completed",
+          label: "Completed",
+          actionLabel: "Approve and close now",
+          tone: "success",
+          color: null,
+          requiresNote: false,
+          destructive: false,
+          forwardWording: "complete",
+        },
+      ],
+    }));
+    const user = userEvent.setup();
+    renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+    const nonTerminalBtn = await screen.findByRole("button", { name: "Send for team synthesis" });
+    const terminalBtn = screen.getByRole("button", { name: "Approve and close now" });
+    expect(nonTerminalBtn).not.toHaveAttribute("aria-describedby");
+    expect(terminalBtn).toHaveAccessibleDescription("This completes your order.");
+    expect(screen.getByText("This completes your order.")).toBeInTheDocument();
+
+    await user.click(terminalBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Change status to “Completed”?" });
+    expect(within(dialog).getByText(/This completes your order\./)).toBeInTheDocument();
+  });
+});

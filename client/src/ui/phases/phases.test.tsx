@@ -116,6 +116,35 @@ describe("PhaseEditor guided designer", () => {
     expect(screen.getByText("0 of 1000 characters")).toBeInTheDocument();
     await expectNoAxeViolations();
   });
+
+  it("relabels Customer progression to After the customer submits when Phase completes is customer", async () => {
+    const user = userEvent.setup();
+    const seen: string[] = [];
+    renderUi(
+      <Harness
+        initial={[{ ...stages(["Intake"])[0]!, completesOn: "manual", progression: "next" }]}
+        onChange={(next) => { seen.push(`${next[0]?.completesOn}:${next[0]?.progression}`); }}
+      />,
+    );
+    const manualSelect = screen.getByLabelText("Customer progression") as HTMLSelectElement;
+    expect(Array.from(manualSelect.options).map((o) => [o.value, o.text])).toEqual([
+      ["next", "Next (nothing locks)"],
+      ["submit_lock", "Submit and lock before the next phase"],
+    ]);
+
+    await user.selectOptions(screen.getByLabelText("Phase completes"), "customer");
+    const customerSelect = screen.getByLabelText("After the customer submits") as HTMLSelectElement;
+    expect(Array.from(customerSelect.options).map((o) => [o.value, o.text])).toEqual([
+      ["next", "Keep it editable"],
+      ["submit_lock", "Lock the phase"],
+    ]);
+    expect(
+      screen.getByText("Choose whether the customer can keep editing after submitting, or whether the phase locks until an administrator reopens it."),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(customerSelect, "submit_lock");
+    expect(seen.at(-1)).toBe("customer:submit_lock");
+  });
 });
 
 describe("OrderProgress dense layout", () => {

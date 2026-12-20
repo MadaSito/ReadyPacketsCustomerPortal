@@ -260,7 +260,9 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         breadcrumbs={breadcrumbs}
         description={
           initial.workflowPublicId
-            ? `Draft of a new version${initial.baseVersionNumber ? ` (based on version ${initial.baseVersionNumber})` : ""}. Publishing creates a new version; existing orders keep theirs.`
+            ? initial.restoredFromVersionNumber
+              ? `Draft of a new version (Restored from version ${initial.restoredFromVersionNumber}). Publishing creates a new version; existing orders keep theirs.`
+              : `Draft of a new version${initial.baseVersionNumber ? ` (based on version ${initial.baseVersionNumber})` : ""}. Publishing creates a new version; existing orders keep theirs.`
             : "Draft of a new workflow. Nothing changes for orders until you publish."
         }
         meta={

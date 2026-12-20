@@ -125,11 +125,11 @@ describe("phase wizard guards (lead QA rulings 5 and 3)", () => {
     expect(screen.getByText("Add page two.")).toBeInTheDocument();
     expect(screen.getAllByText("This phase was reopened. Make your changes, then continue.")).toHaveLength(1);
   });
-  it("a phase left through a status action points to the page actions", () => {
+  it("a phase left through a status action points to the options below", () => {
     const ws = workspace();
     ws.stages[1] = { ...ws.stages[1]!, canNext: false, waitingOn: "status_action" };
     setup(ws);
-    expect(screen.getByText(/use one of the actions at the top of the page, such as Approve or Request changes/)).toBeInTheDocument();
+    expect(screen.getByText("When you're ready, choose one of the options below.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
   });
   it("a team phase shows the waiting text and no Next", () => {
@@ -1754,6 +1754,58 @@ describe("Increment 18 phase flow, overview, and labels (R2–R4, R9–R11)", ()
     const nextPhaseBtn = await screen.findByRole("button", { name: "Continue to the next phase" });
     expect(nextPhaseBtn).not.toBeDisabled();
     expect(screen.queryByRole("button", { name: /start phase 1/i })).toBeNull();
+  });
+
+  it("uses server stage.canSubmit (not progression === submit_lock) to submit without lock wording", async () => {
+    const onNext = vi.fn().mockResolvedValue(undefined);
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const ws = workspace(
+      { currentStageKey: "phase_1", next: null },
+      [
+        stage(0, {
+          state: "open",
+          viewable: true,
+          progression: "next",
+          canNext: false,
+          canSubmit: true,
+          actions: { ...noActions },
+        }),
+      ],
+    );
+    const user = userEvent.setup();
+    setup(ws, { onNext, onSubmit });
+
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    const dialog = await screen.findByRole("dialog", { name: /Submit Phase 1/i });
+    expect(within(dialog).queryByText(/lock/i)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Submit phase 1" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onNext).not.toHaveBeenCalled();
+  });
+
+  it("renders WaitingScreen with waitingAction when current stage has waitingOn even if locked/accepted", () => {
+    const ws = workspace(
+      { currentStageKey: "phase_1", next: null },
+      [
+        stage(0, {
+          state: "accepted",
+          locked: true,
+          viewable: true,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "status_action",
+          review: { outcome: "accepted", note: null, at: "2026-11-21T10:00:00.000Z" },
+          actions: { ...noActions },
+        }),
+      ],
+    );
+    setup(ws, {
+      waitingAction: (kind) => (kind === "status_action" ? <button type="button">Approve and close now</button> : null),
+    });
+    expect(screen.getByRole("heading", { level: 4, name: "Your decision is needed" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve and close now" })).toBeInTheDocument();
+    expect(screen.queryByText(/It is locked while our team reviews it/)).toBeNull();
   });
 });
 
