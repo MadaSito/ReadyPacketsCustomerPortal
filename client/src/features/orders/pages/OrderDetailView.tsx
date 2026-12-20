@@ -17,7 +17,7 @@ import {
 import { ConsoleActions, ReferenceHistory } from "../ConsoleActions";
 import { MoveOrderToTrashButton } from "../MoveOrderToTrash";
 import { SharingPanel } from "../SharingPanel";
-import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
+import { StatusActionRequirements, WorkflowRulesPanel } from "../WorkflowRulesPanel";
 import { CustomerOrderActionButton, focusOrderWizardAnchor, ORDER_WIZARD_ANCHOR_ID } from "../CustomerOrderActionButton";
 import { CustomerOrderLayout } from "../stages/CustomerOrderLayout";
 import { CustomerPhaseWizard } from "../stages/CustomerPhaseWizard";
@@ -205,7 +205,12 @@ export function OrderDetailView({ area }: { area: Area }) {
                     </>
                   }
                   waitingAction={(kind) =>
-                    kind === "status_action" ? <TransitionControl order={order} filter="non_destructive" /> : null
+                    kind === "status_action" ? (
+                      <div className="flex flex-col gap-3">
+                        <StatusActionRequirements orderId={order.publicId} />
+                        <TransitionControl order={order} filter="non_destructive" />
+                      </div>
+                    ) : null
                   }
                   allFilesHref={`${base}/${order.publicId}/files`}
                   onSeeAllFiles={() => {

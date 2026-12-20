@@ -270,6 +270,210 @@ export function WorkflowRulesPanel({ orderId, area }: { orderId: string; area: "
   );
 }
 
+/**
+ * Renders outstanding customer-side status-level requirements on the customer `waitingOn === "status_action"` screen
+ * (explicit-phase and derived-phase orders alike) directly above the status choice buttons, driven solely by
+ * `orders.requirements.forOrder`. Ignores format-2 `phases`.
+ */
+export function StatusActionRequirements({ orderId }: { orderId: string }) {
+  const trpc = useTRPC();
+  const query = useQuery({
+    ...trpc.orders.requirements.forOrder.queryOptions({ orderId }),
+    retry: false,
+  });
+  const [ack, setAck] = useState<Ack | null>(null);
+  const [docAck, setDocAck] = useState<DocTask | null>(null);
+  const [agreementOpen, setAgreementOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const data = query.data;
+  if (!data) return null;
+
+  const agreement = data.agreementPending ?? null;
+  const acceptancePending = data.acceptancePending === true;
+  const paused = acceptancePending || Boolean(agreement);
+  const pausedId = `status-action-rules-paused-${orderId}`;
+  const pausedProps = { disabled: true, "aria-describedby": pausedId } as const;
+
+  const unmetUploads = data.uploads.filter(
+    (slot) => !slot.met && slot.minCount > 0 && slot.uploadedBy.includes("customer"),
+  );
+  const unmetAcks = data.acknowledgements.filter(
+    (item) => !item.met && item.acceptedBy === "customer",
+  );
+  const unmetDocs = (data.documents ?? []).filter((doc) => doc.required && !doc.met);
+  const hasCustomerItems = unmetUploads.length > 0 || unmetAcks.length > 0 || unmetDocs.length > 0;
+  const hasOnlyStaffUnmet = !hasCustomerItems && data.unmet > 0;
+
+  if (!hasCustomerItems && !hasOnlyStaffUnmet && !paused) return null;
+
+  const actionGroup = (...nodes: ReactNode[]) => {
+    const shown = nodes.filter(Boolean);
+    return shown.length ? <div className="flex flex-wrap gap-2">{shown}</div> : undefined;
+  };
+
+  const items: ChecklistItem[] = [
+    ...unmetUploads.map((slot) => {
+      const record = slot.taskKind === "record";
+      const verb = record ? (slot.capture === "upload" ? "Upload" : "Record") : "Upload";
+      const href = taskFilesHref("customer", orderId, slot.key, record && slot.capture !== "upload");
+      return {
+        key: `upload:${slot.key}`,
+        label: slot.label,
+        description: [
+          slot.hint ? slot.hint.trim().replace(/[.!?]+$/, "") : null,
+          uploadSummary(slot),
+          record ? recordSummary(slot) : null,
+          slot.allowedTypes.length ? `Accepted: ${slot.allowedTypes.map((type) => type.toUpperCase()).join(", ")}` : null,
+        ]
+          .filter(Boolean)
+          .join(". "),
+        state: data.readOnly ? ("blocked" as const) : ("todo" as const),
+        action:
+          !data.readOnly && slot.canUpload && !slot.waived
+            ? actionGroup(
+                paused ? (
+                  <Button key="go" variant="secondary" size="sm" aria-label={`${verb} ${slot.label}`} {...pausedProps}>
+                    {verb}
+                  </Button>
+                ) : (
+                  <Link key="go" href={href} className={buttonClasses("secondary", "sm")} aria-label={`${verb} ${slot.label}`}>
+                    {verb}
+                  </Link>
+                ),
+              )
+            : undefined,
+      };
+    }),
+    ...unmetAcks.map((item) => {
+      const fromNote = item.source === "order_note";
+      const waiting = fromNote && item.orderNote === null;
+      return {
+        key: `ack:${item.key}`,
+        label: item.title,
+        description: waiting ? "Our team is preparing this note" : "Please read and accept",
+        state: !data.readOnly && item.canAccept ? ("todo" as const) : ("blocked" as const),
+        action:
+          !data.readOnly && item.canAccept
+            ? actionGroup(
+                paused ? (
+                  <Button key="go" variant="primary" size="sm" aria-label={`Read and accept: ${item.title}`} {...pausedProps}>
+                    Read and accept
+                  </Button>
+                ) : (
+                  <Button key="go" variant="primary" size="sm" onClick={() => setAck(item)} aria-label={`Read and accept: ${item.title}`}>
+                    Read and accept
+                  </Button>
+                ),
+              )
+            : undefined,
+      };
+    }),
+    ...unmetDocs.map((doc) => {
+      const ready = doc.sourceCount > 0;
+      const modes = doc.responseModes;
+      return {
+        key: `doc:${doc.key}`,
+        label: doc.label,
+        description: !ready
+          ? "Waiting for our team to share this document."
+          : [doc.hint ? doc.hint.trim().replace(/[.!?]+$/, "") : null, documentModesText(modes)].filter(Boolean).join(". "),
+        state: !data.readOnly && ready && (doc.canReply || doc.canEdit || doc.canAcknowledge) ? ("todo" as const) : ("blocked" as const),
+        action:
+          !data.readOnly && ready
+            ? actionGroup(
+                doc.canEdit ? (
+                  paused ? (
+                    <Button key="edit" variant="primary" size="sm" aria-label={`Edit in portal: ${doc.label}`} {...pausedProps}>
+                      Edit in portal
+                    </Button>
+                  ) : (
+                    <Link key="edit" href={taskFilesHref("customer", orderId, doc.key)} className={buttonClasses("primary", "sm")} aria-label={`Edit in portal: ${doc.label}`}>
+                      Edit in portal
+                    </Link>
+                  )
+                ) : null,
+                doc.canReply && modes.includes("upload_reply") ? (
+                  paused ? (
+                    <Button key="reply" variant="secondary" size="sm" aria-label={`Upload reply: ${doc.label}`} {...pausedProps}>
+                      Upload reply
+                    </Button>
+                  ) : (
+                    <Link key="reply" href={taskFilesHref("customer", orderId, doc.replySlotKey)} className={buttonClasses("secondary", "sm")} aria-label={`Upload reply: ${doc.label}`}>
+                      Upload reply
+                    </Link>
+                  )
+                ) : null,
+                doc.canAcknowledge ? (
+                  <Button key="ack" variant="secondary" size="sm" aria-label={`Acknowledge: ${doc.label}`} onClick={() => setDocAck(doc)} {...(paused ? pausedProps : {})}>
+                    Acknowledge
+                  </Button>
+                ) : null,
+                <Link key="view" href={taskFilesHref("customer", orderId, doc.key)} className="inline-flex min-h-11 items-center text-sm font-semibold text-link underline-offset-2 hover:underline" aria-label={`View document: ${doc.label}`}>
+                  View document
+                </Link>,
+              )
+            : undefined,
+      };
+    }),
+  ];
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      {paused ? (
+        <Callout tone="warning">
+          <span id={pausedId}>
+            {agreement
+              ? "Your tasks are paused until you accept the agreement."
+              : "Uploads and acknowledgements are paused until you accept the policy shown above."}
+          </span>
+          {agreement ? (
+            <span className="mt-2 block">
+              <Button variant="primary" size="sm" onClick={() => setAgreementOpen(true)}>
+                Review and accept the agreement
+              </Button>
+            </span>
+          ) : null}
+        </Callout>
+      ) : null}
+      {agreement ? (
+        <AgreementDialog
+          policyPublicId={agreement.policyPublicId}
+          signatureMode={agreement.signatureMode}
+          open={agreementOpen}
+          onAccepted={async () => {
+            setAgreementOpen(false);
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) }),
+              queryClient.invalidateQueries({ queryKey: trpc.orders.get.queryKey({ orderId }) }),
+              queryClient.invalidateQueries({ queryKey: trpc.orders.stages.workspace.queryKey({ orderId }) }),
+            ]);
+          }}
+          onClose={() => setAgreementOpen(false)}
+        />
+      ) : null}
+      {hasOnlyStaffUnmet ? (
+        <p className="text-sm text-body">Our team is finishing something before you can continue.</p>
+      ) : null}
+      {items.length > 0 ? (
+        <Checklist
+          title="Complete these items before continuing"
+          headingLevel={3}
+          items={items}
+        />
+      ) : null}
+      {ack ? <AcknowledgementDialog orderId={orderId} statusKey={data.status.key} ack={ack} onClose={() => setAck(null)} /> : null}
+      {docAck ? (
+        <AcknowledgementDialog
+          orderId={orderId}
+          statusKey={data.status.key}
+          ack={{ key: docAck.key, title: docAck.label, body: docAck.hint ?? "", requireTypedName: false, textSha256: docAck.textSha256, orderNote: null, documentHref: taskFilesHref("customer", orderId, docAck.key) }}
+          onClose={() => setDocAck(null)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function recordSummary(slot: Upload): string {
   const how = slot.capture === "record" ? "Record in the portal" : slot.capture === "upload" ? "Upload a recording" : "Record in the portal or upload a recording";
   return slot.maxMinutes ? `${how} (up to ${slot.maxMinutes} minute${slot.maxMinutes === 1 ? "" : "s"})` : how;
@@ -302,7 +506,11 @@ export function AcknowledgementDialog({ orderId, statusKey, ack, onClose }: { or
   const mutation = useMutation(
     trpc.orders.requirements.acknowledge.mutationOptions({
       onSuccess: async () => {
-        await queryClient.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: trpc.orders.requirements.forOrder.queryKey({ orderId }) }),
+          queryClient.invalidateQueries({ queryKey: trpc.orders.get.queryKey({ orderId }) }),
+          queryClient.invalidateQueries({ queryKey: trpc.orders.stages.workspace.queryKey({ orderId }) }),
+        ]);
         toast.show({ tone: "success", title: "Accepted", description: ack.title });
         onClose();
       },
