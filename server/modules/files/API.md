@@ -103,6 +103,11 @@
   - `original` requires `versionOf`/an edited file, the lock, and `files.visibility.change`. The new row is staff_only and the
     pointer keeps the version customers saw.
   - `updated` on a file with a pointer clears it, which needs `files.visibility.change`.
+  - Word document edits (`POST .../document`) keep the visibility of the row they were edited from, so a staff_only document
+    stays staff_only through any number of edits. Only an explicit `updated` makes the new version customer_visible; that is
+    a visibility change and needs `files.visibility.change` (otherwise `CAPABILITY_NOT_GRANTED`).
+  - Any replacement whose visibility differs from the replaced row needs `files.visibility.change`, whether or not a
+    customer pointer exists.
   - Task/slot files have no choice (`FILE_CUSTOMER_VERSION_UNAVAILABLE`).
   - A changed lock gives `CONFLICT FILE_CUSTOMER_VERSION_CHANGED`.
   - The old "same visibility" version rule is gone; the category rule stays.

@@ -892,7 +892,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     if (request.customerVersion === "original" && taskFile) {
       throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Task files always show customers the latest version.");
     }
-    const visibility: FileVisibility = request.source === "document_edit" ? "customer_visible" : request.visibility;
+    // H-F1: a document edit keeps the edited row's visibility unless staff explicitly chose to show the new version.
+    const visibility: FileVisibility = request.source === "document_edit" && request.customerVersion === "updated"
+      ? "customer_visible" : request.visibility;
     if (request.customerVersion === "updated" && visibility !== "customer_visible") {
       throw validation("FILE_CUSTOMER_VERSION_INCONSISTENT", "To show the new version to the customer, upload it as customer visible.");
     }
@@ -914,7 +916,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       // Omitted choice, staff-only upload: customers keep the version they see.
       if (!seen || pointer) {
         // Nothing shown, or a pointer already keeps it (the new staff-only head changes nothing for customers).
-        if (!pointer && request.visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
+        // L-F4: L-F1 applies whether or not a pointer exists.
+        if (request.visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
         return keep;
       }
       if (taskFile) {

@@ -21,6 +21,7 @@ import type { SessionPrincipal, Tx } from "../../core/types.js";
 import type { StageGovernance, StageUploadIntent } from "../../../shared/workflowStages.js";
 import { setHttpState } from "../../http/requestState.js";
 import { registerFilesHttpRoutes } from "./http.js";
+import { filesRouter } from "./router.js";
 import { createFilesModule, type FilesModule, type FileUploadSlot, type UploadOptions } from "./index.js";
 import type { ApiCaller, PublicApiProviders } from "../publicApi/ports.js";
 import { createObjectStorage } from "./storage.js";
@@ -1320,6 +1321,54 @@ describe("increment 21 customer version (R20-R23)", () => {
     await expect(files.documentStatus(owner, { orderPublicId, filePublicId: head })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
+  it("H-F1: a staff edit of a staff-only Word document stays hidden from the customer unless 'updated' is chosen (capability + audit)", async () => {
+    // Asserted through the customer's own router (list, download ticket) and HTTP document endpoint.
+    const customer = filesRouter.createCaller({ services: h.services, session: owner, request: newRequestContext("test"), transport: { issue() {}, clear() {} } });
+    const customerIds = async () => (await customer.list({ orderId: orderPublicId, includeVersions: true })).items.map((item) => item.publicId);
+    const hidden = async (fileId: string) => {
+      await expect(customer.issueDownloadTicket({ fileId })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await request(appFor(owner)).get(`/api/files/orders/${orderPublicId}/${fileId}/document`).expect(404);
+    };
+    const edit = (from: string, query = "") => request(appFor(staff))
+      .post(`/api/files/orders/${orderPublicId}/${from}/document${query}`).attach("files", exampleDocx(`Edit of ${from}`), "internal.docx");
+    const initial = await request(appFor(staff)).post(`/api/files/upload/${orderPublicId}?visibility=staff_only`)
+      .attach("files", exampleDocx("Internal"), "internal.docx").expect(200);
+    const source = initial.body.results[0].file.publicId as string;
+    expect(initial.body.results[0].file.visibility).toBe("staff_only");
+    const before = await customerIds();
+    expect(before).not.toContain(source);
+    // Two routine edits with no choice: every version stays staff only; the customer sees no change.
+    const v2 = (await edit(source).expect(200)).body;
+    expect(v2).toMatchObject({ visibility: "staff_only", version: 2 });
+    const v3 = (await edit(v2.publicId).expect(200)).body;
+    expect(v3).toMatchObject({ visibility: "staff_only", version: 3 });
+    expect(await customerIds()).toEqual(before);
+    for (const fileId of [source, v2.publicId, v3.publicId]) await hidden(fileId);
+    expect(await t.db.select().from(orderFileCustomerVersions)).toHaveLength(0);
+    // Staff without files.visibility.change can still make a routine edit, but not show it.
+    const grants = ROLE_CAPABILITIES.staff as Set<Capability>;
+    grants.delete("files.visibility.change");
+    let v4: string;
+    try {
+      const routine = (await edit(v3.publicId).expect(200)).body;
+      expect(routine).toMatchObject({ visibility: "staff_only", version: 4 });
+      v4 = routine.publicId;
+      const refused = await edit(v4, "?customerVersion=updated");
+      expect(refused.status).not.toBe(200);
+      expect(refused.body).toMatchObject({ reason: "CAPABILITY_NOT_GRANTED" });
+    } finally {
+      grants.add("files.visibility.change");
+    }
+    expect(await customerIds()).toEqual(before);
+    // Explicit "updated" with the capability: the new version becomes customer visible (by design, not refused), audited.
+    const shown = (await edit(v4, "?customerVersion=updated").expect(200)).body;
+    expect(shown).toMatchObject({ visibility: "customer_visible", version: 5 });
+    expect(await customerIds()).toContain(shown.publicId);
+    await expect(customer.issueDownloadTicket({ fileId: shown.publicId })).resolves.toBeTruthy();
+    for (const fileId of [source, v2.publicId, v3.publicId, v4]) await hidden(fileId);
+    expect(h.audit.named("file.uploaded").at(-1)?.attributes).toMatchObject({ file_visibility: "customer_visible" });
+  });
+
   it("Show this version: expectedVersion lock, clearing on head, and an invalid pointer shows nothing", async () => {
     const first = await add();
     const head = await keepOriginal(first);
@@ -1409,6 +1458,22 @@ describe("increment 21 customer version (R20-R23)", () => {
       grants.add("files.visibility.change");
     }
     expect(ids(await files.list(owner, orderPublicId, {}))).toHaveLength(1);
+  });
+
+  it("L-F4: with a customer pointer, a staff-only replacement of a visible head still needs files.visibility.change", async () => {
+    const first = await add();
+    const head = await keepOriginal(first);
+    await files.setVisibility(staff, head.publicId, "customer_visible");
+    expect(ids(await files.list(owner, orderPublicId, {}))).toEqual([first.publicId]);
+    const grants = ROLE_CAPABILITIES.staff as Set<Capability>;
+    grants.delete("files.visibility.change");
+    try {
+      await expect(add(staff, { ...upload, versionOf: head.publicId, visibility: "staff_only" }))
+        .rejects.toMatchObject({ reasonCode: "CAPABILITY_NOT_GRANTED" });
+    } finally {
+      grants.add("files.visibility.change");
+    }
+    expect(ids(await files.list(owner, orderPublicId, {}))).toEqual([first.publicId]);
   });
 
   it("two concurrent 'Show this version' calls end with one pointer; the loser conflicts", async () => {
