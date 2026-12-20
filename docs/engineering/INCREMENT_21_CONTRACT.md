@@ -1,6 +1,6 @@
 # Increment 21 design contract: policies, order flow, workflow restore, file versions, customer navigation
 
-Status: DESIGN, waiting for review. No feature code until the design review has no open High or Medium finding and the lead sends GO.
+Status: DESIGN APPROVED, building. The lead sent GO on 19f6705b. The design review found no open High or Medium issue at eec928fd. The lead's rulings LA1–LA4 and the answers to Q2, Q3 and Q5 are folded in below.
 Base: `main` at `a853de0f` (increment 20 merged). Branch: `feat/increment-21-policies-order-flow`.
 Examples use synthetic data only (customer "Zeus Greene", company "Example Co", customer ID `RPCUS-ZEUGREE-A1B2C3D4`, addresses under `example.test`).
 
@@ -146,12 +146,29 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - When there is no current phase (for example a delivered order that the customer closes), they appear in a "Your next step" card at the top of the order body, below the header.
   - A customer cancel transition is offered as a secondary "Cancel order" button at the bottom of the order overview, with today's confirmation text.
   - The server is unchanged: `orders.transition` and `STAGE_USE_STATUS_ACTION` keep their rules.
-- R4. Admin-written transition labels (option (a), the lead's lean):
-  - Admin text is never rewritten.
-  - The transition editor's action-label field gains a hint (S7).
-  - ADMIN_GUIDE documents that the owner's installation should rename any label such as "Finish order" or "Start phase 1".
-  - Option (b), a publish-time warning, stays open as Q2.
-- R5. Docs and tests in F12 are updated. A new client test asserts that no rendered customer order surface contains /finish order/i for formats 1, 2 and 3 with the shipped definitions.
+- R4. Admin-written transition labels (lead ruling LA1 and Q2). The stored workflow text and the server are never changed. The rule below is display only and applies to pinned versions too.
+  - R4a. Forward transition: a customer-allowed, non-cancel transition (`!isCancelState(target)`) from the current status whose target status either:
+    - belongs to a LATER phase than the current one (format 3: a later stage's `statusKeys`; formats 1 and 2: a later derived phase); or
+    - is a terminal, non-cancel state (for example completed).
+
+    A target in the same phase, an earlier phase, or a status in no phase is not forward.
+
+    The server computes this for every format with `stageModelOf(bound.definition)` and `stageIndexOfStatus` (the same model the stepper uses; formats 1 and 2 are derived). Each `order.transitions` entry gains:
+    - `forward: boolean`;
+    - `forwardWording: "submit" | "continue" | null`: "submit" when the target is terminal or the target phase has no customer work (`stageHasCustomerWork`), "continue" otherwise, and null when the transition is not forward.
+
+    The client never recomputes it (owner: assurance_builder).
+  - R4b. On the customer's phase submit step (R3), when the set of non-cancel customer transitions from the current status has EXACTLY ONE member and it is forward, its button shows system wording instead of the admin label:
+    - S2 "Submit phase N" when the target is terminal, or when the target phase has no customer work;
+    - S3 "Continue to the next phase" when the target phase has customer work.
+
+    The request sent is the same `orders.transition` with the same target.
+  - R4c. Admin labels are shown as typed in three cases: when the customer chooses between two or more non-cancel actions (for example "Approve" / "Request changes"); when the single action is not forward; and in the "Your next step" card (no current phase).
+  - R4d. Shipped flows affected, display only: `DEFAULT_WORKFLOW` "Mark as completed" (delivered → completed) and `STANDARD_V3_DEFINITION` "Close order" (delivered → completed) show "Submit phase N" when they are the only customer action on a phase's submit step. Nothing else changes in shipped flows. "Approve" / "Request changes" stay, because they are a choice.
+  - R4e. A non-blocking warning (S7a) appears in the transition editor, and at publish, when a customer-allowed transition's action label matches `/finish order|start phase/i`. Publishing is not blocked.
+  - The transition editor's action-label field gains the hint S7.
+  - ADMIN_GUIDE explains R4b–R4e.
+- R5. Docs and tests in F12 are updated. A new client test asserts that no rendered customer order surface contains /finish order/i for formats 1, 2 and 3 with the shipped definitions. A pinned version whose single forward label is "Finish order" or "Start Phase 1" renders the system wording in formats 1, 2 and 3. Labels stay as typed for a two-action choice and in the "Your next step" card.
 
 ### Item 7: clear order button
 
@@ -289,9 +306,10 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - Audit: `policy.document.created` per document plus `policy.bulk_created` (safe count `documents`).
   - A file whose slug matches an existing document is reported in the preview and skipped unless the admin chooses "Add as a new draft version" for it, so a re-run is idempotent.
   - No zip, docx or pdf parsing on the server (Q3, L7). The browser converter's existing limits apply.
-- R25. A new per-document flag `policy_documents.stamp_accepted_copy` (boolean, default false).
-  - The admin turns it on for the MNDA.
-  - The agreement-gate card offers it for the policy chosen in `orders.agreement_gate`.
+- R25. Stamping (lead ruling LA2). A new per-document flag `policy_documents.stamp_accepted_copy` (boolean, default false).
+  - A copy is written when the flag is on OR when the document is the policy selected in `orders.agreement_gate` at acceptance time. The owner never has to find a switch for the MNDA. identity_builder may instead choose "default-on when selected, plus a one-time set for the current selection"; they state the choice in their commit and test it.
+  - The agreement-gate card shows "Stamped copies are on for this agreement." (S28).
+  - The flag's hint (S29) says plainly which acceptances get copies (LA4).
   - Placeholders are NOT used. The stamp is never spliced into the policy text.
 - R26. Accepted copy, written at EVERY portal insert into `policy_acceptances`, in the SAME transaction as the acceptance row:
   - `acceptPolicyInTx` (insert at policiesService.ts:703);
@@ -318,7 +336,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - Staff use `acceptanceLog.acceptedCopy` with `policies.acceptances.read`.
   - The server verifies the stored MAC before returning a copy. A mismatch returns `CONFLICT` `ACCEPTED_COPY_INTEGRITY` plus an ops alert, never the copy.
   - Both return the decrypted copy plus a SHA-256 computed at read time from the decrypted canonical JSON (shown as "Copy fingerprint"), are sent with `Cache-Control: no-store`, and are audited as `policy.accepted_copy.viewed` (`viewer_role`: customer|staff). The copy never goes into logs.
-  - The client renders `bodyText` with `SafePolicyText` and the stamp block (S21) as plain React text, which escapes it automatically. A name such as `**x**` or `[a](javascript:alert(1))` renders literally.
+  - The client renders `bodyText` with `SafePolicyText` and the signature block (S21) at the end, as plain React text on separate labelled lines. Before acceptance, the same place shows S21a. "Print or save as PDF" calls `window.print()` with a print stylesheet; there is no server PDF. The block is which escapes it automatically. A name such as `**x**` or `[a](javascript:alert(1))` renders literally.
   - Acceptances from before increment 21 show the existing evidence only (S23).
 - R29. A new admin setting "Business time zone", `platform.business_time_zone`, registered by observability_builder (platform). identity_builder reads it when writing a copy.
   - The value is an IANA name validated with `Intl`, default `UTC`.
@@ -328,7 +346,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 - R30. Entity name: no shipped code contains "The ReadyPackets group" (F22), and a test fails if it is ever added. The guard is scoped to shipped code and docs, not database content. The stamp's provider line comes from `compliance.invoices.issuer_name` (S22). The owner's MNDA text itself is admin content and must use "Ready Packets Consulting LLC" when it is loaded (L1).
 - R31. Terms of Use:
   - There is one source of truth: the published Policy Centre document with slug `terms-of-use`, rendered at `/terms` through a new public (unauthenticated) procedure `policies.publicTerms`. It returns `title`, `versionLabel`, `effectiveAt`, `bodyText` and `contentFormat` only for slug `terms-of-use`, only when that document is active and has audience all or customer. It serves the version effective now (`effectiveAt` ≤ now, the same rule as `loadActiveEffectivePublishedPolicies`, policiesService.ts:348), so a future-dated publish never shows early. The body shape is the same as `listPublished`. It returns null otherwise, and it never returns other documents. The text is rendered with `SafePolicyText`.
-  - `adminPublishVersion` (policiesService.ts:2289) has NO step-up today (`assertLiveActorInTx` with `policies.manage` only). Proposed: a recent step-up (the existing `stepUpAt` window) for publishing ANY policy version, because a published required policy blocks customers and `terms-of-use` is public. The narrower option is `terms-of-use` plus documents with `stamp_accepted_copy` (Q5).
+  - `adminPublishVersion` (policiesService.ts:2289) has NO step-up today (`assertLiveActorInTx` with `policies.manage` only). Proposed: a recent step-up (the existing `stepUpAt` window) for publishing ANY policy version, because a published required policy blocks customers and `terms-of-use` is public. Lead ruling Q5: step-up on every policy publish.
   - When no such document is published, `/terms` shows a safe built-in fallback: today's page with the "Changes and contact" sentence replaced by S24.
   - SEO metadata (title, description, canonical) stays.
   - The owner's text must keep a change clause equivalent to S24. This is a wording change, not legal advice (Q4).
@@ -380,7 +398,8 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 | S4 | Mid phase, team review | "Submit phase N" + "Phase N+1 opens after our team has reviewed this phase." (unchanged) |
 | S5 | Body card (R3) | Heading "Your next step" |
 | S6 | Customer cancel (R3) | "Cancel order" (dialog unchanged) |
-| S7 | Transition label hint (R4) | "Customers see this on the phase's submit step. Use words like “Submit” or “Approve”; avoid “Finish order”." |
+| S7 | Transition label hint (R4) | "Customers see this label when they choose between actions. When this is the only way forward from a phase, customers see “Submit phase N” or “Continue to the next phase” instead." |
+| S7a | Label warning (R4e) | "Customers never see “Finish order” or “Start phase” as a single forward step; choose a label such as “Approve” for choices." |
 | S8 | Phase completes | "When the team moves it on" / "When payment is confirmed" / "When the customer submits" |
 | S9 | Acceptance radio label | "Acceptance" |
 | S10 | Acceptance options | "Accept the customer's submission automatically" / "The team reviews and accepts" |
@@ -394,11 +413,14 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 | S18 | Version choice options | "The updated version" / "Keep the version they see now" ; overflow action "Show this version to the customer" |
 | S19 | Row visibility | Badge "Visible to customer" / "Staff only"; buttons "Hide from customer" / "Show to customer"; overflow "Show this version to the customer" |
 | S20 | Bulk add | Button "Add policies from files"; preview title "Check the policies before adding them"; commit "Add N policies as drafts" |
-| S21 | Stamp block (plain text fields) | "Accepted by <signer name> on <local date and time> <zone abbreviation> (UTC±hh:mm), <UTC ISO time> UTC. Agreement with <legal entity>." |
+| S21 | Signature block at the END of the document (plain escaped text, separate lines; LA3) | "Accepted and agreed" / "<legal entity>" / "Client: <signer name>" / "Date: <local date and time> <zone abbreviation> (UTC±hh:mm)" / "<UTC ISO time> UTC" |
+| S21a | Same place, before acceptance | "Your name and the date are added here when you accept." |
 | S22 | Provider name default | "Ready Packets Consulting LLC" |
 | S23 | No stored copy | "No stamped copy: accepted before stamped copies were available." |
 | S24 | Terms clause | "Ready Packets Consulting LLC may change these terms at any time, with or without notice. The date at the top of this page shows the latest change. If you keep using the portal after a change, the changed terms apply." |
-| S25 | Accepted copy view | Title "Your accepted copy" |
+| S25 | Accepted copy view | Title "Your accepted copy"; button "Print or save as PDF" (`window.print()` with a print stylesheet; no server PDF) |
+| S28 | Agreement-gate card | "Stamped copies are on for this agreement." |
+| S29 | Stamp flag hint | "A stamped copy is kept for acceptances on the customer's account and in the welcome wizard. Per-order acknowledgements do not get a copy." |
 | S26 | Menu setting | Title "Customer menu"; hint "Hiding an item only removes it from the menu. The page itself stays reachable." |
 | S27 | Locked item hint | "Always shown" |
 
@@ -490,9 +512,14 @@ The workflow JSON needs no migration; it uses the enum value only.
 - L9. Older acceptances have no stamped copy (R27).
 - L10. Only policies with `stamp_accepted_copy` on get a copy.
 - L12. Slot and task files cannot keep the original visible (R22).
-- L11. Per-order acceptances (`order_policy_acceptances`) get no stamped copy, because the MNDA gate records account-level acceptances.
+- L11. Per-order acknowledgements (`order_policy_acceptances`) get no stamped copy (LA4), because the MNDA gate records account-level acceptances. identity_builder confirms this with file:line before coding; if the gate can record only per order, the lead is told first. The flag hint S29 says so.
 
-## 6a. Assumptions for the owner
+## 6a. Upgrade note (delivery_builder puts this at the top of the upgrade notes)
+
+- R12a changes behaviour for orders already in progress: a customer can no longer leave a phase with team review before the team accepts it. Cancel stays available.
+- R4b changes the button text for a single forward action on pinned versions too.
+
+## 6b. Assumptions for the owner
 
 - A1. When a new version of a file is uploaded or edited, the customer sees the updated version unless staff choose otherwise.
 - A2. The default upload visibility stays "Visible to customer".
@@ -501,7 +528,7 @@ The workflow JSON needs no migration; it uses the enum value only.
 ## 7. Open questions
 
 - Q1 (owner, via lead) Item 11: what is the floating messaging launcher? Candidates: the phone bottom bar's Messages item, a PostHog/Clarity or other third-party widget, or a browser extension. We make no change until this is answered.
-- Q2 (lead) R4: should we also add a publish-time warning when a customer-visible transition label contains "finish order"? The proposal is no for now; the editor hint and docs are enough.
-- Q3 (owner) Item 1: is unpacking the archive before upload acceptable? The alternative is zip handling, which brings decompression and path risks and is not proposed.
-- Q5 (lead) R31: step-up on every policy publish (proposed), or only on `terms-of-use` and stamped documents?
+- Q2 ANSWERED (lead): yes, a non-blocking warning (R4e).
+- Q3 ANSWERED (lead): no zip on the server. Bulk add takes .docx/.md/.pdf/.txt files picked together. Policy content never goes into the repository, and the old November drafts are not used.
+- Q5 ANSWERED (lead): step-up on EVERY policy publish.
 - Q4 (owner) Item 3: confirm the S24 wording. The owner's adviser should check whether "without notice" suits their jurisdiction.
