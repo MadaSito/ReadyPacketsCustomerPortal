@@ -5,11 +5,12 @@
  * back the submit or the accept; the status stays and the customer is offered the choice (no dead end).
  * L-S2: the owner's "can act" for orders.list is computed with two batched queries per page.
  */
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDeps } from "../../../tests/helpers/fakes.js";
 import { createTestDb } from "../../../tests/helpers/testDb.js";
-import { conflict } from "../../core/errors.js";
+import { conflict, DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, SessionPrincipal } from "../../core/types.js";
@@ -20,7 +21,7 @@ import { ordersRouter } from "./router.js";
 import { orders, orderStageProgress, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
-import { workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
+import { acknowledgementText, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -198,7 +199,10 @@ it("QA item 9: Request changes reopens an unlocked customer phase; a Submit-and-
     const staffCaller = s.as(s.staff.principal);
     await buyer.stages.submit({ orderId: unlocked, stageKey: "phase_1_intake", expectedVersion: (await buyer.stages.workspace({ orderId: unlocked })).version });
     s.h.audit.clear();
-    await staffCaller.stages.review({ orderId: unlocked, stageKey: "phase_1_intake", outcome: "changes_requested", note: "Synthetic: add page two.", expectedVersion: (await staffCaller.stages.workspace({ orderId: unlocked })).version });
+    const staffBefore = (await staffCaller.stages.workspace({ orderId: unlocked })).stages.find((stage) => stage.key === "phase_1_intake");
+    expect(staffBefore).toMatchObject({ requestChangesReopens: true, reopenNeeded: false });
+    const unlockedReview = await staffCaller.stages.review({ orderId: unlocked, stageKey: "phase_1_intake", outcome: "changes_requested", note: "Synthetic: add page two.", expectedVersion: (await staffCaller.stages.workspace({ orderId: unlocked })).version });
+    expect(unlockedReview).toMatchObject({ reopenedForChanges: true, reopenNeeded: false });
     expect(s.h.audit.named("order.stage.reviewed")[0]).toMatchObject({ attributes: expect.objectContaining({ outcome: "changes_requested", reopened_for_changes: true, moved_to: "none" }) });
     const reopened = (await buyer.stages.workspace({ orderId: unlocked })).stages.find((stage) => stage.key === "phase_1_intake");
     expect(reopened).toMatchObject({ state: "reopened", canSubmit: true, waitingOn: null, review: { outcome: "changes_requested", note: "Synthetic: add page two." } });
@@ -216,12 +220,94 @@ it("QA item 9: Request changes reopens an unlocked customer phase; a Submit-and-
     const locked = await s.orderOn(await s.workflowWith(lockedDefinition), "intake_open");
     await buyer.stages.submit({ orderId: locked, stageKey: "phase_1_intake", expectedVersion: (await buyer.stages.workspace({ orderId: locked })).version });
     s.h.audit.clear();
-    await staffCaller.stages.review({ orderId: locked, stageKey: "phase_1_intake", outcome: "changes_requested", note: "Synthetic: add page three.", expectedVersion: (await staffCaller.stages.workspace({ orderId: locked })).version });
-    expect(s.h.audit.named("order.stage.reviewed")[0]).toMatchObject({ attributes: expect.objectContaining({ reopened_for_changes: false }) });
+    expect((await staffCaller.stages.workspace({ orderId: locked })).stages.find((stage) => stage.key === "phase_1_intake")).toMatchObject({ locked: true, requestChangesReopens: false, reopenNeeded: false });
+    const lockedReview = await staffCaller.stages.review({ orderId: locked, stageKey: "phase_1_intake", outcome: "changes_requested", note: "Synthetic: add page three.", expectedVersion: (await staffCaller.stages.workspace({ orderId: locked })).version });
+    // Lead ruling (fd47cee6): the staff screen learns at once that an administrator must reopen the phase.
+    expect(lockedReview).toMatchObject({ reopenedForChanges: false, reopenNeeded: true });
+    expect(s.h.audit.named("order.stage.reviewed")[0]).toMatchObject({ attributes: expect.objectContaining({ reopened_for_changes: false, reopen_needed: true }) });
+    expect((await staffCaller.stages.workspace({ orderId: locked })).stages.find((stage) => stage.key === "phase_1_intake")).toMatchObject({ reopenNeeded: true, canReview: true, canReopen: false });
+    // The administrators' queue: attention staff_review with the reason reopen_needed (the unlocked order has none).
+    const queue = await s.mod.orders.adminList(s.staff.principal, { attention: "staff_review" });
+    expect(queue.items.find((item) => item.publicId === locked)).toMatchObject({ attention: "staff_review", attentionReason: "reopen_needed" });
+    // The resubmitted unlocked order waits for an ordinary review, without the reopen reason.
+    expect(queue.items.find((item) => item.publicId === unlocked)?.attentionReason ?? null).toBeNull();
+    expect((await buyer.list({})).items.every((item) => (item.attentionReason ?? null) === null)).toBe(true);
     expect((await buyer.stages.workspace({ orderId: locked })).stages.find((stage) => stage.key === "phase_1_intake")).toMatchObject({
       state: "in_review", locked: true, canSubmit: false, waitingOn: "team", review: { outcome: "changes_requested" },
     });
     expect((await buyer.get({ orderId: locked })).customerOrderAction).toBe("open");
+  } finally {
+    await s.db.cleanup();
+  }
+});
+
+/** Review L-S3 (a): a REAL gate on the review status: leaving `in_review` needs the customer's acknowledgement. */
+const GATE_ACK = { key: "intake_terms", title: "Synthetic intake terms", body: "Synthetic: I confirm the intake is complete.", acceptedBy: "customer" as const, requireTypedName: false };
+function gatedOnReviewStatus(): WorkflowDefinition {
+  const base = customerPhase(true);
+  return workflowDefinitionSchema.parse({
+    ...base,
+    states: base.states.map((state) => (state.key === "in_review" ? { ...state, requirements: { uploads: [], acknowledgements: [GATE_ACK] } } : state)),
+  });
+}
+
+it("L-S3 (a): a real requirement on the review status refuses the system move after a team accept; the accept stands and the customer moves on once it is met", async () => {
+  const s = await setup();
+  try {
+    const orderId = await s.orderOn(await s.workflowWith(gatedOnReviewStatus()), "intake_open");
+    const buyer = s.as(s.customer.principal);
+    const staffCaller = s.as(s.staff.principal);
+    await buyer.stages.submit({ orderId, stageKey: "phase_1_intake", expectedVersion: (await buyer.stages.workspace({ orderId })).version });
+    expect((await buyer.get({ orderId })).statusKey).toBe("in_review");
+    s.h.audit.clear();
+    // No spy or mock: the requirements service refuses in_review → in_progress (REQUIREMENTS_UNMET).
+    await staffCaller.stages.review({ orderId, stageKey: "phase_1_intake", outcome: "accepted", expectedVersion: (await staffCaller.stages.workspace({ orderId })).version });
+    const [row] = await s.db.db.select().from(orders).where(eq(orders.publicId, orderId));
+    expect(row!.statusKey).toBe("in_review");
+    const [progress] = await s.db.db.select().from(orderStageProgress).where(eq(orderStageProgress.orderId, row!.id));
+    expect(progress).toMatchObject({ state: "accepted", reviewOutcome: "accepted" });
+    expect(s.h.audit.named("order.stage.reviewed")[0]).toMatchObject({
+      attributes: expect.objectContaining({ outcome: "accepted", moved_to: "none", moved_by: "none", move_refused: "REQUIREMENTS_UNMET", customer_decides: true }),
+    });
+    expect(s.h.audit.named("order.status.changed")).toEqual([]);
+    // The customer's order view offers the forward choice.
+    expect((await buyer.stages.workspace({ orderId })).stages.find((stage) => stage.key === "phase_1_intake")).toMatchObject({ waitingOn: "status_action" });
+    const detail = await buyer.get({ orderId });
+    expect(detail.transitions.map((t) => t.to)).toContain("in_progress");
+    expect(detail.customerOrderAction).toBe("continue");
+    // Taking it before the gate is met is refused by the same requirement …
+    await expect(buyer.transition({ orderId, expectedVersion: detail.version, toStatus: "in_progress" })).rejects.toMatchObject({ cause: { reasonCode: "REQUIREMENTS_UNMET" } });
+    // … and goes through once the customer has acknowledged.
+    await buyer.requirements.acknowledge({ orderId, statusKey: "in_review", ackKey: GATE_ACK.key, textSha256: createHash("sha256").update(acknowledgementText(GATE_ACK)).digest("hex") });
+    await buyer.transition({ orderId, expectedVersion: (await buyer.get({ orderId })).version, toStatus: "in_progress" });
+    expect((await buyer.get({ orderId })).statusKey).toBe("in_progress");
+  } finally {
+    await s.db.cleanup();
+  }
+});
+
+it("L-S3 (b): an unexpected error in the automatic move propagates and rolls the team accept back with it", async () => {
+  const s = await setup();
+  try {
+    const orderId = await s.orderOn(await s.workflowWith(customerPhase(true)), "intake_open");
+    const buyer = s.as(s.customer.principal);
+    const staffCaller = s.as(s.staff.principal);
+    await buyer.stages.submit({ orderId, stageKey: "phase_1_intake", expectedVersion: (await buyer.stages.workspace({ orderId })).version });
+    vi.spyOn(s.mod.gates, "assertSystemMayWork").mockRejectedValue(new DomainError("UNAVAILABLE", "FILES_UNAVAILABLE", "Synthetic outage."));
+    s.h.audit.clear();
+    await expect(
+      staffCaller.stages.review({ orderId, stageKey: "phase_1_intake", outcome: "accepted", expectedVersion: (await staffCaller.stages.workspace({ orderId })).version }),
+    ).rejects.toMatchObject({ cause: { reasonCode: "FILES_UNAVAILABLE" } });
+    const [row] = await s.db.db.select().from(orders).where(eq(orders.publicId, orderId));
+    expect(row!.statusKey).toBe("in_review");
+    const [progress] = await s.db.db.select().from(orderStageProgress).where(eq(orderStageProgress.orderId, row!.id));
+    expect(progress!.state).not.toBe("accepted");
+    expect(progress!.reviewOutcome).toBeNull();
+    expect(s.h.audit.named("order.stage.reviewed")).toEqual([]);
+    // Staff can simply retry once the outage is over.
+    vi.restoreAllMocks();
+    await staffCaller.stages.review({ orderId, stageKey: "phase_1_intake", outcome: "accepted", expectedVersion: (await staffCaller.stages.workspace({ orderId })).version });
+    expect((await buyer.get({ orderId })).statusKey).toBe("in_progress");
   } finally {
     await s.db.cleanup();
   }

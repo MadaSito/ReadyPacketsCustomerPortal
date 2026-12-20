@@ -76,6 +76,11 @@ export interface StageWorkspaceStage {
   canSubmit: boolean;
   canReview: boolean;
   canReopen: boolean;
+  /** Lead ruling (fd47cee6), staff view: "Request changes" on this phase reopens it for the customer (current phase,
+   *  no lock). False = the phase stays with the team and, when locked, an administrator must reopen it. */
+  requestChangesReopens?: boolean;
+  /** Changes were requested on a locked phase: it waits for an administrator's reopen (attention reason `reopen_needed`). */
+  reopenNeeded?: boolean;
 }
 
 /** Increment 10 (D2.3): `policyDocument` (not `policy`, which is the None / Optional / Required setting). */
@@ -127,6 +132,13 @@ const stageLocked = () => new DomainError("FORBIDDEN", "STAGE_LOCKED", "This pha
 const stageActionOff = () => conflict("STAGE_ACTION_OFF", "This action is not available in this phase.");
 const isStaffSide = (view: Pick<OrderAccessView, "accessRole">) => view.accessRole === "staff" || view.accessRole === "admin";
 const workingStates = new Set<StageViewState>(["open", "reopened"]);
+/** Review L-S3 (b): the refusals an automatic phase move may meet and absorb (the accept or submit stands). */
+export const AUTOMATIC_MOVE_REFUSALS: ReadonlySet<string> = new Set([
+  "ORDER_ACCEPTANCE_REQUIRED", // compliance: the owner's acceptance of the current policy is missing
+  "AGREEMENT_REQUIRED", // gates.ts: the order agreement is not accepted
+  "ORDER_GATES_UNAVAILABLE", // gates.ts: the gate check could not run (fails closed)
+  "REQUIREMENTS_UNMET", // requirements.ts: uploads, acknowledgements or documents of the status are missing
+]);
 /** Strict `orders.stages.submit` / `next` input (D2.3 adds `policyAck`). */
 export interface StageSubmitInput {
   orderId: string;
@@ -266,6 +278,9 @@ export function createStagesService(deps: StagesDeps) {
    * Review L-S1: an automatic move (after a submit or a team accept) runs in a savepoint. A domain refusal (an
    * acceptance gate, a requirement) rolls back only the move: the submit or the accept stands, the status stays, and
    * the refusal is logged and returned for the audit event. The customer's choice is then offered as usual.
+   * Review L-S3 (b): only `AUTOMATIC_MOVE_REFUSALS` count as a refusal. Any other error (a stale version, a missing
+   * transition, an outage such as FILES_UNAVAILABLE, a bug) propagates and rolls back the submit or accept with it:
+   * the outcome is unknown, so nothing is half-recorded and the caller sees the error and can retry.
    */
   async function tryAutomaticMove(
     tx: Tx,
@@ -276,7 +291,8 @@ export function createStagesService(deps: StagesDeps) {
       const moved = await tx.transaction((savepoint) => deps.orders.applyStatusInTx(savepoint as Tx, input));
       return { moved, refusedReason: null };
     } catch (error) {
-      if (!(error instanceof DomainError) || error.reasonCode === "STALE_VERSION") throw error;
+      // Review L-S3 (b): only the expected refusals are absorbed; anything else fails the whole step (see the doc above).
+      if (!(error instanceof DomainError) || !AUTOMATIC_MOVE_REFUSALS.has(error.reasonCode)) throw error;
       deps.logger.warn("automatic phase move refused", { orderPublicId, toStatus: input.toStatus, reasonCode: error.reasonCode, moveReason: input.reasonCode });
       return { moved: null, refusedReason: error.reasonCode };
     }
@@ -420,6 +436,8 @@ export function createStagesService(deps: StagesDeps) {
         canReview: v3 && staff && roleHasCapability(principal.role, "orders.stage.review") && (state === "submitted" || state === "in_review") && !projection.canceled,
         canReopen:
           v3 && principal.role === "admin" && view.accessRole === "admin" && !projection.canceled && !orderLockedNow && (locked || state === "submitted" || state === "in_review" || state === "accepted") && viewable,
+        requestChangesReopens: v3 && staff && index === projection.currentIndex && !locked,
+        reopenNeeded: v3 && locked && state === "in_review" && row?.reviewOutcome === "changes_requested",
       });
     }
     const currentStage = projection.currentIndex >= 0 ? projection.model.stages[projection.currentIndex]! : null;
@@ -773,12 +791,13 @@ export function createStagesService(deps: StagesDeps) {
         if (moved) version = moved.version;
         else version = await bumpVersion(tx, view.id, view.version);
         const recalc = await runtime.recalcInTx(tx, view.id);
-        await record(tx, principal, "order.stage.reviewed", view.publicId, { stage_key: stage.key, outcome: input.outcome, note: Boolean(notePublicId), moved_to: moved ? target! : "none", moved_by: moved ? moveBy : "none", move_refused: moveRefused ?? "none", reopened_for_changes: reopenForChanges, customer_decides: plan?.kind === "customer_decides" || (moveRefused !== null && moveBy === "system"), progress_percent: recalc.progressPercent });
-        return { version, moved };
+        await record(tx, principal, "order.stage.reviewed", view.publicId, { stage_key: stage.key, outcome: input.outcome, note: Boolean(notePublicId), moved_to: moved ? target! : "none", moved_by: moved ? moveBy : "none", move_refused: moveRefused ?? "none", reopened_for_changes: reopenForChanges, reopen_needed: !accepted && projection.lockedKeys.has(stage.key), customer_decides: plan?.kind === "customer_decides" || (moveRefused !== null && moveBy === "system"), progress_percent: recalc.progressPercent });
+        return { version, moved, reopenedForChanges: reopenForChanges, reopenNeeded: !accepted && projection.lockedKeys.has(stage.key) };
       });
       if (outcome.moved?.notify)
         await deps.orders.notifyStatusChanged({ view: outcome.moved.view, bound: outcome.moved.bound, toStatus: outcome.moved.toStatus, version: outcome.moved.version, actorUserId: principal.userId });
-      return { version: outcome.version };
+      // Lead ruling (fd47cee6): the staff screen says at once whether the customer can now change the phase.
+      return { version: outcome.version, reopenedForChanges: outcome.reopenedForChanges, reopenNeeded: outcome.reopenNeeded };
     },
 
     /**

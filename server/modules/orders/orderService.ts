@@ -139,6 +139,9 @@ export interface OrderListItem {
   /** Increment 07 (D9 / D2). */
   paymentState: OrderPaymentStateV7;
   attention: OrderAttention;
+  /** Lead ruling (fd47cee6), staff lists only: why a `staff_review` order waits. `reopen_needed` = changes were requested
+   *  on a locked phase and an administrator must reopen it before the customer can change anything. Null otherwise. */
+  attentionReason?: "reopen_needed" | null;
   /** Increment 21 (R6): the customer's single order button ("Start order" / "Continue order" / "Open order" / "View order"). */
   customerOrderAction: CustomerOrderAction;
   /** Increment 08 (D3): set on an addition — the project's first order (null for a root or when not shown). */
@@ -603,6 +606,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     if (principal.role === "customer")
       for (const row of rows) if (row.ownerUserId === principal.userId) ownedEntries.push({ order: row, definition: (await workflows.byVersionId(deps.db, row.workflowVersionId)).definition });
     const ownerCanAct = await ownerCanActForOrders(deps.db, ownedEntries);
+    const reopenNeeded = principal.role === "customer" ? new Set<number>() : await reopenNeededOrders(deps.db, rows);
     const legacyStarted = await legacyStartedOrderIds(deps.db, rows.filter((row) => row.customerStartedAt === null).map((row) => row.id));
     for (const row of rows) {
       const status = await statusPresentation(row.workflowVersionId, row.statusKey, deps.db, catalogColors);
@@ -635,6 +639,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         phaseTotal: model.stages.length,
         paymentState: row.paymentState,
         attention: row.attention,
+        attentionReason: staffSide && reopenNeeded.has(row.id) ? "reopen_needed" : null,
         customerOrderAction: customerOrderAction({
           owner: !staffSide && row.ownerUserId === principal.userId,
           terminal: findState(rowDefinition, row.statusKey)?.kind === "terminal",
@@ -2213,6 +2218,29 @@ export async function ownerCanActForOrders(
     });
     result.set(order.id, step.canSubmit || step.canNext || step.waitingOn === "status_action");
   }
+  return result;
+}
+
+/**
+ * Lead ruling (fd47cee6): `staff_review` orders whose phase had changes requested while locked (Submit and lock), so
+ * an administrator must reopen it. Two batched queries for the page, none when no row is in `staff_review`.
+ */
+export async function reopenNeededOrders(db: DbOrTx, rows: readonly { id: number; workflowVersionId: number; attention: string }[]): Promise<Set<number>> {
+  const waiting = rows.filter((row) => row.attention === "staff_review");
+  const result = new Set<number>();
+  if (waiting.length === 0) return result;
+  const ids = waiting.map((row) => row.id);
+  const progress = await db
+    .select({ orderId: orderStageProgress.orderId, workflowVersionId: orderStageProgress.workflowVersionId, stageKey: orderStageProgress.stageKey })
+    .from(orderStageProgress)
+    .where(and(inArray(orderStageProgress.orderId, ids), eq(orderStageProgress.state, "in_review"), eq(orderStageProgress.reviewOutcome, "changes_requested")));
+  if (progress.length === 0) return result;
+  const locks = await db
+    .select({ orderId: orderPhaseLocks.orderId, phaseKey: orderPhaseLocks.phaseKey })
+    .from(orderPhaseLocks)
+    .where(and(inArray(orderPhaseLocks.orderId, [...new Set(progress.map((row) => row.orderId))]), eq(orderPhaseLocks.state, "locked")));
+  for (const row of waiting)
+    if (progress.some((p) => p.orderId === row.id && p.workflowVersionId === row.workflowVersionId && locks.some((l) => l.orderId === row.id && l.phaseKey === p.stageKey))) result.add(row.id);
   return result;
 }
 
