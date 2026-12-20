@@ -438,6 +438,7 @@ body[data-scroll-locked] {
   #main { padding-left: 0.75rem; padding-right: 0.75rem; }
 }
 @media print {
+  @page { margin: 16mm; }
   .rp-no-print, header, nav, footer, button, [role="status"]:empty { display: none !important; }
   html, body { background: #ffffff !important; color: #000000 !important; }
   #main { padding: 0 !important; max-width: none !important; }
@@ -466,17 +467,30 @@ body[data-scroll-locked] {
     display: block !important;
     position: static !important;
     inset: auto !important;
+    top: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
     transform: none !important;
-    height: auto !important;
-    max-height: none !important;
+    translate: none !important;
+    rotate: none !important;
+    scale: none !important;
+    width: auto !important;
     max-width: none !important;
-    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     padding: 0 !important;
     margin: 0 !important;
     border: 0 !important;
     border-radius: 0 !important;
     box-shadow: none !important;
     overflow: visible !important;
+    animation: none !important;
+    transition: none !important;
+    contain: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
     background: #ffffff !important;
     color: #000000 !important;
   }
@@ -486,9 +500,19 @@ body[data-scroll-locked] {
   body.rp-printing-accepted-copy .rp-accepted-copy-print-root,
   body.rp-printing-accepted-copy .rp-accepted-copy-print-root * {
     position: static !important;
+    transform: none !important;
+    translate: none !important;
+    rotate: none !important;
+    scale: none !important;
     height: auto !important;
+    min-height: 0 !important;
     max-height: none !important;
     overflow: visible !important;
+    animation: none !important;
+    transition: none !important;
+    contain: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
     background: #ffffff !important;
     color: #000000 !important;
     border-color: #d4d4d4 !important;
