@@ -7,9 +7,14 @@ import {
   isLockedCustomerNavKey,
   type CustomerNavKey,
 } from "../../../shared/customerNav.js";
+import { fakePrincipal } from "../../../tests/helpers/fakes.js";
 import { DomainError } from "../../core/errors.js";
-import type { AuditEmitter, Clock, Db, FieldCrypto, Logger, SettingsStore } from "../../core/types.js";
+import { newRequestContext } from "../../core/requestContext.js";
+import type { AuditEmitter, Clock, Db, FieldCrypto, Logger, SessionTransport, SettingsStore } from "../../core/types.js";
+import type { Services } from "../../container.js";
+import { createCallerFactory, router, type TrpcContext } from "../../trpc/trpc.js";
 import { createConsentService } from "./consent.js";
+import { platformRouter } from "./router.js";
 import {
   PLATFORM_BUSINESS_TIME_ZONE,
   PRESENTATION_CUSTOMER_NAV_HIDDEN,
@@ -187,5 +192,45 @@ describe("Increment 21: customer navigation & business time zone settings", () =
     for (const invalid of ["", "   ", "Mars/Olympus", "Invalid/Zone", "America/New York", "UTC\u0000", "UTC\n"]) {
       expect(businessTimeZoneSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it("enforces fresh step-up server-side when updating platform.business_time_zone through platform.admin.settings.update", async () => {
+    const notedEvents: Array<{ eventName: string; reasonCode?: string }> = [];
+    const auditSpy: AuditEmitter = {
+      record: async () => undefined,
+      note: (event) => {
+        notedEvents.push({ eventName: event.eventName, reasonCode: event.reasonCode });
+      },
+    };
+    const appRouter = router({ platform: platformRouter });
+    const createCaller = createCallerFactory(appRouter);
+    const transport: SessionTransport = { issue() {}, clear() {} };
+    const noStepUpAdmin = fakePrincipal({ role: "admin", mfaVerifiedAt: stubClock.now(), stepUpAt: null });
+    const ctx: TrpcContext = {
+      services: {
+        clock: stubClock,
+        audit: auditSpy,
+        logger: stubLogger,
+        rateLimiter: { consume: async () => ({ allowed: true, retryAfterSeconds: 0 }) },
+      } as unknown as Services,
+      session: noStepUpAdmin,
+      request: newRequestContext("test", { ipAddress: "127.0.0.1" }),
+      transport,
+    };
+
+    const caller = createCaller(ctx);
+    await expect(
+      caller.platform.admin.settings.update({
+        key: "platform.business_time_zone",
+        value: "America/New_York",
+        expectedVersion: 0,
+      }),
+    ).rejects.toMatchObject({
+      cause: {
+        code: "STEP_UP_REQUIRED",
+        reasonCode: "STEP_UP_REQUIRED",
+      },
+    });
+    expect(notedEvents).toContainEqual({ eventName: "authz.step_up.required", reasonCode: "STEP_UP_REQUIRED" });
   });
 });
