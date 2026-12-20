@@ -410,7 +410,7 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   // Increment 20: interrupted housekeeping jobs & schedule attention (closed enums + numeric counters; R10/R10a/R12).
   "job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt", "superseded_count", "streak_length",
   // Increment 21: order start format, phase completion/acceptance rules, workflow restore, customer file version, accepted policy copy view, stamped copy toggle.
-  "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "existing_workflow", "from_version", "to_version", "viewer_role", "stamp_accepted_copy",
+  "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "existing_workflow", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
 ]);
 
 /**

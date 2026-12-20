@@ -340,6 +340,7 @@ describe("audit envelope safeCounts filtering", () => {
           from_version: 1,
           to_version: 2,
           viewer_role: "staff",
+          copy_sequence: 2,
           stamp_accepted_copy: true,
         },
         safeCounts: { documents: 5 },
@@ -357,6 +358,7 @@ describe("audit envelope safeCounts filtering", () => {
       from_version: 1,
       to_version: 2,
       viewer_role: "staff",
+      copy_sequence: 2,
       stamp_accepted_copy: true,
     });
     expect(projected.safe_counts).toEqual({ documents: 5 });

@@ -2005,8 +2005,8 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       { eventName: "policy.document.created", attrs: ["audience", "stamp_accepted_copy"], counts: [] },
       { eventName: "policy.document.updated", attrs: ["audience", "active", "stamp_accepted_copy"], counts: [] },
       { eventName: "policy.bulk_created", attrs: [], counts: ["documents"] },
-      { eventName: "policy.accepted_copy.viewed", attrs: ["viewer_role"], counts: [] },
-      { eventName: "policy.accepted_copy.integrity_failed", attrs: [], counts: [] },
+      { eventName: "policy.accepted_copy.viewed", attrs: ["viewer_role", "copy_sequence"], counts: [] },
+      { eventName: "policy.accepted_copy.integrity_failed", attrs: ["viewer_role"], counts: [] },
     ];
 
     for (const item of expectedEntries) {
@@ -2096,9 +2096,9 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
         outcome: "completed",
         resource_type: "policy_acceptance",
       }),
-      attributes: { viewer_role: "customer", customer_name: "Jane Example" },
+      attributes: { viewer_role: "customer", copy_sequence: 2, customer_name: "Jane Example" },
     });
-    expect(viewed.attributes).toEqual({ viewer_role: "customer" });
+    expect(viewed.attributes).toEqual({ viewer_role: "customer", copy_sequence: 2 });
     expect(viewed.dropped_attributes).toBe(1);
 
     // Closed enum OOV values are withheld
@@ -2165,7 +2165,7 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
     expect(docCreated.dropped_attributes).toBe(1);
 
-    // policy.accepted_copy.integrity_failed forwards reason_code and withholds local IDs / copy / name
+    // policy.accepted_copy.integrity_failed forwards viewer_role + reason_code and withholds local IDs / copy / name
     const integrityFailed = sanitizeProjectedEvent({
       ...sampleEvent({
         category: "security",
@@ -2177,6 +2177,7 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
         resource_type: "policy_acceptance",
       }),
       attributes: {
+        viewer_role: "staff",
         acceptance_public_id: "01JACC00000000000000000001",
         copy_public_id: "01JCOPY0000000000000000001",
         customer_name: "Jane Example",
@@ -2184,8 +2185,28 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
     expect(integrityFailed.category).toBe("security");
     expect(integrityFailed.severity_text).toBe("ERROR");
+    expect(integrityFailed.outcome).toBe("failed");
     expect(integrityFailed.reason_code).toBe("ACCEPTED_COPY_MAC_MISMATCH");
-    expect(integrityFailed.attributes).toEqual({});
+    expect(integrityFailed.attributes).toEqual({ viewer_role: "staff" });
     expect(integrityFailed.dropped_attributes).toBe(3);
+
+    const decryptFailed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "policy.accepted_copy.integrity_failed",
+        severity_text: "ERROR",
+        action: "verify",
+        outcome: "failed",
+        reason_code: "ACCEPTED_COPY_DECRYPT_FAILED",
+        resource_type: "policy_acceptance",
+      }),
+      attributes: {
+        viewer_role: "customer",
+        acceptance_public_id: "01JACC00000000000000000002",
+      },
+    });
+    expect(decryptFailed.reason_code).toBe("ACCEPTED_COPY_DECRYPT_FAILED");
+    expect(decryptFailed.attributes).toEqual({ viewer_role: "customer" });
+    expect(decryptFailed.dropped_attributes).toBe(1);
   });
 });

@@ -255,6 +255,7 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "restored_from_version_number",
   "from_version",
   "to_version",
+  "copy_sequence",
 ]);
 
 /** Explicit allowlist of boolean/null flag keys permitted in external audit projections. */
