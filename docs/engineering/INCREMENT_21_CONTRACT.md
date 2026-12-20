@@ -155,11 +155,12 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 
     The server computes this for every format with `stageModelOf(bound.definition)` and `stageIndexOfStatus` (the same model the stepper uses; formats 1 and 2 are derived). Each `order.transitions` entry gains:
     - `forward: boolean`;
-    - `forwardWording: "submit" | "continue" | null`: "submit" when the target is terminal or the target phase has no customer work (`stageHasCustomerWork`), "continue" otherwise, and null when the transition is not forward.
+    - `forwardWording: "complete" | "submit" | "continue" | null`: "complete" when the target is a terminal non-cancel state, "submit" when the target phase has no customer work (`stageHasCustomerWork`), "continue" otherwise, and null when the transition is not forward.
 
     The client never recomputes it (owner: assurance_builder).
   - R4b. On the customer's phase submit step (R3), when the set of non-cancel customer transitions from the current status has EXACTLY ONE member and it is forward, its button shows system wording instead of the admin label:
-    - S2 "Submit phase N" when the target is terminal, or when the target phase has no customer work;
+    - S2 "Submit phase N" plus the hint S2a under it (linked with `aria-describedby`) when the target is terminal (`complete`, lead ruling);
+    - S2 "Submit phase N" when the target phase has no customer work (`submit`);
     - S3 "Continue to the next phase" when the target phase has customer work.
 
     The request sent is the same `orders.transition` with the same target.
@@ -168,7 +169,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - R4e. A non-blocking warning (S7a) appears in the transition editor, and at publish, when a customer-allowed transition's action label matches `/finish order|start phase/i`. Publishing is not blocked.
   - The transition editor's action-label field gains the hint S7.
   - ADMIN_GUIDE explains R4b–R4e.
-- R5. Docs and tests in F12 are updated. A new client test asserts that no rendered customer order surface contains /finish order/i for formats 1, 2 and 3 with the shipped definitions. A pinned version whose single forward label is "Finish order" or "Start Phase 1" renders the system wording in formats 1, 2 and 3. Labels stay as typed for a two-action choice and in the "Your next step" card.
+- R5. Docs and tests in F12 are updated. A new client test asserts that no rendered customer order surface contains /finish order/i for formats 1, 2 and 3 with the shipped definitions. A pinned version whose single forward label is "Finish order" or "Start Phase 1" renders the system wording in formats 1, 2 and 3. Labels stay as typed for a two-action choice and in the "Your next step" card. A single forward action into a terminal state shows "Submit phase N" with S2a "This completes your order." linked by `aria-describedby`, and never "Finish order".
 
 ### Item 7: clear order button
 
@@ -184,7 +185,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 - R7. "Started":
   - A new nullable column `orders.customer_started_at` is set by a new mutation `orders.start({ orderId })`. The caller must be an order member with customer access, and the call is idempotent; a second call is a no-op without an audit event.
   - It audits `order.customer_started` (attribute `workflow_format`, a number 1|2|3).
-  - For older orders, the read also counts the order as started when any `order_stage_progress` row is in submitted, in_review, accepted or reopened, or when a customer has uploaded a non-deleted file to the order. There is no backfill migration.
+  - For older orders, the read also counts the order as started when any `order_stage_progress` row is in submitted, in_review, accepted or reopened, or when a customer has made a status change on the order (`order_status_history.actor_role = "customer"`). There is no backfill migration. Build note: the status-history check replaces the earlier "customer uploaded a file" check so the orders module does not read the files schema; a customer who only uploaded files sees "Start order" once, and pressing it is harmless (idempotent, no status change).
   - Pressing "Start order" calls `orders.start` and then opens the wizard on the current phase. "Continue order" and "Open order" only navigate. In the header they scroll to and focus the wizard.
 - R8. Placement:
   - On the `/orders` list, a new action column with the button (size `sm`), keeping the project-name link.
@@ -210,7 +211,9 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - Workflow transfer import accepts the new value. An installation on an older release refuses the file through its existing schema check (L4).
 - R12a. Customer exit guard (review M1). One server predicate, `customerExitBlocked(tx, order, bound, statusKey)`, replaces `submitLockPending` (orderService.ts:2065). It returns true for a customer non-cancel status change out of the current format 3 phase when either:
   - the phase needs a customer submit (`progression: "submit_lock"` or `completesOn: "customer"`) and the run is not submitted, in_review or accepted; or
-  - the phase has `review_submission` and the run is not accepted.
+  - the phase needs a customer submit, has `review_submission`, and the run is not accepted (build note: limited to phases the customer submits; a `next` phase never reaches `submitted`, so `review_submission` there does not hold the exit). This case refuses only changes whose target is in a DIFFERENT phase.
+
+  Build note: the implementation is `customerExitBlocked(db, orderId, versionId, bound, fromStatus, toStatus)` over the pure `customerExitBlockReason` in stageModel.ts; the transition list filters per transition.
 
   It is used at:
   - `orders.transition` (orderService.ts:1389): refuse with `STAGE_SUBMIT_REQUIRED` "Submit this phase first." or `STAGE_REVIEW_PENDING` "Our team is reviewing this phase.";
@@ -223,7 +226,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - stages.ts:554-562: the phase lock is written only when `progression === "submit_lock"`. A `next` + `customer` phase stays editable until accepted, and acceptance then closes it as accepted runs do today.
   - stages.ts:274 `nextOpensImmediately`: false when `review_submission` is present and the phase is `submit_lock` or `customer`.
   - stageModel.ts:76 `customerMayNext`: unchanged for `manual`.
-- R12c. Automatic acceptance must not stall (review L2). Workflow validation refuses a non-final `completesOn: "customer"` phase without `review_submission` unless a customer-allowed transition exists from the phase's last status to the next phase's statuses (`STAGE_AUTO_ACCEPT_NO_TRANSITION` "Automatic acceptance needs a status change the customer may make into the next phase."). On the final phase, the status waits for staff, as today ("otherwise the status waits for staff", stages.ts:565).
+- R12c. Automatic acceptance must not stall (review L2). Workflow validation refuses a non-final `completesOn: "customer"` phase without `review_submission` unless a customer-allowed transition exists from the phase's last status to the next phase's statuses (`STAGE_AUTO_ACCEPT_NO_TRANSITION` "Automatic acceptance needs a status change the customer may make into the next phase."). On the final phase, the status waits for staff, as today ("otherwise the status waits for staff", stages.ts:565). Build note: the check runs from the phase's LAST status (the shared `stageAutoAcceptIssues` in shared/workflowStages.ts, used by both the published schema and the draft validation). At submit the server picks a customer transition from the CURRENT status; if the customer submits from an earlier status of a multi-status phase and no such transition exists there, the status waits for staff (limit). The server comments that named "Finish order" (stages.ts:108, 281) are reworded.
 - R13. Audit:
   - `order.stage.submitted` and `order.stage.advanced` gain `completes_on` (enum manual|payment|customer) and `acceptance` (enum automatic|team).
   - The team's acceptance stays on the existing `review()` event.
@@ -394,6 +397,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 |---|---|---|
 | S1 | Order button (R6) | "Start order" / "Continue order" / "Open order" / "View order", plus hidden text " – <project name>" |
 | S2 | Last phase submit (R1) | "Submit phase N" |
+| S2a | Hint under S2 when the target completes the order (R4b) | "This completes your order." (announced via `aria-describedby`) |
 | S3 | Mid phase, next opens now | "Continue to the next phase" (unchanged) |
 | S4 | Mid phase, team review | "Submit phase N" + "Phase N+1 opens after our team has reviewed this phase." (unchanged) |
 | S5 | Body card (R3) | Heading "Your next step" |
