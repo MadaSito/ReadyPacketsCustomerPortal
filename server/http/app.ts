@@ -68,6 +68,10 @@ const WORKFLOW_IMPORT_JSON_LIMIT_BYTES = 4 * 1024 * 1024 + JSON_LIMIT_BYTES;
 const WORKFLOW_IMPORT_PROCEDURES = new Set([
   "orders.admin.workflows.transfer.preview",
   "orders.admin.workflows.transfer.applyImport",
+  // Increment 21 (R24): bulk policy text (3 MB of text max, schema-enforced) uses the same expanded,
+  // session + CSRF gated, single-call path and cap. No new limit is introduced.
+  "compliance.policies.admin.bulkPreview",
+  "compliance.policies.admin.bulkCreate",
 ]);
 const MAX_BATCH_SIZE = TRPC_MAX_BATCH_SIZE;
 const MAX_REQUEST_TARGET = MAX_REQUEST_TARGET_LENGTH;

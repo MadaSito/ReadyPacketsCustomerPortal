@@ -3,6 +3,7 @@
  * Every input uses bounded `z.strictObject` schemas and `publicId` ULIDs (never internal numeric IDs).
  */
 import { z } from "zod";
+import { bulkPolicyCreateSchema, bulkPolicyPreviewSchema } from "./bulkPoliciesSchema.js";
 import {
   protectedProcedure,
   publicProcedure,
@@ -68,6 +69,16 @@ export const complianceRouter = router({
         return all;
       }),
 
+    /**
+     * Increment 21 (R31): public Terms of Use for `/terms`. Only slug `terms-of-use`, active, audience
+     * all/customer, effective now; otherwise null (the page shows its built-in fallback).
+     */
+    publicTerms: publicProcedure
+      .meta({ rateLimit: "standard_browsing" })
+      .query(async ({ ctx }) => {
+        return ctx.services.compliance.publicTerms();
+      }),
+
     /** Current customer/staff user's policy status: published docs, pending required re-acceptances, and history. */
     myStatus: protectedProcedure
       .meta({ rateLimit: "api" })
@@ -98,6 +109,22 @@ export const complianceRouter = router({
         .input(z.strictObject({ documentPublicId: publicIdSchema }))
         .query(async ({ ctx, input }) => {
           return ctx.services.compliance.policies.admin.getDocument(ctx.session, input.documentPublicId);
+        }),
+
+      /** Increment 21 (R24): validate and preview converted policy files (nothing is written). */
+      bulkPreview: policiesManageProc
+        .meta({ rateLimit: "expensive" })
+        .input(bulkPolicyPreviewSchema)
+        .mutation(async ({ ctx, input }) => {
+          return ctx.services.compliance.bulkPolicies.bulkPreview(ctx.session, input);
+        }),
+
+      /** Increment 21 (R24): all-or-nothing commit of the previewed files as drafts. */
+      bulkCreate: policiesManageProc
+        .meta({ rateLimit: "expensive" })
+        .input(bulkPolicyCreateSchema)
+        .mutation(async ({ ctx, input }) => {
+          return ctx.services.compliance.bulkPolicies.bulkCreate(ctx.session, input);
         }),
 
       createDocument: policiesManageProc
