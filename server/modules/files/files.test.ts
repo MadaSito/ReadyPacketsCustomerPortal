@@ -25,6 +25,7 @@ import { createFilesModule, type FilesModule, type FileUploadSlot, type UploadOp
 import type { ApiCaller, PublicApiProviders } from "../publicApi/ports.js";
 import { createObjectStorage } from "./storage.js";
 import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles } from "./schema.js";
+import { ROLE_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { exampleDocx, exampleMp4, examplePdf, exampleWav, exampleWebm } from "./fixtures.test-support.js";
 
 const orderPublicId = `01JTEST${"0".repeat(19)}`;
@@ -928,6 +929,21 @@ describe("phase files", () => {
     expect(h.audit.named("file.uploaded")[0]?.attributes).toMatchObject({ stage_key: stageKey, file_source: "document" });
   });
 
+  it("increment 21 (R21 f/g): team files and archive reads follow the customer version", async () => {
+    setPhase({});
+    const deliverable = { ...documentUpload, category: "deliverable" } as const;
+    const first = await (await prepare(staff, deliverable))();
+    const head = await (await prepare(staff, { ...deliverable, versionOf: first.publicId, customerVersion: "original", customerVersionLock: 0 }))();
+    const ids = (list: { items: Array<{ publicId: string }> }) => list.items.map(({ publicId }) => publicId);
+    expect(ids(await files.teamFiles(owner, orderPublicId, stageKey))).toEqual([first.publicId]);
+    expect(ids(await files.teamFiles(staff, orderPublicId, stageKey))).toEqual([first.publicId]);
+    // archives.ts builds customer ZIPs from listDeliverableFiles + openDeliverableFile.
+    expect(ids(await files.listDeliverableFiles(owner, { orderPublicId, stageKey }))).toEqual([first.publicId]);
+    const opened = await files.openDeliverableFile(owner, { orderPublicId, stageKey, filePublicId: first.publicId });
+    opened.stream.destroy();
+    await expect(files.openDeliverableFile(owner, { orderPublicId, stageKey, filePublicId: head.publicId })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
   it("selects only active, authorized bytes and gates team review separately", async () => {
     setPhase({});
     const publicFile = await (await prepare(staff, { ...documentUpload, category: "deliverable" }))();
@@ -1211,34 +1227,56 @@ describe("increment 21 customer version (R20-R23)", () => {
     expect(h.audit.named("file.customer_version.changed")).toHaveLength(0);
   });
 
-  it("'original' keeps the version customers saw on every read path (a-j) and audits the pointer", async () => {
+  async function pinned() {
     const first = await add();
     const head = await keepOriginal(first);
+    return { first, head };
+  }
+
+  it("'original' stores the pointer, makes the new row staff-only and audits the change", async () => {
+    const { first, head } = await pinned();
     expect(head.visibility).toBe("staff_only");
     const [pointer] = await t.db.select().from(orderFileCustomerVersions);
     expect(pointer).toMatchObject({ logicalPublicId: first.publicId, fileId: expect.any(Number), version: 1 });
-    // a. list with and without includeVersions
+    expect(h.audit.named("file.customer_version.changed")).toEqual([
+      expect.objectContaining({ attributes: expect.objectContaining({ from_version: 1, to_version: 1 }) }),
+    ]);
+  });
+
+  it("a. files.list with and without includeVersions shows customers only the pinned original", async () => {
+    const { first, head } = await pinned();
     expect(ids(await files.list(owner, orderPublicId, {}))).toEqual([first.publicId]);
     expect(ids(await files.list(owner, orderPublicId, { includeVersions: true }))).toEqual([first.publicId]);
     const staffPage = await files.list(staff, orderPublicId, {});
     expect(staffPage.items).toEqual([expect.objectContaining({ publicId: head.publicId, isCustomerVersion: false, customerVersionLock: 1 })]);
-    // h. assertCanReadFile (message attachments use it; no uploader exception)
-    await expect(files.assertCanReadFile(owner, first.publicId)).resolves.toMatchObject({ publicId: first.publicId });
-    await expect(files.assertCanReadFile(owner, head.publicId)).rejects.toMatchObject({ reasonCode: "FILE_NOT_FOUND" });
-    // c. download ticket issue and redeem
+  });
+
+  it("c. download tickets: the pinned original issues and redeems, the hidden head is not found", async () => {
+    const { first, head } = await pinned();
     const { ticket } = await files.issueDownloadTicket(owner, first.publicId);
     const download = await files.redeemDownloadTicket(owner, ticket);
     download.stream.destroy();
     await expect(files.issueDownloadTicket(owner, head.publicId)).rejects.toMatchObject({ code: "NOT_FOUND" });
-    // d. playback of the pinned (superseded) original
+  });
+
+  it("d. playback: the pinned (superseded) original plays, the hidden head is not found", async () => {
+    const { first, head } = await pinned();
     await expect(files.issuePlaybackTicket(owner, orderPublicId, first.publicId)).resolves.toMatchObject({ ticket: expect.any(String) });
     await expect(files.issuePlaybackTicket(owner, orderPublicId, head.publicId)).rejects.toMatchObject({ code: "NOT_FOUND" });
-    // f/g. deliverables (archives, team files share selectDeliverables)
+  });
+
+  it("f. deliverable selection (archives/zip): customers get the pinned original, staff the head", async () => {
+    const { first, head } = await pinned();
     expect(ids(await files.listDeliverableFiles(owner, { orderPublicId }))).toEqual([first.publicId]);
     expect(ids(await files.listDeliverableFiles(staff, { orderPublicId }))).toEqual([head.publicId]);
-    expect(h.audit.named("file.customer_version.changed")).toEqual([
-      expect.objectContaining({ attributes: expect.objectContaining({ from_version: 1, to_version: 1 }) }),
-    ]);
+  });
+
+  it("h. assertCanReadFile (message attachments): the hidden head is refused with no uploader exception", async () => {
+    const { first, head } = await pinned();
+    await expect(files.assertCanReadFile(owner, first.publicId)).resolves.toMatchObject({ publicId: first.publicId });
+    await expect(files.assertCanReadFile(owner, head.publicId)).rejects.toMatchObject({ reasonCode: "FILE_NOT_FOUND" });
+    // The owner uploaded v1 and still cannot read a hidden later row.
+    await expect(files.assertCanReadFile(owner, head.publicId)).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("i. the public API lists only the customer version", async () => {
@@ -1262,7 +1300,7 @@ describe("increment 21 customer version (R20-R23)", () => {
     expect(plan.customerVersion).toBeUndefined();
   });
 
-  it("e. Word editing: a pinned document is read-only for the customer and the hidden head is not found", async () => {
+  it("b/e. Word editing, document status and versions: a pinned document is read-only for the customer and the hidden head is not found", async () => {
     const initial = await request(appFor(owner)).post(`/api/files/upload/${orderPublicId}`).attach("files", exampleDocx(), "sample.docx").expect(200);
     const source = initial.body.results[0].file.publicId as string;
     const staffEdit = await request(appFor(staff))
@@ -1333,6 +1371,57 @@ describe("increment 21 customer version (R20-R23)", () => {
     await t.db.update(orderFiles).set({ slotKey: "voice_evidence", statusKey: "intake" }).where(eq(orderFiles.publicId, first.publicId));
     await expect(files.setCustomerVersion(staff, { orderPublicId, filePublicId: first.publicId, expectedVersion: null }))
       .rejects.toMatchObject({ reasonCode: "FILE_CUSTOMER_VERSION_UNAVAILABLE" });
+  });
+
+  it("j. notifications and counts: an 'original' upload triggers nothing customer-facing", async () => {
+    const first = await add();
+    const head = await keepOriginal(first);
+    expect(await files.getUploadAutomationContext(head.publicId, t.db)).toBeNull();
+    expect(await files.getUploadAutomationContext(first.publicId, t.db)).toBeNull();
+    expect(h.audit.named("file.uploaded").at(-1)?.attributes).toMatchObject({ file_visibility: "staff_only" });
+    expect((await files.list(owner, orderPublicId, {})).items).toHaveLength(1);
+  });
+
+  it("a pointer to a deleted or purged row hides the file and never falls back", async () => {
+    const first = await add();
+    const head = await keepOriginal(first);
+    await files.setVisibility(staff, head.publicId, "customer_visible");
+    await files.remove(staff, first.publicId);
+    expect(ids(await files.list(owner, orderPublicId, {}))).toEqual([]);
+    await expect(files.assertCanReadFile(owner, head.publicId)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await files.restore(staff, first.publicId);
+    expect(ids(await files.list(owner, orderPublicId, {}))).toEqual([first.publicId]);
+    await t.db.update(orderFiles).set({ purgedAt: new Date() }).where(eq(orderFiles.publicId, first.publicId));
+    expect(ids(await files.list(owner, orderPublicId, {}))).toEqual([]);
+    await expect(files.issueDownloadTicket(owner, head.publicId)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("L-F1: a replacement cannot change visibility without files.visibility.change", async () => {
+    const first = await add();
+    const grants = ROLE_CAPABILITIES.staff as Set<Capability>;
+    grants.delete("files.visibility.change");
+    try {
+      await expect(add(staff, { ...upload, versionOf: first.publicId, visibility: "staff_only" }))
+        .rejects.toMatchObject({ reasonCode: "CAPABILITY_NOT_GRANTED" });
+      const next = await add(staff, { ...upload, versionOf: first.publicId });
+      expect(next.visibility).toBe("customer_visible");
+    } finally {
+      grants.add("files.visibility.change");
+    }
+    expect(ids(await files.list(owner, orderPublicId, {}))).toHaveLength(1);
+  });
+
+  it("two concurrent 'Show this version' calls end with one pointer; the loser conflicts", async () => {
+    const first = await add();
+    const second = await add(staff, { ...upload, versionOf: first.publicId });
+    await add(staff, { ...upload, versionOf: second.publicId });
+    const results = await Promise.allSettled([
+      files.setCustomerVersion(staff, { orderPublicId, filePublicId: first.publicId, expectedVersion: null }),
+      files.setCustomerVersion(staff, { orderPublicId, filePublicId: second.publicId, expectedVersion: null }),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "CONFLICT", reasonCode: "FILE_CUSTOMER_VERSION_CHANGED" } });
+    expect(await t.db.select().from(orderFileCustomerVersions)).toHaveLength(1);
   });
 
   it("derivatives follow their source: a pinned original's superseded derivative stays readable and playable", async () => {

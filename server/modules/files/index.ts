@@ -826,7 +826,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
 
   /** R22: validate the staff choice early (customers: always ignored). */
   function customerChoiceFor(principal: SessionPrincipal, input: CustomerVersionChoice & { versionOf?: string; slotKey?: string; filePublicId?: string }): CustomerVersionChoice {
-    if (principal.role === "customer") return {};
+    if (seesCustomerVersionOnly(principal)) return {};
     const choice = input.customerVersion ?? "updated";
     if (choice === "original") {
       if (!input.versionOf && !input.filePublicId) {
@@ -869,8 +869,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
   async function planCustomerVersion(principal: SessionPrincipal, request: UploadAuthorization, previous: FileRow | undefined,
     replyBranch: boolean, orderId: number, tx: Tx): Promise<{ visibility: FileVisibility; apply(row: FileRecord): Promise<void> }> {
     const keep = { visibility: request.visibility, apply: async () => undefined };
-    if (principal.role === "customer" || !previous || replyBranch) {
-      if (principal.role !== "customer" && request.customerVersion === "original") {
+    if (seesCustomerVersionOnly(principal) || !previous || replyBranch) {
+      if (!seesCustomerVersionOnly(principal) && request.customerVersion === "original") {
         throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Choose the file you are replacing to keep showing customers its current version.");
       }
       return keep;
@@ -882,7 +882,11 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const pointer = await readCustomerPointer(tx, previous.logicalPublicId, true);
     const seen = await currentCustomerVersion(tx, previous.logicalPublicId, orderId);
     if (choice === "updated") {
-      if (!pointer) return keep;
+      if (!pointer) {
+        // L-F1: a replacement keeps its file's visibility unless the actor may change visibility.
+        if (request.visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
+        return keep;
+      }
       fullCapability(principal, "files.visibility.change");
       const visibility: FileVisibility = request.source === "document_edit" ? "customer_visible" : request.visibility;
       return { visibility, apply: async (row) => {
@@ -964,7 +968,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     if (row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
     await enforceVisibility(row, principal, order.ownerUserId, tx);
     await requireStageRead(principal, row, tx);
-    if (principal.role === "customer") await assertNotPinnedForCustomer(row, tx);
+    if (seesCustomerVersionOnly(principal)) await assertNotPinnedForCustomer(row, tx);
     if (!row.stageKey) await deps.services.orders.assertFileStatusWritable(principal, order.publicId, order.statusKey, tx);
     if (!isDocx(row)) throw validation("DOCUMENT_NOT_EDITABLE", "Only supported Word documents can be edited in the portal.");
     if (row.supersededAt) throw conflict("FILE_VERSION_CHANGED", "This file already has a newer version.");
@@ -1656,7 +1660,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           if (previous) {
             if (previous.orderId !== order.id || previous.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
             await enforceVisibility(previous, principal, order.ownerUserId, tx);
-            if (principal.role === "customer") await assertNotPinnedForCustomer(previous, tx);
+            if (seesCustomerVersionOnly(principal)) await assertNotPinnedForCustomer(previous, tx);
             if (previous.supersededAt) throw conflict("FILE_VERSION_CHANGED", "This file already has a newer version.");
             if (previous.stageKey !== (stage?.stageKey ?? null) && !(edit?.replyBranch && !previous.stageKey)) {
               throw validation("FILE_VERSION_SCOPE", "A new version must preserve its original phase.");

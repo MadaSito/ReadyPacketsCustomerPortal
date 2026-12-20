@@ -205,6 +205,16 @@ describe("files.customerRemove", () => {
     for (const row of [own, team, deliverable, first!]) expect(await removed(row.id)).toBe(false);
   });
 
+  it("increment 21 (R21): a hidden head is not found and a pinned file is not removable", async () => {
+    const order = await newOrder();
+    const [first, head] = await addChain(order, [owner, owner]);
+    await db.db.insert(orderFileCustomerVersions).values({ logicalPublicId: first!.logicalPublicId, orderId: order.id, fileId: first!.id,
+      setByUserId: staff.id, setAt: h.clock.now() });
+    expect(await reason(remove(owner, order, head!.publicId))).toBe("FILE_NOT_FOUND");
+    expect(await reason(remove(owner, order, first!.publicId))).toBe("FILE_NOT_REMOVABLE");
+    for (const row of [first!, head!]) expect(await removed(row.id)).toBe(false);
+  });
+
   it("removes a version chain whole only when every version is the user's own", async () => {
     const order = await newOrder();
     const own = await addChain(order, [owner, owner, owner]);
