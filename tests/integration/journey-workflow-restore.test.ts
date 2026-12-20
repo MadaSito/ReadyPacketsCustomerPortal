@@ -99,7 +99,9 @@ it("restores version 1 as a draft, publishes it as version 3 with step-up, and n
   const missing = await restore(workflowId, "01JZZZZZZZZZZZZZZZZZZZZZZZ");
   expectRefused(foreign, 404, "NOT_FOUND", "WORKFLOW_VERSION_NOT_FOUND");
   expectRefused(missing, 404, "NOT_FOUND", "WORKFLOW_VERSION_NOT_FOUND");
-  expect(foreign.error?.safe?.message).toBe(missing.error?.safe?.message);
+  // Same answer for a version of another workflow and a missing one (no existence oracle).
+  const neutral = (r: TrpcResult) => ({ ...r.error, safe: { ...r.error?.safe, requestId: "-" } });
+  expect(neutral(foreign)).toEqual(neutral(missing));
   expect((await restore(workflowId, v1.publicId, customer.browser)).status).toBe(403);
 
   // Restore version 1.
