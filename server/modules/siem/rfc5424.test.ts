@@ -2002,8 +2002,11 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       { eventName: "workflow.draft.changed", attrs: ["restored_from_version_number", "existing_workflow"], counts: [] },
       { eventName: "workflow.changed", attrs: ["restored_from_version_number"], counts: [] },
       { eventName: "file.customer_version.changed", attrs: ["from_version", "to_version"], counts: [] },
+      { eventName: "policy.document.created", attrs: ["audience", "stamp_accepted_copy"], counts: [] },
+      { eventName: "policy.document.updated", attrs: ["audience", "active", "stamp_accepted_copy"], counts: [] },
       { eventName: "policy.bulk_created", attrs: [], counts: ["documents"] },
       { eventName: "policy.accepted_copy.viewed", attrs: ["viewer_role"], counts: [] },
+      { eventName: "policy.accepted_copy.integrity_failed", attrs: [], counts: [] },
     ];
 
     for (const item of expectedEntries) {
@@ -2140,5 +2143,49 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
     expect(complianceAlert.reason_code).toBe("ACCEPTED_COPY_INTEGRITY");
     expect(complianceAlert.dropped_attributes).toBe(2);
+
+    // policy.document.created / updated forward stamp_accepted_copy boolean while withholding local IDs
+    const docCreated = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "policy.document.created",
+        action: "create",
+        outcome: "completed",
+        resource_type: "policy_document",
+      }),
+      attributes: {
+        audience: "customer",
+        stamp_accepted_copy: true,
+        draft_version_public_id: "01JDRAFT000000000000000001",
+      },
+    });
+    expect(docCreated.attributes).toEqual({
+      audience: "customer",
+      stamp_accepted_copy: true,
+    });
+    expect(docCreated.dropped_attributes).toBe(1);
+
+    // policy.accepted_copy.integrity_failed forwards reason_code and withholds local IDs / copy / name
+    const integrityFailed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "policy.accepted_copy.integrity_failed",
+        severity_text: "ERROR",
+        action: "verify",
+        outcome: "failed",
+        reason_code: "ACCEPTED_COPY_MAC_MISMATCH",
+        resource_type: "policy_acceptance",
+      }),
+      attributes: {
+        acceptance_public_id: "01JACC00000000000000000001",
+        copy_public_id: "01JCOPY0000000000000000001",
+        customer_name: "Jane Example",
+      },
+    });
+    expect(integrityFailed.category).toBe("security");
+    expect(integrityFailed.severity_text).toBe("ERROR");
+    expect(integrityFailed.reason_code).toBe("ACCEPTED_COPY_MAC_MISMATCH");
+    expect(integrityFailed.attributes).toEqual({});
+    expect(integrityFailed.dropped_attributes).toBe(3);
   });
 });

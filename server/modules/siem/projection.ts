@@ -321,6 +321,7 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "uncertain_delivery",
   "was_enabled",
   "existing_workflow",
+  "stamp_accepted_copy",
 ]);
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
