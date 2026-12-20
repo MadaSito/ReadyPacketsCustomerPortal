@@ -26,8 +26,8 @@ export const ordersFeature: FeatureRoutes = {
     { path: "/admin/workflows/:workflowId/versions", access: "admin", title: "Workflow versions", component: lazy(() => import("./pages/workflows/WorkflowVersionsPage")), capability: "workflows.manage" },
   ],
   nav: [
-    { label: "My orders", href: "/orders", icon: Package, area: "customer", access: "customer", order: 10 },
-    { label: "Create an order", href: "/orders/new", icon: Plus, area: "customer", access: "customer", order: 12 },
+    { label: "My orders", href: "/orders", icon: Package, area: "customer", access: "customer", order: 10, navKey: "orders" },
+    { label: "Create an order", href: "/orders/new", icon: Plus, area: "customer", access: "customer", order: 12, navKey: "new_order" },
     { label: "Orders", href: "/admin/orders", icon: Package, area: "console", group: "Operations", access: "staff", capability: "orders.read_all", order: 10 },
     { label: "Catalog", href: "/admin/catalog", icon: ClipboardList, area: "console", group: "Operations", access: "admin", capability: "catalog.manage", order: 12 },
     { label: "Workflows", href: "/admin/workflows", icon: Workflow, area: "console", group: "Operations", access: "admin", capability: "workflows.manage", order: 14 },

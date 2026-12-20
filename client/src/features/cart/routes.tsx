@@ -44,6 +44,7 @@ export const cartFeature: FeatureRoutes = {
       access: "customer",
       order: 14,
       enabledBy: "cart",
+      navKey: "cart",
     },
     {
       label: "Open carts",

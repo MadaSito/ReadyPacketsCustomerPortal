@@ -62,6 +62,7 @@ export const engagementFeature: FeatureRoutes = {
       area: "customer",
       access: "customer",
       order: 20,
+      navKey: "messages",
     },
     {
       label: "Support",
@@ -71,6 +72,7 @@ export const engagementFeature: FeatureRoutes = {
       group: "Support",
       access: "customer",
       order: 100,
+      navKey: "support",
     },
     {
       label: "Notifications",

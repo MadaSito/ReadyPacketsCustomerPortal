@@ -39,6 +39,7 @@ export const referralsFeature: FeatureRoutes = {
       access: "customer",
       order: 210,
       enabledBy: "referrals",
+      navKey: "referrals",
     },
     {
       label: "Referrals",

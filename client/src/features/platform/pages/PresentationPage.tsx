@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ImageOff, Plus, Trash2 } from "lucide-react";
+import { CUSTOMER_NAV_ITEMS, isLockedCustomerNavKey, type CustomerNavKey } from "@shared/customerNav";
 import { apiUrl } from "@/lib/runtime";
 import { sessionFetch } from "@/lib/sessionTransport";
 import { useTRPC } from "@/lib/trpc";
@@ -17,6 +18,7 @@ const KEYS = {
   slideshow: "platform.presentation.slideshow",
   support: "platform.presentation.support_text",
   announcement: "platform.presentation.announcement",
+  customerNavHidden: "platform.presentation.customer_nav_hidden",
 } as const;
 const MAX_SLIDES = 6;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -145,6 +147,97 @@ export function PresentationTextForm({ support, announcement, slideshow, saving,
   );
 }
 
+const CUSTOMER_NAV_GROUPS = [
+  { key: "main", heading: "Main" },
+  { key: "Support", heading: "Support" },
+  { key: "Account", heading: "Account" },
+] as const;
+
+/** Increment 21 (R36, S26–S27): show/hide customer navigation items with live preview. */
+export function CustomerMenuEditor({
+  initialHidden,
+  saving,
+  onSave,
+}: {
+  initialHidden: readonly CustomerNavKey[];
+  saving: boolean;
+  onSave: (nextHidden: CustomerNavKey[]) => void;
+}) {
+  const [hidden, setHidden] = useState<Set<CustomerNavKey>>(
+    () => new Set(initialHidden.filter((key) => !isLockedCustomerNavKey(key))),
+  );
+
+  function toggle(key: CustomerNavKey, show: boolean) {
+    if (isLockedCustomerNavKey(key)) return;
+    setHidden((prev) => {
+      const next = new Set(prev);
+      if (show) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const ordered = CUSTOMER_NAV_ITEMS.filter((item) => !item.locked && hidden.has(item.key)).map((item) => item.key);
+    onSave(ordered);
+  }
+
+  return (
+    <form onSubmit={submit} noValidate className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid gap-5">
+        {CUSTOMER_NAV_GROUPS.map((group) => {
+          const items = CUSTOMER_NAV_ITEMS.filter((item) => item.section === group.key);
+          return (
+            <fieldset key={group.key} className="grid gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-4">
+              <legend className="px-1 text-sm font-semibold text-ink">{group.heading}</legend>
+              {items.map((item) => {
+                const shown = item.locked || !hidden.has(item.key);
+                return (
+                  <Switch
+                    key={item.key}
+                    label={item.label}
+                    description={item.locked ? "Always shown" : undefined}
+                    checked={shown}
+                    disabled={item.locked}
+                    onCheckedChange={(checked) => toggle(item.key, checked)}
+                  />
+                );
+              })}
+            </fieldset>
+          );
+        })}
+        <div className="flex justify-end">
+          <Button type="submit" loading={saving}>Save customer menu</Button>
+        </div>
+      </div>
+
+      <Card className="h-fit" aria-label="Customer menu preview">
+        <h3 className="text-sm font-semibold text-ink">Menu preview</h3>
+        <p className="mt-1 text-xs text-muted">Items shown to customers when their feature switch is on.</p>
+        <div className="mt-4 grid gap-4">
+          {CUSTOMER_NAV_GROUPS.map((group) => {
+            const visible = CUSTOMER_NAV_ITEMS.filter((item) => item.section === group.key && (item.locked || !hidden.has(item.key)));
+            if (visible.length === 0) return null;
+            return (
+              <div key={group.key}>
+                <p className="text-xs font-semibold tracking-wide text-muted uppercase">{group.heading}</p>
+                <ul className="mt-1.5 flex flex-col gap-1 text-sm text-ink">
+                  {visible.map((item) => (
+                    <li key={item.key} className="rounded-[var(--radius-control)] bg-surface-muted px-2.5 py-1.5">
+                      {item.label}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    </form>
+  );
+}
+
 export default function PresentationPage() {
   const trpc = useTRPC();
   const client = useQueryClient();
@@ -156,7 +249,7 @@ export default function PresentationPage() {
   const remove = useMutation(trpc.platform.admin.presentation.deleteImage.mutationOptions());
   const [deleting, setDeleting] = useState<PresentationImageSummary | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [saving, setSaving] = useState<"slides" | "text" | null>(null);
+  const [saving, setSaving] = useState<"slides" | "text" | "nav" | null>(null);
 
   const settings = (state.data?.settings ?? []) as SettingView[];
   const images = (state.data?.images ?? []) as PresentationImageSummary[];
@@ -228,6 +321,28 @@ export default function PresentationPage() {
                 await guarded(() => save(KEYS.slides, slides), { success: "Slides saved", failure: "The slides were not saved" });
                 setSaving(null);
                 await refresh();
+              }}
+            />
+          </Section>
+          <Section
+            title="Customer menu"
+            description="Hide menu links customers do not need. Direct links still work; this only changes the menu."
+          >
+            <CustomerMenuEditor
+              key={byKey(KEYS.customerNavHidden)?.version ?? 0}
+              initialHidden={(byKey(KEYS.customerNavHidden)?.value as CustomerNavKey[] | undefined) ?? []}
+              saving={saving === "nav"}
+              onSave={async (nextHidden) => {
+                setSaving("nav");
+                await guarded(() => save(KEYS.customerNavHidden, nextHidden), {
+                  success: "Customer menu saved",
+                  failure: "The customer menu was not saved",
+                });
+                setSaving(null);
+                await Promise.all([
+                  refresh(),
+                  client.invalidateQueries({ queryKey: ["rp", "platform", "bootstrap", "nav"] }),
+                ]);
               }}
             />
           </Section>

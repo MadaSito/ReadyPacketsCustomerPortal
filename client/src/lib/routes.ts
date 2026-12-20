@@ -6,6 +6,7 @@
  */
 import type { ComponentType, LazyExoticComponent, ReactNode } from "react";
 import type { Capability } from "@shared/capabilities";
+import type { CustomerNavKey } from "@shared/customerNav";
 
 export type RouteAccess =
   /** No session required (sign-in, register, reset, public policy pages). */
@@ -60,6 +61,8 @@ export interface NavItem {
    * everything else → primary. Primary is capped (extra entries go to "More"), so labels can never collide.
    */
   placement?: "primary" | "account" | "hidden";
+  /** Canonical customer menu key (R33, shared/customerNav.ts) used for admin-configured hiding. */
+  navKey?: CustomerNavKey;
   /**
    * Optional count shown after the label in the console sidebar (hidden while the sidebar is collapsed).
    * The component renders nothing when there is nothing to count and carries its own screen-reader text.
