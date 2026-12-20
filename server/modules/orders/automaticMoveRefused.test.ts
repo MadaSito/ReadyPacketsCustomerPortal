@@ -275,10 +275,18 @@ it("L-S3 (a): a real requirement on the review status refuses the system move af
     const detail = await buyer.get({ orderId });
     expect(detail.transitions.map((t) => t.to)).toContain("in_progress");
     expect(detail.customerOrderAction).toBe("continue");
-    // Taking it before the gate is met is refused by the same requirement …
-    await expect(buyer.transition({ orderId, expectedVersion: detail.version, toStatus: "in_progress" })).rejects.toMatchObject({ cause: { reasonCode: "REQUIREMENTS_UNMET" } });
+    // The customer's control: orders.requirements.forOrder lists what is missing for the current status, and the
+    // customer may fulfil it in this state (lead, 2:20 PM: the screen must offer it).
+    const needed = await buyer.requirements.forOrder({ orderId });
+    expect(needed).toMatchObject({ status: { key: "in_review" }, unmet: 1, readOnly: false });
+    expect(needed.acknowledgements).toEqual([expect.objectContaining({ key: GATE_ACK.key, acceptedBy: "customer", met: false, canAccept: true })]);
+    // Taking it before the gate is met is refused by the same requirement; the refusal names the missing keys.
+    await expect(buyer.transition({ orderId, expectedVersion: detail.version, toStatus: "in_progress" })).rejects.toMatchObject({
+      cause: { reasonCode: "REQUIREMENTS_UNMET", details: { uploads: [], acknowledgements: [GATE_ACK.key], documents: [] } },
+    });
     // … and goes through once the customer has acknowledged.
     await buyer.requirements.acknowledge({ orderId, statusKey: "in_review", ackKey: GATE_ACK.key, textSha256: createHash("sha256").update(acknowledgementText(GATE_ACK)).digest("hex") });
+    expect(await buyer.requirements.forOrder({ orderId })).toMatchObject({ unmet: 0 });
     await buyer.transition({ orderId, expectedVersion: (await buyer.get({ orderId })).version, toStatus: "in_progress" });
     expect((await buyer.get({ orderId })).statusKey).toBe("in_progress");
   } finally {
