@@ -205,4 +205,30 @@ describe("operations alert persistence", () => {
     } as unknown as TestHarness["services"]["identity"];
     await expect(service.manage(fakePrincipal({ role: "staff" }), first.publicId, "resolved")).rejects.toMatchObject({ reasonCode: "OPS_ALERT_MANAGE_FORBIDDEN" });
   });
+
+  it("accepts compliance source for ACCEPTED_COPY_INTEGRITY, deduplicates, and filters by source", async () => {
+    const first = await service.emit({
+      source: "compliance",
+      severity: "error",
+      dedupKey: "accepted_copy:01JCOPY0000000000000000001",
+      code: "ACCEPTED_COPY_INTEGRITY",
+      title: "Accepted policy copy integrity check failed",
+    });
+    const dup = await service.emit({
+      source: "compliance",
+      severity: "error",
+      dedupKey: "accepted_copy:01JCOPY0000000000000000001",
+      code: "ACCEPTED_COPY_INTEGRITY",
+      title: "Accepted policy copy integrity check failed",
+    });
+    expect(dup.publicId).toBe(first.publicId);
+    const listed = await service.list({ source: "compliance", state: "open" });
+    expect(listed.items).toHaveLength(1);
+    expect(listed.items[0]).toMatchObject({
+      publicId: first.publicId,
+      source: "compliance",
+      code: "ACCEPTED_COPY_INTEGRITY",
+      severity: "error",
+    });
+  });
 });

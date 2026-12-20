@@ -2115,5 +2115,30 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
     expect(oov.attributes).toEqual({});
     expect(oov.dropped_attributes).toBe(3);
+
+    // R28 compliance ops alert forwards alert_source="compliance" and reason_code while withholding copy/name/dedup_key
+    const complianceAlert = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "ops.alert.opened",
+        severity_text: "ERROR",
+        action: "open",
+        outcome: "completed",
+        reason_code: "ACCEPTED_COPY_INTEGRITY",
+        resource_type: "operational_alert",
+      }),
+      attributes: {
+        alert_source: "compliance",
+        alert_severity: "error",
+        dedup_key: "accepted_copy:01JCOPY0000000000000000001",
+        customer_name: "Jane Example",
+      },
+    });
+    expect(complianceAlert.attributes).toEqual({
+      alert_source: "compliance",
+      alert_severity: "error",
+    });
+    expect(complianceAlert.reason_code).toBe("ACCEPTED_COPY_INTEGRITY");
+    expect(complianceAlert.dropped_attributes).toBe(2);
   });
 });
