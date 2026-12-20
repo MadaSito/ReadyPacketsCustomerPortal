@@ -65,7 +65,7 @@ export function stageIndexOfStatus(model: StageModel, statusKey: string): number
 
 /** Any customer-facing action or a submit-and-lock step makes a stage "actionable" (D3). */
 export function stageHasCustomerWork(stage: WorkflowStage): boolean {
-  return stage.progression === "submit_lock" || Object.values(stage.actions).some(Boolean);
+  return stage.progression === "submit_lock" || stage.completesOn === "customer" || Object.values(stage.actions).some(Boolean);
 }
 
 /**
@@ -83,6 +83,23 @@ export function submitLockStageOf(model: StageModel, statusKey: string): Workflo
   const index = stageIndexOfStatus(model, statusKey);
   const stage = index >= 0 ? model.stages[index]! : null;
   return stage?.progression === "submit_lock" ? stage : null;
+}
+
+/**
+ * Increment 21 (R12a): the format-3 phase owning `statusKey` that a customer may not leave by a status change in its
+ * current run `state` (null = free to leave). A phase the customer must submit (Submit and lock, or completes on
+ * customer submit) blocks until submitted, in review or accepted; a phase with team review blocks until accepted.
+ * Returns the reason so the caller can say which.
+ */
+export function customerExitBlockReason(model: StageModel, statusKey: string, state: string | null): "submit_required" | "review_pending" | null {
+  if (model.derived) return null;
+  const index = stageIndexOfStatus(model, statusKey);
+  const stage = index >= 0 ? model.stages[index]! : null;
+  if (!stage) return null;
+  const mustSubmit = stage.progression === "submit_lock" || stage.completesOn === "customer";
+  if (mustSubmit && state !== "submitted" && state !== "in_review" && state !== "accepted") return "submit_required";
+  if (mustSubmit && stage.adminTasks.includes("review_submission") && state !== "accepted") return "review_pending";
+  return null;
 }
 
 /** The text a customer acknowledges when a submit-and-lock phase has no custom message. */

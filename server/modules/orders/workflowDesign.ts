@@ -9,7 +9,7 @@
  */
 import { z } from "zod";
 import { orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
-import { deriveStages, MAX_STAGES, validateStages, workflowStagesSchema } from "../../../shared/workflowStages.js";
+import { deriveStages, MAX_STAGES, stageAutoAcceptIssues, validateStages, workflowStagesSchema } from "../../../shared/workflowStages.js";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
 import { ORDER_FOLDER_SEGMENTS_MAX } from "../../../shared/orderFolderPlan.js";
 import {
@@ -485,7 +485,11 @@ function validateDraftStages(definition: WorkflowDraftDefinition, statusIndex: M
     }
     return;
   }
-  for (const issue of validateStages(parsed.data, new Set(statusIndex.keys()))) error(issue.code, issue.path.join("."), issue.message);
+  // Increment 21 (R12, R12c): the same rules the published schema applies, reported by path before publish.
+  const terminal = new Set(definition.states.filter((state) => state.kind === "terminal").map((state) => state.key.trim()));
+  for (const issue of validateStages(parsed.data, new Set(statusIndex.keys()), terminal)) error(issue.code, issue.path.join("."), issue.message);
+  const transitions = definition.transitions.map((t) => ({ from: t.from.trim(), to: t.to.trim(), allowedBy: t.allowedBy }));
+  for (const issue of stageAutoAcceptIssues(parsed.data, transitions)) error(issue.code, issue.path.join("."), issue.message);
 }
 
 /** A published definition as an editable draft (deep copy; requiresNote made explicit). */

@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
 import { isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
-import { MAX_STAGES, validateStages, workflowStageSchema } from "../../../shared/workflowStages.js";
+import { MAX_STAGES, stageAutoAcceptIssues, validateStages, workflowStageSchema } from "../../../shared/workflowStages.js";
 
 /** `api` (increment 04): an integration calling /api/v1 with an `orders:write` key. */
 export const WORKFLOW_ACTORS = ["customer", "staff", "admin", "api"] as const;
@@ -219,7 +219,11 @@ export const workflowDefinitionSchema = z
       // Format 3: stages replace the format-2 phase groups (phase locks are keyed by stage key).
       if ((definition.phases?.length ?? 0) > 0 || definition.states.some((state) => state.phase))
         ctx.addIssue({ code: "custom", message: "A workflow with phases (format 3) cannot also use the older phase groups.", path: ["phases"] });
-      for (const issue of validateStages(definition.stages, keys)) ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+      const terminal = new Set(definition.states.filter((state) => state.kind === "terminal").map((state) => state.key));
+      for (const issue of validateStages(definition.stages, keys, terminal)) ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+      // Increment 21 (R12c): an automatic "customer" phase needs a customer status change into the next phase.
+      for (const issue of stageAutoAcceptIssues(definition.stages, definition.transitions))
+        ctx.addIssue({ code: "custom", message: issue.message, path: issue.path, params: { code: issue.code } });
     }
   });
 

@@ -178,6 +178,11 @@ const workflowsAdmin = router({
     .use(requireCapability("workflows.manage"))
     .input(z.strictObject({ versionId: id }))
     .query(({ ctx, input }) => ctx.services.orders.workflows.getVersion(input.versionId)),
+  /** Increment 21 (R15): a draft of the workflow from an older published version (publish re-validates). */
+  restoreVersion: adminProcedure
+    .use(requireCapability("workflows.manage"))
+    .input(z.strictObject({ workflowId: id, versionId: id }))
+    .mutation(({ ctx, input }) => ctx.services.orders.workflows.restoreVersion(ctx.session, input)),
   /** Increment 07 QA: the phases notice on /admin/workflows (drafts only; never publishes or edits a workflow). */
   phases: router({
     addStandard: adminProcedure
@@ -331,6 +336,10 @@ export const ordersRouter = router({
       }),
     )
     .mutation(({ ctx, input }) => ctx.services.orders.orders.transition(ctx.session, input)),
+  /** Increment 21 (R7): the owner's "Start order" button. Idempotent; owner only (checked in the service). */
+  start: protectedProcedure
+    .input(z.object({ orderId: id }).strict())
+    .mutation(({ ctx, input }) => ctx.services.orders.orders.start(ctx.session, input)),
   sharing,
   /** Part B (S1): console order workspace actions. */
   console: router({

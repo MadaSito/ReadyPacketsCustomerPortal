@@ -105,7 +105,7 @@ export interface StageWorkspace {
   /**
    * Increment 18 (R8): the phase after the current one, so the customer button can read "Continue to the next phase"
    * (`opensImmediately`) or "Open phase N"; null when the current phase is the last one (the only case for
-   * "Finish order"), or when there is no current phase (finished or canceled order). `number` is 1-based.
+   * the final-phase wording), or when there is no current phase (finished or canceled order). `number` is 1-based.
    * `opensImmediately` = finishing the current phase moves the order straight into the next phase through an allowed
    * customer transition, with no staff review or status change in between (the same rule Next / Submit apply).
    */
@@ -271,14 +271,14 @@ export function createStagesService(deps: StagesDeps) {
   function nextOpensImmediately(bound: BoundWorkflow, statusKey: string, model: StageModel, index: number, target = index + 1): boolean {
     const stage = model.stages[index];
     if (!stage || !model.stages[target]) return false;
-    if (stage.progression === "submit_lock" && stage.adminTasks.includes("review_submission")) return false;
+    if ((stage.progression === "submit_lock" || stage.completesOn === "customer") && stage.adminTasks.includes("review_submission")) return false;
     return pickTransition(bound, statusKey, "customer", target === index + 1 ? nextStageTargets(model, index) : model.stages[target]!.statusKeys) !== null;
   }
 
   /**
    * Increment 19 (display only): the stage `workspace.next` names. Format 3 keeps the following stage. Derived
    * models (formats 1/2) skip stages whose statuses are all terminal (completed, canceled …), so the last working
-   * stage and a terminal status show no next phase ("Finish order") instead of "Canceled"/"Completed".
+   * stage and a terminal status show no next phase (the final-phase wording) instead of "Canceled"/"Completed".
    */
   function displayNextIndex(bound: BoundWorkflow, model: StageModel, index: number): number {
     if (!model.derived) return index + 1;
@@ -470,8 +470,13 @@ export function createStagesService(deps: StagesDeps) {
         throw conflict("STAGE_NOT_CUSTOMER_ACTIONABLE", stage.completesOn === "payment" ? "This phase completes when payment is confirmed." : "Our team completes this phase. Nothing is needed from you right now.");
       if (kind === "next" && pickTransition(bound, view.statusKey, "customer", nextStageTargets(projection.model, index)) !== null)
         throw conflict("STAGE_USE_STATUS_ACTION", "Use the actions at the top of the order, such as Approve or Request changes, to finish this phase.");
-      if ((kind === "next") !== (stage.progression === "next"))
-        throw conflict("STAGE_PROGRESSION", kind === "next" ? "This phase is finished with Submit and lock." : "This phase is finished with Next.");
+      // Increment 21 (R9): a phase the customer completes is always finished with Submit (no lock unless submit_lock).
+      const expectedKind = stage.completesOn === "customer" ? "submit" : stage.progression === "next" ? "next" : "submit";
+      if (kind !== expectedKind)
+        throw conflict(
+          "STAGE_PROGRESSION",
+          stage.completesOn === "customer" ? "This phase is finished with Submit." : kind === "next" ? "This phase is finished with Submit and lock." : "This phase is finished with Next.",
+        );
       await deps.gates.assertCustomerMayWork({ tx, orderId: view.id, actor: principal, action: "phase_submit", statusKey: view.statusKey });
       await deps.requirements.assertRequirementsMetInTx(tx, view, bound);
       await assertStageQuestionsAnswered(view.id, view.workflowVersionId, stage.key, tx);
@@ -551,9 +556,15 @@ export function createStagesService(deps: StagesDeps) {
             updatedAt: now,
           })
           .where(eq(orderStageProgress.id, row.id));
-        // Submit and lock: the phase lock (keyed by the stage key) — administrator reopen only.
-        const [lock] = await tx.select().from(orderPhaseLocks).where(and(eq(orderPhaseLocks.orderId, view.id), eq(orderPhaseLocks.phaseKey, stage.key))).limit(1).for("update");
-        if (lock) {
+        // Submit and lock: the phase lock (keyed by the stage key) — administrator reopen only. Increment 21 (R9):
+        // a "customer" phase submitted with plain Submit is not locked.
+        const [lock] =
+          stage.progression === "submit_lock"
+            ? await tx.select().from(orderPhaseLocks).where(and(eq(orderPhaseLocks.orderId, view.id), eq(orderPhaseLocks.phaseKey, stage.key))).limit(1).for("update")
+            : [];
+        if (stage.progression !== "submit_lock") {
+          // R9: plain Submit — nothing to lock.
+        } else if (lock) {
           await tx
             .update(orderPhaseLocks)
             .set({ state: "locked", lockedAt: now, lockedFromStatus: view.statusKey, workflowVersionId: view.workflowVersionId, version: lock.version + 1, updatedAt: now })
@@ -597,6 +608,9 @@ export function createStagesService(deps: StagesDeps) {
             }
           : {}),
         review_needed: reviewNeeded,
+        // Increment 21 (R16): how the phase completes and who accepts it.
+        completes_on: stage.completesOn,
+        acceptance: reviewNeeded ? "team" : "automatic",
         moved_to: target ?? "none",
         progress_percent: recalc.progressPercent,
       });
