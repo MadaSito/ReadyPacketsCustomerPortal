@@ -94,6 +94,7 @@ const fileRefusals = new Map([
   ["FILE_VERSION_SCOPE", "A replacement version must keep the original file's phase, category, and visibility."],
   ["FILE_CUSTOMER_VERSION_CHANGED", "Another staff member changed which version is shown to the customer. Reload the file list and try again."],
   ["FILE_CUSTOMER_VERSION_UNAVAILABLE", "This file does not support choosing a separate customer version."],
+  ["FILE_CUSTOMER_VERSION_INCONSISTENT", "To show the new version to the customer, upload it as customer visible."],
   ["FILE_EDIT_UNAVAILABLE", "This file cannot be edited right now because a specific version is pinned for your view."],
   ["UPLOAD_INTERRUPTED", "The upload stopped before finishing. Please upload the file again."],
   ["RECORDING_DISABLED", "Audio recording is currently turned off."],
@@ -452,7 +453,14 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
     function update(outcomes: UploadOutcome[]) {
       setResults((prior) => [...prior.filter((result) => !indices.includes(result.index)), ...outcomes]);
     }
-    const effectiveVisibility = slot ? "customer_visible" : replace ? replace.visibility : visibility;
+    const choosesCustomerVersion = Boolean(replace && staff && !slot && replace.canChangeCustomerVersion);
+    const effectiveVisibility: FileVisibility = slot
+      ? "customer_visible"
+      : choosesCustomerVersion
+        ? (customerVersion === "updated" ? "customer_visible" : "staff_only")
+        : replace
+          ? replace.visibility
+          : visibility;
     const effectiveCategory = replace ? replace.category : category;
     const query = new URLSearchParams({ category: effectiveCategory, visibility: effectiveVisibility });
     if (phase) {
@@ -532,7 +540,14 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
   const confirmedCount = results.filter((result) => result.outcome === "completed").length;
   const refusedCount = results.filter((result) => result.outcome === "refused").length;
   const unknownCount = results.filter((result) => result.outcome === "unknown").length;
-  const effectiveVisibility = slot ? "customer_visible" : replace ? replace.visibility : visibility;
+  const choosesCustomerVersion = Boolean(replace && staff && !slot && replace.canChangeCustomerVersion);
+  const effectiveVisibility: FileVisibility = slot
+    ? "customer_visible"
+    : choosesCustomerVersion
+      ? (customerVersion === "updated" ? "customer_visible" : "staff_only")
+      : replace
+        ? replace.visibility
+        : visibility;
   const effectiveVisibilityLabel = visibilityLabels[effectiveVisibility];
   const showStaffUploadButton = staff && (running || queuedIndices.length > 0);
   const baseHint = `Approved formats: ${extensions.map((ext) => ext.toUpperCase()).join(", ")}. Up to ${maxFiles} per upload.`;
@@ -630,7 +645,13 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
           </div>
         </fieldset>
       ) : null}
-      {slot ? <p className="text-sm text-body">Files in this slot are visible to authorized order readers.</p> : null}
+      {slot ? (
+        <p className="text-sm text-body">
+          {replace && staff
+            ? "Task files always show customers the latest version, so this new version will be customer visible."
+            : "Files in this slot are visible to authorized order readers."}
+        </p>
+      ) : null}
       {preUploadAudio ? <Field label="Audio transcript (optional)" hint="Plain text, up to 4,000 characters. The transcript has the same access rules as the recording.">
         <Textarea ref={transcriptInput} value={transcript} disabled={running || disabled} maxLength={4000} onChange={(event) => setTranscript(event.target.value)} rows={3} />
       </Field> : null}

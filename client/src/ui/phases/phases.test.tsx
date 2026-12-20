@@ -135,11 +135,13 @@ describe("PhaseEditor guided designer", () => {
     await user.selectOptions(screen.getByLabelText("Phase completes"), "customer");
     const customerSelect = screen.getByLabelText("After the customer submits") as HTMLSelectElement;
     expect(Array.from(customerSelect.options).map((o) => [o.value, o.text])).toEqual([
-      ["next", "Keep it editable"],
+      ["next", "Don't lock the phase"],
       ["submit_lock", "Lock the phase"],
     ]);
     expect(
-      screen.getByText("Choose whether the customer can keep editing after submitting, or whether the phase locks until an administrator reopens it."),
+      screen.getByText(
+        "Either way the customer can't change the phase after submitting. Without a lock, your team's Request changes reopens it for the customer; with a lock, only an administrator can reopen it.",
+      ),
     ).toBeInTheDocument();
 
     await user.selectOptions(customerSelect, "submit_lock");

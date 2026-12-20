@@ -123,7 +123,7 @@ describe("phase wizard guards (lead QA rulings 5 and 3)", () => {
     ws.stages[1] = { ...ws.stages[1]!, state: "reopened", review: { outcome: "changes_requested", note: "Add page two.", at: "2026-11-21T10:00:00.000Z" } };
     setup(ws);
     expect(screen.getByText("Add page two.")).toBeInTheDocument();
-    expect(screen.getAllByText("This phase was reopened. Make your changes, then continue.")).toHaveLength(1);
+    expect(screen.getAllByText("Our team asked for changes. Update this phase and submit it again.")).toHaveLength(1);
   });
   it("a phase left through a status action points to the options below", () => {
     const ws = workspace();
@@ -1806,6 +1806,52 @@ describe("Increment 18 phase flow, overview, and labels (R2–R4, R9–R11)", ()
     expect(screen.getByRole("heading", { level: 4, name: "Your decision is needed" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve and close now" })).toBeInTheDocument();
     expect(screen.queryByText(/It is locked while our team reviews it/)).toBeNull();
+  });
+
+  it("shows the team-reopen line under the review note when changes are requested on a locked phase", () => {
+    const lockedWs = workspace(
+      { currentStageKey: "phase_1", next: null },
+      [
+        stage(0, {
+          state: "in_review",
+          locked: true,
+          viewable: true,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "team",
+          review: { outcome: "changes_requested", note: "Please attach the signed copy.", at: "2026-11-21T10:00:00.000Z" },
+          actions: { ...noActions },
+        }),
+      ],
+    );
+    setup(lockedWs);
+    expect(screen.getByText("Please attach the signed copy.")).toBeInTheDocument();
+    expect(screen.getByText("Our team will reopen this phase so you can make the changes. You don't need to do anything until then.")).toBeInTheDocument();
+    expect(screen.queryByText("Our team asked for changes. Update this phase and submit it again.")).toBeNull();
+  });
+
+  it("shows the review note above the editable phase and Submit button on an unlocked reopened phase", () => {
+    const reopenedWs = workspace(
+      { currentStageKey: "phase_1", next: null },
+      [
+        stage(0, {
+          state: "reopened",
+          locked: false,
+          viewable: true,
+          canNext: false,
+          canSubmit: true,
+          waitingOn: null,
+          progression: "next",
+          review: { outcome: "changes_requested", note: "Update the date on page 2.", at: "2026-11-21T10:00:00.000Z" },
+          actions: { ...noActions },
+        }),
+      ],
+    );
+    setup(reopenedWs);
+    expect(screen.getByText("Update the date on page 2.")).toBeInTheDocument();
+    expect(screen.getByText("Our team asked for changes. Update this phase and submit it again.")).toBeInTheDocument();
+    expect(screen.queryByText("Our team will reopen this phase so you can make the changes. You don't need to do anything until then.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit phase 1" })).toBeInTheDocument();
   });
 });
 

@@ -488,8 +488,10 @@ function StagePanel({
         {stage.review?.outcome === "changes_requested" ? (
           <Callout tone="warning" title="Changes requested">
             {stage.review.note ? <p className="ph-no-capture whitespace-pre-line break-words" data-clarity-mask="true">{stage.review.note}</p> : <p>Our team asked for changes in this phase.</p>}
-            {stage.locked ? <p className="mt-1">An administrator will reopen the phase so you can make them.</p> : null}
-            {reopened ? <p className="mt-1">{REOPENED_TEXT}</p> : null}
+            {stage.reopenNeeded || stage.locked ? (
+              <p className="mt-1">Our team will reopen this phase so you can make the changes. You don't need to do anything until then.</p>
+            ) : null}
+            {!stage.locked && reopened ? <p className="mt-1">Our team asked for changes. Update this phase and submit it again.</p> : null}
           </Callout>
         ) : null}
         {/* An earlier acceptance of a reopened phase belongs in the order history, not next to the reopened notice. */}

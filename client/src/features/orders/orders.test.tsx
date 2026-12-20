@@ -1307,4 +1307,55 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     const dialog = await screen.findByRole("dialog", { name: "Change status to “Completed”?" });
     expect(within(dialog).getByText(/This completes your order\./)).toBeInTheDocument();
   });
+
+  it("uses staff wording ('This completes the order.') for a terminal transition in the staff console (L-C7)", async () => {
+    handlers.set("orders.admin.get", () => ({
+      ...detail,
+      ownerEmail: "owner@example.test",
+      transitions: [
+        {
+          to: "completed",
+          label: "Completed",
+          actionLabel: "Mark order complete",
+          tone: "success",
+          color: null,
+          requiresNote: false,
+          destructive: false,
+          forwardWording: "complete",
+        },
+      ],
+    }));
+    handlers.set("orders.admin.referenceHistory", () => []);
+    const user = userEvent.setup();
+    renderUi(
+      <Route path="/admin/orders/:orderId">
+        <AdminOrderDetailPage />
+      </Route>,
+      { path: `/admin/orders/${ORDER_ID}` },
+    );
+    const terminalBtn = await screen.findByRole("button", { name: "Mark order complete" });
+    expect(terminalBtn).toHaveAccessibleDescription("This completes the order.");
+    expect(screen.queryByText("This completes your order.")).not.toBeInTheDocument();
+
+    await user.click(terminalBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Change status to “Completed”?" });
+    expect(within(dialog).getByText(/This completes the order\./)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/This completes your order\./)).not.toBeInTheDocument();
+  });
+
+  it("shows 'Administrator reopen needed' badge on staff order list rows with attentionReason reopen_needed", async () => {
+    session.role = "staff";
+    handlers.set("orders.admin.list", () => ({
+      items: [
+        {
+          ...listItem,
+          ownerName: "Owner Example",
+          attentionReason: "reopen_needed",
+        },
+      ],
+      nextCursor: null,
+    }));
+    renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
+    expect((await screen.findAllByText("Administrator reopen needed")).length).toBeGreaterThan(0);
+  });
 });

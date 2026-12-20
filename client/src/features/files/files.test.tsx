@@ -15,11 +15,14 @@ import { PhaseFileItems, PhaseOverviewFiles, PhaseReviewFiles, PhaseUploadedFile
 import { RecordingPreflight } from "./RecordingPreflight";
 import { formatAudioTimeRemaining } from "./format";
 
-const { fetchMock, view, phasePolicy, customerRemoveMock } = vi.hoisted(() => ({
+const { fetchMock, view, phasePolicy, customerRemoveMock, setCustomerVersionMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
   view: vi.fn(),
   phasePolicy: vi.fn(),
   customerRemoveMock: vi.fn(),
+  setCustomerVersionMock: vi.fn<(input: Record<string, unknown>) => Promise<{ filePublicId: string; customerVersionLock: number | null }>>(
+    async () => ({ filePublicId: "01JFILE0000000000000000002", customerVersionLock: null }),
+  ),
 }));
 vi.mock("@/lib/agreementGate", () => ({
   AgreementDialog: ({ onAccepted }: { onAccepted: () => Promise<void> }) => <button type="button" onClick={() => { void onAccepted(); }}>Accept test agreement</button>,
@@ -39,6 +42,7 @@ vi.mock("@/lib/trpc", async (original) => ({
     issueDownloadTicket: { mutate: async () => ({ ticket: "synthetic-test-ticket" }) },
     issuePlaybackTicket: { mutate: async () => ({ ticket: "synthetic-playback-ticket" }) },
     readTranscript: { mutate: async () => ({ transcript: "Synthetic transcript" }) },
+    setCustomerVersion: { mutate: setCustomerVersionMock },
   } }),
   useTRPC: () => {
     const mutation = { mutationOptions: () => ({ mutationFn: async () => ({}) }) };
@@ -96,6 +100,7 @@ const sample: FileRecord = {
 beforeEach(() => {
   fetchMock.mockReset();
   customerRemoveMock.mockReset().mockResolvedValue({ filePublicId: sample.publicId, removedAt: new Date("2026-01-02T00:00:00.000Z") });
+  setCustomerVersionMock.mockReset().mockResolvedValue({ filePublicId: sample.publicId, customerVersionLock: null });
   view.mockReset().mockResolvedValue({ items: [sample], nextCursor: null, canUpload: false, uploadPolicy: null });
   phasePolicy.mockReset().mockResolvedValue(null);
 });
@@ -1032,6 +1037,79 @@ describe("file administration", () => {
     await user.click(screen.getByRole("checkbox", { name: "WAV audio" }));
     await user.click(screen.getByRole("button", { name: "Save file rules" }));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ maxFiles: 5, extensions: ["pdf", "jpg"] })));
+  });
+});
+
+describe("staff Show this version to the customer (Item 6)", () => {
+  it("opens a confirm dialog and sends makeVisible: true for a staff_only row, and omits makeVisible for a customer_visible row", async () => {
+    const staffOnlyRow = {
+      ...sample,
+      publicId: `01JTEST${"0".repeat(18)}2`,
+      displayName: "draft-v2.pdf",
+      version: 2,
+      visibility: "staff_only" as const,
+      isCustomerVersion: false,
+      customerVersionLock: 1,
+    };
+    const visibleRow = {
+      ...sample,
+      publicId: `01JTEST${"0".repeat(18)}3`,
+      displayName: "published-v1.pdf",
+      version: 1,
+      visibility: "customer_visible" as const,
+      isCustomerVersion: false,
+      customerVersionLock: 1,
+    };
+    const currentRow = {
+      ...sample,
+      publicId: `01JTEST${"0".repeat(18)}4`,
+      displayName: "current-v3.pdf",
+      version: 3,
+      visibility: "customer_visible" as const,
+      isCustomerVersion: true,
+      customerVersionLock: 1,
+    };
+    view.mockResolvedValue({
+      items: [staffOnlyRow, visibleRow, currentRow],
+      nextCursor: null,
+      canUpload: true,
+      uploadPolicy: policy,
+    });
+    const user = userEvent.setup();
+    renderUi(<OrderFilesTab orderId={orderId} area="console" />);
+
+    expect((await screen.findAllByText("Shown to customer")).length).toBeGreaterThan(0);
+
+    // Staff-only row opens confirm dialog and does not call setCustomerVersion until confirmed.
+    await user.click(screen.getAllByRole("button", { name: /Show this version to the customer: draft-v2\.pdf v2/i })[0]!);
+    expect(setCustomerVersionMock).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole("alertdialog", { name: "Show version 2 to the customer?" });
+    expect(
+      within(dialog).getByText(
+        /Make version 2 visible to the customer and show it to them\? The customer will be able to see and download this version\./,
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Show to customer" }));
+    await waitFor(() =>
+      expect(setCustomerVersionMock).toHaveBeenCalledWith({
+        orderPublicId: orderId,
+        filePublicId: staffOnlyRow.publicId,
+        expectedVersion: 1,
+        makeVisible: true,
+      }),
+    );
+
+    // Customer-visible row calls setCustomerVersion directly without makeVisible.
+    setCustomerVersionMock.mockClear();
+    await user.click(screen.getAllByRole("button", { name: /Show this version to the customer: published-v1\.pdf v1/i })[0]!);
+    await waitFor(() =>
+      expect(setCustomerVersionMock).toHaveBeenCalledWith({
+        orderPublicId: orderId,
+        filePublicId: visibleRow.publicId,
+        expectedVersion: 1,
+      }),
+    );
+    expect(setCustomerVersionMock.mock.calls[0]?.[0]).not.toHaveProperty("makeVisible");
   });
 });
 

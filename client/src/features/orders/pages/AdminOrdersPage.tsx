@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { Link, useSearch } from "wouter";
 import { useSession } from "@/lib/session";
 import { useTRPC } from "@/lib/trpc";
-import { Button, DataTable, DateTime, EmptyState, Field, FilterBar, Input, LoadMore, Money, PageHeader, Select } from "@/ui";
+import { Badge, Button, DataTable, DateTime, EmptyState, Field, FilterBar, Input, LoadMore, Money, PageHeader, Select } from "@/ui";
 import { NewOrderForCustomerButton } from "../ConsoleOrderTools";
 import { MoveOrderToTrashButton, useCanTrashOrders } from "../MoveOrderToTrash";
 import { LOCK_LABELS, LockBadge, OrderStatusBadge, money, type LockState } from "../shared";
@@ -178,6 +178,7 @@ export default function AdminOrdersPage() {
               cell: (order) => (
                 <span className="flex flex-wrap gap-1">
                   <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} color={order.statusColor} />
+                  {order.attentionReason === "reopen_needed" ? <Badge tone="warning">Administrator reopen needed</Badge> : null}
                   <LockBadge state={order.lockState as LockState} />
                 </span>
               ),

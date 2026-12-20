@@ -374,7 +374,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
             label={stage.completesOn === "customer" ? "After the customer submits" : "Customer progression"}
             hint={
               stage.completesOn === "customer"
-                ? "Choose whether the customer can keep editing after submitting, or whether the phase locks until an administrator reopens it."
+                ? "Either way the customer can't change the phase after submitting. Without a lock, your team's Request changes reopens it for the customer; with a lock, only an administrator can reopen it."
                 : undefined
             }
             error={errors.progression}
@@ -386,7 +386,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
               options={
                 stage.completesOn === "customer"
                   ? [
-                      { value: "next", label: "Keep it editable" },
+                      { value: "next", label: "Don't lock the phase" },
                       { value: "submit_lock", label: "Lock the phase" },
                     ]
                   : [

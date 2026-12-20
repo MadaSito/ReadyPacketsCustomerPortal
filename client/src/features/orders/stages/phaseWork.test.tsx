@@ -241,6 +241,79 @@ it("keeps the reviewed phase selected and focused when accepting advances the or
   await waitFor(() => expect(screen.getByRole("heading", { name: "Intake review" })).toHaveFocus());
 });
 
+it("Request changes dialog, review toast, and persistent reopenNeeded notice reflect server fields", async () => {
+  const lockedStage = {
+    key: stageKey, staffLabel: "Locked phase", customerLabel: "Locked", index: 0, state: "in_review",
+    completed: false, locked: true, requestChangesReopens: false, reopenNeeded: true, viewable: true,
+    actions: { answerQuestions: false },
+    submittedAt: date.toISOString(), review: { outcome: "changes_requested", note: "Missing signature.", at: date.toISOString() },
+    canReview: true, canReopen: true,
+  };
+  const unlockedStage = {
+    key: "unlocked_phase", staffLabel: "Unlocked phase", customerLabel: "Unlocked", index: 1, state: "in_review",
+    completed: false, locked: false, requestChangesReopens: true, reopenNeeded: false, viewable: true,
+    actions: { answerQuestions: false },
+    submittedAt: date.toISOString(), review: null, canReview: true, canReopen: false,
+  };
+  const pastUnlockedStage = {
+    key: "past_phase", staffLabel: "Past phase", customerLabel: "Past", index: 2, state: "accepted",
+    completed: true, locked: false, requestChangesReopens: false, reopenNeeded: false, viewable: true,
+    actions: { answerQuestions: false },
+    submittedAt: date.toISOString(), review: null, canReview: true, canReopen: false,
+  };
+  renderPhase(<OrderPhaseConsolePanel orderId={orderId} renderActions={() => null} />, {
+    "orders.stages.workspace": () => ({
+      orderId, version: 5, currentStageKey: stageKey, derived: false,
+      progress: { ...intakeProgress, total: 3, currentIndex: 0 }, stages: [lockedStage, unlockedStage, pastUnlockedStage],
+    }),
+    "orders.stages.review": (input) => {
+      const stage = (input as { stageKey?: string } | undefined)?.stageKey;
+      return stage === "unlocked_phase"
+        ? { version: 6, reopenedForChanges: true, reopenNeeded: false }
+        : { version: 6, reopenedForChanges: false, reopenNeeded: true };
+    },
+  });
+  const user = userEvent.setup();
+
+  // Persistent reopenNeeded notice + Reopen phase button for admins
+  expect(await screen.findByText("Waiting for an administrator to reopen this locked phase.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reopen phase" })).toBeInTheDocument();
+
+  // Locked phase: requestChangesReopens false + locked true
+  await user.click(screen.getByRole("button", { name: "Request changes" }));
+  const lockedDialog = await screen.findByRole("dialog", { name: "Request changes" });
+  expect(
+    within(lockedDialog).getByText(
+      "Your note is shown to the customer. This phase is locked: an administrator has to reopen it before the customer can change anything.",
+    ),
+  ).toBeInTheDocument();
+  await user.type(within(lockedDialog).getByRole("textbox", { name: /What needs to change/ }), "Please re-sign.");
+  await user.click(within(lockedDialog).getByRole("button", { name: "Request changes" }));
+  expect(
+    await screen.findByText("Changes requested. This phase is locked, so an administrator has to reopen it before the customer can change anything."),
+  ).toBeInTheDocument();
+
+  // Unlocked current phase: requestChangesReopens true
+  await user.selectOptions(screen.getByRole("combobox", { name: "Select a phase" }), "unlocked_phase");
+  expect(screen.queryByText("Waiting for an administrator to reopen this locked phase.")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Request changes" }));
+  const unlockedDialog = await screen.findByRole("dialog", { name: "Request changes" });
+  expect(
+    within(unlockedDialog).getByText(
+      "Your note is shown to the customer. The phase reopens for them so they can make the changes and submit again.",
+    ),
+  ).toBeInTheDocument();
+  await user.type(within(unlockedDialog).getByRole("textbox", { name: /What needs to change/ }), "Add page two.");
+  await user.click(within(unlockedDialog).getByRole("button", { name: "Request changes" }));
+  expect(await screen.findByText("Changes requested. The customer can now edit and resubmit this phase.")).toBeInTheDocument();
+
+  // Past unlocked phase: requestChangesReopens false + locked false
+  await user.selectOptions(screen.getByRole("combobox", { name: "Select a phase" }), "past_phase");
+  await user.click(screen.getByRole("button", { name: "Request changes" }));
+  const pastDialog = await screen.findByRole("dialog", { name: "Request changes" });
+  expect(within(pastDialog).getByText("Your note is shown to the customer.")).toBeInTheDocument();
+});
+
 pageA11y("customer phase question editor", async () => {
   document.title = "Order phases | ReadyPackets";
   renderPhase(<StageQuestions orderId={orderId} stageKey={stageKey} />, {

@@ -135,7 +135,7 @@ export function OrderDetailView({ area }: { area: Area }) {
         <div className="mb-6 flex flex-col gap-2">
           <ConsoleOrderProgress orderId={order.publicId} />
           <ConsoleActions orderId={order.publicId} version={order.version} lockState={lockState} reference={order.reference} name={order.projectName} />
-          <TransitionControl order={order} />
+          <TransitionControl order={order} area="console" />
           {/* Increment 09 (D2.7): administrators only (trash.manage); the dialog belongs to the trash feature. */}
           <div className="flex flex-wrap justify-end">
             <MoveOrderToTrashButton orderPublicId={order.publicId} reference={order.reference} projectName={order.projectName} placement="detail" />
@@ -560,10 +560,12 @@ function transitionButtons(options: TransitionOption[]) {
 
 function TransitionControl({
   order,
+  area = "customer",
   filter = "all",
   cancelSecondary = false,
 }: {
   order: OrderDetail;
+  area?: "customer" | "console";
   filter?: "all" | "non_destructive" | "destructive";
   cancelSecondary?: boolean;
 }) {
@@ -613,11 +615,12 @@ function TransitionControl({
     if (target.requiresNote && !note.trim()) return setError("A note is required for this change.");
     await run({ orderId: order.publicId, expectedVersion: order.version, toStatus: target.to, note: note.trim() || undefined }, target);
   };
+  const completeHint = area === "console" ? "This completes the order." : ORDER_COMPLETE_HINT;
   const title = target ? (target.destructive ? "Cancel this order?" : `Change status to “${target.label}”?`) : "Change status";
   const description = target?.destructive
     ? "The order will be canceled and can't be resumed. Everyone with access to the order will be notified."
     : target?.forwardWording === "complete"
-      ? `${ORDER_COMPLETE_HINT} Everyone with access to the order will be notified.`
+      ? `${completeHint} Everyone with access to the order will be notified.`
       : "Everyone with access to the order will be notified.";
   return (
     <>
@@ -636,7 +639,7 @@ function TransitionControl({
               </Button>
               {completesOrder ? (
                 <span id={hintId} className="text-xs text-muted">
-                  {ORDER_COMPLETE_HINT}
+                  {completeHint}
                 </span>
               ) : null}
             </div>

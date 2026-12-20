@@ -73,6 +73,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const panelHeading = useRef<HTMLSpanElement>(null);
   const librarySectionRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState<FileRecord | null>(null);
+  const [showVersionConfirm, setShowVersionConfirm] = useState<LibraryFileRecord | null>(null);
   const [uploadPhaseKey, setUploadPhaseKey] = useState("");
   const [intent, setIntent] = useState<UploadIntent>("document");
   const [recentUploads, setRecentUploads] = useState<{ orderId: string; files: UploadedFileSummary[] } | null>(null);
@@ -89,7 +90,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   ));
   const visibility = useMutation(trpc.files.setVisibility.mutationOptions());
   const setCustomerVersionMut = useMutation({
-    mutationFn: (input: { orderPublicId: string; filePublicId: string; expectedVersion: number | null }) =>
+    mutationFn: (input: { orderPublicId: string; filePublicId: string; expectedVersion: number | null; makeVisible?: true }) =>
       api.files.setCustomerVersion.mutate(input),
   });
   const remove = useMutation(trpc.files.remove.mutationOptions());
@@ -355,6 +356,10 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                       variant="secondary"
                       loading={setCustomerVersionMut.isPending && setCustomerVersionMut.variables?.filePublicId === file.publicId}
                       onClick={() => {
+                        if (file.visibility === "staff_only") {
+                          setShowVersionConfirm(file);
+                          return;
+                        }
                         void (async () => {
                           try {
                             await setCustomerVersionMut.mutateAsync({
@@ -506,6 +511,42 @@ export default function OrderFilesTab({ orderId, area }: Props) {
         description={action ? `${descriptions[action.kind]} File: ${action.file.displayName}` : undefined}
         confirmLabel={action?.kind === "remove" ? "Move to trash" : action?.kind === "restore" ? "Restore file" : "Change visibility"}
         destructive={action?.kind === "remove"} onConfirm={perform} />
+      <ConfirmDialog
+        open={!!showVersionConfirm}
+        onOpenChange={(open) => { if (!open) setShowVersionConfirm(null); }}
+        title={showVersionConfirm ? `Show version ${showVersionConfirm.version} to the customer?` : "Show version to the customer?"}
+        description={showVersionConfirm
+          ? `Make version ${showVersionConfirm.version} visible to the customer and show it to them? The customer will be able to see and download this version. File: ${showVersionConfirm.displayName}`
+          : undefined}
+        confirmLabel="Show to customer"
+        onConfirm={async () => {
+          if (!showVersionConfirm) return;
+          const target = showVersionConfirm;
+          try {
+            await setCustomerVersionMut.mutateAsync({
+              orderPublicId: orderId,
+              filePublicId: target.publicId,
+              expectedVersion: target.customerVersionLock ?? null,
+              makeVisible: true,
+            });
+            setRecentUploads((prior) => prior && prior.orderId === orderId ? {
+              orderId,
+              files: prior.files.map((item) => item.publicId === target.publicId && item.record
+                ? { ...item, record: { ...item.record, visibility: "customer_visible" } }
+                : item),
+            } : prior);
+            await reload();
+            toast.show({ tone: "success", title: "Customer version updated" });
+          } catch (error) {
+            toast.show({
+              tone: "danger",
+              title: "Could not change customer version",
+              description: errorMessage(error, "Reload the order before trying again."),
+            });
+            throw error;
+          }
+        }}
+      />
       {!consoleArea ? (
         <CustomerFileRemoveDialog
           orderId={orderId}

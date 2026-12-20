@@ -106,7 +106,87 @@ describe("FileUploadPanel R22 staff customer-version choice on replace", () => {
     const uploadCall = fetchMock.mock.calls.find((call) => String(call[0]).includes("/api/files/upload/"));
     const calledUrl = String(uploadCall?.[0] ?? "");
     expect(calledUrl).toContain("versionOf=01JFILE0000000000000000001");
+    expect(calledUrl).toContain("visibility=staff_only");
     expect(calledUrl).toContain("customerVersion=original");
     expect(calledUrl).toContain("customerVersionLock=2");
+  });
+
+  it("derives submit label and visibility=customer_visible from 'Show updated version to customer' even when replacing a staff_only version", async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ results: [{ index: 0, outcome: "completed" }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+
+    wrap(
+      <FileUploadPanel
+        orderId="01JORDER000000000000000001"
+        staff
+        policy={basePolicy}
+        replace={{
+          id: "01JFILE0000000000000000002",
+          category: "deliverable",
+          visibility: "staff_only",
+          customerVersionLock: 1,
+          canChangeCustomerVersion: true,
+        }}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    const input = document.querySelector<HTMLInputElement>("input[type='file']");
+    const file = new File(["%PDF-1.4\n..."], "v3.pdf", { type: "application/pdf" });
+    fireEvent.change(input!, { target: { files: [file] } });
+
+    const uploadBtn = await screen.findByRole("button", { name: "Upload new version as Customer-visible" });
+    fireEvent.click(screen.getByRole("radio", { name: /Keep original for customer/i }));
+    expect(screen.getByRole("button", { name: "Upload new version as Staff only" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: /Show updated version to customer/i }));
+    expect(screen.getByRole("button", { name: "Upload new version as Customer-visible" })).toBeTruthy();
+
+    fireEvent.click(uploadBtn);
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("/api/files/upload/"))).toBe(true);
+    });
+    const calledUrl = String(fetchMock.mock.calls.find((call) => String(call[0]).includes("/api/files/upload/"))?.[0] ?? "");
+    expect(calledUrl).toContain("visibility=customer_visible");
+    expect(calledUrl).toContain("customerVersion=updated");
+  });
+
+  it("tells staff that replacing a task/slot file always uploads as customer visible and omits the keep-original radio", async () => {
+    wrap(
+      <FileUploadPanel
+        orderId="01JORDER000000000000000001"
+        staff
+        policy={basePolicy}
+        slot={{
+          key: "doc_task",
+          label: "Signed form",
+          kind: "document",
+          statusKey: "intake",
+          maxCount: 1,
+          allowedTypes: ["pdf"],
+          acceptsUpload: true,
+          capture: "upload",
+        }}
+        replace={{
+          id: "01JFILE0000000000000000003",
+          category: "supporting",
+          visibility: "customer_visible",
+          customerVersionLock: null,
+          canChangeCustomerVersion: false,
+        }}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText("Task files always show customers the latest version, so this new version will be customer visible."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Which version should the customer see?")).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Keep original for customer/i })).toBeNull();
+
+    const input = document.querySelector<HTMLInputElement>("input[type='file']");
+    fireEvent.change(input!, { target: { files: [new File(["%PDF-1.4\n..."], "slot-v2.pdf", { type: "application/pdf" })] } });
+    expect(await screen.findByRole("button", { name: "Upload new version as Customer-visible" })).toBeTruthy();
   });
 });
