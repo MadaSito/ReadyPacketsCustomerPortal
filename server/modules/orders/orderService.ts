@@ -12,7 +12,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, Mailer, Sess
 import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import type { CatalogService } from "./catalog.js";
-import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderReferences, orders, orderStageProgress, orderStatusHistory } from "./schema.js";
+import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusHistory } from "./schema.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
 import { compliancePort, engagementPort, filesPort, identityPort, orderOwnerRefInTx, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
 import { getRequestContext } from "../../core/requestContext.js";
@@ -29,7 +29,7 @@ import type { OrderGatesService } from "./gates.js";
 import type { StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
-import { customerExitBlockReason, stageIndexOfStatus, stageModelOf } from "./stageModel.js";
+import { customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
 import { customerOrderAction, forwardOf, type CustomerOrderAction, type ForwardWording } from "./customerOrderAction.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
 import type { OrderAttention, OrderPaymentState as OrderPaymentStateV7 } from "./schema.js";
@@ -634,6 +634,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           owner: !staffSide && row.ownerUserId === principal.userId,
           terminal: findState(rowDefinition, row.statusKey)?.kind === "terminal",
           attention: row.attention,
+          ownerCanAct: !staffSide && row.ownerUserId === principal.userId ? await ownerCanActOnPhase(deps.db, row, rowDefinition) : null,
           started: row.customerStartedAt !== null || legacyStarted.has(row.id),
         }),
         group: showsGroup ? { rootPublicId: root.publicId, rootReference: root.reference } : null,
@@ -935,6 +936,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         if (actor === "customer" && !isCancelTarget(bound, t.to) && (await customerExitBlocked(tx, view.id, view.workflowVersionId, bound, order.statusKey, t.to)) !== null) continue;
         transitions.push(t);
       }
+      const ownerCanAct = view.accessRole === "owner" ? await ownerCanActOnPhase(tx, order, bound.definition) : null;
       const detailModel = stageModelOf(bound.definition);
       const label = (key: string | null) => {
         if (!key) return null;
@@ -976,7 +978,8 @@ export function createOrderService(deps: OrderServiceDeps) {
           owner: view.accessRole === "owner",
           terminal: state?.kind === "terminal",
           attention: order.attention,
-          started: order.customerStartedAt !== null || (order.attention === "customer_response" && (await legacyStartedOrderIds(tx, [order.id])).has(order.id)),
+          ownerCanAct: ownerCanAct,
+          started: order.customerStartedAt !== null || (order.attention === "customer_response" || ownerCanAct === true ? (await legacyStartedOrderIds(tx, [order.id])).has(order.id) : false),
         }),
         lineItems: items.map((item) => ({
           publicId: item.publicId,
@@ -2151,10 +2154,44 @@ async function customerExitBlocked(
     .from(orderStageProgress)
     .where(and(eq(orderStageProgress.orderId, orderId), eq(orderStageProgress.workflowVersionId, workflowVersionId), eq(orderStageProgress.stageKey, stage.key)))
     .limit(1);
-  const reason = customerExitBlockReason(model, fromStatus, row?.state ?? null);
   // Review L-B: a terminal target never counts as "inside the phase", even when it sits in the same stage.
-  if (reason === "review_pending" && stageIndexOfStatus(model, toStatus) === index && findState(bound.definition, toStatus)?.kind !== "terminal") return null;
-  return reason;
+  // The same predicate as the workspace (stageModel.phaseExitBlock via customerPhaseStep).
+  return phaseExitBlock(stage, row?.state ?? null, stageIndexOfStatus(model, toStatus) === index && findState(bound.definition, toStatus)?.kind !== "terminal");
+}
+
+/**
+ * QA click-through 3d314197: whether the order's owner has a Submit, a Next or a status choice on the current
+ * format-3 phase (the shared `customerPhaseStep`); null outside every format-3 phase (formats 1/2: `attention` decides).
+ */
+async function ownerCanActOnPhase(
+  db: DbOrTx,
+  order: { id: number; workflowVersionId: number; statusKey: string; lockState: string },
+  definition: BoundWorkflow["definition"],
+): Promise<boolean | null> {
+  const model = stageModelOf(definition);
+  if (model.derived) return null;
+  const index = stageIndexOfStatus(model, order.statusKey);
+  if (index < 0) return null;
+  const stage = model.stages[index]!;
+  const [row] = await db
+    .select({ state: orderStageProgress.state })
+    .from(orderStageProgress)
+    .where(and(eq(orderStageProgress.orderId, order.id), eq(orderStageProgress.workflowVersionId, order.workflowVersionId), eq(orderStageProgress.stageKey, stage.key)))
+    .limit(1);
+  const [lock] = await db
+    .select({ state: orderPhaseLocks.state })
+    .from(orderPhaseLocks)
+    .where(and(eq(orderPhaseLocks.orderId, order.id), eq(orderPhaseLocks.phaseKey, stage.key)))
+    .limit(1);
+  const current = findState(definition, order.statusKey);
+  const step = customerPhaseStep({
+    stage,
+    state: (row?.state ?? "open") as PhaseRunState,
+    active: order.lockState === "none" && current?.kind !== "terminal",
+    phaseLocked: lock?.state === "locked",
+    choices: customerChoicesFrom(definition, model, order.statusKey),
+  });
+  return step.canSubmit || step.canNext || step.waitingOn === "status_action";
 }
 
 /**

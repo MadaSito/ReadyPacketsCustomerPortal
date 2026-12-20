@@ -471,7 +471,7 @@ type StageWorkspace = {
     governance: StageGovernance | null; adminTasks?: StageAdminTask[] /* staff only */;
     submittedAt: string | null; review: { outcome: "accepted" | "changes_requested"; note: string | null; at: string } | null;
     canNext: boolean; canSubmit: boolean; canReview: boolean; canReopen: boolean;
-    waitingOn: "payment" | "team" | null; // current phase, customer: why there is no Next/Submit (null otherwise)
+    waitingOn: "payment" | "team" | "status_action" | null; // current phase, owner: why there is no Next/Submit (null = they have one, or not theirs)
   }>;
 };
 ```
@@ -480,6 +480,7 @@ Rules: only the current stage is writable for the customer; earlier stages are v
 
 Lead rulings (QA on e8fe1ec):
 - Customer Next only on a `next` phase with at least one enabled customer action that does not complete on payment (`customerMayNext`); otherwise `canNext: false`, `waitingOn` is `payment` (completesOn payment) or `team`, and `orders.stages.next` refuses with `STAGE_NOT_CUSTOMER_ACTIONABLE` (409).
+- QA click-through 3d314197: one shared predicate, `customerPhaseStep` (stageModel.ts), decides `canSubmit` / `canNext` / `waitingOn`, the customer's offered status choices on `orders.get`, the status-change guard (`customerExitBlocked` → `phaseExitBlock`), the Next/Submit mutation (`customerStepKind`) and `customerOrderAction`. A phase the customer submits (Submit and lock, or completes on customer submit, whatever its progression) offers Submit until submitted; then `waitingOn: "team"` while the team reviews; once accepted, `waitingOn: "status_action"` when the customer has a non-cancel choice (rendered with buttons), else `"team"`. After an automatic accept the order moves by itself only along the customer's single forward choice (moves inside the phase do not count); after a team accept, one forward customer choice is a system move (`actorRole: "system"`, reason `STAGE_REVIEW_ACCEPTED_CUSTOMER_STEP`), customer choices → the customer decides, none → the first staff transition into the next phase. `order.stage.reviewed` carries `moved_by` (`system` | `staff` | `none`) and `customer_decides`. Invariant (unit matrix): an owner on their current phase always has exactly one of Submit, Next or a non-null `waitingOn`.
 - Submit-and-lock cannot be bypassed: on format 3, a customer `orders.transition` out of a status owned by a `submit_lock` phase is refused with `STAGE_SUBMIT_REQUIRED` (409) until that phase is `submitted`, `in_review` or `accepted`; cancel targets stay allowed; staff, admin and API actors are unaffected. `orders.get` omits those transitions for the customer.
 - Increment 21 (R12a): the guard covers every phase the customer submits (`submit_lock`, or `completesOn: "customer"`). Before the submit, `STAGE_SUBMIT_REQUIRED` (409, "Submit this phase first.") refuses every non-cancel customer change. After the submit, while a phase with `review_submission` waits for the team, `STAGE_REVIEW_PENDING` (409, "Our team is reviewing this phase.") refuses customer changes that LEAVE the phase; changes between its own statuses stay allowed. `orders.get` omits the refused transitions for the customer.
 - Increment 21 (R4a): each `orders.get` transition carries `forward` and `forwardWording` (`"complete" | "submit" | "continue" | null`), display only.

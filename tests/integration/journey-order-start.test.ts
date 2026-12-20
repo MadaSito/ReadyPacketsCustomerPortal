@@ -5,7 +5,7 @@
  */
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { orders } from "../../server/modules/orders/schema.js";
+import { orders, orderStatusHistory } from "../../server/modules/orders/schema.js";
 import { isPlatformSettingsStore } from "../../server/modules/platform/settingsStore.js";
 import {
   Browser, bootstrapAdmin, createSystem, registerCustomer, seedProduct, stepUp,
@@ -18,7 +18,8 @@ const workflowKey = "start_journey_fixture";
 type Action = "start" | "continue" | "open" | "view";
 type OrderView = { publicId: string; statusKey: string; version: number; customerOrderAction: Action; transitions: { to: string; forward?: boolean; forwardWording?: string | null }[] };
 type OrderList = { items: { publicId: string; customerOrderAction: Action }[] };
-type Workspace = { version: number; progress: { percent: number } };
+type WorkspaceStage = { key: string; canSubmit: boolean; canNext: boolean; waitingOn: "payment" | "team" | "status_action" | null };
+type Workspace = { version: number; progress: { percent: number }; stages: WorkspaceStage[] };
 
 let sys: System;
 let admin: ReadyAdmin;
@@ -80,6 +81,11 @@ const listed = async (orderId: string, actor = owner.browser) =>
   Browser.ok(await actor.query<OrderList>("orders.list", {})).items.find((item) => item.publicId === orderId)?.customerOrderAction;
 const workspace = async (orderId: string, actor = owner.browser) => Browser.ok(await actor.query<Workspace>("orders.stages.workspace", { orderId }));
 const percent = async (orderId: string) => (await workspace(orderId)).progress.percent;
+const phaseStep = async (orderId: string, stageKey: string) => (await workspace(orderId)).stages.find((candidate) => candidate.key === stageKey);
+const historyTo = async (orderPublicId: string, toStatus: string) => {
+  const [row] = await sys.t.db.select({ id: orders.id }).from(orders).where(eq(orders.publicId, orderPublicId));
+  return (await sys.t.db.select().from(orderStatusHistory).where(eq(orderStatusHistory.orderId, row!.id))).filter((entry) => entry.toStatus === toStatus);
+};
 const submit = async (orderId: string, stageKey: string, actor = owner.browser) =>
   actor.mutate("orders.stages.submit", { orderId, stageKey, expectedVersion: (await workspace(orderId, actor)).version });
 
@@ -94,8 +100,10 @@ it("Start order once, Continue, customer phases with automatic and team acceptan
   }));
   const grant = Browser.ok(await owner.browser.mutate<{ publicId: string }>("orders.sharing.invite", { orderId, email: member.email, role: "contributor" }));
   Browser.ok(await member.browser.mutate("orders.sharing.respond", { grantId: grant.publicId, accept: true }));
-  // Before the team opens phase one the order waits on the team, so the owner's button is "open".
-  expect((await view(orderId)).customerOrderAction).toBe("open");
+  // QA click-through 3d314197: "received" belongs to phase one, which the customer submits, so the owner can already
+  // act (Submit) and the button is "start" (R6: an open customer-actionable phase), from the shared customerPhaseStep.
+  expect((await view(orderId)).customerOrderAction).toBe("start");
+  expect(await phaseStep(orderId, "phase_one")).toMatchObject({ canSubmit: true, canNext: false, waitingOn: null });
   const received = await view(orderId, admin.browser);
   Browser.ok(await admin.browser.mutate("orders.transition", { orderId, expectedVersion: received.version, toStatus: "awaiting_one" }));
 
@@ -136,6 +144,10 @@ it("Start order once, Continue, customer phases with automatic and team acceptan
   const onePercent = await percent(orderId);
   expect(onePercent).toBeGreaterThan(startedPercent);
 
+  // Editor defaults (progression "next" + "When the customer submits") on a middle phase: Submit, never Next.
+  expect(await phaseStep(orderId, "phase_two")).toMatchObject({ canSubmit: true, canNext: false, waitingOn: null });
+  const nextRefused = await owner.browser.mutate("orders.stages.next", { orderId, stageKey: "phase_two", expectedVersion: (await workspace(orderId)).version });
+  expect(nextRefused.error?.safe).toMatchObject({ reasonCode: "STAGE_PROGRESSION" });
   // R12/R12a: phase two waits on the team after Submit; the customer can neither leave it nor accept it.
   Browser.ok(await submit(orderId, "phase_two"));
   const waiting = await view(orderId);
@@ -143,6 +155,7 @@ it("Start order once, Continue, customer phases with automatic and team acceptan
   expect(await percent(orderId)).toBe(onePercent);
   expect(waiting.transitions.map((t) => t.to)).not.toContain("awaiting_three");
   expect(waiting.customerOrderAction).toBe("open");
+  expect(await phaseStep(orderId, "phase_two")).toMatchObject({ canSubmit: false, canNext: false, waitingOn: "team" });
   const blocked = await owner.browser.mutate("orders.transition", { orderId, expectedVersion: waiting.version, toStatus: "awaiting_three" });
   expect(blocked.status, blocked.res.text).toBe(409);
   expect(blocked.error?.safe).toMatchObject({ reasonCode: "STAGE_REVIEW_PENDING" });
@@ -153,14 +166,16 @@ it("Start order once, Continue, customer phases with automatic and team acceptan
   // The team accepts (review_submission): progress rises and the customer may move on.
   const staffSide = await workspace(orderId, admin.browser);
   Browser.ok(await admin.browser.mutate("orders.stages.review", { orderId, stageKey: "phase_two", expectedVersion: staffSide.version, outcome: "accepted" }));
-  let accepted = await view(orderId);
+  const accepted = await view(orderId);
   expect(await percent(orderId)).toBeGreaterThan(onePercent);
-  if (accepted.statusKey === "two_review") {
-    expect(accepted.transitions.map((t) => t.to)).toContain("awaiting_three");
-    Browser.ok(await owner.browser.mutate("orders.transition", { orderId, expectedVersion: accepted.version, toStatus: "awaiting_three" }));
-    accepted = await view(orderId);
-  }
+  // Lead ruling (b): the customer's single forward choice (two_review → awaiting_three) is taken as a SYSTEM move,
+  // recorded with its own reason; the review audit names the staff member.
   expect(accepted.statusKey).toBe("awaiting_three");
+  const [systemMove] = await historyTo(orderId, "awaiting_three");
+  expect(systemMove).toMatchObject({ actorRole: "system", actorUserId: null, reasonCode: "STAGE_REVIEW_ACCEPTED_CUSTOMER_STEP" });
+  expect(await sys.audit({ eventName: "order.stage.reviewed" })).toEqual(
+    expect.arrayContaining([expect.objectContaining({ attributes: expect.objectContaining({ moved_to: "awaiting_three", moved_by: "system" }) })]),
+  );
 
   // A replay of the phase two submit with an old version changes nothing.
   const stale = await owner.browser.mutate("orders.stages.submit", { orderId, stageKey: "phase_two", expectedVersion: waiting.version });
@@ -168,16 +183,104 @@ it("Start order once, Continue, customer phases with automatic and team acceptan
   expect((await view(orderId)).version).toBe(accepted.version);
 
   // Phase three (the last) with automatic acceptance: every phase is done, so progress is 99 % (capped until the
-  // status is done, shared/workflowStages.ts). On the final phase the status waits for staff (contract R12c), so the
-  // owner sees "open" until the team closes the order; then progress is 100 % and the button is "view".
+  // status is done, shared/workflowStages.ts). On the final phase the status never moves by itself (contract R12c);
+  // the customer's one terminal choice ("completed") is theirs to pick, so the button is "continue" and the phase
+  // shows the decision; here the team closes the order instead; then progress is 100 % and the button is "view".
+  expect(await phaseStep(orderId, "phase_three")).toMatchObject({ canSubmit: true, canNext: false, waitingOn: null });
   Browser.ok(await submit(orderId, "phase_three"));
   expect(await percent(orderId)).toBe(99);
   const last = await view(orderId);
-  expect(last).toMatchObject({ statusKey: "awaiting_three", customerOrderAction: "open" });
+  expect(last).toMatchObject({ statusKey: "awaiting_three", customerOrderAction: "continue" });
+  expect(last.transitions.map((t) => t.to)).toContain("completed");
+  expect(await phaseStep(orderId, "phase_three")).toMatchObject({ canSubmit: false, canNext: false, waitingOn: "status_action" });
   const staffLast = await view(orderId, admin.browser);
   Browser.ok(await admin.browser.mutate("orders.transition", { orderId, expectedVersion: staffLast.version, toStatus: "completed" }));
   expect(await view(orderId)).toMatchObject({ statusKey: "completed", customerOrderAction: "view" });
   expect(await percent(orderId)).toBe(100);
   expect(await listed(orderId)).toBe("view");
   expect((await view(orderId, member.browser)).customerOrderAction).toBe("view");
+}, 180_000);
+
+/**
+ * QA click-through 3d314197 (lead rulings a and b): the two-choice case, built exactly as the phase editor's defaults
+ * leave it (progression "next", "When the customer submits"). Phase one: automatic acceptance with a forward and a
+ * terminal customer choice; phase two: team acceptance with a forward and a terminal customer choice; phase three:
+ * the last phase, one terminal customer choice.
+ */
+const twoChoiceKey = "two_choice_journey_fixture";
+const twoChoice = {
+  states: definition.states,
+  transitions: [
+    edge("received", "awaiting_one", ["staff", "admin"]), edge("received", "canceled", everyone),
+    edge("awaiting_one", "awaiting_two", everyone), edge("awaiting_one", "completed", ["customer"]), edge("awaiting_one", "canceled", everyone),
+    edge("awaiting_two", "two_review", everyone), edge("two_review", "awaiting_three", everyone), edge("two_review", "completed", ["customer"]), edge("two_review", "canceled", everyone),
+    edge("awaiting_three", "completed", everyone),
+  ],
+  stages: definition.stages,
+};
+
+it("two customer choices: the customer decides after an automatic and after a team acceptance", async () => {
+  const { publicId: draftId } = Browser.ok(await admin.browser.mutate<{ publicId: string }>(`${drafts}.create`, { from: "blank", workflowKey: twoChoiceKey, name: "Synthetic two-choice workflow" }));
+  const saved = Browser.ok(await admin.browser.mutate<{ rowVersion: number; issues: unknown[]; publishable: boolean }>(`${drafts}.save`, {
+    draftId, expectedVersion: 1, name: "Synthetic two-choice workflow", definition: twoChoice,
+  }));
+  expect(saved.publishable, JSON.stringify(saved.issues)).toBe(true);
+  Browser.ok(await admin.browser.mutate(`${drafts}.publish`, { draftId, expectedVersion: saved.rowVersion, makeDefault: true }));
+
+  const { publicId: orderId } = Browser.ok(await owner.browser.mutate<{ publicId: string }>("orders.create", {
+    items: [{ productPublicId, quantity: 1 }], idempotencyKey: "two-choice-synthetic-order", projectName: "Synthetic two-choice order",
+  }));
+  const received = await view(orderId, admin.browser);
+  Browser.ok(await admin.browser.mutate("orders.transition", { orderId, expectedVersion: received.version, toStatus: "awaiting_one" }));
+  Browser.ok(await owner.browser.mutate("orders.start", { orderId }));
+
+  // First phase, unsubmitted: Submit only; its choices are not offered and Next is refused (the QA dead end).
+  expect(await phaseStep(orderId, "phase_one")).toMatchObject({ canSubmit: true, canNext: false, waitingOn: null });
+  const open = await view(orderId);
+  expect(open.transitions.map((t) => t.to)).not.toContain("awaiting_two");
+  expect(open.transitions.map((t) => t.to)).not.toContain("completed");
+  expect(open.customerOrderAction).toBe("continue");
+  const nextRefused = await owner.browser.mutate("orders.stages.next", { orderId, stageKey: "phase_one", expectedVersion: open.version });
+  expect(nextRefused.error?.safe).toMatchObject({ reasonCode: "STAGE_PROGRESSION" });
+
+  // Ruling (a): automatic acceptance with two choices → the phase is accepted, the status stays, the customer decides.
+  const one = await submit(orderId, "phase_one");
+  Browser.ok(one);
+  expect(await sys.audit({ requestId: one.requestId, eventName: "order.stage.submitted" })).toEqual([
+    expect.objectContaining({ attributes: expect.objectContaining({ acceptance: "automatic", moved_to: "none" }) }),
+  ]);
+  const decide = await view(orderId);
+  expect(decide).toMatchObject({ statusKey: "awaiting_one", customerOrderAction: "continue" });
+  expect(decide.transitions.map((t) => t.to)).toEqual(expect.arrayContaining(["awaiting_two", "completed"]));
+  expect(await phaseStep(orderId, "phase_one")).toMatchObject({ canSubmit: false, canNext: false, waitingOn: "status_action" });
+  const pickOne = await owner.browser.mutate("orders.transition", { orderId, expectedVersion: decide.version, toStatus: "awaiting_two" });
+  Browser.ok(pickOne);
+  expect((await historyTo(orderId, "awaiting_two"))[0]).toMatchObject({ actorRole: "customer", actorUserId: expect.any(Number) });
+
+  // Middle phase, team acceptance: waits for the team after Submit; the team accepts; two choices → the customer decides.
+  Browser.ok(await submit(orderId, "phase_two"));
+  expect(await view(orderId)).toMatchObject({ statusKey: "two_review", customerOrderAction: "open" });
+  expect(await phaseStep(orderId, "phase_two")).toMatchObject({ waitingOn: "team" });
+  const staffSide = await workspace(orderId, admin.browser);
+  const reviewed = await admin.browser.mutate("orders.stages.review", { orderId, stageKey: "phase_two", expectedVersion: staffSide.version, outcome: "accepted" });
+  Browser.ok(reviewed);
+  expect(await sys.audit({ requestId: reviewed.requestId, eventName: "order.stage.reviewed" })).toEqual([
+    expect.objectContaining({ attributes: expect.objectContaining({ moved_to: "none", moved_by: "none", customer_decides: true }) }),
+  ]);
+  const afterReview = await view(orderId);
+  expect(afterReview).toMatchObject({ statusKey: "two_review", customerOrderAction: "continue" });
+  expect(afterReview.transitions.map((t) => t.to)).toEqual(expect.arrayContaining(["awaiting_three", "completed"]));
+  expect(await phaseStep(orderId, "phase_two")).toMatchObject({ canSubmit: false, canNext: false, waitingOn: "status_action" });
+  Browser.ok(await owner.browser.mutate("orders.transition", { orderId, expectedVersion: afterReview.version, toStatus: "awaiting_three" }));
+
+  // Last phase: Submit, then the status waits (never moves by itself); the customer's one terminal choice completes it.
+  expect(await phaseStep(orderId, "phase_three")).toMatchObject({ canSubmit: true, canNext: false, waitingOn: null });
+  Browser.ok(await submit(orderId, "phase_three"));
+  expect(await percent(orderId)).toBe(99);
+  const last = await view(orderId);
+  expect(last).toMatchObject({ statusKey: "awaiting_three", customerOrderAction: "continue" });
+  expect(await phaseStep(orderId, "phase_three")).toMatchObject({ waitingOn: "status_action" });
+  Browser.ok(await owner.browser.mutate("orders.transition", { orderId, expectedVersion: last.version, toStatus: "completed" }));
+  expect(await view(orderId)).toMatchObject({ statusKey: "completed", customerOrderAction: "view" });
+  expect(await percent(orderId)).toBe(100);
 }, 180_000);

@@ -19,9 +19,15 @@ export function customerOrderAction(input: {
   terminal: boolean;
   attention: "none" | "staff_review" | "customer_response";
   started: boolean;
+  /**
+   * QA click-through 3d314197: on a format-3 phase, whether the owner has a Submit, a Next or a status choice
+   * (`customerPhaseStep`); null when the status is outside every format-3 phase (formats 1/2), where `attention` decides.
+   */
+  ownerCanAct?: boolean | null;
 }): CustomerOrderAction {
   if (input.terminal) return "view";
-  if (!input.owner || input.attention !== "customer_response") return "open";
+  const canAct = input.ownerCanAct ?? input.attention === "customer_response";
+  if (!input.owner || !canAct) return "open";
   return input.started ? "continue" : "start";
 }
 
