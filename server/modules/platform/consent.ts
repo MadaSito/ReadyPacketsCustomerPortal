@@ -10,7 +10,7 @@
 import { and, desc, eq, exists, gt, gte, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 import { z } from "zod";
-import { isLockedCustomerNavKey, type CustomerNavKey } from "../../../shared/customerNav.js";
+import { DEFAULT_CUSTOMER_NAV_HIDDEN, isLockedCustomerNavKey, type CustomerNavKey } from "../../../shared/customerNav.js";
 import { DomainError, conflict, validation } from "../../core/errors.js";
 import type { AuditEmitter, Clock, Db, FieldCrypto, Logger, SettingsStore } from "../../core/types.js";
 import { platformConsentRecords } from "./schema.js";
@@ -376,7 +376,7 @@ export function createConsentService(deps: ConsentServiceDeps) {
         const rawHidden = await readSetting(settings, PRESENTATION_CUSTOMER_NAV_HIDDEN);
         customerNavHidden = rawHidden.filter((key) => !isLockedCustomerNavKey(key));
       } catch {
-        customerNavHidden = [];
+        customerNavHidden = [...DEFAULT_CUSTOMER_NAV_HIDDEN];
       }
       return { features, consent: await config(), customerNavHidden };
     },

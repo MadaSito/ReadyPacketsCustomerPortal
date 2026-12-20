@@ -4,7 +4,7 @@
  * Images are either an allowlisted self-hosted brand asset or an image uploaded through the validated path.
  */
 import { z } from "zod";
-import { customerNavHiddenSchema, type CustomerNavKey } from "../../../shared/customerNav.js";
+import { DEFAULT_CUSTOMER_NAV_HIDDEN, customerNavHiddenSchema, type CustomerNavKey } from "../../../shared/customerNav.js";
 import { defineSetting } from "./settingsRegistry.js";
 
 // eslint-disable-next-line no-control-regex -- deliberately matching control characters to refuse them
@@ -127,7 +127,7 @@ export const PRESENTATION_CUSTOMER_NAV_HIDDEN = defineSetting({
   label: "Customer menu",
   description: "Hiding an item only removes it from the menu. The page itself stays reachable.",
   schema: customerNavHiddenSchema,
-  default: [] as CustomerNavKey[],
+  default: [...DEFAULT_CUSTOMER_NAV_HIDDEN] as CustomerNavKey[],
   sensitivity: "public",
 });
 

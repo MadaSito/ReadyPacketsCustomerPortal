@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ImageOff, Plus, Trash2 } from "lucide-react";
-import { CUSTOMER_NAV_ITEMS, isLockedCustomerNavKey, type CustomerNavKey } from "@shared/customerNav";
+import { CUSTOMER_NAV_ITEMS, DEFAULT_CUSTOMER_NAV_HIDDEN, isLockedCustomerNavKey, type CustomerNavKey } from "@shared/customerNav";
 import { apiUrl } from "@/lib/runtime";
 import { sessionFetch } from "@/lib/sessionTransport";
 import { useTRPC } from "@/lib/trpc";
@@ -330,7 +330,7 @@ export default function PresentationPage() {
           >
             <CustomerMenuEditor
               key={byKey(KEYS.customerNavHidden)?.version ?? 0}
-              initialHidden={(byKey(KEYS.customerNavHidden)?.value as CustomerNavKey[] | undefined) ?? []}
+              initialHidden={(byKey(KEYS.customerNavHidden)?.value as CustomerNavKey[] | undefined) ?? DEFAULT_CUSTOMER_NAV_HIDDEN}
               saving={saving === "nav"}
               onSave={async (nextHidden) => {
                 setSaving("nav");

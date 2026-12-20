@@ -25,6 +25,9 @@ export type CustomerNavKey = (typeof CUSTOMER_NAV_KEYS)[number];
 export const LOCKED_CUSTOMER_NAV_KEYS = ["orders", "security", "account_settings"] as const satisfies readonly CustomerNavKey[];
 export type LockedCustomerNavKey = (typeof LOCKED_CUSTOMER_NAV_KEYS)[number];
 
+/** Default hidden customer menu keys when `platform.presentation.customer_nav_hidden` has never been saved. */
+export const DEFAULT_CUSTOMER_NAV_HIDDEN = ["messages"] as const satisfies readonly CustomerNavKey[];
+
 export const LOCKED_CUSTOMER_NAV_KEY_SET: ReadonlySet<CustomerNavKey> = new Set<CustomerNavKey>(LOCKED_CUSTOMER_NAV_KEYS);
 
 export interface CustomerNavDefinition {

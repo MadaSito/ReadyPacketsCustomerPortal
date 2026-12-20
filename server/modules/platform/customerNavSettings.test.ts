@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CUSTOMER_NAV_ITEMS,
   CUSTOMER_NAV_KEYS,
+  DEFAULT_CUSTOMER_NAV_HIDDEN,
   LOCKED_CUSTOMER_NAV_KEYS,
   customerNavHiddenSchema,
   isLockedCustomerNavKey,
@@ -22,7 +23,7 @@ import {
   businessTimeZoneSchema,
   isValidIanaTimeZone,
 } from "./settings.js";
-import { getSettingDefinition } from "./settingsRegistry.js";
+import { getSettingDefinition, readSetting } from "./settingsRegistry.js";
 import { createSettingsStore } from "./settingsStore.js";
 
 const stubLogger: Logger = {
@@ -73,6 +74,9 @@ describe("Increment 21: customer navigation & business time zone settings", () =
     }
     expect(isLockedCustomerNavKey("cart")).toBe(false);
     expect(isLockedCustomerNavKey("community")).toBe(false);
+    expect(isLockedCustomerNavKey("messages")).toBe(false);
+    expect(CUSTOMER_NAV_ITEMS.find((item) => item.key === "messages")?.locked).toBe(false);
+    expect(DEFAULT_CUSTOMER_NAV_HIDDEN).toEqual(["messages"]);
   });
 
   it("registers platform.presentation.customer_nav_hidden as public, exportable, and in PRESENTATION_KEYS", () => {
@@ -84,7 +88,7 @@ describe("Increment 21: customer navigation & business time zone settings", () =
     expect(def?.sensitivity).toBe("public");
     expect(def?.exportable).toBe(true);
     if (def?.kind === "value") {
-      expect(def.default).toEqual([]);
+      expect(def.default).toEqual([...DEFAULT_CUSTOMER_NAV_HIDDEN]);
     }
     expect(PRESENTATION_KEYS).toContain("platform.presentation.customer_nav_hidden");
   });
@@ -133,7 +137,7 @@ describe("Increment 21: customer navigation & business time zone settings", () =
     ).rejects.toSatisfy((err: unknown) => err instanceof DomainError && err.reasonCode === "INVALID_SETTING_VALUE");
   });
 
-  it("exposes customerNavHidden in consent.bootstrap(), strips locked keys defensively, and fails open to []", async () => {
+  it("exposes customerNavHidden in consent.bootstrap(), strips locked keys defensively, and falls back to DEFAULT_CUSTOMER_NAV_HIDDEN", async () => {
     let storedHidden: CustomerNavKey[] = ["cart", "community", "orders"];
     let shouldThrow = false;
 
@@ -169,7 +173,64 @@ describe("Increment 21: customer navigation & business time zone settings", () =
 
     shouldThrow = true;
     const bootFallback = await consent.bootstrap();
-    expect(bootFallback.customerNavHidden).toEqual([]);
+    expect(bootFallback.customerNavHidden).toEqual([...DEFAULT_CUSTOMER_NAV_HIDDEN]);
+  });
+
+  it("upgrade behaviour in SettingsStore + consent.bootstrap: no row gets ['messages'], saved [] keeps [], saved ['messages'] keeps ['messages']", async () => {
+    const now = stubClock.now();
+    const makeDb = (rows: Array<Record<string, unknown>>): Db =>
+      ({
+        select: () => ({
+          from: () => ({
+            limit: async () => rows,
+          }),
+        }),
+      }) as unknown as Db;
+
+    const makeRow = (valueJson: unknown, version = 1) => ({
+      id: 1,
+      settingKey: PRESENTATION_CUSTOMER_NAV_HIDDEN.key,
+      kind: "value",
+      valueJson,
+      secretEnc: null,
+      version,
+      updatedByUserId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // 1. No row (install that never saved Customer menu) -> default ['messages']
+    const storeNoRow = createSettingsStore({ db: makeDb([]), crypto: stubCrypto, audit: stubAudit, clock: stubClock, logger: stubLogger });
+    expect(await readSetting(storeNoRow, PRESENTATION_CUSTOMER_NAV_HIDDEN)).toEqual(["messages"]);
+    expect(await storeNoRow.describeOne(PRESENTATION_CUSTOMER_NAV_HIDDEN.key)).toMatchObject({
+      configured: false,
+      value: ["messages"],
+      defaultValue: ["messages"],
+    });
+    const consentNoRow = createConsentService({ db: makeDb([]), settings: storeNoRow, crypto: stubCrypto, audit: stubAudit, clock: stubClock, logger: stubLogger });
+    expect((await consentNoRow.bootstrap()).customerNavHidden).toEqual(["messages"]);
+
+    // 2. Saved [] (install that explicitly saved all items shown) -> keeps []
+    const storeEmpty = createSettingsStore({ db: makeDb([makeRow([])]), crypto: stubCrypto, audit: stubAudit, clock: stubClock, logger: stubLogger });
+    expect(await readSetting(storeEmpty, PRESENTATION_CUSTOMER_NAV_HIDDEN)).toEqual([]);
+    expect(await storeEmpty.describeOne(PRESENTATION_CUSTOMER_NAV_HIDDEN.key)).toMatchObject({
+      configured: true,
+      value: [],
+      defaultValue: ["messages"],
+    });
+    const consentEmpty = createConsentService({ db: makeDb([makeRow([])]), settings: storeEmpty, crypto: stubCrypto, audit: stubAudit, clock: stubClock, logger: stubLogger });
+    expect((await consentEmpty.bootstrap()).customerNavHidden).toEqual([]);
+
+    // 3. Saved ['messages'] -> keeps ['messages']
+    const storeHidden = createSettingsStore({ db: makeDb([makeRow(["messages"])]), crypto: stubCrypto, audit: stubAudit, clock: stubClock, logger: stubLogger });
+    expect(await readSetting(storeHidden, PRESENTATION_CUSTOMER_NAV_HIDDEN)).toEqual(["messages"]);
+    expect(await storeHidden.describeOne(PRESENTATION_CUSTOMER_NAV_HIDDEN.key)).toMatchObject({
+      configured: true,
+      value: ["messages"],
+      defaultValue: ["messages"],
+    });
+    const consentHidden = createConsentService({ db: makeDb([makeRow(["messages"])]), settings: storeHidden, crypto: stubCrypto, audit: stubAudit, clock: stubClock, logger: stubLogger });
+    expect((await consentHidden.bootstrap()).customerNavHidden).toEqual(["messages"]);
   });
 
   it("registers platform.business_time_zone with default UTC and validates IANA time zones", () => {

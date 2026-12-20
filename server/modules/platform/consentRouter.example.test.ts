@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { CUSTOMER_NAV_KEYS, isLockedCustomerNavKey } from "../../../shared/customerNav.js";
+import { CUSTOMER_NAV_KEYS, DEFAULT_CUSTOMER_NAV_HIDDEN, isLockedCustomerNavKey } from "../../../shared/customerNav.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createTestDeps, fakePrincipal, silentLogger, withTestRequest, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { newRequestContext } from "../../core/requestContext.js";
@@ -10,6 +10,8 @@ import { CONSENT_FLAG } from "./consent.js";
 import { createPlatformModule } from "./module.js";
 import { platformRouter } from "./router.js";
 import { platformConsentRecords, platformPresentationImages, platformSettings } from "./schema.js";
+import { PRESENTATION_CUSTOMER_NAV_HIDDEN } from "./settings.js";
+import { readSetting } from "./settingsRegistry.js";
 import { createSettingsStore, type PlatformSettingsStore } from "./settingsStore.js";
 
 const transport: SessionTransport = { issue() {}, clear() {} };
@@ -50,7 +52,7 @@ describe("consent router authorization", () => {
   it("bootstrap and inventory are public and expose only safe data", async () => {
     const b = await caller(null).bootstrap();
     expect(Object.keys(b).sort()).toEqual(["consent", "customerNavHidden", "features"]);
-    expect(b.customerNavHidden).toEqual([]);
+    expect(b.customerNavHidden).toEqual([...DEFAULT_CUSTOMER_NAV_HIDDEN]);
 
     await withTestRequest(() =>
       store.update("platform.presentation.customer_nav_hidden", ["cart", "community"], { expectedVersion: 0 }),
@@ -79,6 +81,41 @@ describe("consent router authorization", () => {
 
     const inv = await caller(null).consent.inventory();
     expect(Object.keys(inv).sort()).toEqual(["categories", "enabled", "items", "policyVersion", "renewMonths"]);
+  });
+
+  it("customer_nav_hidden upgrade behaviour: no row gets DEFAULT_CUSTOMER_NAV_HIDDEN, saved [] and saved ['messages'] keep their saved choice", async () => {
+    // 1. No row (install that never saved Customer menu) -> default hides Messages
+    expect(await readSetting(store, PRESENTATION_CUSTOMER_NAV_HIDDEN)).toEqual(["messages"]);
+    expect((await caller(null).bootstrap()).customerNavHidden).toEqual(["messages"]);
+    expect(await store.describeOne(PRESENTATION_CUSTOMER_NAV_HIDDEN.key)).toMatchObject({
+      configured: false,
+      value: ["messages"],
+      defaultValue: ["messages"],
+    });
+
+    // 2. Saved [] (install that explicitly saved all items shown) -> keeps []
+    await withTestRequest(() =>
+      store.update(PRESENTATION_CUSTOMER_NAV_HIDDEN.key, [], { expectedVersion: 0 }),
+    );
+    expect(await readSetting(store, PRESENTATION_CUSTOMER_NAV_HIDDEN)).toEqual([]);
+    expect((await caller(null).bootstrap()).customerNavHidden).toEqual([]);
+    expect(await store.describeOne(PRESENTATION_CUSTOMER_NAV_HIDDEN.key)).toMatchObject({
+      configured: true,
+      value: [],
+      defaultValue: ["messages"],
+    });
+
+    // 3. Saved ['messages'] -> keeps ['messages']
+    await withTestRequest(() =>
+      store.update(PRESENTATION_CUSTOMER_NAV_HIDDEN.key, ["messages"], { expectedVersion: 1 }),
+    );
+    expect(await readSetting(store, PRESENTATION_CUSTOMER_NAV_HIDDEN)).toEqual(["messages"]);
+    expect((await caller(null).bootstrap()).customerNavHidden).toEqual(["messages"]);
+    expect(await store.describeOne(PRESENTATION_CUSTOMER_NAV_HIDDEN.key)).toMatchObject({
+      configured: true,
+      value: ["messages"],
+      defaultValue: ["messages"],
+    });
   });
 
   it("anonymous visitors can record; the user id comes only from a full session", async () => {

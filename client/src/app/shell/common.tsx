@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Download, LogOut, Monitor, Moon, Settings, ShieldCheck, Sun, UserRound } from "lucide-react";
 import { Link, useLocation } from "wouter";
-import { isLockedCustomerNavKey, type CustomerNavKey } from "@shared/customerNav";
+import { DEFAULT_CUSTOMER_NAV_HIDDEN, isLockedCustomerNavKey, type CustomerNavKey } from "@shared/customerNav";
 import type { UserRole } from "@shared/domain";
 import type { NavItem } from "@/lib/routes";
 import { useAuthApi, type MeUser } from "@/lib/authApi";
@@ -51,11 +51,11 @@ export function useEnabledNav(items: readonly NavItem[]): NavItem[] {
   const api = useAuthApi();
   const needed = items.some((item) => item.enabledBy || item.navKey);
   // Same public query as `@/lib/features` (platform.bootstrap), read through the AuthApi facade so the shell
-  // works without a tRPC provider in tests. Feature switches fail closed; customerNavHidden fails open to [].
+  // works without a tRPC provider in tests. Feature switches fail closed; customerNavHidden falls back to DEFAULT_CUSTOMER_NAV_HIDDEN.
   const bootstrap = useQuery({ queryKey: ["rp", "platform", "bootstrap", "nav"], queryFn: () => api.bootstrap(), enabled: needed, staleTime: 60_000, retry: false });
   const features = bootstrap.data?.features ?? {};
   const enabled = items.filter((item) => !item.enabledBy || (Object.hasOwn(features, item.enabledBy) && features[item.enabledBy] === true));
-  return filterHiddenCustomerNav(enabled, bootstrap.data?.customerNavHidden);
+  return filterHiddenCustomerNav(enabled, bootstrap.data?.customerNavHidden ?? DEFAULT_CUSTOMER_NAV_HIDDEN);
 }
 
 export type NavPlacement = NonNullable<NavItem["placement"]>;
