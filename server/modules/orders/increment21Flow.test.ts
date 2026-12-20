@@ -12,7 +12,7 @@ import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createOrdersModule } from "./index.js";
 import { ordersRouter } from "./router.js";
-import { orderPhaseLocks, orders, orderStageProgress, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
+import { orderGrants, orderPhaseLocks, orders, orderStageProgress, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
 import { workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
@@ -28,6 +28,7 @@ async function setup() {
   const staff = await insertUser(h, db.db, { role: "staff" });
   const customer = await insertUser(h, db.db);
   const outsider = await insertUser(h, db.db);
+  const member = await insertUser(h, db.db);
   const caller = createCallerFactory(ordersRouter);
   const as = (session: SessionPrincipal) => caller({ services: h.services, session, request: newRequestContext("test"), transport: { issue() {}, clear() {} } });
 
@@ -53,7 +54,7 @@ async function setup() {
     });
     return orderId;
   }
-  return { db, h, mod, admin, staff, customer, outsider, as, workflowWith, orderOn };
+  return { db, h, mod, admin, staff, customer, outsider, member, as, workflowWith, orderOn };
 }
 
 it("T2: customerOrderAction picks Start, Continue, Open and View", () => {
@@ -76,7 +77,19 @@ it("T2: orders.start is owner-only and idempotent, and the list and detail show 
     expect((await buyer.get({ orderId })).customerOrderAction).toBe("start");
 
     await expect(s.as(s.outsider.principal).start({ orderId })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(s.as(s.staff.principal).start({ orderId })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(s.as(s.staff.principal).start({ orderId })).rejects.toMatchObject({ code: "FORBIDDEN", cause: { reasonCode: "ORDER_OWNER_ONLY" } });
+    // A non-owner order member (active contributor grant) sees "Open order" and may not start the order.
+    const [orderRow] = await s.db.db.select({ id: orders.id }).from(orders).where(eq(orders.publicId, orderId));
+    const grantPublicId = ulid();
+    await s.db.db.insert(orderGrants).values({
+      publicId: grantPublicId, orderId: orderRow!.id, granteeUserId: s.member.id, status: "active", role: "contributor",
+      inviteeEmailEnc: s.h.deps.crypto.encrypt(s.member.email, `order_grants.invitee_email:${grantPublicId}`),
+      inviteeEmailIndex: s.h.deps.crypto.blindIndex(s.member.email, "order_grants.invitee_email"),
+    });
+    const member = s.as(s.member.principal);
+    expect((await member.get({ orderId })).customerOrderAction).toBe("open");
+    expect((await member.list({})).items.find((row) => row.publicId === orderId)!.customerOrderAction).toBe("open");
+    await expect(member.start({ orderId })).rejects.toMatchObject({ code: "FORBIDDEN", cause: { reasonCode: "OWNER_ONLY" } }); // refused by the order policy before the service check
     s.h.audit.clear();
     expect(await buyer.start({ orderId })).toEqual({ started: true, changed: true });
     expect(await buyer.start({ orderId })).toEqual({ started: true, changed: false });
