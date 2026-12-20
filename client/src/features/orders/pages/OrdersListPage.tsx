@@ -7,6 +7,7 @@ import { NewOrderForCustomerLink, useIsStaffViewer } from "@/app/portal";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import { Button, Card, DataTable, DateTime, EmptyState, LoadMore, Money, PageHeader, useToast } from "@/ui";
 import { ACCESS_ROLE_LABELS, LockBadge, OrderStatusBadge, money, type LockState } from "../shared";
+import { CustomerOrderActionButton } from "../CustomerOrderActionButton";
 import { OrderListProgress } from "../stages/OrderListProgress";
 
 export default function OrdersListPage() {
@@ -72,6 +73,17 @@ export default function OrdersListPage() {
             { key: "updatedAt", header: "Updated", cell: (order) => <DateTime value={order.updatedAt} format="relative" /> },
             { key: "total", header: "Total", align: "end", cell: (order) => <Money value={money(order.totalMinor, order.currency)} /> },
           ]}
+          rowActions={(order) =>
+            order.customerOrderAction ? (
+              <CustomerOrderActionButton
+                orderId={order.publicId}
+                projectName={order.projectName}
+                action={order.customerOrderAction}
+                size="sm"
+                mode="navigate"
+              />
+            ) : null
+          }
           empty={
             <EmptyState
               icon={Package}

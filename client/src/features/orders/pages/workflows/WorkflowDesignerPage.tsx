@@ -287,6 +287,9 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
             name: work.name.trim() || initial.name,
             rowVersion,
             newWorkflow: initial.workflowPublicId === null,
+            initialChangeNote: initial.restoredFromVersionNumber
+              ? `Restored from version ${initial.restoredFromVersionNumber}`
+              : undefined,
             customerLabelWarnings: work.definition.transitions
               .filter((t) => t.allowedBy.includes("customer") && /finish order|start phase/i.test(t.actionLabel ?? ""))
               .map((t) => `${stateLabel(work.definition, t.from)} to ${stateLabel(work.definition, t.to)}: “${t.actionLabel}”`),

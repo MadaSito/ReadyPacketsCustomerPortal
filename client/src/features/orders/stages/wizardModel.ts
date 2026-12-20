@@ -126,7 +126,7 @@ export const WIZARD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   AGREEMENT_REQUIRED: "Please accept the agreement shown at the top of the page first.",
   POLICY_ACCEPTANCE_REQUIRED: "Please accept the required policy shown at the top of the page first.",
   STAGE_NOT_CUSTOMER_ACTIONABLE: "Nothing is needed from you in this phase. It moves on when our team or your payment completes it.",
-  STAGE_SUBMIT_REQUIRED: "Please submit and lock this phase first.",
+  STAGE_SUBMIT_REQUIRED: "Submit this phase first.",
   STAGE_USE_STATUS_ACTION: "Use one of the actions below to continue, such as Approve or Request changes.",
   STAGE_REVIEW_PENDING: "Our team is still reviewing this phase. You can continue once they accept it.",
 };

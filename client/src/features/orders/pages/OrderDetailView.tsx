@@ -18,6 +18,7 @@ import { ConsoleActions, ReferenceHistory } from "../ConsoleActions";
 import { MoveOrderToTrashButton } from "../MoveOrderToTrash";
 import { SharingPanel } from "../SharingPanel";
 import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
+import { CustomerOrderActionButton, focusOrderWizardAnchor, ORDER_WIZARD_ANCHOR_ID } from "../CustomerOrderActionButton";
 import { CustomerOrderLayout } from "../stages/CustomerOrderLayout";
 import { CustomerPhaseWizard } from "../stages/CustomerPhaseWizard";
 // ── increment 07 panel imports (other owners: one import line each, below this anchor) ──
@@ -36,6 +37,11 @@ export function OrderDetailView({ area }: { area: Area }) {
   const { orderId = "", tab } = useParams<{ orderId: string; tab?: string }>();
   const [, setLocation] = useLocation();
   const [openFilesToken, setOpenFilesToken] = useState(0);
+  useEffect(() => {
+    if (area !== "console" && typeof window !== "undefined" && window.location.hash === `#${ORDER_WIZARD_ANCHOR_ID}`) {
+      focusOrderWizardAnchor();
+    }
+  }, [area, orderId]);
   useEffect(() => {
     if (!openFilesToken) return;
     let attempts = 0;
@@ -109,7 +115,16 @@ export function OrderDetailView({ area }: { area: Area }) {
           consoleArea ? (
             <OrderSharePointHeaderAction orderId={order.publicId} syncTabHref={`${base}/${order.publicId}/sync`} />
           ) : (
-            <span className="flex flex-wrap gap-2">
+            <span className="flex flex-wrap items-center gap-2">
+              {order.customerOrderAction ? (
+                <CustomerOrderActionButton
+                  orderId={order.publicId}
+                  projectName={order.projectName}
+                  action={order.customerOrderAction}
+                  size="md"
+                  mode="focus"
+                />
+              ) : null}
               <AddPacketsLink orderPublicId={order.publicId} canAddPackets={order.canAddPackets} />
             </span>
           )

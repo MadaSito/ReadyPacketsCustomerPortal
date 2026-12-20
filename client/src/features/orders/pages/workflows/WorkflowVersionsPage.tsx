@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "wouter";
 import { useTRPC } from "@/lib/trpc";
 import { Badge, Breadcrumbs, DataTable, DateTime, ErrorState, PageHeader, Skeleton } from "@/ui";
+import { RestoreVersionButton } from "./RestoreVersionButton";
 
 export default function WorkflowVersionsPage() {
   const { workflowId = "" } = useParams<{ workflowId: string }>();
@@ -62,6 +63,15 @@ export default function WorkflowVersionsPage() {
           { key: "orders", header: "Orders on it", align: "end", cell: (version) => version.orderCount },
           { key: "note", header: "Change note", hideOnMobile: true, cell: (version) => version.changeNote ?? "—" },
         ]}
+        rowActions={(version) => (
+          <RestoreVersionButton
+            workflowId={versions.data.workflow.publicId}
+            versionId={version.publicId}
+            versionNumber={version.versionNumber}
+            isCurrent={version.isCurrent}
+            size="sm"
+          />
+        )}
       />
     </>
   );
