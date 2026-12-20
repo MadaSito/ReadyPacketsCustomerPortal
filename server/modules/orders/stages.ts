@@ -12,6 +12,7 @@ import { roleHasCapability } from "../../../shared/capabilities.js";
 import { stageAckHasPolicy, stageAckSource, type StageAckSignature, type StageAckSource, type StageAdminTask, type StageGovernance, type StageUploadIntent, type WorkflowStage } from "../../../shared/workflowStages.js";
 import type { StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
+import { getRequestContext } from "../../core/requestContext.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, SessionPrincipal, Tx } from "../../core/types.js";
 import { hasFreshStepUp } from "../../trpc/trpc.js";
@@ -39,7 +40,7 @@ export interface StagesDeps {
   policy: OrderPolicy;
   actorCheck: ActorCheck;
   workflows: Pick<WorkflowService, "byVersionId">;
-  requirements: Pick<RequirementsService, "assertRequirementsMetInTx">;
+  requirements: Pick<RequirementsService, "assertRequirementsMetInTx" | "forOrder">;
   gates: Pick<OrderGatesService, "assertCustomerMayWork"> & Partial<Pick<OrderGatesService, "attachPhaseView" | "phasePolicy" | "acceptPhaseInTx" | "phaseAcceptance" | "phaseAcceptanceDenied">>;
   /** Increment 10 (D2.3): deduplicated operational alert (warning) when a required phase policy is unavailable. */
   opsAlert?: (input: { dedupKey: string; code: string; title: string; orderPublicId: string }) => Promise<void>;
@@ -116,6 +117,14 @@ export interface StageWorkspace {
    */
   next: StageWorkspaceNext | null;
   stages: StageWorkspaceStage[];
+  /**
+   * QA Case 8 (locked phase + status requirement): how many acknowledgements of the order's CURRENT status this viewer
+   * can accept now (`orders.requirements.forOrder` → `canAccept`). Accepting one is not a phase edit, so this is
+   * independent of the phase state, lock and `waitingOn`. Always 0 for staff, read-only viewers and blocked orders.
+   * The client shows "Complete these items before continuing" from this field, never from workflow settings.
+   * Set by `orders.stages.workspace` (optional in the type for older clients and fixtures; absent = 0).
+   */
+  customerAcknowledgementsPending?: number;
 }
 
 export interface StageWorkspaceNext {
@@ -709,6 +718,30 @@ export function createStagesService(deps: StagesDeps) {
     document_edit: (stage, slotKey) => stage.actions.uploadDocuments || Boolean(slotKey),
   };
 
+  /**
+   * Acknowledgements of the current status the viewer can accept now. Only customer members who may write (owner,
+   * contributor) are asked; the count reuses the requirements view, so it can never disagree with the accept path.
+   */
+  async function customerAcknowledgementsPending(principal: SessionPrincipal, view: OrderAccessView, orderId: string): Promise<number> {
+    if (view.accessRole !== "owner" && view.accessRole !== "contributor") return 0;
+    try {
+      const needed = await deps.requirements.forOrder(principal, { orderId });
+      if (needed.readOnly) return 0;
+      return needed.acknowledgements.filter((ack) => !ack.met && ack.canAccept).length;
+    } catch (error) {
+      // Review L-S4: display only. A requirements, agreement or provider failure must not fail the whole workspace;
+      // the accept path itself still enforces everything.
+      const context = getRequestContext();
+      deps.logger.warn("pending acknowledgements unavailable", {
+        orderPublicId: orderId,
+        correlationId: context?.correlationId ?? context?.requestId ?? null,
+        reasonCode: error instanceof DomainError ? error.reasonCode : null,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+      return 0;
+    }
+  }
+
   /* ---------------------------------------------------------------------------------------------- API */
 
   return {
@@ -716,11 +749,12 @@ export function createStagesService(deps: StagesDeps) {
     async workspace(principal: SessionPrincipal, input: { orderId: string }): Promise<StageWorkspace> {
       const first = await deps.policy.assertCanReadOrder(principal, input.orderId);
       await runtime.fillForRead([first.id]);
-      return deps.db.transaction(async (tx) => {
+      const { workspace, view } = await deps.db.transaction(async (tx) => {
         const view = await deps.policy.assertCanReadOrder(principal, input.orderId, { tx });
         const bound = await deps.workflows.byVersionId(tx, view.workflowVersionId);
-        return buildWorkspace(tx, principal, view, bound);
+        return { workspace: await buildWorkspace(tx, principal, view, bound), view };
       });
+      return { ...workspace, customerAcknowledgementsPending: await customerAcknowledgementsPending(principal, view, input.orderId) };
     },
 
     /** `orders.stages.next` — finish a "Next" phase. */

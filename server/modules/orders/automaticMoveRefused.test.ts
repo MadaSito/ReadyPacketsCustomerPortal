@@ -20,6 +20,7 @@ import { ownerCanActForOrders } from "./orderService.js";
 import { ordersRouter } from "./router.js";
 import { orders, orderStageProgress, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
+import { users } from "../identity/schema.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
 import { acknowledgementText, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 
@@ -29,7 +30,13 @@ async function setup() {
   const db = await createTestDb({ schema: ordersTestSchema });
   const h = createTestDeps({ db: db.db });
   const mod = createOrdersModule(h.deps);
-  Object.assign(h.services, { orders: mod, identity: fakeIdentity(h, db.db) });
+  const identity = fakeIdentity(h, db.db);
+  // Console access grants (QA Case 8 viewer) resolve the grantee by e-mail.
+  const findUserIdByEmail = async (email: string) => {
+    const [row] = await db.db.select().from(users).where(eq(users.emailIndex, h.deps.crypto.blindIndex(email.trim().toLowerCase(), "users.email"))).limit(1);
+    return row ? { userId: row.id, publicId: row.publicId, role: row.role, status: row.status } : null;
+  };
+  Object.assign(h.services, { orders: mod, identity: { ...identity, findUserIdByEmail } });
   const admin = await insertUser(h, db.db, { role: "admin", stepUp: true });
   const staff = await insertUser(h, db.db, { role: "staff" });
   const customer = await insertUser(h, db.db);
@@ -52,7 +59,7 @@ async function setup() {
     });
     return orderId;
   }
-  return { db, h, mod, staff, customer, as, workflowWith, orderOn };
+  return { db, h, mod, admin, staff, customer, as, workflowWith, orderOn };
 }
 
 /** Phase 1 completes on the customer's submit; the customer may move in_review → in_progress (phase 2). */
@@ -316,6 +323,85 @@ it("L-S3 (b): an unexpected error in the automatic move propagates and rolls the
     vi.restoreAllMocks();
     await staffCaller.stages.review({ orderId, stageKey: "phase_1_intake", outcome: "accepted", expectedVersion: (await staffCaller.stages.workspace({ orderId })).version });
     expect((await buyer.get({ orderId })).statusKey).toBe("in_progress");
+  } finally {
+    await s.db.cleanup();
+  }
+});
+
+/**
+ * QA Case 8 (clicked on acbdbf7c): a Submit-and-lock phase whose review status carries a customer acknowledgement.
+ * Before the fix the workspace said only `waitingOn: "team"`, the customer saw "nothing needed", and the staff move
+ * was refused with REQUIREMENTS_UNMET: nobody could advance. Accepting a requirement is not a phase edit.
+ */
+function lockedWithReviewGate(): WorkflowDefinition {
+  const base = gatedOnReviewStatus();
+  return workflowDefinitionSchema.parse({
+    ...base,
+    stages: base.stages!.map((stage) => (stage.key === "phase_1_intake" ? { ...stage, progression: "submit_lock", acknowledgement: { policy: "none" } } : stage)),
+  });
+}
+
+it("QA Case 8: a locked phase in review still tells the customer about a pending acknowledgement; once accepted the staff move succeeds", async () => {
+  const s = await setup();
+  try {
+    const orderId = await s.orderOn(await s.workflowWith(lockedWithReviewGate()), "intake_open");
+    const buyer = s.as(s.customer.principal);
+    const staffCaller = s.as(s.staff.principal);
+    await buyer.stages.submit({ orderId, stageKey: "phase_1_intake", expectedVersion: (await buyer.stages.workspace({ orderId })).version });
+    expect((await buyer.get({ orderId })).statusKey).toBe("in_review");
+
+    // The dead end as clicked: the staff move is refused while the customer's item is open.
+    await expect(staffCaller.transition({ orderId, expectedVersion: (await staffCaller.get({ orderId })).version, toStatus: "in_progress" })).rejects.toMatchObject({
+      message: expect.stringMatching(/still needed/i),
+    });
+
+    // The server now says so explicitly, whatever the phase state: locked, submitted, waiting on the team.
+    const before = await buyer.stages.workspace({ orderId });
+    expect(before.customerAcknowledgementsPending).toBe(1);
+    expect(before.stages.find((stage) => stage.key === "phase_1_intake")).toMatchObject({ state: "submitted", locked: true, waitingOn: "team", canSubmit: false, canNext: false });
+    // The lock still withholds the customer's status choices.
+    expect((await buyer.get({ orderId })).transitions).toEqual([]);
+    // Staff never get the customer's count.
+    expect((await staffCaller.stages.workspace({ orderId })).customerAcknowledgementsPending).toBe(0);
+
+    // A read-only viewer sees 0 and cannot accept; another customer cannot see the order at all.
+    await s.h.settings.set("orders.console_access.enabled", true);
+    const viewer = await insertUser(s.h, s.db.db);
+    await s.mod.access.grant(s.admin.principal, { scope: { orderId }, email: viewer.email, role: "viewer" });
+    const viewerCaller = s.as(viewer.principal);
+    expect((await viewerCaller.stages.workspace({ orderId })).customerAcknowledgementsPending).toBe(0);
+    const sha = createHash("sha256").update(acknowledgementText(GATE_ACK)).digest("hex");
+    await expect(viewerCaller.requirements.acknowledge({ orderId, statusKey: "in_review", ackKey: GATE_ACK.key, textSha256: sha })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const stranger = s.as((await insertUser(s.h, s.db.db)).principal);
+    await expect(stranger.stages.workspace({ orderId })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(stranger.requirements.acknowledge({ orderId, statusKey: "in_review", ackKey: GATE_ACK.key, textSha256: sha })).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    // The owner accepts under the lock; the phase stays locked and the screen goes back to "team is working".
+    await buyer.requirements.acknowledge({ orderId, statusKey: "in_review", ackKey: GATE_ACK.key, textSha256: sha });
+    const after = await buyer.stages.workspace({ orderId });
+    expect(after.customerAcknowledgementsPending).toBe(0);
+    expect(after.stages.find((stage) => stage.key === "phase_1_intake")).toMatchObject({ state: "submitted", locked: true, waitingOn: "team" });
+
+    // Now the staff move goes through.
+    await staffCaller.transition({ orderId, expectedVersion: (await staffCaller.get({ orderId })).version, toStatus: "in_progress" });
+    expect((await buyer.get({ orderId })).statusKey).toBe("in_progress");
+  } finally {
+    await s.db.cleanup();
+  }
+});
+
+it("Review L-S4: a failing requirements read never fails the workspace; the count is 0 and a warn is logged", async () => {
+  const s = await setup();
+  try {
+    const orderId = await s.orderOn(await s.workflowWith(lockedWithReviewGate()), "intake_open");
+    const buyer = s.as(s.customer.principal);
+    await buyer.stages.submit({ orderId, stageKey: "phase_1_intake", expectedVersion: (await buyer.stages.workspace({ orderId })).version });
+    const warn = vi.spyOn(s.h.deps.logger, "warn");
+    vi.spyOn(s.mod.requirements, "forOrder").mockRejectedValue(new DomainError("UNAVAILABLE", "ORDER_GATES_UNAVAILABLE", "Synthetic outage."));
+    const workspace = await buyer.stages.workspace({ orderId });
+    expect(workspace.customerAcknowledgementsPending).toBe(0);
+    expect(workspace.stages.find((stage) => stage.key === "phase_1_intake")).toMatchObject({ state: "submitted", locked: true, waitingOn: "team" });
+    expect(warn).toHaveBeenCalledWith("pending acknowledgements unavailable", expect.objectContaining({ orderPublicId: orderId, reasonCode: "ORDER_GATES_UNAVAILABLE" }));
   } finally {
     await s.db.cleanup();
   }
