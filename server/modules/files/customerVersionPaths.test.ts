@@ -329,3 +329,176 @@ describe("R21/T6 customer version: paths outside files.test.ts", () => {
     expect(ids(await files.teamFiles(staff, orderPublicId, STAGE))).toEqual([]);
   });
 });
+
+/**
+ * Defects A/B (click-through on 3d314197): full version sequences. After EVERY staff action the customer sees the
+ * version they had, or the version staff explicitly chose, or nothing only after an explicit hide/remove. Each check
+ * runs every customer read path for the chain: list (head and includeVersions), deliverables, assertCanReadFile,
+ * download ticket, documentStatus and listDocumentVersions (hidden rows refuse exactly like a missing file).
+ */
+describe("defects A/B: version sequences never take the shown version away", () => {
+  const docx = (label: string) => exampleDocx(`Synthetic ${label}`);
+  type Row = { publicId: string };
+  const staffUpload = (previous: Row | undefined, label: string, options: Partial<UploadOptions>) =>
+    add(staff, { ...upload, ...(previous ? { versionOf: previous.publicId } : {}), ...options }, "plan.docx", docx(label));
+  const lock = async () => (await t.db.select().from(orderFileCustomerVersions))[0]?.version ?? 0;
+  const show = (previous: Row, label: string) => staffUpload(previous, label, { customerVersion: "updated", visibility: "customer_visible" });
+  const keepFor = async (previous: Row, label: string) =>
+    staffUpload(previous, label, { customerVersion: "original", customerVersionLock: await lock(), visibility: "staff_only" });
+
+  /** Asserts every customer path shows exactly `expected` (or nothing) for the chain `chain`. */
+  async function customerSees(chain: Row[], expected: Row | null) {
+    const chainIds = new Set(chain.map(({ publicId }) => publicId));
+    const inChain = (page: { items: Array<{ publicId: string }> }) => ids(page).filter((id) => chainIds.has(id));
+    const want = expected ? [expected.publicId] : [];
+    expect(inChain(await files.list(owner, orderPublicId, {}))).toEqual(want);
+    expect(inChain(await files.list(owner, orderPublicId, { includeVersions: true }))).toEqual(want);
+    expect(inChain(await files.listDeliverableFiles(owner, { orderPublicId }))).toEqual(want);
+    const missing = missingFile();
+    for (const row of chain) {
+      if (row.publicId === expected?.publicId) {
+        await expect(files.assertCanReadFile(owner, row.publicId)).resolves.toBeDefined();
+        await expect(files.issueDownloadTicket(owner, row.publicId)).resolves.toMatchObject({ ticket: expect.any(String) });
+        await expect(files.documentStatus(owner, { orderPublicId, filePublicId: row.publicId })).resolves.toBeDefined();
+        expect((await files.listDocumentVersions(owner, { orderPublicId, filePublicId: row.publicId })).map((r) => r.publicId)).toEqual(want);
+      } else {
+        const read = await refusal(files.assertCanReadFile(owner, row.publicId));
+        expect(read).toEqual(notFoundShape);
+        expect(read).toEqual(await refusal(files.assertCanReadFile(owner, missing)));
+        expect(await refusal(files.issueDownloadTicket(owner, row.publicId))).toEqual(await refusal(files.issueDownloadTicket(owner, missing)));
+        expect(await refusal(files.documentStatus(owner, { orderPublicId, filePublicId: row.publicId })))
+          .toEqual(await refusal(files.documentStatus(owner, { orderPublicId, filePublicId: missing })));
+      }
+    }
+  }
+
+  it("v1 visible -> v2 keep -> v3 show: v1 until v3 is shown; 'show' with staff_only is refused and changes nothing", async () => {
+    const v1 = await staffUpload(undefined, "v1", {});
+    await customerSees([v1], v1);
+    const v2 = await keepFor(v1, "v2");
+    expect(v2.visibility).toBe("staff_only");
+    await customerSees([v1, v2], v1);
+    // The exact click-through request (defect B): "show updated" while storing staff only.
+    await expect(staffUpload(v2, "bad", { customerVersion: "updated", visibility: "staff_only" })).rejects.toMatchObject({
+      code: "VALIDATION", reasonCode: "FILE_CUSTOMER_VERSION_INCONSISTENT",
+      safeMessage: "To show the new version to the customer, upload it as customer visible.",
+    });
+    await customerSees([v1, v2], v1);
+    const v3 = await show(v2, "v3");
+    expect(v3.visibility).toBe("customer_visible");
+    expect(await t.db.select().from(orderFileCustomerVersions)).toEqual([]);
+    await customerSees([v1, v2, v3], v3);
+    expect(h.audit.named("file.customer_version.changed").at(-1)?.attributes).toMatchObject({ from_version: 1, to_version: 3 });
+  });
+
+  it("v1 visible -> v2 keep -> v3 keep: the customer keeps v1", async () => {
+    const v1 = await staffUpload(undefined, "v1", {});
+    const v2 = await keepFor(v1, "v2");
+    const v3 = await keepFor(v2, "v3");
+    expect(v3.visibility).toBe("staff_only");
+    await customerSees([v1, v2, v3], v1);
+  });
+
+  it("v1 -> v2 show -> v3 keep: the customer keeps v2", async () => {
+    const v1 = await staffUpload(undefined, "v1", {});
+    const v2 = await show(v1, "v2");
+    await customerSees([v1, v2], v2);
+    const v3 = await keepFor(v2, "v3");
+    await customerSees([v1, v2, v3], v2);
+  });
+
+  it("staff-only v1 -> v2 show: nothing, then v2", async () => {
+    const v1 = await staffUpload(undefined, "v1", { visibility: "staff_only" });
+    await customerSees([v1], null);
+    const v2 = await show(v1, "v2");
+    await customerSees([v1, v2], v2);
+  });
+
+  it("hide then upload: nothing after the explicit hide; a staff-only upload keeps nothing; 'show' brings v3", async () => {
+    const v1 = await staffUpload(undefined, "v1", {});
+    await files.setVisibility(staff, v1.publicId, "staff_only");
+    await customerSees([v1], null);
+    const v2 = await staffUpload(v1, "v2", { visibility: "staff_only" });
+    await customerSees([v1, v2], null);
+    const v3 = await show(v2, "v3");
+    await customerSees([v1, v2, v3], v3);
+  });
+
+  it("no choice + staff_only over a shown head: the shown version is pinned in the same transaction", async () => {
+    const v1 = await staffUpload(undefined, "v1", {});
+    const v2 = await staffUpload(v1, "v2", { visibility: "staff_only" });
+    expect(v2.visibility).toBe("staff_only");
+    const [pointer] = await t.db.select().from(orderFileCustomerVersions);
+    const [v1Row] = await t.db.select().from(orderFiles).where(eq(orderFiles.publicId, v1.publicId));
+    expect(pointer).toMatchObject({ fileId: v1Row!.id, version: 1 });
+    await customerSees([v1, v2], v1);
+    // With a pointer already there, another staff-only upload leaves it alone.
+    const v3 = await staffUpload(v2, "v3", { visibility: "staff_only" });
+    expect(await t.db.select().from(orderFileCustomerVersions)).toEqual([pointer]);
+    await customerSees([v1, v2, v3], v1);
+    // A forced failure after the pin rolls the pin back with the upload (one transaction).
+    const w1 = await staffUpload(undefined, "w1", {});
+    const original = h.audit.record.bind(h.audit);
+    h.audit.record = (async (event: Parameters<typeof original>[0], tx?: Tx) => {
+      if (event.eventName === "file.customer_version.changed") throw new Error("synthetic audit failure");
+      return original(event, tx);
+    }) as typeof h.audit.record;
+    try {
+      await expect(staffUpload(w1, "w2", { visibility: "staff_only" })).rejects.toThrow();
+    } finally {
+      h.audit.record = original;
+    }
+    expect((await t.db.select().from(orderFileCustomerVersions))).toHaveLength(1);
+    await customerSees([w1], w1);
+  });
+
+  it("defect A: 'Show this version' on a staff-only row needs makeVisible; with it, visible + shown in one action, both audited", async () => {
+    const v1 = await staffUpload(undefined, "v1", {});
+    const v2 = await keepFor(v1, "v2");
+    const expectedVersion = await lock();
+    expect(await refusal(files.setCustomerVersion(staff, { orderPublicId, filePublicId: v2.publicId, expectedVersion })))
+      .toMatchObject({ reasonCode: "FILE_CUSTOMER_VERSION_HIDDEN" });
+    await customerSees([v1, v2], v1);
+    const before = h.audit.events.length;
+    await expect(files.setCustomerVersion(staff, { orderPublicId, filePublicId: v2.publicId, expectedVersion, makeVisible: true }))
+      .resolves.toEqual({ filePublicId: v2.publicId, customerVersionLock: null });
+    const [v2Row] = await t.db.select().from(orderFiles).where(eq(orderFiles.publicId, v2.publicId));
+    expect(v2Row!.visibility).toBe("customer_visible");
+    await customerSees([v1, v2], v2);
+    expect(h.audit.events.slice(before).filter((e) => e.eventName.startsWith("file.visibility") || e.eventName.startsWith("file.customer_version"))
+      .map((e) => [e.eventName, e.attributes])).toEqual([
+      ["file.visibility.changed", { from_visibility: "staff_only", to_visibility: "customer_visible" }],
+      ["file.customer_version.changed", expect.objectContaining({ from_version: 1, to_version: 2 })],
+    ]);
+    // An earlier staff-only row can be shown the same way (the pointer moves to it).
+    const v3 = await keepFor(v2, "v3");
+    await customerSees([v1, v2, v3], v2);
+    await files.setVisibility(staff, v1.publicId, "staff_only");
+    await files.setCustomerVersion(staff, { orderPublicId, filePublicId: v1.publicId, expectedVersion: await lock(), makeVisible: true });
+    await customerSees([v1, v2, v3], v1);
+  });
+
+  it("customers can't choose: customerVersion is ignored on their uploads and setCustomerVersion/makeVisible is refused", async () => {
+    const v1 = await add(owner, upload, "plan.docx", docx("own v1"));
+    const v2 = await add(owner, { ...upload, versionOf: v1.publicId, customerVersion: "original", customerVersionLock: 0 }, "plan.docx", docx("own v2"));
+    expect(v2.visibility).toBe("customer_visible");
+    expect(await t.db.select().from(orderFileCustomerVersions)).toEqual([]);
+    await customerSees([v1, v2], v2);
+    const staffOnly = await keepFor(v2, "v3");
+    expect(await refusal(files.setCustomerVersion(owner, { orderPublicId, filePublicId: staffOnly.publicId, expectedVersion: await lock(), makeVisible: true })))
+      .not.toBe("NO_ERROR");
+    const [row] = await t.db.select().from(orderFiles).where(eq(orderFiles.publicId, staffOnly.publicId));
+    expect(row!.visibility).toBe("staff_only");
+    await customerSees([v1, v2, staffOnly], v2);
+  });
+
+  it("the SharePoint/OneDrive copy is staged for every new version whatever the customer pointer says", async () => {
+    const staged: string[] = [];
+    h.services.storageConnections = { async stageOrderFile(publicId: string) { staged.push(publicId); } } as unknown as TestHarness["services"]["storageConnections"];
+    const v1 = await staffUpload(undefined, "v1", {});
+    const v2 = await keepFor(v1, "v2");
+    const v3 = await staffUpload(v2, "v3", { visibility: "staff_only" });
+    const v4 = await show(v3, "v4");
+    expect(staged).toEqual([v1.publicId, v2.publicId, v3.publicId, v4.publicId]);
+  });
+});

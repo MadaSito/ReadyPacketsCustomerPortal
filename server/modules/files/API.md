@@ -89,8 +89,17 @@
   ticket issue and redeem, playback, deliverables and archives, `teamFiles`, `assertCanReadFile` (message attachments), the
   public API, and customer removal. The shared predicate is `customerVersion.ts`.
 - **Upload / edit (staff).** `POST /api/files/upload/:orderId` and `POST /api/files/orders/:orderPublicId/:filePublicId/document`
-  accept `customerVersion=updated|original` (default `updated`; customers' values are ignored) and `customerVersionLock`
+  accept `customerVersion=updated|original` (optional; customers' values are ignored) and `customerVersionLock`
   (the list's `customerVersionLock`, `0` = none).
+  - Invariant (click-through defect B): a staff upload never takes away the version a customer currently sees. Afterwards the
+    customer sees the version they had, or the new version when staff chose to show it. Only an explicit hide
+    (`setVisibility` staff_only on the shown row), remove, purge or "Show this version" changes that.
+  - `updated` requires the new row to be customer_visible; otherwise the file is refused with
+    `VALIDATION FILE_CUSTOMER_VERSION_INCONSISTENT` ("To show the new version to the customer, upload it as customer visible.").
+    On the multi-file upload route this is a per-file `outcome: "refused"`.
+  - Omitted choice: a customer_visible upload acts like `updated`. A staff_only upload keeps what customers see: an existing
+    pointer is left alone, or the shown head is pinned in the same transaction (`files.visibility.change`; task/slot files
+    can't be pinned, so that case gives `FILE_CUSTOMER_VERSION_UNAVAILABLE`, and slot uploads must be customer_visible anyway).
   - `original` requires `versionOf`/an edited file, the lock, and `files.visibility.change`. The new row is staff_only and the
     pointer keeps the version customers saw.
   - `updated` on a file with a pointer clears it, which needs `files.visibility.change`.
@@ -99,10 +108,13 @@
   - The old "same visibility" version rule is gone; the category rule stays.
 - **Customer edit of a pinned file.** Editing or replacing the pinned row gives `CONFLICT FILE_EDIT_UNAVAILABLE`. The hidden
   head gives `NOT_FOUND`.
-- **`files.setCustomerVersion({ orderPublicId, filePublicId, expectedVersion })`** ("Show this version"). It needs
+- **`files.setCustomerVersion({ orderPublicId, filePublicId, expectedVersion, makeVisible? })`** ("Show this version"). It needs
   `files.visibility.change` and order write access. It runs in one transaction under the order lock and the pointer row lock.
   `expectedVersion` is the list's `customerVersionLock` (null = no pointer). Choosing the head row clears the pointer. Returns
   `{ filePublicId, customerVersionLock }`.
+  - On a staff_only row it needs `makeVisible: true` (sent only after a confirm that says the customer will see it). The row
+    (and its derivatives) becomes customer_visible and is shown in the same transaction, audited as `file.visibility.changed`
+    then `file.customer_version.changed`. Without the flag a staff_only row gives `VALIDATION FILE_CUSTOMER_VERSION_HIDDEN`.
 - **Staff `files.list` items** gain `isCustomerVersion` and `customerVersionLock` (number or null).
 - **Audit.** `file.customer_version.changed` with `{ from_version, to_version }` (file version numbers; 0 = no version).
 - **Activity entries** stay history. They carry no file names, and any link resolves through the same rule.

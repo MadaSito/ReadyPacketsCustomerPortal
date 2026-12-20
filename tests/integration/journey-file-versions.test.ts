@@ -136,3 +136,51 @@ it("keeps the original for the customer, moves the pointer once with Show this v
   expect((await customerB.browser.query("files.list", { orderId })).status).toBe(404);
   for (const fileId of [v1.publicId, v2.publicId]) expect((await customerB.browser.mutate("files.issueDownloadTicket", { fileId })).status).toBe(404);
 }, 180_000);
+
+it("defects A/B (click-through): an upload never takes away the customer's version; 'Show this version' on a staff-only row in one step", async () => {
+  const bytes = (label: string) => exampleDocx(`Synthetic chain ${label}`);
+  const sees = async (fileId: string, expected: Buffer) => {
+    expect((await list(customerA.browser, true)).map((f) => f.publicId)).toContain(fileId);
+    expect(Buffer.compare((await download(customerA.browser, fileId)).bytes!, expected)).toBe(0);
+  };
+  const lockOf = async (fileId: string) => (await list(admin.browser, true)).find((f) => f.publicId === fileId)!.customerVersionLock ?? 0;
+  const first = (await upload(bytes("v1"))).results[0]!.file!;
+  await sees(first.publicId, bytes("v1"));
+  const v2 = (await upload(bytes("v2"), `&versionOf=${first.publicId}&customerVersion=original&customerVersionLock=0`)).results[0]!.file!;
+  expect(v2.visibility).toBe("staff_only");
+  await sees(first.publicId, bytes("v1"));
+
+  // The click-through request: "Show updated version" while asking for staff only. Refused; the customer keeps v1.
+  const inconsistent = await send(bytes("v3"), `&versionOf=${v2.publicId}&customerVersion=updated&visibility=staff_only`);
+  // Multi-file upload: the refusal is per file (HTTP 200, outcome "refused"), with the plain message.
+  expect(inconsistent.status, inconsistent.text).toBe(200);
+  expect((inconsistent.body as Upload).results[0]).toMatchObject({
+    outcome: "refused", reason: "FILE_CUSTOMER_VERSION_INCONSISTENT", message: "To show the new version to the customer, upload it as customer visible.",
+  });
+  expect((await list(admin.browser, true)).filter((f) => f.logicalPublicId === first.logicalPublicId)).toHaveLength(2);
+  await sees(first.publicId, bytes("v1"));
+  const v3 = (await upload(bytes("v3"), `&versionOf=${v2.publicId}&customerVersion=updated&visibility=customer_visible`)).results[0]!.file!;
+  expect(v3.visibility).toBe("customer_visible");
+  await sees(v3.publicId, bytes("v3"));
+  expectNotFound((await download(customerA.browser, first.publicId)).ticket!);
+
+  // No choice + staff only: the customer keeps v3 (pinned in the upload transaction).
+  const v4 = (await upload(bytes("v4"), `&versionOf=${v3.publicId}&visibility=staff_only`)).results[0]!.file!;
+  expect(v4.visibility).toBe("staff_only");
+  await sees(v3.publicId, bytes("v3"));
+  expectNotFound((await download(customerA.browser, v4.publicId)).ticket!);
+
+  // Defect A: one confirmed action makes v4 visible and shows it; without makeVisible it is still refused.
+  const lock = await lockOf(v3.publicId);
+  const withoutFlag = await admin.browser.mutate("files.setCustomerVersion", { orderPublicId: orderId, filePublicId: v4.publicId, expectedVersion: lock });
+  expect(withoutFlag.error?.safe).toMatchObject({ reasonCode: "FILE_CUSTOMER_VERSION_HIDDEN" });
+  await sees(v3.publicId, bytes("v3"));
+  const combined = await admin.browser.mutate("files.setCustomerVersion", { orderPublicId: orderId, filePublicId: v4.publicId, expectedVersion: lock, makeVisible: true });
+  expect(Browser.ok(combined)).toEqual({ filePublicId: v4.publicId, customerVersionLock: null });
+  expect(await sys.audit({ requestId: combined.requestId, eventName: "file.visibility.changed" })).toHaveLength(1);
+  expect(await sys.audit({ requestId: combined.requestId, eventName: "file.customer_version.changed" })).toHaveLength(1);
+  await sees(v4.publicId, bytes("v4"));
+  // A customer can't use the staff action at all.
+  expect((await customerA.browser.mutate("files.setCustomerVersion", { orderPublicId: orderId, filePublicId: v4.publicId, expectedVersion: null, makeVisible: true })).status)
+    .toBe(403);
+}, 180_000);

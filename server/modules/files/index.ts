@@ -199,8 +199,10 @@ export interface FilesModule extends ModuleLifecycle {
   /**
    * Increment 21 (R22 "Show this version"): make `filePublicId` the version customers see. Choosing the head row
    * clears the choice (customers follow the latest). `expectedVersion` = `customerVersionLock` from files.list.
+   * Defect A: a staff_only row needs `makeVisible: true` (after a confirm); it is then made customer_visible and
+   * shown in one transaction. Without the flag a staff_only row is refused (FILE_CUSTOMER_VERSION_HIDDEN).
    */
-  setCustomerVersion(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; expectedVersion: number | null }):
+  setCustomerVersion(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; expectedVersion: number | null; makeVisible?: boolean }):
     Promise<{ filePublicId: string; customerVersionLock: number | null }>;
   remove(principal: SessionPrincipal, filePublicId: string): Promise<FileRecord>;
   /** Increment 18 (R5-R7, R27-R29): a customer removes an own upload from the open phase (see customerRemoval.ts). */
@@ -827,7 +829,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
   /** R22: validate the staff choice early (customers: always ignored). */
   function customerChoiceFor(principal: SessionPrincipal, input: CustomerVersionChoice & { versionOf?: string; slotKey?: string; filePublicId?: string }): CustomerVersionChoice {
     if (seesCustomerVersionOnly(principal)) return {};
-    const choice = input.customerVersion ?? "updated";
+    // Defect B: an omitted choice stays omitted, so the plan can tell an explicit "updated" from the default.
+    const choice = input.customerVersion;
     if (choice === "original") {
       if (!input.versionOf && !input.filePublicId) {
         throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Choose the file you are replacing to keep showing customers its current version.");
@@ -838,7 +841,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       }
       fullCapability(principal, "files.visibility.change");
     }
-    return { customerVersion: choice, ...(input.customerVersionLock !== undefined ? { customerVersionLock: input.customerVersionLock } : {}) };
+    return { ...(choice ? { customerVersion: choice } : {}),
+      ...(input.customerVersionLock !== undefined ? { customerVersionLock: input.customerVersionLock } : {}) };
   }
 
   async function recordCustomerVersionChange(principal: SessionPrincipal, orderPublicId: string, logicalPublicId: string,
@@ -865,6 +869,15 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
   /**
    * R22: what the new row's visibility is and what happens to the pointer, decided under the order lock with the
    * pointer row locked. Customers, first uploads and reply branches keep today's behaviour.
+   *
+   * Invariant (defect B): a staff upload never takes away the version a customer currently sees. The customer
+   * afterwards sees the version they had, or the new version when staff chose to show it. Only an explicit hide,
+   * removal or "Show this version" changes that.
+   *  - "updated" (explicit): the new version must be customer_visible (else BAD_REQUEST); customers see it.
+   *  - "original": the new version is staff_only; the pointer is pinned to what customers see now.
+   *  - omitted + customer_visible: customers see the new version (as "updated").
+   *  - omitted + staff_only: customers keep what they see (existing pointer left alone, or pinned now). Task files
+   *    can't be pinned, so that case is refused.
    */
   async function planCustomerVersion(principal: SessionPrincipal, request: UploadAuthorization, previous: FileRow | undefined,
     replyBranch: boolean, orderId: number, tx: Tx): Promise<{ visibility: FileVisibility; apply(row: FileRecord): Promise<void> }> {
@@ -875,36 +888,53 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       }
       return keep;
     }
-    const choice = request.customerVersion ?? "updated";
-    if (choice === "original" && (previous.slotKey || request.slotKey)) {
+    const taskFile = !!(previous.slotKey || request.slotKey);
+    if (request.customerVersion === "original" && taskFile) {
       throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Task files always show customers the latest version.");
+    }
+    const visibility: FileVisibility = request.source === "document_edit" ? "customer_visible" : request.visibility;
+    if (request.customerVersion === "updated" && visibility !== "customer_visible") {
+      throw validation("FILE_CUSTOMER_VERSION_INCONSISTENT", "To show the new version to the customer, upload it as customer visible.");
     }
     const pointer = await readCustomerPointer(tx, previous.logicalPublicId, true);
     const seen = await currentCustomerVersion(tx, previous.logicalPublicId, orderId);
-    if (choice === "updated") {
-      if (!pointer) {
-        // L-F1: a replacement keeps its file's visibility unless the actor may change visibility.
-        if (request.visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
+    const pin = (lockChecked: boolean) => {
+      fullCapability(principal, "files.visibility.change");
+      if (lockChecked && (pointer?.version ?? 0) !== request.customerVersionLock) {
+        throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
+      }
+      return { visibility: "staff_only" as const, apply: async (row: FileRecord) => {
+        if (!seen || pointer?.fileId === seen.id) return;
+        await writeCustomerPointer(tx, principal, seen, pointer);
+        await recordCustomerVersionChange(principal, row.orderPublicId, previous.logicalPublicId, seen.version, seen.version, tx);
+      } };
+    };
+    if (request.customerVersion === "original") return pin(true);
+    if (visibility !== "customer_visible") {
+      // Omitted choice, staff-only upload: customers keep the version they see.
+      if (!seen || pointer) {
+        // Nothing shown, or a pointer already keeps it (the new staff-only head changes nothing for customers).
+        if (!pointer && request.visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
         return keep;
       }
-      fullCapability(principal, "files.visibility.change");
-      const visibility: FileVisibility = request.source === "document_edit" ? "customer_visible" : request.visibility;
-      return { visibility, apply: async (row) => {
-        const deleted = await tx.delete(orderFileCustomerVersions).where(and(
-          eq(orderFileCustomerVersions.logicalPublicId, pointer.logicalPublicId), eq(orderFileCustomerVersions.version, pointer.version)));
-        if (changedRows(deleted) !== 1) throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
-        await recordCustomerVersionChange(principal, row.orderPublicId, previous.logicalPublicId, seen?.version ?? 0,
-          visibility === "customer_visible" ? row.version : 0, tx);
-      } };
+      if (taskFile) {
+        throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE",
+          "Task files always show customers the latest version. Upload it as customer visible, or hide the current version first.");
+      }
+      return pin(false);
+    }
+    // Customers see the new version.
+    if (!pointer) {
+      // L-F1: a replacement keeps its file's visibility unless the actor may change visibility.
+      if (visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
+      return { visibility, apply: async () => undefined };
     }
     fullCapability(principal, "files.visibility.change");
-    if ((pointer?.version ?? 0) !== request.customerVersionLock) {
-      throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
-    }
-    return { visibility: "staff_only", apply: async (row) => {
-      if (!seen || pointer?.fileId === seen.id) return;
-      await writeCustomerPointer(tx, principal, seen, pointer);
-      await recordCustomerVersionChange(principal, row.orderPublicId, previous.logicalPublicId, seen.version, seen.version, tx);
+    return { visibility, apply: async (row) => {
+      const deleted = await tx.delete(orderFileCustomerVersions).where(and(
+        eq(orderFileCustomerVersions.logicalPublicId, pointer.logicalPublicId), eq(orderFileCustomerVersions.version, pointer.version)));
+      if (changedRows(deleted) !== 1) throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
+      await recordCustomerVersionChange(principal, row.orderPublicId, previous.logicalPublicId, seen?.version ?? 0, row.version, tx);
     } };
   }
 
@@ -1959,14 +1989,23 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           if (!row.stageKey && row.statusKey) await deps.services.orders.assertFileStatusWritable(principal, order.publicId, row.statusKey, tx);
           if (row.derivedFromPublicId) throw new DomainError("FORBIDDEN", "AUDIO_DERIVATIVE_READ_ONLY", "Change or remove the original recording instead.");
           if (row.slotKey) throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Task files always show customers the latest version.");
-          if (row.visibility !== "customer_visible") {
+          if (row.visibility !== "customer_visible" && input.makeVisible !== true) {
             throw validation("FILE_CUSTOMER_VERSION_HIDDEN", "Make this version visible to customers before showing it to them.");
           }
           const pointer = await readCustomerPointer(tx, row.logicalPublicId, true);
           if ((pointer?.version ?? null) !== input.expectedVersion) {
             throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
           }
+          // What customers see BEFORE this action (read before any visibility change below).
           const seen = await currentCustomerVersion(tx, row.logicalPublicId, order.id);
+          if (row.visibility !== "customer_visible") {
+            // Defect A: one action = make visible + show, same transaction, both audited.
+            await tx.update(orderFiles).set({ visibility: "customer_visible" })
+              .where(or(eq(orderFiles.id, row.id), eq(orderFiles.derivedFromPublicId, row.publicId)));
+            await audit.record({ ...event(principal, "file.visibility.changed", "update", "completed", row.publicId),
+              attributes: { from_visibility: row.visibility, to_visibility: "customer_visible" } }, tx);
+            row.visibility = "customer_visible";
+          }
           let lock: number | null = pointer?.version ?? null;
           if (!row.supersededAt) {
             if (pointer) {
