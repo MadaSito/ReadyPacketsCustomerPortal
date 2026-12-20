@@ -453,7 +453,9 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
     function update(outcomes: UploadOutcome[]) {
       setResults((prior) => [...prior.filter((result) => !indices.includes(result.index)), ...outcomes]);
     }
-    const choosesCustomerVersion = Boolean(replace && staff && !slot && replace.canChangeCustomerVersion);
+    const choosesCustomerVersion = Boolean(
+      replace && staff && !slot && replace.canChangeCustomerVersion && replace.visibility !== "staff_only",
+    );
     const effectiveVisibility: FileVisibility = slot
       ? "customer_visible"
       : choosesCustomerVersion
@@ -473,7 +475,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
     }
     if (replace) {
       query.set("versionOf", replace.id);
-      if (staff && !slot && replace.canChangeCustomerVersion) {
+      if (choosesCustomerVersion) {
         query.set("customerVersion", customerVersion);
         query.set("customerVersionLock", String(replace.customerVersionLock ?? 0));
       }
@@ -540,7 +542,9 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
   const confirmedCount = results.filter((result) => result.outcome === "completed").length;
   const refusedCount = results.filter((result) => result.outcome === "refused").length;
   const unknownCount = results.filter((result) => result.outcome === "unknown").length;
-  const choosesCustomerVersion = Boolean(replace && staff && !slot && replace.canChangeCustomerVersion);
+  const choosesCustomerVersion = Boolean(
+    replace && staff && !slot && replace.canChangeCustomerVersion && replace.visibility !== "staff_only",
+  );
   const effectiveVisibility: FileVisibility = slot
     ? "customer_visible"
     : choosesCustomerVersion
@@ -608,7 +612,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
             options={Object.entries(visibilityLabels).map(([value, label]) => ({ value, label }))} />
         </Field> : null}
       </div> : null}
-      {replace && staff && !slot && replace.canChangeCustomerVersion ? (
+      {choosesCustomerVersion ? (
         <fieldset className="grid gap-2 rounded-[var(--radius-control)] border border-line bg-surface-muted p-3">
           <legend className="px-1 text-sm font-medium text-ink">Which version should the customer see?</legend>
           <div className="flex items-start gap-2 text-sm text-body">

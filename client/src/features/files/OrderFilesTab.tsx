@@ -502,7 +502,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
             category: replacement.category,
             visibility: replacement.visibility,
             customerVersionLock: replacement.customerVersionLock ?? null,
-            canChangeCustomerVersion: consoleArea && !replacement.slotKey,
+            canChangeCustomerVersion: consoleArea && !replacement.slotKey && replacement.visibility !== "staff_only",
           }} /> : null}
       </Dialog>
       <FileAudioDialog orderId={orderId} file={playing} onClose={() => setPlaying(null)} />
