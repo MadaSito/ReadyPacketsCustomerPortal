@@ -1,6 +1,6 @@
 # Increment 21 design contract: policies, order flow, workflow restore, file versions, customer navigation
 
-Status: DESIGN APPROVED, building. The lead sent GO on 19f6705b. The design review found no open High or Medium issue at eec928fd. The lead's rulings LA1–LA4 and the answers to Q2, Q3 and Q5 are folded in below.
+Status: BUILT on `feat/increment-21-policies-order-flow` (code head `1334df96`); merge waits for the lead. The design was approved and the lead sent GO on 19f6705b. The design review found no open High or Medium issue at eec928fd. The lead's rulings LA1–LA4 and the answers to Q2, Q3 and Q5 are folded in below.
 Base: `main` at `a853de0f` (increment 20 merged). Branch: `feat/increment-21-policies-order-flow`.
 Examples use synthetic data only (customer "Zeus Greene", company "Example Co", customer ID `RPCUS-ZEUGREE-A1B2C3D4`, addresses under `example.test`).
 
@@ -177,15 +177,17 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 
   | Value | When | Label |
   |---|---|---|
-  | `start` | The customer can act (`attention === "customer"` or an open customer-actionable phase) and the order has not been started (R7) | "Start order" |
-  | `continue` | Started, and the customer can act | "Continue order" |
+  | `start` | The order's owner can act (`attention === "customer_response"` or an open customer-actionable phase) and the order has not been started (R7) | "Start order" |
+  | `continue` | Started, and the order's owner can act | "Continue order" |
   | `open` | Not terminal, waiting on the team or read-only | "Open order" |
   | `view` | Completed or canceled (terminal state) | "View order" |
 
+  Non-owner order members and staff always get `open` (or `view` when terminal).
+
 - R7. "Started":
-  - A new nullable column `orders.customer_started_at` is set by a new mutation `orders.start({ orderId })`. The caller must be an order member with customer access, and the call is idempotent; a second call is a no-op without an audit event.
+  - A new nullable column `orders.customer_started_at` is set by a new mutation `orders.start({ orderId })`. Only the order's owner may call it (FORBIDDEN: `OWNER_ONLY` from the order policy for non-owner members, `ORDER_OWNER_ONLY` from the service for staff and admins; outsiders get NOT_FOUND). The call is idempotent: a second call is a no-op without an audit event, and it never bumps the order version or changes the status.
   - It audits `order.customer_started` (attribute `workflow_format`, a number 1|2|3).
-  - For older orders, the read also counts the order as started when any `order_stage_progress` row is in submitted, in_review, accepted or reopened, or when a customer has made a status change on the order (`order_status_history.actor_role = "customer"`). There is no backfill migration. Build note: the status-history check replaces the earlier "customer uploaded a file" check so the orders module does not read the files schema; a customer who only uploaded files sees "Start order" once, and pressing it is harmless (idempotent, no status change).
+  - For older orders, the read also counts the order as started when the customer submitted a phase or moved one on with Next (`order_stage_progress.submitted_by_user_id` set, or `completed_how = "next"`), or made a status change on the order (`order_status_history.actor_role = "customer"` with a `from_status`; the creation row does not count). Phases completed by payment or by the team never count. There is no backfill migration. Build note: the status-history check replaces the earlier "customer uploaded a file" check so the orders module does not read the files schema; a customer who only uploaded files sees "Start order" once, and pressing it is harmless (idempotent, no status change).
   - Pressing "Start order" calls `orders.start` and then opens the wizard on the current phase. "Continue order" and "Open order" only navigate. In the header they scroll to and focus the wizard.
 - R8. Placement:
   - On the `/orders` list, a new action column with the button (size `sm`), keeping the project-name link.
@@ -248,7 +250,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - It refuses when the version does not belong to the workflow (`WORKFLOW_VERSION_NOT_FOUND`, no existence leak), when the version is already current (`WORKFLOW_VERSION_IS_CURRENT`), and when a draft exists (`WORKFLOW_DRAFT_EXISTS` with `draftId`, as today).
   - It creates a draft with `source: "copy"` and the old version's definition and layout, and prefills the change note with "Restored from version N".
   - A new nullable column `order_workflow_drafts.restored_from_version_id` records the source.
-  - Audit `workflow.draft.changed` (action `restore`, attributes `restored_from_version_number`, `existing_workflow`).
+  - Audit `workflow.draft.changed` with attributes `source: "copy"`, `existing_workflow: true` and `restored_from_version_number` (there is no separate `restore` action).
 - R16. Publishing goes through the existing `publishDraft`, which re-runs the FULL current validation on every draft, including restored ones (review L7). An old version that fails today's rules is shown with its errors in the editor and cannot be published until it is fixed.
   It keeps with step-up, `WORKFLOW_CHANGED_SINCE_DRAFT` and the make-default choice. Its `workflow.changed` event gains `restored_from_version_number` when set. No version is ever edited or deleted. Orders stay pinned to the version they started on. Restore does NOT move orders.
 - R17. `createDraft` with `workflowId` and `from: "copy"` also refuses a version from another workflow. This closes the hole in F5. Copying into a NEW workflow (no `workflowId`) is still allowed.
@@ -299,14 +301,14 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - "Show this version" and `customerVersion: "original"` need `files.visibility.change` AND `assertCanWriteOrder`.
   - Later, the staff overflow action "Show this version to the customer" on any `customer_visible` row of the logical file moves the pointer. It runs in one transaction with a row lock on the pointer row (`expectedVersion`).
 - R23. Audit:
-  - A new event `file.customer_version.changed` (resource = logical file) carries `from_version` and `to_version` (numbers) only.
+  - A new event `file.customer_version.changed` (resource = logical file). SIEM forwards only `from_version` and `to_version` (numbers); the stored event also names the order and file by public id.
   - `file.visibility.changed` stays for hide/show.
   - SharePoint copies are not touched (F17j, L6).
 
 ### Items 1, 2 and 3: policy centre
 
 - R24. Bulk add (mechanism only; the content waits for the owner's files):
-  - "Add policies from files" on the policy centre accepts up to 50 `.docx` / `.md` / `.pdf` / `.txt` files in one selection. Each file is converted in the browser by the existing `docconvert` worker (F25), and only the sanitised text is sent to the server. Each file must be within today's body limit, and the batch total is 5 MB.
+  - "Add policies from files" on the policy centre accepts up to 50 `.docx` / `.md` / `.pdf` / `.txt` files in one selection. Each file is converted in the browser by the existing `docconvert` worker (F25), and only the sanitised text is sent to the server. At most 50 files (a 51st is refused). Raw file size: `.txt` and `.md` at most 180,000 bytes, `.docx` and `.pdf` at most 10 MiB (the converter's limit). Converted text: at most 180,000 UTF-8 bytes per file (today's body limit) and 3 MiB in total. Both procedures use the existing expanded JSON path (4 MiB + 256 KiB, single call, session + CSRF); there is no new limit.
   - Each file becomes a NEW policy document with a draft version, never published automatically. The title is the first `# ` heading, otherwise the file name. The slug comes from the title, follows the existing slug rules (at most 64 characters, unique, `cmp_pol_docs_slug_uq`), and gets a numeric suffix on collision. Audience is "customer" and acceptance is not required, both editable afterwards.
   - Bodies pass `normalizePolicyBody` (NFC, LF, trim) after a leading BOM is removed, plus the existing body schema (domain.ts:50-56). Titles and slugs refuse C0/C1 controls and bidi or invisible format characters (U+061C, U+200E/F, U+202A-202E, U+2066-2069, U+FEFF).
   - `bulkCreate` recomputes everything on the server. From the preview it trusts only the admin's per-file choices, keyed by file index plus content SHA-256. A changed file gives `CONFLICT` and asks for a new preview.
@@ -323,7 +325,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - `acceptPolicyInTx` (insert at policiesService.ts:703);
   - `acceptOnboardingInTx` (insert at 1321, the welcome wizard, which can also accept the MNDA, 1282).
 
-  The portable import (portableService.ts:698) is excluded. Both inserts are no-op upserts on (user, version, origin), so a copy is written only when a NEW acceptance row is created. A replay never makes a second copy (`acceptanceId` is unique). If the copy cannot be written, the acceptance fails. The MNDA gate records account-level acceptances (identity_builder), so `order_policy_acceptances` is out of scope (L11).
+  The portable import (portableService.ts:698) is excluded. Both inserts are no-op upserts on (user, version, origin), so a copy is written only when a NEW acceptance row is created. A replay never makes a copy (see R27 for signing events and sequence numbers). If the copy cannot be written, the acceptance fails. The MNDA gate records account-level acceptances (identity_builder), so `order_policy_acceptances` is out of scope (L11).
 
   The copy is canonical JSON with these fields:
   - `bodyText`, `contentFormat`, `title`, `versionLabel`;
@@ -331,18 +333,20 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - `signerName`: the cleaned typed name from this acceptance when it was typed, otherwise a snapshot of the account display name read inside the transaction. It is never re-read from the live profile;
   - `acceptedAtUtc` (ISO), `displayTimeZone`, `displayedAt` (local date and time with zone abbreviation and UTC offset), `method`.
 - R27. Storage: a new append-only table `policy_accepted_copies`:
-  - `id`, `publicId`, `acceptanceId` (FK, unique), `policyVersionId`;
+  - `id`, `publicId`, `acceptanceId` (FK), `sequence` (1, 2, ...), `method`, `policyVersionId`, unique (`acceptanceId`, `sequence`) (migration `0019`);
   - `sourceContentHash`, which must equal the version's `contentHash` or the insert is refused;
   - `stampFormat` (1);
   - `copyEnc` (AES-GCM, AAD `policy_accepted_copies.copy:<publicId>`);
   - `copyMac` = `crypto.pseudonym(canonicalJson, "compliance.policy_accepted_copy")` (HMAC, core/types.ts:210) instead of a plain hash, so a database reader cannot confirm a guessed name;
   - `createdAt`.
 
+  Signing events (lead ruling 4:05): A stamped copy is written in the same transaction as each signing event on a stamped policy (the flag is on, or the document is the enabled agreement-gate policy at that moment). A signing event is a new portal acceptance, or a typed-signature upgrade of an existing portal acceptance. Each copy gets the next sequence (1, 2, ...) under the acceptance row lock. A copy is never rewritten; earlier copies stay as history. If no copy existed before the upgrade, the upgrade writes copy 1. If writing the copy fails, the acceptance or upgrade fails. Replays, imports and per-order acknowledgements get no copy. A customer purge erases the text of every copy of the acceptance and keeps the evidence columns (sequence, method, source hash, MAC, times).
+
   The table is append-only except for purge erasure. A customer purge keeps `policy_acceptances` as evidence (trashParticipant.ts:14-16). For the copy, the purge sets `copyEnc` to NULL and keeps `copyMac`, `publicId`, `acceptanceId` and `sourceContentHash` as evidence. That is the only allowed change; there is no other update or delete path. After erasure the read shows the evidence only. Portable export does NOT include copies (they hold personal data), and the portable docs list this as a limitation. Nothing is backfilled. Imported acceptances get no copy.
 - R28. Reading:
-  - Customers use `policies.myAcceptedCopy({ acceptancePublicId })` for their own acceptances only; anything else is `NOT_FOUND`.
-  - Staff use `acceptanceLog.acceptedCopy` with `policies.acceptances.read`.
-  - The server verifies the stored MAC before returning a copy. A mismatch returns `CONFLICT` `ACCEPTED_COPY_INTEGRITY` plus an ops alert, never the copy.
+  - Customers use `policies.myAcceptedCopy({ acceptancePublicId })`. The customer's "Your accepted copy" always shows the latest copy of their own acceptance. The customer cannot choose a copy and cannot see another customer's acceptance (`NOT_FOUND`).
+  - Staff use `acceptanceLog.acceptedCopy` with `policies.acceptances.read`. They see the latest copy plus a history list (sequence, method, created time, erased) and can open an earlier copy by its copy public id; a copy id from another acceptance gives `NOT_FOUND`.
+  - A copy that fails its integrity check is never shown (`CONFLICT` `ACCEPTED_COPY_INTEGRITY`). A security audit event `policy.accepted_copy.integrity_failed` is recorded first, with the reason code `ACCEPTED_COPY_MAC_MISMATCH` or `ACCEPTED_COPY_DECRYPT_FAILED`, and then a `compliance` ops alert (migration `0018`).
   - Both return the decrypted copy plus a SHA-256 computed at read time from the decrypted canonical JSON (shown as "Copy fingerprint"), are sent with `Cache-Control: no-store`, and are audited as `policy.accepted_copy.viewed` (`viewer_role`: customer|staff). The copy never goes into logs.
   - The client renders `bodyText` with `SafePolicyText` and the signature block (S21) at the end, as plain React text on separate labelled lines. Before acceptance, the same place shows S21a. "Print or save as PDF" calls `window.print()` with a print stylesheet; there is no server PDF. The block is which escapes it automatically. A name such as `**x**` or `[a](javascript:alert(1))` renders literally.
   - Acceptances from before increment 21 show the existing evidence only (S23).
@@ -354,7 +358,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 - R30. Entity name: no shipped code contains "The ReadyPackets group" (F22), and a test fails if it is ever added. The guard is scoped to shipped code and docs, not database content. The stamp's provider line comes from `compliance.invoices.issuer_name` (S22). The owner's MNDA text itself is admin content and must use "Ready Packets Consulting LLC" when it is loaded (L1).
 - R31. Terms of Use:
   - There is one source of truth: the published Policy Centre document with slug `terms-of-use`, rendered at `/terms` through a new public (unauthenticated) procedure `policies.publicTerms`. It returns `title`, `versionLabel`, `effectiveAt`, `bodyText` and `contentFormat` only for slug `terms-of-use`, only when that document is active and has audience all or customer. It serves the version effective now (`effectiveAt` ≤ now, the same rule as `loadActiveEffectivePublishedPolicies`, policiesService.ts:348), so a future-dated publish never shows early. The body shape is the same as `listPublished`. It returns null otherwise, and it never returns other documents. The text is rendered with `SafePolicyText`.
-  - `adminPublishVersion` (policiesService.ts:2289) has NO step-up today (`assertLiveActorInTx` with `policies.manage` only). Proposed: a recent step-up (the existing `stepUpAt` window) for publishing ANY policy version, because a published required policy blocks customers and `terms-of-use` is public. Lead ruling Q5: step-up on every policy publish.
+  - `adminPublishVersion` (policiesService.ts:2289) already requires a fresh step-up (`policies.manage` is a step-up capability); Q5 is satisfied and proven by `publishStepUp.test.ts`.
   - When no such document is published, `/terms` shows a safe built-in fallback: today's page with the "Changes and contact" sentence replaced by S24.
   - SEO metadata (title, description, canonical) stays.
   - The owner's text must keep a change clause equivalent to S24. This is a wording change, not legal advice (Q4).
@@ -419,8 +423,8 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 | S15 | Restore dialog body | "This starts a new draft copied from version N. Nothing changes until you publish it. Orders already on a version stay on it." |
 | S16 | Restore with draft | "This workflow already has a draft. Open it, or discard it first." + button "Open the draft" |
 | S17 | Version choice label | "Which version should the customer see?" |
-| S18 | Version choice options | "The updated version" / "Keep the version they see now" ; overflow action "Show this version to the customer" |
-| S19 | Row visibility | Badge "Visible to customer" / "Staff only"; buttons "Hide from customer" / "Show to customer"; overflow "Show this version to the customer" |
+| S18 | Version choice options | "Show updated version to customer" / "Keep original for customer" (as built); overflow action "Show this version to the customer" |
+| S19 | Row visibility | Badge "Visible to customer" / "Staff only"; buttons "Hide from customer" / "Show to customer"; overflow "Show this version to the customer"; staff badge "Shown to customer" on the customer's version |
 | S20 | Bulk add | Button "Add policies from files"; preview title "Check the policies before adding them"; commit "Add N policies as drafts" |
 | S21 | Signature block at the END of the document (plain escaped text, separate lines; LA3) | "Accepted and agreed" / "<legal entity>" / "Client: <signer name>" / "Date: <local date and time> <zone abbreviation> (UTC±hh:mm)" / "<UTC ISO time> UTC" |
 | S21a | Same place, before acceptance | "Your name and the date are added here when you accept." |
@@ -446,7 +450,7 @@ Error messages (server, `DomainError`): `STAGE_CUSTOMER_COMPLETION_UNREACHABLE` 
 | Draft PR, integration journeys, docs (F12 docs, ADMIN/CUSTOMER/STAFF guides), CI | delivery_builder |
 | Design review and code review | mfa_security_reviewer |
 
-Migrations: ONE file, `0017_increment_21.sql`. Owners commit only their `schema.ts` edits. delivery_builder runs `pnpm db:generate --name increment_21` once both are pushed and checks it is additive only, and both owners review the SQL. Changes:
+Migrations: `0017_increment_21.sql`, plus `0018_increment_21_alert_source.sql` (lead, 3:53: the `compliance` ops alert source) and `0019_increment_21_copy_sequence.sql` (lead, 4:05 and 4:12: copy `sequence` and `method`, unique index swap). Originally ONE file was planned. Owners commit only their `schema.ts` edits. delivery_builder runs `pnpm db:generate --name increment_21` once both are pushed and checks it is additive only, and both owners review the SQL. Changes:
 - `orders.customer_started_at` (assurance)
 - `order_workflow_drafts.restored_from_version_id` (assurance)
 - `order_file_customer_versions`, `policy_accepted_copies`, `policy_documents.stamp_accepted_copy` (identity)
@@ -461,7 +465,7 @@ The workflow JSON needs no migration; it uses the enum value only.
   - The customer header has no transition buttons.
   - Transitions render in the submit step or in "Your next step".
   - F12 tests are updated.
-- T2 (server): `customerOrderAction` for each row of R6, including legacy orders started by activity. `orders.start` is idempotent, refuses non-members and staff, and audits once.
+- T2 (server): `customerOrderAction` for each row of R6, including legacy orders started by activity. `orders.start` is idempotent, refuses non-members and staff, and audits once. A non-owner order member sees `open` and is refused by `orders.start`.
 - T3 (server, DB):
   - `completesOn: "customer"` with automatic acceptance: accepted, next phase open, status moved, percentage raised.
   - With team review: submitted, percentage unchanged, next phase closed. The customer cannot step again, and `review()` accepts and raises the percentage.

@@ -55,6 +55,8 @@ All tests are synthetic (`*.example.test`, invented values) and run with
 - Strict schemas reject unknown **nested** keys even in newer-minor packages (only top-level record keys are
   held). Contract 3.x minors must therefore only add top-level fields.
 - Multi-part / aggregate packages (manifest spanning several files) are not implemented.
+- Stamped accepted policy copies (increment 21) are not exported, because they contain personal data. An
+  imported acceptance has no stamped copy.
 - The writer emits no extensions (readers accept them).
 - Performance at the default limits (multi-GiB packages, 1 M records) is not measured; tests use small data.
 - Memory: legacy packages are read fully into memory (≤ 192 MiB by default) — inherent to the v1/v2 format.

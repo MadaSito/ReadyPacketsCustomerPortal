@@ -51,6 +51,7 @@ TLS, upgrades, and go-live checks are in the [deployment profiles](../../deploy/
 - [Increment 07: phases, payments and sign-in](#increment-07-phases-payments-and-sign-in)
 - [Alerts](#alerts)
 - [Microsoft 365 file sync](#microsoft-365-file-sync)
+- [Increment 21: order button, phase completion, restore, file versions and policies](#increment-21-order-button-phase-completion-restore-file-versions-and-policies)
 - [Increment 07.1: ordering for customers and the portal switch](#increment-071-ordering-for-customers-and-the-portal-switch)
   - [Placing an order for a customer](#placing-an-order-for-a-customer)
   - [Switching between the admin and customer portals](#switching-between-the-admin-and-customer-portals)
@@ -626,15 +627,18 @@ phase first).
   phase instructions and files from your team are at the top.
 - **Button on the last step.** **Continue to the next phase** when the next phase opens straight away; **Submit phase
   N** with "Phase N+1 opens after our team has reviewed this phase." when a payment confirmation, team review or staff
-  status change comes first; **Finish order** only on the last phase. Entry points read **Open phase N: <phase
-  label>**.
+  status change comes first. On the last phase the button also reads **Submit phase N**, with "This completes your
+  order." when submitting completes the order (from increment 21; earlier versions said **Finish order**). Entry
+  points read **Open phase N: <phase label>**.
 - **What is still needed.** When a phase can't move on (`REQUIREMENTS_UNMET`), the customer sees what is missing: an
   alert with the missing uploads, documents and acknowledgements and buttons to their steps, and **Still needed before
   you continue** on the last step. Earlier versions showed nothing in this case.
 - **Upload boxes.** A disabled upload box, for example on the staff order **Files** tab, keeps its hint text readable
   (AA contrast).
-- **Format 1 and 2 workflows.** A transition label you wrote yourself is shown as written. Without one, the button reads
-  **Continue to the next phase**, or **Finish order** on the last phase.
+- **Format 1 and 2 workflows.** A transition label you wrote yourself is shown as written when the customer chooses
+  between actions. When it is the only way forward, the customer sees the portal's wording instead (increment 21, see
+  [Single way forward](#single-way-forward-system-wording)). Without a label, the button reads **Continue to the next
+  phase**, or **Submit phase N** on the last phase.
 
 ### Customer-ID order folders
 
@@ -645,9 +649,140 @@ customer-ID refusal and **Use customer-ID folders for existing orders**.
 
 Workflows in the old format with phases (format 2) now show their steps in flow order. In both old formats (1 and 2),
 the next-phase name never points at Completed or Canceled; at the last working phase and once completed, the customer
-sees **Finish order**.
+saw **Finish order**, which increment 21 replaces with **Submit phase N**.
 Existing orders whose progress was over-counted keep that percentage until their real progress passes it. Details and
 edge cases: [UPGRADE.md, Increment 19](../operations/UPGRADE.md#increment-19-no-migration).
+
+## Increment 21: order button, phase completion, restore, file versions and policies
+
+<!-- delivery_builder: strings checked against feat/increment-21-policies-order-flow (client/src/ui/phases/PhaseForm.tsx,
+orders/pages/workflows/{fields,RestoreVersionButton}.tsx, files/FileUploadPanel.tsx, compliance/admin/*.tsx,
+server/modules/platform/settings.ts, shared/workflowStages.ts). Upgrade notes: ../operations/UPGRADE.md. -->
+
+What changes on upgrade, including the change for orders already in progress, is in
+[UPGRADE.md, Increment 21](../operations/UPGRADE.md#increment-21-migrations-0017-0018-and-0019).
+
+### The customer's order button
+
+Each customer order has one main button, on the **Orders** list, on the dashboard and in the order header: **Start
+order**, **Continue order**, **Open order** or **View order**.
+
+- **Start order** when the customer can act and has not started yet. Pressing it records the start (once; pressing it
+  again changes nothing) and opens the current phase.
+- **Continue order** once the customer has started and can act. Older orders count as started when the customer has
+  submitted a phase, moved one on with Next, or made a status change. A customer who has only uploaded files may see
+  **Start order** once.
+- **Open order** while the order waits for your team. Members of the order other than its owner, and staff, always
+  see **Open order**, and only the owner can start the order.
+- **View order** once the order is completed or canceled, for everyone.
+
+The customer header no longer shows status buttons. The customer's status changes appear on the phase's last step,
+or in a **Your next step** card when no phase is open. Cancel is a separate button at the bottom of the order
+overview, with the usual confirmation.
+
+### When a phase completes
+
+In the workflow designer (format 3), **Phase completes** offers **When the customer submits**, **When the team moves
+it on** and **When payment is confirmed**.
+
+- **When the customer submits.** The customer's last step is always a submit. When a phase completes this way, or
+  locks on submit, an **Acceptance** choice appears:
+  - **A team member accepts it** (the default): the next phase stays closed and progress moves on when your team
+    accepts the submission.
+  - **Accepted automatically when submitted**: the next phase opens straight away and progress moves on.
+- **Automatic acceptance needs a way on.** Publishing is refused with "Automatic acceptance needs a status change the
+  customer may make into the next phase." unless the customer may change the status from the phase's last status into
+  the next phase. On the last phase the order then waits for your team to close it.
+- **Older workflow versions** keep their behaviour. Only orders that start on a version you publish with the new
+  option use it.
+- **Customers can't skip your review.** On a phase your team reviews, a customer can't move the order out of the phase
+  before the team accepts, on old versions too. Cancel stays available where the workflow allows it.
+
+### Restore this version
+
+On a workflow's **Versions** page, each older version has **Restore this version**. The dialog (**Restore version N?**)
+creates a new draft copied from that version, with the change note "Restored from version N", and opens it in the
+editor.
+
+- Nothing changes until you publish the draft. Publishing asks you to confirm your identity again, re-checks the draft
+  against today's rules and creates a new version number. Old versions are never edited.
+- Orders stay on the version they started on; restoring and publishing never move them.
+- Only versions of the same workflow can be restored, and not the current one.
+- If the workflow already has a draft, the dialog says so and offers **Open the draft**. Finish or discard that draft
+  first.
+
+### Single way forward (system wording)
+
+When a customer has exactly one way to move forward out of a phase, the button on the phase's last step uses the
+portal's wording, not your label:
+
+- **Continue to the next phase** when the next phase has something for the customer to do;
+- **Submit phase N** when the next phase is your team's, with "Phase N+1 opens after our team has reviewed this
+  phase.";
+- **Submit phase N** with "This completes your order." when the step completes the order.
+
+This applies to orders on older workflow versions too. Your stored labels are never rewritten: they still show when
+the customer chooses between two or more actions (for example **Approve** or **Request changes**), when the single
+action is not forward, in the **Your next step** card, and for staff. The editor warns, without blocking publishing,
+when a customer action label contains "Finish order" or "Start phase".
+
+### File versions the customer sees
+
+- **Badges and buttons.** Each row on an order's **Files** tab shows **Visible to customer** or **Staff only**, with
+  **Hide from customer** or **Show to customer** next to it.
+- **New version.** **Upload new version** and Word **Save as new version** ask "Which version should the customer
+  see?": **Show updated version to customer** (the default) or **Keep original for customer** (the new version is
+  saved as staff only). Staff-only files, and files that fill a requirement slot or task, offer no choice and always
+  show the updated version.
+- **Later.** **Show this version to the customer** in a row's menu shows that version instead. The customer's version
+  is marked **Shown to customer**.
+- **What the customer gets.** Customers see only their version of a file, in lists, downloads, playback, archives,
+  notifications and the public API. While an older version is kept for the customer, they cannot edit it or upload a
+  new version of it; the portal tells them to contact your team.
+- Choosing the version needs the permission to change file visibility. Copies already made to SharePoint or OneDrive
+  are not changed.
+
+### Policy centre: bulk add, stamped copies and Terms of Use
+
+- **Add policies from files.** On **Policies** (`/admin/policies`), choose up to 50 `.docx`, `.md`, `.pdf` or `.txt`
+  files at once (a 51st is refused). Each `.txt` or `.md` file may be up to 180,000 bytes and each `.docx` or `.pdf`
+  up to 10 MB; after conversion each policy's text must stay within 180,000 bytes and all of them together within
+  3 MB. The browser converts
+  each file and shows a preview. Every file becomes a new draft; nothing is published. A file whose title gives the
+  address (slug) of an existing policy is shown as **Already exists** and skipped unless you choose **Add as a new draft version**, so
+  adding the same files again creates nothing new. Zip files are not accepted: unpack them first.
+- **Stamped accepted copies.** **Save a stamped accepted copy for each customer** on a policy keeps a stamped copy for
+  each new acceptance on the customer's account and in the welcome wizard. Per-order acknowledgements get no copy. The
+  policy selected as the order agreement always gets copies; its page says so.
+  - The copy holds the policy text as accepted and a signature block at the end: "Accepted and agreed", the company
+    legal name (from **Invoices → Company profile → Company legal name**, default "Ready Packets Consulting LLC"), the
+    customer's name, and the date and time in the business time zone and in UTC.
+  - A typed signature must match the name on the customer's profile. If a customer adds a typed signature to an
+    acceptance later, a second copy is written and the first is kept.
+  - **Viewing.** Customers see their latest copy under **Policies** (**Your accepted copy**). On **Policy acceptances**
+    (`/admin/policy-acceptances`), **View stamped copy** shows the latest copy, its **Copy fingerprint** and the list
+    of earlier copies. Every view is recorded in the audit log.
+  - A copy that fails its integrity check is never shown. The portal records a security audit event and raises an
+    operational alert with the source `compliance`.
+  - Acceptances from before increment 21, and imported acceptances, show "No stamped copy: accepted before stamped
+    copies were available." Erasing a customer erases the text of their copies and keeps the evidence.
+  - **Print or save as PDF** uses the browser's print dialog and needs a current browser (Chrome or Edge 105+,
+    Safari 15.4+, Firefox 121+).
+- **Business time zone.** In **Settings** (`/admin/settings`), **Business time zone** sets the zone used on stamps (an
+  IANA name such as America/New_York; default UTC). Changing it asks you to confirm your identity again. Copies keep
+  the zone they were stamped with.
+- **Terms of Use.** `/terms` shows the published policy with the slug `terms-of-use` (audience all or customers),
+  from its effective date. Until one is published, the page shows the built-in text. Publishing any policy version
+  asks you to confirm your identity again.
+- **Policy text** (including the MNDA and the Terms of Use) is your content. Load it through the Policy Centre on your
+  server; it is not part of the release.
+
+### Customer menu
+
+**Settings → Presentation** (`/admin/settings/presentation`) has a **Customer menu** card with one switch per item
+and a preview. Hiding an item only removes it from the menu, the account menu and the phone bar; the page itself
+stays reachable by link. **Orders**, **Security** and **Account settings** are always shown. To turn a feature off
+for real, use its feature switch.
 
 ## Increment 07.1: ordering for customers and the portal switch
 
@@ -2249,6 +2384,8 @@ This is a business-data transfer between ReadyPackets installations, **not a bac
 - **Not transferred**: promotions (codes, batches, redemptions), cart upsell offers and carts. Recreate promotions
   on the target. Imported orders keep their promo discount amount and label as history.
 - **Not transferred (increment 06)**: the business export leaves out payment receipts and receipt refund notes, policy notices and enforcement records, security incidents, order task notes and waivers, and saved reports. The package manifest lists each exclusion. Backups include all of them.
+- **Not transferred (increment 21)**: stamped accepted policy copies, because they contain personal data. Imported
+  acceptances have no stamped copy.
 - **Workflows** are moved separately with workflow export/import (drafts only). Portable transfer carries the
   workflow key only as inert history.
 - **Trash (increment 09)**: only an **all records** export carries items in the trash and deleted-item placeholders

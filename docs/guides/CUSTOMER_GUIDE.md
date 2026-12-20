@@ -24,6 +24,7 @@ Anything that exists on the server but has no screen yet is marked **Not availab
 - [Messages, support, policies and invoices](#messages-support-policies-and-invoices)
 - [Notifications and search](#notifications-and-search)
 - [Install the portal as an app](#install-the-portal-as-an-app)
+- [What's new (increment 21)](#whats-new-increment-21-order-button-file-versions-and-policies)
 - [What's new (increment 08)](#whats-new-increment-08)
 - [Privacy and analytics](#privacy-and-analytics)
 
@@ -189,7 +190,9 @@ Orders organised into phases guide you through each step; see [Working through y
 
 - **Upload**: choose files or drag them into the drop zone. The tab shows the size and type rules for that order
   before you upload; the server checks them again.
-- **Versions**: **Upload a new version** keeps earlier versions. Tick **Include previous versions** to see them.
+- **Versions**: you see the version of each file that our team has shared with you. When a file is updated, the list
+  shows the version meant for you; earlier versions are kept by our team. If a file can't be changed, the portal says
+  so — contact our team.
 - **Download**: each download uses a single-use ticket that expires in 60 seconds, so download links cannot be
   copied and reused.
 - Files staff mark as internal are not shown to you.
@@ -260,12 +263,31 @@ or files offline.
 
 These flows have not yet been checked in real browsers or on physical devices.
 
+## What's new (increment 21): order button, file versions and policies
+
+- **One button per order.** Each order on **Orders** and on your dashboard has one main button: **Start order**,
+  **Continue order**, **Open order** (while the order is with our team) or **View order** (once it is completed or
+  canceled). Only the person who placed the order can start it.
+- **Status choices are on the phase.** Choices that move your order on are on the last step of the phase, or in a
+  **Your next step** card when no phase is open. **Cancel order**, where it is allowed, is at the bottom of the
+  order overview.
+- **The last phase** ends with **Submit phase N**; when that completes your order, the button says "This completes
+  your order." under it. Our team then closes the order. Progress shows at most 99 % until the order is closed.
+- **Phases our team reviews.** You can't move such a phase on until our team has accepted your submission. You can
+  still cancel where the order allows it.
+- **File versions.** You see the version of each file that our team has shared with you (see [Files](#files)).
+- **Your accepted copy.** For some policies, the portal keeps a stamped copy of what you accepted, with your name,
+  the date and time and the company name at the end. Open it under **Policies** (**Your accepted copy**). **Print or
+  save as PDF** uses your browser's print dialog and needs a current browser (Chrome or Edge 105+, Safari 15.4+,
+  Firefox 121+). If you type your name to sign, it must match the name on your profile.
+- **Terms of Use.** The **Terms of Use** page shows the terms our company has published.
+
 ## What's new (increment 18): phases and files
 
 - **Sign in.** New to ReadyPackets? **Create an account** is the full-width button below the sign-in card.
 - **Steps of a phase.** Questions, Upload documents, Record or upload audio, then **Review and accept** or **Review and
-  submit** last. The button there says what happens next: **Continue to the next phase**, **Submit phase N**, or
-  **Finish order** on the last phase. See [Working through your order's phases](./ORDER_PHASES_HELP.md).
+  submit** last. The button there says what happens next: **Continue to the next phase** or **Submit phase N** (also
+  on the last phase, from increment 21). See [Working through your order's phases](./ORDER_PHASES_HELP.md).
 - **What is still needed.** If something is missing, the last step lists it under **Still needed before you
   continue**, with a button to each step.
 - **Remove your own files** before you submit a phase.

@@ -302,6 +302,86 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 21: migrations `0017`, `0018` and `0019`
+
+<!-- delivery_builder: facts from feat/increment-21-policies-order-flow (migrations/0017-0019, server/modules/orders/*, files/*, compliance/*, opsAlerts/schema.ts, platform/settings.ts, shared/customerNav.ts) and docs/engineering/INCREMENT_21_CONTRACT.md. -->
+
+**Orders already in progress: read this first.** From increment 21 a customer can no longer move an order out of a phase
+that your team reviews until the team has accepted the submission. Before, a customer could sometimes move such an order
+on with a status action. This also applies to orders that started on older workflow versions. The customer can still
+cancel where the workflow allows it, and staff and administrators are not affected. Before you tell customers about the
+upgrade, look in the order queue for orders waiting on your review.
+
+Increment 21 adds three migrations, so 20 migrations are applied after the upgrade (`0000` to `0019`). All three are
+additive or widen an existing rule:
+
+- `0017`: two new tables (`order_file_customer_versions` for the version of a file the customer sees, and
+  `policy_accepted_copies` for stamped copies of accepted policies) and three new columns (`orders.customer_started_at`,
+  `order_workflow_drafts.restored_from_version_id`, both empty to start with, and
+  `policy_documents.stamp_accepted_copy`, off by default).
+- `0018`: adds `compliance` to the list of operational alert sources. Existing alerts are unchanged.
+- `0019`: adds a copy number and the acceptance method to stamped copies, so a later typed signature keeps the earlier
+  copy as history. The table is new in this increment and still empty at upgrade.
+
+Sections 2–5 are unchanged. After the upgrade:
+
+- **Order buttons.** Each customer order now has one main button: **Start order**, **Continue order**, **Open order** or
+  **View order**. "Finish order" is no longer shown to customers. Older orders that the customer had already worked on
+  show **Continue order**.
+- **Button text for a single way forward.** When a customer has only one way to move forward out of a phase, the portal
+  now uses its own wording ("Continue to the next phase" or "Submit phase N"), also on orders that use older workflow
+  versions. The labels you typed are not changed and staff still see them. If you have a status change labelled like
+  "Finish order" or "Start phase", the workflow editor now warns you (it does not block publishing).
+- **New workflow options.** A phase can complete "When the customer submits", with "Accept the customer's submission
+  automatically" or "The team reviews and accepts". Older workflow versions keep their behaviour; only orders that start
+  on a version you publish with the new option use it. See [When a phase
+  completes](../guides/ADMIN_GUIDE.md#when-a-phase-completes).
+- **Restore a workflow version.** On a workflow's **Versions** page, **Restore this version** makes a draft from an
+  older version. Nothing changes until you publish it, which asks you to confirm your identity again and creates a new
+  version.
+- **File versions.** When staff upload a new version of a file, they can choose which version the customer sees. The
+  default is still the updated version.
+- **Policies.**
+  - **Business time zone.** Set **Business time zone** in **Settings** before customers accept stamped policies (for
+    example America/New_York). Until you do, stamps show UTC. Copies keep the zone they were stamped with.
+  - **Company legal name.** Stamped copies use **Invoices → Company profile → Company legal name**. Check that it reads
+    "Ready Packets Consulting LLC".
+  - **Stamped copies.** Turn on "Save a stamped accepted copy for each customer" on a policy to give each new acceptance
+    a copy with the signature block. The policy selected for the order agreement gate always gets copies. Only
+    acceptances made after the upgrade have copies.
+  - **Add policies from files.** The Policy Centre takes up to 50 `.docx`, `.md`, `.pdf` or `.txt` files at once and
+    adds each as a draft. Nothing is published by itself. Unpack an archive first; zip files are not accepted.
+  - **Terms of Use.** `/terms` shows the published Policy Centre document with the slug `terms-of-use`. Until you
+    publish one, it shows the built-in text.
+  - **Publishing** a policy version asks you to confirm your identity again.
+- **Customer menu.** **Settings → Presentation → Customer menu** can hide items from the customer menu. Hiding is only
+  cosmetic: the pages still work by link. Orders, Security and Account settings cannot be hidden.
+- **SIEM.** New audit events include `order.customer_started`, `file.customer_version.changed`,
+  `policy.accepted_copy.viewed`, `policy.accepted_copy.integrity_failed` and `policy.bulk_created`; workflow events gain
+  `restored_from_version_number`. If a SIEM rule lists event names, add them, and alert on
+  `policy.accepted_copy.integrity_failed`. Operational alerts can now have the source `compliance`.
+- **Rollback** (not tested). The migrations only add tables, columns and one alert source, so increment 20 code is
+  expected to start on the increment 21 database, but nobody has tried it. Increment 20 code does not use the new
+  tables: customers would again see the newest version of every file, and an operational alert with the source
+  `compliance` may not display. Stamped copies, customer file versions and start times written after the upgrade
+  stay in the database.
+
+### Known limits (increment 21)
+
+- **Policy text is not included.** The owner's policies (including the MNDA and the Terms of Use) are loaded through the
+  Policy Centre on your own server. They are never part of the release.
+- **Labels on your installation** such as "Finish order" or "Start phase 1" stay as typed until an administrator renames
+  them; customers no longer see them as a single way forward.
+- **Last phase.** When the customer submits the last phase, the order waits for your team to close it. Progress shows at
+  most 99 % until the order is closed.
+- **Older acceptances** and per-order acknowledgements have no stamped copy. Imported acceptances have no copy, and
+  portable exports do not include copies (they contain personal data).
+- **Hidden files** already copied to SharePoint or OneDrive stay there (staff-only storage).
+- **Slot and task files** cannot keep the original version visible.
+- **Print or save as PDF** needs a current browser (Chrome or Edge 105+, Safari 15.4+, Firefox 121+).
+- **Add policies from files** takes at most 50 files at a time (a 51st is refused) and 3 MB of text in total.
+- **The floating messaging launcher** is unchanged; it waits for the owner's answer.
+
 ## Increment 20: no migration
 
 <!-- delivery_builder: facts from feat/increment-20-job-interruptions at 0e3a6e5a (deploy/upgrade.sh, deploy/lib.sh, server/modules/jobs/housekeeping.ts, queue.ts, admin.ts, server/modules/siem/catalogue.ts, server/modules/audit/envelope.ts, client/src/features/jobs/**) and docs/engineering/INCREMENT_20_CONTRACT.md. -->
