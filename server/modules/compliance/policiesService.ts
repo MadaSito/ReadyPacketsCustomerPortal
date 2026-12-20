@@ -568,7 +568,9 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     const copyRows = rows.length === 0 ? [] : await deps.db
       .select({ acceptanceId: policyAcceptedCopies.acceptanceId, erasedAt: policyAcceptedCopies.erasedAt })
       .from(policyAcceptedCopies)
-      .where(inArray(policyAcceptedCopies.acceptanceId, rows.map(({ acceptance }) => acceptance.id)));
+      .where(inArray(policyAcceptedCopies.acceptanceId, rows.map(({ acceptance }) => acceptance.id)))
+      // L-C4: ascending sequence, so the Map keeps the LATEST copy's state per acceptance.
+      .orderBy(asc(policyAcceptedCopies.acceptanceId), asc(policyAcceptedCopies.sequence));
     const copyState = new Map(copyRows.map((row) => [row.acceptanceId, row.erasedAt ? "erased" as const : "available" as const]));
 
     return {

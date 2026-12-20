@@ -207,7 +207,7 @@ describe("increment 21 stamped accepted copies (R25-R28)", () => {
       names.set(zeus.userId, "Zeus Greene");
     }
     expect(h.audit.named("policy.accepted_copy.viewed")).toEqual([
-      expect.objectContaining({ attributes: { viewer_role: "customer" }, resource: { type: "policy_acceptance", publicId: acc.acceptancePublicId } }),
+      expect.objectContaining({ attributes: { viewer_role: "customer", copy_sequence: 1 }, resource: { type: "policy_acceptance", publicId: acc.acceptancePublicId } }),
     ]);
     expect(JSON.stringify(h.audit.named("policy.accepted_copy.viewed"))).not.toContain("Zeus");
     const status = await compliance.policies.myStatus(zeus);
@@ -386,7 +386,7 @@ describe("increment 21 stamped accepted copies (R25-R28)", () => {
         sequence: 1, superseded: true, copy: { method: "portal_checkbox", signerName: "Clara Frost" },
         history: [expect.objectContaining({ sequence: 2, method: "typed_signature" })],
       });
-      expect(h.audit.named("policy.accepted_copy.viewed").slice(-2).map((e) => e.attributes)).toEqual([{ viewer_role: "staff" }, { viewer_role: "staff" }]);
+      expect(h.audit.named("policy.accepted_copy.viewed").slice(-2).map((e) => e.attributes)).toEqual([{ viewer_role: "staff", copy_sequence: 2 }, { viewer_role: "staff", copy_sequence: 1 }]);
       // A copy id from another acceptance is NOT_FOUND.
       const other = await publish(compliance, { stamp: true });
       const otherAcc = await compliance.policies.accept(clara, { versionPublicId: other.draftVersionPublicId, contentHash: other.contentHash });
@@ -394,6 +394,14 @@ describe("increment 21 stamped accepted copies (R25-R28)", () => {
       await expect(compliance.policies.admin.acceptanceLog.acceptedCopy(staff, {
         acceptancePublicId: first.acceptancePublicId, copyPublicId: otherCopy!.publicId,
       })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      // L-C4: myStatus reports the LATEST copy's state, whatever the earlier copies are.
+      await tdb.db.update(policyAcceptedCopies).set({ copyEnc: null, erasedAt: baseNow }).where(eq(policyAcceptedCopies.id, rows[0]!.id));
+      const status = await compliance.policies.myStatus(clara);
+      expect(status.acceptances.find((a) => a.acceptancePublicId === first.acceptancePublicId)?.acceptedCopy).toBe("available");
+      await tdb.db.update(policyAcceptedCopies).set({ copyEnc: null, erasedAt: baseNow }).where(eq(policyAcceptedCopies.id, rows[1]!.id));
+      await tdb.db.update(policyAcceptedCopies).set({ copyEnc: rows[0]!.copyEnc, erasedAt: null }).where(eq(policyAcceptedCopies.id, rows[0]!.id));
+      const status2 = await compliance.policies.myStatus(clara);
+      expect(status2.acceptances.find((a) => a.acceptancePublicId === first.acceptancePublicId)?.acceptedCopy).toBe("erased");
       await h.settings.set("orders.agreement_gate", { enabled: false, policyPublicId: null, signatureMode: "checkbox" });
     });
 

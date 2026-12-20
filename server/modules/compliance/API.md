@@ -798,6 +798,6 @@ export interface AcceptanceLogExportResult {
   - The customer read always returns the latest copy; its input is strict and takes no `copyPublicId` (`BAD_REQUEST`).
   - Both return `{ acceptancePublicId, state: "available" | "erased" | "none", copyPublicId, sequence, method, superseded, sourceContentHash, createdAt, erasedAt, copy, fingerprint, history }`. `superseded` is true when a later copy exists. `history` lists the other copies of the acceptance, newest first, as `{ copyPublicId, sequence, method, createdAt, erased }`; it is always `[]` for the customer read. `fingerprint` is a SHA-256 of the decrypted JSON computed at read time.
   - The MAC is verified first. A mismatch or a decryption failure gives `CONFLICT` / `ACCEPTED_COPY_INTEGRITY`. First a security audit event `policy.accepted_copy.integrity_failed` is recorded (outcome `failed`, reason code `ACCEPTED_COPY_MAC_MISMATCH` or `ACCEPTED_COPY_DECRYPT_FAILED`, resource = the acceptance public id, `viewer_role`; no copy, no name), then an ops alert (source `compliance`, dedup `accepted_copy:<copyPublicId>`). The copy is never returned or logged.
-  - An available copy read is audited as `policy.accepted_copy.viewed` (`viewer_role` customer|staff).
+  - An available copy read is audited as `policy.accepted_copy.viewed` (`viewer_role` customer|staff, `copy_sequence` = the sequence of the copy read).
   - Session responses are `Cache-Control: no-store` (http/app.ts).
-  - `myStatus.acceptances[].acceptedCopy` is `"available"`, `"erased"` or `null` (S23).
+  - `myStatus.acceptances[].acceptedCopy` is `"available"`, `"erased"` or `null` (S23), taken from the latest copy (highest sequence).

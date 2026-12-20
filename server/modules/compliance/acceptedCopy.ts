@@ -255,8 +255,8 @@ export function createAcceptedCopyReader(deps: ModuleDeps) {
     return { ...base, ...evidence, state: "available", copy: JSON.parse(json) as AcceptedPolicyCopy, fingerprint: sha256(json) };
   }
 
-  async function audit(actor: { userId: number; role: SessionPrincipal["role"] }, acceptancePublicId: string, viewerRole: "customer" | "staff", state: AcceptedCopyState) {
-    if (state !== "available") return;
+  async function audit(actor: { userId: number; role: SessionPrincipal["role"] }, acceptancePublicId: string, viewerRole: "customer" | "staff", result: AcceptedCopyView) {
+    if (result.state !== "available") return;
     await deps.audit.record({
       category: "business",
       eventName: "policy.accepted_copy.viewed",
@@ -264,7 +264,8 @@ export function createAcceptedCopyReader(deps: ModuleDeps) {
       outcome: "completed",
       actor,
       resource: { type: "policy_acceptance", publicId: acceptancePublicId },
-      attributes: { viewer_role: viewerRole },
+      // L-C3: which copy was read (a staff read of an earlier copy is traceable).
+      attributes: { viewer_role: viewerRole, copy_sequence: result.sequence },
     });
   }
 
@@ -281,7 +282,7 @@ export function createAcceptedCopyReader(deps: ModuleDeps) {
         withHistory: false,
         ctx: { actor: { userId: principal.userId, role: principal.role }, acceptancePublicId: acceptance.publicId, viewerRole: "customer" },
       });
-      await audit({ userId: principal.userId, role: principal.role }, acceptance.publicId, "customer", result.state);
+      await audit({ userId: principal.userId, role: principal.role }, acceptance.publicId, "customer", result);
       return result;
     },
     /** R28: staff read after `policies.acceptances.read` authorization by the caller. */
@@ -299,7 +300,7 @@ export function createAcceptedCopyReader(deps: ModuleDeps) {
         withHistory: true,
         ctx: { actor, acceptancePublicId: acceptance.publicId, viewerRole: "staff" },
       });
-      await audit(actor, acceptance.publicId, "staff", result.state);
+      await audit(actor, acceptance.publicId, "staff", result);
       return result;
     },
   };
