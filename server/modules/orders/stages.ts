@@ -262,6 +262,26 @@ export function createStagesService(deps: StagesDeps) {
     return targets.find((target) => target !== fromStatus && allowed.has(target)) ?? null;
   }
 
+  /**
+   * Review L-S1: an automatic move (after a submit or a team accept) runs in a savepoint. A domain refusal (an
+   * acceptance gate, a requirement) rolls back only the move: the submit or the accept stands, the status stays, and
+   * the refusal is logged and returned for the audit event. The customer's choice is then offered as usual.
+   */
+  async function tryAutomaticMove(
+    tx: Tx,
+    orderPublicId: string,
+    input: Parameters<StagesDeps["orders"]["applyStatusInTx"]>[1],
+  ): Promise<{ moved: Awaited<ReturnType<StagesDeps["orders"]["applyStatusInTx"]>> | null; refusedReason: string | null }> {
+    try {
+      const moved = await tx.transaction((savepoint) => deps.orders.applyStatusInTx(savepoint as Tx, input));
+      return { moved, refusedReason: null };
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.reasonCode === "STALE_VERSION") throw error;
+      deps.logger.warn("automatic phase move refused", { orderPublicId, toStatus: input.toStatus, reasonCode: error.reasonCode, moveReason: input.reasonCode });
+      return { moved: null, refusedReason: error.reasonCode };
+    }
+  }
+
   /** Statuses an order may move to when `stage` is done: the next stage's statuses (in order). */
   function nextStageTargets(model: StageModel, index: number): string[] {
     return model.stages[index + 1]?.statusKeys ?? [];
@@ -589,8 +609,11 @@ export function createStagesService(deps: StagesDeps) {
           : pickTransition(bound, view.statusKey, "customer", nextStageTargets(projection.model, index));
       let version: number;
       let moved: Awaited<ReturnType<StagesDeps["orders"]["applyStatusInTx"]>> | null = null;
+      let moveRefused: string | null = null;
       if (target) {
-        moved = await deps.orders.applyStatusInTx(tx, {
+        // Review L-S1: a refused move (gate, requirement) keeps the submit and its acceptance; the customer is then
+        // offered the choice (waitingOn status_action) and meets the gate with its normal prompt.
+        ({ moved, refusedReason: moveRefused } = await tryAutomaticMove(tx, view.publicId, {
           orderId: view.id,
           toStatus: target,
           principal,
@@ -598,11 +621,10 @@ export function createStagesService(deps: StagesDeps) {
           mode: "transition",
           reasonCode: kind === "next" ? "STAGE_NEXT" : "STAGE_SUBMIT",
           expectedVersion: view.version,
-        });
-        version = moved.version;
-      } else {
-        version = await bumpVersion(tx, view.id, view.version);
+        }));
       }
+      if (moved) version = moved.version;
+      else version = await bumpVersion(tx, view.id, view.version);
       const recalc = await runtime.recalcInTx(tx, view.id);
       await record(tx, principal, kind === "next" ? "order.stage.advanced" : "order.stage.submitted", view.publicId, {
         stage_key: stage.key,
@@ -620,7 +642,8 @@ export function createStagesService(deps: StagesDeps) {
         // Increment 21 (R16): how the phase completes and who accepts it.
         completes_on: stage.completesOn,
         acceptance: reviewNeeded ? "team" : "automatic",
-        moved_to: target ?? "none",
+        moved_to: moved ? target! : "none",
+        move_refused: moveRefused ?? "none",
         progress_percent: recalc.progressPercent,
       });
       const [after] = await tx.select({ statusKey: orders.statusKey }).from(orders).where(eq(orders.id, view.id)).limit(1);
@@ -690,7 +713,8 @@ export function createStagesService(deps: StagesDeps) {
       return customerStep(principal, input, "submit");
     },
 
-    /** `orders.stages.review` — staff record the outcome of a submitted phase. `changes_requested` does not unlock. */
+    /** `orders.stages.review` — staff record the outcome of a submitted phase. `changes_requested` reopens a phase that is
+     *  not locked (the customer changes and resubmits); it never releases a Submit-and-lock lock (administrator reopen). */
     async review(principal: SessionPrincipal, input: { orderId: string; stageKey: string; outcome: "accepted" | "changes_requested"; note?: string; expectedVersion: number }) {
       if (!roleHasCapability(principal.role, "orders.stage.review")) throw forbidden("CAPABILITY_NOT_GRANTED");
       if (input.outcome === "changes_requested" && !input.note?.trim())
@@ -710,6 +734,10 @@ export function createStagesService(deps: StagesDeps) {
         const now = deps.clock.now();
         const notePublicId = input.note ? await insertNote(tx, view.id, principal, "customer", input.note) : null;
         const accepted = input.outcome === "accepted";
+        // QA item 9 (manual acceptance): "Request changes" on a phase that is NOT locked reopens it for the customer in
+        // the same action (they see the team's note and can change and resubmit). A locked phase (Submit and lock)
+        // stays locked: only an administrator's reopen releases a lock, and the customer is told the team will reopen it.
+        const reopenForChanges = !accepted && index === projection.currentIndex && !projection.lockedKeys.has(stage.key);
         await tx
           .update(orderStageProgress)
           .set({
@@ -717,7 +745,7 @@ export function createStagesService(deps: StagesDeps) {
             reviewedAt: now,
             reviewedByUserId: principal.userId,
             reviewNotePublicId: notePublicId,
-            ...(accepted ? { state: "accepted" as const, completedAt: now, completedHow: "review" as const } : { state: "in_review" as const }),
+            ...(accepted ? { state: "accepted" as const, completedAt: now, completedHow: "review" as const } : { state: reopenForChanges ? ("reopened" as const) : ("in_review" as const) }),
             version: row.version + 1,
             updatedAt: now,
           })
@@ -730,20 +758,22 @@ export function createStagesService(deps: StagesDeps) {
         const target =
           plan?.kind === "customer_choice" ? plan.to : plan?.kind === "staff" ? pickTransition(bound, view.statusKey, staffActor(principal), nextStageTargets(projection.model, index)) : null;
         const moveBy = plan?.kind === "customer_choice" ? ("system" as const) : ("staff" as const);
+        let moveRefused: string | null = null;
         if (target) {
-          moved = await deps.orders.applyStatusInTx(
+          // Review L-S1: the staff accept always stands; a refused move leaves the status and is reported.
+          ({ moved, refusedReason: moveRefused } = await tryAutomaticMove(
             tx,
+            view.publicId,
             moveBy === "system"
               ? // Recorded as a system move (no acting user) with its own reason; the review audit names the staff member.
                 { orderId: view.id, toStatus: target, principal: null, actor: "customer", mode: "transition", reasonCode: "STAGE_REVIEW_ACCEPTED_CUSTOMER_STEP", expectedVersion: view.version }
               : { orderId: view.id, toStatus: target, principal, actor: staffActor(principal), mode: "transition", reasonCode: "STAGE_REVIEW_ACCEPTED", expectedVersion: view.version },
-          );
-          version = moved.version;
-        } else {
-          version = await bumpVersion(tx, view.id, view.version);
+          ));
         }
+        if (moved) version = moved.version;
+        else version = await bumpVersion(tx, view.id, view.version);
         const recalc = await runtime.recalcInTx(tx, view.id);
-        await record(tx, principal, "order.stage.reviewed", view.publicId, { stage_key: stage.key, outcome: input.outcome, note: Boolean(notePublicId), moved_to: target ?? "none", moved_by: target ? moveBy : "none", customer_decides: plan?.kind === "customer_decides", progress_percent: recalc.progressPercent });
+        await record(tx, principal, "order.stage.reviewed", view.publicId, { stage_key: stage.key, outcome: input.outcome, note: Boolean(notePublicId), moved_to: moved ? target! : "none", moved_by: moved ? moveBy : "none", move_refused: moveRefused ?? "none", reopened_for_changes: reopenForChanges, customer_decides: plan?.kind === "customer_decides" || (moveRefused !== null && moveBy === "system"), progress_percent: recalc.progressPercent });
         return { version, moved };
       });
       if (outcome.moved?.notify)

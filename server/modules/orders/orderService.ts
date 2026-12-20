@@ -598,6 +598,11 @@ export function createOrderService(deps: OrderServiceDeps) {
         : [],
     );
     const catalogColors = await statusColors.catalogColors(deps.db, rows.map((row) => row.statusKey));
+    // Review L-S2: the owner's "can act" for every owned row on the page, in two batched queries.
+    const ownedEntries = [];
+    if (principal.role === "customer")
+      for (const row of rows) if (row.ownerUserId === principal.userId) ownedEntries.push({ order: row, definition: (await workflows.byVersionId(deps.db, row.workflowVersionId)).definition });
+    const ownerCanAct = await ownerCanActForOrders(deps.db, ownedEntries);
     const legacyStarted = await legacyStartedOrderIds(deps.db, rows.filter((row) => row.customerStartedAt === null).map((row) => row.id));
     for (const row of rows) {
       const status = await statusPresentation(row.workflowVersionId, row.statusKey, deps.db, catalogColors);
@@ -634,7 +639,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           owner: !staffSide && row.ownerUserId === principal.userId,
           terminal: findState(rowDefinition, row.statusKey)?.kind === "terminal",
           attention: row.attention,
-          ownerCanAct: !staffSide && row.ownerUserId === principal.userId ? await ownerCanActOnPhase(deps.db, row, rowDefinition) : null,
+          ownerCanAct: !staffSide && row.ownerUserId === principal.userId ? (ownerCanAct.get(row.id) ?? null) : null,
           started: row.customerStartedAt !== null || legacyStarted.has(row.id),
         }),
         group: showsGroup ? { rootPublicId: root.publicId, rootReference: root.reference } : null,
@@ -2168,30 +2173,47 @@ async function ownerCanActOnPhase(
   order: { id: number; workflowVersionId: number; statusKey: string; lockState: string },
   definition: BoundWorkflow["definition"],
 ): Promise<boolean | null> {
-  const model = stageModelOf(definition);
-  if (model.derived) return null;
-  const index = stageIndexOfStatus(model, order.statusKey);
-  if (index < 0) return null;
-  const stage = model.stages[index]!;
-  const [row] = await db
-    .select({ state: orderStageProgress.state })
-    .from(orderStageProgress)
-    .where(and(eq(orderStageProgress.orderId, order.id), eq(orderStageProgress.workflowVersionId, order.workflowVersionId), eq(orderStageProgress.stageKey, stage.key)))
-    .limit(1);
-  const [lock] = await db
-    .select({ state: orderPhaseLocks.state })
-    .from(orderPhaseLocks)
-    .where(and(eq(orderPhaseLocks.orderId, order.id), eq(orderPhaseLocks.phaseKey, stage.key)))
-    .limit(1);
-  const current = findState(definition, order.statusKey);
-  const step = customerPhaseStep({
-    stage,
-    state: (row?.state ?? "open") as PhaseRunState,
-    active: order.lockState === "none" && current?.kind !== "terminal",
-    phaseLocked: lock?.state === "locked",
-    choices: customerChoicesFrom(definition, model, order.statusKey),
+  return (await ownerCanActForOrders(db, [{ order, definition }])).get(order.id) ?? null;
+}
+
+/**
+ * Review L-S2: `ownerCanActOnPhase` for a page of orders with two batched queries (progress rows and phase locks for
+ * every format-3 order on the page), whatever the page size. Orders outside every format-3 phase are absent (null).
+ */
+export async function ownerCanActForOrders(
+  db: DbOrTx,
+  entries: readonly { order: { id: number; workflowVersionId: number; statusKey: string; lockState: string }; definition: BoundWorkflow["definition"] }[],
+): Promise<Map<number, boolean>> {
+  const phased = entries.flatMap(({ order, definition }) => {
+    const model = stageModelOf(definition);
+    if (model.derived) return [];
+    const index = stageIndexOfStatus(model, order.statusKey);
+    return index < 0 ? [] : [{ order, definition, model, stage: model.stages[index]! }];
   });
-  return step.canSubmit || step.canNext || step.waitingOn === "status_action";
+  const result = new Map<number, boolean>();
+  if (phased.length === 0) return result;
+  const ids = [...new Set(phased.map((entry) => entry.order.id))];
+  const progress = await db
+    .select({ orderId: orderStageProgress.orderId, workflowVersionId: orderStageProgress.workflowVersionId, stageKey: orderStageProgress.stageKey, state: orderStageProgress.state })
+    .from(orderStageProgress)
+    .where(inArray(orderStageProgress.orderId, ids));
+  const locks = await db
+    .select({ orderId: orderPhaseLocks.orderId, phaseKey: orderPhaseLocks.phaseKey, state: orderPhaseLocks.state })
+    .from(orderPhaseLocks)
+    .where(inArray(orderPhaseLocks.orderId, ids));
+  for (const { order, definition, model, stage } of phased) {
+    const row = progress.find((candidate) => candidate.orderId === order.id && candidate.workflowVersionId === order.workflowVersionId && candidate.stageKey === stage.key);
+    const lock = locks.find((candidate) => candidate.orderId === order.id && candidate.phaseKey === stage.key);
+    const step = customerPhaseStep({
+      stage,
+      state: (row?.state ?? "open") as PhaseRunState,
+      active: order.lockState === "none" && findState(definition, order.statusKey)?.kind !== "terminal",
+      phaseLocked: lock?.state === "locked",
+      choices: customerChoicesFrom(definition, model, order.statusKey),
+    });
+    result.set(order.id, step.canSubmit || step.canNext || step.waitingOn === "status_action");
+  }
+  return result;
 }
 
 /**

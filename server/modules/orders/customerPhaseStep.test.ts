@@ -196,6 +196,22 @@ describe("moves after a submit or a team accept (lead rulings a and b)", () => {
     expect(teamAcceptMove([...CHOICE_SETS.oneSamePhase!, ...CHOICE_SETS.oneForward!])).toEqual({ kind: "customer_choice", to: "p2_open" });
   });
 
+  it("matrix dimension 'move refused by gate': a refused automatic or system move leaves the customer the choice", () => {
+    // Review L-S1: the submit / accept stands (state accepted), the status stays, so the choice set is unchanged.
+    for (const team of [false, true])
+      for (const progression of ["next", "submit_lock"] as const)
+        for (const [name, choices] of Object.entries(CHOICE_SETS)) {
+          const stage: StageShape = { completesOn: "customer", progression, adminTasks: team ? ["review_submission"] : [], actions: SOME_ACTIONS };
+          const moves = team ? teamAcceptMove(choices).kind === "customer_choice" : autoAdvanceTarget(choices) !== null;
+          if (!moves) continue;
+          for (const phaseLocked of progression === "submit_lock" ? [true] : [false]) {
+            const step = customerPhaseStep({ stage, state: "accepted", active: true, phaseLocked, choices });
+            expect(step.waitingOn, `${name}/${progression}/${team}`).toBe("status_action");
+            expect(step.offered.some((choice) => choice.kind === "next_phase"), name).toBe(true);
+          }
+        }
+  });
+
   it("every cell where the order does not move by itself after an automatic accept leaves the customer an affordance", () => {
     const stage: StageShape = { completesOn: "customer", progression: "next", adminTasks: [], actions: SOME_ACTIONS };
     for (const [name, choices] of Object.entries(CHOICE_SETS)) {

@@ -18,9 +18,9 @@ import type { Clock, Db, DbOrTx, Tx } from "../../core/types.js";
 import { hasUnansweredStageQuestions } from "./questions.js";
 import { orders, orderStageProgress, type OrderAttention } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
-import { stageHasCustomerWork, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
+import { customerChoicesFrom, stageHasCustomerWork, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
-import { findState } from "./workflowTypes.js";
+import { findState, type WorkflowDefinition } from "./workflowTypes.js";
 
 export interface StageRuntimeDeps {
   db: Db;
@@ -97,15 +97,21 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
 
   const completedKeys = completedStageKeys;
 
-  async function attentionOf(db: DbOrTx, input: { orderId: number; workflowVersionId: number; statusKey: string; model: StageModel; rows: StageProgressRow[]; lookup: StatusCatalogLookup }): Promise<OrderAttention> {
+  async function attentionOf(db: DbOrTx, input: { orderId: number; workflowVersionId: number; statusKey: string; model: StageModel; rows: StageProgressRow[]; lookup: StatusCatalogLookup; definition?: WorkflowDefinition }): Promise<OrderAttention> {
     if (isCanceledStatus(input.statusKey, input.lookup)) return "none";
     const index = stageIndexOfStatus(input.model, input.statusKey);
     const stage = index >= 0 ? input.model.stages[index]! : null;
     if (stage && !input.model.derived) {
       const row = input.rows.find((candidate) => candidate.stageKey === stage.key);
       if (row && (row.state === "submitted" || row.state === "in_review")) return "staff_review";
-      // The customer finished the phase but the status could not move on by itself: staff take it from here.
-      if (row?.state === "accepted" && stageHasCustomerWork(stage)) return "staff_review";
+      // QA 3d314197: the team asked for changes and reopened the phase; the customer works on it again.
+      if (row?.state === "reopened" && row.reviewOutcome === "changes_requested") return "customer_response";
+      if (row?.state === "accepted" && stageHasCustomerWork(stage)) {
+        // QA 3d314197: an accepted phase where the customer picks the way on waits for the customer.
+        if (input.definition && customerChoicesFrom(input.definition, input.model, input.statusKey).some((choice) => choice.kind !== "same_phase")) return "customer_response";
+        // The customer finished the phase but the status could not move on by itself: staff take it from here.
+        return "staff_review";
+      }
       if (stage.actions.answerQuestions && (!row || row.state === "open" || row.state === "reopened")) {
         if (await hasUnansweredStageQuestions(input.orderId, input.workflowVersionId, stage.key, db, true)) return "customer_response";
       }
@@ -147,7 +153,7 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
     if (canceled) percent = previous ?? computed; // frozen
     else if (options.allowLower || previous === null) percent = computed;
     else percent = Math.max(previous, computed);
-    const attention = await attentionOf(tx, { orderId, workflowVersionId: order.workflowVersionId, statusKey: order.statusKey, model, rows, lookup });
+    const attention = await attentionOf(tx, { orderId, workflowVersionId: order.workflowVersionId, statusKey: order.statusKey, model, rows, lookup, definition: bound.definition });
     const patch: Partial<typeof orders.$inferInsert> = {};
     if (percent !== previous) patch.progressPercent = percent;
     if (attention !== order.attention) {

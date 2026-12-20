@@ -18,7 +18,7 @@ const workflowKey = "start_journey_fixture";
 type Action = "start" | "continue" | "open" | "view";
 type OrderView = { publicId: string; statusKey: string; version: number; customerOrderAction: Action; transitions: { to: string; forward?: boolean; forwardWording?: string | null }[] };
 type OrderList = { items: { publicId: string; customerOrderAction: Action }[] };
-type WorkspaceStage = { key: string; canSubmit: boolean; canNext: boolean; waitingOn: "payment" | "team" | "status_action" | null };
+type WorkspaceStage = { key: string; state: string; review: { outcome: string; note: string | null } | null; canSubmit: boolean; canNext: boolean; waitingOn: "payment" | "team" | "status_action" | null };
 type Workspace = { version: number; progress: { percent: number }; stages: WorkspaceStage[] };
 
 let sys: System;
@@ -257,10 +257,24 @@ it("two customer choices: the customer decides after an automatic and after a te
   Browser.ok(pickOne);
   expect((await historyTo(orderId, "awaiting_two"))[0]).toMatchObject({ actorRole: "customer", actorUserId: expect.any(Number) });
 
-  // Middle phase, team acceptance: waits for the team after Submit; the team accepts; two choices → the customer decides.
+  // Middle phase, team acceptance: waits for the team after Submit.
   Browser.ok(await submit(orderId, "phase_two"));
   expect(await view(orderId)).toMatchObject({ statusKey: "two_review", customerOrderAction: "open" });
   expect(await phaseStep(orderId, "phase_two")).toMatchObject({ waitingOn: "team" });
+  // QA item 9 (manual acceptance): "Request changes" on an unlocked phase reopens it for the customer in one action;
+  // they see the note, the button reads Continue, and they change and resubmit.
+  const changes = await admin.browser.mutate("orders.stages.review", {
+    orderId, stageKey: "phase_two", expectedVersion: (await workspace(orderId, admin.browser)).version, outcome: "changes_requested", note: "Synthetic: please add page two.",
+  });
+  Browser.ok(changes);
+  expect(await sys.audit({ requestId: changes.requestId, eventName: "order.stage.reviewed" })).toEqual([
+    expect.objectContaining({ attributes: expect.objectContaining({ outcome: "changes_requested", reopened_for_changes: true }) }),
+  ]);
+  expect(await phaseStep(orderId, "phase_two")).toMatchObject({ state: "reopened", canSubmit: true, canNext: false, waitingOn: null, review: { outcome: "changes_requested", note: "Synthetic: please add page two." } });
+  expect((await view(orderId)).customerOrderAction).toBe("continue");
+  Browser.ok(await submit(orderId, "phase_two"));
+  expect(await phaseStep(orderId, "phase_two")).toMatchObject({ state: "submitted", waitingOn: "team" });
+  // The team accepts; two choices → the customer decides.
   const staffSide = await workspace(orderId, admin.browser);
   const reviewed = await admin.browser.mutate("orders.stages.review", { orderId, stageKey: "phase_two", expectedVersion: staffSide.version, outcome: "accepted" });
   Browser.ok(reviewed);
