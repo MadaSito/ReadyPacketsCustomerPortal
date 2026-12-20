@@ -17,6 +17,7 @@ import {
   acceptanceLogForCustomerSchema,
   acceptanceLogListSchema,
   acceptanceLogUpdatesSchema,
+  acceptedCopyInputSchema,
   acceptPolicySchema,
   createCustomAcceptanceSchema,
   createInvoiceDraftSchema,
@@ -84,6 +85,14 @@ export const complianceRouter = router({
       .meta({ rateLimit: "api" })
       .query(async ({ ctx }) => {
         return ctx.services.compliance.policies.myStatus(ctx.session);
+      }),
+
+    /** Increment 21 (R28): the caller's own stamped accepted copy (NOT_FOUND otherwise). Session responses are no-store. */
+    myAcceptedCopy: protectedProcedure
+      .meta({ rateLimit: "api" })
+      .input(acceptedCopyInputSchema)
+      .query(async ({ ctx, input }) => {
+        return ctx.services.compliance.policies.myAcceptedCopy(ctx.session, input);
       }),
 
     /** Records cryptographic SHA-256-bound acceptance evidence for a published policy version. */
@@ -267,6 +276,14 @@ export const complianceRouter = router({
               ctx.session,
               input,
             );
+          }),
+
+        /** Increment 21 (R28): staff read of a stamped accepted copy. */
+        acceptedCopy: acceptanceLogReadProc
+          .meta({ rateLimit: "api" })
+          .input(acceptedCopyInputSchema)
+          .query(async ({ ctx, input }) => {
+            return ctx.services.compliance.policies.admin.acceptanceLog.acceptedCopy(ctx.session, input);
           }),
 
         export: acceptanceLogExportProc

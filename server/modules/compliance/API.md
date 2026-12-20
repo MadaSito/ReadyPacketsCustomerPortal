@@ -774,3 +774,28 @@ export interface AcceptanceLogExportResult {
 ### 15.3 Step-up on every publish (R31, ruling Q5)
 
 `policies.manage` is in `STEP_UP_CAPABILITIES`, so `publishVersion` already needs a fresh step-up at the router and live inside the transaction. No code change was needed. `publishStepUp.test.ts` proves that a stale or missing step-up is refused and audited, and that nothing is published.
+
+### 15.4 Stamped accepted copies (R25-R28, identity_builder)
+
+- **Flag**: `createDocument` takes an optional `stampAcceptedCopy: boolean` (default `false`). `updateDocument` takes an optional `stampAcceptedCopy`, and omitting it keeps the stored value. `listDocuments` and `getDocument` return `stampAcceptedCopy` (the stored flag) and `stampedByAgreementGate`. `stampedByAgreementGate` is true while `orders.agreement_gate` is enabled on this document, and copies are then made whatever the flag says (S28).
+- **Rule**: a copy is written when the flag is on OR the document is the enabled agreement-gate policy at acceptance time. It is written only for a NEW portal `policy_acceptances` row, at both insert sites: `accept` / registration / checkout through `acceptPolicyInTx`, and the welcome wizard through `acceptOnboardingInTx`. It is written in the same transaction, and if the copy fails, the acceptance fails. Replays, typed-signature upgrades of an existing row, portable imports and per-order acknowledgements (`order_policy_acceptances`) get no copy (LA4/L11). Nothing is backfilled.
+- **Copy**: canonical JSON (keys sorted) with these fields:
+  - `bodyText`, `contentFormat`, `title`, `versionLabel`;
+  - `legalEntity`: a snapshot of `compliance.invoices.issuer_name`;
+  - `signerName`: the cleaned typed name, otherwise the account display name read in the transaction;
+  - `acceptedAtUtc`, `displayTimeZone` (a snapshot of `platform.business_time_zone`), `displayedAt`, `method`.
+
+  `displayedAt` looks like `December 20, 2026, 3:49 AM EST (UTC-05:00)`. The abbreviation and offset come from the instant, so America/New_York gives EST or EDT.
+- **Storage**: `policy_accepted_copies`, stamp format 1.
+  - `copyEnc` uses AES-GCM with AAD `policy_accepted_copies.copy:<publicId>`.
+  - `copyMac` = `crypto.pseudonym(json, "compliance.policy_accepted_copy")`.
+  - `sourceContentHash` must equal the version's `contentHash`, which is recomputed from the body (`ACCEPTED_COPY_SOURCE_MISMATCH` otherwise).
+  - A customer purge sets `copyEnc` NULL and `erasedAt` (purge count `policyAcceptedCopyTexts`) and keeps the other columns. Portable export does not include copies.
+- **Reads**:
+  - `compliance.policies.myAcceptedCopy({ acceptancePublicId })` (signed in): the caller's own acceptance only, otherwise `NOT_FOUND`.
+  - `compliance.policies.admin.acceptanceLog.acceptedCopy({ acceptancePublicId })` (`policies.acceptances.read`).
+  - Both return `{ acceptancePublicId, state: "available" | "erased" | "none", copyPublicId, sourceContentHash, createdAt, erasedAt, copy, fingerprint }`. `fingerprint` is a SHA-256 of the decrypted JSON computed at read time.
+  - The MAC is verified first. A mismatch or a decryption failure gives `CONFLICT` / `ACCEPTED_COPY_INTEGRITY` and an ops alert (source `compliance`, dedup `accepted_copy:<copyPublicId>`). The copy is never returned or logged.
+  - An available copy read is audited as `policy.accepted_copy.viewed` (`viewer_role` customer|staff).
+  - Session responses are `Cache-Control: no-store` (http/app.ts).
+  - `myStatus.acceptances[].acceptedCopy` is `"available"`, `"erased"` or `null` (S23).
