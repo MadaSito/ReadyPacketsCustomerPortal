@@ -2159,18 +2159,22 @@ async function customerExitBlocked(
 
 /**
  * Increment 21 (R7): orders without `customer_started_at` that the customer had already worked on before the
- * "Start order" action existed — a phase run beyond "open", or a status change made by the customer.
+ * "Start order" action existed — a phase the customer submitted or moved on with Next, or a status change the
+ * customer made. Rows written FOR the customer (the creation row, payment or staff completion) never count.
  */
 async function legacyStartedOrderIds(db: DbOrTx, orderIds: number[]): Promise<Set<number>> {
   if (orderIds.length === 0) return new Set();
   const progressed = await db
     .selectDistinct({ orderId: orderStageProgress.orderId })
     .from(orderStageProgress)
-    .where(and(inArray(orderStageProgress.orderId, orderIds), inArray(orderStageProgress.state, ["submitted", "in_review", "accepted", "reopened"])));
+    // Only the customer's own phase actions: a Submit (submitted_by_user_id is set) or a Next. Phases completed by
+    // payment, by a staff status change or by the system ("payment" / "status") do not mean the customer started.
+    .where(and(inArray(orderStageProgress.orderId, orderIds), or(isNotNull(orderStageProgress.submittedByUserId), eq(orderStageProgress.completedHow, "next"))));
   const acted = await db
     .selectDistinct({ orderId: orderStatusHistory.orderId })
     .from(orderStatusHistory)
-    .where(and(inArray(orderStatusHistory.orderId, orderIds), eq(orderStatusHistory.actorRole, "customer")));
+    // A real status change only: the creation row (fromStatus null, written with the creator's role) is not "started".
+    .where(and(inArray(orderStatusHistory.orderId, orderIds), eq(orderStatusHistory.actorRole, "customer"), isNotNull(orderStatusHistory.fromStatus)));
   return new Set([...progressed, ...acted].map((row) => row.orderId));
 }
 

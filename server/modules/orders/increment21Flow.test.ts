@@ -12,9 +12,9 @@ import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createOrdersModule } from "./index.js";
 import { ordersRouter } from "./router.js";
-import { orderGrants, orderPhaseLocks, orders, orderStageProgress, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
+import { orderGrants, orderPhaseLocks, orders, orderStatusHistory, orderStageProgress, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
-import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
+import { fakeIdentity, idemKey, insertUser, ordersTestSchema } from "./testSupport.js";
 import { workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 import { customerOrderAction } from "./customerOrderAction.js";
 import { toDraft, validateDraft } from "./workflowDesign.js";
@@ -104,8 +104,30 @@ it("T2: orders.start is owner-only and idempotent, and the list and detail show 
     const legacy = await s.orderOn(versionId, "intake_open");
     await s.db.db.update(orders).set({ attention: "customer_response" }).where(eq(orders.publicId, legacy));
     const [legacyRow] = await s.db.db.select().from(orders).where(eq(orders.publicId, legacy));
-    await s.db.db.insert(orderStageProgress).values({ orderId: legacyRow!.id, workflowVersionId: versionId, stageKey: "phase_1_intake", state: "reopened", openedAt: new Date() } as never);
+    await s.db.db.insert(orderStageProgress).values({ orderId: legacyRow!.id, workflowVersionId: versionId, stageKey: "phase_1_intake", state: "reopened", openedAt: new Date(), submittedByUserId: s.customer.id } as never);
     expect((await buyer.list({})).items.find((row) => row.publicId === legacy)!.customerOrderAction).toBe("continue");
+
+    // The creation history row (as create() writes it: fromStatus null, the customer's role) does not count as started.
+    const fresh = await s.orderOn(versionId, "intake_open");
+    const [freshRow] = await s.db.db.select().from(orders).where(eq(orders.publicId, fresh));
+    await s.db.db.update(orders).set({ attention: "customer_response" }).where(eq(orders.id, freshRow!.id));
+    await s.db.db.insert(orderStatusHistory).values({
+      publicId: ulid(), orderId: freshRow!.id, fromStatus: null, toStatus: "intake_open", actorUserId: s.customer.id, actorRole: "customer", reasonCode: "CREATED", occurredAt: new Date(),
+    });
+    expect((await buyer.get({ orderId: fresh })).customerOrderAction).toBe("start");
+    expect((await buyer.list({})).items.find((row) => row.publicId === fresh)!.customerOrderAction).toBe("start");
+    // A real customer status change does.
+    await s.db.db.insert(orderStatusHistory).values({
+      publicId: ulid(), orderId: freshRow!.id, fromStatus: "intake_open", toStatus: "intake_open", actorUserId: s.customer.id, actorRole: "customer", reasonCode: "TRANSITION", occurredAt: new Date(),
+    });
+    expect((await buyer.get({ orderId: fresh })).customerOrderAction).toBe("continue");
+
+    // A phase completed FOR the customer (payment confirmed) does not count as started.
+    const paidOnly = await s.orderOn(versionId, "intake_open");
+    const [paidRow] = await s.db.db.select().from(orders).where(eq(orders.publicId, paidOnly));
+    await s.db.db.update(orders).set({ attention: "customer_response" }).where(eq(orders.id, paidRow!.id));
+    await s.db.db.insert(orderStageProgress).values({ orderId: paidRow!.id, workflowVersionId: versionId, stageKey: "payment_confirmed", state: "accepted", openedAt: new Date(), completedAt: new Date(), completedHow: "payment" } as never);
+    expect((await buyer.get({ orderId: paidOnly })).customerOrderAction).toBe("start");
 
     // Terminal → "view".
     await s.db.db.update(orders).set({ statusKey: "completed" }).where(eq(orders.publicId, orderId));
@@ -321,4 +343,28 @@ it("review L-A: team acceptance on a phase the customer does not submit is a war
   const issues = validateDraft(draft).filter((issue) => issue.code === "STAGE_ACCEPTANCE_UNUSED");
   expect(issues).toEqual([expect.objectContaining({ severity: "warning", path: "stages.2.adminTasks" })]);
   expect(validateDraft(toDraft(workflowDefinitionSchema.parse(STANDARD_V3_DEFINITION))).some((issue) => issue.code === "STAGE_ACCEPTANCE_UNUSED")).toBe(false);
+});
+
+it("T2: orders made through the real create path show Start order until Start is pressed (customer- and staff-created)", async () => {
+  const s = await setup();
+  try {
+    const group = await s.mod.catalog.createGroup(s.admin.principal, { name: "Synthetic group", description: "", sortOrder: 0, active: true });
+    const product = await s.mod.catalog.createProduct(s.admin.principal, {
+      groupId: group.publicId, productKey: "synthetic-start", sortOrder: 0, active: true, name: "Synthetic item", description: "", features: [], priceMinor: 1000, currency: "USD",
+    });
+    const items = [{ productPublicId: product.publicId, quantity: 1 }];
+    const own = await s.mod.orders.create(s.customer.principal, { projectName: "Synthetic own", items, idempotencyKey: idemKey() });
+    const onBehalf = await s.mod.orders.create(s.staff.principal, { projectName: "Synthetic on behalf", items, idempotencyKey: idemKey(), onBehalfOfCustomerPublicId: s.customer.publicId });
+    const buyer = s.as(s.customer.principal);
+    for (const orderId of [own.publicId, onBehalf.publicId]) {
+      // The team moves the order to a status where the customer is expected to act.
+      await s.db.db.update(orders).set({ attention: "customer_response" }).where(eq(orders.publicId, orderId));
+      expect((await buyer.get({ orderId })).customerOrderAction).toBe("start");
+      expect((await buyer.list({})).items.find((row) => row.publicId === orderId)!.customerOrderAction).toBe("start");
+      await buyer.start({ orderId });
+      expect((await buyer.get({ orderId })).customerOrderAction).toBe("continue");
+    }
+  } finally {
+    await s.db.cleanup();
+  }
 });
