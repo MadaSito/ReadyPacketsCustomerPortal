@@ -306,4 +306,77 @@ describe("audit envelope safeCounts filtering", () => {
     expect(forbidden.safe_counts).toEqual({ sessions_revoked: 1 });
     expect(forbidden.dropped_attributes).toBe(8);
   });
+
+  it("Increment 21: projects order format, phase completion/acceptance, workflow restore, file version, bulk policy, and accepted copy view keys with closed enums", async () => {
+    const { buildEnvelope, projectForExternal } = await import("./envelope.js");
+    const cryptoStub = {
+      pseudonym: () => "a".repeat(32),
+      encrypt: (v: string) => v,
+      decrypt: (v: string) => v,
+      blindIndex: () => "b".repeat(32),
+      hashToken: () => "c".repeat(64),
+    } as unknown as Parameters<typeof buildEnvelope>[1]["crypto"];
+    const ctx = {
+      eventId: "01JD0000000000000000000121",
+      observedAt: new Date("2026-12-20T15:00:00.000Z"),
+      durability: "durable" as const,
+      crypto: cryptoStub,
+      request: undefined,
+      config: { serviceName: "readypackets-test", installationId: "inst-test", releaseRef: "test", deploymentProfile: "development" },
+    };
+
+    const allowed = buildEnvelope(
+      {
+        category: "business",
+        eventName: "order.stage.submitted",
+        action: "submit",
+        outcome: "completed",
+        attributes: {
+          workflow_format: 2,
+          completes_on: "customer",
+          acceptance: "team",
+          restored_from_version_number: 3,
+          existing_workflow: true,
+          from_version: 1,
+          to_version: 2,
+          viewer_role: "staff",
+        },
+        safeCounts: { documents: 5 },
+      },
+      ctx,
+    );
+    expect(allowed.dropped_attributes).toBe(0);
+    const projected = projectForExternal(allowed);
+    expect(projected.attributes).toEqual({
+      workflow_format: 2,
+      completes_on: "customer",
+      acceptance: "team",
+      restored_from_version_number: 3,
+      existing_workflow: true,
+      from_version: 1,
+      to_version: 2,
+      viewer_role: "staff",
+    });
+    expect(projected.safe_counts).toEqual({ documents: 5 });
+    expect(projected.dropped_attributes).toBe(0);
+
+    // Out-of-vocabulary closed enum values are withheld by projectForExternal
+    const oov = buildEnvelope(
+      {
+        category: "business",
+        eventName: "policy.accepted_copy.viewed",
+        action: "view",
+        outcome: "completed",
+        attributes: {
+          completes_on: "other",
+          acceptance: "freeform",
+          viewer_role: "admin",
+        },
+      },
+      ctx,
+    );
+    const oovProjected = projectForExternal(oov);
+    expect(oovProjected.attributes).toEqual({});
+    expect(oovProjected.dropped_attributes).toBe(3);
+  });
 });

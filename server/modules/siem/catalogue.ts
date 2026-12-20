@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21";
 }
 
 /**
@@ -718,7 +718,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     defaultSeverity: "INFO",
     resourceType: "order",
     description: "Customer advanced an order phase (Next) and updated completion progress.",
-    forwardedAttributes: ["stage_key", "stage_index", "from_state", "to_state", "moved_to", "progress_percent"],
+    forwardedAttributes: ["stage_key", "stage_index", "from_state", "to_state", "moved_to", "progress_percent", "completes_on", "acceptance"],
     forwardedSafeCounts: [],
     withheldLocalKeys: ["order_public_id"],
     forwardable: true,
@@ -744,6 +744,8 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
       "review_needed",
       "moved_to",
       "progress_percent",
+      "completes_on",
+      "acceptance",
     ],
     forwardedSafeCounts: [],
     withheldLocalKeys: [
@@ -2295,6 +2297,79 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: [],
     forwardable: false,
     increment: "baseline",
+  },
+  /* ------------------------------------- Increment 21: Order start, workflow restore, file versions & policy copies */
+  {
+    eventName: "order.customer_started",
+    category: "business",
+    defaultSeverity: "INFO",
+    resourceType: "order",
+    description: "Customer started a new order under a configured workflow format.",
+    forwardedAttributes: ["workflow_format"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["order_public_id"],
+    forwardable: true,
+    increment: "21",
+  },
+  {
+    eventName: "workflow.draft.changed",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "workflow",
+    description: "Staff saved or restored a workflow draft (optionally restoring from a prior published version).",
+    forwardedAttributes: ["restored_from_version_number", "existing_workflow"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "21",
+  },
+  {
+    eventName: "workflow.changed",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "workflow",
+    description: "Staff published a new workflow version (optionally originating from a restored version).",
+    forwardedAttributes: ["restored_from_version_number"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "21",
+  },
+  {
+    eventName: "file.customer_version.changed",
+    category: "business",
+    defaultSeverity: "INFO",
+    resourceType: "file",
+    description: "Staff changed the customer-visible version of an order file (file name and path withheld).",
+    forwardedAttributes: ["from_version", "to_version"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["order_public_id", "file_public_id"],
+    forwardable: true,
+    increment: "21",
+  },
+  {
+    eventName: "policy.bulk_created",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "policy",
+    description: "Staff created multiple policy documents in one bulk action (document titles and bodies withheld).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: ["documents"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "21",
+  },
+  {
+    eventName: "policy.accepted_copy.viewed",
+    category: "business",
+    defaultSeverity: "INFO",
+    resourceType: "policy_acceptance",
+    description: "Customer or staff viewed or printed a stamped accepted policy copy (customer name and policy text withheld).",
+    forwardedAttributes: ["viewer_role"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["acceptance_public_id", "policy_public_id", "order_public_id"],
+    forwardable: true,
+    increment: "21",
   },
   {
     eventName: "siem.cursor.*",

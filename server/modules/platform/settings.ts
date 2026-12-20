@@ -4,6 +4,7 @@
  * Images are either an allowlisted self-hosted brand asset or an image uploaded through the validated path.
  */
 import { z } from "zod";
+import { customerNavHiddenSchema, type CustomerNavKey } from "../../../shared/customerNav.js";
 import { defineSetting } from "./settingsRegistry.js";
 
 // eslint-disable-next-line no-control-regex -- deliberately matching control characters to refuse them
@@ -119,9 +120,48 @@ export const PRESENTATION_ANNOUNCEMENT = defineSetting({
   sensitivity: "public",
 });
 
+export const PRESENTATION_CUSTOMER_NAV_HIDDEN = defineSetting({
+  key: "platform.presentation.customer_nav_hidden",
+  owner: "platform",
+  group: "presentation",
+  label: "Customer menu",
+  description: "Hiding an item only removes it from the menu. The page itself stays reachable.",
+  schema: customerNavHiddenSchema,
+  default: [] as CustomerNavKey[],
+  sensitivity: "public",
+});
+
+export function isValidIanaTimeZone(value: string): boolean {
+  if (value.length === 0 || value.length > 100 || CONTROL.test(value) || /\s/.test(value)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const businessTimeZoneSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .refine(isValidIanaTimeZone, "must be a valid IANA time zone");
+
+export const PLATFORM_BUSINESS_TIME_ZONE = defineSetting({
+  key: "platform.business_time_zone",
+  owner: "platform",
+  group: "general",
+  label: "Business time zone",
+  description: "IANA time zone used when stamping accepted policy copies (for example, UTC or America/New_York). Existing copies keep the zone recorded when they were accepted.",
+  schema: businessTimeZoneSchema,
+  default: "UTC",
+  sensitivity: "internal",
+});
+
 export const PRESENTATION_KEYS = [
   PRESENTATION_SLIDES.key,
   PRESENTATION_SLIDESHOW.key,
   PRESENTATION_SUPPORT_TEXT.key,
   PRESENTATION_ANNOUNCEMENT.key,
+  PRESENTATION_CUSTOMER_NAV_HIDDEN.key,
 ] as const;

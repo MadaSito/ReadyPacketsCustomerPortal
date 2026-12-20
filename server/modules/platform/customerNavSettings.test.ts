@@ -1,0 +1,191 @@
+import { describe, expect, it } from "vitest";
+import {
+  CUSTOMER_NAV_ITEMS,
+  CUSTOMER_NAV_KEYS,
+  LOCKED_CUSTOMER_NAV_KEYS,
+  customerNavHiddenSchema,
+  isLockedCustomerNavKey,
+  type CustomerNavKey,
+} from "../../../shared/customerNav.js";
+import { DomainError } from "../../core/errors.js";
+import type { AuditEmitter, Clock, Db, FieldCrypto, Logger, SettingsStore } from "../../core/types.js";
+import { createConsentService } from "./consent.js";
+import {
+  PLATFORM_BUSINESS_TIME_ZONE,
+  PRESENTATION_CUSTOMER_NAV_HIDDEN,
+  PRESENTATION_KEYS,
+  businessTimeZoneSchema,
+  isValidIanaTimeZone,
+} from "./settings.js";
+import { getSettingDefinition } from "./settingsRegistry.js";
+import { createSettingsStore } from "./settingsStore.js";
+
+const stubLogger: Logger = {
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  child: () => stubLogger,
+};
+
+const stubClock: Clock = { now: () => new Date("2026-12-20T12:00:00.000Z") };
+
+const stubCrypto: FieldCrypto = {
+  encrypt: (v: string) => v,
+  decrypt: (v: string) => v,
+  blindIndex: () => "b".repeat(32),
+  pseudonym: () => "a".repeat(32),
+  hashToken: () => "c".repeat(64),
+};
+
+const stubAudit: AuditEmitter = {
+  record: async () => undefined,
+  note: () => undefined,
+};
+
+describe("Increment 21: customer navigation & business time zone settings", () => {
+  it("declares the 13 canonical customer navigation keys with the 3 locked keys", () => {
+    expect(CUSTOMER_NAV_KEYS).toEqual([
+      "dashboard",
+      "orders",
+      "new_order",
+      "cart",
+      "messages",
+      "support",
+      "help",
+      "community",
+      "account_settings",
+      "billing",
+      "security",
+      "referrals",
+      "privacy",
+    ]);
+    expect(LOCKED_CUSTOMER_NAV_KEYS).toEqual(["orders", "security", "account_settings"]);
+    expect(CUSTOMER_NAV_ITEMS.map((item) => item.key)).toEqual([...CUSTOMER_NAV_KEYS]);
+    for (const key of LOCKED_CUSTOMER_NAV_KEYS) {
+      expect(isLockedCustomerNavKey(key)).toBe(true);
+      expect(CUSTOMER_NAV_ITEMS.find((item) => item.key === key)?.locked).toBe(true);
+    }
+    expect(isLockedCustomerNavKey("cart")).toBe(false);
+    expect(isLockedCustomerNavKey("community")).toBe(false);
+  });
+
+  it("registers platform.presentation.customer_nav_hidden as public, exportable, and in PRESENTATION_KEYS", () => {
+    const def = getSettingDefinition("platform.presentation.customer_nav_hidden");
+    expect(def).toBeDefined();
+    expect(def?.kind).toBe("value");
+    expect(def?.key).toBe(PRESENTATION_CUSTOMER_NAV_HIDDEN.key);
+    expect(def?.group).toBe("presentation");
+    expect(def?.sensitivity).toBe("public");
+    expect(def?.exportable).toBe(true);
+    if (def?.kind === "value") {
+      expect(def.default).toEqual([]);
+    }
+    expect(PRESENTATION_KEYS).toContain("platform.presentation.customer_nav_hidden");
+  });
+
+  it("validates customerNavHiddenSchema: allows non-locked subsets, refuses locked, unknown, and duplicate keys", () => {
+    expect(customerNavHiddenSchema.safeParse([]).success).toBe(true);
+    expect(customerNavHiddenSchema.safeParse(["cart", "community", "referrals"]).success).toBe(true);
+
+    // Unknown key refused
+    expect(customerNavHiddenSchema.safeParse(["nonexistent_key"]).success).toBe(false);
+
+    // Duplicate keys refused
+    expect(customerNavHiddenSchema.safeParse(["cart", "cart"]).success).toBe(false);
+
+    // Locked keys refused with NAV_ITEM_LOCKED issue
+    for (const locked of LOCKED_CUSTOMER_NAV_KEYS) {
+      const parsed = customerNavHiddenSchema.safeParse(["cart", locked]);
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues.some((issue) => issue.code === "custom" && issue.message === "NAV_ITEM_LOCKED")).toBe(true);
+      }
+    }
+  });
+
+  it("SettingsStore.update throws DomainError NAV_ITEM_LOCKED when hiding any locked navigation item", async () => {
+    const store = createSettingsStore({
+      db: {} as unknown as Db,
+      crypto: stubCrypto,
+      audit: stubAudit,
+      clock: stubClock,
+      logger: stubLogger,
+    });
+
+    for (const locked of LOCKED_CUSTOMER_NAV_KEYS) {
+      await expect(
+        store.update("platform.presentation.customer_nav_hidden", [locked], { expectedVersion: 0 }),
+      ).rejects.toMatchObject({
+        code: "VALIDATION",
+        reasonCode: "NAV_ITEM_LOCKED",
+        safeMessage: "This menu item is always shown.",
+      });
+    }
+
+    await expect(
+      store.update("platform.presentation.customer_nav_hidden", ["not_a_key"], { expectedVersion: 0 }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof DomainError && err.reasonCode === "INVALID_SETTING_VALUE");
+  });
+
+  it("exposes customerNavHidden in consent.bootstrap(), strips locked keys defensively, and fails open to []", async () => {
+    let storedHidden: CustomerNavKey[] = ["cart", "community", "orders"];
+    let shouldThrow = false;
+
+    const fakeSettings: SettingsStore = {
+      get: async <T>(key: string, _parse: (raw: unknown) => T, fallback: T): Promise<T> => {
+        if (key === PRESENTATION_CUSTOMER_NAV_HIDDEN.key) {
+          if (shouldThrow) throw new Error("db unavailable");
+          return storedHidden as unknown as T;
+        }
+        return fallback;
+      },
+      set: async () => undefined,
+      getSecret: async () => null,
+      setSecret: async () => undefined,
+      isFeatureEnabled: async () => false,
+    };
+
+    const consent = createConsentService({
+      db: {} as unknown as Db,
+      settings: fakeSettings,
+      crypto: stubCrypto,
+      audit: stubAudit,
+      clock: stubClock,
+      logger: stubLogger,
+    });
+
+    const boot = await consent.bootstrap();
+    expect(boot.customerNavHidden).toEqual(["cart", "community"]);
+
+    storedHidden = [];
+    const bootEmpty = await consent.bootstrap();
+    expect(bootEmpty.customerNavHidden).toEqual([]);
+
+    shouldThrow = true;
+    const bootFallback = await consent.bootstrap();
+    expect(bootFallback.customerNavHidden).toEqual([]);
+  });
+
+  it("registers platform.business_time_zone with default UTC and validates IANA time zones", () => {
+    const def = getSettingDefinition("platform.business_time_zone");
+    expect(def).toBeDefined();
+    expect(def?.kind).toBe("value");
+    expect(def?.key).toBe(PLATFORM_BUSINESS_TIME_ZONE.key);
+    expect(def?.group).toBe("general");
+    expect(def?.sensitivity).toBe("internal");
+    expect(def?.exportable).toBe(true);
+    if (def?.kind === "value") {
+      expect(def.default).toBe("UTC");
+    }
+
+    for (const valid of ["UTC", "Etc/UTC", "America/New_York", "Europe/London", "Asia/Tokyo"]) {
+      expect(isValidIanaTimeZone(valid)).toBe(true);
+      expect(businessTimeZoneSchema.safeParse(valid).success).toBe(true);
+    }
+
+    for (const invalid of ["", "   ", "Mars/Olympus", "Invalid/Zone", "America/New York", "UTC\u0000", "UTC\n"]) {
+      expect(businessTimeZoneSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+});

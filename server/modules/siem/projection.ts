@@ -161,7 +161,10 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "to_value",
   "trigger",
   "via",
+  "viewer_role",
   "visibility",
+  "acceptance",
+  "completes_on",
 ]);
 
 /** Integrity custody SHA-256 hex digest keys permitted on external audit checkpoint/export/spec/template events (never personal data). */
@@ -247,7 +250,11 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "version",
   "version_number",
   "window_minutes",
+  "workflow_format",
   "workflow_version",
+  "restored_from_version_number",
+  "from_version",
+  "to_version",
 ]);
 
 /** Explicit allowlist of boolean/null flag keys permitted in external audit projections. */
@@ -313,6 +320,7 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "typed_name_present",
   "uncertain_delivery",
   "was_enabled",
+  "existing_workflow",
 ]);
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
@@ -352,6 +360,7 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "characters",
   "converted",
   "count",
+  "documents",
   "created",
   "customers",
   "deleted",
@@ -430,6 +439,9 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   job_type: AUDIT_EXTERNAL_ENUM_VOCABULARIES.job_type!,
   schedule_key: AUDIT_EXTERNAL_ENUM_VOCABULARIES.schedule_key!,
   original_reason: AUDIT_EXTERNAL_ENUM_VOCABULARIES.original_reason!,
+  completes_on: AUDIT_EXTERNAL_ENUM_VOCABULARIES.completes_on!,
+  acceptance: AUDIT_EXTERNAL_ENUM_VOCABULARIES.acceptance!,
+  viewer_role: AUDIT_EXTERNAL_ENUM_VOCABULARIES.viewer_role!,
   category: new Set([...VALID_CATEGORIES, "start", "working", "waiting", "done", "canceled"]),
   status_category: new Set(["start", "working", "waiting", "done", "canceled"]),
   status_tone: new Set(["neutral", "info", "success", "warning", "danger"]),
