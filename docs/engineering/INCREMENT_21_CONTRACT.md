@@ -213,6 +213,11 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - the phase needs a customer submit (`progression: "submit_lock"` or `completesOn: "customer"`) and the run is not submitted, in_review or accepted; or
   - the phase needs a customer submit, has `review_submission`, and the run is not accepted (build note: limited to phases the customer submits; a `next` phase never reaches `submitted`, so `review_submission` there does not hold the exit). This case refuses only changes whose target is in a DIFFERENT phase.
 
+  Code review Lows at db450e3d (lead: fix all three in this increment):
+  - L-B: a TERMINAL target is never "inside the phase": while the team reviews, a terminal status in the same stage is refused with `STAGE_REVIEW_PENDING` (guard, not a validation rule, so pinned versions are covered). Test: T4 (review L-B).
+  - L-C: `restoreVersion` refuses a stored version the draft shape cannot hold with `WORKFLOW_DRAFT_INVALID` "This version cannot be opened as a draft." (no draft is created). Test: T5 (review L-C).
+  - L-A: draft validation WARNING `STAGE_ACCEPTANCE_UNUSED` (path `stages.N.adminTasks`) "Team acceptance only applies to phases the customer submits, so it has no effect on this phase." when `review_submission` sits on a phase that is neither `submit_lock` nor `completesOn: "customer"`. Publish is not blocked. R14 (client_builder) shows "Acceptance" only for submit phases.
+
   Build note: the implementation is `customerExitBlocked(db, orderId, versionId, bound, fromStatus, toStatus)` over the pure `customerExitBlockReason` in stageModel.ts; the transition list filters per transition.
 
   It is used at:

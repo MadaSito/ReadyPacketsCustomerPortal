@@ -17,6 +17,7 @@ import { STANDARD_V3_DEFINITION } from "./stageModel.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
 import { workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 import { customerOrderAction } from "./customerOrderAction.js";
+import { toDraft, validateDraft } from "./workflowDesign.js";
 
 async function setup() {
   const db = await createTestDb({ schema: ordersTestSchema });
@@ -257,4 +258,54 @@ it("T5: a restored version that fails today's rules opens as a draft but cannot 
   } finally {
     await s.db.cleanup();
   }
+});
+
+it("T4 (review L-B): while the team reviews, a terminal status inside the same phase is still refused", async () => {
+  const s = await setup();
+  try {
+    const base = customerPhaseDefinition(true);
+    const definition: WorkflowDefinition = {
+      ...base,
+      states: [...base.states, { key: "closed_early", label: "Closed early", customerLabel: "Closed early", kind: "terminal", tone: "neutral" }],
+      stages: base.stages!.map((stage) => (stage.key === "phase_1_intake" ? { ...stage, statusKeys: [...stage.statusKeys, "closed_early"] } : stage)),
+      transitions: [...base.transitions, { from: "in_review", to: "closed_early", allowedBy: ["customer", "staff", "admin"], notifyCustomer: false, requiresNote: false }],
+    };
+    const { versionId } = await s.workflowWith(definition);
+    const orderId = await s.orderOn(versionId, "intake_open");
+    const buyer = s.as(s.customer.principal);
+    const open = await buyer.stages.workspace({ orderId });
+    await buyer.stages.submit({ orderId, stageKey: "phase_1_intake", expectedVersion: open.version });
+    const [row] = await s.db.db.select().from(orders).where(eq(orders.publicId, orderId));
+    expect(row!.statusKey).toBe("in_review");
+    expect((await buyer.get({ orderId })).transitions.map((t) => t.to)).not.toContain("closed_early");
+    await expect(buyer.transition({ orderId, expectedVersion: row!.version, toStatus: "closed_early" })).rejects.toMatchObject({ cause: { reasonCode: "STAGE_REVIEW_PENDING" } });
+  } finally {
+    await s.db.cleanup();
+  }
+});
+
+it("T5 (review L-C): a stored version the draft shape cannot hold is refused with WORKFLOW_DRAFT_INVALID", async () => {
+  const s = await setup();
+  try {
+    const first = await s.workflowWith({ ...workflowDefinitionSchema.parse(STANDARD_V3_DEFINITION), unexpected: true } as never, 1);
+    await s.workflowWith(workflowDefinitionSchema.parse(STANDARD_V3_DEFINITION), 2, first.workflowId);
+    const [wf] = await s.db.db.select().from(orderWorkflows).where(eq(orderWorkflows.id, first.workflowId));
+    await expect(s.mod.workflows.restoreVersion(s.admin.principal, { workflowId: wf!.publicId, versionId: first.versionPublicId })).rejects.toMatchObject({
+      code: "VALIDATION",
+      reasonCode: "WORKFLOW_DRAFT_INVALID",
+    });
+    expect(await s.db.db.select().from(orderWorkflowDrafts)).toEqual([]);
+  } finally {
+    await s.db.cleanup();
+  }
+});
+
+it("review L-A: team acceptance on a phase the customer does not submit is a warning, not an error", () => {
+  const draft = toDraft(workflowDefinitionSchema.parse({
+    ...STANDARD_V3_DEFINITION,
+    stages: STANDARD_V3_DEFINITION.stages!.map((stage) => (stage.key === "phase_2_synthesis" ? { ...stage, adminTasks: [...stage.adminTasks, "review_submission"] } : stage)),
+  }));
+  const issues = validateDraft(draft).filter((issue) => issue.code === "STAGE_ACCEPTANCE_UNUSED");
+  expect(issues).toEqual([expect.objectContaining({ severity: "warning", path: "stages.2.adminTasks" })]);
+  expect(validateDraft(toDraft(workflowDefinitionSchema.parse(STANDARD_V3_DEFINITION))).some((issue) => issue.code === "STAGE_ACCEPTANCE_UNUSED")).toBe(false);
 });

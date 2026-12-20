@@ -401,7 +401,13 @@ export function createWorkflowService(deps: WorkflowDeps) {
         if (open) throw new DomainError("CONFLICT", "WORKFLOW_DRAFT_EXISTS", "This workflow already has a draft. Open it, or discard it first.", { draftId: open.publicId });
         // R16: read leniently — a version that fails TODAY's rules still opens as a draft, with its issues listed by
         // the editor; publishDraft runs the full current validation.
-        const definition = toDraft(version.definition as WorkflowDefinition);
+        let definition: WorkflowDraftDefinition;
+        try {
+          definition = toDraft(version.definition as WorkflowDefinition);
+        } catch {
+          // Review L-C: a stored version the draft shape cannot hold is refused cleanly, never as a raw parse error.
+          throw validation("WORKFLOW_DRAFT_INVALID", "This version cannot be opened as a draft.");
+        }
         const layout = (await layoutOf(tx, version.id)).layout;
         const now = deps.clock.now();
         const publicId = ulid(now.getTime());

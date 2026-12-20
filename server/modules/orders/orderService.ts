@@ -2152,7 +2152,8 @@ async function customerExitBlocked(
     .where(and(eq(orderStageProgress.orderId, orderId), eq(orderStageProgress.workflowVersionId, workflowVersionId), eq(orderStageProgress.stageKey, stage.key)))
     .limit(1);
   const reason = customerExitBlockReason(model, fromStatus, row?.state ?? null);
-  if (reason === "review_pending" && stageIndexOfStatus(model, toStatus) === index) return null;
+  // Review L-B: a terminal target never counts as "inside the phase", even when it sits in the same stage.
+  if (reason === "review_pending" && stageIndexOfStatus(model, toStatus) === index && findState(bound.definition, toStatus)?.kind !== "terminal") return null;
   return reason;
 }
 
