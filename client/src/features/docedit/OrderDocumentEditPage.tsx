@@ -64,9 +64,21 @@ function ensureDocxFileName(name: string): string {
   return trimmed.toLowerCase().endsWith(".docx") ? trimmed : `${trimmed}.docx`;
 }
 
-function buildDocumentEndpoint(orderId: string, fileId: string, taskKey: string | undefined): string {
+function buildDocumentEndpoint(
+  orderId: string,
+  fileId: string,
+  taskKey: string | undefined,
+  customerVersionChoice?: { customerVersion: "updated" | "original"; customerVersionLock: number },
+): string {
   const base = `/api/files/orders/${encodeURIComponent(orderId)}/${encodeURIComponent(fileId)}/document`;
-  return taskKey ? `${base}?taskKey=${encodeURIComponent(taskKey)}` : base;
+  const params = new URLSearchParams();
+  if (taskKey) params.set("taskKey", taskKey);
+  if (customerVersionChoice) {
+    params.set("customerVersion", customerVersionChoice.customerVersion);
+    params.set("customerVersionLock", String(customerVersionChoice.customerVersionLock));
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
 async function readHttpErrorMessage(response: Response, fallback: string): Promise<string> {
@@ -130,6 +142,21 @@ export function OrderDocumentEditView({ area }: OrderDocumentEditPageProps) {
       retry: false,
     }),
   );
+
+  const canPickCustomerVersion = area === "console" && !taskKey;
+  const orderFileLockQuery = useQuery({
+    queryKey: ["docedit.orderFileLock", orderId, fileId],
+    enabled: validIds && canPickCustomerVersion,
+    retry: false,
+    queryFn: async () => {
+      const listApi = (api.files as Partial<typeof api.files>).list;
+      if (!listApi) return 0;
+      const res = await listApi.query({ orderId, limit: 100, includeVersions: true });
+      return res.items.find((item) => item.publicId === fileId)?.customerVersionLock ?? 0;
+    },
+  });
+  const currentFileLock = orderFileLockQuery.data ?? 0;
+  const [customerVersion, setCustomerVersion] = useState<"updated" | "original">("updated");
 
   const status = statusQuery.data;
   const maxBytes = status?.maxBytes;
@@ -322,7 +349,16 @@ export function OrderDocumentEditView({ area }: OrderDocumentEditPageProps) {
       uploadBytes.set(built.bytes);
       formData.append("files", new File([uploadBytes], fileName, { type: DOCX_MIME }));
 
-      const endpoint = apiUrl(buildDocumentEndpoint(orderId, fileId, taskKey));
+      const endpoint = apiUrl(
+        buildDocumentEndpoint(
+          orderId,
+          fileId,
+          taskKey,
+          canPickCustomerVersion
+            ? { customerVersion, customerVersionLock: currentFileLock }
+            : undefined,
+        ),
+      );
       const response = await sessionFetch(endpoint, {
         method: "POST",
         body: formData,
@@ -630,6 +666,43 @@ export function OrderDocumentEditView({ area }: OrderDocumentEditPageProps) {
                   : "Read-only preview of the converted Word document."
               }
             >
+              {canPickCustomerVersion && canEditNow ? (
+                <fieldset className="mb-4 grid gap-2 rounded-[var(--radius-control)] border border-line bg-surface-muted p-3">
+                  <legend className="px-1 text-sm font-medium text-ink">What the customer sees after saving</legend>
+                  <div className="flex items-start gap-2 text-sm text-body">
+                    <input
+                      id="docedit-customer-version-updated"
+                      type="radio"
+                      name="docedit-customer-version"
+                      value="updated"
+                      checked={customerVersion === "updated"}
+                      disabled={saving}
+                      onChange={() => setCustomerVersion("updated")}
+                      className="mt-1"
+                    />
+                    <label htmlFor="docedit-customer-version-updated" className="cursor-pointer">
+                      <span className="font-medium text-ink">Show updated version to customer</span>
+                      <span className="block text-xs text-muted">Customers will see this saved version instead of the previous one.</span>
+                    </label>
+                  </div>
+                  <div className="flex items-start gap-2 text-sm text-body">
+                    <input
+                      id="docedit-customer-version-original"
+                      type="radio"
+                      name="docedit-customer-version"
+                      value="original"
+                      checked={customerVersion === "original"}
+                      disabled={saving}
+                      onChange={() => setCustomerVersion("original")}
+                      className="mt-1"
+                    />
+                    <label htmlFor="docedit-customer-version-original" className="cursor-pointer">
+                      <span className="font-medium text-ink">Keep original for customer</span>
+                      <span className="block text-xs text-muted">Customers keep seeing their current version; this saved version is staff only.</span>
+                    </label>
+                  </div>
+                </fieldset>
+              ) : null}
               <Suspense
                 fallback={
                   <div className="flex items-center gap-3 py-8 text-sm text-body" role="status">

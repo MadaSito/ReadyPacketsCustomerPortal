@@ -216,6 +216,37 @@ describe("BulkPoliciesDialog (R24 preview and commit)", () => {
       ],
     });
   });
+
+  it("rejects any file whose file.size exceeds the per-file limit BEFORE reading it (L-C2)", async () => {
+    const bulkPreview = vi.fn();
+    setTrpcMock({ bulkPreview });
+    const { importDocumentFile } = await import("@/lib/docconvert");
+    wrap(<BulkPoliciesDialog onClose={() => {}} />);
+
+    const input = screen.getByLabelText("Choose policy files");
+
+    const hugeTxt = new File(["x"], "huge-policy.txt", { type: "text/plain" });
+    Object.defineProperty(hugeTxt, "size", { value: MAX_BULK_FILE_BODY_BYTES + 1 });
+    const txtReadSpy = vi.spyOn(hugeTxt, "text");
+
+    fireEvent.change(input, { target: { files: [hugeTxt] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/huge-policy\.txt.*exceeds the 180,000-byte per-file limit/i)).toBeTruthy();
+    });
+    expect(txtReadSpy).not.toHaveBeenCalled();
+    expect(bulkPreview).not.toHaveBeenCalled();
+
+    const hugeMd = new File(["x"], "huge-terms.md", { type: "text/markdown" });
+    Object.defineProperty(hugeMd, "size", { value: MAX_BULK_FILE_BODY_BYTES + 1 });
+    fireEvent.change(input, { target: { files: [hugeMd] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/huge-terms\.md.*exceeds the 180,000-byte per-file limit/i)).toBeTruthy();
+    });
+    expect(importDocumentFile).not.toHaveBeenCalled();
+    expect(bulkPreview).not.toHaveBeenCalled();
+  });
 });
 
 describe("TermsPage (R31 publicTerms wiring & fallback)", () => {

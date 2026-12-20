@@ -58,7 +58,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const toast = useToast();
   const [versions, setVersions] = useState(false);
   const [trash, setTrash] = useState(false);
-  const [replacement, setReplacement] = useState<FileRecord | null>(null);
+  const [replacement, setReplacement] = useState<LibraryFileRecord | null>(null);
   const [action, setAction] = useState<FileAction | null>(null);
   const [customerRemoveTarget, setCustomerRemoveTarget] = useState<LibraryFileRecord | null>(null);
   const [customerRemoveError, setCustomerRemoveError] = useState<string | null>(null);
@@ -88,6 +88,10 @@ export default function OrderFilesTab({ orderId, area }: Props) {
       refetchInterval: (query) => query.state.data?.pages.some((page) => page.items.some((file) => file.conversionState === "converting")) ? 5000 : false },
   ));
   const visibility = useMutation(trpc.files.setVisibility.mutationOptions());
+  const setCustomerVersionMut = useMutation({
+    mutationFn: (input: { orderPublicId: string; filePublicId: string; expectedVersion: number | null }) =>
+      api.files.setCustomerVersion.mutate(input),
+  });
   const remove = useMutation(trpc.files.remove.mutationOptions());
   const restore = useMutation(trpc.files.restore.mutationOptions());
   const loadedRows = list.data?.pages.flatMap((page) => page.items) ?? [];
@@ -285,6 +289,9 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="block break-all font-medium text-ink">{file.displayName}</span>
                     {isRecentlyUploaded(file) ? <Badge tone="success">Just uploaded</Badge> : null}
+                    {consoleArea && file.isCustomerVersion === true ? (
+                      <Badge tone="info">Shown to customer</Badge>
+                    ) : null}
                     {consoleArea && file.deletedAt && file.removedByCustomer ? (
                       <Badge tone="neutral">Removed by customer</Badge>
                     ) : null}
@@ -340,6 +347,35 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                     <Button size="sm" variant="secondary" onClick={() => setAction({ file, kind: "visibility" })}>
                       {file.visibility === "staff_only" ? "Show to customer" : "Hide from customer"}
                       <span className="sr-only">: {file.displayName}</span>
+                    </Button>
+                  ) : null}
+                  {staffActions && !file.deletedAt && !file.slotKey && file.isCustomerVersion === false ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={setCustomerVersionMut.isPending && setCustomerVersionMut.variables?.filePublicId === file.publicId}
+                      onClick={() => {
+                        void (async () => {
+                          try {
+                            await setCustomerVersionMut.mutateAsync({
+                              orderPublicId: orderId,
+                              filePublicId: file.publicId,
+                              expectedVersion: file.customerVersionLock ?? null,
+                            });
+                            await reload();
+                            toast.show({ tone: "success", title: "Customer version updated" });
+                          } catch (error) {
+                            toast.show({
+                              tone: "danger",
+                              title: "Could not change customer version",
+                              description: errorMessage(error, "Reload the order before trying again."),
+                            });
+                          }
+                        })();
+                      }}
+                    >
+                      Show this version
+                      <span className="sr-only">: {file.displayName} v{file.version}</span>
                     </Button>
                   ) : null}
                   {canReplace || staffActions ? <DropdownMenu
@@ -456,7 +492,13 @@ export default function OrderFilesTab({ orderId, area }: Props) {
           audio={first?.audio} slot={replacementSlot && slots ? { ...replacementSlot, statusKey: slots.statusKey } : undefined}
           phase={replacement.stageKey ? { key: replacement.stageKey,
             intent: replacementSlot ? undefined : replacement.contentType.startsWith("audio/") ? "prerecorded_audio" : "document" } : undefined}
-          replace={{ id: replacement.publicId, category: replacement.category, visibility: replacement.visibility }} /> : null}
+          replace={{
+            id: replacement.publicId,
+            category: replacement.category,
+            visibility: replacement.visibility,
+            customerVersionLock: replacement.customerVersionLock ?? null,
+            canChangeCustomerVersion: consoleArea && !replacement.slotKey,
+          }} /> : null}
       </Dialog>
       <FileAudioDialog orderId={orderId} file={playing} onClose={() => setPlaying(null)} />
       <ConfirmDialog open={!!action} onOpenChange={(open) => { if (!open) setAction(null); }}

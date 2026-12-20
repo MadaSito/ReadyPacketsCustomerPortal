@@ -111,6 +111,14 @@ export function BulkPoliciesDialog({ onClose }: { onClose: () => void }) {
       return;
     }
 
+    for (const file of rawFiles) {
+      if (file.size > MAX_BULK_FILE_BODY_BYTES) {
+        setPrepared([]);
+        setError(`"${file.name}" exceeds the ${MAX_BULK_FILE_BODY_BYTES.toLocaleString()}-byte per-file limit.`);
+        return;
+      }
+    }
+
     setPreparing(true);
     try {
       const next: PreparedBulkPolicyFile[] = [];
