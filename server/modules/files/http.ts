@@ -16,6 +16,11 @@ import { uploadIntents } from "./governance.js";
 import { fileCategories, fileVisibilities } from "./schema.js";
 import { slotKeySchema, transcriptSchema } from "./settings.js";
 
+/** Increment 21 (R22): staff choice on replace/edit; `customerVersionLock` = files.list `customerVersionLock` (0 = none). */
+const customerVersionQuery = {
+  customerVersion: z.enum(["updated", "original"]).optional(),
+  customerVersionLock: z.coerce.number().int().min(0).max(2_147_483_647).optional(),
+};
 const options = z.strictObject({
   category: z.enum(fileCategories).default("supporting"),
   visibility: z.enum(fileVisibilities).default("customer_visible"),
@@ -25,11 +30,12 @@ const options = z.strictObject({
   source: z.literal("recording").optional(),
   stageKey: stageKeySchema.optional(),
   intent: z.enum(uploadIntents).optional(),
+  ...customerVersionQuery,
 });
 const downloadBody = z.strictObject({ ticket: z.string().length(43).regex(/^[a-zA-Z0-9_-]{43}$/) });
 const publicId = z.string().length(26).regex(ULID_PATTERN);
 const documentParams = z.strictObject({ orderPublicId: publicId, filePublicId: publicId });
-const documentQuery = z.strictObject({ taskKey: slotKeySchema.optional() });
+const documentQuery = z.strictObject({ taskKey: slotKeySchema.optional(), ...customerVersionQuery });
 const playbackCookie = "rp_audio_grant";
 const multipartInvalid = () => validation("INVALID_MULTIPART", "Send one or more files using the multipart file fields.");
 const requestTooLarge = () => validation("UPLOAD_REQUEST_TOO_LARGE", "The upload request exceeds the allowed size.");

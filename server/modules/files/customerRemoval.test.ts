@@ -19,7 +19,7 @@ import { DEFAULT_WORKFLOW, workflowDefinitionSchema, type WorkflowDefinition } f
 import { CUSTOMER_REMOVAL_MAX_PER_MINUTE, customerRemovalUsage, EARLIER_SUBMISSION_MESSAGE } from "./customerRemoval.js";
 import { createFilesModule, type FilesModule } from "./index.js";
 import { filesRouter } from "./router.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles } from "./schema.js";
 
 let db: TestDb;
 let h: TestHarness;
@@ -43,7 +43,7 @@ const definition: WorkflowDefinition = {
 };
 
 beforeAll(async () => {
-  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, auditEvents } });
+  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, auditEvents } });
   h = createTestDeps({ db: db.db });
   files = createFilesModule(h.deps);
   Object.assign(h.services, { identity: fakeIdentity(h, db.db), orders: createOrdersModule(h.deps), files });

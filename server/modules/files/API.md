@@ -78,3 +78,31 @@
 - Jobs: `files.retention` expires tickets and purges due soft-deleted files under a job fence and locked legal-hold check. It records durable intent before physical removal; completion and the row update share the fenced transaction. Stale upload staging is swept only in the uploader-owned partition, never portable/recovery staging. Settings key: `files.type_rules`.
 - Health: `storage.local`, `files.antivirus`. Optional `createFilesModule(deps, { scanner })` injects a scanner for upload and adoption; the adapter must consume the entire stream to approve. Production composition leaves it unconfigured.
 - UI: order Files tab and `/admin/files`. The Files tab uses server-supplied rules for early feedback and indeterminate progress until server confirmation. Tickets are requested per click, sent in a POST body, and never persisted in the query cache. Admin overview reports counts for byte-bearing versions and files in retention, not filesystem capacity.
+
+## Increment 21: the customer version (R20-R23)
+
+- **Rule.** Customers (no `files.read_all`, or any team-scoped read) see exactly one row of each logical file. That row is the
+  `order_file_customer_versions` pointer row when one exists. Otherwise it is the head row (`superseded_at IS NULL`). The row
+  must also be customer_visible, not deleted and not purged. A pointer to a row that is hidden, deleted or purged shows no
+  version, and there is never a fallback. Derivatives follow their source row. Every other row gives `NOT_FOUND FILE_NOT_FOUND`
+  on these paths: list (with or without `includeVersions`), document status and versions, the Word open/save routes, download
+  ticket issue and redeem, playback, deliverables and archives, `teamFiles`, `assertCanReadFile` (message attachments), the
+  public API, and customer removal. The shared predicate is `customerVersion.ts`.
+- **Upload / edit (staff).** `POST /api/files/upload/:orderId` and `POST /api/files/orders/:orderPublicId/:filePublicId/document`
+  accept `customerVersion=updated|original` (default `updated`; customers' values are ignored) and `customerVersionLock`
+  (the list's `customerVersionLock`, `0` = none).
+  - `original` requires `versionOf`/an edited file, the lock, and `files.visibility.change`. The new row is staff_only and the
+    pointer keeps the version customers saw.
+  - `updated` on a file with a pointer clears it, which needs `files.visibility.change`.
+  - Task/slot files have no choice (`FILE_CUSTOMER_VERSION_UNAVAILABLE`).
+  - A changed lock gives `CONFLICT FILE_CUSTOMER_VERSION_CHANGED`.
+  - The old "same visibility" version rule is gone; the category rule stays.
+- **Customer edit of a pinned file.** Editing or replacing the pinned row gives `CONFLICT FILE_EDIT_UNAVAILABLE`. The hidden
+  head gives `NOT_FOUND`.
+- **`files.setCustomerVersion({ orderPublicId, filePublicId, expectedVersion })`** ("Show this version"). It needs
+  `files.visibility.change` and order write access. It runs in one transaction under the order lock and the pointer row lock.
+  `expectedVersion` is the list's `customerVersionLock` (null = no pointer). Choosing the head row clears the pointer. Returns
+  `{ filePublicId, customerVersionLock }`.
+- **Staff `files.list` items** gain `isCustomerVersion` and `customerVersionLock` (number or null).
+- **Audit.** `file.customer_version.changed` with `{ from_version, to_version }` (file version numbers; 0 = no version).
+- **Activity entries** stay history. They carry no file names, and any link resolves through the same rule.
