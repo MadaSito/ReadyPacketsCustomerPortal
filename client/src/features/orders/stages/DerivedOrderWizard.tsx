@@ -300,17 +300,21 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
             initialIndex={resumeIndex(steps)}
             renderStep={renderStep}
             errors={error ? [{ message: error }] : []}
-            final={{
-              label: finalLabel,
-              hint: finalHint,
-              busy: transition.isPending,
-              disabledReason: open.length
-                ? "Complete the steps marked Not done first."
-                : reviewStep?.blockedReason
-                  ? reviewStep.blockedReason
-                  : finish ? null : "There is nothing more to send now; our team takes it from here.",
-              run: () => void runFinish(),
-            }}
+            final={
+              !finish && waitingKind === "status_action" && waitingAction
+                ? null
+                : {
+                    label: finalLabel,
+                    hint: finalHint,
+                    busy: transition.isPending,
+                    disabledReason: open.length
+                      ? "Complete the steps marked Not done first."
+                      : reviewStep?.blockedReason
+                        ? reviewStep.blockedReason
+                        : finish ? null : "There is nothing more to send now; our team takes it from here.",
+                    run: () => void runFinish(),
+                  }
+            }
           />
         </div>
       </Card>
