@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { CUSTOMER_NAV_KEYS, isLockedCustomerNavKey } from "../../../shared/customerNav.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createTestDeps, fakePrincipal, silentLogger, withTestRequest, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { newRequestContext } from "../../core/requestContext.js";
@@ -47,7 +49,34 @@ const enable = () => withTestRequest(() => store.setFeature(CONSENT_FLAG.flag, t
 describe("consent router authorization", () => {
   it("bootstrap and inventory are public and expose only safe data", async () => {
     const b = await caller(null).bootstrap();
-    expect(Object.keys(b).sort()).toEqual(["consent", "features"]);
+    expect(Object.keys(b).sort()).toEqual(["consent", "customerNavHidden", "features"]);
+    expect(b.customerNavHidden).toEqual([]);
+
+    await withTestRequest(() =>
+      store.update("platform.presentation.customer_nav_hidden", ["cart", "community"], { expectedVersion: 0 }),
+    );
+    const bValid = await caller(null).bootstrap();
+    expect(bValid.customerNavHidden).toEqual(["cart", "community"]);
+    for (const key of bValid.customerNavHidden) {
+      expect(CUSTOMER_NAV_KEYS).toContain(key);
+      expect(isLockedCustomerNavKey(key)).toBe(false);
+    }
+
+    // Even if raw storage is mutated with a locked or unknown key, the public bootstrap surface never leaks them.
+    await t.db
+      .update(platformSettings)
+      .set({ valueJson: ["cart", "orders", "unknown_internal"] })
+      .where(eq(platformSettings.settingKey, "platform.presentation.customer_nav_hidden"));
+    store.invalidate("platform.presentation.customer_nav_hidden");
+    const bRaw = await caller(null).bootstrap();
+    expect(Array.isArray(bRaw.customerNavHidden)).toBe(true);
+    expect(bRaw.customerNavHidden).not.toContain("orders");
+    expect(bRaw.customerNavHidden).not.toContain("unknown_internal");
+    for (const key of bRaw.customerNavHidden) {
+      expect(CUSTOMER_NAV_KEYS).toContain(key);
+      expect(isLockedCustomerNavKey(key)).toBe(false);
+    }
+
     const inv = await caller(null).consent.inventory();
     expect(Object.keys(inv).sort()).toEqual(["categories", "enabled", "items", "policyVersion", "renewMonths"]);
   });
