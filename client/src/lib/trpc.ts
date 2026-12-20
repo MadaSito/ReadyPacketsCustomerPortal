@@ -55,9 +55,13 @@ export function createApiClient() {
   const transport = { url: apiUrl("/api/trpc"), transformer: superjson, fetch: sessionFetch };
   return createTRPCClient<AppRouter>({
     links: [dropInfiniteDirectionLink, splitLink({
-      // These two mutations have a dedicated, non-batch HTTP body budget for workflow packages.
-      condition: ({ type, path }) => type === "mutation" &&
-        (path === "orders.admin.workflows.transfer.preview" || path === "orders.admin.workflows.transfer.applyImport"),
+      // These mutations have dedicated, non-batch HTTP body budgets (workflow packages and bulk policy drafts).
+      condition: ({ type, path }) =>
+        type === "mutation" &&
+        (path === "orders.admin.workflows.transfer.preview" ||
+          path === "orders.admin.workflows.transfer.applyImport" ||
+          path === "compliance.policies.admin.bulkPreview" ||
+          path === "compliance.policies.admin.bulkCreate"),
       true: httpLink(transport),
       false: httpBatchLink({ ...transport, maxItems: TRPC_MAX_BATCH_SIZE, maxURLLength: TRPC_CLIENT_MAX_URL_LENGTH }),
     })],

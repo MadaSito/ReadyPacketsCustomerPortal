@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Button, Callout, Dialog, Field, Tabs, Textarea } from "@/ui";
+import { BUSINESS_TIME_ZONE_KEY, BusinessTimeZonePicker } from "./BusinessTimeZonePicker";
 import { formSupported, hasUnsupportedPart, serverFieldErrors, validateValue, type FieldErrors } from "./fieldForm";
 import { parseEditorValue, viewField, type SettingView } from "./model";
 import { SettingFieldsForm } from "./SettingFieldsForm";
@@ -75,10 +76,24 @@ function SettingForm({ view, onSubmit }: { view: SettingView; onSubmit: (value: 
   }
 
   const errorCount = Object.keys(errors).length;
+  const isBusinessTimeZone = view.key === BUSINESS_TIME_ZONE_KEY;
   const formBody = formOk ? (
     <div className="grid gap-4 pt-4">
-      {hasUnsupportedPart(field) ? <Callout tone="info" title="Some parts are JSON only">Those parts show a JSON box; the JSON tab edits the whole value.</Callout> : null}
-      <SettingFieldsForm field={field} value={draft} onChange={(v) => { setDraft(v); }} errors={errors} />
+      {isBusinessTimeZone ? (
+        <BusinessTimeZonePicker
+          value={typeof draft === "string" ? draft : "UTC"}
+          onChange={(zone) => {
+            setDraft(zone);
+            setErrors({});
+          }}
+          error={errors._ ?? (errorCount > 0 ? Object.values(errors)[0] : undefined)}
+        />
+      ) : (
+        <>
+          {hasUnsupportedPart(field) ? <Callout tone="info" title="Some parts are JSON only">Those parts show a JSON box; the JSON tab edits the whole value.</Callout> : null}
+          <SettingFieldsForm field={field} value={draft} onChange={(v) => { setDraft(v); }} errors={errors} />
+        </>
+      )}
     </div>
   ) : null;
   const jsonBody = (

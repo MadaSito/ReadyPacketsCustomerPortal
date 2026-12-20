@@ -1,6 +1,6 @@
 /** Console policy documents (/admin/policies). Owner: orders_engineer (compliance admin UI). Ships empty; no built-in policies. */
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { FileText, Plus } from "lucide-react";
+import { FileText, Plus, Upload } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useLocation } from "wouter";
 import { DocumentImportButton } from "@/lib/docconvert";
@@ -8,6 +8,7 @@ import { useSession } from "@/lib/session";
 import { useTRPC } from "@/lib/trpc";
 import { Badge, Button, Callout, Card, Checkbox, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Select, Skeleton, Textarea } from "@/ui";
 import { PolicyDefaultWarningCard } from "../policyUpdates/PolicyEnforcementCards";
+import { BulkPoliciesDialog } from "./BulkPoliciesDialog";
 import { QueryState, useGuardedAction } from "./common";
 import { AUDIENCE_LABELS, FORMAT_LABELS, SLUG, fromLocalInput, type PolicyAudience, type PolicyDocumentSummary, type PolicyFormat } from "./model";
 
@@ -30,15 +31,21 @@ export default function PoliciesAdminPage() {
   const { me } = useSession();
   const documents = useQuery(trpc.compliance.policies.admin.listDocuments.queryOptions());
   const [creating, setCreating] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const isAdmin = me?.user.role === "admin";
   const header = (
     <PageHeader
       title="Policies"
       description="Terms, privacy and other documents customers or staff must read. Publishing a version records its content hash; acceptances are tied to that exact version."
       actions={
-        <Button leadingIcon={<Plus aria-hidden />} onClick={() => setCreating(true)}>
-          New policy
-        </Button>
+        <span className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" leadingIcon={<Upload aria-hidden />} onClick={() => setBulkOpen(true)}>
+            Add policies from files
+          </Button>
+          <Button leadingIcon={<Plus aria-hidden />} onClick={() => setCreating(true)}>
+            New policy
+          </Button>
+        </span>
       }
     />
   );
@@ -116,6 +123,7 @@ export default function PoliciesAdminPage() {
             <SignatureNameCheckCard />
             <PolicyDefaultWarningCard />
             {creating ? <CreatePolicyDialog onClose={() => setCreating(false)} /> : null}
+            {bulkOpen ? <BulkPoliciesDialog onClose={() => setBulkOpen(false)} /> : null}
           </div>
         );
       }}
