@@ -143,7 +143,12 @@ export function OrderDocumentEditView({ area }: OrderDocumentEditPageProps) {
     }),
   );
 
-  const canPickCustomerVersion = area === "console" && !taskKey;
+  const status = statusQuery.data;
+  const maxBytes = status?.maxBytes;
+  const statusFileId = status?.file.publicId;
+  const docKey = `${orderId}:${fileId}:${taskKey ?? ""}:${statusFileId ?? ""}`;
+
+  const canPickCustomerVersion = area === "console" && !taskKey && status?.file.visibility === "customer_visible";
   const orderFileLockQuery = useQuery({
     queryKey: ["docedit.orderFileLock", orderId, fileId],
     enabled: validIds && canPickCustomerVersion,
@@ -157,11 +162,6 @@ export function OrderDocumentEditView({ area }: OrderDocumentEditPageProps) {
   });
   const currentFileLock = orderFileLockQuery.data ?? 0;
   const [customerVersion, setCustomerVersion] = useState<"updated" | "original">("updated");
-
-  const status = statusQuery.data;
-  const maxBytes = status?.maxBytes;
-  const statusFileId = status?.file.publicId;
-  const docKey = `${orderId}:${fileId}:${taskKey ?? ""}:${statusFileId ?? ""}`;
 
   const docContentQuery = useQuery({
     queryKey: ["docedit.content", orderId, fileId, taskKey ?? null, statusFileId ?? null, maxBytes ?? 0],

@@ -486,4 +486,67 @@ describe("docedit feature (Increment 06 D9)", () => {
     },
     30_000,
   );
+
+  it(
+    "hides the customer-version chooser and omits customerVersion when staff edit a staff_only Word document",
+    async () => {
+      const user = userEvent.setup();
+      const built = await editorToDocx("<p>Internal notes</p>");
+      const responseBytes = new Uint8Array(built.bytes.byteLength);
+      responseBytes.set(built.bytes);
+      const v1 = makeFileRecord({ size: responseBytes.byteLength, visibility: "staff_only" });
+      const v2 = makeFileRecord({
+        publicId: FILE_V2_ID,
+        version: 2,
+        visibility: "staff_only",
+        derivedFromPublicId: FILE_V1_ID,
+        derivedFromFileId: FILE_V1_ID,
+      });
+
+      handlers["files.document.status"] = () => ({
+        enabled: true,
+        maxBytes: 10 * 1024 * 1024,
+        canEdit: true,
+        disabledReason: null,
+        agreementPolicyPublicId: null,
+        agreementSignatureMode: null,
+        file: v1,
+      });
+      handlers["files.document.versions"] = () => [v1];
+
+      let postUrl = "";
+      fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST") {
+          postUrl = url;
+          return new Response(JSON.stringify(v2), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(responseBytes, { status: 200, headers: { "Content-Type": DOCX_MIME } });
+      });
+
+      renderUi(
+        <Route path="/admin/orders/:orderId/documents/:fileId/edit">
+          <OrderDocumentEditView area="console" />
+        </Route>,
+        { path: `/admin/orders/${ORDER_ID}/documents/${FILE_V1_ID}/edit` },
+      );
+
+      const saveButton = await screen.findByRole("button", { name: "Save as new version" }, LAZY_WAIT);
+      expect(screen.queryByText("Which version should the customer see?")).not.toBeInTheDocument();
+      const textbox = await screen.findByRole("textbox", {}, LAZY_WAIT);
+      await user.click(textbox);
+      await user.type(textbox, " updated");
+      await user.click(saveButton);
+
+      await waitFor(() => {
+        expect(postUrl).toContain(`/api/files/orders/${ORDER_ID}/${FILE_V1_ID}/document`);
+      });
+      expect(postUrl).not.toContain("customerVersion=");
+      expect(postUrl).not.toContain("customerVersionLock=");
+    },
+    30_000,
+  );
 });
