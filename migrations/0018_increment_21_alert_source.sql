@@ -1,0 +1,1 @@
+ALTER TABLE `operational_alerts` MODIFY COLUMN `source` enum('stage_bundle','completion_job','automation','webhook','graph','file_sync','payment','certificate','attention','trash','onboarding','compliance') NOT NULL;

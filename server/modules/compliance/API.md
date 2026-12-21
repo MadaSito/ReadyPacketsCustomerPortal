@@ -741,3 +741,63 @@ export interface AcceptanceLogExportResult {
   - Exported from `@/lib/agreementGate` for both the customer `/welcome` runner and the admin builder Preview; performs zero network calls, renders policy text via `SafePolicyText`, supports `"checkbox"` and `"typed_name"` modes with 44 px minimum touch targets from 320 px, and is designed and tested against WCAG 2.2 AA.
 
 
+
+## 15. Increment 21: bulk add (R24) and public Terms of Use (R31)
+
+### 15.1 `compliance.policies.admin.bulkPreview` / `bulkCreate` (R24)
+
+- **Gate**: `policies.manage` with a fresh step-up, the same gate as `createDocument`. The router checks it, and the service checks it again live inside the transaction (`assertLiveActorInTx`). A denial records `authz.compliance.denied` after rollback.
+- **Transport**: Both procedures use the existing expanded JSON path in `server/http/app.ts` (`WORKFLOW_IMPORT_PROCEDURES`). That path is for single non-batched POSTs only. The session and CSRF are checked before the body is parsed, and the cap is 4 MiB + 256 KiB. Every other procedure keeps the 256 KiB limit.
+- **Input** (`bulkPoliciesSchema.ts`): `files[]` (1–50) of `{ fileName, contentFormat ("plain_text" | "safe_markdown"), bodyText }`. The batch can hold at most 3 MB of UTF-8 text in total. The browser converts files with `docconvert`. The server never parses zip, docx or pdf content.
+- **Per file**:
+  1. The server removes a leading BOM. The body then passes `normalizePolicyBody` and the existing body schema.
+  2. The title is the first `# ` heading, otherwise the file name. Titles may not contain C0/C1 controls or bidi or invisible format characters.
+  3. The slug comes from the title (ASCII, at most 64 characters) and gets `-2`, `-3`, … when it collides with an existing document or an earlier file in the batch.
+  4. `sha256` is the SHA-256 of the normalised body.
+- **`bulkPreview`** writes nothing. It returns `items[]` of `{ index, fileName, sha256, title, slug, status ("new" | "slug_exists" | "invalid"), issues[], existingDocument?, defaultAction, allowedActions[] }`. The default action is `create` for new files and `skip` otherwise. `new_version` is offered only on an existing `standard` document.
+- **`bulkCreate`** takes `{ files, choices[] }`, where each choice is `{ index, sha256, action ("create" | "new_version" | "skip") }`.
+  - The server recomputes everything. A choice whose `sha256` no longer matches its file, or that no longer fits the current policy list, gives `CONFLICT` / `BULK_PREVIEW_STALE` (preview again).
+  - An invalid file that is not explicitly skipped gives `VALIDATION` / `BULK_FILE_INVALID` (`details.index`).
+  - The commit is all-or-nothing in one transaction. New documents get a DRAFT v1 (`audience = customer`, `requiresAcceptance = false`, label `1.0`), and nothing is published. `new_version` adds a draft labelled `<n>.0` to the existing document.
+  - It returns `{ documents[], versions[], skipped[] }`. A re-run of the same batch skips every file by default.
+- **Audit** (in the transaction):
+  - `policy.document.created` for each new document (same attributes as `createDocument`).
+  - `policy.version.draft_saved` for each added version.
+  - One `policy.bulk_created` (resource `policy`, safe count `documents`) when at least one document was created.
+
+### 15.2 `compliance.policies.publicTerms` (R31)
+
+- **Access**: public and unauthenticated (`standard_browsing`). It is a query with no input.
+- **Rules**: It reads only the document with slug `terms-of-use`, and only when that document is active, `kind = standard` and has audience `all` or `customer`. It uses the latest published portal version with `effectiveAt <= now` (the same rule as `loadActiveEffectivePublishedPolicies`). A future-dated publish never shows early.
+- **Result**: `{ title, versionLabel, effectiveAt, bodyText, contentFormat }`, or `null`. It never returns any other document. `/terms` renders the text with `SafePolicyText` and shows its built-in fallback when the result is `null`.
+
+### 15.3 Step-up on every publish (R31, ruling Q5)
+
+`policies.manage` is in `STEP_UP_CAPABILITIES`, so `publishVersion` already needs a fresh step-up at the router and live inside the transaction. No code change was needed. `publishStepUp.test.ts` proves that a stale or missing step-up is refused and audited, and that nothing is published.
+
+### 15.4 Stamped accepted copies (R25-R28, identity_builder)
+
+- **Flag**: `createDocument` takes an optional `stampAcceptedCopy: boolean` (default `false`). `updateDocument` takes an optional `stampAcceptedCopy`, and omitting it keeps the stored value. `listDocuments` and `getDocument` return `stampAcceptedCopy` (the stored flag) and `stampedByAgreementGate`. `stampedByAgreementGate` is true while `orders.agreement_gate` is enabled on this document, and copies are then made whatever the flag says (S28).
+- **Rule**: a copy is written when the flag is on OR the document is the enabled agreement-gate policy at acceptance time. It is written for a NEW portal `policy_acceptances` row and for a typed-signature upgrade of an existing portal row (a new signing event), at both sites: `accept` / registration / checkout through `acceptPolicyInTx`, and the welcome wizard through `acceptOnboardingInTx`. It is written in the same transaction, and if the copy fails, the acceptance (or upgrade) fails. Replays, portable imports and per-order acknowledgements (`order_policy_acceptances`) get no copy (LA4/L11). Nothing is backfilled.
+- **Copy**: canonical JSON (keys sorted) with these fields:
+  - `bodyText`, `contentFormat`, `title`, `versionLabel`;
+  - `legalEntity`: a snapshot of `compliance.invoices.issuer_name`;
+  - `signerName`: the cleaned typed name, otherwise the account display name read in the transaction;
+  - `acceptedAtUtc`, `displayTimeZone` (a snapshot of `platform.business_time_zone`), `displayedAt`, `method`.
+
+  `displayedAt` looks like `December 20, 2026, 3:49 AM EST (UTC-05:00)`. The abbreviation and offset come from the instant, so America/New_York gives EST or EDT.
+- **Several copies per acceptance**: `sequence` 1, 2, ... is assigned in the transaction under the acceptance row lock (unique `(acceptance_id, sequence)`, index `cmp_pol_copy_acc_seq_uq`; migration 0019). A checkbox acceptance later upgraded to a typed signature gets copy 2 with the typed name, the upgrade time and `typed_signature`; copy 1 is never rewritten and stays as history. If no copy existed (stamping was off at the first acceptance, then the document became the gate policy), the upgrade writes copy 1. A replay never adds a copy. Each row also stores the plain `method` it records (not personal data).
+- **Storage**: `policy_accepted_copies`, stamp format 1.
+  - `copyEnc` uses AES-GCM with AAD `policy_accepted_copies.copy:<publicId>`.
+  - `copyMac` = `crypto.pseudonym(json, "compliance.policy_accepted_copy")`.
+  - `sourceContentHash` must equal the version's `contentHash`, which is recomputed from the body (`ACCEPTED_COPY_SOURCE_MISMATCH` otherwise).
+  - A customer purge sets `copyEnc` NULL and `erasedAt` on ALL copies of the acceptance (purge count `policyAcceptedCopyTexts`) and keeps the other columns. Portable export does not include copies.
+- **Reads**:
+  - `compliance.policies.myAcceptedCopy({ acceptancePublicId })` (signed in): the caller's own acceptance only, otherwise `NOT_FOUND`.
+  - `compliance.policies.admin.acceptanceLog.acceptedCopy({ acceptancePublicId, copyPublicId? })` (`policies.acceptances.read`). Without `copyPublicId` it returns the latest copy; with it, that copy of the same acceptance (otherwise `NOT_FOUND` / `ACCEPTED_COPY_NOT_FOUND`).
+  - The customer read always returns the latest copy; its input is strict and takes no `copyPublicId` (`BAD_REQUEST`).
+  - Both return `{ acceptancePublicId, state: "available" | "erased" | "none", copyPublicId, sequence, method, superseded, sourceContentHash, createdAt, erasedAt, copy, fingerprint, history }`. `superseded` is true when a later copy exists. `history` lists the other copies of the acceptance, newest first, as `{ copyPublicId, sequence, method, createdAt, erased }`; it is always `[]` for the customer read. `fingerprint` is a SHA-256 of the decrypted JSON computed at read time.
+  - The MAC is verified first. A mismatch or a decryption failure gives `CONFLICT` / `ACCEPTED_COPY_INTEGRITY`. First a security audit event `policy.accepted_copy.integrity_failed` is recorded (outcome `failed`, reason code `ACCEPTED_COPY_MAC_MISMATCH` or `ACCEPTED_COPY_DECRYPT_FAILED`, resource = the acceptance public id, `viewer_role`; no copy, no name), then an ops alert (source `compliance`, dedup `accepted_copy:<copyPublicId>`). The copy is never returned or logged.
+  - An available copy read is audited as `policy.accepted_copy.viewed` (`viewer_role` customer|staff, `copy_sequence` = the sequence of the copy read).
+  - Session responses are `Cache-Control: no-store` (http/app.ts).
+  - `myStatus.acceptances[].acceptedCopy` is `"available"`, `"erased"` or `null` (S23), taken from the latest copy (highest sequence).

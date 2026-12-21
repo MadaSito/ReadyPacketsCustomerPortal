@@ -54,7 +54,8 @@ submit** otherwise. It shows your answers, your files for the phase, anything to
 
 - **Continue to the next phase** when the next phase opens straight away;
 - **Submit phase N** when our team reviews this phase first ("Phase N+1 opens after our team has reviewed this phase.");
-- **Finish order** only on the last phase.
+- **Submit phase N** on the last phase too. When submitting completes your order, the button says "This completes
+  your order." under it, and our team closes the order.
 
 If something is still missing, the last step shows **Still needed before you continue** with a list of what is
 missing; choose an item to go to its step. If you try to continue anyway, an alert lists the same items.

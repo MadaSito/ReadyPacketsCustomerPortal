@@ -95,7 +95,7 @@ const ws = (patch: Partial<WizardWorkspace> = {}): WizardWorkspace => {
   return {
     orderId: ORDER, version: 12, workflowFormat: 3, derived: false,
     progress: { percent: 0, canceled: false, currentIndex: 0, total: stages.length, currentLabel: current?.customerLabel ?? null },
-    currentStageKey, orderLocked: false, next: defaultNext, stages,
+    currentStageKey, orderLocked: false, next: defaultNext, stages, customerAcknowledgementsPending: 0,
     ...patch,
   };
 };
@@ -507,7 +507,7 @@ describe("CustomerPhaseWizard", () => {
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
-    await user.click(screen.getByRole("button", { name: "Finish order" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog));
 
@@ -524,7 +524,7 @@ describe("CustomerPhaseWizard", () => {
     await user.click(v2Box);
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
-    await user.click(screen.getByRole("button", { name: "Finish order" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     const dialog2 = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog2));
 
@@ -609,7 +609,7 @@ describe("CustomerPhaseWizard", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Wrong Name");
-    await user.click(screen.getByRole("button", { name: "Finish order" }));
+    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog));
 
@@ -783,7 +783,7 @@ describe("CustomerPhaseWizard", () => {
 
 function withinSnapshotDialog(dialog: HTMLElement): HTMLElement {
   const btn = Array.from(dialog.querySelectorAll("button")).find((b) =>
-    ["Submit", "Finish order", "Continue to the next phase"].includes(b.textContent?.trim() ?? "") || /^Submit phase \d+$/.test(b.textContent?.trim() ?? ""),
+    ["Submit", "Continue to the next phase"].includes(b.textContent?.trim() ?? "") || /^Submit phase \d+$/.test(b.textContent?.trim() ?? ""),
   );
   if (!btn) throw new Error("Confirm button not found in confirm dialog");
   return btn;

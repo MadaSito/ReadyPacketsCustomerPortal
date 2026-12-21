@@ -616,7 +616,13 @@ describe("order detail host", () => {
     handlers.set("orders.get", () => detail);
     handlers.set("orders.transition", () => ({ version: 4 }));
     const user = userEvent.setup();
-    renderDetail(`/orders/${ORDER_ID}`);
+    const { container } = renderDetail(`/orders/${ORDER_ID}`);
+    const header = container.querySelector("header");
+    expect(header).not.toBeNull();
+    await screen.findByRole("heading", { level: 1, name: "Synthetic project" });
+    // R2: customer header never renders TransitionControl buttons.
+    expect(within(header!).queryByRole("button", { name: "Cancel order" })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Order details" }));
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     const dialog = await screen.findByRole("dialog", { name: "Cancel this order?" });
     expectStatusBadge("Canceled", "brown", "danger", dialog);
@@ -639,6 +645,7 @@ describe("order detail host", () => {
     });
     const user = userEvent.setup();
     renderDetail(`/orders/${ORDER_ID}`);
+    await user.click(await screen.findByRole("button", { name: "Order details" }));
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     let dialog = await screen.findByRole("dialog", { name: "Cancel this order?" });
     await user.type(within(dialog).getByLabelText(/Note/), "No longer needed");
@@ -660,6 +667,7 @@ describe("order detail host", () => {
     handlers.set("orders.get", () => detail);
     const user = userEvent.setup();
     renderDetail(`/orders/${ORDER_ID}`);
+    await user.click(await screen.findByRole("button", { name: "Order details" }));
     const action = await screen.findByRole("button", { name: "Cancel order" });
     expect(screen.queryByRole("button", { name: "Canceled" })).not.toBeInTheDocument();
     await user.click(action);
@@ -1253,4 +1261,859 @@ describe("console order workspace — page axe (light & dark)", () => {
   };
   pageA11y("console order page", () => prepare(false));
   pageA11y("console order page with Rename dialog open", () => prepare(true));
+});
+
+describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
+  it("shows 'This completes your order.' with aria-describedby next to a terminal customer choice and in its dialog", async () => {
+    handlers.set("orders.get", () => ({
+      ...detail,
+      transitions: [
+        {
+          to: "synthesis",
+          label: "Synthesis",
+          actionLabel: "Send for team synthesis",
+          tone: "info",
+          color: null,
+          requiresNote: false,
+          destructive: false,
+          forwardWording: "next",
+        },
+        {
+          to: "completed",
+          label: "Completed",
+          actionLabel: "Approve and close now",
+          tone: "success",
+          color: null,
+          requiresNote: false,
+          destructive: false,
+          forwardWording: "complete",
+        },
+      ],
+    }));
+    const user = userEvent.setup();
+    renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+    const nonTerminalBtn = await screen.findByRole("button", { name: "Send for team synthesis" });
+    const terminalBtn = screen.getByRole("button", { name: "Approve and close now" });
+    expect(nonTerminalBtn).not.toHaveAttribute("aria-describedby");
+    expect(terminalBtn).toHaveAccessibleDescription("This completes your order.");
+    expect(screen.getByText("This completes your order.")).toBeInTheDocument();
+
+    await user.click(terminalBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Change status to “Completed”?" });
+    expect(within(dialog).getByText(/This completes your order\./)).toBeInTheDocument();
+  });
+
+  it("uses staff wording ('This completes the order.') for a terminal transition in the staff console (L-C7)", async () => {
+    handlers.set("orders.admin.get", () => ({
+      ...detail,
+      ownerEmail: "owner@example.test",
+      transitions: [
+        {
+          to: "completed",
+          label: "Completed",
+          actionLabel: "Mark order complete",
+          tone: "success",
+          color: null,
+          requiresNote: false,
+          destructive: false,
+          forwardWording: "complete",
+        },
+      ],
+    }));
+    handlers.set("orders.admin.referenceHistory", () => []);
+    const user = userEvent.setup();
+    renderUi(
+      <Route path="/admin/orders/:orderId">
+        <AdminOrderDetailPage />
+      </Route>,
+      { path: `/admin/orders/${ORDER_ID}` },
+    );
+    const terminalBtn = await screen.findByRole("button", { name: "Mark order complete" });
+    expect(terminalBtn).toHaveAccessibleDescription("This completes the order.");
+    expect(screen.queryByText("This completes your order.")).not.toBeInTheDocument();
+
+    await user.click(terminalBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Change status to “Completed”?" });
+    expect(within(dialog).getByText(/This completes the order\./)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/This completes your order\./)).not.toBeInTheDocument();
+  });
+
+  it("shows 'Administrator reopen needed' badge on staff order list rows with attentionReason reopen_needed", async () => {
+    session.role = "staff";
+    handlers.set("orders.admin.list", () => ({
+      items: [
+        {
+          ...listItem,
+          ownerName: "Owner Example",
+          attentionReason: "reopen_needed",
+        },
+      ],
+      nextCursor: null,
+    }));
+    renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
+    expect((await screen.findAllByText("Administrator reopen needed")).length).toBeGreaterThan(0);
+  });
+
+  it("shows unmet status-level customer acknowledgement on format-3 status_action after refused auto-move, lets customer accept it, and then transition", async () => {
+    session.role = "customer";
+    let ackAccepted = false;
+    const ackCalls: unknown[] = [];
+    const transitionCalls: unknown[] = [];
+    const sha = "a".repeat(64);
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "in_review",
+      statusLabel: "In review",
+      transitions: [
+        {
+          to: "in_progress",
+          label: "In progress",
+          actionLabel: "Continue to synthesis",
+          tone: "info",
+          color: null,
+          requiresNote: false,
+          destructive: false,
+          forwardWording: "next",
+        },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 3,
+      derived: false,
+      currentStageKey: "phase_1",
+      progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1" },
+      next: null,
+      stages: [
+        {
+          key: "phase_1",
+          customerLabel: "Phase 1",
+          index: 0,
+          state: "accepted",
+          completed: true,
+          locked: true,
+          viewable: true,
+          progression: "submit_lock",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "status_action",
+          submittedAt: now,
+          reopenedAt: null,
+          review: { outcome: "accepted", note: null, at: now },
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+        {
+          key: "phase_2",
+          customerLabel: "Phase 2",
+          index: 1,
+          state: "future",
+          completed: false,
+          locked: false,
+          viewable: false,
+          progression: "next",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: null,
+          submittedAt: null,
+          reopenedAt: null,
+          review: null,
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "in_review", label: "In review", phaseKey: null },
+      uploads: [],
+      acknowledgements: [
+        {
+          key: "intake_terms",
+          title: "Intake terms",
+          body: "I confirm the intake details are accurate.",
+          textSha256: sha,
+          acceptedBy: "customer",
+          requireTypedName: false,
+          met: ackAccepted,
+          acceptedAt: ackAccepted ? now : null,
+          canAccept: !ackAccepted,
+          waived: false,
+          source: "workflow",
+          orderNote: null,
+          canEditNote: false,
+        },
+      ],
+      documents: [],
+      unmet: ackAccepted ? 0 : 1,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+    handlers.set("orders.requirements.acknowledge", (input) => {
+      ackCalls.push(input);
+      ackAccepted = true;
+      return { ok: true };
+    });
+    handlers.set("orders.transition", (input) => {
+      transitionCalls.push(input);
+      return { ok: true };
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const notice = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("[data-wizard-waiting='status_action']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const checklistTitle = await within(notice).findByText("Complete these items before continuing");
+    const readAcceptBtn = within(notice).getByRole("button", { name: "Read and accept: Intake terms" });
+    const choiceBtn = within(notice).getByRole("button", { name: "Continue to synthesis" });
+    expect(checklistTitle.compareDocumentPosition(choiceBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.click(readAcceptBtn);
+    const ackDialog = await screen.findByRole("dialog", { name: "Intake terms" });
+    await user.click(within(ackDialog).getByRole("checkbox"));
+    await user.click(within(ackDialog).getByRole("button", { name: "Accept" }));
+
+    await waitFor(() => expect(ackCalls).toHaveLength(1));
+    expect(ackCalls[0]).toEqual({
+      orderId: ORDER_ID,
+      statusKey: "in_review",
+      ackKey: "intake_terms",
+      textSha256: sha,
+    });
+    await waitFor(() => expect(within(notice).queryByText("Complete these items before continuing")).not.toBeInTheDocument());
+
+    await user.click(choiceBtn);
+    const confirmDialog = await screen.findByRole("dialog", { name: "Change status to “In progress”?" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(transitionCalls).toHaveLength(1));
+  });
+
+  it("shows status-level requirements above both customer choices on a direct status_action (no refusal)", async () => {
+    session.role = "customer";
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "review_choice",
+      statusLabel: "Review choice",
+      transitions: [
+        { to: "approved", label: "Approved", actionLabel: "Approve draft", tone: "success", color: null, requiresNote: false, destructive: false, forwardWording: "next" },
+        { to: "revision", label: "Revision", actionLabel: "Request revision", tone: "warning", color: null, requiresNote: false, destructive: false, forwardWording: "next" },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 3,
+      derived: false,
+      currentStageKey: "phase_1",
+      progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1" },
+      next: null,
+      stages: [
+        {
+          key: "phase_1",
+          customerLabel: "Phase 1",
+          index: 0,
+          state: "open",
+          completed: false,
+          locked: false,
+          viewable: true,
+          progression: "next",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "status_action",
+          submittedAt: null,
+          reopenedAt: null,
+          review: null,
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "review_choice", label: "Review choice", phaseKey: null },
+      uploads: [
+        { key: "signed_pdf", label: "Signed summary", hint: null, kind: "document", taskKind: "upload", minCount: 1, maxCount: 1, allowedTypes: ["pdf"], uploadedBy: ["customer"], count: 0, met: false, canUpload: true, waived: false },
+      ],
+      acknowledgements: [
+        { key: "final_terms", title: "Final confirmation", body: "I agree.", textSha256: "b".repeat(64), acceptedBy: "customer", requireTypedName: false, met: false, acceptedAt: null, canAccept: true, waived: false, source: "workflow", orderNote: null, canEditNote: false },
+      ],
+      documents: [
+        { key: "engagement_doc", label: "Engagement letter", hint: null, required: true, responseModes: ["acknowledge"], allowedTypes: ["docx"], replySlotKey: "engagement_doc_reply", sourceCount: 0, replyCount: 0, acknowledged: false, textSha256: "c".repeat(64), met: false, waived: false, canStaffUpload: false, canReply: false, canEdit: false, canAcknowledge: false },
+      ],
+      unmet: 3,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+
+    const { container } = renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const notice = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("[data-wizard-waiting='status_action']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const heading = await within(notice).findByText("Complete these items before continuing");
+    expect(within(notice).getByRole("link", { name: "Upload Signed summary" })).toBeInTheDocument();
+    expect(within(notice).getByRole("button", { name: "Read and accept: Final confirmation" })).toBeInTheDocument();
+    expect(within(notice).getByText("Waiting for our team to share this document.")).toBeInTheDocument();
+    const approveBtn = within(notice).getByRole("button", { name: "Approve draft" });
+    const revisionBtn = within(notice).getByRole("button", { name: "Request revision" });
+    expect(heading.compareDocumentPosition(approveBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(heading.compareDocumentPosition(revisionBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows staff-waiting message and no requirement buttons on status_action when only staff-side requirements are unmet", async () => {
+    session.role = "customer";
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "in_review",
+      statusLabel: "In review",
+      transitions: [
+        { to: "in_progress", label: "In progress", actionLabel: "Continue", tone: "info", color: null, requiresNote: false, destructive: false, forwardWording: "next" },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 3,
+      derived: false,
+      currentStageKey: "phase_1",
+      progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1" },
+      next: null,
+      stages: [
+        {
+          key: "phase_1",
+          customerLabel: "Phase 1",
+          index: 0,
+          state: "accepted",
+          completed: true,
+          locked: true,
+          viewable: true,
+          progression: "submit_lock",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "status_action",
+          submittedAt: now,
+          reopenedAt: null,
+          review: { outcome: "accepted", note: null, at: now },
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "in_review", label: "In review", phaseKey: null },
+      uploads: [],
+      acknowledgements: [
+        { key: "staff_check", title: "Staff internal check", body: "Internal.", textSha256: "d".repeat(64), acceptedBy: "staff", requireTypedName: false, met: false, acceptedAt: null, canAccept: false, waived: false, source: "workflow", orderNote: null, canEditNote: false },
+      ],
+      documents: [],
+      unmet: 1,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+
+    const { container } = renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const notice = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("[data-wizard-waiting='status_action']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(await within(notice).findByText("Our team is finishing something before you can continue.")).toBeInTheDocument();
+    expect(within(notice).queryByRole("button", { name: /Read and accept/i })).not.toBeInTheDocument();
+  });
+
+  it("does not duplicate Read and accept on a format-2 derived status_action order (L-C9)", async () => {
+    session.role = "customer";
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "in_review",
+      statusLabel: "In review",
+      transitions: [
+        { to: "in_progress", label: "In progress", actionLabel: "Continue", tone: "info", color: null, requiresNote: false, destructive: false, forwardWording: "next" },
+        { to: "revision", label: "Revision", actionLabel: "Request revision", tone: "warning", color: null, requiresNote: false, destructive: false, forwardWording: "next" },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 2,
+      derived: true,
+      currentStageKey: "in_review",
+      progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "In review" },
+      next: null,
+      stages: [
+        {
+          key: "in_review",
+          customerLabel: "In review",
+          index: 0,
+          state: "open",
+          completed: false,
+          locked: false,
+          viewable: true,
+          progression: "next",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "status_action",
+          submittedAt: null,
+          reopenedAt: null,
+          review: null,
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "in_review", label: "In review", phaseKey: null },
+      uploads: [],
+      acknowledgements: [
+        { key: "derived_terms", title: "Derived terms", body: "Please accept.", textSha256: "e".repeat(64), acceptedBy: "customer", requireTypedName: false, met: false, acceptedAt: null, canAccept: true, waived: false, source: "workflow", orderNote: null, canEditNote: false },
+      ],
+      documents: [],
+      unmet: 1,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+    handlers.set("compliance.intake.forOrder", () => ({ questionnaires: [], locked: false }));
+    handlers.set("files.list", () => ({ items: [], nextCursor: null, canUpload: false, uploadPolicy: null, uploadSlots: null, audio: null, stageUploadsRequired: false }));
+
+    renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const readAcceptButtons = await screen.findAllByRole("button", { name: /Read and accept/i });
+    expect(readAcceptButtons).toHaveLength(1);
+    expect(screen.queryByText("Complete these items before continuing")).not.toBeInTheDocument();
+  });
+
+  it("older-format (derived) status_action with upload + ack + multiple choices renders steps, TransitionControl with terminal hint, no duplicates, and no bogus disabled footer", async () => {
+    session.role = "customer";
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "awaiting_customer",
+      statusLabel: "Awaiting customer",
+      transitions: [
+        { to: "completed", label: "Completed", actionLabel: "Approve and complete", tone: "success", color: null, requiresNote: false, destructive: false, forward: true, forwardWording: "complete" },
+        { to: "revisions", label: "Revisions", actionLabel: "Request changes", tone: "warning", color: null, requiresNote: false, destructive: false, forward: false, forwardWording: null },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 2,
+      derived: true,
+      currentStageKey: "awaiting_customer",
+      progress: { percent: 75, canceled: false, currentIndex: 1, total: 2, currentLabel: "Awaiting customer" },
+      next: null,
+      stages: [
+        {
+          key: "awaiting_customer",
+          customerLabel: "Awaiting customer",
+          index: 0,
+          state: "open",
+          completed: false,
+          locked: false,
+          viewable: true,
+          progression: "next",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "status_action",
+          submittedAt: null,
+          reopenedAt: null,
+          review: null,
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "awaiting_customer", label: "Awaiting customer", phaseKey: null },
+      uploads: [
+        { key: "signed_pdf", label: "Signed confirmation", kind: "document", minCount: 1, count: 0, met: false, waived: false, uploadedBy: ["customer"], canUpload: true, allowedTypes: ["pdf"], hint: null, taskKind: "upload", capture: "upload" },
+      ],
+      acknowledgements: [
+        { key: "terms", title: "Synthetic older-format terms", body: "Please accept.", textSha256: "f".repeat(64), acceptedBy: "customer", requireTypedName: false, met: false, acceptedAt: null, canAccept: true, waived: false, source: "workflow", orderNote: null, canEditNote: false },
+      ],
+      documents: [],
+      unmet: 2,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+    handlers.set("compliance.intake.listForOrder", () => ({ items: [] }));
+    handlers.set("files.list", () => ({
+      items: [],
+      nextCursor: null,
+      canUpload: true,
+      uploadPolicy: { maxSizeBytes: 10_000_000, extensions: ["pdf"] },
+      uploadSlots: {
+        statusKey: "awaiting_customer",
+        slots: [{ key: "signed_pdf", label: "Signed confirmation", kind: "document", allowedTypes: ["pdf"], acceptsUpload: true }],
+      },
+      audio: null,
+      stageUploadsRequired: false,
+    }));
+
+    const { container } = renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    // Upload documents step is present in DerivedOrderWizard.
+    expect(await screen.findByRole("button", { name: /Upload documents/i })).toBeInTheDocument();
+    // Switch to the Review step to inspect acknowledgements + TransitionControl choices.
+    await userEvent.click(screen.getByRole("button", { name: /Review/i }));
+
+    // Acknowledgement appears once (DerivedOrderWizard only, not duplicated in StatusActionRequirements).
+    const readAcceptButtons = await screen.findAllByRole("button", { name: /Read and accept: Synthetic older-format terms/i });
+    expect(readAcceptButtons).toHaveLength(1);
+    expect(screen.queryByText("Complete these items before continuing")).not.toBeInTheDocument();
+
+    // WaitingScreen status_action renders both TransitionControl choice buttons, with terminal hint on the terminal choice.
+    const notice = container.querySelector<HTMLElement>("[data-wizard-waiting='status_action']");
+    expect(notice).not.toBeNull();
+    const approveBtn = within(notice!).getByRole("button", { name: "Approve and complete" });
+    expect(approveBtn).toHaveAccessibleDescription("This completes your order.");
+    expect(within(notice!).getByRole("button", { name: "Request changes" })).toBeInTheDocument();
+
+    // No bogus disabled "Submit phase 1" / "our team takes it from here" footer below active decision buttons.
+    expect(screen.queryByText("There is nothing more to send now; our team takes it from here.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Submit phase 1" })).not.toBeInTheDocument();
+  });
+
+  it("older-format (derived) status_action without steps renders WaitingScreen TransitionControl with terminal hint and no duplicates", async () => {
+    session.role = "customer";
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "delivered",
+      statusLabel: "Delivered",
+      transitions: [
+        { to: "completed", label: "Completed", actionLabel: "Accept delivery", tone: "success", color: null, requiresNote: false, destructive: false, forward: true, forwardWording: "complete" },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 1,
+      derived: true,
+      currentStageKey: "delivered",
+      progress: { percent: 90, canceled: false, currentIndex: 1, total: 2, currentLabel: "Delivered" },
+      next: null,
+      stages: [
+        {
+          key: "delivered",
+          customerLabel: "Delivered",
+          index: 0,
+          state: "open",
+          completed: false,
+          locked: false,
+          viewable: true,
+          progression: "next",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "status_action",
+          submittedAt: null,
+          reopenedAt: null,
+          review: null,
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "delivered", label: "Delivered", phaseKey: null },
+      uploads: [],
+      acknowledgements: [],
+      documents: [],
+      unmet: 0,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+    handlers.set("compliance.intake.listForOrder", () => ({ items: [] }));
+    handlers.set("files.list", () => ({ items: [], nextCursor: null, canUpload: false, uploadPolicy: null, uploadSlots: null, audio: null, stageUploadsRequired: false }));
+
+    const { container } = renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const notice = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("[data-wizard-waiting='status_action']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const acceptButtons = within(notice).getAllByRole("button", { name: "Accept delivery" });
+    expect(acceptButtons).toHaveLength(1);
+    expect(acceptButtons[0]).toHaveAccessibleDescription("This completes your order.");
+    expect(screen.queryByText("Complete these items before continuing")).not.toBeInTheDocument();
+  });
+
+  it("QA Case 8: shows Read and accept under a locked team phase when customerAcknowledgementsPending > 0 without TransitionControl, and returns to plain team waiting after accept", async () => {
+    session.role = "customer";
+    let accepted = false;
+    handlers.set("orders.get", () => ({
+      ...detail,
+      statusKey: "in_review",
+      statusLabel: "In review",
+      transitions: [
+        { to: "approved", label: "Approved", actionLabel: "Approve draft", tone: "success", color: null, requiresNote: false, destructive: false, forward: true, forwardWording: "continue" },
+      ],
+    }));
+    handlers.set("orders.stages.workspace", () => ({
+      workflowFormat: 3,
+      derived: false,
+      currentStageKey: "phase_1",
+      customerAcknowledgementsPending: accepted ? 0 : 1,
+      progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1" },
+      next: null,
+      stages: [
+        {
+          key: "phase_1",
+          customerLabel: "Phase 1",
+          index: 0,
+          state: "in_review",
+          completed: false,
+          locked: true,
+          viewable: true,
+          progression: "submit_lock",
+          acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+          contentMarkdown: null,
+          decisionMessage: null,
+          governance: null,
+          canNext: false,
+          canSubmit: false,
+          waitingOn: "team",
+          submittedAt: now,
+          reopenedAt: null,
+          review: null,
+          canReview: false,
+          canReopen: false,
+          actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+        },
+      ],
+    }));
+    handlers.set("orders.requirements.forOrder", () => ({
+      phases: [],
+      status: { key: "in_review", label: "In review", phaseKey: "phase_1" },
+      uploads: [],
+      acknowledgements: [
+        {
+          key: "review_ack",
+          title: "Review acknowledgement",
+          body: "Synthetic review acknowledgement text.",
+          textSha256: "a".repeat(64),
+          acceptedBy: "customer",
+          requireTypedName: false,
+          met: accepted,
+          acceptedAt: accepted ? now : null,
+          canAccept: !accepted,
+          waived: false,
+          source: "workflow",
+          orderNote: null,
+          canEditNote: false,
+        },
+      ],
+      documents: [],
+      unmet: accepted ? 0 : 1,
+      readOnly: false,
+      readOnlyReason: null,
+      canUnlock: false,
+      canWaive: false,
+      acceptancePending: false,
+      agreementPending: null,
+    }));
+    handlers.set("orders.requirements.acknowledge", () => {
+      accepted = true;
+      return { ok: true };
+    });
+
+    const { container } = renderUi(
+      <Route path="/orders/:orderId">
+        <OrderDetailPage />
+      </Route>,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const notice = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("[data-wizard-waiting='team']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(await within(notice).findByText("Complete these items before continuing")).toBeInTheDocument();
+    const acceptBtn = within(notice).getByRole("button", { name: "Read and accept: Review acknowledgement" });
+    expect(acceptBtn).toBeInTheDocument();
+    // Locked team phase must never expose TransitionControl choice buttons.
+    expect(within(notice).queryByRole("button", { name: "Approve draft" })).not.toBeInTheDocument();
+
+    // Accept the acknowledgement; workspace + forOrder refresh back to plain team-waiting screen.
+    await userEvent.click(acceptBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Review acknowledgement" });
+    await userEvent.click(within(dialog).getByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: /Accept/i }));
+
+    await waitFor(() => {
+      expect(within(notice).queryByText("Complete these items before continuing")).not.toBeInTheDocument();
+    });
+    expect(within(notice).queryByRole("button", { name: /Read and accept/i })).not.toBeInTheDocument();
+  });
+
+  it("QA Case 8: omits the acknowledgement block under a locked team phase when customerAcknowledgementsPending is 0 or absent", async () => {
+    session.role = "customer";
+    for (const pendingCount of [0, undefined] as const) {
+      handlers.set("orders.get", () => ({
+        ...detail,
+        statusKey: "in_review",
+        statusLabel: "In review",
+        transitions: [],
+      }));
+      handlers.set("orders.stages.workspace", () => ({
+        workflowFormat: 3,
+        derived: false,
+        currentStageKey: "phase_1",
+        ...(pendingCount !== undefined ? { customerAcknowledgementsPending: pendingCount } : {}),
+        progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1" },
+        next: null,
+        stages: [
+          {
+            key: "phase_1",
+            customerLabel: "Phase 1",
+            index: 0,
+            state: "in_review",
+            completed: false,
+            locked: true,
+            viewable: true,
+            progression: "submit_lock",
+            acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
+            contentMarkdown: null,
+            decisionMessage: null,
+            governance: null,
+            canNext: false,
+            canSubmit: false,
+            waitingOn: "team",
+            submittedAt: now,
+            reopenedAt: null,
+            review: null,
+            canReview: false,
+            canReopen: false,
+            actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+          },
+        ],
+      }));
+      handlers.set("orders.requirements.forOrder", () => ({
+        phases: [],
+        status: { key: "in_review", label: "In review", phaseKey: "phase_1" },
+        uploads: [],
+        acknowledgements: [
+          { key: "review_ack", title: "Review acknowledgement", body: "Synthetic.", textSha256: "a".repeat(64), acceptedBy: "customer", requireTypedName: false, met: false, acceptedAt: null, canAccept: true, waived: false, source: "workflow", orderNote: null, canEditNote: false },
+        ],
+        documents: [],
+        unmet: 1,
+        readOnly: false,
+        readOnlyReason: null,
+        canUnlock: false,
+        canWaive: false,
+        acceptancePending: false,
+        agreementPending: null,
+      }));
+
+      const { container, unmount } = renderUi(
+        <Route path="/orders/:orderId">
+          <OrderDetailPage />
+        </Route>,
+        { path: `/orders/${ORDER_ID}` },
+      );
+
+      const notice = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>("[data-wizard-waiting='team']");
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(within(notice).queryByText("Complete these items before continuing")).not.toBeInTheDocument();
+      expect(within(notice).queryByRole("button", { name: /Read and accept/i })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
 });

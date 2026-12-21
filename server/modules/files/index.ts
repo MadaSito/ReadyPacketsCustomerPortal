@@ -20,13 +20,14 @@ import type { PublicApiProviders } from "../publicApi/ports.js";
 import { resolveOrderStorageCustomerRef } from "../storage/orderCustomerRef.js";
 import { acceptsDeclaredType, allowedExtensions, audioExtensions, classifyFile, displayExtension, documentExtensions, docxMime, sanitizeDisplayName, type FileClassification, type FileExtension } from "./classification.js";
 import { audioJob, AudioConversionError, convertAudio, maxAudioOutputBytes, measureTaskAudio, probeAudioBinary } from "./audio.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
 import { parseAudioRange, type AudioRange } from "./playback.js";
 import { assertPhaseRoom, limitsForPhase, verifyPhaseCapacity, type PhaseUsage, type UploadIntent } from "./governance.js";
 export type { UploadIntent } from "./governance.js";
 import { audioRulesSchema, audioRulesSetting, documentEditingRulesSchema, documentEditingSetting, fileRulesSetting, hardMaxFileBytes, hardMaxFiles, hardMaxRequestBytes, slotKeySchema, transcriptSchema, type AudioRules, type DocumentEditingRules, type FileRules } from "./settings.js";
 import type { LocalObjectStorage } from "./storage.js";
 import { createFilesTrashParticipant } from "./trash.js";
+import { currentCustomerVersion, customerVersionFilter, isCustomerVersionRow, readCustomerPointer } from "./customerVersion.js";
 import { createCustomerRemoval, type CustomerRemovalResult, type RemovalWindow, type RemoveBlockedReason } from "./customerRemoval.js";
 
 export type { FileCategory, FileVisibility } from "./schema.js";
@@ -116,9 +117,16 @@ export type PhasePolicy = {
   enabled: boolean; disabledReason: string | null; policy: UploadPolicy; maxSeconds: number;
   remainingDocuments: number | null; remainingAudio: number | null; remainingAudioSeconds: number | null;
 };
-export type DocumentLocator = { orderPublicId: string; filePublicId: string; taskKey?: string };
+/**
+ * Increment 21 (R22): staff choice when replacing or editing a file. "updated" (default) shows customers the new version;
+ * "original" keeps showing them the version they saw (the new row is staff_only). `customerVersionLock` is the
+ * expected pointer version (`customerVersionLock` from files.list; 0 = no pointer) and is required for "original".
+ * Ignored for customers.
+ */
+export type CustomerVersionChoice = { customerVersion?: "updated" | "original"; customerVersionLock?: number };
+export type DocumentLocator = { orderPublicId: string; filePublicId: string; taskKey?: string } & CustomerVersionChoice;
 export type UploadOptions = { category: FileCategory; visibility: FileVisibility; versionOf?: string; slotKey?: string; statusKey?: string;
-  source?: "recording" | "document_edit"; stageKey?: string; intent?: UploadIntent };
+  source?: "recording" | "document_edit"; stageKey?: string; intent?: UploadIntent } & CustomerVersionChoice;
 export type UploadAuthorization = UploadOptions & {
   orderId: number;
   orderPublicId: string;
@@ -161,6 +169,8 @@ export interface FilesModule extends ModuleLifecycle {
     uploadedByTeam: boolean;
     /** Increment 18 (R7/R28/R29): advisory, from the same predicate as `customerRemove`; always false for staff. */
     canRemove: boolean; removeBlockedReason: RemoveBlockedReason; removedByCustomer: boolean;
+    /** Increment 21 (R22): staff only — whether customers see this row, and the pointer row's version (null = following the latest). */
+    isCustomerVersion?: boolean; customerVersionLock?: number | null;
   }> & {
     canUpload: boolean; uploadPolicy: UploadPolicy | null; uploadSlots: { statusKey: string; slots: FileUploadSlot[] } | null;
     audio: { enabled: boolean; maxMinutes: number } | null;
@@ -186,6 +196,14 @@ export interface FilesModule extends ModuleLifecycle {
   recordDownloadDenied(principal: SessionPrincipal | null, reason: string): Promise<void>;
   recordDownloadResult(principal: SessionPrincipal, filePublicId: string, outcome: "completed" | "failed" | "unknown"): Promise<void>;
   setVisibility(principal: SessionPrincipal, filePublicId: string, visibility: FileVisibility): Promise<FileRecord>;
+  /**
+   * Increment 21 (R22 "Show this version"): make `filePublicId` the version customers see. Choosing the head row
+   * clears the choice (customers follow the latest). `expectedVersion` = `customerVersionLock` from files.list.
+   * Defect A: a staff_only row needs `makeVisible: true` (after a confirm); it is then made customer_visible and
+   * shown in one transaction. Without the flag a staff_only row is refused (FILE_CUSTOMER_VERSION_HIDDEN).
+   */
+  setCustomerVersion(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; expectedVersion: number | null; makeVisible?: boolean }):
+    Promise<{ filePublicId: string; customerVersionLock: number | null }>;
   remove(principal: SessionPrincipal, filePublicId: string): Promise<FileRecord>;
   /** Increment 18 (R5-R7, R27-R29): a customer removes an own upload from the open phase (see customerRemoval.ts). */
   customerRemove(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; idempotencyKey: string }): Promise<CustomerRemovalResult>;
@@ -265,6 +283,8 @@ function cursorValue(cursor?: string): string | undefined {
   return value;
 }
 
+const changedRows = (result: unknown) =>
+  ((Array.isArray(result) ? result[0] : result) as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 const encodeCursor = (publicId: string) => Buffer.from(publicId, "ascii").toString("base64url");
 
 export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: FileScanProvider } = {}): FilesModule {
@@ -414,9 +434,13 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     return file;
   }
 
-  function enforceVisibility(row: FileRow, principal: SessionPrincipal, ownerUserId: number, includeDeleted = false) {
+  /** R20-R21: a principal without files.read_all sees only the customer version of a logical file. */
+  const seesCustomerVersionOnly = (principal: SessionPrincipal) => !roleHasCapability(principal.role, "files.read_all");
+
+  async function enforceVisibility(row: FileRow, principal: SessionPrincipal, ownerUserId: number, handle: DbOrTx, includeDeleted = false) {
     if (row.ownerUserId !== ownerUserId || row.purgedAt || (!includeDeleted && row.deletedAt) ||
-        (row.visibility === "staff_only" && !roleHasCapability(principal.role, "files.read_all"))) throw notFound("FILE_NOT_FOUND");
+        (row.visibility === "staff_only" && seesCustomerVersionOnly(principal))) throw notFound("FILE_NOT_FOUND");
+    if (seesCustomerVersionOnly(principal) && !(await isCustomerVersionRow(handle, row))) throw notFound("FILE_NOT_FOUND");
   }
 
   const publicPolicy = ({ extensions, maxFileBytes, maxRequestBytes, maxFiles }: FileRules): UploadPolicy =>
@@ -486,6 +510,13 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       and(isNull(orderFiles.stageKey), inArray(orderFiles.statusKey, legacyStatuses)) : undefined);
   }
 
+  /** R21: while staff have chosen the customer version, a customer cannot edit or replace that file. */
+  async function assertNotPinnedForCustomer(row: FileRow, tx: Tx) {
+    if (await readCustomerPointer(tx, row.logicalPublicId)) {
+      throw conflict("FILE_EDIT_UNAVAILABLE", "This file can't be changed right now. Please contact our team.");
+    }
+  }
+
   async function requireStageRead(principal: SessionPrincipal, row: FileRow, tx: Tx) {
     if (row.stageKey === null) return;
     stageStatusKeys(await listStages(principal, row.orderPublicId, tx), row.stageKey);
@@ -516,14 +547,15 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       eq(derivative.derivedFromPublicId, orderFiles.publicId), eq(derivative.orderId, order.id),
       eq(derivative.orderPublicId, order.publicId), eq(derivative.ownerUserId, order.ownerUserId),
       sql`${derivative.stageKey} <=> ${orderFiles.stageKey}`, sql`${derivative.statusKey} <=> ${orderFiles.statusKey}`,
-      isNull(derivative.deletedAt), isNull(derivative.purgedAt), isNull(derivative.supersededAt), gt(derivative.byteSize, 0),
-      staff ? undefined : eq(derivative.visibility, "customer_visible"),
+      isNull(derivative.deletedAt), isNull(derivative.purgedAt), gt(derivative.byteSize, 0),
+      staff ? isNull(derivative.supersededAt) : customerVersionFilter(tx, derivative),
       scope.team ? eq(derivative.category, "deliverable") : undefined,
     ));
     const rows = await tx.select().from(orderFiles).where(and(
       eq(orderFiles.orderId, order.id), eq(orderFiles.orderPublicId, order.publicId), eq(orderFiles.ownerUserId, order.ownerUserId), phase,
-      isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt), isNull(orderFiles.supersededAt), gt(orderFiles.byteSize, 0),
-      staff ? undefined : eq(orderFiles.visibility, "customer_visible"),
+      isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt), gt(orderFiles.byteSize, 0),
+      // R21: customers and team-scoped reads get only the customer version (which may be a pinned older row).
+      staff ? isNull(orderFiles.supersededAt) : customerVersionFilter(tx),
       scope.team ? eq(orderFiles.category, "deliverable") : undefined,
       scope.filePublicId ? eq(orderFiles.publicId, scope.filePublicId) : undefined,
       after ? gt(orderFiles.publicId, after) : undefined,
@@ -544,7 +576,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const order = await deps.services.orders.assertCanReadOrderById(principal, initial.orderId, { tx, forUpdate: !!tx });
     const file = tx ? await findFile(publicId, tx, true) : initial;
     if (file.orderPublicId !== order.publicId || file.orderId !== order.id) throw notFound("FILE_NOT_FOUND");
-    enforceVisibility(file, principal, order.ownerUserId);
+    await enforceVisibility(file, principal, order.ownerUserId, tx ?? db);
     if (tx) await requireStageRead(principal, file, tx);
     return file;
   }
@@ -563,6 +595,23 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     // takes locks too, so perform it on the independently fenced import and file-byte opens instead.
     if (mode === "lock") await requireCurrent(principal, tx);
     return order;
+  }
+
+  /** R22: staff list marks — which listed rows customers see, and each logical file's pointer version (or null). */
+  async function customerVersionMarks(orderId: number, rows: readonly FileRow[], tx: Tx) {
+    const visible = new Set<number>();
+    const locks = new Map<string, number>();
+    if (!rows.length) return { visible, locks };
+    const ids = rows.map((row) => row.id);
+    const hits = await tx.select({ id: orderFiles.id }).from(orderFiles)
+      .where(and(eq(orderFiles.orderId, orderId), inArray(orderFiles.id, ids), customerVersionFilter(tx)));
+    for (const { id } of hits) visible.add(id);
+    const logical = [...new Set(rows.map((row) => row.logicalPublicId))];
+    const pointers = await tx.select({ logicalPublicId: orderFileCustomerVersions.logicalPublicId, version: orderFileCustomerVersions.version })
+      .from(orderFileCustomerVersions).where(and(eq(orderFileCustomerVersions.orderId, orderId),
+        inArray(orderFileCustomerVersions.logicalPublicId, logical)));
+    for (const pointer of pointers) locks.set(pointer.logicalPublicId, pointer.version);
+    return { visible, locks };
   }
 
   async function getPage(principal: SessionPrincipal, orderPublicId: string, options: ListOptions, tx: Tx) {
@@ -611,10 +660,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       uploadScope,
       isNull(orderFiles.purgedAt),
       options.includeDeleted ? undefined : isNull(orderFiles.deletedAt),
-      options.includeVersions ? undefined : isNull(orderFiles.supersededAt),
+      // R21: a customer sees exactly the customer version of each logical file, with or without includeVersions.
+      staff ? (options.includeVersions ? undefined : isNull(orderFiles.supersededAt)) : customerVersionFilter(tx),
       options.preferConvertedAudio && (!staff || phaseUploads) && !options.includeVersions
         ? sql`(${orderFiles.conversionState} IS NULL OR ${orderFiles.conversionState} <> 'converted')` : undefined,
-      staff ? undefined : eq(orderFiles.visibility, "customer_visible"),
       pageBoundary,
     )).orderBy(...(phaseUploads ? [desc(orderFiles.createdAt), desc(orderFiles.publicId)] : [orderFiles.publicId])).limit(limit + 1).for("update");
     const pageRows = rows.slice(0, limit);
@@ -628,11 +677,14 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const removal = await customerRemoval.annotate(principal, pageRows, window, tx);
     const removedByCustomer = staff && options.includeDeleted
       ? await customerRemoval.removedByCustomer(order.id, pageRows.filter((row) => row.deletedAt).map((row) => row.id), tx) : new Set<number>();
+    const customerVersions = staff ? await customerVersionMarks(order.id, pageRows, tx) : null;
     return {
       items: pageRows.map((row) => ({ ...output(row),
         groupStageKey: row.stageKey ?? (stages?.format !== 3 ? statusStage(stages, row.statusKey) : null),
         canRemove: removal.get(row.id)?.canRemove ?? false, removeBlockedReason: removal.get(row.id)?.removeBlockedReason ?? null,
-        removedByCustomer: removedByCustomer.has(row.id) })),
+        removedByCustomer: removedByCustomer.has(row.id),
+        ...(customerVersions ? { isCustomerVersion: customerVersions.visible.has(row.id),
+          customerVersionLock: customerVersions.locks.get(row.logicalPublicId) ?? null } : {}) })),
       nextCursor: rows.length > limit ? encodeCursor(rows[limit - 1]!.publicId) : null,
       canUpload,
       phases: stages?.stages.filter((entry) => entry.viewable).map((entry) => ({ key: entry.key, label: staff ? entry.staffLabel : entry.customerLabel })) ?? [],
@@ -734,8 +786,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     }
   }
 
-  function assertPlayable(row: FileRow) {
-    if (row.supersededAt || row.byteSize < 1 || !row.contentType.startsWith("audio/")) throw notFound("PLAYBACK_NOT_AVAILABLE");
+  /** R21: a superseded row plays only while it is the customer version (a pinned original or its derivative). */
+  async function assertPlayable(row: FileRow, tx: Tx) {
+    if (row.byteSize < 1 || !row.contentType.startsWith("audio/")) throw notFound("PLAYBACK_NOT_AVAILABLE");
+    if (row.supersededAt && !(await isCustomerVersionRow(tx, row))) throw notFound("PLAYBACK_NOT_AVAILABLE");
   }
 
   async function withPlayback<T>(principal: SessionPrincipal, secret: string, grantPublicId: string | undefined,
@@ -756,9 +810,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         await requireCurrent(principal, tx);
         const [row] = await tx.select().from(orderFiles).where(eq(orderFiles.id, candidate.fileId)).limit(1).for("update");
         if (!row || row.orderId !== order.id || row.orderPublicId !== order.publicId) throw denied();
-        enforceVisibility(row, principal, order.ownerUserId);
+        await enforceVisibility(row, principal, order.ownerUserId, tx);
         await requireStageRead(principal, row, tx);
-        assertPlayable(row);
+        await assertPlayable(row, tx);
         const [grant] = await tx.select().from(filePlaybackGrants).where(eq(filePlaybackGrants.id, candidate.id)).limit(1).for("update");
         if (!grant || !matches(grant)) throw denied();
         return run(row, grant, tx);
@@ -770,6 +824,121 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       }
       throw error;
     }
+  }
+
+  /** R22: validate the staff choice early (customers: always ignored). */
+  function customerChoiceFor(principal: SessionPrincipal, input: CustomerVersionChoice & { versionOf?: string; slotKey?: string; filePublicId?: string }): CustomerVersionChoice {
+    if (seesCustomerVersionOnly(principal)) return {};
+    // Defect B: an omitted choice stays omitted, so the plan can tell an explicit "updated" from the default.
+    const choice = input.customerVersion;
+    if (choice === "original") {
+      if (!input.versionOf && !input.filePublicId) {
+        throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Choose the file you are replacing to keep showing customers its current version.");
+      }
+      if (input.slotKey) throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Task files always show customers the latest version.");
+      if (input.customerVersionLock === undefined) {
+        throw validation("FILE_CUSTOMER_VERSION_LOCK_REQUIRED", "Reload the file list and try again.");
+      }
+      fullCapability(principal, "files.visibility.change");
+    }
+    return { ...(choice ? { customerVersion: choice } : {}),
+      ...(input.customerVersionLock !== undefined ? { customerVersionLock: input.customerVersionLock } : {}) };
+  }
+
+  async function recordCustomerVersionChange(principal: SessionPrincipal, orderPublicId: string, logicalPublicId: string,
+    fromVersion: number, toVersion: number, tx: Tx) {
+    await audit.record({ ...event(principal, "file.customer_version.changed", "update", "completed", logicalPublicId), orderPublicId,
+      attributes: { order_public_id: orderPublicId, file_public_id: logicalPublicId, from_version: fromVersion, to_version: toVersion } }, tx);
+  }
+
+  /** Point customers at `fileId` (insert, or bump the pointer row under its lock). */
+  async function writeCustomerPointer(tx: Tx, principal: SessionPrincipal, target: FileRow, pointer: typeof orderFileCustomerVersions.$inferSelect | null) {
+    const now = clock.now();
+    if (!pointer) {
+      await tx.insert(orderFileCustomerVersions).values({ logicalPublicId: target.logicalPublicId, orderId: target.orderId, fileId: target.id,
+        setByUserId: principal.userId, setAt: now, version: 1 });
+      return 1;
+    }
+    const result = await tx.update(orderFileCustomerVersions).set({ fileId: target.id, setByUserId: principal.userId, setAt: now,
+      version: pointer.version + 1 }).where(and(eq(orderFileCustomerVersions.logicalPublicId, pointer.logicalPublicId),
+      eq(orderFileCustomerVersions.version, pointer.version)));
+    if (changedRows(result) !== 1) throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
+    return pointer.version + 1;
+  }
+
+  /**
+   * R22: what the new row's visibility is and what happens to the pointer, decided under the order lock with the
+   * pointer row locked. Customers, first uploads and reply branches keep today's behaviour.
+   *
+   * Invariant (defect B): a staff upload never takes away the version a customer currently sees. The customer
+   * afterwards sees the version they had, or the new version when staff chose to show it. Only an explicit hide,
+   * removal or "Show this version" changes that.
+   *  - "updated" (explicit): the new version must be customer_visible (else BAD_REQUEST); customers see it.
+   *  - "original": the new version is staff_only; the pointer is pinned to what customers see now.
+   *  - omitted + customer_visible: customers see the new version (as "updated").
+   *  - omitted + staff_only: customers keep what they see (existing pointer left alone, or pinned now). Task files
+   *    can't be pinned, so that case is refused.
+   */
+  async function planCustomerVersion(principal: SessionPrincipal, request: UploadAuthorization, previous: FileRow | undefined,
+    replyBranch: boolean, orderId: number, tx: Tx): Promise<{ visibility: FileVisibility; apply(row: FileRecord): Promise<void> }> {
+    const keep = { visibility: request.visibility, apply: async () => undefined };
+    if (seesCustomerVersionOnly(principal) || !previous || replyBranch) {
+      if (!seesCustomerVersionOnly(principal) && request.customerVersion === "original") {
+        throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Choose the file you are replacing to keep showing customers its current version.");
+      }
+      return keep;
+    }
+    const taskFile = !!(previous.slotKey || request.slotKey);
+    if (request.customerVersion === "original" && taskFile) {
+      throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Task files always show customers the latest version.");
+    }
+    // H-F1: a document edit keeps the edited row's visibility unless staff explicitly chose to show the new version.
+    const visibility: FileVisibility = request.source === "document_edit" && request.customerVersion === "updated"
+      ? "customer_visible" : request.visibility;
+    if (request.customerVersion === "updated" && visibility !== "customer_visible") {
+      throw validation("FILE_CUSTOMER_VERSION_INCONSISTENT", "To show the new version to the customer, upload it as customer visible.");
+    }
+    const pointer = await readCustomerPointer(tx, previous.logicalPublicId, true);
+    const seen = await currentCustomerVersion(tx, previous.logicalPublicId, orderId);
+    const pin = (lockChecked: boolean) => {
+      fullCapability(principal, "files.visibility.change");
+      if (lockChecked && (pointer?.version ?? 0) !== request.customerVersionLock) {
+        throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
+      }
+      return { visibility: "staff_only" as const, apply: async (row: FileRecord) => {
+        if (!seen || pointer?.fileId === seen.id) return;
+        await writeCustomerPointer(tx, principal, seen, pointer);
+        await recordCustomerVersionChange(principal, row.orderPublicId, previous.logicalPublicId, seen.version, seen.version, tx);
+      } };
+    };
+    if (request.customerVersion === "original") return pin(true);
+    if (visibility !== "customer_visible") {
+      // Omitted choice, staff-only upload: customers keep the version they see.
+      if (!seen || pointer) {
+        // Nothing shown, or a pointer already keeps it (the new staff-only head changes nothing for customers).
+        // L-F4: L-F1 applies whether or not a pointer exists.
+        if (request.visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
+        return keep;
+      }
+      if (taskFile) {
+        throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE",
+          "Task files always show customers the latest version. Upload it as customer visible, or hide the current version first.");
+      }
+      return pin(false);
+    }
+    // Customers see the new version.
+    if (!pointer) {
+      // L-F1: a replacement keeps its file's visibility unless the actor may change visibility.
+      if (visibility !== previous.visibility) fullCapability(principal, "files.visibility.change");
+      return { visibility, apply: async () => undefined };
+    }
+    fullCapability(principal, "files.visibility.change");
+    return { visibility, apply: async (row) => {
+      const deleted = await tx.delete(orderFileCustomerVersions).where(and(
+        eq(orderFileCustomerVersions.logicalPublicId, pointer.logicalPublicId), eq(orderFileCustomerVersions.version, pointer.version)));
+      if (changedRows(deleted) !== 1) throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
+      await recordCustomerVersionChange(principal, row.orderPublicId, previous.logicalPublicId, seen?.version ?? 0, row.version, tx);
+    } };
   }
 
   async function insertVersion(tx: Tx, principal: SessionPrincipal, input: {
@@ -830,8 +999,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     await requireCurrent(principal, tx);
     const row = await findFile(locator.filePublicId, tx, true);
     if (row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
-    enforceVisibility(row, principal, order.ownerUserId);
+    await enforceVisibility(row, principal, order.ownerUserId, tx);
     await requireStageRead(principal, row, tx);
+    if (seesCustomerVersionOnly(principal)) await assertNotPinnedForCustomer(row, tx);
     if (!row.stageKey) await deps.services.orders.assertFileStatusWritable(principal, order.publicId, order.statusKey, tx);
     if (!isDocx(row)) throw validation("DOCUMENT_NOT_EDITABLE", "Only supported Word documents can be edited in the portal.");
     if (row.supersededAt) throw conflict("FILE_VERSION_CHANGED", "This file already has a newer version.");
@@ -901,7 +1071,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const [previous] = row.previousVersionId ? await tx.select().from(orderFiles).where(and(eq(orderFiles.id, row.previousVersionId),
       eq(orderFiles.orderId, row.orderId), eq(orderFiles.ownerUserId, row.ownerUserId))).limit(1) : [];
     const source = previous && !previous.deletedAt && !previous.purgedAt &&
-      (previous.visibility === "customer_visible" || roleHasCapability(principal.role, "files.read_all")) ? previous.publicId : null;
+      (seesCustomerVersionOnly(principal) ? await isCustomerVersionRow(tx, previous) : true) ? previous.publicId : null;
     return output(row, source);
   }
 
@@ -943,6 +1113,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       return storageConnections?.externalCopyState ? storageConnections.externalCopyState(filePublicId, tx) : Promise.resolve("unknown");
     },
     recordDenied: (principal, filePublicId, error) => recordWriteDenied(principal, filePublicId, "delete", error),
+    isCustomerVersion: (file, tx) => isCustomerVersionRow(tx, file),
+    pinnedLogicalIds: async (logicalPublicIds, tx) => new Set((await tx.select({ id: orderFileCustomerVersions.logicalPublicId })
+      .from(orderFileCustomerVersions).where(inArray(orderFileCustomerVersions.logicalPublicId, [...logicalPublicIds]))).map(({ id }) => id)),
   });
 
   function writeFileInTx(principal: SessionPrincipal, filePublicId: string, change: { visibility: FileVisibility } | "delete" | "restore", policy: FileRules | null) {
@@ -951,7 +1124,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       const order = await deps.services.orders.assertCanWriteOrderById(principal, initial.orderId, { kind: "file", tx, forUpdate: true });
       await requireCurrent(principal, tx);
       const row = await findFile(filePublicId, tx, true);
-      enforceVisibility(row, principal, order.ownerUserId, true);
+      await enforceVisibility(row, principal, order.ownerUserId, tx, true);
       if (row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
       if (row.derivedFromPublicId) throw new DomainError("FORBIDDEN", "AUDIO_DERIVATIVE_READ_ONLY", "Change or remove the original recording instead.");
       const stages = row.stageKey ? await listStages(principal, order.publicId, tx) : undefined;
@@ -1185,8 +1358,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
               contentType: orderFiles.contentType, size: orderFiles.byteSize, version: orderFiles.version, createdAt: orderFiles.createdAt,
             }).from(orderFiles).where(and(
               eq(orderFiles.orderId, order.id), eq(orderFiles.orderPublicId, order.publicId),
-              eq(orderFiles.ownerUserId, order.ownerUserId), eq(orderFiles.visibility, "customer_visible"),
-              isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt), isNull(orderFiles.supersededAt),
+              eq(orderFiles.ownerUserId, order.ownerUserId), customerVersionFilter(tx),
               after ? gt(orderFiles.publicId, after) : undefined,
               query.updatedSince ? gte(orderFiles.createdAt, query.updatedSince) : undefined,
             )).orderBy(orderFiles.publicId).limit(limit + 1).for("update");
@@ -1232,6 +1404,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           throw forbidden("FILE_STAFF_ONLY");
         }
         if (principal.role !== "customer") fullCapability(principal, "files.manage");
+        options = { ...options, customerVersion: undefined, customerVersionLock: undefined, ...customerChoiceFor(principal, options) };
         return await currentTx(async (tx) => {
           const order = await deps.services.orders.assertCanWriteOrder(principal, orderPublicId, { kind: "file", tx, forUpdate: true });
           await requireCurrent(principal, tx);
@@ -1393,18 +1566,18 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const visibleVersions = await tx.select({ id: orderFiles.id, previousVersionId: orderFiles.previousVersionId })
           .from(orderFiles).where(and(eq(orderFiles.logicalPublicId, row.logicalPublicId),
             eq(orderFiles.orderId, row.orderId), eq(orderFiles.ownerUserId, row.ownerUserId), isNull(orderFiles.deletedAt),
-            isNull(orderFiles.purgedAt), staff ? undefined : eq(orderFiles.visibility, "customer_visible"))).limit(100);
+            isNull(orderFiles.purgedAt), staff ? undefined : customerVersionFilter(tx))).limit(100);
         const sourceIds = visibleVersions.flatMap((version) => version.previousVersionId ? [version.previousVersionId] : []);
         const branchRoots = tx.select({ logicalPublicId: orderFiles.logicalPublicId }).from(orderFiles).where(and(
           inArray(orderFiles.previousVersionId, visibleVersions.map((version) => version.id)),
           eq(orderFiles.orderId, row.orderId), eq(orderFiles.ownerUserId, row.ownerUserId),
-          isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt), staff ? undefined : eq(orderFiles.visibility, "customer_visible"),
+          isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt), staff ? undefined : customerVersionFilter(tx),
         ));
         const rows = await tx.select().from(orderFiles).where(and(
           eq(orderFiles.orderId, row.orderId), eq(orderFiles.ownerUserId, row.ownerUserId), eq(orderFiles.contentType, docxMime),
           or(eq(orderFiles.logicalPublicId, row.logicalPublicId), inArray(orderFiles.logicalPublicId, branchRoots),
             sourceIds.length ? inArray(orderFiles.id, sourceIds) : undefined),
-          isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt), staff ? undefined : eq(orderFiles.visibility, "customer_visible"),
+          isNull(orderFiles.deletedAt), isNull(orderFiles.purgedAt), staff ? undefined : customerVersionFilter(tx),
         )).orderBy(orderFiles.createdAt, orderFiles.publicId).limit(100);
         return Promise.all(rows.map((version) => documentOutput(version, principal, tx)));
       });
@@ -1436,6 +1609,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           // A response is a new customer-visible supporting file, not a replacement for the staff source.
           return { orderId: order.id, orderPublicId: order.publicId, ownerUserId: order.ownerUserId, statusKey: order.statusKey,
             ...options, ...effective, slot, taskKey: locator.taskKey,
+            ...customerChoiceFor(principal, { ...locator, versionOf: options.versionOf, slotKey: options.slotKey }),
             stageKey: stage?.stageKey, requestedStageKey: options.stageKey, targetStatusKey: stage?.statusKey };
         });
       } catch (error) {
@@ -1515,16 +1689,21 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
               (edit.slot?.key ?? edit.row.slotKey ?? undefined) !== request.slotKey)) {
             throw conflict("DOCUMENT_EDIT_RULES_CHANGED", "The document editing rules changed. Reload the order and try again.");
           }
+          // L-F5: without an explicit 'updated', an edit takes the visibility of the source row as re-read (FOR UPDATE) here,
+          // not as captured at begin, so a document hidden while the upload streams stays hidden.
+          const visibility: FileVisibility = edit && request.customerVersion !== "updated" ? edit.row.visibility : request.visibility;
           const previous = edit?.row ?? (request.versionOf ? await findFile(request.versionOf, tx, true) : undefined);
           if (previous) {
             if (previous.orderId !== order.id || previous.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
-            enforceVisibility(previous, principal, order.ownerUserId);
+            await enforceVisibility(previous, principal, order.ownerUserId, tx);
+            if (seesCustomerVersionOnly(principal)) await assertNotPinnedForCustomer(previous, tx);
             if (previous.supersededAt) throw conflict("FILE_VERSION_CHANGED", "This file already has a newer version.");
             if (previous.stageKey !== (stage?.stageKey ?? null) && !(edit?.replyBranch && !previous.stageKey)) {
               throw validation("FILE_VERSION_SCOPE", "A new version must preserve its original phase.");
             }
-            if ((edit?.replyBranch ? "supporting" : previous.category) !== request.category || previous.visibility !== request.visibility) {
-              throw validation("FILE_VERSION_SCOPE", "A new version must preserve its file category and visibility.");
+            // R22: the customer-version choice replaces the old "same visibility" rule; the category is still preserved.
+            if ((edit?.replyBranch ? "supporting" : previous.category) !== request.category) {
+              throw validation("FILE_VERSION_SCOPE", "A new version must preserve its file category.");
             }
             if (!edit && (previous.derivedFromPublicId || (previous.slotKey ?? undefined) !== request.slotKey ||
                 (previous.slotKey && previous.statusKey !== order.statusKey))) {
@@ -1554,7 +1733,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             verifyPhaseCapacity(effective.phaseLimits, usage, isAudio, staged.info.size, durationMs);
           }
           if (slot) {
-            if (request.visibility !== "customer_visible" || !slotAllows(slot, staged.classification)) {
+            if (visibility !== "customer_visible" || !slotAllows(slot, staged.classification)) {
               throw validation("UPLOAD_SLOT_FILE_TYPE", "This file type or visibility does not meet the workflow slot requirements.");
             }
             if (!previous && await countFilesInSlot(order.id, slot.key, tx, { statusKey: order.statusKey }) >= slot.maxCount) throw slotRoomError();
@@ -1562,10 +1741,13 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           if (source === "recording" && !audio.enabled) throw forbidden("RECORDING_DISABLED");
           const needsConversion = isAudio && (staged.classification.mime !== "audio/webm" || staged.classification.requiresReencode === true);
           const convert = needsConversion && audio.enabled;
-          const file = await insertVersion(tx, principal, { ...request, source, statusKey: previous?.statusKey ?? stage?.statusKey ?? request.statusKey,
+          const choice = await planCustomerVersion(principal, { ...request, visibility }, previous, !!edit?.replyBranch, order.id, tx);
+          const file = await insertVersion(tx, principal, { ...request, visibility: choice.visibility, source,
+            statusKey: previous?.statusKey ?? stage?.statusKey ?? request.statusKey,
             staged, storageKey, previous, phasePublicId: previous?.phasePublicId,
             transcript: parsedTranscript?.data, convertAudio: convert, conversionDisabled: needsConversion && !convert,
             durationMs, replyBranch: edit?.replyBranch });
+          await choice.apply(file);
           placementAttempted = true;
           await storage.move(staged.info.key, storageKey);
           await deps.services.storageConnections?.stageOrderFile(file.publicId, tx, { orderPublicId: order.publicId });
@@ -1652,7 +1834,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             const order = await portableOrder(principal, initial.orderId, tx);
             const file = await findFile(filePublicId, tx, true);
             if (file.orderId !== order.id || file.orderPublicId !== order.publicId || order.publicId !== orderPublicId) throw notFound("FILE_NOT_FOUND");
-            enforceVisibility(file, principal, order.ownerUserId);
+            await enforceVisibility(file, principal, order.ownerUserId, tx);
             return file;
           })() : await readFile(principal, filePublicId, orderPublicId, tx);
           await audit.record(event(principal, "file.export.open", "export", "attempted", filePublicId), tx);
@@ -1708,7 +1890,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           }
           const [row] = await tx.select().from(orderFiles).where(eq(orderFiles.id, current.fileId)).limit(1).for("update");
           if (!row || row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
-          enforceVisibility(row, principal, order.ownerUserId);
+          await enforceVisibility(row, principal, order.ownerUserId, tx);
           await requireStageRead(principal, row, tx);
           const file = output(row);
           await access(principal, "attempted", tx, row.publicId, undefined, "download", row.orderPublicId);
@@ -1733,7 +1915,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         return await currentTx(async (tx) => {
           const row = await readFile(principal, filePublicId, orderPublicId, tx);
           await requireCurrent(principal, tx);
-          assertPlayable(row);
+          await assertPlayable(row, tx);
           const ticket = randomToken();
           const now = clock.now();
           await tx.insert(filePlaybackGrants).values({
@@ -1800,6 +1982,57 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       await access(principal, outcome, tx, publicId, undefined, "download", file?.orderPublicId);
     }),
     setVisibility: (principal, publicId, visibility) => writeFile(principal, publicId, { visibility }),
+    async setCustomerVersion(principal, input) {
+      fullCapability(principal, "files.visibility.change");
+      try {
+        return await currentTx(async (tx) => {
+          const order = await deps.services.orders.assertCanWriteOrder(principal, input.orderPublicId, { kind: "file", tx, forUpdate: true });
+          await requireCurrent(principal, tx);
+          const row = await findFile(input.filePublicId, tx, true);
+          if (row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
+          await enforceVisibility(row, principal, order.ownerUserId, tx);
+          await requireStageRead(principal, row, tx);
+          if (!row.stageKey && row.statusKey) await deps.services.orders.assertFileStatusWritable(principal, order.publicId, row.statusKey, tx);
+          if (row.derivedFromPublicId) throw new DomainError("FORBIDDEN", "AUDIO_DERIVATIVE_READ_ONLY", "Change or remove the original recording instead.");
+          if (row.slotKey) throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Task files always show customers the latest version.");
+          if (row.visibility !== "customer_visible" && input.makeVisible !== true) {
+            throw validation("FILE_CUSTOMER_VERSION_HIDDEN", "Make this version visible to customers before showing it to them.");
+          }
+          const pointer = await readCustomerPointer(tx, row.logicalPublicId, true);
+          if ((pointer?.version ?? null) !== input.expectedVersion) {
+            throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
+          }
+          // What customers see BEFORE this action (read before any visibility change below).
+          const seen = await currentCustomerVersion(tx, row.logicalPublicId, order.id);
+          if (row.visibility !== "customer_visible") {
+            // Defect A: one action = make visible + show, same transaction, both audited.
+            await tx.update(orderFiles).set({ visibility: "customer_visible" })
+              .where(or(eq(orderFiles.id, row.id), eq(orderFiles.derivedFromPublicId, row.publicId)));
+            await audit.record({ ...event(principal, "file.visibility.changed", "update", "completed", row.publicId),
+              attributes: { from_visibility: row.visibility, to_visibility: "customer_visible" } }, tx);
+            row.visibility = "customer_visible";
+          }
+          let lock: number | null = pointer?.version ?? null;
+          if (!row.supersededAt) {
+            if (pointer) {
+              const deleted = await tx.delete(orderFileCustomerVersions).where(and(
+                eq(orderFileCustomerVersions.logicalPublicId, pointer.logicalPublicId), eq(orderFileCustomerVersions.version, pointer.version)));
+              if (changedRows(deleted) !== 1) throw conflict("FILE_CUSTOMER_VERSION_CHANGED", "The version customers see changed. Reload the file list and try again.");
+            }
+            lock = null;
+          } else if (pointer?.fileId !== row.id) {
+            lock = await writeCustomerPointer(tx, principal, row, pointer);
+          }
+          if (seen?.id !== row.id) {
+            await recordCustomerVersionChange(principal, order.publicId, row.logicalPublicId, seen?.version ?? 0, row.version, tx);
+          }
+          return { filePublicId: row.publicId, customerVersionLock: lock };
+        });
+      } catch (error) {
+        await recordWriteDenied(principal, input.filePublicId, "update", error);
+        throw error;
+      }
+    },
     remove: (principal, publicId) => writeFile(principal, publicId, "delete"),
     customerRemove: (principal, input) => customerRemoval.remove(principal, input),
     restore: (principal, publicId) => writeFile(principal, publicId, "restore"),
@@ -1912,7 +2145,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       for (const row of rows.slice(0, limit)) {
         const order = options.includeTrashedOrders ? await portableOrder(options.principal, row.orderId, tx, "snapshot") :
           await deps.services.orders.assertCanReadOrderById(options.principal, row.orderId, { tx });
-        enforceVisibility(row, options.principal, order.ownerUserId);
+        await enforceVisibility(row, options.principal, order.ownerUserId, tx);
         if (row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
         items.push({ ...output(row), storageKey: row.storageKey, orderId: order.id, ownerUserId: order.ownerUserId, ownerPublicId: order.ownerPublicId });
       }

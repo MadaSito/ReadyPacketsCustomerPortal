@@ -47,6 +47,10 @@ export const filesRouter = router({
   setVisibility: staffProcedure.use(requireCapability("files.visibility.change"))
     .input(z.strictObject({ fileId: id, visibility: z.enum(fileVisibilities) }))
     .mutation(({ ctx, input }) => ctx.services.files.setVisibility(ctx.session, input.fileId, input.visibility)),
+  /** Increment 21 (R22): "Show this version" — choose the version customers see (head = follow the latest). */
+  setCustomerVersion: staffProcedure.use(requireCapability("files.visibility.change")).meta({ rateLimit: "form_submission" })
+    .input(z.strictObject({ orderPublicId: id, filePublicId: id, expectedVersion: z.number().int().min(1).nullable(), makeVisible: z.literal(true).optional() }))
+    .mutation(({ ctx, input }) => ctx.services.files.setCustomerVersion(ctx.session, input)),
   remove: staffProcedure.use(requireCapability("files.manage")).input(file)
     .mutation(({ ctx, input }) => ctx.services.files.remove(ctx.session, input.fileId)),
   /** Increment 18 (R5): a customer removes an own upload from the open phase; staff keep `remove`. */

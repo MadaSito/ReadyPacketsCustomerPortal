@@ -1,13 +1,14 @@
 /** Console policy documents (/admin/policies). Owner: orders_engineer (compliance admin UI). Ships empty; no built-in policies. */
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { FileText, Plus } from "lucide-react";
+import { FileText, Plus, Upload } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useLocation } from "wouter";
 import { DocumentImportButton } from "@/lib/docconvert";
 import { useSession } from "@/lib/session";
 import { useTRPC } from "@/lib/trpc";
-import { Badge, Button, Callout, Card, Checkbox, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Select, Skeleton, Textarea } from "@/ui";
+import { Badge, Button, Callout, Card, Checkbox, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Select, Skeleton, Textarea, isStepUpRequired, useStepUp } from "@/ui";
 import { PolicyDefaultWarningCard } from "../policyUpdates/PolicyEnforcementCards";
+import { BulkPoliciesDialog } from "./BulkPoliciesDialog";
 import { QueryState, useGuardedAction } from "./common";
 import { AUDIENCE_LABELS, FORMAT_LABELS, SLUG, fromLocalInput, type PolicyAudience, type PolicyDocumentSummary, type PolicyFormat } from "./model";
 
@@ -28,98 +29,123 @@ const SIGNATURE_CHECK_OPTIONS = [
 export default function PoliciesAdminPage() {
   const trpc = useTRPC();
   const { me } = useSession();
+  const stepUp = useStepUp();
   const documents = useQuery(trpc.compliance.policies.admin.listDocuments.queryOptions());
   const [creating, setCreating] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const isAdmin = me?.user.role === "admin";
+  const openAfterStepUp = async (openDialog: () => void, reason: string) => {
+    if (isStepUpRequired(documents.error)) {
+      const ok = await stepUp.request({ reason });
+      if (!ok) return;
+      void documents.refetch();
+    }
+    openDialog();
+  };
   const header = (
     <PageHeader
       title="Policies"
       description="Terms, privacy and other documents customers or staff must read. Publishing a version records its content hash; acceptances are tied to that exact version."
       actions={
-        <Button leadingIcon={<Plus aria-hidden />} onClick={() => setCreating(true)}>
-          New policy
-        </Button>
+        <span className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            leadingIcon={<Upload aria-hidden />}
+            onClick={() => void openAfterStepUp(() => setBulkOpen(true), "Adding policies from files requires fresh verification.")}
+          >
+            Add policies from files
+          </Button>
+          <Button
+            leadingIcon={<Plus aria-hidden />}
+            onClick={() => void openAfterStepUp(() => setCreating(true), "Creating a policy requires fresh verification.")}
+          >
+            New policy
+          </Button>
+        </span>
       }
     />
   );
   return (
-    <QueryState header={header} query={documents}>
-      {() => {
-        const rows = documents.data ?? [];
-        return (
-          <div className="flex flex-col gap-6">
-            {rows.length === 0 ? (
-              <EmptyState
-                icon={FileText}
-                title="No policies yet"
-                description="Create a policy document, write its first version as a draft, then publish it with an effective date."
-                action={<Button onClick={() => setCreating(true)}>Create the first policy</Button>}
-              />
-            ) : (
-              <DataTable<PolicyDocumentSummary>
-                caption="Policy documents"
-                rows={rows}
-                rowKey={(row) => row.documentPublicId}
-                columns={[
-                  {
-                    key: "title",
-                    header: "Policy",
-                    primary: true,
-                    cell: (row) => (
-                      <span className="flex min-w-0 flex-col gap-0.5">
-                        <span className="flex flex-wrap items-center gap-2">
-                          <Link href={`/admin/policies/${row.documentPublicId}`} className="font-semibold break-words text-action underline-offset-2 hover:underline">
-                            {row.title}
-                          </Link>
-                          {row.kind === "custom_acceptance" ? <Badge tone="info">Custom acceptance</Badge> : null}
-                        </span>
-                        <span className="text-sm break-all text-muted">{row.slug}</span>
-                      </span>
-                    ),
-                  },
-                  { key: "audience", header: "Audience", cell: (row) => AUDIENCE_LABELS[row.audience] },
-                  {
-                    key: "required",
-                    header: "Acceptance",
-                    cell: (row) =>
-                      row.kind === "custom_acceptance" ? (
-                        <Badge tone="neutral">{row.requiresTypedSignature ? "Welcome wizard, typed signature" : "Welcome wizard only"}</Badge>
-                      ) : row.requiresAcceptance ? (
-                        <Badge tone="info">{row.requiresTypedSignature ? "Required, typed signature" : "Required"}</Badge>
-                      ) : (
-                        <Badge>Informational</Badge>
-                      ),
-                  },
-                  {
-                    key: "current",
-                    header: "Current version",
-                    cell: (row) =>
-                      row.currentPublishedVersion ? (
-                        <span className="flex flex-col">
-                          <span>
-                            v{row.currentPublishedVersion.versionNumber} · {row.currentPublishedVersion.versionLabel}
+    <>
+      <QueryState header={header} query={documents}>
+        {() => {
+          const rows = documents.data ?? [];
+          return (
+            <div className="flex flex-col gap-6">
+              {rows.length === 0 ? (
+                <EmptyState
+                  icon={FileText}
+                  title="No policies yet"
+                  description="Create a policy document, write its first version as a draft, then publish it with an effective date."
+                  action={<Button onClick={() => setCreating(true)}>Create the first policy</Button>}
+                />
+              ) : (
+                <DataTable<PolicyDocumentSummary>
+                  caption="Policy documents"
+                  rows={rows}
+                  rowKey={(row) => row.documentPublicId}
+                  columns={[
+                    {
+                      key: "title",
+                      header: "Policy",
+                      primary: true,
+                      cell: (row) => (
+                        <span className="flex min-w-0 flex-col gap-0.5">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <Link href={`/admin/policies/${row.documentPublicId}`} className="font-semibold break-words text-action underline-offset-2 hover:underline">
+                              {row.title}
+                            </Link>
+                            {row.kind === "custom_acceptance" ? <Badge tone="info">Custom acceptance</Badge> : null}
                           </span>
-                          <span className="text-sm text-muted">
-                            Effective <DateTime value={row.currentPublishedVersion.effectiveAt} format="date" />
-                          </span>
+                          <span className="text-sm break-all text-muted">{row.slug}</span>
                         </span>
-                      ) : (
-                        <span className="text-muted">Not published</span>
                       ),
-                  },
-                  { key: "drafts", header: "Drafts", align: "end", hideOnMobile: true, cell: (row) => row.draftCount },
-                  { key: "active", header: "Status", cell: (row) => <Badge tone={row.active ? "success" : "neutral"}>{row.active ? "Active" : "Retired"}</Badge> },
-                ]}
-              />
-            )}
-            {isAdmin ? <OrderAgreementCard /> : null}
-            <SignatureNameCheckCard />
-            <PolicyDefaultWarningCard />
-            {creating ? <CreatePolicyDialog onClose={() => setCreating(false)} /> : null}
-          </div>
-        );
-      }}
-    </QueryState>
+                    },
+                    { key: "audience", header: "Audience", cell: (row) => AUDIENCE_LABELS[row.audience] },
+                    {
+                      key: "required",
+                      header: "Acceptance",
+                      cell: (row) =>
+                        row.kind === "custom_acceptance" ? (
+                          <Badge tone="neutral">{row.requiresTypedSignature ? "Welcome wizard, typed signature" : "Welcome wizard only"}</Badge>
+                        ) : row.requiresAcceptance ? (
+                          <Badge tone="info">{row.requiresTypedSignature ? "Required, typed signature" : "Required"}</Badge>
+                        ) : (
+                          <Badge>Informational</Badge>
+                        ),
+                    },
+                    {
+                      key: "current",
+                      header: "Current version",
+                      cell: (row) =>
+                        row.currentPublishedVersion ? (
+                          <span className="flex flex-col">
+                            <span>
+                              v{row.currentPublishedVersion.versionNumber} · {row.currentPublishedVersion.versionLabel}
+                            </span>
+                            <span className="text-sm text-muted">
+                              Effective <DateTime value={row.currentPublishedVersion.effectiveAt} format="date" />
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-muted">Not published</span>
+                        ),
+                    },
+                    { key: "drafts", header: "Drafts", align: "end", hideOnMobile: true, cell: (row) => row.draftCount },
+                    { key: "active", header: "Status", cell: (row) => <Badge tone={row.active ? "success" : "neutral"}>{row.active ? "Active" : "Retired"}</Badge> },
+                  ]}
+                />
+              )}
+              {isAdmin ? <OrderAgreementCard /> : null}
+              <SignatureNameCheckCard />
+              <PolicyDefaultWarningCard />
+            </div>
+          );
+        }}
+      </QueryState>
+      {creating ? <CreatePolicyDialog onClose={() => setCreating(false)} /> : null}
+      {bulkOpen ? <BulkPoliciesDialog onClose={() => setBulkOpen(false)} /> : null}
+    </>
   );
 }
 
@@ -128,7 +154,7 @@ function CreatePolicyDialog({ onClose }: { onClose: () => void }) {
   const [, navigate] = useLocation();
   const guarded = useGuardedAction();
   const create = useMutation(trpc.compliance.policies.admin.createDocument.mutationOptions());
-  const [values, setValues] = useState({ slug: "", title: "", audience: "customer" as PolicyAudience, requiresAcceptance: true, requiresTypedSignature: false, versionLabel: "1.0", contentFormat: "safe_markdown" as PolicyFormat, bodyText: "", changeSummary: "" });
+  const [values, setValues] = useState({ slug: "", title: "", audience: "customer" as PolicyAudience, requiresAcceptance: true, requiresTypedSignature: false, stampAcceptedCopy: false, versionLabel: "1.0", contentFormat: "safe_markdown" as PolicyFormat, bodyText: "", changeSummary: "" });
   const [error, setError] = useState<string | null>(null);
   const set = (key: keyof typeof values) => (event: { target: { value: string } }) => setValues((current) => ({ ...current, [key]: event.target.value }));
   const submit = async (event?: FormEvent) => {
@@ -146,6 +172,7 @@ function CreatePolicyDialog({ onClose }: { onClose: () => void }) {
           audience: values.audience,
           requiresAcceptance: values.requiresAcceptance,
           requiresTypedSignature: values.requiresAcceptance && values.requiresTypedSignature,
+          stampAcceptedCopy: values.stampAcceptedCopy,
           versionLabel: values.versionLabel.trim(),
           contentFormat: values.contentFormat,
           bodyText: values.bodyText,
@@ -187,6 +214,12 @@ function CreatePolicyDialog({ onClose }: { onClose: () => void }) {
         {values.requiresAcceptance ? (
           <Checkbox label="Require a typed signature" checked={values.requiresTypedSignature} onCheckedChange={(checked) => setValues((c) => ({ ...c, requiresTypedSignature: checked }))} />
         ) : null}
+        <Checkbox
+          label="Save a stamped accepted copy for each customer"
+          description="Stamped copies are saved for acceptances on the account and in the welcome wizard, not for per-order acknowledgements."
+          checked={values.stampAcceptedCopy}
+          onCheckedChange={(checked) => setValues((c) => ({ ...c, stampAcceptedCopy: checked }))}
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Version label" required>
             <Input value={values.versionLabel} onChange={set("versionLabel")} maxLength={32} />
@@ -342,6 +375,11 @@ function OrderAgreementForm({
         disabled={!policyPublicId || saving}
         onCheckedChange={setEnabled}
       />
+      {Boolean(policyPublicId) && enabled ? (
+        <Callout tone="info">
+          Stamped accepted copies are automatically saved for customers who accept this agreement while the order agreement requirement is turned on.
+        </Callout>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <Checkbox
           label="Apply when placing an order"

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Download, LogOut, Monitor, Moon, Settings, ShieldCheck, Sun, UserRound } from "lucide-react";
 import { Link, useLocation } from "wouter";
+import { DEFAULT_CUSTOMER_NAV_HIDDEN, isLockedCustomerNavKey, type CustomerNavKey } from "@shared/customerNav";
 import type { UserRole } from "@shared/domain";
 import type { NavItem } from "@/lib/routes";
 import { useAuthApi, type MeUser } from "@/lib/authApi";
@@ -37,15 +38,24 @@ export function visibleNav(items: readonly NavItem[], area: NavItem["area"], rol
   });
 }
 
-/** Drops entries whose feature switch (`NavItem.enabledBy`) is off, unknown or still loading. */
+/** Drops customer nav entries hidden via `platform.presentation.customer_nav_hidden` (R33). Locked keys are never hidden. */
+export function filterHiddenCustomerNav(items: readonly NavItem[], hiddenKeys: readonly CustomerNavKey[] | undefined): NavItem[] {
+  if (!hiddenKeys || hiddenKeys.length === 0) return [...items];
+  const hidden = new Set(hiddenKeys.filter((key) => !isLockedCustomerNavKey(key)));
+  if (hidden.size === 0) return [...items];
+  return items.filter((item) => !item.navKey || !hidden.has(item.navKey));
+}
+
+/** Drops entries whose feature switch (`NavItem.enabledBy`) is off/unknown or hidden by `customerNavHidden` (R33). */
 export function useEnabledNav(items: readonly NavItem[]): NavItem[] {
   const api = useAuthApi();
-  const needed = items.some((item) => item.enabledBy);
+  const needed = items.some((item) => item.enabledBy || item.navKey);
   // Same public query as `@/lib/features` (platform.bootstrap), read through the AuthApi facade so the shell
-  // works without a tRPC provider in tests. Loading, failure or an unknown key ⇒ hidden (fail closed).
+  // works without a tRPC provider in tests. Feature switches fail closed; customerNavHidden falls back to DEFAULT_CUSTOMER_NAV_HIDDEN.
   const bootstrap = useQuery({ queryKey: ["rp", "platform", "bootstrap", "nav"], queryFn: () => api.bootstrap(), enabled: needed, staleTime: 60_000, retry: false });
   const features = bootstrap.data?.features ?? {};
-  return items.filter((item) => !item.enabledBy || (Object.hasOwn(features, item.enabledBy) && features[item.enabledBy] === true));
+  const enabled = items.filter((item) => !item.enabledBy || (Object.hasOwn(features, item.enabledBy) && features[item.enabledBy] === true));
+  return filterHiddenCustomerNav(enabled, bootstrap.data?.customerNavHidden ?? DEFAULT_CUSTOMER_NAV_HIDDEN);
 }
 
 export type NavPlacement = NonNullable<NavItem["placement"]>;

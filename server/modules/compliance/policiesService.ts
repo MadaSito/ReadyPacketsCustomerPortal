@@ -10,6 +10,7 @@ import { writeSetting } from "../platform/index.js";
 import { users } from "../identity/schema.js";
 import { assertLiveActorInTx, denyComplianceAuthz, runComplianceTx } from "./actorAuth.js";
 import { createAcceptanceLogService } from "./acceptanceLogService.js";
+import { createAcceptedCopyReader, isAgreementGatePolicy, stampsAcceptedCopy, writeAcceptedCopyInTx, type AcceptedCopyView } from "./acceptedCopy.js";
 import {
   decodeIdCursor,
   encodeIdCursor,
@@ -39,6 +40,7 @@ import {
   type SignatureNameCheckSetting,
 } from "./settings.js";
 import {
+  policyAcceptedCopies,
   policyAcceptances,
   policyDeclines,
   policyDocuments,
@@ -101,6 +103,8 @@ export interface PolicyAcceptanceEvidenceView {
   signerNameMatch?: SignatureNameMatchResult | null;
   orderPublicId: string | null;
   origin: "portal" | "import";
+  /** Increment 21 (R28): "available", "erased" after a purge, or null when no stamped copy exists (S23). */
+  acceptedCopy?: "available" | "erased" | null;
 }
 
 export interface PolicyVersionAdminView {
@@ -126,6 +130,10 @@ export interface PolicyDocumentAdminSummary {
   audience: PolicyAudience;
   requiresAcceptance: boolean;
   requiresTypedSignature: boolean;
+  /** R25: the stored per-document flag. */
+  stampAcceptedCopy: boolean;
+  /** R25/S28: true when this is the enabled agreement-gate policy, so copies are made whatever the flag says. */
+  stampedByAgreementGate: boolean;
   active: boolean;
   version: number;
   currentPublishedVersion: {
@@ -557,6 +565,13 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         .limit(100),
       loadAccountDisplayName(deps, principal.userId, deps.db),
     ]);
+    const copyRows = rows.length === 0 ? [] : await deps.db
+      .select({ acceptanceId: policyAcceptedCopies.acceptanceId, erasedAt: policyAcceptedCopies.erasedAt })
+      .from(policyAcceptedCopies)
+      .where(inArray(policyAcceptedCopies.acceptanceId, rows.map(({ acceptance }) => acceptance.id)))
+      // L-C4: ascending sequence, so the Map keeps the LATEST copy's state per acceptance.
+      .orderBy(asc(policyAcceptedCopies.acceptanceId), asc(policyAcceptedCopies.sequence));
+    const copyState = new Map(copyRows.map((row) => [row.acceptanceId, row.erasedAt ? "erased" as const : "available" as const]));
 
     return {
       published: published.filter((p) => audienceAppliesToRole(p.audience, principal.role)),
@@ -578,6 +593,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         signerNameMatch: acceptance.signerNameMatch ?? null,
         orderPublicId: acceptance.orderPublicId,
         origin: acceptance.origin,
+        acceptedCopy: copyState.get(acceptance.id) ?? null,
       })),
     };
   }
@@ -753,9 +769,24 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             acceptedAt: now,
           })
           .where(eq(policyAcceptances.id, persisted.id));
+        // Lead ruling: a typed signature is a new signing event; it gets its own copy (earlier copies stay as history).
+        if (stampsAcceptedCopy(doc, gateSnapshot)) {
+          await writeAcceptedCopyInTx(deps, tx, {
+            acceptance: { id: persisted.id, userId: input.userId, acceptedAt: now, method: "typed_signature" },
+            doc, ver, cleanedSignerName,
+          });
+        }
         return { acceptancePublicId: persisted.publicId, duplicate: false };
       }
       return { acceptancePublicId: persisted.publicId, duplicate: true };
+    }
+
+    // R25/R26: a NEW acceptance row of a stamped policy gets its copy in this transaction (failure fails the acceptance).
+    if (stampsAcceptedCopy(doc, gateSnapshot)) {
+      await writeAcceptedCopyInTx(deps, tx, {
+        acceptance: { id: persisted.id, userId: input.userId, acceptedAt: persisted.acceptedAt, method: effectiveMethod },
+        doc, ver, cleanedSignerName,
+      });
     }
 
     await deps.audit.record(
@@ -1275,12 +1306,10 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       );
     }
 
+    const gateSnapshot = await readOrderAgreementGateSnapshot(deps, tx);
     const docRequiresTyped =
       doc.kind === "standard"
-        ? resolveEffectiveRequiresTypedSignature(
-            doc,
-            await readOrderAgreementGateSnapshot(deps, tx),
-          )
+        ? resolveEffectiveRequiresTypedSignature(doc, gateSnapshot)
         : doc.requiresTypedSignature;
     const requiresTyped = input.signatureMode === "typed_name" || docRequiresTyped;
 
@@ -1375,6 +1404,13 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             acceptedAt: now,
           })
           .where(eq(policyAcceptances.id, persisted.id));
+        // Lead ruling: the typed upgrade gets its own copy (welcome-wizard site).
+        if (stampsAcceptedCopy(doc, gateSnapshot)) {
+          await writeAcceptedCopyInTx(deps, tx, {
+            acceptance: { id: persisted.id, userId: input.userId, acceptedAt: now, method: "typed_signature" },
+            doc, ver, cleanedSignerName,
+          });
+        }
 
         await deps.audit.record(
           {
@@ -1415,6 +1451,14 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         effectiveMethod: persisted.method,
         duplicate: true,
       };
+    }
+
+    // R25/R26: welcome-wizard insert site (the wizard can also accept the agreement-gate policy).
+    if (stampsAcceptedCopy(doc, gateSnapshot)) {
+      await writeAcceptedCopyInTx(deps, tx, {
+        acceptance: { id: persisted.id, userId: input.userId, acceptedAt: persisted.acceptedAt, method: effectiveMethod },
+        doc, ver, cleanedSignerName,
+      });
     }
 
     await deps.audit.record(
@@ -1623,6 +1667,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     await assertAdminPoliciesReadCapability(deps, principal, { type: "policy_document" });
     const docs = await deps.db.select().from(policyDocuments).orderBy(asc(policyDocuments.slug));
     if (docs.length === 0) return [];
+    const gateSnapshot = await readOrderAgreementGateSnapshot(deps);
 
     const docIds = docs.map((d) => d.id);
     const versions = await deps.db
@@ -1652,6 +1697,8 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         audience: doc.audience,
         requiresAcceptance: doc.requiresAcceptance,
         requiresTypedSignature: doc.requiresTypedSignature,
+        stampAcceptedCopy: doc.stampAcceptedCopy,
+        stampedByAgreementGate: isAgreementGatePolicy(doc, gateSnapshot),
         active: doc.active,
         version: doc.version,
         currentPublishedVersion: currentPub
@@ -1687,6 +1734,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       .where(eq(policyDocuments.publicId, documentPublicId))
       .limit(1);
     if (!doc) throw notFound("POLICY_DOCUMENT_NOT_FOUND");
+    const gateSnapshot = await readOrderAgreementGateSnapshot(deps);
 
     const ordersSvc = (deps.services as Partial<typeof deps.services>).orders as
       | {
@@ -1729,6 +1777,8 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         audience: doc.audience,
         requiresAcceptance: doc.requiresAcceptance,
         requiresTypedSignature: doc.requiresTypedSignature,
+        stampAcceptedCopy: doc.stampAcceptedCopy,
+        stampedByAgreementGate: isAgreementGatePolicy(doc, gateSnapshot),
         active: doc.active,
         version: doc.version,
         updatedAt: doc.updatedAt,
@@ -1760,6 +1810,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       audience: PolicyAudience;
       requiresAcceptance: boolean;
       requiresTypedSignature: boolean;
+      stampAcceptedCopy?: boolean | undefined;
       versionLabel: string;
       contentFormat: PolicyContentFormat;
       bodyText: string;
@@ -1793,6 +1844,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
         audience: input.audience,
         requiresAcceptance: input.requiresAcceptance,
         requiresTypedSignature: input.requiresTypedSignature,
+        stampAcceptedCopy: input.stampAcceptedCopy ?? false,
         active: true,
         version: 1,
         createdAt: now,
@@ -1828,6 +1880,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             slug: input.slug,
             audience: input.audience,
             requires_acceptance: input.requiresAcceptance,
+            stamp_accepted_copy: input.stampAcceptedCopy ?? false,
             draft_version_public_id: draftVersionPublicId,
           },
         },
@@ -2008,6 +2061,8 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
       audience: PolicyAudience;
       requiresAcceptance: boolean;
       requiresTypedSignature: boolean;
+      /** R25: omitted keeps the stored value. */
+      stampAcceptedCopy?: boolean | undefined;
       active: boolean;
     },
   ): Promise<{ documentPublicId: string; version: number }> {
@@ -2074,6 +2129,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
           audience: input.audience,
           requiresAcceptance: input.requiresAcceptance,
           requiresTypedSignature: input.requiresTypedSignature,
+          ...(input.stampAcceptedCopy === undefined ? {} : { stampAcceptedCopy: input.stampAcceptedCopy }),
           active: input.active,
           version: nextVersion,
           updatedAt: now,
@@ -2092,6 +2148,7 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
             audience: input.audience,
             requires_acceptance: input.requiresAcceptance,
             requires_typed_signature: input.requiresTypedSignature,
+            ...(input.stampAcceptedCopy === undefined ? {} : { stamp_accepted_copy: input.stampAcceptedCopy }),
             active: input.active,
           },
         },
@@ -2627,9 +2684,17 @@ export function createPoliciesService(deps: ModuleDeps, hooks?: PoliciesServiceH
     });
   }
 
+  const acceptedCopyReader = createAcceptedCopyReader(deps);
+
+  /** Increment 21 (R28): the signed-in user's own stamped copy; anything else is NOT_FOUND. */
+  async function myAcceptedCopy(principal: SessionPrincipal, input: { acceptancePublicId: string }): Promise<AcceptedCopyView> {
+    return acceptedCopyReader.forOwner(principal, input);
+  }
+
   return {
     listPublished,
     requiredAcceptancesFor,
+    myAcceptedCopy,
     assertRequiredPoliciesAccepted,
     myStatus,
     accept,

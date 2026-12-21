@@ -195,6 +195,8 @@ export const orderWorkflowDrafts = mysqlTable(
     source: mysqlEnum("source", WORKFLOW_DRAFT_SOURCES).notNull(),
     /** Version the draft was started from (copy / existing workflow); publish refuses if the workflow moved on. */
     baseVersionId: refColumn("base_version_id"),
+    /** Increment 21 (R15): the published version a "Restore this version" draft was copied from; null otherwise. */
+    restoredFromVersionId: refColumn("restored_from_version_id"),
     definition: json("definition").$type<WorkflowDraftDefinition>().notNull(),
     layout: json("layout").$type<WorkflowLayout>(),
     createdByUserId: refColumn("created_by_user_id").references(() => users.id),
@@ -260,6 +262,8 @@ export const orders = mysqlTable(
     /** Idempotency for create (owner-scoped). */
     createKey: varchar("create_key", { length: 80 }),
     submittedAt: utcDateTime("submitted_at"),
+    /** Increment 21 (R7): set once by `orders.start` ("Start order"); null = not started by that action. */
+    customerStartedAt: utcDateTime("customer_started_at"),
     /** Increment 07 (D3): cached shown percent (null = fill on first read); explicit completion and its fence. */
     progressPercent: tinyint("progress_percent", { unsigned: true }),
     completionPercent: tinyint("completion_percent", { unsigned: true }),

@@ -12,6 +12,7 @@ import { roleHasCapability } from "../../../shared/capabilities.js";
 import { stageAckHasPolicy, stageAckSource, type StageAckSignature, type StageAckSource, type StageAdminTask, type StageGovernance, type StageUploadIntent, type WorkflowStage } from "../../../shared/workflowStages.js";
 import type { StageFileSyncPlan } from "../../../shared/orderStageFileSync.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
+import { getRequestContext } from "../../core/requestContext.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, SessionPrincipal, Tx } from "../../core/types.js";
 import { hasFreshStepUp } from "../../trpc/trpc.js";
@@ -25,7 +26,7 @@ import type { RequirementsService } from "./requirements.js";
 import { sha256Hex } from "./requirements.js";
 import { orderNotes, orderPhaseLocks, orders, orderStageProgress, orderWorkflows, type OrderPaymentState } from "./schema.js";
 import { isCanceledStatus, type StageProgressRow, type StageRuntime } from "./stageRuntime.js";
-import { customerMayNext, stageAckText, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
+import { autoAdvanceTarget, customerChoicesFrom, customerMayNext, customerPhaseStep, customerStepKind, stageAckText, stageIndexOfStatus, stageModelOf, teamAcceptMove, type StageModel } from "./stageModel.js";
 import type { OrderAccessView } from "./types.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
 import { findState, transitionsFrom, type WorkflowActor } from "./workflowTypes.js";
@@ -39,7 +40,7 @@ export interface StagesDeps {
   policy: OrderPolicy;
   actorCheck: ActorCheck;
   workflows: Pick<WorkflowService, "byVersionId">;
-  requirements: Pick<RequirementsService, "assertRequirementsMetInTx">;
+  requirements: Pick<RequirementsService, "assertRequirementsMetInTx" | "forOrder">;
   gates: Pick<OrderGatesService, "assertCustomerMayWork"> & Partial<Pick<OrderGatesService, "attachPhaseView" | "phasePolicy" | "acceptPhaseInTx" | "phaseAcceptance" | "phaseAcceptanceDenied">>;
   /** Increment 10 (D2.3): deduplicated operational alert (warning) when a required phase policy is unavailable. */
   opsAlert?: (input: { dedupKey: string; code: string; title: string; orderPublicId: string }) => Promise<void>;
@@ -76,6 +77,11 @@ export interface StageWorkspaceStage {
   canSubmit: boolean;
   canReview: boolean;
   canReopen: boolean;
+  /** Lead ruling (fd47cee6), staff view: "Request changes" on this phase reopens it for the customer (current phase,
+   *  no lock). False = the phase stays with the team and, when locked, an administrator must reopen it. */
+  requestChangesReopens?: boolean;
+  /** Changes were requested on a locked phase: it waits for an administrator's reopen (attention reason `reopen_needed`). */
+  reopenNeeded?: boolean;
 }
 
 /** Increment 10 (D2.3): `policyDocument` (not `policy`, which is the None / Optional / Required setting). */
@@ -105,12 +111,20 @@ export interface StageWorkspace {
   /**
    * Increment 18 (R8): the phase after the current one, so the customer button can read "Continue to the next phase"
    * (`opensImmediately`) or "Open phase N"; null when the current phase is the last one (the only case for
-   * "Finish order"), or when there is no current phase (finished or canceled order). `number` is 1-based.
+   * the final-phase wording), or when there is no current phase (finished or canceled order). `number` is 1-based.
    * `opensImmediately` = finishing the current phase moves the order straight into the next phase through an allowed
    * customer transition, with no staff review or status change in between (the same rule Next / Submit apply).
    */
   next: StageWorkspaceNext | null;
   stages: StageWorkspaceStage[];
+  /**
+   * QA Case 8 (locked phase + status requirement): how many acknowledgements of the order's CURRENT status this viewer
+   * can accept now (`orders.requirements.forOrder` → `canAccept`). Accepting one is not a phase edit, so this is
+   * independent of the phase state, lock and `waitingOn`. Always 0 for staff, read-only viewers and blocked orders.
+   * The client shows "Complete these items before continuing" from this field, never from workflow settings.
+   * Set by `orders.stages.workspace` (optional in the type for older clients and fixtures; absent = 0).
+   */
+  customerAcknowledgementsPending: number;
 }
 
 export interface StageWorkspaceNext {
@@ -127,6 +141,13 @@ const stageLocked = () => new DomainError("FORBIDDEN", "STAGE_LOCKED", "This pha
 const stageActionOff = () => conflict("STAGE_ACTION_OFF", "This action is not available in this phase.");
 const isStaffSide = (view: Pick<OrderAccessView, "accessRole">) => view.accessRole === "staff" || view.accessRole === "admin";
 const workingStates = new Set<StageViewState>(["open", "reopened"]);
+/** Review L-S3 (b): the refusals an automatic phase move may meet and absorb (the accept or submit stands). */
+export const AUTOMATIC_MOVE_REFUSALS: ReadonlySet<string> = new Set([
+  "ORDER_ACCEPTANCE_REQUIRED", // compliance: the owner's acceptance of the current policy is missing
+  "AGREEMENT_REQUIRED", // gates.ts: the order agreement is not accepted
+  "ORDER_GATES_UNAVAILABLE", // gates.ts: the gate check could not run (fails closed)
+  "REQUIREMENTS_UNMET", // requirements.ts: uploads, acknowledgements or documents of the status are missing
+]);
 /** Strict `orders.stages.submit` / `next` input (D2.3 adds `policyAck`). */
 export interface StageSubmitInput {
   orderId: string;
@@ -262,6 +283,30 @@ export function createStagesService(deps: StagesDeps) {
     return targets.find((target) => target !== fromStatus && allowed.has(target)) ?? null;
   }
 
+  /**
+   * Review L-S1: an automatic move (after a submit or a team accept) runs in a savepoint. A domain refusal (an
+   * acceptance gate, a requirement) rolls back only the move: the submit or the accept stands, the status stays, and
+   * the refusal is logged and returned for the audit event. The customer's choice is then offered as usual.
+   * Review L-S3 (b): only `AUTOMATIC_MOVE_REFUSALS` count as a refusal. Any other error (a stale version, a missing
+   * transition, an outage such as FILES_UNAVAILABLE, a bug) propagates and rolls back the submit or accept with it:
+   * the outcome is unknown, so nothing is half-recorded and the caller sees the error and can retry.
+   */
+  async function tryAutomaticMove(
+    tx: Tx,
+    orderPublicId: string,
+    input: Parameters<StagesDeps["orders"]["applyStatusInTx"]>[1],
+  ): Promise<{ moved: Awaited<ReturnType<StagesDeps["orders"]["applyStatusInTx"]>> | null; refusedReason: string | null }> {
+    try {
+      const moved = await tx.transaction((savepoint) => deps.orders.applyStatusInTx(savepoint as Tx, input));
+      return { moved, refusedReason: null };
+    } catch (error) {
+      // Review L-S3 (b): only the expected refusals are absorbed; anything else fails the whole step (see the doc above).
+      if (!(error instanceof DomainError) || !AUTOMATIC_MOVE_REFUSALS.has(error.reasonCode)) throw error;
+      deps.logger.warn("automatic phase move refused", { orderPublicId, toStatus: input.toStatus, reasonCode: error.reasonCode, moveReason: input.reasonCode });
+      return { moved: null, refusedReason: error.reasonCode };
+    }
+  }
+
   /** Statuses an order may move to when `stage` is done: the next stage's statuses (in order). */
   function nextStageTargets(model: StageModel, index: number): string[] {
     return model.stages[index + 1]?.statusKeys ?? [];
@@ -271,14 +316,16 @@ export function createStagesService(deps: StagesDeps) {
   function nextOpensImmediately(bound: BoundWorkflow, statusKey: string, model: StageModel, index: number, target = index + 1): boolean {
     const stage = model.stages[index];
     if (!stage || !model.stages[target]) return false;
-    if (stage.progression === "submit_lock" && stage.adminTasks.includes("review_submission")) return false;
+    if ((stage.progression === "submit_lock" || stage.completesOn === "customer") && stage.adminTasks.includes("review_submission")) return false;
+    // Lead ruling (a): a submitted phase moves by itself only along the customer's single forward choice.
+    if (customerStepKind(stage) === "submit" && target === index + 1) return autoAdvanceTarget(customerChoicesFrom(bound.definition, model, statusKey)) !== null;
     return pickTransition(bound, statusKey, "customer", target === index + 1 ? nextStageTargets(model, index) : model.stages[target]!.statusKeys) !== null;
   }
 
   /**
    * Increment 19 (display only): the stage `workspace.next` names. Format 3 keeps the following stage. Derived
    * models (formats 1/2) skip stages whose statuses are all terminal (completed, canceled …), so the last working
-   * stage and a terminal status show no next phase ("Finish order") instead of "Canceled"/"Completed".
+   * stage and a terminal status show no next phase (the final-phase wording) instead of "Canceled"/"Completed".
    */
   function displayNextIndex(bound: BoundWorkflow, model: StageModel, index: number): number {
     if (!model.derived) return index + 1;
@@ -363,10 +410,17 @@ export function createStagesService(deps: StagesDeps) {
       const locked = projection.lockedKeys.has(stage.key);
       const viewable = isViewable(projection, index);
       const current = index === projection.currentIndex;
-      const customerCanWork = v3 && owner && current && workingStates.has(state) && !locked && !orderLockedNow && !projection.canceled;
-      // QA (ui_foundation #3): a named customer status action already leaves this phase (e.g. Approve in Phase 3 review),
-      // so Next would only duplicate it; the header's actions finish the phase.
-      const exitsByStatusAction = customerCanWork && pickTransition(bound, view.statusKey, "customer", nextStageTargets(projection.model, index)) !== null;
+      // QA click-through 3d314197: one shared predicate (stageModel.customerPhaseStep) decides Submit / Next / waitingOn,
+      // the same one the orders.get choices and the status-change guard use.
+      const step = customerPhaseStep({
+        stage,
+        state,
+        // QA (3:18 PM): derived formats 1/2 included, so an older-format order at a customer-decision status reports
+        // waitingOn "status_action" (the choices on orders.get) instead of nothing (a pre-existing dead end).
+        active: owner && current && !orderLockedNow && !projection.canceled && findState(bound.definition, view.statusKey)?.kind !== "terminal",
+        phaseLocked: locked,
+        choices: owner && current ? customerChoicesFrom(bound.definition, projection.model, view.statusKey) : [],
+      });
       stages.push({
         key: stage.key,
         customerLabel: stage.customerLabel,
@@ -386,16 +440,15 @@ export function createStagesService(deps: StagesDeps) {
         ...(staff ? { adminTasks: [...stage.adminTasks] } : {}),
         submittedAt: row?.submittedAt ? row.submittedAt.toISOString() : null,
         review: row?.reviewOutcome && row.reviewedAt ? { outcome: row.reviewOutcome, note: await noteBody(db, row.reviewNotePublicId), at: row.reviewedAt.toISOString() } : null,
-        canNext: customerCanWork && customerMayNext(stage) && !exitsByStatusAction,
+        canNext: step.canNext,
         /** Lead ruling (QA e8fe1ec): why the customer has no Next/Submit on the current phase (null = they do, or not theirs). */
-        waitingOn: !customerCanWork || stage.progression === "submit_lock"
-          ? null
-          : !customerMayNext(stage) ? (stage.completesOn === "payment" ? ("payment" as const) : ("team" as const))
-          : exitsByStatusAction ? ("status_action" as const) : null,
-        canSubmit: customerCanWork && stage.progression === "submit_lock",
+        waitingOn: step.waitingOn,
+        canSubmit: step.canSubmit,
         canReview: v3 && staff && roleHasCapability(principal.role, "orders.stage.review") && (state === "submitted" || state === "in_review") && !projection.canceled,
         canReopen:
           v3 && principal.role === "admin" && view.accessRole === "admin" && !projection.canceled && !orderLockedNow && (locked || state === "submitted" || state === "in_review" || state === "accepted") && viewable,
+        requestChangesReopens: v3 && staff && index === projection.currentIndex && !locked,
+        reopenNeeded: v3 && locked && state === "in_review" && row?.reviewOutcome === "changes_requested",
       });
     }
     const currentStage = projection.currentIndex >= 0 ? projection.model.stages[projection.currentIndex]! : null;
@@ -425,6 +478,7 @@ export function createStagesService(deps: StagesDeps) {
       orderLocked: orderLockedNow,
       next,
       stages,
+      customerAcknowledgementsPending: 0,
     };
   }
 
@@ -468,10 +522,15 @@ export function createStagesService(deps: StagesDeps) {
       if (projection.lockedKeys.has(stage.key)) throw stageLocked();
       if (kind === "next" && stage.progression === "next" && !customerMayNext(stage))
         throw conflict("STAGE_NOT_CUSTOMER_ACTIONABLE", stage.completesOn === "payment" ? "This phase completes when payment is confirmed." : "Our team completes this phase. Nothing is needed from you right now.");
-      if (kind === "next" && pickTransition(bound, view.statusKey, "customer", nextStageTargets(projection.model, index)) !== null)
+      const expectedKind = customerStepKind(stage);
+      if (kind === "next" && expectedKind === "next" && pickTransition(bound, view.statusKey, "customer", nextStageTargets(projection.model, index)) !== null)
         throw conflict("STAGE_USE_STATUS_ACTION", "Use the actions at the top of the order, such as Approve or Request changes, to finish this phase.");
-      if ((kind === "next") !== (stage.progression === "next"))
-        throw conflict("STAGE_PROGRESSION", kind === "next" ? "This phase is finished with Submit and lock." : "This phase is finished with Next.");
+      // Increment 21 (R9): a phase the customer completes is always finished with Submit (no lock unless submit_lock).
+      if (kind !== expectedKind)
+        throw conflict(
+          "STAGE_PROGRESSION",
+          stage.completesOn === "customer" ? "This phase is finished with Submit." : kind === "next" ? "This phase is finished with Submit and lock." : "This phase is finished with Next.",
+        );
       await deps.gates.assertCustomerMayWork({ tx, orderId: view.id, actor: principal, action: "phase_submit", statusKey: view.statusKey });
       await deps.requirements.assertRequirementsMetInTx(tx, view, bound);
       await assertStageQuestionsAnswered(view.id, view.workflowVersionId, stage.key, tx);
@@ -551,9 +610,15 @@ export function createStagesService(deps: StagesDeps) {
             updatedAt: now,
           })
           .where(eq(orderStageProgress.id, row.id));
-        // Submit and lock: the phase lock (keyed by the stage key) — administrator reopen only.
-        const [lock] = await tx.select().from(orderPhaseLocks).where(and(eq(orderPhaseLocks.orderId, view.id), eq(orderPhaseLocks.phaseKey, stage.key))).limit(1).for("update");
-        if (lock) {
+        // Submit and lock: the phase lock (keyed by the stage key) — administrator reopen only. Increment 21 (R9):
+        // a "customer" phase submitted with plain Submit is not locked.
+        const [lock] =
+          stage.progression === "submit_lock"
+            ? await tx.select().from(orderPhaseLocks).where(and(eq(orderPhaseLocks.orderId, view.id), eq(orderPhaseLocks.phaseKey, stage.key))).limit(1).for("update")
+            : [];
+        if (stage.progression !== "submit_lock") {
+          // R9: plain Submit — nothing to lock.
+        } else if (lock) {
           await tx
             .update(orderPhaseLocks)
             .set({ state: "locked", lockedAt: now, lockedFromStatus: view.statusKey, workflowVersionId: view.workflowVersionId, version: lock.version + 1, updatedAt: now })
@@ -565,12 +630,20 @@ export function createStagesService(deps: StagesDeps) {
         await runtime.markAccepted(tx, row, "next");
       }
       // Move the status when an allowed customer transition exists; otherwise the status waits for staff.
-      const targets = reviewNeeded ? stage.statusKeys.slice(stage.statusKeys.indexOf(view.statusKey) + 1) : nextStageTargets(projection.model, index);
-      const target = pickTransition(bound, view.statusKey, "customer", targets);
+      // Lead ruling (a): after an automatic-accept submit, only the customer's single forward choice moves the order;
+      // with two or more choices (or one terminal choice) the phase stays accepted and the customer picks.
+      const target = reviewNeeded
+        ? pickTransition(bound, view.statusKey, "customer", stage.statusKeys.slice(stage.statusKeys.indexOf(view.statusKey) + 1))
+        : kind === "submit"
+          ? autoAdvanceTarget(customerChoicesFrom(bound.definition, projection.model, view.statusKey))
+          : pickTransition(bound, view.statusKey, "customer", nextStageTargets(projection.model, index));
       let version: number;
       let moved: Awaited<ReturnType<StagesDeps["orders"]["applyStatusInTx"]>> | null = null;
+      let moveRefused: string | null = null;
       if (target) {
-        moved = await deps.orders.applyStatusInTx(tx, {
+        // Review L-S1: a refused move (gate, requirement) keeps the submit and its acceptance; the customer is then
+        // offered the choice (waitingOn status_action) and meets the gate with its normal prompt.
+        ({ moved, refusedReason: moveRefused } = await tryAutomaticMove(tx, view.publicId, {
           orderId: view.id,
           toStatus: target,
           principal,
@@ -578,11 +651,10 @@ export function createStagesService(deps: StagesDeps) {
           mode: "transition",
           reasonCode: kind === "next" ? "STAGE_NEXT" : "STAGE_SUBMIT",
           expectedVersion: view.version,
-        });
-        version = moved.version;
-      } else {
-        version = await bumpVersion(tx, view.id, view.version);
+        }));
       }
+      if (moved) version = moved.version;
+      else version = await bumpVersion(tx, view.id, view.version);
       const recalc = await runtime.recalcInTx(tx, view.id);
       await record(tx, principal, kind === "next" ? "order.stage.advanced" : "order.stage.submitted", view.publicId, {
         stage_key: stage.key,
@@ -597,7 +669,11 @@ export function createStagesService(deps: StagesDeps) {
             }
           : {}),
         review_needed: reviewNeeded,
-        moved_to: target ?? "none",
+        // Increment 21 (R16): how the phase completes and who accepts it.
+        completes_on: stage.completesOn,
+        acceptance: reviewNeeded ? "team" : "automatic",
+        moved_to: moved ? target! : "none",
+        move_refused: moveRefused ?? "none",
         progress_percent: recalc.progressPercent,
       });
       const [after] = await tx.select({ statusKey: orders.statusKey }).from(orders).where(eq(orders.id, view.id)).limit(1);
@@ -643,6 +719,30 @@ export function createStagesService(deps: StagesDeps) {
     document_edit: (stage, slotKey) => stage.actions.uploadDocuments || Boolean(slotKey),
   };
 
+  /**
+   * Acknowledgements of the current status the viewer can accept now. Only customer members who may write (owner,
+   * contributor) are asked; the count reuses the requirements view, so it can never disagree with the accept path.
+   */
+  async function customerAcknowledgementsPending(principal: SessionPrincipal, view: OrderAccessView, orderId: string): Promise<number> {
+    if (view.accessRole !== "owner" && view.accessRole !== "contributor") return 0;
+    try {
+      const needed = await deps.requirements.forOrder(principal, { orderId });
+      if (needed.readOnly) return 0;
+      return needed.acknowledgements.filter((ack) => !ack.met && ack.canAccept).length;
+    } catch (error) {
+      // Review L-S4: display only. A requirements, agreement or provider failure must not fail the whole workspace;
+      // the accept path itself still enforces everything.
+      const context = getRequestContext();
+      deps.logger.warn("pending acknowledgements unavailable", {
+        orderPublicId: orderId,
+        correlationId: context?.correlationId ?? context?.requestId ?? null,
+        reasonCode: error instanceof DomainError ? error.reasonCode : null,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+      return 0;
+    }
+  }
+
   /* ---------------------------------------------------------------------------------------------- API */
 
   return {
@@ -650,11 +750,12 @@ export function createStagesService(deps: StagesDeps) {
     async workspace(principal: SessionPrincipal, input: { orderId: string }): Promise<StageWorkspace> {
       const first = await deps.policy.assertCanReadOrder(principal, input.orderId);
       await runtime.fillForRead([first.id]);
-      return deps.db.transaction(async (tx) => {
+      const { workspace, view } = await deps.db.transaction(async (tx) => {
         const view = await deps.policy.assertCanReadOrder(principal, input.orderId, { tx });
         const bound = await deps.workflows.byVersionId(tx, view.workflowVersionId);
-        return buildWorkspace(tx, principal, view, bound);
+        return { workspace: await buildWorkspace(tx, principal, view, bound), view };
       });
+      return { ...workspace, customerAcknowledgementsPending: await customerAcknowledgementsPending(principal, view, input.orderId) };
     },
 
     /** `orders.stages.next` — finish a "Next" phase. */
@@ -667,7 +768,8 @@ export function createStagesService(deps: StagesDeps) {
       return customerStep(principal, input, "submit");
     },
 
-    /** `orders.stages.review` — staff record the outcome of a submitted phase. `changes_requested` does not unlock. */
+    /** `orders.stages.review` — staff record the outcome of a submitted phase. `changes_requested` reopens a phase that is
+     *  not locked (the customer changes and resubmits); it never releases a Submit-and-lock lock (administrator reopen). */
     async review(principal: SessionPrincipal, input: { orderId: string; stageKey: string; outcome: "accepted" | "changes_requested"; note?: string; expectedVersion: number }) {
       if (!roleHasCapability(principal.role, "orders.stage.review")) throw forbidden("CAPABILITY_NOT_GRANTED");
       if (input.outcome === "changes_requested" && !input.note?.trim())
@@ -687,6 +789,10 @@ export function createStagesService(deps: StagesDeps) {
         const now = deps.clock.now();
         const notePublicId = input.note ? await insertNote(tx, view.id, principal, "customer", input.note) : null;
         const accepted = input.outcome === "accepted";
+        // QA item 9 (manual acceptance): "Request changes" on a phase that is NOT locked reopens it for the customer in
+        // the same action (they see the team's note and can change and resubmit). A locked phase (Submit and lock)
+        // stays locked: only an administrator's reopen releases a lock, and the customer is told the team will reopen it.
+        const reopenForChanges = !accepted && index === projection.currentIndex && !projection.lockedKeys.has(stage.key);
         await tx
           .update(orderStageProgress)
           .set({
@@ -694,27 +800,41 @@ export function createStagesService(deps: StagesDeps) {
             reviewedAt: now,
             reviewedByUserId: principal.userId,
             reviewNotePublicId: notePublicId,
-            ...(accepted ? { state: "accepted" as const, completedAt: now, completedHow: "review" as const } : { state: "in_review" as const }),
+            ...(accepted ? { state: "accepted" as const, completedAt: now, completedHow: "review" as const } : { state: reopenForChanges ? ("reopened" as const) : ("in_review" as const) }),
             version: row.version + 1,
             updatedAt: now,
           })
           .where(eq(orderStageProgress.id, row.id));
         let moved: Awaited<ReturnType<StagesDeps["orders"]["applyStatusInTx"]>> | null = null;
         let version: number;
-        const target = accepted && index === projection.currentIndex ? pickTransition(bound, view.statusKey, staffActor(principal), nextStageTargets(projection.model, index)) : null;
+        // Lead ruling (b): one forward customer choice → a system move along it; the customer has choices → they decide;
+        // no customer choice → the first staff transition into the next phase (else the status waits for staff).
+        const plan = accepted && index === projection.currentIndex ? teamAcceptMove(customerChoicesFrom(bound.definition, projection.model, view.statusKey)) : null;
+        const target =
+          plan?.kind === "customer_choice" ? plan.to : plan?.kind === "staff" ? pickTransition(bound, view.statusKey, staffActor(principal), nextStageTargets(projection.model, index)) : null;
+        const moveBy = plan?.kind === "customer_choice" ? ("system" as const) : ("staff" as const);
+        let moveRefused: string | null = null;
         if (target) {
-          moved = await deps.orders.applyStatusInTx(tx, { orderId: view.id, toStatus: target, principal, actor: staffActor(principal), mode: "transition", reasonCode: "STAGE_REVIEW_ACCEPTED", expectedVersion: view.version });
-          version = moved.version;
-        } else {
-          version = await bumpVersion(tx, view.id, view.version);
+          // Review L-S1: the staff accept always stands; a refused move leaves the status and is reported.
+          ({ moved, refusedReason: moveRefused } = await tryAutomaticMove(
+            tx,
+            view.publicId,
+            moveBy === "system"
+              ? // Recorded as a system move (no acting user) with its own reason; the review audit names the staff member.
+                { orderId: view.id, toStatus: target, principal: null, actor: "customer", mode: "transition", reasonCode: "STAGE_REVIEW_ACCEPTED_CUSTOMER_STEP", expectedVersion: view.version }
+              : { orderId: view.id, toStatus: target, principal, actor: staffActor(principal), mode: "transition", reasonCode: "STAGE_REVIEW_ACCEPTED", expectedVersion: view.version },
+          ));
         }
+        if (moved) version = moved.version;
+        else version = await bumpVersion(tx, view.id, view.version);
         const recalc = await runtime.recalcInTx(tx, view.id);
-        await record(tx, principal, "order.stage.reviewed", view.publicId, { stage_key: stage.key, outcome: input.outcome, note: Boolean(notePublicId), moved_to: target ?? "none", progress_percent: recalc.progressPercent });
-        return { version, moved };
+        await record(tx, principal, "order.stage.reviewed", view.publicId, { stage_key: stage.key, outcome: input.outcome, note: Boolean(notePublicId), moved_to: moved ? target! : "none", moved_by: moved ? moveBy : "none", move_refused: moveRefused ?? "none", reopened_for_changes: reopenForChanges, reopen_needed: !accepted && projection.lockedKeys.has(stage.key), customer_decides: plan?.kind === "customer_decides" || (moveRefused !== null && moveBy === "system"), progress_percent: recalc.progressPercent });
+        return { version, moved, reopenedForChanges: reopenForChanges, reopenNeeded: !accepted && projection.lockedKeys.has(stage.key) };
       });
       if (outcome.moved?.notify)
         await deps.orders.notifyStatusChanged({ view: outcome.moved.view, bound: outcome.moved.bound, toStatus: outcome.moved.toStatus, version: outcome.moved.version, actorUserId: principal.userId });
-      return { version: outcome.version };
+      // Lead ruling (fd47cee6): the staff screen says at once whether the customer can now change the phase.
+      return { version: outcome.version, reopenedForChanges: outcome.reopenedForChanges, reopenNeeded: outcome.reopenNeeded };
     },
 
     /**

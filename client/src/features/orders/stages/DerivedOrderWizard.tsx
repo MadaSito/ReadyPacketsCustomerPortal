@@ -21,11 +21,13 @@ import { WaitingScreen } from "./WaitingScreen";
 import { StepUploadedFiles, UploadedNames, uploadsOf, useOrderFiles, type OrderFile } from "./OrderUploads";
 import {
   buildSteps,
+  derivedPhaseActionHint,
   derivedPhaseActionLabel,
   openRequirements,
   resumeIndex,
   stepExtensions,
   wizardErrorMessage,
+  type ForwardWording,
   type WaitingKind,
   type WizardStepKey,
 } from "./wizardModel";
@@ -66,13 +68,27 @@ export function stepTotals(totals: { required: number; provided: number }, uploa
   return totals.required > 0 ? totals : { required: 0, provided: Math.max(totals.provided, uploaded) };
 }
 
-export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNextPhase = false, decisionMessage = null, overviewFiles, allFilesHref, onSeeAllFiles }: {
+/** Reads server-computed forward metadata on a transition (R4a/R4b); does not recompute direction on the client. */
+function transitionForwardMeta(transition: Transition | null): { forward: boolean; forwardWording: ForwardWording } {
+  if (!transition || transition.destructive) return { forward: false, forwardWording: null };
+  const raw = transition as { forward?: unknown; forwardWording?: unknown };
+  const forward = raw.forward === true;
+  const forwardWording: ForwardWording =
+    raw.forwardWording === "complete" || raw.forwardWording === "submit" || raw.forwardWording === "continue"
+      ? raw.forwardWording
+      : null;
+  return { forward, forwardWording };
+}
+
+export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNextPhase = false, stageNumber = 1, decisionMessage = null, overviewFiles, allFilesHref, onSeeAllFiles }: {
   orderId: string;
   /** What the order waits for when the customer has nothing to do (payment, team, delivered, canceled …). */
   waitingKind: WaitingKind;
   waitingAction?: ReactNode;
-  /** True when another phase follows the current one (R11: fallback says "Continue to the next phase", never "Finish order"). */
+  /** True when another phase follows the current one (R1/S3: fallback says "Continue to the next phase", never "Finish order"). */
   hasNextPhase?: boolean;
+  /** 1-based number of the current derived phase (R1/S2: "Submit phase N"). */
+  stageNumber?: number;
   /** Optional plain-text message replacing the default status_action body (R15/R30). */
   decisionMessage?: string | null;
   /** Files for the phase shown inside the "Your decision is needed" notice (R13). */
@@ -165,7 +181,9 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
   const finish = finishTransition(order.data.transitions);
   const open = openRequirements(steps);
   const reviewStep = steps[steps.length - 1];
-  const finalLabel = derivedPhaseActionLabel(finish?.actionLabel, hasNextPhase);
+  const forwardMeta = transitionForwardMeta(finish);
+  const finalLabel = derivedPhaseActionLabel(finish?.actionLabel, hasNextPhase, stageNumber, forwardMeta);
+  const finalHint = derivedPhaseActionHint(forwardMeta);
   const changed = async () => {
     await Promise.all([
       client.invalidateQueries({ queryKey: trpc.files.list.pathKey() }),
@@ -282,16 +300,21 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
             initialIndex={resumeIndex(steps)}
             renderStep={renderStep}
             errors={error ? [{ message: error }] : []}
-            final={{
-              label: finalLabel,
-              busy: transition.isPending,
-              disabledReason: open.length
-                ? "Complete the steps marked Not done first."
-                : reviewStep?.blockedReason
-                  ? reviewStep.blockedReason
-                  : finish ? null : "There is nothing more to send now; our team takes it from here.",
-              run: () => void runFinish(),
-            }}
+            final={
+              !finish && waitingKind === "status_action" && waitingAction
+                ? null
+                : {
+                    label: finalLabel,
+                    hint: finalHint,
+                    busy: transition.isPending,
+                    disabledReason: open.length
+                      ? "Complete the steps marked Not done first."
+                      : reviewStep?.blockedReason
+                        ? reviewStep.blockedReason
+                        : finish ? null : "There is nothing more to send now; our team takes it from here.",
+                    run: () => void runFinish(),
+                  }
+            }
           />
         </div>
       </Card>

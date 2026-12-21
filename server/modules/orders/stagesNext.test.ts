@@ -61,7 +61,7 @@ it("workspace next is null on the last phase and tells immediate from deferred n
     expect(review.stages.find((stage) => stage.key === "phase_3_review")).toMatchObject({ waitingOn: "status_action", decisionMessage: "Please approve the draft." });
     expect(review.stages.find((stage) => stage.key === "phase_1_intake")!.decisionMessage).toBeNull();
     expect((await at("delivered")).next).toEqual({ number: 7, label: "Closed", opensImmediately: true });
-    // Last phase: null, the only case for "Finish order".
+    // Last phase: null, the only case for the final-phase wording.
     const last = await at("completed");
     expect(last.next).toBeNull();
     expect(last.progress.currentIndex).toBe(last.progress.total - 1);
@@ -95,7 +95,7 @@ it("workspace next is null on the last phase and tells immediate from deferred n
         opensImmediately: following.statusKeys.some((key) => key !== statusKey && customerTargets.has(key)),
       });
     }
-    // Format 1: the last working status and the terminal status show no next phase ("Finish order").
+    // Format 1: the last working status and the terminal status show no next phase (final-phase wording).
     for (const statusKey of ["delivered", "completed"]) {
       await db.db.update(orders).set({ statusKey }).where(eq(orders.publicId, derived));
       expect((await buyer.stages.workspace({ orderId: derived })).next, statusKey).toBeNull();
@@ -104,7 +104,7 @@ it("workspace next is null on the last phase and tells immediate from deferred n
     expect((await buyer.stages.workspace({ orderId: derived })).next).toMatchObject({ number: stageIndexOfStatus(model, "delivered") + 1, label: "Delivered" });
 
     // Increment 19: format 2 with an initial status outside every phase. Stages follow the flow order, so at
-    // "submitted" the next phase is the first phase group (not null / "Finish order") and later phases are future.
+    // "submitted" the next phase is the first phase group (not null / final-phase wording) and later phases are future.
     const phased: WorkflowDefinition = {
       ...DEFAULT_WORKFLOW,
       phases: [{ key: "phase_review", label: "Review" }, { key: "phase_work", label: "Work" }],

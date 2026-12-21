@@ -15,3 +15,10 @@ Notices and enforcement are independent. An active, published policy that requir
 - **Users**: During grace, the portal provides a warning and exact-version review. Declining signs the user out. After deadline, pre-deadline sessions cannot continue normal portal use; the worker sweeps affected existing sessions. A new sign-in follows the normal identity steps, then the user can review and accept the blocking policy or sign out. Acceptance is tied to the published version and content hash.
 - **Admin revocation**: Use End sessions now in acceptance coverage or the customer's Policies tab. It checks pending enforcement and requires `sessions.revoke_any` plus step-up. The durable audit records `policy.enforcement.session_ended` with its trigger and session count; it does not include signature text or session tokens.
 - **Host emergency override**: Work through [Break-glass operations](../../../docs/operations/BREAK_GLASS.md). Set the flag consistently on web and worker instances; it does not restore revoked sessions or disable separate order/checkout acceptance gates.
+
+## Adding policies from files (Increment 21)
+
+- Use Add policies from files to select up to 50 `.docx`, `.md`, `.pdf` or `.txt` files, with at most 3 MB of text in total. Your browser converts the files, and only the text is sent.
+- The preview shows each file's title, address (slug) and any problem. A file whose address already exists is skipped unless you choose Add as a new draft version. You must skip any file that cannot be added before you save.
+- Saving adds everything or nothing. Every new policy starts as a draft for customers and does not require acceptance. Nothing is published until you publish it, and publishing always asks you to confirm your identity again (step-up).
+- The public Terms of Use page shows the published `terms-of-use` policy once it takes effect. Until then, the page shows its built-in text.

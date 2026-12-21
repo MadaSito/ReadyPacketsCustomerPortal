@@ -109,6 +109,24 @@ export const externalCopyRetainedValues = ["true", "false", "unknown"] as const;
 export type ExternalCopyRetained = (typeof externalCopyRetainedValues)[number];
 
 /**
+ * Increment 21 (R20-R23): the version of a logical file that customers see, when staff chose one. No row = the head
+ * row (`superseded_at IS NULL`) when it is customer_visible, not deleted and not purged. A row is valid only while the
+ * chosen row is customer_visible, not deleted, not purged and of the same logical file and order; otherwise customers
+ * see no version (never another row). Written only by staff (`files.visibility.change` + order write).
+ */
+export const orderFileCustomerVersions = mysqlTable("order_file_customer_versions", {
+  logicalPublicId: char("logical_public_id", { length: 26 }).primaryKey(),
+  orderId: refColumn("order_id").notNull(),
+  fileId: refColumn("file_id").notNull(),
+  setByUserId: refColumn("set_by_user_id").notNull(),
+  setAt: utcDateTime("set_at").notNull(),
+  version: versionColumn(),
+}, (t) => [
+  index("order_file_customer_versions_order_idx").on(t.orderId),
+  index("order_file_customer_versions_file_idx").on(t.fileId),
+]);
+
+/**
  * Increment 18 (R5-R6, R27-R29): one row per customer removal of an own upload before phase submission. It is the
  * stored outcome for idempotent replay (key scoped to actor; the row binds order and file), the "Removed by customer"
  * marker for staff (row exists and the file is still deleted), and the base of the per-order cap on customer-removed,

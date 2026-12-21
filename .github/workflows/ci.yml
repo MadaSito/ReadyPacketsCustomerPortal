@@ -96,8 +96,12 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends ffmpeg
           ffmpeg -version | head -n 1
       - name: Server, shared, scripts, portable and integration tests (node)
+        id: server_tests
         run: pnpm test:server
+      # Also runs when the server tests fail, so client failures are reported in the same run.
+      # Skipped when the job is cancelled or when a setup step failed before the server tests.
       - name: Client component tests (jsdom)
+        if: ${{ !cancelled() && steps.server_tests.conclusion != 'skipped' }}
         run: pnpm test:client
 
   build:

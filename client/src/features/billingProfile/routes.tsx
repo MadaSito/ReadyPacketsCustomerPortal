@@ -24,6 +24,7 @@ export const billingProfileFeature: FeatureRoutes = {
       placement: "account",
       access: "customer",
       order: 210,
+      navKey: "billing",
     },
   ],
 };

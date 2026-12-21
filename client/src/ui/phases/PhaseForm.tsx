@@ -10,6 +10,7 @@ import {
   STAGE_DECISION_MESSAGE_MAX,
   STAGE_MARKDOWN_MAX,
   STAGE_WEIGHT_MAX,
+  stageCustomerSubmits,
   type StageActionKey,
   type StageAdminTask,
   type StageGovernance,
@@ -210,11 +211,81 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                 set("weight", Math.min(STAGE_WEIGHT_MAX, Math.max(1, Number.isFinite(n) && n > 0 ? n : 1)));
               }} />
           </Field>
-          <Field id={id("completes")} label="Phase completes" error={errors.completesOn}>
-            <Select value={stage.completesOn} disabled={disabled} onChange={(event) => set("completesOn", event.currentTarget.value as WorkflowStage["completesOn"])}
-              options={[{ value: "manual", label: "When the team moves it on" }, { value: "payment", label: "When payment is confirmed" }]} />
+          <Field
+            id={id("completes")}
+            label="Phase completes"
+            hint={
+              stage.completesOn === "manual" && stage.progression !== "submit_lock"
+                ? "The customer can still view and upload, and your team decides when the phase moves on."
+                : undefined
+            }
+            error={errors.completesOn}
+          >
+            <Select
+              value={stage.completesOn}
+              disabled={disabled}
+              onChange={(event) => {
+                const nextCompletes = event.currentTarget.value as WorkflowStage["completesOn"];
+                if (nextCompletes === "customer" && !stage.adminTasks.includes("review_submission")) {
+                  const nextTasks = STAGE_ADMIN_TASK_ORDER.filter(
+                    (key) => key === "review_submission" || stage.adminTasks.includes(key),
+                  );
+                  onChange({ ...stage, completesOn: nextCompletes, adminTasks: nextTasks });
+                } else {
+                  set("completesOn", nextCompletes);
+                }
+              }}
+              options={[
+                { value: "customer", label: "When the customer submits" },
+                { value: "manual", label: "When the team moves it on" },
+                { value: "payment", label: "When payment is confirmed" },
+              ]}
+            />
           </Field>
         </div>
+        {stageCustomerSubmits(stage) ? (
+          <fieldset className="grid min-w-0 gap-2 rounded-[var(--radius-control)] border border-line bg-surface p-3">
+            <legend className="px-1 text-sm font-medium text-ink">Acceptance</legend>
+            <label className="flex cursor-pointer items-start gap-2.5 text-sm text-ink">
+              <input
+                type="radio"
+                name={id("acceptance")}
+                value="team"
+                disabled={disabled}
+                checked={stage.adminTasks.includes("review_submission")}
+                onChange={() => {
+                  if (!stage.adminTasks.includes("review_submission")) {
+                    set(
+                      "adminTasks",
+                      STAGE_ADMIN_TASK_ORDER.filter((key) => key === "review_submission" || stage.adminTasks.includes(key)),
+                    );
+                  }
+                }}
+                className="mt-0.5 size-4 accent-[var(--color-action)]"
+              />
+              <span>A team member accepts it</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2.5 text-sm text-ink">
+              <input
+                type="radio"
+                name={id("acceptance")}
+                value="auto"
+                disabled={disabled}
+                checked={!stage.adminTasks.includes("review_submission")}
+                onChange={() => {
+                  if (stage.adminTasks.includes("review_submission")) {
+                    set(
+                      "adminTasks",
+                      stage.adminTasks.filter((key) => key !== "review_submission"),
+                    );
+                  }
+                }}
+                className="mt-0.5 size-4 accent-[var(--color-action)]"
+              />
+              <span>Accepted automatically when submitted</span>
+            </label>
+          </fieldset>
+        ) : null}
       </div>
 
       <fieldset className="grid min-w-0 gap-2" aria-describedby={statusError ? id("status-error") : id("status-hint")}>
@@ -298,9 +369,32 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
               }}
               options={[{ value: "none", label: "No phase message" }, { value: "message", label: "Show a message" }]} />
           </Field>
-          <Field id={id("progression")} label="Customer progression" error={errors.progression}>
-            <Select value={stage.progression} disabled={disabled} onChange={(event) => set("progression", event.currentTarget.value as WorkflowStage["progression"])}
-              options={[{ value: "next", label: "Next (nothing locks)" }, { value: "submit_lock", label: "Submit and lock before the next phase" }]} />
+          <Field
+            id={id("progression")}
+            label={stage.completesOn === "customer" ? "After the customer submits" : "Customer progression"}
+            hint={
+              stage.completesOn === "customer"
+                ? "Either way the customer can't change the phase after submitting. Without a lock, your team's Request changes reopens it for the customer; with a lock, only an administrator can reopen it."
+                : undefined
+            }
+            error={errors.progression}
+          >
+            <Select
+              value={stage.progression}
+              disabled={disabled}
+              onChange={(event) => set("progression", event.currentTarget.value as WorkflowStage["progression"])}
+              options={
+                stage.completesOn === "customer"
+                  ? [
+                      { value: "next", label: "Don't lock the phase" },
+                      { value: "submit_lock", label: "Lock the phase" },
+                    ]
+                  : [
+                      { value: "next", label: "Next (nothing locks)" },
+                      { value: "submit_lock", label: "Submit and lock before the next phase" },
+                    ]
+              }
+            />
           </Field>
         </div>
         {stage.content ? (
@@ -364,7 +458,9 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset className="grid min-w-0 gap-2">
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Administrator tasks in this phase</legend>
         <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @4xl:grid-cols-4">
-          {ADMIN_TASKS.map((task) => (
+          {ADMIN_TASKS.filter((task) =>
+            !(task.key === "review_submission" && stageCustomerSubmits(stage)),
+          ).map((task) => (
             <ChoiceCard key={task.key} id={id(`task-${task.key}`)} icon={task.icon} label={task.label} description={task.description}
               checked={stage.adminTasks.includes(task.key)} disabled={disabled}
               onChange={(on) => set("adminTasks", on ? STAGE_ADMIN_TASK_ORDER.filter((key) => key === task.key || stage.adminTasks.includes(key)) : stage.adminTasks.filter((key) => key !== task.key))} />

@@ -90,6 +90,7 @@ export const knowledgeFeature: FeatureRoutes = {
       access: "customer",
       order: 120,
       enabledBy: "knowledge",
+      navKey: "help",
     },
     {
       label: "Knowledge base",

@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { Link } from "wouter";
-import { Badge, Button, CopyButton, Dialog, ErrorState, KeyValueList, Skeleton } from "@/ui";
+import { Badge, Button, Callout, CopyButton, DateTime, Dialog, ErrorState, KeyValueList, Skeleton } from "@/ui";
+import { AcceptedCopyView } from "../../AcceptedCopyView";
 import { SafePolicyText } from "../../shared";
 import {
   FreshnessBadge,
@@ -15,6 +17,96 @@ import { SignatureMatchBadge } from "./AcceptanceLogTab";
 export interface AcceptanceEvidenceDialogProps {
   publicId: string | null;
   onClose: () => void;
+}
+
+function StaffStampedCopySection({
+  acceptancePublicId,
+  copyProc,
+}: {
+  acceptancePublicId: string;
+  copyProc: NonNullable<ReturnType<typeof useAcceptanceLogProcedures>["acceptedCopy"]>;
+}) {
+  const [opened, setOpened] = useState(false);
+  const [selectedCopyPublicId, setSelectedCopyPublicId] = useState<string | undefined>(undefined);
+  const query = useQuery(
+    copyProc.queryOptions(
+      selectedCopyPublicId
+        ? { acceptancePublicId, copyPublicId: selectedCopyPublicId }
+        : { acceptancePublicId },
+      { enabled: opened },
+    ),
+  );
+
+  return (
+    <section aria-label="Stamped accepted copy" className="flex min-w-0 flex-col gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-ink">Stamped accepted copy</h3>
+        {!opened ? (
+          <Button size="sm" variant="secondary" onClick={() => setOpened(true)}>
+            View stamped copy
+          </Button>
+        ) : null}
+      </div>
+      {!opened ? (
+        <p className="text-xs text-muted">
+          Load the verified stamped copy recorded at acceptance time. Viewing a stamped copy is audited.
+        </p>
+      ) : query.isPending ? (
+        <Skeleton lines={4} />
+      ) : query.isError ? (
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      ) : !query.data ? null : query.data.state === "erased" ? (
+        <Callout tone="info">
+          Accepted copy text was erased on customer purge; acceptance evidence metadata is retained.
+        </Callout>
+      ) : (
+        <div className="flex min-w-0 flex-col gap-4">
+          {query.data.superseded ? (
+            <Callout tone="info">
+              Viewing earlier stamped copy #{query.data.sequence ?? "—"}. A newer copy is on record for this acceptance.
+            </Callout>
+          ) : null}
+          <AcceptedCopyView
+            copy={query.data.state === "available" ? query.data.copy : null}
+            copySha256={query.data.fingerprint}
+            headingLevel={4}
+          />
+          {query.data.history && query.data.history.length > 0 ? (
+            <div className="flex min-w-0 flex-col gap-2 border-t border-line pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">Earlier copies</h4>
+                {selectedCopyPublicId ? (
+                  <Button size="sm" variant="ghost" onClick={() => setSelectedCopyPublicId(undefined)}>
+                    Show latest copy
+                  </Button>
+                ) : null}
+              </div>
+              <ul className="grid gap-2">
+                {query.data.history.map((item) => (
+                  <li
+                    key={item.copyPublicId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface-muted px-3 py-2 text-xs text-body"
+                  >
+                    <span>
+                      Copy #{item.sequence} · {item.method} · <DateTime value={item.createdAt} />
+                      {item.erased ? " · Erased" : ""}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant={selectedCopyPublicId === item.copyPublicId ? "primary" : "secondary"}
+                      onClick={() => setSelectedCopyPublicId(item.copyPublicId)}
+                    >
+                      {selectedCopyPublicId === item.copyPublicId ? "Viewing" : "Open copy"}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function AcceptanceEvidenceDialog({ publicId, onClose }: AcceptanceEvidenceDialogProps) {
@@ -233,6 +325,14 @@ export function AcceptanceEvidenceDialog({ publicId, onClose }: AcceptanceEviden
               },
             ]}
           />
+
+          {data.evidenceKind === "account" && acceptanceLog.acceptedCopy ? (
+            <StaffStampedCopySection
+              key={data.publicId}
+              acceptancePublicId={data.publicId}
+              copyProc={acceptanceLog.acceptedCopy}
+            />
+          ) : null}
 
           <section aria-label="Accepted policy version text" className="flex min-w-0 flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">

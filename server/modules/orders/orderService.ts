@@ -2,7 +2,7 @@
  * Order lifecycle: create, read, list, edit, notes, workflow transitions, locks, reference changes and
  * reassignment. Every entry point re-checks resource scope through the order policy.
  */
-import { and, asc, desc, eq, gte, inArray, isNotNull, like, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lt, lte, or, sql } from "drizzle-orm";
 import { roleHasCapability, type Capability } from "../../../shared/capabilities.js";
 import { createActorCheck } from "./actor.js";
 import { hasFreshStepUp } from "../../trpc/trpc.js";
@@ -12,7 +12,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, Mailer, Sess
 import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import type { CatalogService } from "./catalog.js";
-import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderReferences, orders, orderStageProgress, orderStatusHistory } from "./schema.js";
+import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusHistory } from "./schema.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
 import { compliancePort, engagementPort, filesPort, identityPort, orderOwnerRefInTx, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
 import { getRequestContext } from "../../core/requestContext.js";
@@ -29,7 +29,8 @@ import type { OrderGatesService } from "./gates.js";
 import type { StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
-import { stageIndexOfStatus, stageModelOf, submitLockStageOf } from "./stageModel.js";
+import { customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
+import { customerOrderAction, forwardOf, type CustomerOrderAction, type ForwardWording } from "./customerOrderAction.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
 import type { OrderAttention, OrderPaymentState as OrderPaymentStateV7 } from "./schema.js";
 import { findState, initialState, isCancelState, transitionActionLabel, transitionsFrom, type WorkflowActor } from "./workflowTypes.js";
@@ -138,6 +139,11 @@ export interface OrderListItem {
   /** Increment 07 (D9 / D2). */
   paymentState: OrderPaymentStateV7;
   attention: OrderAttention;
+  /** Lead ruling (fd47cee6), staff lists only: why a `staff_review` order waits. `reopen_needed` = changes were requested
+   *  on a locked phase and an administrator must reopen it before the customer can change anything. Null otherwise. */
+  attentionReason?: "reopen_needed" | null;
+  /** Increment 21 (R6): the customer's single order button ("Start order" / "Continue order" / "Open order" / "View order"). */
+  customerOrderAction: CustomerOrderAction;
   /** Increment 08 (D3): set on an addition — the project's first order (null for a root or when not shown). */
   group: { rootPublicId: string; rootReference: string } | null;
 }
@@ -595,12 +601,20 @@ export function createOrderService(deps: OrderServiceDeps) {
         : [],
     );
     const catalogColors = await statusColors.catalogColors(deps.db, rows.map((row) => row.statusKey));
+    // Review L-S2: the owner's "can act" for every owned row on the page, in two batched queries.
+    const ownedEntries = [];
+    if (principal.role === "customer")
+      for (const row of rows) if (row.ownerUserId === principal.userId) ownedEntries.push({ order: row, definition: (await workflows.byVersionId(deps.db, row.workflowVersionId)).definition });
+    const ownerCanAct = await ownerCanActForOrders(deps.db, ownedEntries);
+    const reopenNeeded = principal.role === "customer" ? new Set<number>() : await reopenNeededOrders(deps.db, rows);
+    const legacyStarted = await legacyStartedOrderIds(deps.db, rows.filter((row) => row.customerStartedAt === null).map((row) => row.id));
     for (const row of rows) {
       const status = await statusPresentation(row.workflowVersionId, row.statusKey, deps.db, catalogColors);
       const staffSide = principal.role !== "customer";
       const root = row.groupRootOrderId !== null ? roots.get(row.groupRootOrderId) : undefined;
       const showsGroup = root !== undefined && root.ownerUserId === row.ownerUserId && (staffSide || row.ownerUserId === principal.userId);
-      const model = stageModelOf((await workflows.byVersionId(deps.db, row.workflowVersionId)).definition);
+      const rowDefinition = (await workflows.byVersionId(deps.db, row.workflowVersionId)).definition;
+      const model = stageModelOf(rowDefinition);
       const phaseIndex = stageIndexOfStatus(model, row.statusKey);
       const phase = phaseIndex >= 0 ? model.stages[phaseIndex]! : null;
       items.push({
@@ -625,6 +639,14 @@ export function createOrderService(deps: OrderServiceDeps) {
         phaseTotal: model.stages.length,
         paymentState: row.paymentState,
         attention: row.attention,
+        attentionReason: staffSide && reopenNeeded.has(row.id) ? "reopen_needed" : null,
+        customerOrderAction: customerOrderAction({
+          owner: !staffSide && row.ownerUserId === principal.userId,
+          terminal: findState(rowDefinition, row.statusKey)?.kind === "terminal",
+          attention: row.attention,
+          ownerCanAct: !staffSide && row.ownerUserId === principal.userId ? (ownerCanAct.get(row.id) ?? null) : null,
+          started: row.customerStartedAt !== null || legacyStarted.has(row.id),
+        }),
         group: showsGroup ? { rootPublicId: root.publicId, rootReference: root.reference } : null,
       });
     }
@@ -917,10 +939,15 @@ export function createOrderService(deps: OrderServiceDeps) {
       const actor = workflowActor(view);
       const canTransition = actor !== null && policy.writeVerdict(principal, view.accessRole, view.lockState, "status") === null;
       const allTransitions = canTransition && actor ? transitionsFrom(bound.definition, order.statusKey, actor) : [];
-      // Lead ruling (QA e8fe1ec): while a submit-and-lock phase is open the customer finishes it with Submit and lock
-      // in the phase panel, so the header offers only cancel (the server refuses the rest: STAGE_SUBMIT_REQUIRED).
-      const lockPending = actor === "customer" && allTransitions.length > 0 && (await submitLockPending(tx, view.id, view.workflowVersionId, bound, order.statusKey));
-      const transitions = lockPending ? allTransitions.filter((t) => isCancelTarget(bound, t.to)) : allTransitions;
+      // Lead ruling (QA e8fe1ec), increment 21 (R12a): while the customer's phase still needs their submit or the
+      // team's acceptance, the customer is offered only cancel (the server refuses the rest: customerExitBlocked).
+      const transitions: typeof allTransitions = [];
+      for (const t of allTransitions) {
+        if (actor === "customer" && !isCancelTarget(bound, t.to) && (await customerExitBlocked(tx, view.id, view.workflowVersionId, bound, order.statusKey, t.to)) !== null) continue;
+        transitions.push(t);
+      }
+      const ownerCanAct = view.accessRole === "owner" ? await ownerCanActOnPhase(tx, order, bound.definition) : null;
+      const detailModel = stageModelOf(bound.definition);
       const label = (key: string | null) => {
         if (!key) return null;
         const state = findState(bound.definition, key);
@@ -957,6 +984,13 @@ export function createOrderService(deps: OrderServiceDeps) {
         submittedAt: order.submittedAt,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
+        customerOrderAction: customerOrderAction({
+          owner: view.accessRole === "owner",
+          terminal: state?.kind === "terminal",
+          attention: order.attention,
+          ownerCanAct: ownerCanAct,
+          started: order.customerStartedAt !== null || (order.attention === "customer_response" || ownerCanAct === true ? (await legacyStartedOrderIds(tx, [order.id])).has(order.id) : false),
+        }),
         lineItems: items.map((item) => ({
           publicId: item.publicId,
           productPublicId: item.productPublicId,
@@ -1008,6 +1042,11 @@ export function createOrderService(deps: OrderServiceDeps) {
             destructive: target ? isCancelState(target) : false,
             /** Increment 08 (D6 wizard): "cancel" = moves to a cancel state; anything else moves the order forward. */
             kind: (target && isCancelState(target) ? "cancel" : "forward") as "forward" | "cancel",
+            /** Increment 21 (R4a): leads out of the current phase to a later phase or a terminal non-cancel state. */
+            ...((): { forward: boolean; forwardWording: ForwardWording | null } => {
+              const wording = forwardOf(detailModel, order.statusKey, target, target ? isCancelState(target) : false);
+              return { forward: wording !== null, forwardWording: wording };
+            })(),
             requiresNote: t.requiresNote,
           };
         }),
@@ -1113,6 +1152,43 @@ export function createOrderService(deps: OrderServiceDeps) {
         );
         await emitChange(tx, { orderId: view.id, orderPublicId: view.publicId, kind: "updated" });
         return { version: view.version + 1, changed: true };
+      });
+    },
+
+    /**
+     * Increment 21 (R7): the order's owner pressed "Start order". Idempotent: only the first call stamps
+     * `customer_started_at` and writes `order.customer_started`. Does not bump the order version (the stamp is
+     * display state for the order button only) and never changes the status.
+     */
+    async start(principal: SessionPrincipal, input: { orderId: string }) {
+      return deps.db.transaction(async (tx) => {
+        const view = await policy.assertCanWriteOrder(principal, input.orderId, { kind: "status", tx, forUpdate: true });
+        if (view.accessRole !== "owner") throw forbidden("ORDER_OWNER_ONLY");
+        await assertActorCurrent(principal, tx);
+        const [row] = await tx
+          .select({ customerStartedAt: orders.customerStartedAt, workflowVersionId: orders.workflowVersionId })
+          .from(orders)
+          .where(eq(orders.id, view.id))
+          .limit(1);
+        if (!row) throw ORDER_NOT_FOUND();
+        if (row.customerStartedAt !== null) return { started: true, changed: false };
+        const now = deps.clock.now();
+        await tx.update(orders).set({ customerStartedAt: now }).where(and(eq(orders.id, view.id), isNull(orders.customerStartedAt)));
+        const model = stageModelOf((await workflows.byVersionId(tx, row.workflowVersionId)).definition);
+        await deps.audit.record(
+          {
+            category: "business",
+            eventName: "order.customer_started",
+            action: "update",
+            outcome: "completed",
+            actor: actorOf(principal),
+            resource: { type: "order", publicId: view.publicId },
+            attributes: { order_public_id: view.publicId, workflow_format: model.derived ? 2 : 3 },
+          },
+          tx,
+        );
+        await emitChange(tx, { orderId: view.id, orderPublicId: view.publicId, kind: "updated" });
+        return { started: true, changed: true };
       });
     },
 
@@ -1386,8 +1462,11 @@ export function createOrderService(deps: OrderServiceDeps) {
           if (transition.requiresNote && !input.note) throw validation("NOTE_REQUIRED", "Please add a note explaining this change.");
           // Lead ruling (QA e8fe1ec): a customer may not move out of an open submit-and-lock phase by a plain status
           // change (that skipped the questions, acknowledgement and lock). Staff, admin and API actors are unaffected.
-          if (actor === "customer" && !isCancelTarget(bound, transition.to) && (await submitLockPending(tx, view.id, view.workflowVersionId, bound, view.statusKey)))
-            throw conflict("STAGE_SUBMIT_REQUIRED", "Finish this phase with Submit and lock first.");
+          if (actor === "customer" && !isCancelTarget(bound, transition.to)) {
+            const blocked = await customerExitBlocked(tx, view.id, view.workflowVersionId, bound, view.statusKey, transition.to);
+            if (blocked === "submit_required") throw conflict("STAGE_SUBMIT_REQUIRED", "Submit this phase first.");
+            if (blocked === "review_pending") throw conflict("STAGE_REVIEW_PENDING", "Our team is reviewing this phase.");
+          }
           // QA: a customer status action that leaves a format-3 phase (e.g. Approve) needs that phase's required questions.
           if (actor === "customer" && !isCancelTarget(bound, transition.to)) await assertPhaseQuestionsForExit(tx, view.id, view.workflowVersionId, bound, view.statusKey, transition.to);
           // B6: a customer-side phase submit (any move out of a gated status) needs the gate met; cancel is always allowed.
@@ -2061,16 +2140,132 @@ export interface OrderSyncView {
 export type OrderService = ReturnType<typeof createOrderService>;
 export { notFound };
 
-/** True while the format-3 submit-and-lock phase owning `statusKey` has not been submitted or accepted. */
-async function submitLockPending(db: DbOrTx, orderId: number, workflowVersionId: number, bound: BoundWorkflow, statusKey: string): Promise<boolean> {
-  const stage = submitLockStageOf(stageModelOf(bound.definition), statusKey);
-  if (!stage) return false;
+/**
+ * Increment 21 (R12a): why a customer may not make the non-cancel status change `fromStatus` → `toStatus` (null =
+ * allowed). Replaces the earlier submit-and-lock check. A phase that still needs the customer's submit refuses every
+ * non-cancel change (as before); a submitted phase waiting for the team's acceptance refuses changes that LEAVE the
+ * phase, while moves between its own statuses stay allowed.
+ */
+async function customerExitBlocked(
+  db: DbOrTx,
+  orderId: number,
+  workflowVersionId: number,
+  bound: BoundWorkflow,
+  fromStatus: string,
+  toStatus: string,
+): Promise<"submit_required" | "review_pending" | null> {
+  const model = stageModelOf(bound.definition);
+  if (model.derived) return null;
+  const index = stageIndexOfStatus(model, fromStatus);
+  if (index < 0) return null;
+  const stage = model.stages[index]!;
   const [row] = await db
     .select({ state: orderStageProgress.state })
     .from(orderStageProgress)
     .where(and(eq(orderStageProgress.orderId, orderId), eq(orderStageProgress.workflowVersionId, workflowVersionId), eq(orderStageProgress.stageKey, stage.key)))
     .limit(1);
-  return !(row && (row.state === "submitted" || row.state === "in_review" || row.state === "accepted"));
+  // Review L-B: a terminal target never counts as "inside the phase", even when it sits in the same stage.
+  // The same predicate as the workspace (stageModel.phaseExitBlock via customerPhaseStep).
+  return phaseExitBlock(stage, row?.state ?? null, stageIndexOfStatus(model, toStatus) === index && findState(bound.definition, toStatus)?.kind !== "terminal");
+}
+
+/**
+ * QA click-through 3d314197: whether the order's owner has a Submit, a Next or a status choice on the current
+ * format-3 phase (the shared `customerPhaseStep`); null outside every phase. Formats 1/2 (QA 3:18 PM): true when the
+ * customer has a status choice, else null (`attention` decides, as before).
+ */
+async function ownerCanActOnPhase(
+  db: DbOrTx,
+  order: { id: number; workflowVersionId: number; statusKey: string; lockState: string },
+  definition: BoundWorkflow["definition"],
+): Promise<boolean | null> {
+  return (await ownerCanActForOrders(db, [{ order, definition }])).get(order.id) ?? null;
+}
+
+/**
+ * Review L-S2: `ownerCanActOnPhase` for a page of orders with two batched queries (progress rows and phase locks for
+ * every format-3 order on the page), whatever the page size. Orders outside every format-3 phase are absent (null).
+ */
+export async function ownerCanActForOrders(
+  db: DbOrTx,
+  entries: readonly { order: { id: number; workflowVersionId: number; statusKey: string; lockState: string }; definition: BoundWorkflow["definition"] }[],
+): Promise<Map<number, boolean>> {
+  const phased = entries.flatMap(({ order, definition }) => {
+    const model = stageModelOf(definition);
+    const index = stageIndexOfStatus(model, order.statusKey);
+    return index < 0 ? [] : [{ order, definition, model, stage: model.stages[index]! }];
+  });
+  const result = new Map<number, boolean>();
+  if (phased.length === 0) return result;
+  const ids = [...new Set(phased.map((entry) => entry.order.id))];
+  const progress = await db
+    .select({ orderId: orderStageProgress.orderId, workflowVersionId: orderStageProgress.workflowVersionId, stageKey: orderStageProgress.stageKey, state: orderStageProgress.state })
+    .from(orderStageProgress)
+    .where(inArray(orderStageProgress.orderId, ids));
+  const locks = await db
+    .select({ orderId: orderPhaseLocks.orderId, phaseKey: orderPhaseLocks.phaseKey, state: orderPhaseLocks.state })
+    .from(orderPhaseLocks)
+    .where(inArray(orderPhaseLocks.orderId, ids));
+  for (const { order, definition, model, stage } of phased) {
+    const row = progress.find((candidate) => candidate.orderId === order.id && candidate.workflowVersionId === order.workflowVersionId && candidate.stageKey === stage.key);
+    const lock = locks.find((candidate) => candidate.orderId === order.id && candidate.phaseKey === stage.key);
+    const step = customerPhaseStep({
+      stage,
+      state: (row?.state ?? "open") as PhaseRunState,
+      active: order.lockState === "none" && findState(definition, order.statusKey)?.kind !== "terminal",
+      // Derived formats: a format-2 phase lock never blocks the current status (only format 3 locks the phase).
+      phaseLocked: !model.derived && lock?.state === "locked",
+      choices: customerChoicesFrom(definition, model, order.statusKey),
+    });
+    const canAct = step.canSubmit || step.canNext || step.waitingOn === "status_action";
+    // Formats 1/2: only a customer status choice is decided here ("continue"); otherwise `attention` decides, as before.
+    if (!model.derived || canAct) result.set(order.id, canAct);
+  }
+  return result;
+}
+
+/**
+ * Lead ruling (fd47cee6): `staff_review` orders whose phase had changes requested while locked (Submit and lock), so
+ * an administrator must reopen it. Two batched queries for the page, none when no row is in `staff_review`.
+ */
+export async function reopenNeededOrders(db: DbOrTx, rows: readonly { id: number; workflowVersionId: number; attention: string }[]): Promise<Set<number>> {
+  const waiting = rows.filter((row) => row.attention === "staff_review");
+  const result = new Set<number>();
+  if (waiting.length === 0) return result;
+  const ids = waiting.map((row) => row.id);
+  const progress = await db
+    .select({ orderId: orderStageProgress.orderId, workflowVersionId: orderStageProgress.workflowVersionId, stageKey: orderStageProgress.stageKey })
+    .from(orderStageProgress)
+    .where(and(inArray(orderStageProgress.orderId, ids), eq(orderStageProgress.state, "in_review"), eq(orderStageProgress.reviewOutcome, "changes_requested")));
+  if (progress.length === 0) return result;
+  const locks = await db
+    .select({ orderId: orderPhaseLocks.orderId, phaseKey: orderPhaseLocks.phaseKey })
+    .from(orderPhaseLocks)
+    .where(and(inArray(orderPhaseLocks.orderId, [...new Set(progress.map((row) => row.orderId))]), eq(orderPhaseLocks.state, "locked")));
+  for (const row of waiting)
+    if (progress.some((p) => p.orderId === row.id && p.workflowVersionId === row.workflowVersionId && locks.some((l) => l.orderId === row.id && l.phaseKey === p.stageKey))) result.add(row.id);
+  return result;
+}
+
+/**
+ * Increment 21 (R7): orders without `customer_started_at` that the customer had already worked on before the
+ * "Start order" action existed — a phase the customer submitted or moved on with Next, or a status change the
+ * customer made. Rows written FOR the customer (the creation row, payment or staff completion) never count.
+ */
+async function legacyStartedOrderIds(db: DbOrTx, orderIds: number[]): Promise<Set<number>> {
+  if (orderIds.length === 0) return new Set();
+  const progressed = await db
+    .selectDistinct({ orderId: orderStageProgress.orderId })
+    .from(orderStageProgress)
+    // Only the customer's own phase actions: a Submit (submitted_by_user_id is set) or a Next. Phases completed by
+    // payment, by a staff status change or by the system ("payment" / "status") do not mean the customer started.
+    .where(and(inArray(orderStageProgress.orderId, orderIds), or(isNotNull(orderStageProgress.submittedByUserId), eq(orderStageProgress.completedHow, "next"))));
+  const acted = await db
+    .selectDistinct({ orderId: orderStatusHistory.orderId })
+    .from(orderStatusHistory)
+    // A real status change only: the creation row (fromStatus null, written with the creator's role) is not "started".
+    .where(and(inArray(orderStatusHistory.orderId, orderIds), eq(orderStatusHistory.actorRole, "customer"), isNotNull(orderStatusHistory.fromStatus)));
+  return new Set([...progressed, ...acted].map((row) => row.orderId));
 }
 
 /** Format 3: leaving the current phase by a customer status action requires its required questions answered. */

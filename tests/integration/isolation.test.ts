@@ -57,7 +57,7 @@ const owned = {
   policyVersionId: "", policyHash: "", receiptId: "", copyAttemptId: "", refundPaymentId: "", dispatchId: "",
   customerPublicId: "", productId: "", documentFileId: "", paymentReceiptId: "",
   enforcementDocumentId: "", enforcementVersionId: "", staffPolicyVersionId: "", staffPolicyHash: "", policyNoticeId: "",
-  phaseOrderId: "", phaseFileId: "", questionId: "", archiveId: "",
+  phaseOrderId: "", phaseFileId: "", questionId: "", archiveId: "", policyAcceptanceId: "",
 };
 let cartVersion = 0;
 let policyNoticeRevision = 0;
@@ -206,6 +206,8 @@ function probes(): Record<string, Probe> {
     "orders.update": { kind: "mutation", input: () => ({ orderId: o.orderId, expectedVersion: 1, projectName: "Hijacked" }) },
     "orders.addNote": { kind: "mutation", input: () => ({ orderId: o.orderId, body: "Not my order." }) },
     "orders.transition": { kind: "mutation", input: () => ({ orderId: o.orderId, expectedVersion: 1, toStatus: "cancelled" }) },
+    // Increment 21 R7: Start order on A's order is the same uniform not-found for B.
+    "orders.start": { kind: "mutation", input: () => ({ orderId: o.orderId }) },
     "orders.sharing.list": { kind: "query", input: () => ({ orderId: o.orderId }) },
     "orders.sharing.invite": { kind: "mutation", input: () => ({ orderId: o.orderId, email: "intruder@example.test", role: "viewer" }) },
     "orders.sharing.revoke": { kind: "mutation", input: () => ({ orderId: o.orderId, grantId: o.grantId }) },
@@ -315,6 +317,8 @@ function probes(): Record<string, Probe> {
     "compliance.policies.accept": {
       kind: "mutation", input: () => ({ versionPublicId: o.policyVersionId, contentHash: o.policyHash, orderPublicId: o.orderId }),
     },
+    // Increment 21 R28: A's acceptance is NOT_FOUND for B (owner-scoped lookup).
+    "compliance.policies.myAcceptedCopy": { kind: "query", input: () => ({ acceptancePublicId: o.policyAcceptanceId }) },
     [`${policyNotices}.status`]: { kind: "query", input: policyDocument, denial: capabilityOnly },
     [`${policyNotices}.setDelay`]: {
       kind: "mutation", input: () => ({ ...policyDocument(), delayHours: 6 }), denial: capabilityOnly,
@@ -711,6 +715,11 @@ beforeAll(async () => {
   await seedPolicyEnforcement();
   ({ version: aOrderVersion } = Browser.ok(await a.browser.query<{ version: number }>("orders.get", { orderId: owned.orderId })));
 
+  // A's own acceptance (increment 21 R28: the accepted copy is read by acceptance id).
+  owned.policyAcceptanceId = Browser.ok(await a.browser.mutate<{ acceptancePublicId: string }>("compliance.policies.accept", {
+    versionPublicId: owned.policyVersionId, contentHash: owned.policyHash, orderPublicId: owned.orderId,
+  })).acceptancePublicId;
+
   for (const [name, value] of Object.entries(owned)) expect(value, name).not.toBe("");
 }, 120_000);
 
@@ -741,7 +750,8 @@ describe("cross-customer isolation (assembled system)", () => {
     expect(Browser.ok(await admin.browser.query("payments.refunds.forOrder", { orderPublicId: owned.orderId }))).toMatchObject({
       payments: expect.arrayContaining([expect.objectContaining({ paymentPublicId: owned.refundPaymentId })]),
     });
-    Browser.ok(await a.browser.mutate("compliance.policies.accept", { versionPublicId: owned.policyVersionId, contentHash: owned.policyHash, orderPublicId: owned.orderId }));
+    expect(Browser.ok(await a.browser.query("compliance.policies.myAcceptedCopy", { acceptancePublicId: owned.policyAcceptanceId })))
+      .toMatchObject({ acceptancePublicId: owned.policyAcceptanceId });
     Browser.ok(await a.browser.query("compliance.invoices.get", { invoicePublicId: owned.invoiceId }));
     expect(Browser.ok(await a.browser.query("compliance.receipts.get", { receiptPublicId: owned.paymentReceiptId })))
       .toMatchObject({ receiptPublicId: owned.paymentReceiptId });
@@ -975,6 +985,13 @@ describe("cross-customer isolation (assembled system)", () => {
     }));
     Browser.ok(await b.browser.mutate("orders.sharing.respond", { grantId: invite.publicId, accept: true }));
     Browser.ok(await b.browser.query("orders.get", { orderId }));
+    // Increment 21 R7: a contributor on A's own order may read it but only the owner can start it.
+    const [startedBefore] = await sys.t.db.select({ startedAt: orders.customerStartedAt }).from(orders).where(eq(orders.publicId, orderId));
+    const memberStart = await b.browser.mutate("orders.start", { orderId });
+    expect(memberStart.status).toBe(403);
+    expect(memberStart.error?.safe).toMatchObject({ domainCode: "FORBIDDEN", reasonCode: "OWNER_ONLY" });
+    const [startedAfter] = await sys.t.db.select({ startedAt: orders.customerStartedAt }).from(orders).where(eq(orders.publicId, orderId));
+    expect(startedAfter).toEqual(startedBefore);
     const sharedRename = await b.browser.mutate("orders.console.rename", {
       orderId, expectedVersion: before!.version + 1, name: "Contributor rename",
     });

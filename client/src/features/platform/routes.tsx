@@ -24,7 +24,7 @@ export const platformFeature: FeatureRoutes = {
     { ...manage, label: "Settings", href: "/admin/settings", icon: Settings2, area: "console", group: "Platform", order: 81 },
     { access: "staff", capability: "platform.health.read", label: "System health", href: "/admin/health", icon: Activity, area: "console", group: "Platform", order: 82 },
     { access: "admin", capability: "privacy.consent.read", label: "Cookies and consent", href: "/admin/privacy", icon: Cookie, area: "console", group: "Platform", order: 83 },
-    { access: "customer", label: "Privacy and cookies", href: "/account/privacy", icon: ShieldCheck, area: "customer", group: "Account", order: 240, placement: "account" },
+    { access: "customer", label: "Privacy and cookies", href: "/account/privacy", icon: ShieldCheck, area: "customer", group: "Account", order: 240, placement: "account", navKey: "privacy" },
   ],
   widgets: [
     { key: "platform.system_health", area: "console", access: "staff", capability: "platform.health.read", order: 10, span: 4, component: SystemHealthWidget },

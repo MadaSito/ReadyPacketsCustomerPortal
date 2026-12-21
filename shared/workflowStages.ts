@@ -28,7 +28,13 @@ export const STAGE_PROGRESSIONS = ["next", "submit_lock"] as const;
 export type StageProgression = (typeof STAGE_PROGRESSIONS)[number];
 export const STAGE_ADMIN_TASKS = ["upload_team_document", "assign_questions", "review_submission", "run_automation"] as const;
 export type StageAdminTask = (typeof STAGE_ADMIN_TASKS)[number];
-export const STAGE_COMPLETES_ON = ["manual", "payment"] as const;
+/**
+ * Increment 21 (R9): "customer" = the phase completes when the customer submits it (format 3 only, new versions).
+ * Acceptance is the existing `review_submission` task: present = the team reviews and accepts, absent = accepted
+ * automatically. "manual" keeps its earlier meaning (F2): a Next phase with a customer action may still be moved on
+ * by the customer.
+ */
+export const STAGE_COMPLETES_ON = ["manual", "payment", "customer"] as const;
 export type StageCompletesOn = (typeof STAGE_COMPLETES_ON)[number];
 export const STAGE_ALERT_SEVERITIES = ["warning", "error", "critical"] as const;
 export type StageAlertSeverity = (typeof STAGE_ALERT_SEVERITIES)[number];
@@ -204,7 +210,7 @@ export interface StageIssue {
  * Cross-field rules for `stages[]` against the definition's status keys. Returns issues (empty = valid); the
  * server adds them to the definition's superRefine and the designer shows them at the field.
  */
-export function validateStages(stages: readonly WorkflowStage[], statusKeys: ReadonlySet<string>): StageIssue[] {
+export function validateStages(stages: readonly WorkflowStage[], statusKeys: ReadonlySet<string>, terminalKeys: ReadonlySet<string> = new Set()): StageIssue[] {
   const issues: StageIssue[] = [];
   const keys = new Set<string>();
   const owner = new Map<string, string>();
@@ -232,9 +238,57 @@ export function validateStages(stages: readonly WorkflowStage[], statusKeys: Rea
     if (target !== undefined && !statusKeys.has(target))
       issues.push({ path: at("stageActions", "setStatusKey"), code: "STAGE_STATUS_UNKNOWN", message: "The status update names a status that is not in this workflow." });
     if (stage.completesOn === "payment") paymentStages += 1;
+    if (stage.completesOn === "customer" && stageCustomerCompletionUnreachable(stage, terminalKeys))
+      issues.push({
+        path: at("completesOn"),
+        code: "STAGE_CUSTOMER_COMPLETION_UNREACHABLE",
+        message: "A phase that completes when the customer submits needs something the customer can submit.",
+      });
   });
   if (paymentStages > 1) issues.push({ path: ["stages"], code: "STAGE_PAYMENT_MULTIPLE", message: "Only one phase can complete on payment." });
   return issues;
+}
+
+/**
+ * Increment 21 (R12): a "customer" phase is unreachable when the customer can never be in it while it is open, i.e.
+ * every status of the phase is terminal (completed, canceled …).
+ */
+export function stageCustomerCompletionUnreachable(stage: Pick<WorkflowStage, "statusKeys">, terminalKeys: ReadonlySet<string>): boolean {
+  return stage.statusKeys.every((key) => terminalKeys.has(key));
+}
+
+/**
+ * Increment 21 (R12c): an automatically accepted "customer" phase that is not the last one needs a status change the
+ * customer may make from the phase's LAST status into the next phase, or the order would stall after submit.
+ */
+export function stageAutoAcceptIssues(
+  stages: readonly Pick<WorkflowStage, "completesOn" | "adminTasks" | "statusKeys">[],
+  transitions: readonly { from: string; to: string; allowedBy: readonly string[] }[],
+): StageIssue[] {
+  const issues: StageIssue[] = [];
+  stages.forEach((stage, index) => {
+    const next = stages[index + 1];
+    if (stage.completesOn !== "customer" || stage.adminTasks.includes("review_submission") || !next) return;
+    const from = stage.statusKeys[stage.statusKeys.length - 1];
+    const onward = transitions.some((t) => t.from === from && t.allowedBy.includes("customer") && next.statusKeys.includes(t.to));
+    if (!onward)
+      issues.push({
+        path: ["stages", index, "completesOn"],
+        code: "STAGE_AUTO_ACCEPT_NO_TRANSITION",
+        message: "Automatic acceptance needs a status change the customer may make into the next phase.",
+      });
+  });
+  return issues;
+}
+
+/** Increment 21 (R11): the customer's submission waits for the team when the phase has `review_submission`. */
+export function stageTeamAccepts(stage: Pick<WorkflowStage, "adminTasks">): boolean {
+  return stage.adminTasks.includes("review_submission");
+}
+
+/** Increment 21 (R10): phases the customer finishes with Submit (Submit and lock, or completes on customer submit). */
+export function stageCustomerSubmits(stage: Pick<WorkflowStage, "progression" | "completesOn">): boolean {
+  return stage.progression === "submit_lock" || stage.completesOn === "customer";
 }
 
 /** Minimal shape of a format 1/2 definition needed to derive stages (kept here so the client can preview). */
@@ -268,7 +322,7 @@ export function deriveStages(definition: DerivableDefinition): WorkflowStage[] {
     // A phase group is emitted once, at its first status, with all its statuses; a loose status (no phase, or an
     // unknown phase) is its own stage at its own position. Before this, loose statuses were appended after every
     // phase group, so an initial status without a phase was treated as the LAST stage (phases ahead shown as done,
-    // progress counted them, "Finish order" while phases followed). Keys, labels and statusKeys are unchanged; only
+    // progress counted them, and the final-phase label while phases followed). Keys, labels and statusKeys are unchanged; only
     // the order differs. Existing format-2 orders: stepper states and the next-phase label follow the new order at
     // once (computed per request); the stored progress percent is recomputed on the order's next event but is never
     // lowered there (recalculation keeps the higher value outside an administrator reopen), so a percent over-counted

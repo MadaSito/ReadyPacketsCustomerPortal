@@ -5,6 +5,7 @@ import { useParams } from "wouter";
 import { useTRPC } from "@/lib/trpc";
 import { Badge, Breadcrumbs, Callout, DateTime, ErrorState, FlowCanvas, KeyValueList, PageHeader, Skeleton, type FlowSelection } from "@/ui";
 import { useCatalogColors } from "./catalogColors";
+import { RestoreVersionButton } from "./RestoreVersionButton";
 import { DefinitionTables, toCanvas } from "./WorkflowDesignerPage";
 
 export default function WorkflowVersionPage() {
@@ -20,6 +21,16 @@ export default function WorkflowVersionPage() {
     <PageHeader
       title={title}
       meta={data?.isCurrent ? <Badge tone="brand">Current</Badge> : data ? <Badge tone="neutral">Earlier version</Badge> : null}
+      actions={
+        data && !data.isCurrent ? (
+          <RestoreVersionButton
+            workflowId={data.workflowPublicId}
+            versionId={data.publicId}
+            versionNumber={data.versionNumber}
+            isCurrent={data.isCurrent}
+          />
+        ) : undefined
+      }
       breadcrumbs={
         <Breadcrumbs items={[{ label: "Workflows", href: "/admin/workflows" }, ...(data ? [{ label: data.workflowName, href: `/admin/workflows/${data.workflowPublicId}/versions` }] : []), { label: data ? `Version ${data.versionNumber}` : "Version" }]} />
       }

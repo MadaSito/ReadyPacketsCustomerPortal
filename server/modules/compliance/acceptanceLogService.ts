@@ -44,6 +44,7 @@ import type { UserView } from "../identity/index.js";
 import { orders } from "../orders/schema.js";
 import { EVIDENCE_MAX_IDS, EVIDENCE_MAX_LIMIT, type OrderGateEvidence } from "./acceptance.js";
 import { orderPolicyAcceptances, type SignatureNameMatchResult } from "./acceptanceSchema.js";
+import { createAcceptedCopyReader, type AcceptedCopyView } from "./acceptedCopy.js";
 import { assertLiveActorInTx, runComplianceTx } from "./actorAuth.js";
 import {
   policyAcceptances,
@@ -2671,6 +2672,21 @@ export function createAcceptanceLogService(
     );
   }
 
+  const acceptedCopyReader = createAcceptedCopyReader(deps);
+
+  /** Increment 21 (R28): staff read of a stamped accepted copy (`policies.acceptances.read`). */
+  async function acceptedCopy(
+    principal: SessionPrincipal,
+    input: { acceptancePublicId: string; copyPublicId?: string | undefined },
+  ): Promise<AcceptedCopyView> {
+    const liveActor = await authorizeRead(
+      principal,
+      "compliance.policies.admin.acceptanceLog.acceptedCopy",
+      input.acceptancePublicId,
+    );
+    return acceptedCopyReader.forStaff({ userId: liveActor.userId, role: liveActor.role }, input);
+  }
+
   return {
     filterOptions,
     list,
@@ -2679,6 +2695,7 @@ export function createAcceptanceLogService(
     updates,
     forCustomer,
     versionText,
+    acceptedCopy,
     export: exportCsv,
   };
 }

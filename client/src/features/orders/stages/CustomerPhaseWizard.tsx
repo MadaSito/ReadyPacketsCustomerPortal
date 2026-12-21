@@ -15,6 +15,7 @@ import { Link } from "wouter";
 import { Skeleton, buttonClasses } from "@/ui";
 import { PhaseArchiveAction } from "../../files/archives/ArchiveAction";
 import { PhaseOverviewFiles, PhaseReviewFiles, PhaseTeamFiles, PhaseUploadPanel, PhaseUploadedFiles } from "../../files/PhaseFiles";
+import { StatusActionRequirements } from "../WorkflowRulesPanel";
 import { DerivedOrderWizard } from "./DerivedOrderWizard";
 import { OrderYourFiles, isCustomerUpload } from "./OrderUploads";
 import { PhaseWizard, type UnansweredQuestion } from "./PhaseWizard";
@@ -43,7 +44,7 @@ type UploadIntent = "document" | "recording" | "prerecorded_audio";
 export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion, allFilesHref, onSeeAllFiles }: {
   orderId: string; fallback?: ReactNode;
   /** The single useful action on a waiting screen (other than payment), supplied by the page. */
-  waitingAction?: (kind: WaitingKind) => ReactNode;
+  waitingAction?: (kind: WaitingKind, options?: { derived?: boolean }) => ReactNode;
   /** Shown when every phase is complete (for example the deliverables link). */
   completion?: ReactNode;
   /** Opens Order details -> Files and moves focus to its heading (R13). */
@@ -295,18 +296,34 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   // Derived workflows (formats 1/2) have no phase actions: the order-level wizard offers what the server allows.
   const derivedKind = derivedWaitingKind(workspace);
   const derivedHasNext = current ? resolveNextPhase(workspace, current) !== null : false;
+  const derivedStageNumber = current ? current.index + 1 : 1;
   const derivedBody = workspace.derived ? (
     <DerivedOrderWizard
       orderId={orderId}
       waitingKind={derivedKind}
       hasNextPhase={derivedHasNext}
+      stageNumber={derivedStageNumber}
       decisionMessage={current?.decisionMessage ?? null}
       overviewFiles={current ? <PhaseOverviewFiles orderId={orderId} stageKey={current.key} headingLevel={4} /> : undefined}
       allFilesHref={allFilesHref}
       onSeeAllFiles={onSeeAllFiles}
-      waitingAction={derivedKind === "payment" ? paymentAction : derivedKind === "delivered" ? completion : waitingAction?.(derivedKind)}
+      waitingAction={derivedKind === "payment" ? paymentAction : derivedKind === "delivered" ? completion : waitingAction?.(derivedKind, { derived: true })}
     />
   ) : undefined;
+
+  const hasPendingCustomerAcks = (workspace.customerAcknowledgementsPending ?? 0) > 0;
+  const phaseWaitingAction = (kind: WaitingKind): ReactNode => {
+    const base = waitingAction?.(kind);
+    if (kind === "status_action" || !hasPendingCustomerAcks) return base;
+    return base ? (
+      <div className="flex flex-col gap-3">
+        <StatusActionRequirements orderId={orderId} />
+        {base}
+      </div>
+    ) : (
+      <StatusActionRequirements orderId={orderId} />
+    );
+  };
 
   return (
     <>
@@ -344,7 +361,7 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       questionCount={questionCount}
       uploadCounts={uploadCounts}
       factsReady={factsReady}
-      waitingAction={waitingAction}
+      waitingAction={phaseWaitingAction}
       completion={completion}
       announcement={announcement}
       paymentAction={paymentAction}

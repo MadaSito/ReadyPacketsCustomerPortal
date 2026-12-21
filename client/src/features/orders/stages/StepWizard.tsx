@@ -13,12 +13,14 @@ import { Button, Callout } from "@/ui";
 import { stepTitle, type WizardStep, type WizardStepKey } from "./wizardModel";
 
 export interface StepWizardFinal {
-  /** Button text on the last step, e.g. "Submit" or "Finish". */
+  /** Button text on the last step, e.g. "Submit phase 1" or "Continue to the next phase". */
   label: string;
   run: () => void;
   busy: boolean;
   /** Why the final action is not available (written next to the disabled button). */
   disabledReason?: string | null;
+  /** Optional helper line rendered under the button and linked via aria-describedby (e.g. S2a). */
+  hint?: string | null;
 }
 
 export interface StepWizardProps {
@@ -28,7 +30,7 @@ export interface StepWizardProps {
   /** Step shown first (resume point). */
   initialIndex: number;
   renderStep: (key: WizardStepKey) => ReactNode;
-  final: StepWizardFinal;
+  final?: StepWizardFinal | null;
   /** Errors to summarise at the top (customer wording); `step` makes the line a button that opens that step. */
   errors?: readonly WizardError[];
   /** Incremented on each refusal so repeated identical errors still move focus to the alert summary. */
@@ -55,6 +57,7 @@ export function StepWizard({ label, steps, initialIndex, renderStep, final, erro
   const ownSummaryRef = useRef<HTMLDivElement>(null);
   const errorsRef = summaryRef ?? ownSummaryRef;
   const reasonId = useId();
+  const finalHintId = useId();
   const summaryId = useId();
   const safeIndex = Math.min(index, steps.length - 1);
   const step = steps[safeIndex]!;
@@ -68,7 +71,7 @@ export function StepWizard({ label, steps, initialIndex, renderStep, final, erro
     if (primaryError) errorsRef.current?.focus();
   }, [primaryError, errorToken, errorsRef]);
   const Heading = headingLevel === 3 ? "h3" : "h4";
-  const reason = last ? (final.disabledReason ?? null) : step.blockedReason;
+  const reason = last ? (final?.disabledReason ?? null) : step.blockedReason;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -127,21 +130,38 @@ export function StepWizard({ label, steps, initialIndex, renderStep, final, erro
         </div>
       ))}
 
-      <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-        <Button variant="secondary" size="lg" onClick={() => go(safeIndex - 1)} disabled={safeIndex === 0}>Back</Button>
-        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-          {reason ? <p id={reasonId} className="min-w-0 break-words text-sm text-body sm:text-right">{reason}</p> : null}
-          {last ? (
-            <Button size="lg" onClick={final.run} loading={final.busy} disabled={Boolean(reason)} aria-describedby={reason ? reasonId : undefined}>
-              {final.label}
-            </Button>
-          ) : (
-            <Button size="lg" onClick={() => go(safeIndex + 1)} disabled={Boolean(reason)} aria-describedby={reason ? reasonId : undefined}>
-              Next
-            </Button>
-          )}
+      {steps.length > 1 || final ? (
+        <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <Button variant="secondary" size="lg" onClick={() => go(safeIndex - 1)} disabled={safeIndex === 0}>Back</Button>
+          <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+            {reason ? <p id={reasonId} className="min-w-0 break-words text-sm text-body sm:text-right">{reason}</p> : null}
+            {last ? (
+              final ? (
+                <div className="flex min-w-0 flex-col gap-1 sm:items-end">
+                  <Button
+                    size="lg"
+                    onClick={final.run}
+                    loading={final.busy}
+                    disabled={Boolean(reason)}
+                    aria-describedby={[reason ? reasonId : null, final.hint ? finalHintId : null].filter(Boolean).join(" ") || undefined}
+                  >
+                    {final.label}
+                  </Button>
+                  {final.hint ? (
+                    <p id={finalHintId} className="min-w-0 break-words text-sm text-body sm:text-right">
+                      {final.hint}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null
+            ) : (
+              <Button size="lg" onClick={() => go(safeIndex + 1)} disabled={Boolean(reason)} aria-describedby={reason ? reasonId : undefined}>
+                Next
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }

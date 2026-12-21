@@ -24,10 +24,22 @@ vi.mock("@/app/slots", () => ({
   CartBadgeSlot: () => null,
   SsoSignInSlot: () => null,
 }));
+let publicTermsHandler: () => Promise<unknown> = async () => null;
+
 vi.mock("@/lib/trpc", async (original) => ({
   ...(await original<typeof trpcModule>()),
   useTRPC: () => ({
     integrations: { publicAnalyticsConfig: { queryOptions: () => ({ queryKey: ["rp", "integrations", "publicAnalyticsConfig"], queryFn: async () => null }) } },
+    compliance: {
+      policies: {
+        publicTerms: {
+          queryOptions: () => ({
+            queryKey: ["rp", "compliance", "policies", "publicTerms"],
+            queryFn: () => publicTermsHandler(),
+          }),
+        },
+      },
+    },
   }),
 }));
 
@@ -41,6 +53,10 @@ const customer: MeResult = {
 const LEGAL_ROUTES = authFeature.routes.filter((route) => route.path === "/privacy" || route.path === "/terms");
 
 describe("public legal pages", () => {
+  afterEach(() => {
+    publicTermsHandler = async () => null;
+  });
+
   it("registers /privacy and /terms as public routes", () => {
     expect(LEGAL_ROUTES.map((route) => [route.path, route.access])).toEqual([
       ["/privacy", "public"],
@@ -73,6 +89,32 @@ describe("public legal pages", () => {
       expect(document.querySelectorAll("h1")).toHaveLength(1);
     });
   }
+
+  it("/terms falls back to Portal terms of use with the change-without-notice clause when publicTerms errors", async () => {
+    publicTermsHandler = async () => {
+      throw new Error("network unavailable");
+    };
+    renderUi(<AppRoutes routes={authFeature.routes} />, { path: "/terms", api: fakeAuthApi({ me: unauth }) });
+    expect(await screen.findByRole("heading", { level: 1, name: "Portal terms of use" })).toBeInTheDocument();
+    expect(screen.getByText(/may change these terms at any time, with or without notice/i)).toBeInTheDocument();
+  });
+
+  it("/terms renders a published terms-of-use document safely with hostile markup shown as text", async () => {
+    publicTermsHandler = async () => ({
+      title: "Published Portal Terms",
+      versionLabel: "3.1",
+      effectiveAt: "2026-12-15T00:00:00.000Z",
+      contentFormat: "safe_markdown",
+      bodyText: "## Rules\n\nKeep secrets safe. <script>alert(1)</script> <img src=x onerror=alert(1)> [click](javascript:alert(1))",
+    });
+    const { container } = renderUi(<AppRoutes routes={authFeature.routes} />, { path: "/terms", api: fakeAuthApi({ me: unauth }) });
+    expect(await screen.findByRole("heading", { level: 1, name: "Published Portal Terms" })).toBeInTheDocument();
+    expect(screen.getByText(/Version 3\.1/)).toBeInTheDocument();
+    expect(screen.getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("img[src='x'], img[onerror]")).toBeNull();
+    expect(container.querySelector("a[href^='javascript:']")).toBeNull();
+  });
 
   it("/privacy discloses the production pipeline as a recipient of order metadata, client name and email when an order is started", async () => {
     const { container } = renderUi(<AppRoutes routes={authFeature.routes} />, {

@@ -20,6 +20,8 @@ import type { DbOrTx, ModuleHealth, ModuleLifecycle, SessionPrincipal, Tx } from
 import type { PublicApiProviders } from "../publicApi/ports.js";
 import { type InvoicePaymentState, type OrderHeaderPaymentState } from "./domain.js";
 import { createIntakeService, type IntakeService } from "./intakeService.js";
+import { createBulkPoliciesService, type BulkPoliciesService } from "./bulkPolicies.js";
+import { createPublicTerms, type PublicTermsView } from "./publicTerms.js";
 import {
   type BookSettledRefundInput,
   type BookSettledRefundResult,
@@ -265,6 +267,10 @@ export interface ComplianceModule extends ModuleLifecycle {
 
   /* ---- sub-services consumed by router & http ---- */
   policies: PoliciesService;
+  /** Increment 21 (R24): "Add policies from files" preview + all-or-nothing commit. */
+  bulkPolicies: BulkPoliciesService;
+  /** Increment 21 (R31): public Terms of Use read for `/terms` (slug `terms-of-use` only). */
+  publicTerms: () => Promise<PublicTermsView | null>;
   policyNotices: PolicyNoticesService;
   policyEnforcement: PolicyEnforcementService;
   acceptance: AcceptanceService;
@@ -306,6 +312,8 @@ export function createComplianceModule(deps: ModuleDeps): ComplianceModule {
     onInvoicePaid: invoices.onInvoicePaid,
     orderPaymentExposureInTx: invoices.orderPaymentExposureInTx,
     policies,
+    bulkPolicies: createBulkPoliciesService(deps),
+    publicTerms: createPublicTerms(deps),
     policyNotices,
     policyEnforcement,
     intake,

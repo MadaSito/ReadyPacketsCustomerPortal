@@ -288,6 +288,9 @@ export function createSettingsStore(deps: SettingsStoreDeps): PlatformSettingsSt
       if (def.kind === "secret") throw validation("SETTING_KIND_MISMATCH", "Secrets are changed separately.");
       const parsed = def.schema.safeParse(value);
       if (!parsed.success) {
+        if (parsed.error.issues.some((issue) => issue.code === "custom" && issue.message === "NAV_ITEM_LOCKED")) {
+          throw validation("NAV_ITEM_LOCKED", "This menu item is always shown.");
+        }
         throw validation("INVALID_SETTING_VALUE", "The value is not valid for this setting.", {
           fields: parsed.error.issues.slice(0, 10).map((issue) => issue.path.join(".") || "_"),
         });

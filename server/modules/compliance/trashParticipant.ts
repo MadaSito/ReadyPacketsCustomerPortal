@@ -13,9 +13,10 @@
  *    keeps paid invoices, payment/refund ledgers, payment receipts, refund notes, and policy acceptance evidence.
  *  - Customer purge (`purge`): freezes snapshots on kept invoices of customer orders; erases policy notice recipient
  *    and policy enforcement rows; keeps required policy acceptance evidence (which renders `"Deleted account"` once
- *    the user row is tombstoned).
+ *    the user row is tombstoned). Increment 21 (R27): stamped accepted copies lose their encrypted text (`copyEnc` NULL,
+ *    `erasedAt` set) and keep their evidence columns.
  */
-import { and, count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { orders } from "../orders/schema.js";
 import type {
@@ -35,6 +36,7 @@ import {
   compliancePaymentReceipts,
   intakeSubmissionRevisions,
   intakeSubmissions,
+  policyAcceptedCopies,
   policyAcceptances,
   policyDeclines,
 } from "./schema.js";
@@ -355,11 +357,26 @@ export function createComplianceTrashParticipant(
             .where(eq(policyDeclines.userId, entity.id));
         }
 
+        // 3. Increment 21 (R27): erase the encrypted stamped copies only; publicId, acceptanceId, sourceContentHash and
+        //    copyMac stay as evidence next to the kept acceptances.
+        const copyIds = await tx
+          .select({ id: policyAcceptedCopies.id })
+          .from(policyAcceptedCopies)
+          .innerJoin(policyAcceptances, eq(policyAcceptances.id, policyAcceptedCopies.acceptanceId))
+          .where(and(eq(policyAcceptances.userId, entity.id), isNotNull(policyAcceptedCopies.copyEnc)));
+        if (copyIds.length > 0) {
+          await tx
+            .update(policyAcceptedCopies)
+            .set({ copyEnc: null, erasedAt: deps.clock.now() })
+            .where(inArray(policyAcceptedCopies.id, copyIds.map(({ id }) => id)));
+        }
+
         return {
           deleted: {
             policyNoticeRecipients: noticeCountRow?.total ?? 0,
             policyEnforcementActions: enforceCountRow?.total ?? 0,
             policyDeclines: declineCountRow?.total ?? 0,
+            policyAcceptedCopyTexts: copyIds.length,
           },
           kept: {
             policyAcceptances: (generalAccRow?.total ?? 0) + (orderAccRow?.total ?? 0),

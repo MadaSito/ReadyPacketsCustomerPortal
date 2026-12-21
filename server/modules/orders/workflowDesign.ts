@@ -9,7 +9,7 @@
  */
 import { z } from "zod";
 import { orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
-import { deriveStages, MAX_STAGES, validateStages, workflowStagesSchema } from "../../../shared/workflowStages.js";
+import { deriveStages, MAX_STAGES, stageAutoAcceptIssues, stageCustomerSubmits, validateStages, workflowStagesSchema } from "../../../shared/workflowStages.js";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
 import { ORDER_FOLDER_SEGMENTS_MAX } from "../../../shared/orderFolderPlan.js";
 import {
@@ -245,7 +245,7 @@ export function validateDraft(definition: WorkflowDraftDefinition): WorkflowIssu
       warn("NO_CUSTOMER_NOTICE", "transitions", "No transition notifies the customer. Customers will only see changes when they open the order.");
   }
   validateRules(definition, firstIndexByKey, error, warn);
-  validateDraftStages(definition, firstIndexByKey, error);
+  validateDraftStages(definition, firstIndexByKey, error, warn);
   return issues;
 }
 
@@ -467,7 +467,12 @@ export function toPublishable(definition: WorkflowDraftDefinition): WorkflowDefi
 }
 
 /** Increment 07 (D1): format-3 phases — shape (zod, by path), then the cross-field rules of shared/workflowStages.ts. */
-function validateDraftStages(definition: WorkflowDraftDefinition, statusIndex: Map<string, number>, error: (code: string, path: string, message: string) => void) {
+function validateDraftStages(
+  definition: WorkflowDraftDefinition,
+  statusIndex: Map<string, number>,
+  error: (code: string, path: string, message: string) => void,
+  warn: (code: string, path: string, message: string) => void,
+) {
   const raw = definition.stages;
   if (raw === undefined) return;
   if (raw.length === 0) {
@@ -485,7 +490,16 @@ function validateDraftStages(definition: WorkflowDraftDefinition, statusIndex: M
     }
     return;
   }
-  for (const issue of validateStages(parsed.data, new Set(statusIndex.keys()))) error(issue.code, issue.path.join("."), issue.message);
+  // Increment 21 (R12, R12c): the same rules the published schema applies, reported by path before publish.
+  const terminal = new Set(definition.states.filter((state) => state.kind === "terminal").map((state) => state.key.trim()));
+  for (const issue of validateStages(parsed.data, new Set(statusIndex.keys()), terminal)) error(issue.code, issue.path.join("."), issue.message);
+  const transitions = definition.transitions.map((t) => ({ from: t.from.trim(), to: t.to.trim(), allowedBy: t.allowedBy }));
+  for (const issue of stageAutoAcceptIssues(parsed.data, transitions)) error(issue.code, issue.path.join("."), issue.message);
+  // Review L-A: team acceptance only applies to phases the customer submits; elsewhere it has no effect.
+  parsed.data.forEach((stage, index) => {
+    if (stage.adminTasks.includes("review_submission") && !stageCustomerSubmits(stage))
+      warn("STAGE_ACCEPTANCE_UNUSED", `stages.${index}.adminTasks`, "Team acceptance only applies to phases the customer submits, so it has no effect on this phase.");
+  });
 }
 
 /** A published definition as an editable draft (deep copy; requiresNote made explicit). */

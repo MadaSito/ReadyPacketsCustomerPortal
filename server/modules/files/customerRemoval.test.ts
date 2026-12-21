@@ -19,7 +19,7 @@ import { DEFAULT_WORKFLOW, workflowDefinitionSchema, type WorkflowDefinition } f
 import { CUSTOMER_REMOVAL_MAX_PER_MINUTE, customerRemovalUsage, EARLIER_SUBMISSION_MESSAGE } from "./customerRemoval.js";
 import { createFilesModule, type FilesModule } from "./index.js";
 import { filesRouter } from "./router.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles } from "./schema.js";
 
 let db: TestDb;
 let h: TestHarness;
@@ -43,7 +43,7 @@ const definition: WorkflowDefinition = {
 };
 
 beforeAll(async () => {
-  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, auditEvents } });
+  db = await createTestDb({ schema: { ...ordersTestSchema, orderFiles, fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, auditEvents } });
   h = createTestDeps({ db: db.db });
   files = createFilesModule(h.deps);
   Object.assign(h.services, { identity: fakeIdentity(h, db.db), orders: createOrdersModule(h.deps), files });
@@ -203,6 +203,16 @@ describe("files.customerRemove", () => {
     expect(await removed(derived.id)).toBe(true);
     expect(removalAudits().at(-1)).toMatchObject({ safeCounts: { derivatives_removed: 1 } });
     for (const row of [own, team, deliverable, first!]) expect(await removed(row.id)).toBe(false);
+  });
+
+  it("increment 21 (R21): a hidden head is not found and a pinned file is not removable", async () => {
+    const order = await newOrder();
+    const [first, head] = await addChain(order, [owner, owner]);
+    await db.db.insert(orderFileCustomerVersions).values({ logicalPublicId: first!.logicalPublicId, orderId: order.id, fileId: first!.id,
+      setByUserId: staff.id, setAt: h.clock.now() });
+    expect(await reason(remove(owner, order, head!.publicId))).toBe("FILE_NOT_FOUND");
+    expect(await reason(remove(owner, order, first!.publicId))).toBe("FILE_NOT_REMOVABLE");
+    for (const row of [first!, head!]) expect(await removed(row.id)).toBe(false);
   });
 
   it("removes a version chain whole only when every version is the user's own", async () => {

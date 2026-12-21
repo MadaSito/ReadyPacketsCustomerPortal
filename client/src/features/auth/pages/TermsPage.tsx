@@ -3,12 +3,37 @@
  * acceptable-use sections of the company's draft Terms of Service. Governing law, liability, payment and refund
  * terms are intentionally NOT restated here — the canonical Terms of Use on the marketing site govern.
  */
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { BRAND } from "@shared/brand";
-import { EmailLink } from "@/ui";
+import { SafePolicyText } from "@/lib/agreementGate/SafePolicyText";
+import { useTRPC } from "@/lib/trpc";
+import { DateTime, EmailLink } from "@/ui";
 import { ExternalPolicyLink, LegalLayout, LegalSection, MARKETING_POLICY_URLS, PRIVACY_CONTACT_EMAIL } from "../legal/LegalLayout";
 
 export default function TermsPage() {
+  const trpc = useTRPC();
+  const terms = useQuery({
+    ...trpc.compliance.policies.publicTerms.queryOptions(),
+    retry: false,
+  });
+
+  if (terms.data) {
+    const doc = terms.data;
+    return (
+      <LegalLayout
+        title={doc.title}
+        description={`Version ${doc.versionLabel}`}
+        canonical={{ href: MARKETING_POLICY_URLS.terms, label: "Terms of Use" }}
+      >
+        <p className="text-sm text-muted">
+          Effective <DateTime value={doc.effectiveAt} format="date" />
+        </p>
+        <SafePolicyText bodyText={doc.bodyText} format={doc.contentFormat} />
+      </LegalLayout>
+    );
+  }
+
   return (
     <LegalLayout
       title="Portal terms of use"
@@ -68,7 +93,8 @@ export default function TermsPage() {
 
       <LegalSection id="changes" title="Changes and contact">
         <p>
-          We may update these terms. When we do, we will change the date at the top of this page. Questions:{" "}
+          Ready Packets Consulting LLC may change these terms at any time, with or without notice. The date at the top of this page shows the latest
+          change. If you keep using the portal after a change, the changed terms apply. Questions:{" "}
           <EmailLink email={PRIVACY_CONTACT_EMAIL} />
           .
         </p>

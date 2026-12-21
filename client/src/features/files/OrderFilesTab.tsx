@@ -34,6 +34,11 @@ type LibraryGroup = { category: string; visibility: string; items: LibraryFileRe
 const ORDER_FILE_LIBRARY_LIMIT = 100;
 const MAX_AUTO_UPLOAD_PAGES = 10;
 
+const rowVisibilityLabels = {
+  customer_visible: "Visible to customer",
+  staff_only: "Staff only",
+} as const;
+
 const descriptions = {
   remove: "This version will stop being available to order readers. Staff may restore it until the retention window closes.",
   restore: "This version will become available again according to its existing visibility.",
@@ -53,7 +58,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const toast = useToast();
   const [versions, setVersions] = useState(false);
   const [trash, setTrash] = useState(false);
-  const [replacement, setReplacement] = useState<FileRecord | null>(null);
+  const [replacement, setReplacement] = useState<LibraryFileRecord | null>(null);
   const [action, setAction] = useState<FileAction | null>(null);
   const [customerRemoveTarget, setCustomerRemoveTarget] = useState<LibraryFileRecord | null>(null);
   const [customerRemoveError, setCustomerRemoveError] = useState<string | null>(null);
@@ -68,6 +73,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const panelHeading = useRef<HTMLSpanElement>(null);
   const librarySectionRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState<FileRecord | null>(null);
+  const [showVersionConfirm, setShowVersionConfirm] = useState<LibraryFileRecord | null>(null);
   const [uploadPhaseKey, setUploadPhaseKey] = useState("");
   const [intent, setIntent] = useState<UploadIntent>("document");
   const [recentUploads, setRecentUploads] = useState<{ orderId: string; files: UploadedFileSummary[] } | null>(null);
@@ -83,6 +89,10 @@ export default function OrderFilesTab({ orderId, area }: Props) {
       refetchInterval: (query) => query.state.data?.pages.some((page) => page.items.some((file) => file.conversionState === "converting")) ? 5000 : false },
   ));
   const visibility = useMutation(trpc.files.setVisibility.mutationOptions());
+  const setCustomerVersionMut = useMutation({
+    mutationFn: (input: { orderPublicId: string; filePublicId: string; expectedVersion: number | null; makeVisible?: true }) =>
+      api.files.setCustomerVersion.mutate(input),
+  });
   const remove = useMutation(trpc.files.remove.mutationOptions());
   const restore = useMutation(trpc.files.restore.mutationOptions());
   const loadedRows = list.data?.pages.flatMap((page) => page.items) ?? [];
@@ -280,6 +290,9 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="block break-all font-medium text-ink">{file.displayName}</span>
                     {isRecentlyUploaded(file) ? <Badge tone="success">Just uploaded</Badge> : null}
+                    {consoleArea && file.isCustomerVersion === true ? (
+                      <Badge tone="info">Shown to customer</Badge>
+                    ) : null}
                     {consoleArea && file.deletedAt && file.removedByCustomer ? (
                       <Badge tone="neutral">Removed by customer</Badge>
                     ) : null}
@@ -300,7 +313,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   {file.statusKey ? <span className="block break-all text-sm text-muted">Status: {file.statusKey.replace(/[_-]/gu, " ")}</span> : null}
                   {file.slotKey ? <span className="block break-all text-sm text-muted">Slot: {slots?.slots.find((slot) => slot.key === file.slotKey)?.label ?? file.slotKey.replace(/[_-]/gu, " ")}</span> : null}
                 </div> },
-                { key: "visibility", header: "Visibility", cell: (file) => <Badge tone={file.visibility === "staff_only" ? "warning" : "neutral"}>{visibilityLabels[file.visibility]}</Badge> },
+                { key: "visibility", header: "Visibility", cell: (file) => <Badge tone={file.visibility === "staff_only" ? "warning" : "neutral"}>{rowVisibilityLabels[file.visibility]}</Badge> },
                 { key: "version", header: "Version", cell: (file) => <span className="tabular-nums">v{file.version}{file.deletedAt ? " · Trash" : file.supersededAt ? " · Previous" : ""}</span> },
                 { key: "created", header: "Uploaded", hideOnMobile: true, cell: (file) => <DateTime value={file.createdAt} format="date" /> },
               ]}
@@ -331,12 +344,50 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                       Remove
                     </Button>
                   ) : null}
+                  {staffActions && !file.deletedAt ? (
+                    <Button size="sm" variant="secondary" onClick={() => setAction({ file, kind: "visibility" })}>
+                      {file.visibility === "staff_only" ? "Show to customer" : "Hide from customer"}
+                      <span className="sr-only">: {file.displayName}</span>
+                    </Button>
+                  ) : null}
+                  {staffActions && !file.deletedAt && !file.slotKey && file.isCustomerVersion === false ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={setCustomerVersionMut.isPending && setCustomerVersionMut.variables?.filePublicId === file.publicId}
+                      onClick={() => {
+                        if (file.visibility === "staff_only") {
+                          setShowVersionConfirm(file);
+                          return;
+                        }
+                        void (async () => {
+                          try {
+                            await setCustomerVersionMut.mutateAsync({
+                              orderPublicId: orderId,
+                              filePublicId: file.publicId,
+                              expectedVersion: file.customerVersionLock ?? null,
+                            });
+                            await reload();
+                            toast.show({ tone: "success", title: "Customer version updated" });
+                          } catch (error) {
+                            toast.show({
+                              tone: "danger",
+                              title: "Could not change customer version",
+                              description: errorMessage(error, "Reload the order before trying again."),
+                            });
+                          }
+                        })();
+                      }}
+                    >
+                      Show this version to the customer
+                      <span className="sr-only">: {file.displayName} v{file.version}</span>
+                    </Button>
+                  ) : null}
                   {canReplace || staffActions ? <DropdownMenu
                     trigger={<IconButton variant="ghost" label={`Actions for ${file.displayName}`} icon={<MoreHorizontal aria-hidden />} />}
                     items={[
                       ...(canReplace ? [{ label: "Upload new version", onSelect: () => setReplacement(file) }] : []),
                       ...(staffActions && !file.deletedAt ? [
-                        { label: file.visibility === "staff_only" ? "Make customer-visible" : "Make staff only", onSelect: () => setAction({ file, kind: "visibility" }) },
                         { label: "Move to trash", destructive: true, onSelect: () => setAction({ file, kind: "remove" }) },
                       ] : []),
                       ...(staffActions && file.deletedAt ? [{ label: "Restore file", onSelect: () => setAction({ file, kind: "restore" }) }] : []),
@@ -446,7 +497,13 @@ export default function OrderFilesTab({ orderId, area }: Props) {
           audio={first?.audio} slot={replacementSlot && slots ? { ...replacementSlot, statusKey: slots.statusKey } : undefined}
           phase={replacement.stageKey ? { key: replacement.stageKey,
             intent: replacementSlot ? undefined : replacement.contentType.startsWith("audio/") ? "prerecorded_audio" : "document" } : undefined}
-          replace={{ id: replacement.publicId, category: replacement.category, visibility: replacement.visibility }} /> : null}
+          replace={{
+            id: replacement.publicId,
+            category: replacement.category,
+            visibility: replacement.visibility,
+            customerVersionLock: replacement.customerVersionLock ?? null,
+            canChangeCustomerVersion: consoleArea && !replacement.slotKey && replacement.visibility !== "staff_only",
+          }} /> : null}
       </Dialog>
       <FileAudioDialog orderId={orderId} file={playing} onClose={() => setPlaying(null)} />
       <ConfirmDialog open={!!action} onOpenChange={(open) => { if (!open) setAction(null); }}
@@ -454,6 +511,42 @@ export default function OrderFilesTab({ orderId, area }: Props) {
         description={action ? `${descriptions[action.kind]} File: ${action.file.displayName}` : undefined}
         confirmLabel={action?.kind === "remove" ? "Move to trash" : action?.kind === "restore" ? "Restore file" : "Change visibility"}
         destructive={action?.kind === "remove"} onConfirm={perform} />
+      <ConfirmDialog
+        open={!!showVersionConfirm}
+        onOpenChange={(open) => { if (!open) setShowVersionConfirm(null); }}
+        title={showVersionConfirm ? `Show version ${showVersionConfirm.version} to the customer?` : "Show version to the customer?"}
+        description={showVersionConfirm
+          ? `Make version ${showVersionConfirm.version} visible to the customer and show it to them? The customer will be able to see and download this version. File: ${showVersionConfirm.displayName}`
+          : undefined}
+        confirmLabel="Show to customer"
+        onConfirm={async () => {
+          if (!showVersionConfirm) return;
+          const target = showVersionConfirm;
+          try {
+            await setCustomerVersionMut.mutateAsync({
+              orderPublicId: orderId,
+              filePublicId: target.publicId,
+              expectedVersion: target.customerVersionLock ?? null,
+              makeVisible: true,
+            });
+            setRecentUploads((prior) => prior && prior.orderId === orderId ? {
+              orderId,
+              files: prior.files.map((item) => item.publicId === target.publicId && item.record
+                ? { ...item, record: { ...item.record, visibility: "customer_visible" } }
+                : item),
+            } : prior);
+            await reload();
+            toast.show({ tone: "success", title: "Customer version updated" });
+          } catch (error) {
+            toast.show({
+              tone: "danger",
+              title: "Could not change customer version",
+              description: errorMessage(error, "Reload the order before trying again."),
+            });
+            throw error;
+          }
+        }}
+      />
       {!consoleArea ? (
         <CustomerFileRemoveDialog
           orderId={orderId}

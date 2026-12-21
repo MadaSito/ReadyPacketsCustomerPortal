@@ -42,8 +42,8 @@ function consoleSteps({ stages, currentStageKey }: Workspace): OrderProgressStag
   });
 }
 
-function PhaseDecisionDialog({ command, orderId, stageKey, expectedVersion, onClose, refresh, returnFocusRef }: {
-  command: Command; orderId: string; stageKey: string; expectedVersion: number;
+function PhaseDecisionDialog({ command, orderId, stageKey, expectedVersion, locked, requestChangesReopens, onClose, refresh, returnFocusRef }: {
+  command: Command; orderId: string; stageKey: string; expectedVersion: number; locked: boolean; requestChangesReopens?: boolean;
   onClose: () => void; refresh: () => Promise<unknown>;
   returnFocusRef: RefObject<HTMLHeadingElement | null>;
 }) {
@@ -87,10 +87,25 @@ function PhaseDecisionDialog({ command, orderId, stageKey, expectedVersion, onCl
       const ref = { orderId, stageKey, expectedVersion };
       if (reasonNeeded) {
         await stepUp.run(() => reopen.mutateAsync({ ...ref, reason: text, confirm: true }), { reason: "Confirm your identity before reopening this phase." });
+        toast.show({ tone: "success", title: "Phase reopened" });
       } else {
-        await review.mutateAsync({ ...ref, outcome: changes ? "changes_requested" : "accepted", ...(text ? { note: text } : {}) });
+        const result = await review.mutateAsync({ ...ref, outcome: changes ? "changes_requested" : "accepted", ...(text ? { note: text } : {}) });
+        if (changes && result.reopenedForChanges) {
+          toast.show({
+            tone: "success",
+            title: "Changes requested",
+            description: "Changes requested. The customer can now edit and resubmit this phase.",
+          });
+        } else if (changes && result.reopenNeeded) {
+          toast.show({
+            tone: "warning",
+            title: "Changes requested",
+            description: "Changes requested. This phase is locked, so an administrator has to reopen it before the customer can change anything.",
+          });
+        } else {
+          toast.show({ tone: "success", title: changes ? "Changes requested" : "Submission accepted" });
+        }
       }
-      toast.show({ tone: "success", title: reasonNeeded ? "Phase reopened" : changes ? "Changes requested" : "Submission accepted" });
       onClose();
       await refresh();
     } catch (cause) {
@@ -108,7 +123,11 @@ function PhaseDecisionDialog({ command, orderId, stageKey, expectedVersion, onCl
     <Dialog open onOpenChange={(open) => { if (!open && !working) onClose(); }} title={COMMAND_LABELS[command]}
       initialFocusRef={noteRef} returnFocusRef={returnFocusRef} dismissible={!working}
       description={reasonNeeded ? "The customer can edit this phase again. The reason is recorded for staff." : changes
-        ? "Your note is shown to the customer. An administrator must reopen the phase before the customer can edit it."
+        ? requestChangesReopens
+          ? "Your note is shown to the customer. The phase reopens for them so they can make the changes and submit again."
+          : locked
+            ? "Your note is shown to the customer. This phase is locked: an administrator has to reopen it before the customer can change anything."
+            : "Your note is shown to the customer."
         : "Record your review of the submitted phase. Any note you enter is shown to the customer."}
       footer={<div className="flex flex-wrap gap-2">
         <Button variant="secondary" disabled={working} onClick={onClose}>Cancel</Button>
@@ -178,19 +197,28 @@ function PhaseContent({ phase, workspace, renderActions, retainPhase }: {
             </div>
           ) : null}
         </dl>
-        {phase.canReview || phase.canReopen ? <div className="flex flex-wrap gap-2">
+        {phase.reopenNeeded ? (
+          <Callout
+            tone="warning"
+            actions={phase.canReopen ? <Button variant="secondary" onClick={() => open("reopen")}>Reopen phase</Button> : undefined}
+          >
+            Waiting for an administrator to reopen this locked phase.
+          </Callout>
+        ) : null}
+        {phase.canReview || (phase.canReopen && !phase.reopenNeeded) ? <div className="flex flex-wrap gap-2">
           {phase.canReview ? <>
             <Button onClick={() => open("accept")}>Accept submission</Button>
             <Button variant="secondary" onClick={() => open("request_changes")}>Request changes</Button>
           </> : null}
-          {phase.canReopen ? <Button variant="secondary" onClick={() => open("reopen")}>Reopen phase</Button> : null}
+          {phase.canReopen && !phase.reopenNeeded ? <Button variant="secondary" onClick={() => open("reopen")}>Reopen phase</Button> : null}
         </div> : null}
       </div>
       <PhaseAcknowledgementBlock phase={phase} />
       {phase.actions.answerQuestions ? <StaffPhaseQuestions orderId={orderId} stageKey={stageKey} /> : null}
       {phase.adminTasks?.length ? <AdminPhaseChecklist orderId={orderId} stageKey={stageKey} /> : null}
       {actions}
-      {decision ? <PhaseDecisionDialog {...decision} orderId={orderId} stageKey={stageKey}
+      {decision ? <PhaseDecisionDialog {...decision} orderId={orderId} stageKey={stageKey} locked={phase.locked}
+        requestChangesReopens={phase.requestChangesReopens}
         onClose={() => setDecision(null)} refresh={refresh} returnFocusRef={phaseHeading} /> : null}
     </div>
   );

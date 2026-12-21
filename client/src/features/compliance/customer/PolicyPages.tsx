@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { PolicyAcceptanceEvidenceView, PublishedPolicyView } from "@server/modules/compliance/policiesService";
 import { useTRPC } from "@/lib/trpc";
-import { Card, DateTime, EmptyState, ErrorState, KeyValueList, PageHeader, Section, Skeleton } from "@/ui";
+import { Button, Callout, Card, DateTime, Dialog, EmptyState, ErrorState, KeyValueList, PageHeader, Section, Skeleton } from "@/ui";
+import { AcceptedCopyView } from "../AcceptedCopyView";
 import { SafePolicyText } from "../shared";
 import { RequiredPolicyForms, usePolicyStatus } from "./PolicyAcceptance";
 
@@ -38,8 +40,54 @@ export function LegalPage() {
   );
 }
 
+function CustomerAcceptedCopyDialog({
+  acceptancePublicId,
+  onClose,
+}: {
+  acceptancePublicId: string;
+  onClose: () => void;
+}) {
+  const trpc = useTRPC();
+  const query = useQuery(
+    trpc.compliance.policies.myAcceptedCopy.queryOptions({ acceptancePublicId }),
+  );
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      size="xl"
+      title="Your accepted copy"
+      description="Read-only stamped copy of the policy text as accepted."
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      {query.isPending ? (
+        <Skeleton lines={6} />
+      ) : query.isError ? (
+        <ErrorState error={query.error} onRetry={() => void query.refetch()} />
+      ) : query.data.state === "erased" ? (
+        <Callout tone="info">
+          Accepted copy text was erased; acceptance evidence metadata is retained.
+        </Callout>
+      ) : (
+        <AcceptedCopyView
+          copy={query.data.state === "available" ? query.data.copy : null}
+          copySha256={query.data.fingerprint}
+          headingLevel={3}
+        />
+      )}
+    </Dialog>
+  );
+}
+
 export function MyPoliciesPage() {
   const status = usePolicyStatus();
+  const [selectedAcceptanceId, setSelectedAcceptanceId] = useState<string | null>(null);
   return (
     <>
       <PageHeader title="My policies" description="Review current policies and see which versions you have accepted." />
@@ -65,6 +113,21 @@ export function MyPoliciesPage() {
                       { label: "Method", value: methodLabels[record.method] },
                       { label: "Evidence reference", value: record.acceptancePublicId },
                     ]} />
+                    {record.acceptedCopy === "available" ? (
+                      <div className="mt-3">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setSelectedAcceptanceId(record.acceptancePublicId)}
+                        >
+                          View accepted copy
+                        </Button>
+                      </div>
+                    ) : record.acceptedCopy === "erased" ? (
+                      <p className="mt-3 text-sm text-muted">
+                        Accepted copy text was erased; acceptance evidence metadata is retained.
+                      </p>
+                    ) : null}
                     {record.origin === "import" ? <p className="mt-3 text-sm text-muted">Historical evidence from another installation.</p> : null}
                   </Card>
                 </li>
@@ -72,6 +135,12 @@ export function MyPoliciesPage() {
             </ul> : <p className="text-body">No acceptances have been recorded for your account.</p>}
           </Section>
         </div>}
+      {selectedAcceptanceId ? (
+        <CustomerAcceptedCopyDialog
+          acceptancePublicId={selectedAcceptanceId}
+          onClose={() => setSelectedAcceptanceId(null)}
+        />
+      ) : null}
     </>
   );
 }

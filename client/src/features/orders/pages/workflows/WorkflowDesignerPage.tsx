@@ -260,7 +260,9 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         breadcrumbs={breadcrumbs}
         description={
           initial.workflowPublicId
-            ? `Draft of a new version${initial.baseVersionNumber ? ` (based on version ${initial.baseVersionNumber})` : ""}. Publishing creates a new version; existing orders keep theirs.`
+            ? initial.restoredFromVersionNumber
+              ? `Draft of a new version (Restored from version ${initial.restoredFromVersionNumber}). Publishing creates a new version; existing orders keep theirs.`
+              : `Draft of a new version${initial.baseVersionNumber ? ` (based on version ${initial.baseVersionNumber})` : ""}. Publishing creates a new version; existing orders keep theirs.`
             : "Draft of a new workflow. Nothing changes for orders until you publish."
         }
         meta={
@@ -282,7 +284,18 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
       />
       {publishOpen ? (
         <PublishDraftDialog
-          draft={{ publicId: initial.publicId, name: work.name.trim() || initial.name, rowVersion, newWorkflow: initial.workflowPublicId === null }}
+          draft={{
+            publicId: initial.publicId,
+            name: work.name.trim() || initial.name,
+            rowVersion,
+            newWorkflow: initial.workflowPublicId === null,
+            initialChangeNote: initial.restoredFromVersionNumber
+              ? `Restored from version ${initial.restoredFromVersionNumber}`
+              : undefined,
+            customerLabelWarnings: work.definition.transitions
+              .filter((t) => t.allowedBy.includes("customer") && /finish order|start phase/i.test(t.actionLabel ?? ""))
+              .map((t) => `${stateLabel(work.definition, t.from)} to ${stateLabel(work.definition, t.to)}: “${t.actionLabel}”`),
+          }}
           open
           onOpenChange={onPublishOpenChange}
           returnFocusRef={publishButton}

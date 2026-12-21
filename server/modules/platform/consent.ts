@@ -10,10 +10,11 @@
 import { and, desc, eq, exists, gt, gte, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 import { z } from "zod";
+import { DEFAULT_CUSTOMER_NAV_HIDDEN, isLockedCustomerNavKey, type CustomerNavKey } from "../../../shared/customerNav.js";
 import { DomainError, conflict, validation } from "../../core/errors.js";
 import type { AuditEmitter, Clock, Db, FieldCrypto, Logger, SettingsStore } from "../../core/types.js";
 import { platformConsentRecords } from "./schema.js";
-import { plainText } from "./settings.js";
+import { PRESENTATION_CUSTOMER_NAV_HIDDEN, plainText } from "./settings.js";
 import { defineFeatureFlag, defineSetting, isFlagEnabled, listSettingDefinitions, readSetting } from "./settingsRegistry.js";
 
 /* ------------------------------------------------------------------ declarations */
@@ -246,6 +247,7 @@ export interface ConsentRecordView {
 export interface Bootstrap {
   features: Record<string, boolean>;
   consent: { enabled: boolean; policyVersion: number; renewMonths: number };
+  customerNavHidden: CustomerNavKey[];
 }
 
 export interface ConsentInventory {
@@ -369,7 +371,14 @@ export function createConsentService(deps: ConsentServiceDeps) {
           features[def.flag] = false; // fail closed
         }
       }
-      return { features, consent: await config() };
+      let customerNavHidden: CustomerNavKey[];
+      try {
+        const rawHidden = await readSetting(settings, PRESENTATION_CUSTOMER_NAV_HIDDEN);
+        customerNavHidden = rawHidden.filter((key) => !isLockedCustomerNavKey(key));
+      } catch {
+        customerNavHidden = [...DEFAULT_CUSTOMER_NAV_HIDDEN];
+      }
+      return { features, consent: await config(), customerNavHidden };
     },
 
     async inventory(): Promise<ConsentInventory> {

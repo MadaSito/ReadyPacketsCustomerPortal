@@ -414,7 +414,7 @@ function StagePanel({
   const actions = enabledActions(stage);
   const reopened = stage.state === "reopened" && writable;
   const working = writable && (stage.canNext || stage.canSubmit);
-  const waiting = writable && !working && stage.waitingOn ? stage.waitingOn : null;
+  const waiting = isCurrent && !working && stage.waitingOn ? stage.waitingOn : null;
   // Leaving the current phase from the stepper would discard selected files; the reason is shown and focused.
   const leaveRef = useRef<HTMLDivElement>(null);
   const seenLeave = useRef(leaveBlock);
@@ -464,7 +464,7 @@ function StagePanel({
         {!isCurrent && stage.completed ? (
           <Callout tone="info">This phase is complete. You can read what you sent; an administrator can reopen it if something needs to change.</Callout>
         ) : null}
-        {isCurrent && stage.locked ? (
+        {isCurrent && stage.locked && stage.state !== "accepted" ? (
           <Callout tone="info">
             You submitted this phase{stage.submittedAt ? <> on <DateTime value={stage.submittedAt} format="date" /></> : null}. It is locked while our team reviews it.
           </Callout>
@@ -488,8 +488,10 @@ function StagePanel({
         {stage.review?.outcome === "changes_requested" ? (
           <Callout tone="warning" title="Changes requested">
             {stage.review.note ? <p className="ph-no-capture whitespace-pre-line break-words" data-clarity-mask="true">{stage.review.note}</p> : <p>Our team asked for changes in this phase.</p>}
-            {stage.locked ? <p className="mt-1">An administrator will reopen the phase so you can make them.</p> : null}
-            {reopened ? <p className="mt-1">{REOPENED_TEXT}</p> : null}
+            {stage.reopenNeeded || stage.locked ? (
+              <p className="mt-1">Our team will reopen this phase so you can make the changes. You don't need to do anything until then.</p>
+            ) : null}
+            {!stage.locked && reopened ? <p className="mt-1">Our team asked for changes. Update this phase and submit it again.</p> : null}
           </Callout>
         ) : null}
         {/* An earlier acceptance of a reopened phase belongs in the order history, not next to the reopened notice. */}
@@ -835,9 +837,10 @@ function CurrentPhaseSteps({
   });
   const open = openRequirements(steps);
   const reviewStep = steps[steps.length - 1];
-  const submitLock = stage.progression === "submit_lock";
+  const usesSubmit = stage.canSubmit;
+  const locksPhase = stage.progression === "submit_lock";
   const nextPhase = resolveNextPhase(workspace, stage);
-  const finalAction = finalPhaseAction(stage.index + 1, nextPhase);
+  const finalAction = finalPhaseAction(stage.index + 1, nextPhase, { canSubmit: stage.canSubmit });
 
   const ackPayload: StageAckInput | undefined =
     evalAck.usesNote && consent.noteTicked && noteHash ? { accepted: true, textSha256: noteHash } : undefined;
@@ -964,15 +967,14 @@ function CurrentPhaseSteps({
                 }
               />
             ) : null}
-            {finalAction.hint ? <p className="text-sm text-body">{finalAction.hint}</p> : null}
-            {submitLock ? (
+            {locksPhase ? (
               <p className="text-sm text-body">
                 When you submit, this phase is locked. You can still read what you sent; an administrator can reopen it if something needs to change.
               </p>
             ) : nextPhase?.opensImmediately ? (
               <p className="text-sm text-body">When you continue, the next phase opens right away.</p>
             ) : !finalAction.hint ? (
-              <p className="text-sm text-body">When you finish, your order moves on.</p>
+              <p className="text-sm text-body">When you submit, your order moves on.</p>
             ) : null}
           </div>
         );
@@ -1041,9 +1043,10 @@ function CurrentPhaseSteps({
         }
         final={{
           label: finalAction.label,
+          hint: finalAction.hint,
           busy,
           disabledReason: finalDisabledReason,
-          run: () => (submitLock ? setConfirmOpen(true) : void handleNext()),
+          run: () => (usesSubmit ? setConfirmOpen(true) : void handleNext()),
         }}
       />
       <SubmitConfirmDialog

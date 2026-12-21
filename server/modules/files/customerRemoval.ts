@@ -108,6 +108,10 @@ export interface CustomerRemovalDeps {
   /** Storage: "true" when a cloud copy exists, "unknown" while one is in flight; absent port → "unknown". */
   externalCopyState?(filePublicId: string, tx: Tx): Promise<ExternalCopyRetained>;
   recordDenied(principal: SessionPrincipal, filePublicId: string, error: unknown): Promise<void>;
+  /** Increment 21 (R21): is this row the version customers see? */
+  isCustomerVersion(file: FileRow, tx: Tx): Promise<boolean>;
+  /** Increment 21 (R21): logical files (of `logicalPublicIds`) whose customer version staff chose; never customer-removable. */
+  pinnedLogicalIds(logicalPublicIds: readonly string[], tx: Tx): Promise<Set<string>>;
 }
 
 /**
@@ -161,6 +165,9 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
     const readable = await deps.assertCanReadOrderById(principal, initial.orderId, tx);
     if (readable.ownerUserId !== initial.ownerUserId) throw notFound("FILE_NOT_FOUND");
     if (early) throw refusalError(early);
+    // Increment 21: a row customers do not see is not found; a file whose customer version staff chose is not removable.
+    if (!(await deps.isCustomerVersion(initial, tx))) throw notFound("FILE_NOT_FOUND");
+    if ((await deps.pinnedLogicalIds([initial.logicalPublicId], tx)).size) throw refusalError("not_removable");
     // 1. Order row FOR UPDATE (write policy, symmetry gate) and the phase progress row.
     const window = await deps.window({ orderPublicId: input.orderPublicId, actor: principal, stageKey: initial.stageKey }, tx);
     if (!window) throw notFound("FILE_NOT_FOUND");
@@ -178,6 +185,8 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
       .orderBy(orderFiles.id).for("update");
     const refusal = customerRemovalVerdict({ file, chain, actorUserId: principal.userId, window });
     if (refusal) throw refusalError(refusal);
+    if (!(await deps.isCustomerVersion(file, tx))) throw notFound("FILE_NOT_FOUND");
+    if ((await deps.pinnedLogicalIds([file.logicalPublicId], tx)).size) throw refusalError("not_removable");
     const versionIds = chain.map((row) => row.publicId);
     const derivatives = await tx.select().from(orderFiles).where(and(inArray(orderFiles.derivedFromPublicId, versionIds),
       eq(orderFiles.orderId, file.orderId), isNull(orderFiles.purgedAt))).orderBy(orderFiles.id).for("update");
@@ -269,9 +278,10 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
       const chains = logical.length ? await tx.select().from(orderFiles).where(and(inArray(orderFiles.logicalPublicId, logical),
         eq(orderFiles.orderId, window.orderId), isNull(orderFiles.purgedAt), isNull(orderFiles.derivedFromPublicId))) : [];
       const atCap = (await customerRemovalUsage(window.orderId, tx)).files >= CUSTOMER_REMOVAL_MAX_FILES_PER_ORDER;
+      const pinned = logical.length ? await deps.pinnedLogicalIds(logical, tx) : new Set<string>();
       for (const row of rows) {
         const target = sourceOf(row);
-        const verdict = !target ? "not_found" : customerRemovalVerdict({ file: target,
+        const verdict = !target || pinned.has(target.logicalPublicId) ? "not_found" : customerRemovalVerdict({ file: target,
           chain: chains.filter((entry) => entry.logicalPublicId === target.logicalPublicId), actorUserId: principal.userId, window });
         out.set(row.id, verdict === null ? { canRemove: !atCap, removeBlockedReason: atCap ? "removal_limit" : null }
           : verdict === "earlier_submission" ? { canRemove: false, removeBlockedReason: "earlier_submission" } : none);

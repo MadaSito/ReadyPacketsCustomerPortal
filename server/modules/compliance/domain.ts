@@ -121,6 +121,8 @@ export const createPolicyDocumentSchema = z.strictObject({
   audience: z.enum(POLICY_AUDIENCES).default("customer"),
   requiresAcceptance: z.boolean().default(true),
   requiresTypedSignature: z.boolean().default(false),
+  /** Increment 21 (R25): keep a stamped copy of each new acceptance. */
+  stampAcceptedCopy: z.boolean().default(false),
   versionLabel: nfcTrimmedString(1, 32),
   contentFormat: z.enum(POLICY_CONTENT_FORMATS).default("safe_markdown"),
   bodyText: policyBodySchema,
@@ -149,6 +151,8 @@ export const updatePolicyDocumentSchema = z.strictObject({
   audience: z.enum(POLICY_AUDIENCES),
   requiresAcceptance: z.boolean(),
   requiresTypedSignature: z.boolean(),
+  /** Increment 21 (R25): omitted keeps the stored value. */
+  stampAcceptedCopy: z.boolean().optional(),
   active: z.boolean(),
 });
 
@@ -168,6 +172,17 @@ export const updatePolicyDraftSchema = z.strictObject({
   bodyText: policyBodySchema,
   changeSummary: nfcTrimmedString(0, 500).optional(),
   effectiveAt: z.coerce.date(),
+});
+
+/** Increment 21 (R28): read one stamped accepted copy. */
+export const acceptedCopyInputSchema = z.strictObject({
+  acceptancePublicId: publicIdSchema,
+});
+
+/** Staff: latest copy by default, or one earlier copy of the same acceptance by its public id. */
+export const staffAcceptedCopyInputSchema = z.strictObject({
+  acceptancePublicId: publicIdSchema,
+  copyPublicId: publicIdSchema.optional(),
 });
 
 export const acceptPolicySchema = z.strictObject({

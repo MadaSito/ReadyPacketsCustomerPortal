@@ -1989,4 +1989,224 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(gated.attributes).toEqual({ attempt: 1 });
     expect(gated.dropped_attributes).toBe(5);
   });
+
+  it("Increment 21: registers and projects order start, phase completion/acceptance, workflow restore, file version, bulk policy, and accepted copy view events", () => {
+    const expectedEntries: Array<{
+      eventName: string;
+      attrs: string[];
+      counts: string[];
+    }> = [
+      { eventName: "order.customer_started", attrs: ["workflow_format"], counts: [] },
+      { eventName: "order.stage.advanced", attrs: ["completes_on", "acceptance"], counts: [] },
+      { eventName: "order.stage.submitted", attrs: ["completes_on", "acceptance"], counts: [] },
+      { eventName: "workflow.draft.changed", attrs: ["restored_from_version_number", "existing_workflow"], counts: [] },
+      { eventName: "workflow.changed", attrs: ["restored_from_version_number"], counts: [] },
+      { eventName: "file.customer_version.changed", attrs: ["from_version", "to_version"], counts: [] },
+      { eventName: "policy.document.created", attrs: ["audience", "stamp_accepted_copy"], counts: [] },
+      { eventName: "policy.document.updated", attrs: ["audience", "active", "stamp_accepted_copy"], counts: [] },
+      { eventName: "policy.bulk_created", attrs: [], counts: ["documents"] },
+      { eventName: "policy.accepted_copy.viewed", attrs: ["viewer_role", "copy_sequence"], counts: [] },
+      { eventName: "policy.accepted_copy.integrity_failed", attrs: ["viewer_role"], counts: [] },
+    ];
+
+    for (const item of expectedEntries) {
+      const entry = findSiemCatalogueEntry(item.eventName);
+      expect(entry, `missing SIEM catalogue entry for ${item.eventName}`).not.toBeNull();
+      expect(entry?.forwardable).toBe(true);
+      for (const attr of item.attrs) {
+        expect(entry?.forwardedAttributes).toContain(attr);
+      }
+      for (const count of item.counts) {
+        expect(entry?.forwardedSafeCounts).toContain(count);
+      }
+    }
+
+    const started = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "order.customer_started",
+        action: "create",
+        outcome: "completed",
+        resource_type: "order",
+      }),
+      attributes: { workflow_format: 2, order_public_id: "01JORDER000000000000000001" },
+    });
+    expect(started.attributes).toEqual({ workflow_format: 2 });
+    expect(started.dropped_attributes).toBe(1);
+
+    const submitted = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "order.stage.submitted",
+        action: "submit",
+        outcome: "completed",
+        resource_type: "order",
+      }),
+      attributes: { completes_on: "payment", acceptance: "automatic" },
+    });
+    expect(submitted.attributes).toEqual({ completes_on: "payment", acceptance: "automatic" });
+    expect(submitted.dropped_attributes).toBe(0);
+
+    const restored = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "workflow.draft.changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "workflow",
+      }),
+      attributes: { restored_from_version_number: 4, existing_workflow: false },
+    });
+    expect(restored.attributes).toEqual({ restored_from_version_number: 4, existing_workflow: false });
+    expect(restored.dropped_attributes).toBe(0);
+
+    const fileVer = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "file.customer_version.changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "file",
+      }),
+      attributes: { from_version: 1, to_version: 3, filename: "secret.pdf" },
+    });
+    expect(fileVer.attributes).toEqual({ from_version: 1, to_version: 3 });
+    expect(fileVer.dropped_attributes).toBe(1);
+
+    const bulk = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "policy.bulk_created",
+        action: "create",
+        outcome: "completed",
+        resource_type: "policy",
+      }),
+      safe_counts: { documents: 4 },
+      attributes: { title: "Mutual NDA" },
+    });
+    expect(bulk.safe_counts).toEqual({ documents: 4 });
+    expect(bulk.attributes).toEqual({});
+    expect(bulk.dropped_attributes).toBe(1);
+
+    const viewed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "policy.accepted_copy.viewed",
+        action: "view",
+        outcome: "completed",
+        resource_type: "policy_acceptance",
+      }),
+      attributes: { viewer_role: "customer", copy_sequence: 2, customer_name: "Jane Example" },
+    });
+    expect(viewed.attributes).toEqual({ viewer_role: "customer", copy_sequence: 2 });
+    expect(viewed.dropped_attributes).toBe(1);
+
+    // Closed enum OOV values are withheld
+    const oov = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "policy.accepted_copy.viewed",
+        action: "view",
+        outcome: "completed",
+        resource_type: "policy_acceptance",
+      }),
+      attributes: {
+        viewer_role: "superuser",
+        completes_on: "unknown",
+        acceptance: "hybrid",
+      },
+    });
+    expect(oov.attributes).toEqual({});
+    expect(oov.dropped_attributes).toBe(3);
+
+    // R28 compliance ops alert forwards alert_source="compliance" and reason_code while withholding copy/name/dedup_key
+    const complianceAlert = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "ops.alert.opened",
+        severity_text: "ERROR",
+        action: "open",
+        outcome: "completed",
+        reason_code: "ACCEPTED_COPY_INTEGRITY",
+        resource_type: "operational_alert",
+      }),
+      attributes: {
+        alert_source: "compliance",
+        alert_severity: "error",
+        dedup_key: "accepted_copy:01JCOPY0000000000000000001",
+        customer_name: "Jane Example",
+      },
+    });
+    expect(complianceAlert.attributes).toEqual({
+      alert_source: "compliance",
+      alert_severity: "error",
+    });
+    expect(complianceAlert.reason_code).toBe("ACCEPTED_COPY_INTEGRITY");
+    expect(complianceAlert.dropped_attributes).toBe(2);
+
+    // policy.document.created / updated forward stamp_accepted_copy boolean while withholding local IDs
+    const docCreated = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "policy.document.created",
+        action: "create",
+        outcome: "completed",
+        resource_type: "policy_document",
+      }),
+      attributes: {
+        audience: "customer",
+        stamp_accepted_copy: true,
+        draft_version_public_id: "01JDRAFT000000000000000001",
+      },
+    });
+    expect(docCreated.attributes).toEqual({
+      audience: "customer",
+      stamp_accepted_copy: true,
+    });
+    expect(docCreated.dropped_attributes).toBe(1);
+
+    // policy.accepted_copy.integrity_failed forwards viewer_role + reason_code and withholds local IDs / copy / name
+    const integrityFailed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "policy.accepted_copy.integrity_failed",
+        severity_text: "ERROR",
+        action: "verify",
+        outcome: "failed",
+        reason_code: "ACCEPTED_COPY_MAC_MISMATCH",
+        resource_type: "policy_acceptance",
+      }),
+      attributes: {
+        viewer_role: "staff",
+        acceptance_public_id: "01JACC00000000000000000001",
+        copy_public_id: "01JCOPY0000000000000000001",
+        customer_name: "Jane Example",
+      },
+    });
+    expect(integrityFailed.category).toBe("security");
+    expect(integrityFailed.severity_text).toBe("ERROR");
+    expect(integrityFailed.outcome).toBe("failed");
+    expect(integrityFailed.reason_code).toBe("ACCEPTED_COPY_MAC_MISMATCH");
+    expect(integrityFailed.attributes).toEqual({ viewer_role: "staff" });
+    expect(integrityFailed.dropped_attributes).toBe(3);
+
+    const decryptFailed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "policy.accepted_copy.integrity_failed",
+        severity_text: "ERROR",
+        action: "verify",
+        outcome: "failed",
+        reason_code: "ACCEPTED_COPY_DECRYPT_FAILED",
+        resource_type: "policy_acceptance",
+      }),
+      attributes: {
+        viewer_role: "customer",
+        acceptance_public_id: "01JACC00000000000000000002",
+      },
+    });
+    expect(decryptFailed.reason_code).toBe("ACCEPTED_COPY_DECRYPT_FAILED");
+    expect(decryptFailed.attributes).toEqual({ viewer_role: "customer" });
+    expect(decryptFailed.dropped_attributes).toBe(1);
+  });
 });

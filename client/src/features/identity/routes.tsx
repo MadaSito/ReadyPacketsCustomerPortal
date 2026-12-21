@@ -33,7 +33,7 @@ export const identityFeature: FeatureRoutes = {
     { path: "/sso/refused", access: "public", title: "Single sign-on", component: SsoRefusedPage },
   ],
   nav: [
-    { label: "Settings", href: "/account", icon: Settings, area: "customer", group: "Account", placement: "account", access: "customer", order: 200 },
+    { label: "Settings", href: "/account", icon: Settings, area: "customer", group: "Account", placement: "account", access: "customer", order: 200, navKey: "account_settings" },
     { label: "Sessions", href: "/admin/sessions", icon: MonitorSmartphone, area: "console", group: "Security", access: "admin", capability: "sessions.read_all", order: 40 },
     { label: "Sign-in log", href: "/admin/sign-in-log", icon: History, area: "console", group: "Security", access: "admin", capability: "sessions.read_all", order: 45 },
     { label: "Session restrictions", href: "/admin/session-restrictions", icon: SlidersHorizontal, area: "console", group: "Security", access: "admin", capability: "sessions.policy.manage", order: 50 },

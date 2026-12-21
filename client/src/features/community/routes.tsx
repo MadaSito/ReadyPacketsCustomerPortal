@@ -21,7 +21,7 @@ export const communityFeature: FeatureRoutes = {
     { ...manager, path: "/admin/community/settings", title: "Community settings", component: lazy(() => import("./console/CommunitySettingsPage")) },
   ],
   nav: [
-    { ...member, label: "Community", href: "/community", icon: MessagesSquare, area: "customer", group: "Support", order: 110, enabledBy: "community" },
+    { ...member, label: "Community", href: "/community", icon: MessagesSquare, area: "customer", group: "Support", order: 110, enabledBy: "community", navKey: "community" },
     { ...moderator, label: "Community moderation", href: "/admin/community", icon: MessagesSquare, area: "console", group: "Support", order: 45, enabledBy: "community" },
     // Settings stay reachable while the forum is off: that is where it is switched on.
     { ...manager, label: "Community settings", href: "/admin/community/settings", icon: ShieldCheck, area: "console", group: "Platform", order: 85 },

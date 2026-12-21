@@ -57,6 +57,7 @@ function summary(stage: WorkflowStage): string[] {
   const runs = configuredActionCount(stage.stageActions);
   if (runs) parts.push(`${runs} phase ${runs === 1 ? "action" : "actions"}`);
   if (stage.completesOn === "payment") parts.push("Completes on payment");
+  if (stage.completesOn === "customer") parts.push("Completes when the customer submits");
   return parts;
 }
 

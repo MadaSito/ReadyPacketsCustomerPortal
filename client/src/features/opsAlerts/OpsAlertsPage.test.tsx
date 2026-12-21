@@ -59,3 +59,23 @@ it("filters the alert list to trash retention failures", async () => {
   expect(screen.getByRole("combobox", { name: "Source" })).toHaveValue("trash");
   await waitFor(() => expect(mocks.list).toHaveBeenCalledWith(expect.objectContaining({ source: "trash" })));
 });
+
+it("displays the Policies & compliance label and filters by the compliance source", async () => {
+  const complianceAlert = {
+    publicId: "alert-compliance",
+    title: "Accepted copy integrity mismatch",
+    state: "open",
+    source: "compliance",
+    severity: "warning",
+    createdAt: new Date(),
+    orderPublicId: null,
+  };
+  mocks.list.mockResolvedValue({ items: [complianceAlert], nextCursor: null });
+  const user = userEvent.setup();
+  renderUi(<OpsAlertsPage />, { path: "/admin/alerts" });
+  expect((await screen.findAllByText("Policies & compliance")).length).toBeGreaterThan(0);
+  const sourceFilter = screen.getByRole("combobox", { name: "Source" });
+  await user.selectOptions(sourceFilter, "compliance");
+  expect(sourceFilter).toHaveValue("compliance");
+  await waitFor(() => expect(mocks.list).toHaveBeenCalledWith(expect.objectContaining({ source: "compliance" })));
+});

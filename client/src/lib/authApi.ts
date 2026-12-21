@@ -8,6 +8,7 @@
  * switch to the inferred AppRouter types without touching any screen. Tests inject a fake via AuthApiProvider.
  */
 import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
+import type { CustomerNavKey } from "@shared/customerNav";
 import type { TransitionStep, UserRole } from "@shared/domain";
 import type { BillingDetailsInput } from "@shared/billingDetails";
 import type { MfaMethod, MfaProof } from "@shared/mfaMethod";
@@ -107,8 +108,8 @@ export interface AuthApi {
   presentation(): Promise<PublicPresentation>;
   /** jobs.maintenanceBanner (public). */
   maintenanceBanner(): Promise<{ active: boolean; message: string | null }>;
-  /** platform.bootstrap (public): client-visible feature switches (shell navigation `enabledBy`). */
-  bootstrap(): Promise<{ features: Record<string, boolean> }>;
+  /** platform.bootstrap (public): client-visible feature switches + hidden customer nav keys. */
+  bootstrap(): Promise<{ features: Record<string, boolean>; customerNavHidden?: CustomerNavKey[] }>;
   me(): Promise<MeResult>;
   passwordPolicy(): Promise<{ minLength: number; maxLength: number }>;
   signIn(input: { email: string; password: string }): Promise<{ nextStep: TransitionStep | null }>;

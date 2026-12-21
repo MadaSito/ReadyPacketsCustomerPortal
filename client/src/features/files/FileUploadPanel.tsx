@@ -92,6 +92,10 @@ const fileRefusals = new Map([
   ["STAGE_ACTION_OFF", "Uploads are not enabled for this phase action."],
   ["FILE_VERSION_CHANGED", "Someone already uploaded a newer version of this file. Reload the file list first."],
   ["FILE_VERSION_SCOPE", "A replacement version must keep the original file's phase, category, and visibility."],
+  ["FILE_CUSTOMER_VERSION_CHANGED", "Another staff member changed which version is shown to the customer. Reload the file list and try again."],
+  ["FILE_CUSTOMER_VERSION_UNAVAILABLE", "This file does not support choosing a separate customer version."],
+  ["FILE_CUSTOMER_VERSION_INCONSISTENT", "To show the new version to the customer, upload it as customer visible."],
+  ["FILE_EDIT_UNAVAILABLE", "This file cannot be edited right now because a specific version is pinned for your view."],
   ["UPLOAD_INTERRUPTED", "The upload stopped before finishing. Please upload the file again."],
   ["RECORDING_DISABLED", "Audio recording is currently turned off."],
   ["FILE_STAFF_ONLY", "Your account does not have permission to upload with these settings."],
@@ -182,7 +186,13 @@ export interface FileUploadPanelProps {
   orderId: string;
   staff: boolean;
   policy: UploadPolicy;
-  replace?: { id: string; category: FileCategory; visibility: FileVisibility };
+  replace?: {
+    id: string;
+    category: FileCategory;
+    visibility: FileVisibility;
+    customerVersionLock?: number | null;
+    canChangeCustomerVersion?: boolean;
+  };
   slot?: FileUploadSlot & { statusKey: string };
   audio?: { enabled: boolean; maxMinutes: number } | null;
   launchRecording?: boolean;
@@ -273,6 +283,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
   const transcriptInput = useRef<HTMLTextAreaElement>(null);
   const [category, setCategory] = useState<FileCategory>(replace?.category ?? "supporting");
   const [visibility, setVisibility] = useState<FileVisibility>(replace?.visibility ?? "customer_visible");
+  const [customerVersion, setCustomerVersion] = useState<"updated" | "original">("updated");
   const [selection, setSelection] = useState<File[]>([]);
   const [recording, setRecording] = useState(false);
   const [results, setResults] = useState<UploadOutcome[]>([]);
@@ -442,7 +453,16 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
     function update(outcomes: UploadOutcome[]) {
       setResults((prior) => [...prior.filter((result) => !indices.includes(result.index)), ...outcomes]);
     }
-    const effectiveVisibility = slot ? "customer_visible" : replace ? replace.visibility : visibility;
+    const choosesCustomerVersion = Boolean(
+      replace && staff && !slot && replace.canChangeCustomerVersion && replace.visibility !== "staff_only",
+    );
+    const effectiveVisibility: FileVisibility = slot
+      ? "customer_visible"
+      : choosesCustomerVersion
+        ? (customerVersion === "updated" ? "customer_visible" : "staff_only")
+        : replace
+          ? replace.visibility
+          : visibility;
     const effectiveCategory = replace ? replace.category : category;
     const query = new URLSearchParams({ category: effectiveCategory, visibility: effectiveVisibility });
     if (phase) {
@@ -453,7 +473,13 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
       query.set("slotKey", slot.key);
       query.set("statusKey", slot.statusKey);
     }
-    if (replace) query.set("versionOf", replace.id);
+    if (replace) {
+      query.set("versionOf", replace.id);
+      if (choosesCustomerVersion) {
+        query.set("customerVersion", customerVersion);
+        query.set("customerVersionLock", String(replace.customerVersionLock ?? 0));
+      }
+    }
     const payload = new FormData();
     for (const index of indices) payload.append("files", currentSelection[index]!);
     const singleFile = indices.length === 1 ? currentSelection[indices[0]!] : undefined;
@@ -516,7 +542,16 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
   const confirmedCount = results.filter((result) => result.outcome === "completed").length;
   const refusedCount = results.filter((result) => result.outcome === "refused").length;
   const unknownCount = results.filter((result) => result.outcome === "unknown").length;
-  const effectiveVisibility = slot ? "customer_visible" : replace ? replace.visibility : visibility;
+  const choosesCustomerVersion = Boolean(
+    replace && staff && !slot && replace.canChangeCustomerVersion && replace.visibility !== "staff_only",
+  );
+  const effectiveVisibility: FileVisibility = slot
+    ? "customer_visible"
+    : choosesCustomerVersion
+      ? (customerVersion === "updated" ? "customer_visible" : "staff_only")
+      : replace
+        ? replace.visibility
+        : visibility;
   const effectiveVisibilityLabel = visibilityLabels[effectiveVisibility];
   const showStaffUploadButton = staff && (running || queuedIndices.length > 0);
   const baseHint = `Approved formats: ${extensions.map((ext) => ext.toUpperCase()).join(", ")}. Up to ${maxFiles} per upload.`;
@@ -577,7 +612,50 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
             options={Object.entries(visibilityLabels).map(([value, label]) => ({ value, label }))} />
         </Field> : null}
       </div> : null}
-      {slot ? <p className="text-sm text-body">Files in this slot are visible to authorized order readers.</p> : null}
+      {choosesCustomerVersion ? (
+        <fieldset className="grid gap-2 rounded-[var(--radius-control)] border border-line bg-surface-muted p-3">
+          <legend className="px-1 text-sm font-medium text-ink">Which version should the customer see?</legend>
+          <div className="flex items-start gap-2 text-sm text-body">
+            <input
+              id="replace-customer-version-updated"
+              type="radio"
+              name="replace-customer-version"
+              value="updated"
+              checked={customerVersion === "updated"}
+              disabled={running || disabled}
+              onChange={() => setCustomerVersion("updated")}
+              className="mt-1"
+            />
+            <label htmlFor="replace-customer-version-updated" className="cursor-pointer">
+              <span className="font-medium text-ink">Show updated version to customer</span>
+              <span className="block text-xs text-muted">Customers will see this new version instead of the previous one.</span>
+            </label>
+          </div>
+          <div className="flex items-start gap-2 text-sm text-body">
+            <input
+              id="replace-customer-version-original"
+              type="radio"
+              name="replace-customer-version"
+              value="original"
+              checked={customerVersion === "original"}
+              disabled={running || disabled}
+              onChange={() => setCustomerVersion("original")}
+              className="mt-1"
+            />
+            <label htmlFor="replace-customer-version-original" className="cursor-pointer">
+              <span className="font-medium text-ink">Keep original for customer</span>
+              <span className="block text-xs text-muted">Customers keep seeing their current version; this new version is saved as staff only.</span>
+            </label>
+          </div>
+        </fieldset>
+      ) : null}
+      {slot ? (
+        <p className="text-sm text-body">
+          {replace && staff
+            ? "Task files always show customers the latest version, so this new version will be customer visible."
+            : "Files in this slot are visible to authorized order readers."}
+        </p>
+      ) : null}
       {preUploadAudio ? <Field label="Audio transcript (optional)" hint="Plain text, up to 4,000 characters. The transcript has the same access rules as the recording.">
         <Textarea ref={transcriptInput} value={transcript} disabled={running || disabled} maxLength={4000} onChange={(event) => setTranscript(event.target.value)} rows={3} />
       </Field> : null}

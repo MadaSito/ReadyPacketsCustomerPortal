@@ -5,6 +5,7 @@ import { NewOrderForCustomerLink, useIsStaffViewer } from "@/app/portal";
 import { useTRPC } from "@/lib/trpc";
 import { Button, Card, DateTime, ErrorState, Skeleton } from "@/ui";
 import { OrderStatusBadge } from "./shared";
+import { CustomerOrderActionButton } from "./CustomerOrderActionButton";
 import { OrderListProgress } from "./stages/OrderListProgress";
 
 export default function RecentOrdersWidget() {
@@ -49,8 +50,17 @@ export default function RecentOrdersWidget() {
                 </span>
                 <OrderListProgress name={order.projectName} progressPercent={order.progressPercent} phaseLabel={order.phaseLabel} phaseIndex={order.phaseIndex} phaseTotal={order.phaseTotal} canceled={order.progressCanceled} className="mt-2 w-full sm:w-64" />
               </span>
-              <span className="w-fit shrink-0 self-start sm:self-center">
+              <span className="flex w-fit shrink-0 flex-wrap items-center gap-2 self-start sm:self-center">
                 <OrderStatusBadge label={order.statusLabel} tone={order.statusTone} color={order.statusColor} />
+                {order.customerOrderAction ? (
+                  <CustomerOrderActionButton
+                    orderId={order.publicId}
+                    projectName={order.projectName}
+                    action={order.customerOrderAction}
+                    size="sm"
+                    mode="navigate"
+                  />
+                ) : null}
               </span>
             </li>
           ))}

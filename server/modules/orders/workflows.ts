@@ -238,7 +238,13 @@ export function createWorkflowService(deps: WorkflowDeps) {
       const [base] = await db.select({ n: orderWorkflowVersions.versionNumber }).from(orderWorkflowVersions).where(eq(orderWorkflowVersions.id, row.baseVersionId)).limit(1);
       baseVersionNumber = base?.n ?? null;
     }
-    return { workflowPublicId, baseVersionNumber };
+    // Increment 21 (R15): the version a restored draft came from (the editor prefills "Restored from version N").
+    let restoredFromVersionNumber: number | null = null;
+    if (row.restoredFromVersionId !== null) {
+      const [source] = await db.select({ n: orderWorkflowVersions.versionNumber }).from(orderWorkflowVersions).where(eq(orderWorkflowVersions.id, row.restoredFromVersionId)).limit(1);
+      restoredFromVersionNumber = source?.n ?? null;
+    }
+    return { workflowPublicId, baseVersionNumber, restoredFromVersionNumber };
   }
 
   const staleDraft = () => conflict("STALE_VERSION", "This draft was changed by someone else. Reload and try again.");
@@ -287,7 +293,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
     async getDraft(draftPublicId: string) {
       const row = await loadDraftRow(deps.db, draftPublicId, false);
       const context = await draftContext(deps.db, row);
-      const view = draftView(row, context.workflowPublicId, context.baseVersionNumber);
+      const view = { ...draftView(row, context.workflowPublicId, context.baseVersionNumber), restoredFromVersionNumber: context.restoredFromVersionNumber };
       const policyIssues = await stagePolicyIssues(deps, parsedStages(view.definition.stages), deps.db);
       if (policyIssues.length === 0) return view;
       return { ...view, issues: [...view.issues, ...policyIssues], publishable: false };
@@ -309,6 +315,11 @@ export function createWorkflowService(deps: WorkflowDeps) {
           if (!input.copyVersionId) throw validation("COPY_VERSION_REQUIRED", "Choose the published version to copy.");
           const [version] = await tx.select().from(orderWorkflowVersions).where(eq(orderWorkflowVersions.publicId, input.copyVersionId)).limit(1);
           if (!version) throw notFound("WORKFLOW_VERSION_NOT_FOUND");
+          // Increment 21 (R17): a draft of an existing workflow copies only that workflow's own versions.
+          if (input.workflowId) {
+            const [owner] = await tx.select({ publicId: orderWorkflows.publicId }).from(orderWorkflows).where(eq(orderWorkflows.id, version.workflowId)).limit(1);
+            if (owner?.publicId !== input.workflowId) throw notFound("WORKFLOW_VERSION_NOT_FOUND");
+          }
           definition = toDraft(workflowDefinitionSchema.parse(version.definition));
           layout = (await layoutOf(tx, version.id)).layout;
         } else if (input.from === "phases") definition = toDraft(STANDARD_V3_DEFINITION);
@@ -366,6 +377,69 @@ export function createWorkflowService(deps: WorkflowDeps) {
           tx,
         );
         return { publicId, rowVersion: 1 };
+      });
+    },
+
+    /**
+     * Increment 21 (R15): starts a draft of `workflowId` from one of its OLDER published versions. Publishing it goes
+     * through `publishDraft` (step-up, full current validation, new version number). Never edits a version and never
+     * moves orders.
+     */
+    async restoreVersion(principal: SessionPrincipal, input: { workflowId: string; versionId: string }) {
+      return deps.db.transaction(async (tx) => {
+        await assertDesigner(principal, tx, false);
+        const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, input.workflowId)).limit(1).for("update");
+        if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+        const [version] = await tx
+          .select()
+          .from(orderWorkflowVersions)
+          .where(and(eq(orderWorkflowVersions.publicId, input.versionId), eq(orderWorkflowVersions.workflowId, workflow.id)))
+          .limit(1);
+        if (!version) throw notFound("WORKFLOW_VERSION_NOT_FOUND");
+        if (version.id === workflow.currentVersionId) throw conflict("WORKFLOW_VERSION_IS_CURRENT", "This is already the current version.");
+        const [open] = await tx.select({ publicId: orderWorkflowDrafts.publicId }).from(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.workflowId, workflow.id)).limit(1);
+        if (open) throw new DomainError("CONFLICT", "WORKFLOW_DRAFT_EXISTS", "This workflow already has a draft. Open it, or discard it first.", { draftId: open.publicId });
+        // R16: read leniently — a version that fails TODAY's rules still opens as a draft, with its issues listed by
+        // the editor; publishDraft runs the full current validation.
+        let definition: WorkflowDraftDefinition;
+        try {
+          definition = toDraft(version.definition as WorkflowDefinition);
+        } catch {
+          // Review L-C: a stored version the draft shape cannot hold is refused cleanly, never as a raw parse error.
+          throw validation("WORKFLOW_DRAFT_INVALID", "This version cannot be opened as a draft.");
+        }
+        const layout = (await layoutOf(tx, version.id)).layout;
+        const now = deps.clock.now();
+        const publicId = ulid(now.getTime());
+        await tx.insert(orderWorkflowDrafts).values({
+          publicId,
+          workflowId: workflow.id,
+          workflowKey: workflow.workflowKey,
+          name: workflow.name,
+          source: "copy",
+          baseVersionId: workflow.currentVersionId,
+          restoredFromVersionId: version.id,
+          definition,
+          layout,
+          createdByUserId: principal.userId,
+          updatedByUserId: principal.userId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        await deps.audit.record(
+          {
+            category: "admin",
+            eventName: "workflow.draft.changed",
+            action: "restore",
+            outcome: "completed",
+            actor: { userId: principal.userId, role: principal.role },
+            resource: { type: "order_workflow_draft", publicId },
+            attributes: { source: "copy", existing_workflow: true, restored_from_version_number: version.versionNumber },
+            safeCounts: { states: definition.states.length, transitions: definition.transitions.length, stages: definition.stages?.length ?? 0 },
+          },
+          tx,
+        );
+        return { draftId: publicId, rowVersion: 1, restoredFromVersionNumber: version.versionNumber };
       });
     },
 
@@ -637,6 +711,11 @@ export function createWorkflowService(deps: WorkflowDeps) {
           .update(orderWorkflows)
           .set({ name: row.name, currentVersionId: versionId, isDefault: makeDefault || workflowRow.isDefault, version: workflowRow.version + 1 })
           .where(and(eq(orderWorkflows.id, workflowRow.id), eq(orderWorkflows.version, workflowRow.version)));
+        let restoredFromVersionNumber: number | null = null;
+        if (row.restoredFromVersionId !== null) {
+          const [source] = await tx.select({ n: orderWorkflowVersions.versionNumber }).from(orderWorkflowVersions).where(eq(orderWorkflowVersions.id, row.restoredFromVersionId)).limit(1);
+          restoredFromVersionNumber = source?.n ?? null;
+        }
         await tx.delete(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.id, row.id));
         await deps.audit.record(
           {
@@ -646,7 +725,14 @@ export function createWorkflowService(deps: WorkflowDeps) {
             outcome: "completed",
             actor: { userId: principal.userId, role: principal.role },
             resource: { type: "order_workflow", publicId: workflowRow.publicId },
-            attributes: { version_number: versionNumber, make_default: makeDefault, source: row.source, draft_id: row.publicId, warnings: issues.length },
+            attributes: {
+              version_number: versionNumber,
+              make_default: makeDefault,
+              source: row.source,
+              draft_id: row.publicId,
+              warnings: issues.length,
+              ...(restoredFromVersionNumber !== null ? { restored_from_version_number: restoredFromVersionNumber } : {}),
+            },
             safeCounts: { states: definition.states.length, transitions: definition.transitions.length },
           },
           tx,

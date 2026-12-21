@@ -3,13 +3,13 @@
  * Owner: orders_engineer. The server decides visibility (customer view never contains internal notes).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
 import { FEATURES, ORDER_TABS } from "@/app/registry";
 import { AgreementDialog, parseAgreementRequiredDetails, type AgreementRequiredDetails } from "@/lib/agreementGate";
-import { errorMessage, useTRPC } from "@/lib/trpc";
+import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
   Badge, Breadcrumbs, Button, Callout, Card, DataTable, DateTime, Dialog, ErrorState, Field, KeyValueList, Money, PageHeader, Select,
   OrderProgress, RouteTabPanel, RouteTabs, Skeleton, Spinner, Textarea, formatDateTime, useToast, type Tone,
@@ -17,9 +17,11 @@ import {
 import { ConsoleActions, ReferenceHistory } from "../ConsoleActions";
 import { MoveOrderToTrashButton } from "../MoveOrderToTrash";
 import { SharingPanel } from "../SharingPanel";
-import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
+import { StatusActionRequirements, WorkflowRulesPanel } from "../WorkflowRulesPanel";
+import { CustomerOrderActionButton, focusOrderWizardAnchor, ORDER_WIZARD_ANCHOR_ID } from "../CustomerOrderActionButton";
 import { CustomerOrderLayout } from "../stages/CustomerOrderLayout";
 import { CustomerPhaseWizard } from "../stages/CustomerPhaseWizard";
+import { ORDER_COMPLETE_HINT } from "../stages/wizardModel";
 // ── increment 07 panel imports (other owners: one import line each, below this anchor) ──
 import { OrderPhaseConsolePanel } from "../stages/OrderPhaseConsolePanel";
 // ── end increment 07 panel imports ──
@@ -36,6 +38,11 @@ export function OrderDetailView({ area }: { area: Area }) {
   const { orderId = "", tab } = useParams<{ orderId: string; tab?: string }>();
   const [, setLocation] = useLocation();
   const [openFilesToken, setOpenFilesToken] = useState(0);
+  useEffect(() => {
+    if (area !== "console" && typeof window !== "undefined" && window.location.hash === `#${ORDER_WIZARD_ANCHOR_ID}`) {
+      focusOrderWizardAnchor();
+    }
+  }, [area, orderId]);
   useEffect(() => {
     if (!openFilesToken) return;
     let attempts = 0;
@@ -109,9 +116,17 @@ export function OrderDetailView({ area }: { area: Area }) {
           consoleArea ? (
             <OrderSharePointHeaderAction orderId={order.publicId} syncTabHref={`${base}/${order.publicId}/sync`} />
           ) : (
-            <span className="flex flex-wrap gap-2">
+            <span className="flex flex-wrap items-center gap-2">
+              {order.customerOrderAction ? (
+                <CustomerOrderActionButton
+                  orderId={order.publicId}
+                  projectName={order.projectName}
+                  action={order.customerOrderAction}
+                  size="md"
+                  mode="focus"
+                />
+              ) : null}
               <AddPacketsLink orderPublicId={order.publicId} canAddPackets={order.canAddPackets} />
-              <TransitionControl order={order} />
             </span>
           )
         }
@@ -120,7 +135,7 @@ export function OrderDetailView({ area }: { area: Area }) {
         <div className="mb-6 flex flex-col gap-2">
           <ConsoleOrderProgress orderId={order.publicId} />
           <ConsoleActions orderId={order.publicId} version={order.version} lockState={lockState} reference={order.reference} name={order.projectName} />
-          <TransitionControl order={order} />
+          <TransitionControl order={order} area="console" />
           {/* Increment 09 (D2.7): administrators only (trash.manage); the dialog belongs to the trash feature. */}
           <div className="flex flex-wrap justify-end">
             <MoveOrderToTrashButton orderPublicId={order.publicId} reference={order.reference} projectName={order.projectName} placement="detail" />
@@ -168,28 +183,52 @@ export function OrderDetailView({ area }: { area: Area }) {
         );
         // Customers land on the wizard; the former tabs sit behind "Order details" (a tab URL opens them).
         if (consoleArea) return sections;
+        const nonDestructiveTransitions = order.transitions.filter((t) => !t.destructive);
+        const nextStepCard = nonDestructiveTransitions.length > 0 ? (
+          <Card title="Your next step" className="mb-6">
+            <TransitionControl order={order} filter="non_destructive" />
+          </Card>
+        ) : null;
         return (
           <CustomerOrderLayout
             deepLink={tab ?? null}
             openToken={openFilesToken}
             details={sections}
             wizard={
-              <CustomerPhaseWizard
-                orderId={order.publicId}
-                fallback={<WorkflowRulesPanel orderId={order.publicId} area={area} />}
-                allFilesHref={`${base}/${order.publicId}/files`}
-                onSeeAllFiles={() => {
-                  setLocation(`${base}/${order.publicId}/files`);
-                  setOpenFilesToken((n) => n + 1);
-                }}
-                completion={
-                  <Callout tone="success" title="Your order is complete">
-                    <Link href={`${base}/${order.publicId}/files`} className="inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2">
-                      Download your deliverables
-                    </Link>
-                  </Callout>
-                }
-              />
+              <div id="order-wizard-anchor" tabIndex={-1} className="outline-none">
+                <CustomerPhaseWizard
+                  orderId={order.publicId}
+                  fallback={
+                    <>
+                      {nextStepCard}
+                      <WorkflowRulesPanel orderId={order.publicId} area={area} />
+                    </>
+                  }
+                  waitingAction={(kind, options) =>
+                    kind === "status_action" ? (
+                      <div className="flex flex-col gap-3">
+                        <StatusActionRequirements orderId={order.publicId} derived={options?.derived} />
+                        <TransitionControl order={order} filter="non_destructive" />
+                      </div>
+                    ) : null
+                  }
+                  allFilesHref={`${base}/${order.publicId}/files`}
+                  onSeeAllFiles={() => {
+                    setLocation(`${base}/${order.publicId}/files`);
+                    setOpenFilesToken((n) => n + 1);
+                  }}
+                  completion={
+                    <div className="flex flex-col gap-4">
+                      {nextStepCard}
+                      <Callout tone="success" title="Your order is complete">
+                        <Link href={`${base}/${order.publicId}/files`} className="inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2">
+                          Download your deliverables
+                        </Link>
+                      </Callout>
+                    </div>
+                  }
+                />
+              </div>
             }
           />
         );
@@ -345,6 +384,11 @@ function Overview({ order, area }: { order: OrderDetail; area: Area }) {
           empty={<p className="text-body">This order has no items.</p>}
         />
       </div>
+      {area === "customer" && order.transitions.some((t) => t.destructive) ? (
+        <div className="flex flex-wrap justify-start border-t border-line pt-4 lg:col-span-3">
+          <TransitionControl order={order} filter="destructive" cancelSecondary />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -519,19 +563,33 @@ function transitionButtons(options: TransitionOption[]) {
   return options.map((option) => ({ ...option, text: (counts.get(option.actionLabel) ?? 0) > 1 ? `${option.actionLabel} (${option.label})` : option.actionLabel }));
 }
 
-function TransitionControl({ order }: { order: OrderDetail }) {
+function TransitionControl({
+  order,
+  area = "customer",
+  filter = "all",
+  cancelSecondary = false,
+}: {
+  order: OrderDetail;
+  area?: "customer" | "console";
+  filter?: "all" | "non_destructive" | "destructive";
+  cancelSecondary?: boolean;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
   const transition = useMutation(trpc.orders.transition.mutationOptions());
+  const hintPrefix = useId();
   const [target, setTarget] = useState<(TransitionOption & { text: string }) | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   // Increment 06 (D14): a refusal with AGREEMENT_REQUIRED opens the order agreement; after acceptance the exact same
   // request (same expectedVersion, so it can never apply twice) is sent once more.
   const [agreement, setAgreement] = useState<{ details: AgreementRequiredDetails; request: TransitionRequest } | null>(null);
-  if (order.transitions.length === 0) return null;
-  const buttons = transitionButtons(order.transitions);
+  const filtered = order.transitions.filter((option) =>
+    filter === "non_destructive" ? !option.destructive : filter === "destructive" ? option.destructive : true,
+  );
+  if (filtered.length === 0) return null;
+  const buttons = transitionButtons(filtered);
   const close = () => {
     if (transition.isPending) return;
     setTarget(null);
@@ -549,6 +607,11 @@ function TransitionControl({ order }: { order: OrderDetail }) {
     } catch (err) {
       const details = parseAgreementRequiredDetails(err);
       if (details) return setAgreement({ details, request });
+      const safe = safeError(err);
+      if (safe?.reasonCode === "STAGE_REVIEW_PENDING") {
+        setError("Our team is still reviewing this phase. You can continue once they accept it.");
+        return;
+      }
       setError(errorMessage(err));
     }
   };
@@ -557,18 +620,36 @@ function TransitionControl({ order }: { order: OrderDetail }) {
     if (target.requiresNote && !note.trim()) return setError("A note is required for this change.");
     await run({ orderId: order.publicId, expectedVersion: order.version, toStatus: target.to, note: note.trim() || undefined }, target);
   };
+  const completeHint = area === "console" ? "This completes the order." : ORDER_COMPLETE_HINT;
   const title = target ? (target.destructive ? "Cancel this order?" : `Change status to “${target.label}”?`) : "Change status";
   const description = target?.destructive
     ? "The order will be canceled and can't be resumed. Everyone with access to the order will be notified."
-    : "Everyone with access to the order will be notified.";
+    : target?.forwardWording === "complete"
+      ? `${completeHint} Everyone with access to the order will be notified.`
+      : "Everyone with access to the order will be notified.";
   return (
     <>
-      <div className="flex flex-wrap gap-2">
-        {buttons.map((option) => (
-          <Button key={option.to} variant={option.destructive ? "danger" : "secondary"} onClick={() => (setTarget(option), setNote(""), setError(null))}>
-            {option.text}
-          </Button>
-        ))}
+      <div className="flex flex-wrap items-start gap-3">
+        {buttons.map((option) => {
+          const completesOrder = option.forwardWording === "complete" && !option.destructive;
+          const hintId = completesOrder ? `${hintPrefix}-${option.to}` : undefined;
+          return (
+            <div key={option.to} className="inline-flex flex-col items-start gap-1">
+              <Button
+                variant={option.destructive ? (cancelSecondary ? "secondary" : "danger") : "secondary"}
+                aria-describedby={hintId}
+                onClick={() => (setTarget(option), setNote(""), setError(null))}
+              >
+                {option.text}
+              </Button>
+              {completesOrder ? (
+                <span id={hintId} className="text-xs text-muted">
+                  {completeHint}
+                </span>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
       {agreement && target ? (
         <AgreementDialog

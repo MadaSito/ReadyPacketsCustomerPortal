@@ -438,12 +438,109 @@ body[data-scroll-locked] {
   #main { padding-left: 0.75rem; padding-right: 0.75rem; }
 }
 @media print {
+  @page { margin: 16mm; }
   .rp-no-print, header, nav, footer, button, [role="status"]:empty { display: none !important; }
   html, body { background: #ffffff !important; color: #000000 !important; }
   #main { padding: 0 !important; max-width: none !important; }
-  .rp-print-avoid-break { break-inside: avoid; }
+  .rp-print-avoid-break { break-inside: avoid; page-break-inside: avoid; }
   .prose-rp { max-width: none; color: #000000; }
   .prose-rp a[href^="https:"]::after { content: " (" attr(href) ")"; font-size: 0.85em; }
   .rp-print-only { display: block !important; }
+  /* L-C6: When printing an accepted copy from a modal Dialog (customer or staff), print ONLY the accepted copy
+   * (title, version, full body across pages, signature block, copy fingerprint), black on white regardless of theme. */
+  html:has(body.rp-printing-accepted-copy),
+  body.rp-printing-accepted-copy {
+    position: static !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  body.rp-printing-accepted-copy > *:not(:has(.rp-accepted-copy-print-root)):not(.rp-accepted-copy-print-root),
+  body.rp-printing-accepted-copy :has(.rp-accepted-copy-print-root) > *:not(:has(.rp-accepted-copy-print-root)):not(.rp-accepted-copy-print-root) {
+    display: none !important;
+  }
+  body.rp-printing-accepted-copy :has(.rp-accepted-copy-print-root) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    top: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    transform: none !important;
+    --rp-print-none: none;
+    translate: var(--rp-print-none) !important;
+    rotate: var(--rp-print-none) !important;
+    scale: var(--rp-print-none) !important;
+    --tw-translate-x: 0px !important;
+    --tw-translate-y: 0px !important;
+    --tw-translate-z: 0px !important;
+    --tw-rotate-x: initial !important;
+    --tw-rotate-y: initial !important;
+    --tw-rotate-z: initial !important;
+    --tw-scale-x: 1 !important;
+    --tw-scale-y: 1 !important;
+    --tw-scale-z: 1 !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    animation: none !important;
+    transition: none !important;
+    contain: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  body.rp-printing-accepted-copy .rp-accepted-copy-print-root {
+    display: block !important;
+  }
+  body.rp-printing-accepted-copy .rp-accepted-copy-print-root,
+  body.rp-printing-accepted-copy .rp-accepted-copy-print-root * {
+    position: static !important;
+    transform: none !important;
+    --rp-print-none: none;
+    translate: var(--rp-print-none) !important;
+    rotate: var(--rp-print-none) !important;
+    scale: var(--rp-print-none) !important;
+    --tw-translate-x: 0px !important;
+    --tw-translate-y: 0px !important;
+    --tw-translate-z: 0px !important;
+    --tw-rotate-x: initial !important;
+    --tw-rotate-y: initial !important;
+    --tw-rotate-z: initial !important;
+    --tw-scale-x: 1 !important;
+    --tw-scale-y: 1 !important;
+    --tw-scale-z: 1 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    animation: none !important;
+    transition: none !important;
+    contain: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border-color: #d4d4d4 !important;
+    box-shadow: none !important;
+  }
+  body.rp-printing-accepted-copy .rp-no-print,
+  body.rp-printing-accepted-copy button {
+    display: none !important;
+  }
 }
 .rp-print-only { display: none; }

@@ -6,8 +6,8 @@
  * requirement slots, `order_phase_locks` (keyed by stage key) and gates work unchanged. Formats 1 and 2 show derived
  * stages (`deriveStages`) that never lock and never run actions.
  */
-import { deriveStages, type WorkflowStage } from "../../../shared/workflowStages.js";
-import type { WorkflowDefinition, WorkflowState } from "./workflowTypes.js";
+import { deriveStages, stageCustomerSubmits, stageTeamAccepts, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { findState, isCancelState, transitionsFrom, type WorkflowDefinition, type WorkflowState } from "./workflowTypes.js";
 
 export type WorkflowFormat = 1 | 2 | 3;
 
@@ -65,7 +65,7 @@ export function stageIndexOfStatus(model: StageModel, statusKey: string): number
 
 /** Any customer-facing action or a submit-and-lock step makes a stage "actionable" (D3). */
 export function stageHasCustomerWork(stage: WorkflowStage): boolean {
-  return stage.progression === "submit_lock" || Object.values(stage.actions).some(Boolean);
+  return stage.progression === "submit_lock" || stage.completesOn === "customer" || Object.values(stage.actions).some(Boolean);
 }
 
 /**
@@ -83,6 +83,145 @@ export function submitLockStageOf(model: StageModel, statusKey: string): Workflo
   const index = stageIndexOfStatus(model, statusKey);
   const stage = index >= 0 ? model.stages[index]! : null;
   return stage?.progression === "submit_lock" ? stage : null;
+}
+
+/**
+ * Increment 21 (R12a): the format-3 phase owning `statusKey` that a customer may not leave by a status change in its
+ * current run `state` (null = free to leave). A phase the customer must submit (Submit and lock, or completes on
+ * customer submit) blocks until submitted, in review or accepted; a phase with team review blocks until accepted.
+ * Returns the reason so the caller can say which.
+ */
+export function customerExitBlockReason(model: StageModel, statusKey: string, state: string | null): "submit_required" | "review_pending" | null {
+  if (model.derived) return null;
+  const index = stageIndexOfStatus(model, statusKey);
+  const stage = index >= 0 ? model.stages[index]! : null;
+  if (!stage) return null;
+  return phaseExitBlock(stage, state, false);
+}
+
+/* ------------------------------------------------------------ increment 21: the customer's step (one predicate) */
+
+/**
+ * QA click-through 3d314197 (dead end): every caller that decides what the customer may do on a format-3 phase —
+ * the workspace (`canSubmit` / `canNext` / `waitingOn`), the customer status choices on `orders.get`, the status
+ * change guard (`customerExitBlocked`), the Next/Submit mutation and the moves after a submit or a team accept —
+ * reads the functions below, so the stage model and the exit guard agree by construction.
+ */
+export type CustomerChoiceKind = "next_phase" | "same_phase" | "terminal" | "other";
+export interface CustomerChoice {
+  to: string;
+  kind: CustomerChoiceKind;
+}
+export type CustomerWaitingOn = "payment" | "team" | "status_action" | null;
+export type PhaseRunState = "future" | "open" | "submitted" | "in_review" | "accepted" | "reopened";
+
+/** Why the customer may not leave `stage` in run `state` by a non-cancel status change (`samePhaseMove` = a move to a
+ *  non-terminal status of the same phase, allowed while the team reviews: review L-B). */
+export function phaseExitBlock(stage: Pick<WorkflowStage, "progression" | "completesOn" | "adminTasks">, state: string | null, samePhaseMove: boolean): "submit_required" | "review_pending" | null {
+  if (!stageCustomerSubmits(stage)) return null;
+  if (state !== "submitted" && state !== "in_review" && state !== "accepted") return "submit_required";
+  if (stageTeamAccepts(stage) && state !== "accepted" && !samePhaseMove) return "review_pending";
+  return null;
+}
+
+/** The customer's non-cancel status choices from `statusKey` (definition order), classified against the phase owning
+ *  `statusKey`. Cancel is never a "choice": it is always offered separately. QA (3:18 PM, older formats): derived
+ *  formats 1/2 too, so a customer-decision status there (e.g. Approve / Request changes) is offered, not a dead end;
+ *  the format-3 automatic moves never run on derived orders (their stage actions are refused with STAGE_ACTION_OFF). */
+export function customerChoicesFrom(definition: WorkflowDefinition, model: StageModel, statusKey: string): CustomerChoice[] {
+  const index = stageIndexOfStatus(model, statusKey);
+  const nextKeys = index >= 0 ? (model.stages[index + 1]?.statusKeys ?? []) : [];
+  const choices: CustomerChoice[] = [];
+  for (const transition of transitionsFrom(definition, statusKey, "customer")) {
+    if (transition.to === statusKey || choices.some((choice) => choice.to === transition.to)) continue;
+    const target = findState(definition, transition.to);
+    if (!target || isCancelState(target)) continue;
+    const kind: CustomerChoiceKind =
+      target.kind === "terminal" ? "terminal" : nextKeys.includes(transition.to) ? "next_phase" : index >= 0 && stageIndexOfStatus(model, transition.to) === index ? "same_phase" : "other";
+    choices.push({ to: transition.to, kind });
+  }
+  return choices;
+}
+
+/** The choices `customerChoicesFrom` returns that the exit guard lets the customer make in run `state`. */
+export function offeredCustomerChoices(stage: Pick<WorkflowStage, "progression" | "completesOn" | "adminTasks">, state: string | null, choices: readonly CustomerChoice[]): CustomerChoice[] {
+  return choices.filter((choice) => phaseExitBlock(stage, state, choice.kind === "same_phase") === null);
+}
+
+/**
+ * Lead ruling (a): after an automatic-accept submit the order moves by itself only when the customer has exactly ONE
+ * non-cancel choice that leaves the phase and it leads into the next phase. One terminal choice, or two or more choices: the customer
+ * decides. No choice: the status waits for staff (the final phase always does).
+ */
+export function autoAdvanceTarget(choices: readonly CustomerChoice[]): string | null {
+  const leaving = leavingChoices(choices);
+  return leaving.length === 1 && leaving[0]!.kind === "next_phase" ? leaving[0]!.to : null;
+}
+
+/** Choices that leave the phase. A move between the phase's own statuses (e.g. into its review status) is not a
+ *  decision about how the phase ends, so it never stops the automatic move. */
+export function leavingChoices(choices: readonly CustomerChoice[]): CustomerChoice[] {
+  return choices.filter((choice) => choice.kind !== "same_phase");
+}
+
+/**
+ * Lead ruling (b): after a team accept. Exactly one forward customer choice → move along it (a system move);
+ * the customer has two or more choices, or one that is not forward → the customer decides (no move);
+ * no customer choice → today's behaviour (the caller's first staff transition into the next phase, else none).
+ */
+export function teamAcceptMove(choices: readonly CustomerChoice[]): { kind: "customer_choice"; to: string } | { kind: "customer_decides" } | { kind: "staff" } {
+  const single = autoAdvanceTarget(choices);
+  if (single) return { kind: "customer_choice", to: single };
+  return leavingChoices(choices).length > 0 ? { kind: "customer_decides" } : { kind: "staff" };
+}
+
+export interface CustomerPhaseStepInput {
+  stage: Pick<WorkflowStage, "progression" | "completesOn" | "adminTasks" | "actions">;
+  state: PhaseRunState;
+  /** The order's owner, the current phase, the order not locked, canceled or at a terminal status (any format). */
+  active: boolean;
+  /** The phase is locked by Submit and lock. */
+  phaseLocked: boolean;
+  /** `customerChoicesFrom` the order's current status. */
+  choices: readonly CustomerChoice[];
+}
+
+export interface CustomerPhaseStep {
+  canSubmit: boolean;
+  canNext: boolean;
+  /** Why there is no Next/Submit: "status_action" = the customer picks one of `offered`; "team" / "payment" = waiting. */
+  waitingOn: CustomerWaitingOn;
+  /** The non-cancel status choices the customer is offered (and the server accepts). */
+  offered: CustomerChoice[];
+}
+
+/**
+ * The customer's affordance on a phase. Invariant (tested over the whole matrix): when `active`, exactly one of
+ * canSubmit, canNext or a non-null waitingOn holds, and waitingOn "status_action" implies `offered` is non-empty.
+ */
+export function customerPhaseStep(input: CustomerPhaseStepInput): CustomerPhaseStep {
+  const { stage, state } = input;
+  const offered = offeredCustomerChoices(stage, state, input.choices);
+  const none: CustomerPhaseStep = { canSubmit: false, canNext: false, waitingOn: null, offered };
+  if (!input.active) return none;
+  const working = (state === "open" || state === "reopened") && !input.phaseLocked;
+  if (working) {
+    // R12a: a phase the customer submits offers Submit until it is submitted (its choices come after acceptance).
+    if (stageCustomerSubmits(stage)) return { ...none, canSubmit: true };
+    if (customerMayNext(stage)) {
+      // QA (ui_foundation #3): a customer choice into the next phase finishes it; Next would only duplicate it.
+      return offered.some((choice) => choice.kind === "next_phase") ? { ...none, waitingOn: "status_action" } : { ...none, canNext: true };
+    }
+    if (stage.completesOn === "payment") return { ...none, waitingOn: "payment" };
+    return { ...none, waitingOn: offered.length > 0 ? "status_action" : "team" };
+  }
+  // Submitted, in review, accepted (or locked): the customer picks among the offered choices, else waits for the team.
+  return { ...none, waitingOn: offered.length > 0 ? "status_action" : "team" };
+}
+
+/** The mutation a working phase is finished with (R9/R10): Submit when the customer submits it, else Next. */
+export function customerStepKind(stage: Pick<WorkflowStage, "progression" | "completesOn">): "submit" | "next" {
+  return stageCustomerSubmits(stage) ? "submit" : "next";
 }
 
 /** The text a customer acknowledges when a submit-and-lock phase has no custom message. */
