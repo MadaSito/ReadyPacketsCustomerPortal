@@ -1392,6 +1392,7 @@ Defects found in lead QA and fixed before merge:
 - Search indexing: the portal is private and `noindex` by design (ADR 0010). SEO / GEO / AEO work belongs
   on the public marketing site.
 - Native mobile apps are a later phase. The portal is responsive and installable as a PWA (ADR 0020).
+- Native mobile apps: design proposal only, nothing built — architecture and phased master prompt in [docs/mobile/](../mobile/README.md) (2026-12-20).
 - GitHub: pushed to the private repository `MadaSito/ReadyPacketsCustomerPortal` (`main` plus tags). The
   repository named in the specifications (`readypackets/ReadyPackets-SiteSplit`) was not accessible to the
   connected account and was not touched. Both workflows (`ci`, `security`) pass on `main` as of commit
