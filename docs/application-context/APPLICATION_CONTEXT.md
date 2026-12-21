@@ -34,7 +34,7 @@ change. It describes intent and state; it is not a certification or a guarantee.
 - [Increment 04 contract](../engineering/INCREMENT_04_CONTRACT.md) and ADRs 0029–0037
 - [docs/mobile/](../mobile/README.md) — native mobile apps: architecture and phased master prompt (design proposal, nothing built; ADR 0020)
 - `docs/brand/` — brand guide and colour tokens; approved assets in `client/public/brand`, fonts in `client/public/fonts`
-- This repository: GitHub `MadaSito/ReadyPacketsCustomerPortal` (private)
+- This repository: GitHub `MadaSito/ReadyPacketsCustomerPortal` (public; synthetic data only)
 - Previous implementation: GitHub `readypackets/ReadyPackets-SiteSplit` (reference only; its documented defects are not carried over)
 
 ## Technology
