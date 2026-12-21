@@ -153,7 +153,9 @@ Your **Account** page shows your **Customer ID**, and your invoices and receipts
 
 **Available** — `/`. Shows required actions, a greeting, a short first-order guide and your recent orders.
 
-On a phone, the tab bar at the bottom has **Home**, **Orders**, **New order**, **Messages** and **More**.
+On a phone, the tab bar at the bottom has **Home**, **Orders**, **New order**, a fourth tab and **More**. The fourth tab is
+**Messages** when your portal shows it in the menu; it is hidden by default, and then the next menu item takes its place.
+You can still open your messages from **Open messages** on the **Messages & support** card on Home.
 
 ## Orders
 
@@ -272,14 +274,22 @@ These flows have not yet been checked in real browsers or on physical devices.
   **Your next step** card when no phase is open. **Cancel order**, where it is allowed, is at the bottom of the
   order overview.
 - **The last phase** ends with **Submit phase N**; when that completes your order, the button says "This completes
-  your order." under it. Our team then closes the order. Progress shows at most 99 % until the order is closed.
+  your order." under it. Our team then closes the order, or, where you may complete it yourself, **Your decision is
+  needed** shows the button that completes it. Progress shows at most 99 % until the order is closed.
+- **When you have a choice.** After a phase is accepted, if you can go more than one way, **Your decision is needed**
+  shows your choices as buttons. If something is still needed first, such as a note to read and accept, it is listed
+  under **Complete these items before continuing**. "Waiting for our team to share this document." or "Our team is
+  finishing something before you can continue." means our team still has to act.
+- **When our team asks for changes.** You see their note. If the phase can be changed again, it reopens for you:
+  update it and submit it again. If it is locked, our team reopens it first; you don't need to do anything until
+  then.
 - **Phases our team reviews.** You can't move such a phase on until our team has accepted your submission. You can
   still cancel where the order allows it.
 - **File versions.** You see the version of each file that our team has shared with you (see [Files](#files)).
 - **Your accepted copy.** For some policies, the portal keeps a stamped copy of what you accepted, with your name,
   the date and time and the company name at the end. Open it under **Policies** (**Your accepted copy**). **Print or
   save as PDF** uses your browser's print dialog and needs a current browser (Chrome or Edge 105+, Safari 15.4+,
-  Firefox 121+). If you type your name to sign, it must match the name on your profile.
+  Firefox 121+). If you type your name to sign, by default it must match the name on your profile.
 - **Terms of Use.** The **Terms of Use** page shows the terms our company has published.
 
 ## What's new (increment 18): phases and files

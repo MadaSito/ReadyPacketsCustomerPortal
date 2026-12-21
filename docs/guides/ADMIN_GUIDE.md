@@ -672,7 +672,8 @@ order**, **Continue order**, **Open order** or **View order**.
 - **Continue order** once the customer has started and can act. Older orders count as started when the customer has
   submitted a phase, moved one on with Next, or made a status change. A customer who has only uploaded files may see
   **Start order** once.
-- **Open order** while the order waits for your team. Members of the order other than its owner, and staff, always
+- **Open order** while the order waits for your team or for payment. On a phase, the customer "can act" when they
+  have Submit, Next or a status choice to make, even if the status is one your team is watching. Members of the order other than its owner, and staff, always
   see **Open order**, and only the owner can start the order.
 - **View order** once the order is completed or canceled, for everyone.
 
@@ -685,24 +686,60 @@ overview, with the usual confirmation.
 In the workflow designer (format 3), **Phase completes** offers **When the customer submits**, **When the team moves
 it on** and **When payment is confirmed**.
 
-- **When the customer submits.** The customer's last step is always a submit. When a phase completes this way, or
-  locks on submit, an **Acceptance** choice appears:
-  - **A team member accepts it** (the default): the next phase stays closed and progress moves on when your team
-    accepts the submission.
-  - **Accepted automatically when submitted**: the next phase opens straight away and progress moves on.
+- **When the customer submits.** The customer's last step is always **Submit phase N**; **Next** is not offered.
+  When a phase completes this way, or locks on submit, an **Acceptance** choice appears:
+  - **A team member accepts it** (the default): the next phase stays closed until your team accepts the submission.
+    When your team accepts, a single way on for the customer is taken automatically; with two or more customer
+    choices, or one that completes the order, the customer picks.
+  - **Accepted automatically when submitted**: the next phase opens straight away when the customer has exactly one
+    way on into the next phase. If they have two or more choices (or one that completes the order), the phase is
+    accepted and the customer picks in **Your decision is needed** ("When you're ready, choose one of the options
+    below."). If they have none, the status waits for your team.
+- **After the customer submits.** With **When the customer submits**, the progression control is labelled **After the
+  customer submits** and offers **Don't lock the phase** or **Lock the phase**. Either way the customer can't change
+  the phase after submitting.
+- **Request changes.**
+  - On a phase without a lock, **Request changes** reopens the phase for the customer in one step. They see your note
+    ("Our team asked for changes. Update this phase and submit it again."), change it and submit again.
+  - On a locked phase, **Request changes** never unlocks it. An administrator has to reopen it with **Reopen phase**,
+    which asks for a reason and for you to confirm your identity again. Until then the order shows **Administrator
+    reopen needed** on the **Orders** list, the phase shows "Waiting for an administrator to reopen this locked
+    phase.", and the customer is told "Our team will reopen this phase so you can make the changes. You don't need
+    to do anything until then."
+  - Phases set up with **Submit and lock** before increment 21 behave on **Request changes** exactly as before.
+- **An accept always stands.** If an agreement still to accept, an order acceptance, unavailable order checks or an
+  unmet requirement stops the automatic move after an accept, the phase stays accepted, the status does not change
+  and the customer is offered the way on. Any other error stops the whole submit or review, which can be tried again.
+  Anything the customer still has to do first, such as accepting an acknowledgement on the status, is listed on
+  their **Your decision is needed** screen under **Complete these items before continuing**; items only your team can
+  finish show "Our team is finishing something before you can continue."
 - **Automatic acceptance needs a way on.** Publishing is refused with "Automatic acceptance needs a status change the
   customer may make into the next phase." unless the customer may change the status from the phase's last status into
-  the next phase. On the last phase the order then waits for your team to close it.
+  the next phase.
+- **Last phase.** The final phase never moves on by itself. The order waits for your team to close it, unless the
+  customer may complete it themselves; then they see **Your decision is needed** with that choice and "This completes
+  your order." under it (staff see "This completes the order."). Progress shows at most 99 % until the order is
+  completed.
 - **Older workflow versions** keep their behaviour. Only orders that start on a version you publish with the new
   option use it.
 - **Customers can't skip your review.** On a phase your team reviews, a customer can't move the order out of the phase
   before the team accepts, on old versions too. Cancel stays available where the workflow allows it.
+- **Where to put customer uploads and documents.** Place customer upload and document requirements on a status the
+  customer works in before they submit the phase (for example the phase's first status), not on the review status
+  after **Submit and lock**: those items are not shown to the customer while the phase is locked. An acknowledgement on
+  the review status is shown (**Read and accept**).
+- **Clearing an outstanding customer item.** Open the order in the console and go to the **Phases** tab. On a
+  workflow without phases, choose **Waive** next to the item, enter a reason and confirm. On a phased workflow, select
+  the current phase and choose **Accept submission**; the next step goes to the customer with the outstanding item
+  shown.
 
 ### Restore this version
 
 On a workflow's **Versions** page, each older version has **Restore this version**. The dialog (**Restore version N?**)
-creates a new draft copied from that version, with the change note "Restored from version N", and opens it in the
-editor.
+says: "This creates a new draft copied from version N. Nothing changes until you publish. Publishing creates a new
+version used by new orders only; orders already started keep the version they started on." Restoring creates the
+draft with the change note "Restored from version N" and opens it in the editor, whose header reads "Draft of a new
+version (Restored from version N). Publishing creates a new version; existing orders keep theirs."
 
 - Nothing changes until you publish the draft. Publishing asks you to confirm your identity again, re-checks the draft
   against today's rules and creates a new version number. Old versions are never edited.
@@ -730,17 +767,32 @@ when a customer action label contains "Finish order" or "Start phase".
 
 - **Badges and buttons.** Each row on an order's **Files** tab shows **Visible to customer** or **Staff only**, with
   **Hide from customer** or **Show to customer** next to it.
-- **New version.** **Upload new version** and Word **Save as new version** ask "Which version should the customer
-  see?": **Show updated version to customer** (the default) or **Keep original for customer** (the new version is
-  saved as staff only). Staff-only files, and files that fill a requirement slot or task, offer no choice and always
-  show the updated version.
-- **Later.** **Show this version to the customer** in a row's menu shows that version instead. The customer's version
-  is marked **Shown to customer**.
+- **An upload never takes away what the customer sees.** Only hiding, removing or **Show this version to the
+  customer** changes the version a customer currently sees.
+- **New version of a customer-visible file.** **Upload new version** and Word **Save as new version** ask "Which
+  version should the customer see?":
+  - **Show updated version to customer**: the new version is visible and the customer sees it.
+  - **Keep original for customer**: the new version is saved as staff only and the customer keeps the version they
+    had.
+- **New version of a staff-only file.** **Upload new version** and Word **Save as new version** offer no choice. The
+  new version stays staff only and the customer keeps the version they had (a customer who saw no version still sees
+  none), so a staff-only document stays staff only through any number of edits. If someone hides a document while
+  you are saving an edit, the new version stays hidden too.
+- **Files that fill a requirement slot or task** offer no choice: customers always see the latest version, and the
+  upload panel says "Task files always show customers the latest version, so this new version will be customer
+  visible." While the customer can see the current version of a task file, a staff-only replacement is refused
+  ("Task files always show customers the latest version. Upload it as customer visible, or hide the current version
+  first."); once that version is hidden, a staff-only replacement is allowed.
+- **Later.** **Show this version to the customer** in a row's menu shows that version instead. On a **Staff only**
+  row the portal first asks **Show version N to the customer?** ("Make version N visible to the customer and show it
+  to them? The customer will be able to see and download this version."); **Show to customer** makes the version
+  visible and shows it in one step. The customer's version is marked **Shown to customer**.
 - **What the customer gets.** Customers see only their version of a file, in lists, downloads, playback, archives,
   notifications and the public API. While an older version is kept for the customer, they cannot edit it or upload a
   new version of it; the portal tells them to contact your team.
-- Choosing the version needs the permission to change file visibility. Copies already made to SharePoint or OneDrive
-  are not changed.
+- **Permissions.** Choosing or changing the customer's version needs the permission to change file visibility, as
+  does a staff-only upload that replaces a customer-visible file. Copies already made to SharePoint or OneDrive are
+  not changed.
 
 ### Policy centre: bulk add, stamped copies and Terms of Use
 
@@ -755,21 +807,24 @@ when a customer action label contains "Finish order" or "Start phase".
   each new acceptance on the customer's account and in the welcome wizard. Per-order acknowledgements get no copy. The
   policy selected as the order agreement always gets copies; its page says so.
   - The copy holds the policy text as accepted and a signature block at the end: "Accepted and agreed", the company
-    legal name (from **Invoices → Company profile → Company legal name**, default "Ready Packets Consulting LLC"), the
+    legal name (**Platform → Settings**, section **Compliance**, row **Company legal name**; default "Ready Packets
+    Consulting LLC"), the
     customer's name, and the date and time in the business time zone and in UTC.
-  - A typed signature must match the name on the customer's profile. If a customer adds a typed signature to an
+  - By default a typed signature must match the name on the customer's profile. The setting **Typed signature name
+    check** (`compliance.signature_name_check`) has the modes `require` (the default), `warn` and `off`. If a customer
+    adds a typed signature to an
     acceptance later, a second copy is written and the first is kept.
   - **Viewing.** Customers see their latest copy under **Policies** (**Your accepted copy**). On **Policy acceptances**
     (`/admin/policy-acceptances`), **View stamped copy** shows the latest copy, its **Copy fingerprint** and the list
-    of earlier copies. Every view is recorded in the audit log.
+    of earlier copies. Every opened copy is recorded in the audit log.
   - A copy that fails its integrity check is never shown. The portal records a security audit event and raises an
     operational alert with the source `compliance`.
   - Acceptances from before increment 21, and imported acceptances, show "No stamped copy: accepted before stamped
     copies were available." Erasing a customer erases the text of their copies and keeps the evidence.
   - **Print or save as PDF** uses the browser's print dialog and needs a current browser (Chrome or Edge 105+,
     Safari 15.4+, Firefox 121+).
-- **Business time zone.** In **Settings** (`/admin/settings`), **Business time zone** sets the zone used on stamps (an
-  IANA name such as America/New_York; default UTC). Changing it asks you to confirm your identity again. Copies keep
+- **Business time zone.** **Platform → Settings** (`/admin/settings`), section **General**, row **Business time zone** → **Edit**, pick the zone in **Edit Business time zone** and **Save** (you are asked to confirm your identity again). It sets the zone used on stamps (an IANA name such as America/New_York; default UTC).
+  Copies keep
   the zone they were stamped with.
 - **Terms of Use.** `/terms` shows the published policy with the slug `terms-of-use` (audience all or customers),
   from its effective date. Until one is published, the page shows the built-in text. Publishing any policy version
@@ -779,9 +834,13 @@ when a customer action label contains "Finish order" or "Start phase".
 
 ### Customer menu
 
-**Settings → Presentation** (`/admin/settings/presentation`) has a **Customer menu** card with one switch per item
-and a preview. Hiding an item only removes it from the menu, the account menu and the phone bar; the page itself
-stays reachable by link. **Orders**, **Security** and **Account settings** are always shown. To turn a feature off
+**Platform → Settings**, tab **Sign-in page** (`/admin/settings/presentation`), section **Customer menu** has one
+switch per item and a preview; **Save customer menu** saves it. You can also get there from **Settings**, section
+**Sign-in presentation**, row **Customer menu**, **Open Sign-in page**. Hiding an item only removes it from the menu,
+the account menu and the phone bar; the page itself stays reachable by link. **My orders**, **Settings** and
+**Security** show "Always shown" and cannot be hidden. **Messages** is hidden by default; switch it on here and
+choose **Save customer menu** to show it again. The dashboard keeps its **Messages & support** card
+(**Open messages**) either way. To turn a feature off
 for real, use its feature switch.
 
 ## Increment 07.1: ordering for customers and the portal switch

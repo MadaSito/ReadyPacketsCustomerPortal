@@ -332,20 +332,25 @@ Sections 2–5 are unchanged. After the upgrade:
   now uses its own wording ("Continue to the next phase" or "Submit phase N"), also on orders that use older workflow
   versions. The labels you typed are not changed and staff still see them. If you have a status change labelled like
   "Finish order" or "Start phase", the workflow editor now warns you (it does not block publishing).
-- **New workflow options.** A phase can complete "When the customer submits", with "Accept the customer's submission
-  automatically" or "The team reviews and accepts". Older workflow versions keep their behaviour; only orders that start
-  on a version you publish with the new option use it. See [When a phase
+- **New workflow options.** In the phase editor, **Phase completes** can be "When the customer submits", with
+  **Acceptance** "A team member accepts it" or "Accepted automatically when submitted", and **After the customer
+  submits** "Don't lock the phase" or "Lock the phase". **Request changes** reopens an unlocked phase for the customer;
+  a locked phase waits for an administrator to reopen it, and the order shows **Administrator reopen needed**. Older
+  workflow versions keep their behaviour; only orders that start on a version you publish with the new option use it. See [When a phase
   completes](../guides/ADMIN_GUIDE.md#when-a-phase-completes).
 - **Restore a workflow version.** On a workflow's **Versions** page, **Restore this version** makes a draft from an
-  older version. Nothing changes until you publish it, which asks you to confirm your identity again and creates a new
-  version.
-- **File versions.** When staff upload a new version of a file, they can choose which version the customer sees. The
-  default is still the updated version.
+  older version. The dialog says: "This creates a new draft copied from version N. Nothing changes until you publish.
+  Publishing creates a new version used by new orders only; orders already started keep the version they started on."
+  Publishing asks you to confirm your identity again.
+- **File versions.** When staff upload a new version of a customer-visible file, they can choose which version the
+  customer sees. A staff-only upload keeps the version the customer had, and an edit keeps the visibility of the
+  version it was edited from; replacing a staff-only file offers no choice. An upload never takes away the version a
+  customer currently sees.
 - **Policies.**
-  - **Business time zone.** Set **Business time zone** in **Settings** before customers accept stamped policies (for
+  - **Business time zone.** Before customers accept stamped policies, set it in **Platform → Settings** (`/admin/settings`), section **General**, row **Business time zone** → **Edit**, pick the zone in **Edit Business time zone** and **Save** (you are asked to confirm your identity again) (for
     example America/New_York). Until you do, stamps show UTC. Copies keep the zone they were stamped with.
-  - **Company legal name.** Stamped copies use **Invoices → Company profile → Company legal name**. Check that it reads
-    "Ready Packets Consulting LLC".
+  - **Company legal name.** Stamped copies use **Platform → Settings**, section **Compliance**, row **Company legal
+    name** (**Edit**, then **Save**). Check that it reads "Ready Packets Consulting LLC".
   - **Stamped copies.** Turn on "Save a stamped accepted copy for each customer" on a policy to give each new acceptance
     a copy with the signature block. The policy selected for the order agreement gate always gets copies. Only
     acceptances made after the upgrade have copies.
@@ -354,8 +359,10 @@ Sections 2–5 are unchanged. After the upgrade:
   - **Terms of Use.** `/terms` shows the published Policy Centre document with the slug `terms-of-use`. Until you
     publish one, it shows the built-in text.
   - **Publishing** a policy version asks you to confirm your identity again.
-- **Customer menu.** **Settings → Presentation → Customer menu** can hide items from the customer menu. Hiding is only
-  cosmetic: the pages still work by link. Orders, Security and Account settings cannot be hidden.
+- **Customer menu.** **Platform → Settings**, tab **Sign-in page** (`/admin/settings/presentation`), section **Customer
+  menu**: turn items off, then **Save customer menu**. It is also reached from **Settings**, section **Sign-in
+  presentation**, row **Customer menu**, **Open Sign-in page**. Hiding is only cosmetic: the pages still work by link.
+  **My orders**, **Settings** and **Security** show "Always shown" and cannot be hidden.
 - **SIEM.** New audit events include `order.customer_started`, `file.customer_version.changed`,
   `policy.accepted_copy.viewed`, `policy.accepted_copy.integrity_failed` and `policy.bulk_created`; workflow events gain
   `restored_from_version_number`. If a SIEM rule lists event names, add them, and alert on
@@ -372,15 +379,28 @@ Sections 2–5 are unchanged. After the upgrade:
   Policy Centre on your own server. They are never part of the release.
 - **Labels on your installation** such as "Finish order" or "Start phase 1" stay as typed until an administrator renames
   them; customers no longer see them as a single way forward.
-- **Last phase.** When the customer submits the last phase, the order waits for your team to close it. Progress shows at
-  most 99 % until the order is closed.
+- **Last phase.** The last phase never moves on by itself. After the customer submits it, the order waits for your team
+  to close it, unless the customer may complete it themselves. Progress shows at most 99 % until the order is closed.
 - **Older acceptances** and per-order acknowledgements have no stamped copy. Imported acceptances have no copy, and
   portable exports do not include copies (they contain personal data).
 - **Hidden files** already copied to SharePoint or OneDrive stay there (staff-only storage).
 - **Slot and task files** cannot keep the original version visible.
+- **Locked phase waiting for review.** A customer acknowledgement on the review status is shown to the customer
+  (**Read and accept**); a customer upload or document requirement there is not. Staff can waive such an item.
 - **Print or save as PDF** needs a current browser (Chrome or Edge 105+, Safari 15.4+, Firefox 121+).
 - **Add policies from files** takes at most 50 files at a time (a 51st is refused) and 3 MB of text in total.
-- **The floating messaging launcher** is unchanged; it waits for the owner's answer.
+- **Messages hidden by default.** Hiding only takes **Messages** out of the customer menu and the phone bar; the page
+  still opens by link and the dashboard keeps its **Messages & support** card (**Open messages**). What an upgrade does:
+  - The customer menu was never saved: **Messages** is hidden after the upgrade.
+  - The customer menu was saved with every item shown: nothing changes, **Messages** stays shown.
+  - The customer menu was saved with some items hidden: that choice is kept as saved.
+
+  To show it again: **Platform → Settings**, tab **Sign-in page**, section **Customer menu**, switch on **Messages**
+  and choose **Save customer menu**.
+- **Older-format orders (fixed).** Orders on a workflow without phases (the shipped default workflow, versions pinned
+  before increment 07, or an imported format 1 or 2 export) that waited for the customer's decision showed the customer
+  no choices. This was present before increment 21 and is fixed: the customer sees the choices again after the upgrade.
+  No action needed.
 
 ## Increment 20: no migration
 

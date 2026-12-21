@@ -121,7 +121,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
     - Dashboard `/`, My orders `/orders`, Create an order `/orders/new`, Cart `/cart`, Messages `/messages`, Notifications `/notifications` (always hidden from the menu by `HIDDEN_PATHS`)
     - Support `/support`, Help `/help`, Community `/community`
     - Settings `/account`, Billing `/account/billing`, Security `/account/security`, Referrals `/account/referrals`, Privacy and cookies `/account/privacy`
-- F29. There is NO floating messaging launcher in `client/src`. The only fixed elements are the phone bottom bar (`CustomerShell.tsx:167`, which includes Messages), the update prompt, toasts and overlays. Messages is in the main menu and the phone bar.
+- F29. There is NO floating messaging launcher in `client/src`. The only fixed elements are the phone bottom bar (`CustomerShell.tsx:167`, which includes Messages), the update prompt, toasts and overlays. Messages is in the main menu and the phone bar. The owner later confirmed that the "messaging button" is the **Messages** item of the customer menu (Q1).
 - F30. Settings (`server/modules/platform/settingsRegistry.ts`, `settingsStore.ts:99`):
   - Settings are typed with Zod, have a sensitivity, and use optimistic concurrency, with audit in the same transaction.
   - Public read goes through `platform.bootstrap` (router.ts:53). Writes go through `platform.admin.settings.update` with `platform.settings.manage` plus an optional per-setting `writeCapability`.
@@ -184,6 +184,8 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 
   Non-owner order members and staff always get `open` (or `view` when terminal).
 
+  - As built: on a format-3 phase, "the owner can act" means Submit, Next or a status choice from `customerPhaseStep` (`orders.attention` is not used); formats 1 and 2 keep `orders.attention`.
+
 - R7. "Started":
   - A new nullable column `orders.customer_started_at` is set by a new mutation `orders.start({ orderId })`. Only the order's owner may call it (FORBIDDEN: `OWNER_ONLY` from the order policy for non-owner members, `ORDER_OWNER_ONLY` from the service for staff and admins; outsiders get NOT_FOUND). The call is idempotent: a second call is a no-op without an audit event, and it never bumps the order version or changes the status.
   - It audits `order.customer_started` (attribute `workflow_format`, a number 1|2|3).
@@ -203,8 +205,8 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - It is allowed when the phase is open and the gates, requirements, questions and acknowledgements pass, even if no customer action is enabled. The existing checks in `customerStepTx` stay.
   - `progression` keeps its meaning for locking: `submit_lock` locks the customer's material on submit, and `next` leaves it editable until acceptance.
 - R11. Acceptance setting: a per-phase choice for every phase the customer submits (`completesOn: "customer"` or `progression: "submit_lock"`). It is stored as the existing `review_submission` admin task, so no new field is added and old versions keep their meaning:
-  - "The team reviews and accepts" = `review_submission` present. This is the default when an admin picks "When the customer submits". The run goes to submitted, the next phase stays closed (`nextOpensImmediately` false), and progress moves only when the team accepts in `review()`.
-  - "Accept the customer's submission automatically" = `review_submission` absent. The run is accepted in the same transaction, the next phase opens, `pickTransition` moves the status as today, and `recalcInTx` moves the percentage, including any `stageActions.completion` percent.
+  - "The team reviews and accepts" (as built: "A team member accepts it") = `review_submission` present. This is the default when an admin picks "When the customer submits". The run goes to submitted, the next phase stays closed (`nextOpensImmediately` false), and progress moves only when the team accepts in `review()`.
+  - "Accept the customer's submission automatically" (as built: "Accepted automatically when submitted") = `review_submission` absent. The run is accepted in the same transaction, the next phase opens, `pickTransition` moves the status as today, and `recalcInTx` moves the percentage, including any `stageActions.completion` percent.
 - R12. Server enforcement:
   - A `payment` phase can never be completed by a customer step (today's check stays). A `manual` phase keeps F2 exactly, for compatibility.
   - A customer step on any phase other than the order's current open phase is refused (`STAGE_NOT_CURRENT`, existing or new code).
@@ -228,12 +230,19 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - the R3 submit-step rendering.
 
   Moves between statuses inside the same phase are not exits; `customerStepTx`'s own move at stages.ts:566 stays allowed. This also tightens existing `review_submission` phases on pinned versions: a customer can no longer leave them before the team accepts. That is a deliberate security fix.
+  - As built: a phase the customer submits (Submit and lock, or completes on customer submit, whatever its progression) offers Submit until it is submitted; Next is refused (`STAGE_PROGRESSION`). One shared predicate (`customerPhaseStep` in `server/modules/orders/stageModel.ts`) decides Submit, Next, `waitingOn`, the customer's offered status choices, the status-change guard and the order button. While the team reviews, `waitingOn` is `team`. Once the phase is accepted, `waitingOn` is `status_action` (the "Your decision is needed" card with buttons) when the customer has a non-cancel choice, else `team`.
 - R12b. Code changes named (review L1), all in format 3:
   - stages.ts:472 `STAGE_PROGRESSION`: a `completesOn: "customer"` phase takes kind `submit` whatever its progression, and refuses `next`.
   - stages.ts:554-562: the phase lock is written only when `progression === "submit_lock"`. A `next` + `customer` phase stays editable until accepted, and acceptance then closes it as accepted runs do today.
   - stages.ts:274 `nextOpensImmediately`: false when `review_submission` is present and the phase is `submit_lock` or `customer`.
   - stageModel.ts:76 `customerMayNext`: unchanged for `manual`.
-- R12c. Automatic acceptance must not stall (review L2). Workflow validation refuses a non-final `completesOn: "customer"` phase without `review_submission` unless a customer-allowed transition exists from the phase's last status to the next phase's statuses (`STAGE_AUTO_ACCEPT_NO_TRANSITION` "Automatic acceptance needs a status change the customer may make into the next phase."). On the final phase, the status waits for staff, as today ("otherwise the status waits for staff", stages.ts:565). Build note: the check runs from the phase's LAST status (the shared `stageAutoAcceptIssues` in shared/workflowStages.ts, used by both the published schema and the draft validation). At submit the server picks a customer transition from the CURRENT status; if the customer submits from an earlier status of a multi-status phase and no such transition exists there, the status waits for staff (limit). The server comments that named "Finish order" (stages.ts:108, 281) are reworded.
+- R12c. Automatic acceptance must not stall (review L2). Workflow validation refuses a non-final `completesOn: "customer"` phase without `review_submission` unless a customer-allowed transition exists from the phase's last status to the next phase's statuses (`STAGE_AUTO_ACCEPT_NO_TRANSITION` "Automatic acceptance needs a status change the customer may make into the next phase."). On the final phase, the status waits for staff, as today ("otherwise the status waits for staff", stages.ts:565). Build note: the check runs from the phase's LAST status (the shared `stageAutoAcceptIssues` in shared/workflowStages.ts, used by both the published schema and the draft validation). As built: after an automatic accept the order moves by itself only when the customer has exactly one non-cancel choice that leaves the phase and it leads into the next phase (moves between the phase's own statuses do not count). With one terminal choice, or two or more choices, the phase stays accepted and the customer picks. With none, the status waits for staff. The final phase never moves by itself and progress stays at most 99 % until the status is terminal. `STAGE_AUTO_ACCEPT_NO_TRANSITION` is unchanged; no new publish rule.
+  - After a team accept: one forward customer choice → a system move (status history actor `system`, reason `STAGE_REVIEW_ACCEPTED_CUSTOMER_STEP`; `order.stage.reviewed` names the staff member, `moved_by` `system`); two or more customer choices, or one terminal → the customer decides (`customer_decides` true); no customer choice → the first staff transition into the next phase (`STAGE_REVIEW_ACCEPTED`), else the status waits for staff. The server comments that named "Finish order" (stages.ts:108, 281) are reworded.
+- R12d. As built (assurance_builder, after the click-through pass):
+  - An accept always stands. If a gate or requirement refuses the automatic move after a submit or team accept, the status stays, the audit records `moved_by` `none` with `move_refused` (the code), and the customer is offered the forward choice (`waitingOn` `status_action`). Only `ORDER_ACCEPTANCE_REQUIRED`, `AGREEMENT_REQUIRED`, `ORDER_GATES_UNAVAILABLE` and `REQUIREMENTS_UNMET` are absorbed; any other error fails the whole submit or review, which can be retried.
+  - Request changes on a phase without a lock reopens it for the customer in one action; they see the note, change it and submit again. Request changes never unlocks a locked phase: an administrator reopens it (step-up and a reason). Until then the order is in the staff review queue marked "Administrator reopen needed", and the customer is told the team will reopen it. Phases set up with Submit and lock before this increment behave on Request changes exactly as before.
+  - Attention is "Waiting on customer" when the customer has to act after an accept or a request for changes.
+  - Editor (client): with "When the customer submits", the progression control reads "After the customer submits" with "Don't lock the phase" / "Lock the phase" and the hint "Either way the customer can't change the phase after submitting. Without a lock, your team's Request changes reopens it for the customer; with a lock, only an administrator can reopen it."
 - R13. Audit:
   - `order.stage.submitted` and `order.stage.advanced` gain `completes_on` (enum manual|payment|customer) and `acceptance` (enum automatic|team).
   - The team's acceptance stays on the existing `review()` event.
@@ -300,6 +309,14 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - For staff, `files.list` items gain `isCustomerVersion` (boolean) and `customerVersionLock` (the pointer row's `version`, or null when there is no pin), so the client can mark the customer's version and send `expectedVersion`.
   - "Show this version" and `customerVersion: "original"` need `files.visibility.change` AND `assertCanWriteOrder`.
   - Later, the staff overflow action "Show this version to the customer" on any `customer_visible` row of the logical file moves the pointer. It runs in one transaction with a row lock on the pointer row (`expectedVersion`).
+- R22a. As built after the click-through pass (file-version defects A and B, review H-F1, H-C2, L-F4, L-F5; wording in `server/modules/files/API.md`, "Upload / edit (staff)" and `setCustomerVersion`):
+  - A staff upload never takes away the version a customer currently sees. Only an explicit hide, remove, purge or "Show this version" changes it.
+  - `updated` requires the new row to be `customer_visible`; otherwise `FILE_CUSTOMER_VERSION_INCONSISTENT` ("To show the new version to the customer, upload it as customer visible.").
+  - With no choice, a `customer_visible` upload acts like `updated`; a `staff_only` upload keeps what customers see (the pointer is left alone, or the shown head is pinned in the same transaction). That needs `files.visibility.change` unless the replaced file is already staff only.
+  - A document edit keeps the visibility of the version it was edited from unless `updated` is chosen; a hide that lands while an edit is saved keeps the new version hidden.
+  - Task and slot files: "Keep original" is refused ("Task files always show customers the latest version."). A staff-only replacement is refused while the customer can see the current version ("Task files always show customers the latest version. Upload it as customer visible, or hide the current version first.").
+  - "Show this version" on a `staff_only` row needs `makeVisible: true`, sent only after the confirm "Show version N to the customer?" ("Make version N visible to the customer and show it to them? The customer will be able to see and download this version."). The row becomes `customer_visible` and is shown in one transaction (`file.visibility.changed`, then `file.customer_version.changed`). Without the flag: `FILE_CUSTOMER_VERSION_HIDDEN` ("Make this version visible to customers before showing it to them.").
+  - Client: "Upload new version" and Word "Save as new version" show the version choice only on a `customer_visible` file; on a `staff_only` file they offer no choice and send none.
 - R23. Audit:
   - A new event `file.customer_version.changed` (resource = logical file). SIEM forwards only `from_version` and `to_version` (numbers); the stored event also names the order and file by public id.
   - `file.visibility.changed` stays for hide/show.
@@ -366,6 +383,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 ### Item 11: messaging launcher
 
 - R32. No change in this increment until Q1 is answered (lead decision). Messages stays reachable from the main menu and the phone bar.
+- As built (after Q1 was answered): `DEFAULT_CUSTOMER_NAV_HIDDEN = ["messages"]` in `shared/customerNav.ts` is the default of `platform.presentation.customer_nav_hidden`, so **Messages** is hidden from the customer menu and the phone bar until an administrator shows it again (R33–R35). Upgrade: no saved value → Messages hidden; a saved empty list → everything stays shown; a saved list → kept as saved. Hiding is cosmetic: `/messages` still opens by link and the dashboard card **Messages & support** (`CustomerEngagementWidget`, **Open messages**) stays.
 
 ### Item 12: customer navigation visibility
 
@@ -415,12 +433,12 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 | S7a | Label warning (R4e) | "Customers never see “Finish order” or “Start phase” as a single forward step; choose a label such as “Approve” for choices." |
 | S8 | Phase completes | "When the team moves it on" / "When payment is confirmed" / "When the customer submits" |
 | S9 | Acceptance radio label | "Acceptance" |
-| S10 | Acceptance options | "Accept the customer's submission automatically" / "The team reviews and accepts" |
+| S10 | Acceptance options | "Accept the customer's submission automatically" / "The team reviews and accepts" (as built: "Accepted automatically when submitted" / "A team member accepts it") |
 | S11 | Acceptance hint | "The order's progress moves on when the submission is accepted." |
 | S12 | Manual hint | "If customer actions are on and the phase uses Next, the customer can also move it on." |
 | S13 | Restore button | "Restore this version" |
 | S14 | Restore dialog title | "Restore version N?" |
-| S15 | Restore dialog body | "This starts a new draft copied from version N. Nothing changes until you publish it. Orders already on a version stay on it." |
+| S15 | Restore dialog body | "This starts a new draft copied from version N. Nothing changes until you publish it. Orders already on a version stay on it." (as built, `3d314197`: "This creates a new draft copied from version N. Nothing changes until you publish. Publishing creates a new version used by new orders only; orders already started keep the version they started on.") |
 | S16 | Restore with draft | "This workflow already has a draft. Open it, or discard it first." + button "Open the draft" |
 | S17 | Version choice label | "Which version should the customer see?" |
 | S18 | Version choice options | "Show updated version to customer" / "Keep original for customer" (as built); overflow action "Show this version to the customer" |
@@ -436,6 +454,10 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 | S29 | Stamp flag hint | "A stamped copy is kept for acceptances on the customer's account and in the welcome wizard. Per-order acknowledgements do not get a copy." |
 | S26 | Menu setting | Title "Customer menu"; hint "Hiding an item only removes it from the menu. The page itself stays reachable." |
 | S27 | Locked item hint | "Always shown" |
+| S30 | As built: progression control when the phase completes on customer submit | Label "After the customer submits"; options "Don't lock the phase" / "Lock the phase" |
+| S31 | As built: Request changes | Staff dialog "Your note is shown to the customer. The phase reopens for them so they can make the changes and submit again." (unlocked) / "Your note is shown to the customer. This phase is locked: an administrator has to reopen it before the customer can change anything." (locked); staff callout "Waiting for an administrator to reopen this locked phase."; orders list badge "Administrator reopen needed"; customer "Our team asked for changes. Update this phase and submit it again." / "Our team will reopen this phase so you can make the changes. You don't need to do anything until then." |
+| S32 | As built: show a staff-only version | Title "Show version N to the customer?"; body "Make version N visible to the customer and show it to them? The customer will be able to see and download this version."; button "Show to customer" |
+| S33 | As built: completing choice | Customer "This completes your order."; staff console "This completes the order."; waiting text "When you're ready, choose one of the options below." |
 
 Error messages (server, `DomainError`): `STAGE_CUSTOMER_COMPLETION_UNREACHABLE` "A phase that completes when the customer submits needs something the customer can submit.", `WORKFLOW_VERSION_IS_CURRENT` "This version is already the current one.", `NAV_ITEM_LOCKED` "This menu item is always shown."
 
@@ -540,7 +562,7 @@ The workflow JSON needs no migration; it uses the enum value only.
 
 ## 7. Open questions
 
-- Q1 (owner, via lead) Item 11: what is the floating messaging launcher? Candidates: the phone bottom bar's Messages item, a PostHog/Clarity or other third-party widget, or a browser extension. We make no change until this is answered.
+- Q1 (owner, via lead) Item 11: what is the floating messaging launcher? Candidates: the phone bottom bar's Messages item, a PostHog/Clarity or other third-party widget, or a browser extension. We make no change until this is answered. ANSWERED (owner, via lead): it is the **Messages** item of the customer menu; it is now hidden by default (item 11 as built).
 - Q2 ANSWERED (lead): yes, a non-blocking warning (R4e).
 - Q3 ANSWERED (lead): no zip on the server. Bulk add takes .docx/.md/.pdf/.txt files picked together. Policy content never goes into the repository, and the old November drafts are not used.
 - Q5 ANSWERED (lead): step-up on EVERY policy publish.
