@@ -386,7 +386,9 @@ Sections 2–5 are unchanged. After the upgrade:
 - **Hidden files** already copied to SharePoint or OneDrive stay there (staff-only storage).
 - **Slot and task files** cannot keep the original version visible.
 - **Locked phase waiting for review.** A customer acknowledgement on the review status is shown to the customer
-  (**Read and accept**); a customer upload or document requirement there is not. Staff can waive such an item.
+  (**Read and accept**); a customer upload or document requirement there is not. To move such an order on, open it in
+  the console, **Phases** tab, select the current phase and choose **Accept submission**; the customer is then shown
+  the item. **Waive** exists only on orders whose workflow has no phases.
 - **Print or save as PDF** needs a current browser (Chrome or Edge 105+, Safari 15.4+, Firefox 121+).
 - **Add policies from files** takes at most 50 files at a time (a 51st is refused) and 3 MB of text in total.
 - **Messages hidden by default.** Hiding only takes **Messages** out of the customer menu and the phone bar; the page
