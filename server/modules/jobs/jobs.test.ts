@@ -779,7 +779,9 @@ describe("MySQL durable job leases", () => {
       await started.promise;
       await expect(worker.stop()).rejects.toMatchObject({ reasonCode: "WORKER_STOP_UNPROVED" });
       expect(signal?.aborted).toBe(true);
-      expect(await f.admin.detail(f.operator, jobId)).toMatchObject({ state: "unknown" });
+      // stop() may reject before the interrupt transaction commits; the product guarantees
+      // the unknown marking, not its ordering relative to the rejection.
+      await vi.waitFor(async () => expect(await f.admin.detail(f.operator, jobId)).toMatchObject({ state: "unknown" }), { timeout: 2000 });
     } finally {
       release.resolve();
       await returned.promise;
