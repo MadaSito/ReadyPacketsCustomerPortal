@@ -1,5 +1,5 @@
 import { asc, eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import type { UserRole } from "../../../shared/domain.js";
@@ -1363,10 +1363,11 @@ describe("automations module — Increment 07 D5 (Package F)", () => {
     // Simulate pre-Increment-07 rows with sort_order = 0 and verify startup backfill sets id * 10
     await t.db.update(automationTables.automations).set({ sortOrder: 0 });
     automationsMod.init?.();
-    await new Promise((r) => setTimeout(r, 50));
+    // init() starts the backfill without returning a promise, so the test waits for it
+    // instead of sleeping.
+    await vi.waitFor(async () => expect((await adminCaller.automations.list()).items.every((i) => i.sortOrder > 0)).toBe(true), { timeout: 2000 });
 
     const listedAfterBackfill = await adminCaller.automations.list();
-    expect(listedAfterBackfill.items.every((i) => i.sortOrder > 0)).toBe(true);
     expect(listedAfterBackfill.items.map((i) => i.publicId)).toEqual([
       ruleA.publicId,
       ruleB.publicId,
