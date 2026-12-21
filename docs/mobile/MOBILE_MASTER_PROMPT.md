@@ -200,7 +200,7 @@ Scope:
 - Step-up handling for sensitive actions.
 - Session behaviour: refresh, expiry, revocation, minimum-version refusal, sign-out wipe.
 
-Acceptance: every sign-in path and every refusal (wrong code, rate limit and back-off, expired challenge, revoked device, old app version) behaves as on the web and shows a clear message; no token or session identifier appears in any URL; a hand-off code cannot be redeemed twice, late, without the PKCE verifier or with another device key; an Android passkey from a signing hash that is not on the administrator's list is refused; tokens are absent from backups and logs; killing and relaunching the app at each step never leaves a half-signed-in state; screen readers can complete every flow.
+Acceptance: every sign-in path and every refusal (wrong code, rate limit and back-off, suspended or disabled account, expired challenge, revoked device, old app version) behaves as on the web and shows a clear message; no token or session identifier appears in any URL; a hand-off code cannot be redeemed twice, late, without the PKCE verifier or with another device key; an Android passkey from a signing hash that is not on the administrator's list is refused; tokens are absent from backups and logs; killing and relaunching the app at each step never leaves a half-signed-in state; screen readers can complete every flow.
 
 Gate G3 asks: approve sign-in and security; approve starting Phase 4.
 
