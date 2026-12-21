@@ -111,7 +111,7 @@ Some things only the owner can provide. Ask for them at the gate before they are
 
 ### 4.4 Stop conditions
 
-Stop and report at once, without waiting for a gate, if you find: a security weakness in the live portal; exposed credentials; a store rule that makes an approved design impossible; data loss or corruption; or a requirement that conflicts with section 3.
+Stop and report at once, without waiting for a gate, if you find: a security weakness in the live portal; exposed credentials; suspected exposure of a signing, push or store key; a store rule that makes an approved design impossible; data loss or corruption; or a requirement that conflicts with section 3.
 
 ## 5. Definition of done for every phase
 
@@ -122,7 +122,7 @@ A phase is ready for its gate only when all of these are true:
 3. New server behaviour has tests that fail without the change and pass with it, including refusal cases and object-level authorisation.
 4. Every acceptance case of the phase was run by hand on the final build and recorded.
 5. Accessibility checks for the phase's screens are recorded, including a screen-reader pass on each platform.
-6. A security review of the phase's changes is recorded with findings and their status.
+6. A security review of the phase's changes is recorded with findings and their status. No High or Medium finding is open at a gate unless the owner has accepted that finding, by name, in writing.
 7. Context, status, decision records, session logs, upgrade notes and user-facing guides are updated.
 8. Known limits and everything not tested are listed.
 
@@ -157,14 +157,14 @@ Objective: give native clients a safe door into the portal. Server only.
 Scope (architecture items MS-01, MS-02, MS-03, part of MS-12):
 
 - Mobile API framework: adapters over existing services, generated OpenAPI description, one error body with stable codes and correlation ID, idempotency keys, cursor pagination, entity tags, app-version gate, administrator setting to enable the surface (off by default).
-- Device registry; device-bound opaque access tokens; rotating single-use refresh tokens with reuse detection; idle and absolute limits; customer and administrator revocation.
+- Device registry; device-bound opaque access tokens; rotating single-use refresh tokens with reuse detection; a device proof required on every token-issuing call including refresh, with a replay cache; a policy for devices without hardware-backed keys; idle and absolute limits for device sessions, separate from the web's; the list of events that revoke device sessions; step-up held on the server-side device session; customer and administrator revocation.
 - Native sign-in, MFA challenge, registration, e-mail verification and password reset endpoints over the existing sign-in state machine, with the same rate limits, back-off and audit events.
 - Audit events and SIEM fields for the above; administrator screen listing an account's devices.
 - Migrations, upgrade notes, rollback notes.
 
 Deliverables: server increment merged; published OpenAPI description; a command-line or scripted client that performs sign-in with MFA, refresh, a read call and sign-out against the test instance; security review.
 
-Acceptance: parity tests show the mobile sign-in obeys every rule of the web sign-in; a replayed refresh token revokes the session and raises an audit event; a token without a valid device proof is refused; another customer's object answers as not found; the surface is unreachable when the setting is off; the portal's existing checks and upgrade tests pass.
+Acceptance: parity tests show the mobile sign-in obeys every rule of the web sign-in; a replayed refresh token revokes the session and raises an audit event; a token or a refresh without a valid device proof is refused; a replayed proof is refused; a step-up ends after the web's window and is not extended by refresh; an idempotency key reused with a different body is refused; another customer's object answers as not found; the surface is unreachable when the setting is off; the portal's existing checks and upgrade tests pass.
 
 Gate G1 asks: approve the contract and the session design as built; approve starting Phase 2.
 
@@ -195,12 +195,12 @@ Scope:
 
 - Sign-in with e-mail and password; MFA by authenticator code, e-mail code and recovery code; passkeys through the native sheets if the portal supports them (MS-04, association files).
 - Registration, e-mail verification and password reset.
-- External single sign-on through the system browser sheet when the administrator has enabled it.
+- External single sign-on (OpenID Connect and SAML) through the system browser sheet when the administrator has enabled it, using the single-use hand-off code of architecture section 9.7.
 - Security screens: MFA methods, passkeys, recovery codes, devices with sign-out, app lock, sign-out everywhere.
 - Step-up handling for sensitive actions.
 - Session behaviour: refresh, expiry, revocation, minimum-version refusal, sign-out wipe.
 
-Acceptance: every sign-in path and every refusal (wrong code, rate-limited sign-in, suspended account, expired challenge, revoked device, old app version) behaves as on the web and shows a clear message; tokens are absent from backups and logs; killing and relaunching the app at each step never leaves a half-signed-in state; screen readers can complete every flow.
+Acceptance: every sign-in path and every refusal (wrong code, rate limit and back-off, expired challenge, revoked device, old app version) behaves as on the web and shows a clear message; no token or session identifier appears in any URL; a hand-off code cannot be redeemed twice, late, without the PKCE verifier or with another device key; an Android passkey from a signing hash that is not on the administrator's list is refused; tokens are absent from backups and logs; killing and relaunching the app at each step never leaves a half-signed-in state; screen readers can complete every flow.
 
 Gate G3 asks: approve sign-in and security; approve starting Phase 4.
 
@@ -260,7 +260,7 @@ Objective: prove the applications are ready for real customers.
 
 Scope: account deletion in the app (MS-11) if not already delivered; optional attestation (MS-13); analytics with consent and masking (MS-14); performance and battery passes; full accessibility pass on real devices with VoiceOver and TalkBack; the MASVS evidence table; an independent security test of the apps and the mobile API; privacy declarations drafted from actual data flows; resilience tests (no network, slow network, server errors, maintenance mode, clock changes, low storage); the device matrix; closed beta with invited testers on the production-like instance.
 
-Acceptance: every MASVS row and every accessibility row has evidence or is listed as a gap with an owner decision; no open high or medium security finding; beta feedback triaged; crash-free and start-up figures reported with how they were measured.
+Acceptance: every MASVS row and every accessibility row has evidence or is listed as a gap with an owner decision; no open High or Medium security finding unless the owner has accepted it by name in writing; beta feedback triaged; crash-free and start-up figures reported with how they were measured.
 
 Gate G9 asks: accept the residual risks listed; approve preparing the store submission.
 

@@ -86,7 +86,7 @@ Tags: [R] read in the repository documents on `main`; [C] to confirm against the
 | Files | Authorised downloads through short-lived tickets | [R] |
 | Uploads | Multipart `POST /api/files/upload/:orderId`; by default 25 MiB per file, 52 MiB per request and 8 files, which an administrator can raise to at most 100 MiB, 256 MiB and 12; no chunked or resumable upload | Confirmed (`server/modules/files/settings.ts`, `server/modules/files/http.ts`) |
 | Audio | Recordings are kept and also converted by the server to WebM/Opus | [R] |
-| Account deletion by the customer | Not built | [R] |
+| Account deletion by the customer | No self-service request. An administrator-side path exists that moves a suspended customer account to trash and purges it (`trash.purge` capability with step-up), including erasing the accepted policy copies on purge | Confirmed (`server/modules/trash/router.ts`, `server/modules/identity/trash.ts`, `server/modules/compliance/trashParticipant.ts`, `server/modules/community/index.ts`) |
 | Payments | Provider-hosted Stripe and Square checkout, off until configured | [R] |
 | Analytics | PostHog and Microsoft Clarity for the web, off by default | [R] |
 | Order screen fields | The server tells the client what the customer may do: `orders.stages.workspace` returns `customerAcknowledgementsPending` for the order and, per phase, `waitingOn` (`payment`, `team`, `status_action` or null), `canSubmit`, `canNext` and `locked`; `orders.requirements.forOrder` returns `readOnly` and `readOnlyReason`; the customer's choices are the `transitions` list of `orders.get` | Confirmed (`server/modules/orders/stages.ts`, `server/modules/orders/requirements.ts`, `server/modules/orders/orderService.ts`) |
@@ -205,9 +205,9 @@ Rules:
 | Topic | Rule |
 |---|---|
 | Versioning | Breaking changes mean a new major path; additive changes within `v1`; the description is the contract and is checked in CI for breaking changes |
-| App version gate | Every request carries platform, app version and build. Below the minimum supported version the server answers 426 with an update message; sign-out still works |
+| App version gate | Every request carries platform, app version and build. Below the minimum supported version the server answers 426 with an update message; sign-out still works. These values are supplied by the client and can be forged: they are for compatibility and diagnostics, never a security control |
 | Errors | One problem body for every error: stable machine code (the portal's existing codes, for example `REQUIREMENTS_UNMET`), human message, correlation ID, field errors, retry hint |
-| Idempotency | Every state-changing request carries an idempotency key; a repeat within the window returns the first result |
+| Idempotency | Every state-changing request carries an idempotency key, scoped to the account, the device and the operation. The server stores a hash of the request body with the key. A repeat with the same body inside the window returns the first result; a repeat with a different body is refused. The window is set in Phase 0 (proposed: 24 hours) |
 | Pagination | Cursor based; the server sets the page size limit |
 | Caching | Entity tags on read endpoints so unchanged data costs little |
 | Time | UTC instants on the wire; the server also returns the business time zone for display of stamped dates |
@@ -257,9 +257,12 @@ sequenceDiagram
 
 ### 9.2 Device key and proof of possession
 
-- On first launch the app creates a P-256 signing key that cannot leave the device's secure hardware.
-- The public key is registered with the device record at sign-in.
-- Each request carries a short-lived proof signed by that key over the method, path, a timestamp and a server-supplied nonce, in the manner of DPoP (RFC 9449). A stolen token is useless without the device.
+- On first launch the app creates a P-256 signing key in the device's secure hardware (Secure Enclave, StrongBox or the trusted execution environment), marked so that it cannot be exported.
+- The public key is registered with the device record at sign-in. The server stores its thumbprint, and every token issued to that device is bound to that thumbprint.
+- Each request carries a short-lived proof signed by that key over the method, path, a timestamp, a unique proof identifier and a server-supplied nonce, in the manner of DPoP (RFC 9449). This applies to ordinary API calls and to every call that issues or renews a token: completing sign-in, redeeming a single sign-on hand-off code (9.7), refresh and step-up.
+- A proof is accepted once. The server keeps a replay cache of proof identifiers for the acceptance window, allows only a small clock difference (proposed: 60 seconds, set in Phase 0) and rotates the nonce. A request with a stale nonce is answered with a new nonce and retried once by the app.
+- Devices without hardware-backed keys (some older Android devices, emulators): an administrator setting chooses between refusing them and allowing them with the device recorded as software-keyed. Proposed default: allow and record. Android key attestation can serve as evidence of where the key lives. The device record shows the key type to the customer and the administrator.
+- What this gives: a token copied off the device, out of a backup or off the network cannot be used anywhere else, and that includes the refresh token. What it does not give: protection against malicious software running on a compromised device, which can ask the hardware to sign for it. That case is answered by short lifetimes, step-up, revocation and the optional attestation in 9.8.
 
 ### 9.3 Tokens
 
@@ -270,6 +273,12 @@ sequenceDiagram
 
 Opaque tokens are chosen over self-contained signed tokens so that revocation, role changes and administrator sign-out take effect on the next request.
 
+Refresh needs the device proof of 9.2. A refresh token presented without a valid proof from the key it is bound to is refused and recorded as a security audit event.
+
+Lifetimes. The web defaults are a 30-minute idle timeout and a 12-hour absolute lifetime. Device sessions get their own administrator settings for idle and absolute limits instead of sharing the web values, so that neither has to be loosened for the sake of the other. The proposed defaults are decided in Phase 0. As on the web, a stricter setting shortens sessions that are already live.
+
+Revocation. These events end every device session of an account and remove its push registrations: password change or reset, a change or reset of MFA methods, reissue of recovery codes, the account being disabled, moved to trash or purged, a role change, an administrator's "revoke all" and the customer's "sign out everywhere". Where the web keeps the current browser session after one of these events, the current device may be kept in the same way; mobile is never more lenient than the web. The list is matched against the web's behaviour in Phase 0.
+
 ### 9.4 Devices
 
 - A customer sees their signed-in devices under Security (name, platform, app version, last used, approximate location only if the portal already records it) and can sign any of them out.
@@ -278,16 +287,28 @@ Opaque tokens are chosen over self-contained signed tokens so that revocation, r
 
 ### 9.5 Step-up and local unlock
 
-- Sensitive actions (changing MFA, adding a passkey, account deletion, anything the portal already steps up) return `STEP_UP_REQUIRED`. The app runs a fresh MFA challenge and retries with the same idempotency key.
+- Sensitive actions (changing MFA, adding a passkey, account deletion, anything the portal already steps up) return `STEP_UP_REQUIRED`. The app runs a fresh MFA challenge and retries with the same idempotency key and a proof from the same device key.
+- The step-up is recorded on the server against the device session, never in a token and never on the device. It lasts the same 10 minutes as on the web. Refreshing tokens neither extends it nor carries it into a new session.
 - App lock: optional biometric or device-passcode unlock after a period in the background. It protects the device session. It is not an MFA factor and never replaces a server challenge.
 
 ### 9.6 Passkeys
 
 Native passkey sheets are used with the portal's domain as the relying party, which requires the association files in section 12. Their role follows the portal's existing behaviour: today a passkey is a second factor (MFA challenge and step-up), not a first factor.
 
+Origin check. Today the server accepts a passkey response from one origin only, the portal's canonical web address, and the relying-party ID is that address's host name. iOS presents the same HTTPS origin through associated domains. Android's Credential Manager presents an origin of the form `android:apk-key-hash:<hash of the app's signing certificate>`, so an Android passkey would be refused by the server as it stands. MS-04 therefore adds an administrator-configured list of exact app origins, taken from the same signing fingerprints as `assetlinks.json`. The relying-party ID, the web origin and the requirement for user verification do not change. The origin check is never widened to a pattern and never skipped. A response from a signing hash that is not on the list must be refused, and a test proves it.
+
 ### 9.7 External sign-in
 
-When an administrator has enabled Entra ID, the app opens the portal's SSO start address in the system browser sheet (ASWebAuthenticationSession, Custom Tabs) using authorisation code with PKCE and an HTTPS redirect that only the app can claim (RFC 8252). Embedded web views are never used for sign-in. The portal's MFA mode for SSO applies unchanged.
+When an administrator has enabled external sign-in (Entra ID through OpenID Connect or SAML), the app opens the portal's single sign-on start address in the system browser sheet (ASWebAuthenticationSession, Custom Tabs). Embedded web views are never used for sign-in. The portal's MFA mode for single sign-on applies unchanged.
+
+The identity provider's answer goes to the portal, not to the app. Towards the app, the portal plays the part of the authorisation server (RFC 8252, with PKCE):
+
+1. The app creates a PKCE verifier and a state value and starts the flow with the PKCE challenge, the state and its device public key.
+2. The portal completes OpenID Connect or SAML, and its own MFA rule for single sign-on, inside the browser sheet.
+3. The portal redirects to an HTTPS link that only the app can claim, carrying a single-use hand-off code that lives about 60 seconds, and the state. Nothing else is in the link.
+4. The app checks the state and redeems the code at the mobile API with the PKCE verifier and a proof signed by the device key registered in step 1. Only then are tokens issued, in the response body.
+
+Rules: no token and no session identifier is ever placed in a URL. The code is bound to the PKCE challenge and to the device key, works once and expires quickly; a second or late redemption fails and is recorded as a security audit event. The flow started for the app does not leave a web session in the browser, and a browser cookie never becomes the app session.
 
 ### 9.8 App attestation
 
@@ -296,6 +317,8 @@ App Attest on iOS and Play Integrity on Android can be requested at device regis
 ### 9.9 Account deletion
 
 Apple requires that an app which supports account creation lets people start deleting their account inside the app ([App Review guideline 5.1.1(v)](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion/)). The portal has no customer self-service deletion today, so this is server work: a stepped-up deletion request, a clear statement of what is kept for legal reasons, the existing retention and audit rules, and an administrator queue if deletion is not immediate. Google Play's corresponding rule is confirmed in Phase 0.
+
+The portal already has an administrator-side path that moves an account to trash and purges it (section 4). MS-11 builds the customer's request on that path instead of writing a second deletion routine. A deletion request revokes the account's device sessions and push registrations at once.
 
 ## 10. Feature design
 
@@ -334,12 +357,13 @@ Apple requires that an app which supports account creation lets people start del
 | Sender | The portal's background worker, directly to APNs (token-based key) and FCM (HTTP v1). No relay service |
 | Trigger | The same events that create in-app notifications; a push is a pointer to an in-app notification, not a separate message |
 | Payload | Content-free by default: a category and an opaque notification ID. The text on the lock screen is generic, for example "There is an update on one of your orders". The app fetches the detail after it is unlocked and authenticated |
-| Detail level | Administrator setting: generic (default) or include the order number. Never names, policy titles, message text or amounts |
-| Registration | After sign-in, and only after the customer agrees at a moment that explains why. Tied to the device record; removed at sign-out or revocation |
+| Detail level | Administrator setting: generic (default) or include the order number. Never names, policy titles, message text or amounts. If the order number is included it can be read on a locked screen, and the setting says so |
+| Registration | After sign-in, and only after the customer agrees at a moment that explains why. Tied to the device record; removed at sign-out or revocation. A push is sent only to a device whose session is still valid |
 | Preferences | Per category in the app; the server enforces them |
 | Delivery rules | At most once per notification per device, with a collapse key. A provider answer that the token is gone removes the registration. A failed push never blocks or repeats the business action |
 | Job handling | Uses the portal's job system; the job is classified so that an interrupted run cannot leave an order blocked for upgrade |
-| Credentials | Apple and Google sending keys are stored with the portal's other secrets, entered by the administrator, never in a repository |
+| Credentials | Apple and Google sending keys are entered by the administrator in write-only fields, encrypted at rest like the portal's other secrets, never shown again and never in a repository |
+| Device push tokens | Treated as personal data: encrypted at rest, never returned to any screen or response, deleted at sign-out, revocation and account deletion |
 | Audit | Send attempts, outcomes and token removals are audit events without payload text |
 
 Google's push service is a dependency the Android platform makes hard to avoid. It is used only as a wake-up channel; no personal data crosses it.
@@ -349,6 +373,7 @@ Google's push service is a dependency the Android platform makes hard to avoid. 
 - Universal links (iOS) and app links (Android) for the portal's own addresses: an order, messages on an order, an invoice, e-mail verification, password reset, an invitation to share an order, and the payment return.
 - The portal serves `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json` only when an administrator has entered the app identifiers and signing fingerprints. Until then nothing changes for the web.
 - Every link is treated as untrusted input: the app parses it against a fixed list of routes, requires a session, and asks the server for the object. A link never carries authority by itself; single-use tokens in e-mail links are redeemed by the server exactly as on the web.
+- Verification, reset and activation tokens that arrive in a link are passed to the server once and nowhere else. The app never logs or stores them. If the app cannot handle a link (an old version, an unknown route), it opens the web address without redeeming the token.
 - Custom URL schemes are not used for anything sensitive, because another app can claim them.
 - The web portal shows an "open in the app" banner to signed-in customers on phones once an app exists.
 
@@ -359,12 +384,12 @@ Google's push service is a dependency the Android platform makes hard to avoid. 
 | Threat | Answer |
 |---|---|
 | Lost or stolen unlocked phone | App lock, short access tokens, step-up for sensitive actions, remote device sign-out |
-| Token copied from a device or backup | Tokens bound to a hardware key, excluded from backups, single-use refresh with reuse detection |
+| Token copied from a device or backup | Access and refresh tokens bound to a hardware key and useless without a fresh proof from it, excluded from backups, single-use refresh with reuse detection |
 | Network interception | TLS only, platform transport security with no exceptions, optional key pinning |
-| Malicious app catching a link or redirect | HTTPS app links only, PKCE for SSO, no custom schemes for sensitive flows |
+| Malicious app catching a link or redirect | HTTPS app links only; the single sign-on hand-off code is bound to PKCE and the device key (9.7); no token in any URL; no custom schemes for sensitive flows |
 | Phishing with a look-alike server | Server address fixed in release builds |
 | Tampered or repackaged app | Store signing, optional attestation, server-side authorisation of everything |
-| Rooted or jailbroken device | Treated as a risk signal reported to the server; policy set by the administrator; never the only control |
+| Rooted or jailbroken device | The app's own report is supplied by the client and can be forged, so it is diagnostic only. Only a verdict the server has verified (App Attest, Play Integrity) counts as a risk signal; the policy is set by the administrator; it is never the only control |
 | Data left on the device | Encrypted cache, wipe on sign-out and revocation, no private data in logs, screenshots hidden in the app switcher and blocked on sensitive screens where the platform allows |
 | Replay of a request | Idempotency keys, signed proofs with nonce and timestamp |
 | Push used to leak or spoof | Content-free payloads; a push only causes an authenticated fetch |
@@ -401,7 +426,7 @@ Offline behaviour: the customer can read what was last loaded, clearly marked wi
 ## 15. Logging, correlation and audit
 
 - Every user action starts a correlation ID that travels in a request header and appears in the app log, the server log and the audit record, so one identifier follows an action from tap to database.
-- App logs are structured, levelled and free of personal data, tokens and document content. They stay on the device. With the customer's agreement a diagnostic bundle can be sent to the portal for support; it is stored and access-controlled like other support data.
+- App logs are structured, levelled and free of personal data, tokens and document content. They stay on the device. With the customer's agreement a diagnostic bundle can be sent to the portal for support. It is scrubbed on the device and again on the server, is subject to the portal's upload size limits and file scanning, and is stored and access-controlled like other support data.
 - New server audit events are added for device registration and removal, token refresh, refresh-token reuse, attestation results, push registration and sending, app-version refusals and account deletion requests. They carry platform, app version and device ID, and flow to the audit log centre and the SIEM forwarder like every other event.
 - Crash and performance data come first from the platforms' own reporting. Any additional crash service must be self-hostable or approved by the owner.
 
@@ -498,16 +523,16 @@ Staged roll-out on both stores. The server's minimum-version gate retires unsafe
 | ID | Item | Size |
 |---|---|---|
 | MS-01 | Mobile API framework: adapters, OpenAPI generation, error body, idempotency, version gate, setting to enable | Large |
-| MS-02 | Device registry, device-bound tokens, rotation, reuse detection, customer and administrator revocation | Large |
-| MS-03 | Native sign-in, MFA, registration, verification and reset endpoints over the existing state machine | Medium |
-| MS-04 | Passkey support for apps and the association files, configurable by the administrator | Medium |
+| MS-02 | Device registry; device-bound tokens with a proof on every token-issuing call; replay cache; rotation and reuse detection; policy for devices without hardware-backed keys; separate idle and absolute limits for device sessions; revocation triggers; step-up held on the device session; customer and administrator revocation | Large |
+| MS-03 | Native sign-in, MFA, registration, verification and reset endpoints over the existing state machine; single-use hand-off code for external sign-in (OpenID Connect and SAML) | Medium |
+| MS-04 | Passkey support for apps with an exact list of app origins, and the association files, both configurable by the administrator | Medium |
 | MS-05 | Read endpoints: configuration, navigation, orders, workspace, policies, invoices, notifications | Medium |
 | MS-06 | Action endpoints: start, submit, choose, cancel, accept, sign | Medium |
 | MS-07 | Resumable uploads and recordings | Medium to large |
 | MS-08 | Messages endpoints | Small |
 | MS-09 | Payment start and status for hosted checkout with app-link return | Small |
 | MS-10 | Push: device tokens, preferences, APNs and FCM senders, job classification, administrator settings | Large |
-| MS-11 | Customer account deletion | Medium |
+| MS-11 | Customer account deletion, built on the existing administrator trash and purge path | Medium |
 | MS-12 | Audit events, SIEM field additions, administrator screens for devices and mobile settings | Medium |
 | MS-13 | Optional attestation checks | Medium |
 | MS-14 | Mobile analytics configuration and kill switch | Small |
@@ -546,7 +571,7 @@ Checked against the code on `main` at `a18a052d` by reading the source (no tests
 |---|---|---|
 | F1 `/api/v1` | Read: customers, orders, order file metadata, invoices, tickets, published knowledge articles and webhook subscriptions (list and get). Write: create an order, move an order to another status, open a ticket. Service keys only (`Authorization: Bearer rpk_…`, scoped, off by default); the caller is always the key, never a signed-in customer. Confirmed (section 4) | `server/modules/publicApi/routes.ts`, `engine.ts`, `ports.ts`, `API.md` |
 | F2 Session | Cookies `__Host-rp_session` (HttpOnly) and `__Host-rp_csrf` (readable by the page), both Secure, `Path=/`, SameSite=Strict, expiring at the absolute lifetime (plain-HTTP development uses `rp_session_dev` and `rp_csrf_dev`); the CSRF token is session-bound and sent back in the `x-rp-csrf` header. Idle timeout default 30 minutes (5–240), absolute lifetime default 12 hours (1–72), with optional per-role overrides in the session restrictions; a live session ends at the earliest of its stored expiry, last activity plus idle timeout and sign-in plus the current absolute limit, so a stricter policy shortens live sessions. Step-up window 10 minutes. A customer lists their own sessions and can end one or all others (`identity.sessions.list`, `revoke`, `revokeOthers`). Confirmed (section 4 row is accurate) | `server/config/env.ts`, `server/http/sessionTransport.ts`, `shared/sessionTransportHeaders.ts`, `server/modules/identity/settings.ts`, `server/modules/identity/sessionPolicy.ts`, `server/modules/identity/sessionCentre.ts`, `server/trpc/trpc.ts`, `server/modules/identity/router.ts` |
-| F3 MFA | Per-account method `authenticator`, `email` or `both`; factors: authenticator app (TOTP), 6-digit e-mail code (10 minutes), passkey (WebAuthn) and recovery codes. Administrators and external accounts always use `authenticator`. A passkey is a second factor (challenge, step-up, recovery-code reissue), never a first factor; local sign-in takes e-mail and password, and Entra single sign-on is available when configured. WebAuthn RP ID is the host name of the portal's canonical origin. Corrected section 9.6; section 4 row confirmed | `shared/mfaMethod.ts`, `server/modules/assurance/API.md`, `server/modules/assurance/passkeys.ts`, `server/modules/assurance/router.ts`, `server/modules/identity/router.ts`, `server/modules/identity/API.md` |
+| F3 MFA | Per-account method `authenticator`, `email` or `both`; factors: authenticator app (TOTP), 6-digit e-mail code (10 minutes), passkey (WebAuthn) and recovery codes. Administrators and external accounts always use `authenticator`. A passkey is a second factor (challenge, step-up, recovery-code reissue), never a first factor; local sign-in takes e-mail and password, and Entra single sign-on is available when configured. WebAuthn RP ID is the host name of the portal's canonical origin. The server accepts one WebAuthn origin today, the canonical web origin (`server/modules/assurance/passkeys.ts`). Corrected section 9.6; section 4 row confirmed | `shared/mfaMethod.ts`, `server/modules/assurance/API.md`, `server/modules/assurance/passkeys.ts`, `server/modules/assurance/router.ts`, `server/modules/identity/router.ts`, `server/modules/identity/API.md` |
 | F4 Files | Upload: multipart `POST /api/files/upload/:orderId`; defaults 25 MiB per file, 52 MiB per request, 8 files (hard limits 100 MiB, 256 MiB, 12); no chunked or resumable upload. Download tickets are single-use and live 60 seconds; audio playback uses a 1-minute ticket and a 10-minute grant cookie. Audio formats accepted: WAV, WebM, MP4, M4A, Ogg, MP3, AAC, CAF; the server converts to WebM/Opus with FFmpeg (on by default, 30 minutes, 128 kbps, original kept). Corrected section 10.1; section 4 row confirmed | `server/modules/files/settings.ts`, `http.ts`, `index.ts`, `classification.ts`, `audio.ts`, `API.md` |
 | F5 Notifications | In-app notifications per user with kind, category, title, body, link and read time; categories security, order, message, ticket, file, invoice, compliance, system. Procedures list, unread count, mark read, mark all read. Preferences per category: in-app on by default (and always on for security); e-mail on by default for message and ticket, off for the other six. Confirmed | `server/modules/engagement/schema.ts`, `types.ts`, `router.ts`, `notificationsService.ts` |
 | F6 Errors and correlation | No single catalogue file: domain codes are in `server/core/errors.ts`, reason codes (for example `REQUIREMENTS_UNMET`) are listed per module in its `API.md`. Every error body carries `requestId` (tRPC `data.safe`, HTTP problem body `request_id`); every response has an `X-Request-Id` header, HTTP errors also `X-Correlation-Id`. Inbound correlation today comes from a trusted proxy's `traceparent`; `/api/v1` also accepts `x-correlation-id`. Section 8.2 is a design rule and was left as written | `server/core/errors.ts`, `server/trpc/trpc.ts`, `server/http/errors.ts`, `server/http/app.ts`, `server/modules/publicApi/engine.ts` |
@@ -554,3 +579,6 @@ Checked against the code on `main` at `a18a052d` by reading the source (no tests
 | F8 Customer menu | Setting `platform.presentation.customer_nav_hidden`, default hides `messages`. Keys: `dashboard`, `orders`, `new_order`, `cart`, `messages`, `support`, `help`, `community`, `account_settings`, `billing`, `security`, `referrals`, `privacy`; `orders`, `account_settings` and `security` cannot be hidden. Confirmed | `shared/customerNav.ts`, `server/modules/platform/settings.ts` |
 | F9 Sign-in limits | Per-address `user_login` budget 15 requests per 5 minutes by default (adjustable 6–30 requests, window up to 10 minutes), per-account key on the e-mail blind index, back-off doubling up to 15 minutes and reset after 30 minutes; high-risk flows (register, reset, verify) 30 per 5 minutes. No password lockout as such; TOTP and e-mail codes have their own doubling delays. Corrected "lockout" in sections 8.2 and 9.1 to rate limits and back-off | `server/security/rateLimiter.ts`, `server/modules/identity/auth.ts`, `docs/adr/0009-rate-limiting.md`, `server/modules/assurance/API.md` |
 | F10 Registration and recovery | All by procedure: `register`, `signIn`, `verifyEmail`, `requestPasswordReset`, `resetPassword`, `activateAccount`. The single-use tokens arrive in e-mail links to the web paths `/verify-email`, `/reset-password` and `/activate` (lifetimes 24 hours, 30 minutes, 72 hours; an administrator's set-password link also uses `/reset-password`, 24 hours), so native screens need the app links of section 12 or a hand-off to the web. Confirmed; section 9.1 already says this | `server/modules/identity/router.ts`, `server/modules/identity/tokens.ts`, `server/modules/identity/settings.ts` |
+| F11 Account deletion | No customer self-service deletion. The Trash centre (`trash.manage` to move and restore; `trash.purge` with step-up to purge) moves a customer account to trash only when it is suspended; restore leaves it suspended; once a purge has started nothing restores it. The purge tombstones the account (frees the e-mail address, replaces customer IDs with erasure tokens, erases names, password, tokens, sessions and SSO links), the assurance module erases MFA factors, community posts are kept under "Former member", and accepted policy copies lose their encrypted text while the acceptance evidence is kept. Section 4 row confirmed, with "suspended customer account" and the capability added | `server/modules/trash/router.ts`, `server/modules/identity/trash.ts`, `server/modules/compliance/trashParticipant.ts`, `server/modules/compliance/acceptedCopy.ts`, `server/modules/community/index.ts` |
+
+Security review. The proposal was read by the security reviewer on pull request 68 (source reading, no tests run). Its findings were design gaps, not errors of fact, and are written into sections 8.2, 9.2, 9.3, 9.5, 9.6, 9.7, 9.9, 11, 12, 13.1, 15 and 21, and into the master prompt's definition of done, stop conditions and Phases 1 and 3. Fact-check items F5, F8, F9 and F10 were confirmed by the engineer who wrote this record and were not re-checked by the reviewer.
