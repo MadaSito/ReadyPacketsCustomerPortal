@@ -138,7 +138,8 @@ move the order on. The same dead end exists on `main` at `a853de0f` (a probe tes
 not introduced by this increment. Fixed here for customer acknowledgements: the phase workspace now reports how many
 acknowledgements the customer can accept (`customerAcknowledgementsPending`), and the customer sees **Read and accept**
 on a submitted or locked phase (`4302201d` server, `435aadbd` client). A customer upload or document requirement on such a status is still not shown
-to the customer (known limit; staff can waive the item).
+to the customer (known limit; on phased orders staff use **Accept submission** on the current phase, after which the
+customer is shown the item; **Waive** exists only on orders without phases).
 
 ### On the final head
 
