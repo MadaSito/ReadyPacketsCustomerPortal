@@ -66,7 +66,7 @@ const OWNED = defineSetting({
 const API_KEY = defineSecret({ key: "general.test_transfer_key", owner: "platform", group: "general", label: "Key", description: "Synthetic.", exportable: true });
 
 const PASS = "correct horse battery staple";
-const SECRET_VALUE = "sk-synthetic-zeus-greene-123";
+const SECRET_VALUE = "synthetic-transfer-secret-zeus";
 const SMTP_PASSWORD = "synthetic-smtp-password-ab12";
 const SMTP_FLAG = flagKey(INTEGRATIONS_SMTP_FLAG.flag);
 const STRIPE_FLAG = flagKey(INTEGRATIONS_STRIPE_FLAG.flag);
