@@ -210,9 +210,16 @@ describe("jobs.admin.reconcileMany", () => {
     const f = fixture();
     const a = await unknownJob(f, HOUSEKEEPING);
     const b = await unknownJob(f, HOUSEKEEPING);
+    const locked = await unknownJob(f, HOUSEKEEPING);
+    const oddCode = await unknownJob(f, HOUSEKEEPING);
+    const driverError = (code: string) => Object.assign(new Error("synthetic secret SELECT 4111"), { code, sql: "select payload" });
     const original = f.audit.record.bind(f.audit);
     const spy = vi.spyOn(f.audit, "record").mockImplementation(async (event, tx) => {
       if (event.eventName === "job.unknown.acknowledged" && event.jobId === a) throw new Error("synthetic secret detail 4111");
+      if (event.eventName === "job.unknown.acknowledged" && event.jobId === locked) {
+        throw new Error("synthetic wrapper 4111", { cause: driverError("ER_LOCK_WAIT_TIMEOUT") });
+      }
+      if (event.eventName === "job.unknown.acknowledged" && event.jobId === oddCode) throw driverError("ER_lock wait; DROP 4111");
       return original(event, tx);
     });
     const warn = vi.fn();
@@ -222,17 +229,21 @@ describe("jobs.admin.reconcileMany", () => {
     let result!: Awaited<ReturnType<typeof admin.reconcileMany>>;
     try {
       result = await runWithRequestContext(request, () =>
-        admin.reconcileMany(f.operator, { publicIds: [a, b], externalSystemsChecked: false, ...word }));
+        admin.reconcileMany(f.operator, { publicIds: [a, b, locked, oddCode], externalSystemsChecked: false, ...word }));
     } finally { spy.mockRestore(); }
-    expect(result.counts).toMatchObject({ failed: 1, reconciled: 1 });
-    expect(warn).toHaveBeenCalledTimes(1);
-    const [message, context] = warn.mock.calls[0]!;
-    expect(message).toBe("job reconciliation item failed");
-    expect(context).toEqual({
-      component: "jobs.admin", job_id: a, batch_id: result.batchId, error_class: "Error",
+    expect(result.counts).toMatchObject({ failed: 3, reconciled: 1 });
+    expect(warn).toHaveBeenCalledTimes(3);
+    const base = {
+      component: "jobs.admin", batch_id: result.batchId, error_class: "Error",
       request_id: "req_batch_test", trace_id: "0af7651916cd43dd8448eb211c80319c",
-    });
-    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/synthetic|secret|4111|payload/);
+    };
+    expect(warn.mock.calls.map(([message]) => message)).toEqual(Array(3).fill("job reconciliation item failed"));
+    expect(warn.mock.calls.map(([, context]) => context)).toEqual([
+      { ...base, job_id: a },
+      { ...base, job_id: locked, db_error_code: "ER_LOCK_WAIT_TIMEOUT" },
+      { ...base, job_id: oddCode },
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/synthetic|secret|4111|payload|SELECT|DROP|wrapper/i);
   });
 
   it("returns AUDIT_UNAVAILABLE with the batch id when the summary fails, keeping the items, and a repeat records a summary", async () => {

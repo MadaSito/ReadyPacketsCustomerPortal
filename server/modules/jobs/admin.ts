@@ -68,6 +68,18 @@ function pageLimit(input: Page): number {
   return limit;
 }
 
+const DRIVER_ERROR_CODE = /^ER_[A-Z0-9_]{1,60}$/;
+/** A MySQL driver code (e.g. ER_LOCK_WAIT_TIMEOUT) on the error or its causes; nothing else from the error is read. */
+function driverErrorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && DRIVER_ERROR_CODE.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 function pageOf<T extends { publicId: string }>(rows: T[], limit: number) {
   const items = rows.slice(0, limit);
   return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.publicId : null };
@@ -374,8 +386,10 @@ export function createJobsAdmin(deps: ModuleDeps) {
           // Log the error class or code only: never its message text or the payload.
           const errorClass = error instanceof DomainError ? `${error.code}:${error.reasonCode}`
             : error instanceof Error ? error.name : typeof error;
+          const dbErrorCode = driverErrorCode(error);
           deps.logger.warn("job reconciliation item failed", {
             component: "jobs.admin", job_id: publicId, batch_id: batchId,
+            ...(dbErrorCode ? { db_error_code: dbErrorCode } : {}),
             error_class: /^[A-Za-z0-9_:]{1,80}$/.test(errorClass) ? errorClass : "unrecognised",
             request_id: getRequestContext()?.requestId ?? null, trace_id: getRequestContext()?.traceId ?? null,
           });
