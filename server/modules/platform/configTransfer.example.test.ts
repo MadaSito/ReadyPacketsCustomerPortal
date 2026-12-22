@@ -3,7 +3,8 @@ import { z } from "zod";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createTestDeps, silentLogger, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { DomainError, forbidden } from "../../core/errors.js";
-import { createConfigTransfer, type ConfigTransfer } from "./configTransfer.js";
+import { CONFIG_FORMAT, createConfigTransfer, signLegacyV1DocumentForTests, type ConfigTransfer } from "./configTransfer.js";
+import { DEFAULT_GRAPH_CONFIG, DEFAULT_SMTP_CONFIG, DEFAULT_STRIPE_CONFIG, INTEGRATIONS_GRAPH_CONFIG, INTEGRATIONS_SMTP_CONFIG, INTEGRATIONS_SMTP_FLAG, INTEGRATIONS_STRIPE_CONFIG } from "../integrations/settings.js";
 import { platformSettings } from "./schema.js";
 import { defineSecret, defineSetting, readSecret, readSetting } from "./settingsRegistry.js";
 import { createSettingsStore, type PlatformSettingsStore } from "./settingsStore.js";
@@ -73,6 +74,37 @@ async function reasonOf(promise: Promise<unknown>): Promise<string> {
 }
 
 describe("config export/import", () => {
+  it("imports an older v1 file that still carries connection settings, skipping them as owner-managed (increment 24, L11)", async () => {
+    const smtpKey = INTEGRATIONS_SMTP_CONFIG.key;
+    const flagKey = `feature.${INTEGRATIONS_SMTP_FLAG.flag}`;
+    const connectionKeys = [smtpKey, INTEGRATIONS_GRAPH_CONFIG.key, INTEGRATIONS_STRIPE_CONFIG.key, flagKey];
+    const document = await signLegacyV1DocumentForTests({
+      format: CONFIG_FORMAT,
+      formatVersion: 1,
+      exportedAt: "2026-11-01T00:00:00.000Z",
+      source: { installationId: "older-install", releaseRef: "older" },
+      settings: [
+        { key: COLOR.key, value: "blue" },
+        { key: smtpKey, value: { ...DEFAULT_SMTP_CONFIG, host: "smtp.example.test", port: 587, tlsMode: "starttls", username: "mailer" } },
+        { key: INTEGRATIONS_GRAPH_CONFIG.key, value: { ...DEFAULT_GRAPH_CONFIG } },
+        { key: INTEGRATIONS_STRIPE_CONFIG.key, value: { ...DEFAULT_STRIPE_CONFIG } },
+        { key: flagKey, value: true },
+      ],
+      secrets: null,
+    }, PASS);
+    const preview = await transfer.preview(document, PASS);
+    expect(preview.integrity).toBe("authenticated");
+    expect(preview.rejected).toEqual([]);
+    expect((preview.skipped ?? []).map((s) => s.key).sort()).toEqual([...connectionKeys].sort());
+    expect((preview.skipped ?? []).every((s) => s.reason === "OWNER_MANAGED")).toBe(true);
+    expect(preview.changes).toEqual([expect.objectContaining({ key: COLOR.key, change: "modify" })]);
+    expect(preview.counts).toMatchObject({ modify: 1, rejected: 0, skipped: 4 });
+    await transfer.apply(document, preview.digest, allow, PASS);
+    expect(await readSetting(store, COLOR)).toBe("blue");
+    for (const key of connectionKeys) expect(await store.storedValue(key), key).toBeUndefined();
+  });
+
+
   it("never exports owner-managed settings", async () => {
     expect(OWNED.exportable).toBe(false);
     const { document } = await transfer.exportDocument({ includeSecrets: false }, allow);

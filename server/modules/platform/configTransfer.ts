@@ -110,6 +110,19 @@ function assertPassphrase(passphrase: string | undefined): asserts passphrase is
 
 type Body = Omit<ConfigDocument, "integrity">;
 
+/**
+ * Test support only: signs a v1 body the way pre-increment-24 portals did, so tests can build legacy fixtures
+ * (for example a v1 file that still carries connection settings). Never used by the export path.
+ */
+export async function signLegacyV1DocumentForTests(body: Body, passphrase: string): Promise<string> {
+  const salt = randomBytes(16);
+  const keys = await deriveKeys(passphrase, salt);
+  const document: ConfigDocument = { ...body, integrity: integrityFor(body, keys.macKey, salt.toString("base64url")) };
+  keys.encKey.fill(0);
+  keys.macKey.fill(0);
+  return JSON.stringify(document);
+}
+
 function integrityFor(body: Body, macKey: Buffer | null, salt: string | null): ConfigDocument["integrity"] {
   const canonical = canonicalJson(body);
   if (macKey) return { alg: "hmac-sha256", salt, value: createHmac("sha256", macKey).update(canonical).digest("hex") };
@@ -136,13 +149,20 @@ export interface ImportRejection {
   key: string;
   reason: "UNKNOWN_SETTING" | "NOT_EXPORTABLE" | "INVALID_VALUE" | "DUPLICATE";
 }
+/** Increment 24 (C10.4, L11): settings the file carries that only their owner writes; never written, never blocking. */
+export interface ImportSkipped {
+  key: string;
+  reason: "OWNER_MANAGED";
+}
 export interface ImportPreview {
   digest: string;
   changes: ImportChange[];
   rejected: ImportRejection[];
+  /** Always present from increment 24; optional so older clients' fixtures still type-check. */
+  skipped?: ImportSkipped[];
   secretsIncluded: boolean;
   integrity: "authenticated" | "checksum-only";
-  counts: { add: number; modify: number; unchanged: number; rejected: number };
+  counts: { add: number; modify: number; unchanged: number; rejected: number; skipped?: number };
 }
 
 export function createConfigTransfer(deps: ConfigTransferDeps) {
@@ -272,6 +292,7 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
     const { doc, secrets, integrity } = await parse(raw, passphrase);
     const changes: ImportChange[] = [];
     const rejected: ImportRejection[] = [];
+    const skipped: ImportSkipped[] = [];
     const values: Plan["values"] = [];
     const secretWrites: Plan["secretWrites"] = [];
     const seen = new Set<string>();
@@ -285,6 +306,13 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
       seen.add(entry.key);
       if (!def || def.kind === "secret") {
         rejected.push({ key: def ? entry.key : "(undeclared)", reason: "UNKNOWN_SETTING" });
+        continue;
+      }
+      // Increment 24 (C10.4, L11): owner-hook settings (connections, Files, alerts) were exportable before
+      // increment 24, so older files carry them. They are skipped, never written and never block the import,
+      // until their owner import hooks exist.
+      if (def.ownerHook) {
+        skipped.push({ key: entry.key, reason: "OWNER_MANAGED" });
         continue;
       }
       // Owner-managed settings (e.g. trash retention) are never imported: the target keeps its own values.
@@ -315,6 +343,13 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
         rejected.push({ key: def ? entry.key : "(undeclared)", reason: "UNKNOWN_SETTING" });
         continue;
       }
+      // Increment 24 (C10.4, L11): owner-hook settings (connections, Files, alerts) were exportable before
+      // increment 24, so older files carry them. They are skipped, never written and never block the import,
+      // until their owner import hooks exist.
+      if (def.ownerHook) {
+        skipped.push({ key: entry.key, reason: "OWNER_MANAGED" });
+        continue;
+      }
       // Owner-managed settings (e.g. trash retention) are never imported: the target keeps its own values.
       if (!def.exportable || isGenericWriteRefused(def)) {
         rejected.push({ key: entry.key, reason: "NOT_EXPORTABLE" });
@@ -339,9 +374,10 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
         digest,
         changes,
         rejected,
+        skipped,
         secretsIncluded: doc.secrets !== null,
         integrity,
-        counts: { add: count("add"), modify: count("modify"), unchanged: count("unchanged"), rejected: rejected.length },
+        counts: { add: count("add"), modify: count("modify"), unchanged: count("unchanged"), rejected: rejected.length, skipped: skipped.length },
       },
       values,
       secretWrites,

@@ -459,7 +459,9 @@ verified state, the `passwordLast4` bookkeeping (it could be set to any value), 
 the owner's audit event. The send path still runs its own egress check. It is admin-only with step-up and is
 not a privilege escalation. The fix is C10.1, committed on this branch and recorded in STATUS open notes.
 Until the part C hooks are built, configuration v1 import skips every `ownerHook` key as `OWNER_MANAGED` instead
-of writing it through the generic store.
+of writing it through the generic store (L11). Skipped keys are listed in the preview's new `skipped` array and
+`counts.skipped`, are never written, and do not block the rest of the file. Older v1 files that carry the SMTP,
+Graph or Stripe configuration or the connection flags therefore still import.
 
 C10.4.1 Accepted risk (N6). The SMTP owner page keeps the stored password when an administrator changes the host,
 port, TLS mode or username, and clears only the verified state. This is accepted because a step-up administrator
