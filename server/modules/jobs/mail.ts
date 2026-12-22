@@ -328,6 +328,31 @@ export class MailEngine implements Mailer {
     return null;
   }
 
+  /** Increment 25 (D8.3): whether a security-mail route exists now (capture off, sender and a ready transport). */
+  async hasSecurityMailRoute(): Promise<boolean> {
+    try { return (await this.#emailCodeRoute()) !== null; } catch { return false; }
+  }
+
+  /**
+   * Increment 25 (D8.3): one synchronous security notice over the security-mail route, bounded by `timeoutMs`.
+   * Normal transport and egress rules apply; no outbox row is written (the factory reset records the result).
+   */
+  async sendSecurityNoticeNow(input: { to: string; subject: string; text: string; html: string; timeoutMs: number }):
+    Promise<MailTransportResult["outcome"]> {
+    let route: { sender: MailSenderIdentity; adapter: MailTransport } | null;
+    try { route = await this.#emailCodeRoute(); } catch { return "not_configured"; }
+    if (!route) return "not_configured";
+    try {
+      const result = await route.adapter.send({
+        sender: route.sender, to: input.to, subject: input.subject, text: input.text, html: input.html,
+        signal: AbortSignal.timeout(input.timeoutMs),
+      });
+      return ["accepted", "not_configured", "rejected", "unknown"].includes(result.outcome) ? result.outcome : "unknown";
+    } catch {
+      return "unknown"; // The submission may have reached the provider.
+    }
+  }
+
   async getEmailCodeMailReadiness(): Promise<{ ready: boolean }> {
     try {
       return { ready: this.#templates.has(EMAIL_CODE_MAIL_TEMPLATE) && (await this.#emailCodeRoute()) !== null };

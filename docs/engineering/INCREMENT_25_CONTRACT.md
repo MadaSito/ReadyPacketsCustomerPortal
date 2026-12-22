@@ -931,9 +931,59 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
    `EVIDENCE_NOT_INDEPENDENT`. A SIEM destination disabled 2 hours before the preview requires
    `evidence_channels_changed`.
 
+### B10 — Build conditions from the r2.1 read and the lead's rulings (10:35–10:45)
+
+1. L-F: `start_deadline` is written at confirm as `confirmed_at + 60 min`. It is rewritten to
+   `evidence_completed_at + 70 min` when the evidence completes. `isHeld` and its SQL twin never read a NULL. Preview and
+   confirm perform the lazy expiry of an overdue run before inserting, because `active_slot` is unique. Test: confirm,
+   crash during the evidence step, move the clock past 60 minutes, then check that `isHeld` is false and a new confirm
+   succeeds.
+2. N-f: the read-only checksum test (B5.3) excludes by name only: the append-only audit tables (`audit_events`,
+   `audit_chain`, `audit_chain_head`), `http_rate_limit_counters` (every request counts), and `user_sessions` (last-seen
+   and idle updates). Each exclusion carries its reason in the test, and a second assertion fails if the list grows.
+3. N-g: rows written during the run by allowed sign-in steps of kept administrators (for example `mail_outbox` from
+   `resendVerification`, `policy_acceptances` from `accept_policy`, sessions, factors from forced enrolment) belong to
+   kept accounts. `verify` counts `REMOVE_OWNED` rows by owner, and rows of kept accounts are never `not_removed`. For
+   `REMOVE` tables written by those steps after their stage, `verify` counts only rows created before the stage ran.
+4. Lead (sendEmailCode): premise test. No administrator-role account can hold the e-mail MFA method: assignment,
+   method change, import and role change to administrator all refuse or force `authenticator`. If the premise ever
+   changes, the test fails and the A1 allowlist must be revisited.
+5. Lead (forced enrolment): `beginTotpEnrollment` and `confirmTotpEnrollment` pass the gate only when the server put
+   `enroll_mfa` first in a session that is not full. A client cannot request the step. Elective enrolment, factor
+   removal and passkey changes stay refused. Test: `recover-admin`, sign-in, forced enrolment, recovery codes, fresh
+   step-up, continue the run (extends A5.1).
+
+### B11 — Checkpoint 1 build notes (engineer, for the reviewer's read)
+
+1. Query allowlist. While the gate is held, tRPC queries pass only if named in `TRPC_READS` (`entryPoints.ts`). This is
+   stricter than B5.4, which let every query through. Unlisted queries are refused with `FACTORY_RESET_IN_PROGRESS`.
+2. `identity.verifyEmail` passes only from a remediation session whose first server-set step is `verify_email` (R2-Q2:
+   a step required to complete sign-in). The anonymous link form is refused while a run is open.
+3. Readiness. `/healthz` and `/readyz` are mounted ahead of the gate. They are unchanged and never read
+   `factory_reset_runs`, so a run that is open, or a run table that cannot be read, does not change what the probes
+   report. The operator sees the reset state through the `factoryReset` field of `jobs.maintenanceBanner` and
+   `jobs.admin.workerMaintenance` (D10.5 shape). If the run table cannot be read, that field reads
+   `{ state: "unknown", … }`, and the HTTP gate refuses writers (fails closed).
+4. `Retry-After` is not emitted on `MAINTENANCE` refusals, because the integrator-owned `server/http/errors.ts` sets it
+   only for `RATE_LIMITED`. No change was made there.
+5. Checkpoint 1 mounts `factoryReset.readiness`, `current`, `report`, `preview`, `confirm` and `cancel`. `start`,
+   `continue` and `abandon` are not mounted until the reviewer has read checkpoint 1. `entryPoints.test.ts` names them
+   in `NOT_YET_MOUNTED` and fails once they are mounted.
+6. `categories.ts` holds the closed list of count categories and the owner column of each `REMOVE_OWNED` table.
+   `manifest.test.ts` checks the following against the live schema:
+   - every changed table has a category;
+   - every owner column exists.
+7. New ports, each in the module that owns it (Q7):
+   - `jobs`: `hasSecurityMailRoute` and `sendSecurityNoticeNow`. These do direct delivery with a per-call timeout and
+     write no outbox row. Delivery goes only to an active user with a verified address.
+   - `jobs`: `factoryResetDrainFacts`.
+   - `assurance`: `strongActor.assertInTx` (D7).
+   - `shared/capabilities.ts`: `platform.factory_reset`, for administrators only.
+   - The evidence step uses observability's `auditCenter.createSystemCheckpoint("factory_reset")`.
+
 ## Appendix — table classification (r2 content of the manifest)
 
-REMOVE 119, REMOVE_OWNED 18, ERASE 1, KEEP 36, CONFIG 48, BACKUP 1 (223 tables; addendum A2).
+REMOVE 119, REMOVE_OWNED 18, ERASE 1, KEEP 37, CONFIG 48, BACKUP 1 (224 tables with `factory_reset_runs`; addendum A2).
 
 | Table | Class | Note |
 | --- | --- | --- |
@@ -1010,6 +1060,7 @@ REMOVE 119, REMOVE_OWNED 18, ERASE 1, KEEP 36, CONFIG 48, BACKUP 1 (223 tables; 
 | `engagement_support_ticket_history` | REMOVE | support tickets |
 | `engagement_support_ticket_messages` | REMOVE | support tickets |
 | `engagement_support_tickets` | REMOVE | support tickets |
+| `factory_reset_runs` | KEEP | the reset's own run history, never deleted (Increment 25, migration 0021) |
 | `file_access_log` | REMOVE | file history |
 | `file_archive_tickets` | REMOVE | download tickets |
 | `file_archives` | REMOVE | archives and their exports/ objects |
@@ -1159,4 +1210,4 @@ REMOVE 119, REMOVE_OWNED 18, ERASE 1, KEEP 36, CONFIG 48, BACKUP 1 (223 tables; 
 | `trash_retention_deferrals` | REMOVE | trash history |
 | `trash_retention_state` | CONFIG | retention settings |
 | `user_sessions` | REMOVE_OWNED | sessions of removed accounts; all others revoked except the actor's |
-| `users` | REMOVE_OWNED | non-administrator rows deleted (or erased in place, D5.9) |
+| `users` | REMOVE_OWNED | non-administrator rows: customers erased in place (B1); removed staff deleted or erased in place (D5.9) |

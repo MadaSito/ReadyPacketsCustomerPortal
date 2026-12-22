@@ -28,7 +28,7 @@ function harness(held: () => Promise<boolean>, options: AppOptions = {}, config:
   h.services.platform = { readiness: vi.fn(async () => ({ ready: true, state: "ok" })) } as unknown as typeof h.services.platform;
   h.services.logger = { ...silentLogger };
   const isHeld = vi.fn(held);
-  h.services.factoryReset = { gate: { isHeld, heldRun: vi.fn(async () => null) } };
+  h.services.factoryReset = { gate: { isHeld, heldRun: vi.fn(async () => null) } } as unknown as typeof h.services.factoryReset;
   const effect = vi.fn();
   const trpcRouter = router({
     open: publicProcedure.query(() => "open"),

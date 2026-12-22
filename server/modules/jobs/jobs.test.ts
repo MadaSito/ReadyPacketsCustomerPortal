@@ -684,7 +684,7 @@ describe("MySQL durable job leases", () => {
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
     await f.admin.setMaintenance(f.operator, { active: true, expectedActive: false });
     expect(await caller({ ...publicContext, session: null }).maintenanceBanner()).toEqual({
-      active: true, message: "Maintenance is in progress. Some operations are temporarily unavailable.",
+      active: true, message: "Maintenance is in progress. Some operations are temporarily unavailable.", factoryReset: null,
     });
     const anonymous = caller({ ...publicContext, session: null });
     const operator = caller({ ...publicContext, session: f.operator });

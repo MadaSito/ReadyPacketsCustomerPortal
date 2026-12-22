@@ -33,6 +33,11 @@ export type JobsModule = ReturnType<typeof createJobsAdmin> & ModuleLifecycle & 
   getEmailCodeMailReadiness(): Promise<{ ready: boolean }>;
   enqueueEmailCode(input: EmailCodeMailInput, tx: Tx): Promise<void>;
   purgeEmailCode(issueId: string, tx: Tx): Promise<void>;
+  /** Increment 25 (D8.3): a security-mail route exists now. */
+  hasSecurityMailRoute(): Promise<boolean>;
+  /** Increment 25 (D8.3): one synchronous notice to an active account with a verified address; no outbox row. */
+  sendSecurityNoticeNow(input: { userId: number; subject: string; text: string; html: string; timeoutMs: number }):
+    Promise<"accepted" | "not_configured" | "rejected" | "unknown" | "no_address">;
 };
 
 export function createJobsModule(deps: ModuleDeps): JobsModule {
@@ -83,6 +88,13 @@ export function createJobsModule(deps: ModuleDeps): JobsModule {
     purgeEmailCode: async (issueId, tx) => {
       if (!mailer) throw new DomainError("UNAVAILABLE", "MAIL_ADMIN_UNAVAILABLE", "E-mail codes are unavailable.");
       await mailer.purgeEmailCode(issueId, tx);
+    },
+    hasSecurityMailRoute: async () => await mailer?.hasSecurityMailRoute() ?? false,
+    sendSecurityNoticeNow: async ({ userId, ...message }) => {
+      if (!mailer) return "not_configured";
+      const recipient = await deps.services.identity.getUser(userId);
+      if (!recipient || recipient.status !== "active" || !recipient.emailVerified) return "no_address";
+      return mailer.sendSecurityNoticeNow({ to: recipient.email, ...message });
     },
     async startWorker() {
       const engine = engineFor(deps.jobs);

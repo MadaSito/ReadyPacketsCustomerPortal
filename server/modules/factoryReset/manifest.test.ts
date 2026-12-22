@@ -19,6 +19,7 @@ import {
   TABLE_MANIFEST,
   type TableClass,
 } from "./manifest.js";
+import { CATEGORIES, CATEGORY_LABELS, categoryOf, OWNER_COLUMNS } from "./categories.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const migrationsFolder = path.join(repoRoot, "migrations");
@@ -62,6 +63,21 @@ describe("factory reset manifest (live schema)", () => {
   it("classifies every table the migrations create, exactly once", () => {
     const unclassified = tables.filter((t) => !(t in TABLE_MANIFEST));
     expect(unclassified, "tables without a factory-reset class (add them to manifest.ts and the contract appendix)").toEqual([]);
+  });
+
+  it("gives every changed table one preview category, and every REMOVE_OWNED table an owner column that exists", async () => {
+    const changed = Object.entries(TABLE_MANIFEST).filter(([, e]) => e.class !== "KEEP").map(([t]) => t);
+    expect(changed.filter((t) => categoryOf(t) === null)).toEqual([]);
+    expect(Object.keys(TABLE_MANIFEST).filter((t) => TABLE_MANIFEST[t]!.class === "KEEP" && categoryOf(t) !== null)).toEqual([]);
+    for (const c of CATEGORIES) expect(CATEGORY_LABELS[c], c).toMatch(/\S/u);
+    const owned = Object.entries(TABLE_MANIFEST).filter(([, e]) => e.class === "REMOVE_OWNED").map(([t]) => t).sort();
+    expect(Object.keys(OWNER_COLUMNS).sort(), "OWNER_COLUMNS must name exactly the REMOVE_OWNED tables").toEqual(owned);
+    const [rows] = await migrated.pool.query(
+      "SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?", [migrated.name]);
+    const columns = new Set((rows as { t: string; c: string }[]).map((r) => `${r.t}.${r.c}`));
+    const missing = Object.entries(OWNER_COLUMNS).filter(([t, spec]) => !columns.has(`${t}.${spec.column}`)
+      || (spec.kind === "parent" && !(spec.parent in OWNER_COLUMNS)));
+    expect(missing).toEqual([]);
   });
 
   it("names no table that does not exist", () => {

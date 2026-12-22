@@ -51,7 +51,8 @@ function liveModuleRoutes(): string[] {
 
 const procedures = appRouter._def.procedures as unknown as Record<string, { _def: { type: "query" | "mutation" | "subscription" } }>;
 const typeOf = (path: string) => procedures[path]?._def.type;
-const mounted = Object.keys(procedures).some((p) => p.startsWith("factoryReset."));
+/** Checkpoint 1: the runner procedures are not mounted until the reviewer's read; remove this list when they are. */
+const NOT_YET_MOUNTED = ["factoryReset.start", "factoryReset.continue", "factoryReset.abandon"];
 
 const full: GateSession = { state: "full", pendingSteps: [] };
 const step = (first: TransitionStep, ...rest: TransitionStep[]): GateSession => ({ state: "remediation", pendingSteps: [first, ...rest] });
@@ -111,7 +112,8 @@ describe("Express route manifest (B5.1)", () => {
 describe("tRPC allowlist (A1, B5.4–B5.8)", () => {
   it("names only procedures that exist, with the expected kind", () => {
     const named = [...TRPC_ALWAYS, ...TRPC_FULL_SESSION_ONLY, ...Object.keys(TRPC_SIGN_IN_STEPS), ...TRPC_READS, ...NAMED_REFUSED]
-      .filter((p) => mounted || !p.startsWith("factoryReset."));
+      .filter((p) => !NOT_YET_MOUNTED.includes(p));
+    for (const p of NOT_YET_MOUNTED) expect(typeOf(p), `${p} is mounted: drop it from NOT_YET_MOUNTED`).toBeUndefined();
     expect(named.filter((p) => typeOf(p) === undefined)).toEqual([]);
     for (const p of TRPC_READS) expect(typeOf(p), p).toBe("query");
     for (const p of [...TRPC_FULL_SESSION_ONLY, ...Object.keys(TRPC_SIGN_IN_STEPS), "identity.signIn", "identity.signOut"]) {

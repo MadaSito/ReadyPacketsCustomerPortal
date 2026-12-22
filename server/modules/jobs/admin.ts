@@ -21,6 +21,7 @@ import { brandingSample, type MailBrandingSample } from "./mailBrandingSamples.j
 import { readMailPreview, storeMailPreview } from "./mailPreviewStore.js";
 import { readPolicyNoticeMailStates } from "./policyNoticeJobs.js";
 import { engineFor, ensureMaintenanceGate, gateDraining, jobAudit, MAINTENANCE_ID } from "./queue.js";
+import { FACTORY_RESET_STAGES } from "../factoryReset/schema.js";
 import { type JOB_STATES, jobAttempts, jobMaintenance, jobRuns, type MAIL_STATES, mailAttempts, mailManualResends, mailOutbox, mailTransportAttempts } from "./schema.js";
 
 type JobState = (typeof JOB_STATES)[number];
@@ -142,15 +143,17 @@ export function createJobsAdmin(deps: ModuleDeps) {
     return gate?.active ?? false;
   }
 
+  type FactoryResetBanner = { state: string; stage: string | null; stageIndex: number; stageCount: number };
+
   /** Increment 25 (D10.5): the factory reset's public state for banners; no counts. An unreadable run table reads as held. */
-  async function factoryResetBanner(): Promise<{ active: true; state: string } | null> {
+  async function factoryResetBanner(): Promise<FactoryResetBanner | null> {
     const reset = deps.services.factoryReset as ModuleDeps["services"]["factoryReset"] | undefined;
     if (!reset) return null;
     try {
       const run = await reset.gate.heldRun();
-      return run ? { active: true, state: run.state } : null;
+      return run ? { state: run.state, stage: run.stage, stageIndex: run.stageIndex, stageCount: FACTORY_RESET_STAGES.length } : null;
     } catch {
-      return { active: true, state: "unknown" };
+      return { state: "unknown", stage: null, stageIndex: 0, stageCount: FACTORY_RESET_STAGES.length };
     }
   }
 
@@ -277,6 +280,13 @@ export function createJobsAdmin(deps: ModuleDeps) {
     async setCustomerMaintenance(principal: SessionPrincipal | null, input: Parameters<typeof customerMaintenance.write>[1]) {
       await authorize(principal, "maintenance.manage");
       return withCurrentAdminActor(principal, "maintenance.manage", (tx) => customerMaintenance.write(principal!, input, tx));
+    },
+    /** Increment 25 (D2): drain and customer-maintenance facts for the factory reset, locked FOR SHARE when `tx` is given. */
+    async factoryResetDrainFacts(tx?: Tx) {
+      const maintenance = tx ? await gateDraining(tx, "share") : await isDraining();
+      const counts = await drainCounts(tx ?? db);
+      const customerAccess = await customerMaintenance.customerAccess(tx);
+      return { maintenance, running: counts.running, unresolved: counts.unresolved, customerMaintenance: customerAccess.active };
     },
     async workerMaintenance(principal: SessionPrincipal | null) {
       await authorize(principal, "jobs.read");
