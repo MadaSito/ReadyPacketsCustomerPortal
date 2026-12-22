@@ -1,212 +1,319 @@
-# Increment 26 contract — order workflow clean-up
+# Increment 26 — Order Workflow Clean-up Contract (Revision 2)
 
-Status: revision 1, design contract awaiting review (`mfa_security_reviewer`) and server alignment (`observability_builder`).
+- **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`)
+- **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
+- **Status:** Revision 2 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26e`, `N-26a`–`N-26e`).
+- **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`). Migration number is **not assigned yet** (`0021` and `0022` are reserved by increments 24 and 25; number assigned only after increments 24 and 25 merge).
 
-Branch: `feat/increment-26-workflow-cleanup`, cut from `main` `7580adb5`.
-Owners: `client_builder` (contract and screens), `observability_builder` (server and shared schema changes).
+---
 
-This increment improves workflow administration and customer phase feedback across six areas: one-step status removal (`W1`), larger phase-lock and acceptance controls (`W2`), workflow and version cloning (`W3`), phase-level workflow questions (`W4`), customer response upload from feedback/decision notices (`C1`), and per-phase folder creation switches (`S1`).
+## W1. Remove a status from a workflow draft in one confirmed action
 
-All examples in this document are synthetic.
+### Scope and invariants
 
-## Database migration summary
+- **Drafts only:** Removing a status mutates only the open draft definition and canvas layout. Published workflow versions and existing orders are never touched.
+- **Server validation stays authoritative:** After cleaning/remapping references in one step, the draft is saved normally via `orders.admin.workflows.drafts.save` and any server validation issues (`TOO_FEW_STATES`, `INITIAL_REQUIRED`, `TERMINAL_REQUIRED`, `STAGE_STATUS_REQUIRED`, etc.) are displayed verbatim.
+- **Schema-derived completeness:** Every field in `workflowDefinitionSchema` (`server/modules/orders/workflowTypes.ts`) and `workflowStageSchema` (`shared/workflowStages.ts`) whose value is a status key is listed, inspected, and cleaned/remapped:
+  1. `states[i].key` (and `states[i].kind`: if the removed status is the sole `initial` status, the dialog **requires** picking a replacement status and promotes that replacement to `kind: "initial"`).
+  2. `transitions[i].from` and `transitions[i].to`.
+  3. `acceptanceGates[i].point.stepKey` (when `point !== "order_start"`).
+  4. `stages[i].statusKeys[j]`.
+  5. `stages[i].stageActions.setStatusKey`.
+  6. Canvas layout: `layout.nodes[i].key`.
+  - No other fields in `workflowDefinitionSchema` or `workflowStageSchema` hold status keys (`strictObject` on every sub-schema). A dedicated schema-completeness test populates a sentinel status key into every status-key field, runs the remover, and fails if the sentinel survives anywhere in the resulting definition or layout or if any new status-key field is added to the schema without being handled.
 
-**One database migration is required (for `W4` only).** Do not assign a migration number yet (`0021` and `0022` are reserved by increments 24 and 25); `observability_builder` will assign the next free sequential migration number before merge.
+### Designer entry points (`WorkflowDesignerPage.tsx`)
 
-- `W1`, `W2`, `W3`, `C1`, and `S1` require **no** database migration. Their new fields are either additive DTO fields or JSON properties inside workflow definitions with backward-compatible defaults.
-- `W4` requires altering `order_questions` (`server/modules/orders/questionsSchema.ts`):
-  1. Add nullable `template_key VARCHAR(48) NULL` to record the workflow phase question key when a question was created from a workflow phase template (staff ad-hoc questions keep `template_key = NULL`).
-  2. Add unique index `order_questions_template_uq (order_id, workflow_version_id, stage_key, template_key)`. Because MySQL treats `NULL` values as distinct in unique indexes, staff ad-hoc questions never collide, while template questions are strictly idempotent per `(order, pinned workflow version, phase, template key)` even under concurrent transitions and even after staff withdraw a question (the withdrawn row remains in `order_questions` with `withdrawn_at IS NOT NULL`, preventing re-insertion).
-  3. Alter `asked_by_user_id` to be nullable (`NULL` for workflow-applied template questions, non-null for staff-assigned questions) while preserving the existing foreign key `oq_asker_fk` to `users.id`.
+All three entry points open the **same** confirmation dialog (`RemoveStatusDialog`):
 
-## W1 — One-step status removal from a draft (and catalogue links)
+1. **Statuses wizard (`Statuses` step):** `"Remove"` button on each status card.
+2. **Canvas (`Canvas` tab):** Keyboard delete / canvas `onDelete` on a status node and the `"Remove status"` button in the right-hand properties inspector.
+3. **Phases tab (`PhasesView`):** When the draft has statuses in `definition.states` that no phase includes in `stages[].statusKeys`, render a `"Statuses not used in any phase"` panel listing each unused status with a `"Remove from workflow"` button.
 
-### Current behaviour (`7580adb5`)
+### Confirmation dialog (`RemoveStatusDialog`)
 
-- In the designer, `removeState` (`client/src/features/orders/pages/workflows/model.ts:170-179`) deletes the state, its transitions, and its canvas position, but leaves dangling references in `definition.stages[].statusKeys`, `definition.stages[].stageActions.setStatusKey`, and `definition.acceptanceGates[].point.stepKey`.
-- On the Phases tab (`WorkflowDesignerPage.tsx:404-476`), unchecking a status removes it from that phase's `statusKeys` only; it stays in `definition.states` with no removal action on the tab.
-- On the Status catalogue page (`/admin/workflows/statuses`), `StatusCatalogUsage` (`shared/orderStatusCatalog.ts:122-126`) exposes only `draftCount`, so a disabled `Retire` button cannot tell the administrator which drafts block retirement or link to them.
+- Lists every reference to the status being removed:
+  - Transitions (`from` / `to`)
+  - Phase status memberships (`stages[].statusKeys`, flagging when it is the sole status of a phase)
+  - Phase completion actions (`stages[].stageActions.setStatusKey`)
+  - Acceptance gates (`acceptanceGates[].point.stepKey`), **explicitly naming each gate and its policy name** (resolved from the policy catalogue, falling back to gate key if unavailable) so the administrator clearly sees which policy acceptance requirement will be removed or remapped.
+- Offers two explicit modes when references exist:
+  1. **Remove all references** — deletes referencing transitions, removes the status from `stages[].statusKeys`, clears matching `stages[].stageActions.setStatusKey`, and removes referencing `acceptanceGates` (disabled when the removed status is the sole `initial` status or when removing it would leave a phase with zero statuses). When acceptance gates will be deleted, the confirmation copy names every policy whose acceptance gate will be removed.
+  2. **Remap references to another status** — administrator selects a replacement status from a picker filtered to choices that keep the draft valid:
+     - Excludes the status being removed.
+     - Excludes statuses already assigned to a *different* phase if a phase's `statusKeys` references the removed status (a status belongs to one phase only).
+     - Excludes `terminal` statuses when any `acceptanceGate` references the removed status (`GATE_STEP_TERMINAL`).
+     - On remap: rewrites `transitions` (dropping self-loops, transitions from a `terminal` status, and duplicates), replaces & deduplicates `stages[].statusKeys`, rewrites `stages[].stageActions.setStatusKey`, rewrites `acceptanceGates[].point.stepKey`, and if the removed status was `initial`, promotes the replacement status to `kind: "initial"`.
+- If the status has zero references and is not the sole `initial` status, the dialog shows a plain one-step confirmation and removes the status + its canvas layout node.
 
-### Contract
+### Status catalogue page (`AdminWorkflowStatusesPage.tsx`) + server additive field (`L-26d`)
 
-1. **Drafts only:** Removing a status applies only to open workflow drafts. Published versions and existing orders are never modified.
-2. **Entry points in the designer:**
-   - **Statuses wizard tab** (`WorkflowDesignerPage.tsx`): `Remove` button on each status row opens the confirmation dialog.
-   - **Canvas tab** (`WorkflowDesignerPage.tsx`): `Remove status` button and canvas delete action for a node open the same confirmation dialog.
-   - **Phases tab** (`WorkflowDesignerPage.tsx`): statuses in `definition.states` that are not assigned to any phase (`stages[].statusKeys`) are listed in an "Unused statuses in this workflow" strip with a `Remove from workflow` button per unused status that opens the same confirmation dialog.
-3. **Single confirmation dialog (`RemoveStatusDialog`):**
-   - Lists every reference to the target status key in the current draft:
-     - Transitions (`from` or `to`)
-     - Phases (`stages[].statusKeys`)
-     - Phase actions (`stages[].stageActions.setStatusKey`)
-     - Acceptance gates (`acceptanceGates[].point.stepKey`)
-   - Offers two choices when references exist (or direct confirm when none exist):
-     - **Remove references** (deletes affected transitions, removes the key from `statusKeys`, clears `stageActions.setStatusKey`, removes affected acceptance gates).
-     - **Replace with another status** (select picker): remaps transitions, `statusKeys`, `stageActions.setStatusKey`, and `acceptanceGates[].point.stepKey` to the chosen replacement status, deduplicating transitions (and dropping self-transitions `from === to`) and deduplicating `statusKeys`.
-   - **Replacement picker filtering:** The picker excludes the status being removed and filters out choices that would violate structural rules:
-     - If any phase contains the removed status, exclude statuses already owned by a *different* phase (`STAGE_STATUS_SHARED`).
-     - If any acceptance gate targets the removed status, exclude `terminal` statuses (`GATE_STEP_TERMINAL`).
-     - If no valid replacement exists, the dialog explains why and leaves **Remove references** selected.
-   - All selected cleanups apply atomically in one client draft update. The server's `drafts.save` validation remains the sole authority on draft validity; any returned server issues are displayed as-is.
-4. **Status catalogue (`/admin/workflows/statuses`) — additive server DTO field:**
-   - `observability_builder` adds `blockingDrafts?: Array<{ publicId: string; name: string }>` to `StatusCatalogUsage` (`shared/orderStatusCatalog.ts`) populated when `includeUsage: true` in `server/modules/orders/statusCatalog.ts` (capped to a safe display limit, e.g. 20, ordered deterministically by draft `id`).
-   - On `AdminWorkflowStatusesPage.tsx`, when `draftCount > 0`, the Usage column (and the `Retire` action's accessible description) names the blocking drafts as links to `/admin/workflows/drafts/:publicId` (e.g., `Draft: Sample workflow`), with "+ N more" if truncated.
-   - No other server change is required for `W1`.
+- **Server (`shared/orderStatusCatalog.ts`, `server/modules/orders/statusCatalog.ts`, `statusCatalogRouter.ts`):**
+  - Extend `StatusCatalogUsage` additively with:
+    ```ts
+    blockingDrafts?: Array<{ publicId: string; name: string }>;
+    ```
+  - **Access control (`L-26d`):** Populate `blockingDrafts` **only** when `includeUsage: true` **and** the caller holds `workflows.manage`. Callers with `orders.read_all` (or any other permission without `workflows.manage`) continue receiving `draftCount` only and `blockingDrafts: undefined`.
+- **Client (`AdminWorkflowStatusesPage.tsx`):**
+  - Where `Retire` is blocked by open drafts and `usage.blockingDrafts` is present, render each blocking draft name as plain text inside a `<Link to="/admin/workflows/drafts/:publicId">`. Where `blockingDrafts` is absent (non-`workflows.manage` caller), keep the existing count wording.
 
-## W2 — Larger phase-lock and acceptance controls (and 44 px targets)
+---
 
-### Contract
+## W2. Larger phase-lock and acceptance controls
 
-Because both candidate controls may be affected by cramped sizing, both are enlarged while remaining overflow-free at `320 px`, `768 px`, and `1280 px`:
+Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection.tsx`, `client/src/ui/phases/PhaseForm.tsx`):
 
-1. **Acknowledgement message textarea** (`client/src/ui/phases/AcknowledgementSection.tsx:127-134`):
-   - Increase `rows` from `3` to `6`, add `min-h-36 resize-y` (retaining `w-full min-w-0` so it never overflows `320 px`).
-2. **Acceptance fieldset** (`client/src/ui/phases/PhaseForm.tsx:246-288`):
-   - Span full width across the top grid (`@2xl:col-span-2`).
-   - Render each option (`A team member accepts it`, `Accepted automatically when submitted`) as a full-row interactive label card (`min-h-11`, `w-full`, `p-3`, rounded border, highlighted border/background when checked, visible focus ring) with a larger `size-5` radio indicator and short descriptive subtext explaining what happens on customer submit.
-   - Stack vertically on narrow viewports (`320 px`) and lay out in 2 columns at `@md:grid-cols-2`.
-3. **44 px target audit across `PhaseForm.tsx` and `AcknowledgementSection.tsx`:**
-   - Audit every `<input type="radio">`, `<Checkbox>`, `<RadioGroup>`, and interactive toggle inside `PhaseForm.tsx` and `AcknowledgementSection.tsx` (status checkboxes, customer action choice cards, admin task choice cards, acknowledgement source radio group, signature mode radio group).
-   - Ensure every interactive radio/checkbox label has at least `min-h-11` (`44 px`) touch/click height, clear focus-visible outline, and wraps cleanly without horizontal scroll at `320 px`.
+1. **Acknowledgement message textarea (`AcknowledgementSection.tsx`):** Increase from `rows={3}` to `rows={6}` with `className="min-h-36 resize-y"` (vertically resizable).
+2. **Acceptance fieldset (`PhaseForm.tsx`):** Span full width (`@2xl:col-span-2`), with each radio option rendered as a full-row interactive target (`min-h-11 w-full rounded-[var(--radius-control)] border p-3`, `size-5` radio, visible `focus-within` ring) with visible descriptive text for both options (`"A team member accepts it"` and `"Accepted automatically when submitted"`), stacking cleanly at `320 px` and side-by-side at `@md`.
+3. **44 px target audit (`PhaseForm.tsx`):** Ensure every other radio and checkbox in `PhaseForm.tsx` (including `ChoiceCard` customer/team checkboxes, status checkboxes in `"Statuses in this phase"`, and the W4 `"Require an answer"` checkbox) meets `min-h-11` (`44 px`).
 
-## W3 — Cloning workflows and versions
+---
 
-### Contract
+## W3. Cloning workflows and versions
 
-1. **Invariants:**
-   - A clone **always** creates an unpublished workflow draft.
-   - A clone is **never** marked as the default workflow and is **never** published by the clone action.
-   - `workflowKey` uniqueness remains enforced by the server across both `order_workflows` and `order_workflow_drafts` (`WORKFLOW_KEY_TAKEN`).
-   - Cloning carries over the source's `definition` (statuses, transitions, phases, policy references, stage actions, folder/sync settings, questions) and `layout`. Any stale policy or target references surface through standard designer validation on save/publish.
-2. **Server change (`observability_builder`):**
-   - Extend `orders.admin.workflows.drafts.create` (`server/modules/orders/workflows.ts:306-381`, router schema in `server/modules/orders/router.ts`) to accept optional `copyDraftId` (ULID) when `from === "copy"` and `workflowId` is omitted:
-     - Exactly one of `copyVersionId` or `copyDraftId` must be provided when `from === "copy"` and `workflowId` is absent (`COPY_SOURCE_REQUIRED` / `COPY_SOURCE_AMBIGUOUS` validation error if neither or both are supplied).
-     - When `copyDraftId` is supplied, `workflowId` must be omitted (cloning a draft always targets a new workflow with `workflowKey` and `name`, same unique-key check across `order_workflows` and `order_workflow_drafts`). Loads the open draft by `publicId` (`WORKFLOW_DRAFT_NOT_FOUND` if missing), deep-clones its `definition` and `layout`, and creates a new-workflow draft (`workflowId = null`, `baseVersionId = null`).
-     - Same capability (`workflows.manage`) and step-up rules as today. Audit event `workflow.draft.changed` (`action: "create"`) carries `source_draft_public_id` or `source_version_public_id` (counts/IDs only, no definition content).
-3. **Client entry points:**
-   - **Workflow cards** (`AdminWorkflowsPage.tsx`): add a `Clone` button on every published workflow card.
-   - **Open draft rows** (`AdminWorkflowsPage.tsx`): add a `Clone` button on every draft row (for both new-workflow drafts and new-version drafts), calling `drafts.create({ from: "copy", copyDraftId: draft.publicId, workflowKey, name })`.
-   - **Versions list** (`WorkflowVersionsPage.tsx`) and **Version detail page** (`WorkflowVersionPage.tsx`):
-     - Add a `Clone as new workflow` button on **every** version, including the current version (`isCurrent === true`).
-     - Keep `Restore this version` for non-current versions (`RestoreVersionButton.tsx`) and make its meaning explicit in its accessible label/hint: creates a new draft of *this same workflow* copied from the earlier version (and continues to handle `WORKFLOW_DRAFT_EXISTS` cleanly).
-4. **Shared `CloneWorkflowDialog`:**
-   - Prefills `Name` with `<sourceName> (copy)` (trimmed to max 120 chars).
-   - Auto-generates an editable, unique `Key` using `keyFromLabel` against existing workflow and draft keys.
-   - When opened from a workflow card whose workflow has more than one published version (fetched via `orders.admin.workflows.versions`), shows a `Version to clone` `<Select>` defaulting to the current published version. When opened from a specific version or an open draft, the source is fixed and stated in the dialog description.
-   - On success, invalidates workflow/draft queries and navigates to `/admin/workflows/drafts/:draftId`.
+### Designer and list UI
 
-## W4 — Phase questions in the workflow designer
+- **Workflows list (`AdminWorkflowsPage.tsx`):**
+  - `"Clone"` button on every workflow card (clones from the workflow's versions, defaulting to the current published version; shows a version picker when the workflow has more than one version).
+  - `"Clone"` button on every open draft row (calls `drafts.create` with `from: "copy"` and `copyDraftId`).
+- **Versions list (`WorkflowVersionsPage.tsx`) & Version detail (`WorkflowVersionPage.tsx`):**
+  - `"Clone as new workflow"` button on **every** version, including the current published version (opens the Clone dialog pre-bound to that `versionPublicId`).
+  - Keep `"Restore this version"` (`RestoreVersionButton.tsx`) and make its meaning plain in its label/hint: `"Creates a new draft of this same workflow copied from version N (does not create a separate workflow or publish automatically)."`
+- **Clone dialog (shared component):**
+  - Prefills `name` as `"<source name> (copy)"` (editable, `1–120` chars).
+  - Auto-generates `workflowKey` from the name (editable until manually edited, lowercase `[a-z][a-z0-9_-]*`, validated by server).
+  - Shows a version picker when cloning a workflow with more than one version.
+  - A clone is **always** a new draft (`workflowId = null`), **never** default, and **never** published by the clone action; on success navigates to `/admin/workflows/drafts/:publicId`.
+
+### Server (`server/modules/orders/workflows.ts`, `workflowsRouter.ts`)
+
+- Extend `orders.admin.workflows.drafts.create` input when `from === "copy"` and `workflowId` is omitted:
+  - Add optional `copyDraftId: ulidSchema.optional()`.
+  - **`N-26c` validation & parsing:**
+    - Reject `copyDraftId` combined with `workflowId` or `copyVersionId` with distinct reason codes (`COPY_SOURCE_CONFLICT` / `COPY_DRAFT_WITH_WORKFLOW`).
+    - Preserve `COPY_VERSION_REQUIRED` for existing callers that provide neither `copyVersionId` nor `copyDraftId`.
+    - Parse the source draft's stored `definition` through the draft definition schema (`draftDefinitionSchema.parse(...)`) rather than `structuredClone` of raw JSON.
+    - Confirmed: `orderWorkflowDrafts` already enforces `uniqueIndex("order_workflow_drafts_key_uq").on(t.workflowKey)` (`server/modules/orders/schema.ts:208`) alongside `order_workflows_key_uq` (`schema.ts:148`), protecting concurrent clones with the same key.
+- **Audit & SIEM (`Point 10`):**
+  - Reuse `workflow.draft.changed` (`action: "create"`) carrying `source_draft_public_id` or `source_version_public_id` in attributes.
+  - Project `source_draft_public_id` and `source_version_public_id` in `server/modules/siem/projection.ts` and document them in `server/modules/siem/catalogue.ts` (covered by `rfc5424.test.ts`).
+  - Draft-save and clone audit/SIEM events **never** include question prompt text or definition bodies.
+
+---
+
+## W4. Phase-level workflow questions
 
 ### Shared schema (`shared/workflowStages.ts`)
 
-Add optional `questions` to `workflowStageSchema`:
+- Add optional `questions?: StageQuestionTemplate[]` on `workflowStageSchema`:
+  ```ts
+  export const MAX_STAGE_TEMPLATE_QUESTIONS = 20;
+  export const STAGE_QUESTION_KEY_REGEX = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+  export const STAGE_QUESTION_PROMPT_MAX = 2000;
 
-```ts
-export const MAX_STAGE_TEMPLATE_QUESTIONS = 20;
-export const STAGE_QUESTION_PROMPT_MAX = 2_000;
-export const stageQuestionKeySchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/);
-
-export const stageQuestionTemplateSchema = z.strictObject({
-  key: stageQuestionKeySchema,
-  prompt: z.string().trim().min(1).max(STAGE_QUESTION_PROMPT_MAX),
-  required: z.boolean().default(false),
-});
-```
-
-- `questions`: `z.array(stageQuestionTemplateSchema).max(MAX_STAGE_TEMPLATE_QUESTIONS).optional()` on `workflowStageSchema` (array order is display and creation order).
-- Existing published definitions without `questions` parse identically (omitted / empty).
-
-### Validation rules (`shared/workflowStages.ts`, `server/modules/orders/workflowDesign.ts`, `workflowTransfer.ts`)
-
-- Question `key` must be unique within a phase (`STAGE_QUESTION_KEY_DUPLICATE`).
-- Question `prompt` must be plain text, 1–2,000 characters after NFC normalization and trimming, containing no HTML or disallowed control characters (same rule as `normalizeQuestionText` in `server/modules/orders/questions.ts:26-33`; `STAGE_QUESTION_PROMPT_INVALID`). Rendered as plain text everywhere (never HTML or Markdown).
-- **Interaction with `actions.answerQuestions` (chosen rule):**
-  - In the designer (`PhaseForm.tsx`), adding the first question to a phase automatically sets `stage.actions.answerQuestions = true` and announces this in a polite live region.
-  - On the server (`validateStages` / `validateDraftStages`), if `(stage.questions?.length ?? 0) > 0 && !stage.actions.answerQuestions`, report error `STAGE_QUESTIONS_ACTION_OFF` at `stages.<index>.questions`: `"Turn on “Answer questions” for this phase, or remove its questions."` This guarantees that unchecking `Answer questions` later or sending a direct API payload cannot publish unreachable questions.
-
-### Server runtime behaviour (`observability_builder`)
-
-- **When applied:** Whenever an order enters a format-3 phase (on order creation when the initial phase has questions, and on any status/stage transition that makes a phase current), apply that phase's `stage.questions` from the order's **pinned** `workflowVersionId` inside the same database transaction (holding the order row lock).
-- **Idempotency & withdrawal preservation:**
-  - For each template question in phase order, insert into `order_questions` with `(order_id, workflow_version_id, stage_key, template_key = q.key, prompt_enc = encrypt(q.prompt, promptAad(publicId)), required = q.required, asked_by_user_id = NULL, asked_at = now)` using an idempotent insert (`INSERT IGNORE` / no-op on duplicate key) keyed on `(order_id, workflow_version_id, stage_key, template_key)`.
-  - If a row with that `(order_id, workflow_version_id, stage_key, template_key)` already exists — **including if `withdrawn_at IS NOT NULL`** — do nothing. Thus template questions are never duplicated on reopen/status bounce and never re-added after staff withdraw one.
-  - Existing orders stay bound to their pinned workflow version and are never retroactively mutated when a newer workflow version is published.
-  - Staff `Assign question` (`orders.questions.ask`) and `Withdraw` (`orders.questions.withdraw`) on individual orders continue working unchanged (ad-hoc questions store `template_key = NULL` and `asked_by_user_id = principal.userId`).
-  - No new question types are introduced in this increment (plain text prompt and plain text answer only).
-  - `questions.list` / `questions.customerList` already use `leftJoin` on `askActor` (`questions.ts:80`), returning `askedByPublicId: null` cleanly for system-applied questions.
-- **Audit & SIEM (`observability_builder`):**
-  - Emit `order.questions.phase_applied` (`category: "order"`, `actor_role: "system"`, `attributes: { stage_key, workflow_version_number }`, `safeCounts: { applied, skipped }`, no prompt text or customer data), registered in `audit/envelope.ts`, `siem/projection.ts`, `siem/catalogue.ts`, and `rfc5424.test.ts`.
-- **Workflow transfer format:**
-  - Bump to `TRANSFER_FORMAT_VERSION_CLEANUP = 6`, emitted **only** when an exported workflow uses non-empty `stage.questions` or `createDocuments === false` / `createAudio === false`, so v1–v5 files without them continue to import cleanly and older installs refuse v6 cleanly. Portable business-record export of `order_questions` is unchanged.
+  export const stageQuestionTemplateSchema = z.strictObject({
+    key: z.string().regex(STAGE_QUESTION_KEY_REGEX),
+    prompt: stageQuestionPromptSchema, // 1..2000 chars plain text
+    required: z.boolean().default(true),
+  });
+  ```
+- **Plain text rule (`N-26a`):** Uses the same normalization rule as `normalizeQuestionText` (`server/modules/orders/questions.ts:26-33`: NFC normalization, CRLF → LF, trim, length `1..2,000`, reject control characters `Cc`) **and additionally rejects Unicode bidi control characters** (`U+202A`–`U+202E`, `U+2066`–`U+2069`). Rendered as plain text everywhere, never as HTML.
+- **Validation (`validateStages` + transfer import `N-26b`):**
+  - At most `20` questions per phase; keys unique within the phase (`STAGE_QUESTION_KEY_DUPLICATE`).
+  - If `stage.questions?.length > 0` and `!stage.actions.answerQuestions`, refuse with `STAGE_QUESTIONS_ACTION_OFF` (`"Turn on 'Answer questions' for this phase or remove its phase questions."`).
+  - **Untrusted transfer imports (`N-26b`):** Transfer import preview and apply validate `stage.questions` through the exact same `workflowStageSchema` / `validateStages` rules (count, key regex, prompt rule, `answerQuestions` consistency).
+- **Storage note (`N-26e`):** Template prompts are stored as plain text in `order_workflow_versions.definition` (administrator configuration, no customer data), whereas materialized order rows in `order_questions.prompt_enc` are field-encrypted with `order_questions.prompt:<publicId>` AAD.
 
 ### Designer UI (`client/src/ui/phases/PhaseForm.tsx`)
 
-- Add a `Questions` region in `PhaseForm.tsx`:
-  - List of configured phase questions in order, each with:
-    - Editable plain-text prompt `<Textarea>` (`1–2,000` chars with character counter).
+- Add a `"Questions"` section in `PhaseForm.tsx`:
+  - Lists phase questions in order (supports up to 20).
+  - Adding the first question automatically turns on `stage.actions.answerQuestions = true` (server still enforces `STAGE_QUESTIONS_ACTION_OFF` if toggled off while questions remain).
+  - Each question row provides:
+    - Editable plain-text prompt `<Textarea>` (`1–2,000` chars with live character counter).
     - `"Require an answer before the customer continues"` checkbox (`min-h-11`).
-    - Editable stable key `<Input>` (auto-generated on add from prompt or `question_<n>`, lowercase `[a-z0-9][a-z0-9_-]{0,47}`, monospace).
-    - Move up / Move down buttons (keyboard-accessible reordering, disabled at bounds) and Remove button.
-  - `Add question` button (disabled at 20 questions with clear count text `N of 20 questions`).
-  - Adding the first question automatically enables `actions.answerQuestions`.
+    - Keyboard-accessible **Move up** / **Move down** buttons (disabled at bounds) and **Remove** button.
+    - **Stable key (`Point 7`):** Generated automatically when the question is added (`q_<short-slug-or-counter>`, guaranteed unique within the phase), **never changes when the prompt is edited**, and is shown **read-only** inside a collapsed `"Advanced"` `<details>` disclosure (not an editable input).
+  - Rendered as plain text everywhere.
 
-## C1 — Customer "Upload a response" in feedback and decision boxes
+### Database migration & downgrade (`Point 11`)
 
-### Server change (`observability_builder`)
+- **One additive migration** (number unassigned until increments 24 and 25 merge; `0021`/`0022` reserved):
+  - `ALTER TABLE order_questions ADD COLUMN template_key VARCHAR(48) NULL;`
+  - `ALTER TABLE order_questions MODIFY COLUMN asked_by_user_id BIGINT UNSIGNED NULL;`
+  - `CREATE UNIQUE INDEX order_questions_template_uq ON order_questions (order_id, workflow_version_id, stage_key, template_key);`
+    (In MySQL/InnoDB, multiple `NULL` values in `template_key` do not collide, so ad-hoc staff questions with `template_key = NULL` are unaffected.)
+- **Downgrade behaviour:** Fully additive. An older release ignores the new `template_key` column, and `questions.ts:80` already uses `leftJoin(askActor, eq(questions.askedByUserId, askActor.id))`, reading rows with `asked_by_user_id = NULL` cleanly (`askedByPublicId: null`).
+- **Increment 24 portable column lists:** Verified on `origin/feat/increment-24-portable-selection-config` and `server/modules/portable/API.md:61` that `phase-workspace` (`order_questions`, `order_question_answers`, `order_stage_progress`, etc.) is excluded from portable export; no Increment 24 column-list change is required.
+- **Increment 25 factory-reset manifest:** Verified on `origin/feat/increment-25-factory-reset` (`server/modules/factoryReset/manifest.ts:162,306`) that `order_questions` is already in `class: "REMOVE"` and no new table is added. Making `asked_by_user_id` nullable does not change deletion order (`order_question_answers` → `order_questions` → `orders`); `assurance_builder` confirms when this lands after increment 25.
 
-- Add `canUploadDocument: boolean` to `StageWorkspaceStage` (`server/modules/orders/stages.ts:58-85`), computed inside `buildWorkspace` (`stages.ts:398-430`) using the **exact same server predicate** enforced by upload admission (`stages.ts:942-948`):
-  - **Format 3:** `true` if and only if: viewer is the customer owner (`!staff && owner`), `index === projection.currentIndex`, `!orderLockedNow`, `!projection.canceled`, `workingStates.has(state)` (`"open"` or `"reopened"`), `!locked`, and `stage.actions.uploadDocuments === true`.
-  - **Derived formats 1/2:** `owner && !projection.canceled && !orderLockedNow && current && workingStates.has(state)`.
-  - `false` in all other cases (including when the phase is locked, completed, future, staff view, read-only grant, or `uploadDocuments` is off).
-- No change to upload admission rules: `STAGE_LOCKED` remains enforced when a phase is locked (administrator-only reopen).
+### Runtime application, idempotency, caps, atomicity, and consumers
 
-### Client UI (`WaitingScreen.tsx`, `PhaseWizard.tsx`, `CustomerPhaseWizard.tsx`)
+- **When applied:** Inside the same order-locked database transaction (`SELECT ... FOR UPDATE` on `orders`) whenever a phase becomes current (initial order creation into a format-3 workflow, or any status transition that enters a format-3 phase).
+- **Atomicity & duplicate handling (`Point 6`, `L-26b`):**
+  - **No `INSERT IGNORE`.** Insert each template row inside the order-locked transaction; catch **only** MySQL duplicate-key error (`errno === 1062` / `code === "ER_DUP_ENTRY"`) on `order_questions_template_uq` and treat it as "already applied" (`skipped += 1`). Any other error (foreign key failure, truncation, encryption error) aborts and rolls back the entire transition with a clear error.
+  - Concurrent transitions into the same phase serialize on the order row lock and are additionally guarded by `order_questions_template_uq`; retries are idempotent and never create duplicates.
+- **Re-pinning & portable import (`Point 2`):**
+  - Verified in production code (`server/modules/orders/orderService.ts:411`, `server/modules/orders/portable.ts:511`): orders are **never** re-pinned to a different `workflowVersionId` after creation. Existing orders stay bound to their pinned workflow version and do not change when new workflow versions are published.
+  - Because `phase-workspace` (`order_questions`) is excluded from portable transfer (`server/modules/portable/API.md:61`), an imported order arrives with zero `order_questions` rows and receives its pinned workflow's template questions once when each phase becomes current. If a future increment exports `order_questions`, it must export `template_key` additively (older bundles default to `NULL`) and preserve `order_questions_template_uq` idempotency.
+  - **Chosen mechanism:** Per-row unique index `order_questions_template_uq (order_id, workflow_version_id, stage_key, template_key)` (rather than only a per-phase boolean marker), because it also preserves withdrawn template rows (`withdrawn_at IS NOT NULL` still occupies the unique slot so a withdrawn template question is never re-added on reopen) and enforces uniqueness at the database layer under concurrency.
+- **Per-phase question cap (`L-26c`):**
+  - Template questions always apply (schema limit `20` per phase) and never fail a transition.
+  - The existing `MAX_STAGE_QUESTIONS = 40` cap in `orders.questions.ask` applies to **staff ad-hoc questions only** (`template_key IS NULL`, including withdrawn ad-hoc questions).
+  - Resulting maximum per phase is **60** (`20` workflow templates + `40` staff ad-hoc). Staff and customer question lists must render up to 60 items cleanly without layout issues.
+- **Required answers (`Point 5`):**
+  - Already enforced server-side by `assertStageQuestionsAnswered(orderId, workflowVersionId, stageKey, tx)` (`server/modules/orders/questions.ts:48-52`), called from both `stages.ts:536` (phase submit) and `orderService.ts:1471,2278` (customer status exit). Because template rows are stored in `order_questions` with `required = q.required`, this existing server rule enforces required template answers automatically.
+- **Notifications (`Point 4`):**
+  - Applying template questions sends **zero** per-question emails, push messages, or in-app notifications (even when 20 questions are applied at once). Customers receive only the normal transition notification (at most one notice for the status/phase change, if configured on the transition).
+- **Nullable `asked_by_user_id` consumers & API shape (`Point 3`, `L-26e`):**
+  - Audited every consumer of `asked_by_user_id` / `askedByUserId` across `server/`, `shared/`, and `client/`:
+    - `server/modules/orders/questions.ts:71,80,111` (the sole reader): already `leftJoin`s `users`.
+    - No notifications, mail templates, reports, audit formatters, or portable export/import jobs read `asked_by_user_id`.
+    - `orders.questions.withdraw` continues recording `withdrawnByUserId: principal.userId` (unchanged).
+  - **API shape (`StaffQuestion`):**
+    - Add `askedBy: { kind: "workflow" } | { kind: "staff"; publicId: string | null }` and `templateKey: string | null` (retaining `askedByPublicId: string | null` for backward compatibility).
+    - `CustomerQuestion` continues omitting asker identity (`askedBy` / `askedByPublicId` are never sent to customers, so customer UI never shows an empty asker).
+  - **Client wording:**
+    - Staff question list (`PhaseConsoleWork.tsx`): shows `"Workflow"` badge/label when `askedBy.kind === "workflow"` (and `"Team"` / existing metadata when `askedBy.kind === "staff"`).
+    - Customer question list (`StageQuestions.tsx`): shows the prompt, required indicator, and answer box cleanly without any empty asker text.
+- **Audit & SIEM:**
+  - Emit one `order.questions.phase_applied` event (`category: "business"`, `actor_role: "system"`, `attributes: { stage_key, workflow_version_number }`, `safeCounts: { applied, skipped }`, zero prompt text or customer data), registered in `audit/envelope.ts`, `siem/projection.ts`, `siem/catalogue.ts`, and `rfc5424.test.ts`.
+  - Only emit when `applied > 0` (or with accurate `applied`/`skipped` counts where `applied` counts only rows actually inserted).
 
-- The client reads **only** `stage.canUploadDocument` from the server workspace payload; it never computes upload eligibility on the client.
-- When `stage.canUploadDocument === true`:
-  1. In `<WaitingScreen kind="status_action">` (`"Your decision is needed"`): render an `"Upload a response"` button inside the callout.
-  2. In the `"Changes requested"` `<Callout tone="warning">` (`PhaseWizard.tsx:488-496`): render an `"Upload a response"` button inside the callout.
-- Clicking `"Upload a response"` opens an accessible dialog (or expandable inline panel) containing `<PhaseUploadPanel orderId={orderId} stageKey={stage.key} intent="document" onChanged={...} />`, reusing the existing agreement gates, file rules, and governance checks.
-- On upload completion, `onChanged` invalidates `orders.stages.workspace`, `orders.requirements.forOrder`, and `files.list`, so the uploaded file appears in the phase's file list immediately.
-- When the phase is locked (`stage.canUploadDocument === false`), neither box shows `"Upload a response"`, and the locked-phase messaging and administrator-only reopen flow remain unchanged.
+---
 
-## S1 — Per-phase SharePoint / order folder creation switches
+## C1. Customer `"Upload a response"` button
 
-### Shared schema (`shared/orderStageFileSync.ts`)
+### Server shared predicate (`Point 8`, `N-26d`)
 
-Extend `stageFoldersSchema` with two backward-compatible booleans defaulting to `true`:
+- In `server/modules/orders/stages.ts`, extract **one shared pure predicate** `canActorUploadStageDocument(projection, stage, index, actorIsStaff, hasWriteGrant)` used by **both**:
+  1. `resolveStageForUpload` (upload admission at `stages.ts:942-948`), and
+  2. `buildWorkspace` to compute `StageWorkspaceStage.canUploadDocument: boolean`.
+- For customer callers, `canUploadDocument` is `true` **if and only if**:
+  - Not a read-only grant (actor has write access to the order),
+  - `!projection.canceled`,
+  - `index === projection.currentIndex`,
+  - `workingStates.has(state)` (`"open"` or `"reopened"`),
+  - `!projection.lockedKeys.has(stage.key)` (locked phases remain administrator-only), and
+  - `stage.actions.uploadDocuments === true` (for derived format 1/2 workflows, follows the exact same derived upload permission rule used by `resolveStageForUpload`).
+- Staff/admin callers receive `canUploadDocument: false` on the customer-action flag (staff use the console upload panel, unaffected).
+- The client **never** computes upload permission locally; it gates solely on `stage.canUploadDocument === true`.
 
-```ts
-export const stageFoldersSchema = z.strictObject({
-  documents: folder.default(DEFAULT_STAGE_FOLDERS.documents),
-  audio: folder.default(DEFAULT_STAGE_FOLDERS.audio),
-  createDocuments: z.boolean().default(true),
-  createAudio: z.boolean().default(true),
-}).default({
-  ...DEFAULT_STAGE_FOLDERS,
-  createDocuments: true,
-  createAudio: true,
-});
-```
+### Customer UI (`WaitingScreen.tsx`, `PhaseWizard.tsx`, `CustomerPhaseWizard.tsx`, `OrderDetailView.tsx`)
 
-- Existing published definitions and drafts omit `createDocuments` and `createAudio`, which default to `true`, preserving identical `resolveOrderFolderPlan` paths and identical `orderFolderPlanHash` with zero migration.
+- **Chosen UX pattern (`Point 8`):** **Inline phase upload panel** (scrolls/focuses directly to the phase's existing upload panel inside the current phase view and opens/activates it, rather than duplicating a second modal uploader), keeping the exact same policy acceptance gates, file type/size limits, and upload handler.
+- Render an `"Upload a response"` button:
+  1. Inside the `"Your decision is needed"` box (`WaitingScreen.tsx`) when `stage.canUploadDocument === true`.
+  2. Inside the `"Changes requested"` box (`PhaseWizard.tsx` / `CustomerPhaseWizard.tsx`) when the phase is open or reopened **and** `stage.canUploadDocument === true`.
+- Hide the button whenever `stage.canUploadDocument !== true` or the phase is locked.
+- Upon upload completion, invalidate the phase/order file queries so the uploaded file appears in the phase's file list immediately.
 
-### Server behaviour (`observability_builder`)
+---
 
-- When `createDocuments === false` or `createAudio === false`, that kind's phase folder is omitted from `resolveOrderFolderPlan` (Route A `order_files`, `order_folders`, and Route B `phase_files`). If a file is later copied to that phase/kind, `graphDrive.ts:521` / `storage/index.ts:641-644` creates the folder lazily on upload as today.
-- **Zero-phase-folder anchor guarantee:** Even when every phase folder is switched off, the order's anchor folder remains included in the plan on every active route so "Find SharePoint folder" continues to work.
-- Admin Default folders (`/admin/storage/order-folders`) still append below the order anchor as today. Additive only: nothing is ever deleted, renamed, or moved in Microsoft 365; applies only to orders created on workflow versions published after the change. No separate audit event is emitted for folder switches.
+## S1. Per-phase SharePoint / order folder creation switches
+
+### Shared schema (`shared/orderStageFileSync.ts`) — `L-26a`
+
+- Add two **optional** boolean fields with **no schema `.default(...)`** to `stageFoldersSchema`:
+  ```ts
+  createDocuments: z.boolean().optional(),
+  createAudio: z.boolean().optional(),
+  ```
+- **Helper at point of use:** Export `stageCreatesDocumentsFolder(folders)` (`folders.createDocuments !== false`) and `stageCreatesAudioFolder(folders)` (`folders.createAudio !== false`).
+- **Storage & export hygiene (`L-26a`):**
+  - Never write `createDocuments: true` or `createAudio: true` into stored definitions or transfer exports; omit the key when `true` and store/export it **only** when `false`.
+  - Existing workflow definitions parse and re-serialize byte-for-byte identically; `packageDigest`, draft-vs-version equality, and v5 exports of untouched workflows remain unchanged.
+  - Bump workflow transfer format to `TRANSFER_FORMAT_VERSION_CLEANUP = 6` **only** when an exported workflow contains non-empty `stage.questions` or `createDocuments === false` / `createAudio === false`.
+
+### Server folder planner (`server/modules/storage/orderFolders.ts`)
+
+- When planning upfront order folders:
+  - Include a phase's Document folder only when `stageCreatesDocumentsFolder(stage.folders)` is `true`.
+  - Include a phase's Audio folder only when `stageCreatesAudioFolder(stage.folders)` is `true`.
+  - **Zero-phase-folder anchor guarantee:** If every phase has both switches off and the admin Default folders list is empty, the order root folder is still created as the anchor so folder provisioning never fails.
+  - **Lazy creation:** When a file is later uploaded/copied into a phase whose upfront folder switch was `false`, `ensureFolderPath` creates the folder on demand.
+  - **Never deletes:** Toggling a switch off never deletes existing folders on existing orders.
+- **Admin Default folders combination (administrator-facing sentence):**
+  > "Admin Default folders are always created for each new order alongside any phase Document or Audio folders whose switch is turned on; turning a phase switch off skips creating that phase folder up front, creates it automatically if a file is later uploaded there, and never deletes existing folders."
 
 ### Designer UI (`client/src/features/storage/phaseSlots.tsx`)
 
-- Next to the `Document folder` field, render a `<Switch>` labeled `"Create the Document folder for each order"` bound to `value.folders.createDocuments ?? true`.
-- Next to the `Audio folder` field, render a `<Switch>` labeled `"Create the Audio folder for each order"` bound to `value.folders.createAudio ?? true`.
-- Update `PHASE_FOLDERS_CREATED_HINT` to explain that each folder is created up front for new orders when its switch is turned on, and folders are never deleted.
+- Next to `Document folder`: `<Switch>` labeled `"Create the Document folder for each order"` (`stageCreatesDocumentsFolder(value.folders)`). Turning off writes `createDocuments: false`; turning on omits the key (`undefined`).
+- Next to `Audio folder`: `<Switch>` labeled `"Create the Audio folder for each order"` (`stageCreatesAudioFolder(value.folders)`). Turning off writes `createAudio: false`; turning on omits the key (`undefined`).
+- Include the one-sentence Default folders explanation in `PHASE_FOLDERS_CREATED_HINT`.
+
+---
+
+## Reviewer notes disposition (`N-26a`–`N-26e`)
+
+| Note | Disposition | Details |
+| :--- | :--- | :--- |
+| `N-26a` | **Accepted** | Use `normalizeQuestionText` rules + reject bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`); render strictly as text, never HTML. |
+| `N-26b` | **Accepted** | Transfer import preview and apply validate `stage.questions` through the exact same `workflowStageSchema` / `validateStages` rules. |
+| `N-26c` | **Accepted** | Distinct error codes for `copyDraftId` with `workflowId` or `copyVersionId`; keep `COPY_VERSION_REQUIRED`; parse source draft through draft schema; confirmed `order_workflow_drafts_key_uq` exists. |
+| `N-26d` | **Accepted** | Single shared `canActorUploadStageDocument` predicate used by both `resolveStageForUpload` and `buildWorkspace`; typo `canUploadDocuments` fixed to `canUploadDocument`. |
+| `N-26e` | **Accepted** | Order row lock + `order_questions_template_uq` guarantee concurrency/reopen safety; documented that template prompts are plain-text admin config while `order_questions.prompt_enc` is encrypted. |
+
+---
+
+## Tests required before merge
+
+Each test is written to fail if the corresponding behaviour is removed.
+
+- **W1 (Status removal & catalogue draft links):**
+  - `client/src/features/orders/pages/workflows/workflows.test.tsx`:
+    - Schema-completeness test: sentinel status key placed in every status-key field of `WorkflowDefinition` + layout; remover leaves zero occurrences (and fails if a new status-key field is not handled).
+    - Remove vs Remap dialog tests from Statuses wizard, Canvas, and Phases unused-statuses strip; initial-status removal requires replacement and promotes it; acceptance-gate deletion names the policy in confirmation copy; replacement picker excludes taken-by-other-phase and terminal (when gate references status).
+    - `AdminWorkflowStatusesPage`: links blocking drafts to `/admin/workflows/drafts/:publicId` when `blockingDrafts` is present and falls back to count when absent.
+  - `server/modules/orders/statusCatalog.test.ts`:
+    - `includeUsage: true` returns `blockingDrafts` for `workflows.manage` caller and omits `blockingDrafts` (keeping `draftCount`) for `orders.read_all` caller.
+- **W2 (Larger acceptance controls & 44 px targets):**
+  - `client/src/ui/phases/PhaseForm.test.tsx` (or `client/src/features/orders/pages/workflows/workflows.test.tsx`):
+    - Acknowledgement textarea has `rows >= 6` and `resize-y`.
+    - Acceptance fieldset spans full width, both radios have descriptive text and `min-h-11` (`44 px`) label targets, and all checkboxes/radios in `PhaseForm` meet `min-h-11`; 0 axe violations.
+- **W3 (Clone workflows & versions):**
+  - `server/modules/orders/workflowDesigner.test.ts`:
+    - `drafts.create` with `copyDraftId` clones an open draft as a new non-default draft; rejects `copyDraftId` + `workflowId` and `copyDraftId` + `copyVersionId`; preserves `COPY_VERSION_REQUIRED`; parses source draft via schema.
+  - `server/modules/siem/rfc5424.test.ts`:
+    - `workflow.draft.changed` SIEM projection includes `source_draft_public_id` / `source_version_public_id` and never includes question prompt text.
+  - `client/src/features/orders/pages/workflows/workflows.test.tsx`:
+    - Clone button on workflow cards, open draft rows, and all versions including current; Clone dialog prefills `"<name> (copy)"`, editable key, version picker when > 1 version; `"Restore this version"` plain hint present.
+- **W4 (Phase workflow questions):**
+  - `server/modules/orders/questions.test.ts`:
+    - Template application on phase entry (format 3): idempotent across reopen/re-entry, concurrent transitions into the same phase, and retries; withdrawn template question is never re-added; non-1062 DB error rolls back the transition atomically; 20 template questions apply with 0 per-question notifications; 20 templates + 40 ad-hoc cap (60 total) allowed while 41st ad-hoc refused; `assertStageQuestionsAnswered` blocks submit when a required template question is unanswered; `StaffQuestion` exposes `askedBy: { kind: "workflow" }` and `CustomerQuestion` omits asker; `order.questions.phase_applied` audit emitted with accurate `applied`/`skipped` counts and no prompt text.
+  - `server/modules/orders/workflowTransfer.test.ts`:
+    - Untrusted transfer import rejects invalid `stage.questions` (> 20, bad key, bidi control, `answerQuestions: false`); v6 emitted only when used.
+  - `server/modules/siem/rfc5424.test.ts`:
+    - `order.questions.phase_applied` registered and projects only safe counts/keys.
+  - `client/src/ui/phases/PhaseForm.test.tsx` & `client/src/features/orders/stages/phaseWork.test.tsx`:
+    - Designer add/edit/reorder/remove questions; first question turns on `answerQuestions`; key auto-generated, immutable on prompt edit, read-only under `"Advanced"`; staff view renders `"Workflow"` for workflow-applied questions; customer view renders cleanly with no empty asker; 60 questions render without layout breakage.
+- **C1 (Customer `"Upload a response"`):**
+  - `server/modules/orders/stages.test.ts`:
+    - Parity test across format 3 and derived formats 1/2 (`open`, `reopened`, `locked`, `completed`, `future`, `canceled`, staff view, read-only grant, `uploadDocuments: false`): `buildWorkspace` `canUploadDocument` matches `resolveStageForUpload` admission in every case.
+  - `client/src/features/orders/stages/customerWizard.test.tsx`:
+    - `"Upload a response"` shown in `"Your decision is needed"` and unlocked `"Changes requested"` iff `stage.canUploadDocument === true`; hidden when `false` or locked; clicking focuses/opens inline phase upload panel and newly uploaded file appears in the phase file list immediately.
+- **S1 (Per-phase folder switches):**
+  - `server/modules/orders/folderPlan.test.ts` & `server/modules/orders/workflowTransfer.test.ts`:
+    - Stored-fixture test: existing workflow definition parses & re-serializes byte-identically, `packageDigest` and v5 export unchanged, `orderFolderPlanHash` unchanged.
+    - Zero-phase-folder anchor test on every order creation/provisioning route; lazy creation on later file copy; turning switches off never deletes existing folders; admin Default folders continue applying.
+  - `client/src/features/orders/pages/workflows/workflows.test.tsx`:
+    - Per-phase switches render next to Document/Audio folder fields, default ON (key omitted), turning OFF sets `false`, turning back ON omits the key.
+
+---
+
+## Assumptions put to the owner
+
+1. **W2:** Because the original highlight screenshots did not arrive, both candidate controls are enlarged (the Acknowledgement message textarea to 6 vertically resizable rows and the Acceptance fieldset to full width with >= 44 px row targets and descriptive text).
+2. **C1:** Both unlocked customer feedback boxes (`"Your decision is needed"` and `"Changes requested"` when open or reopened) receive the `"Upload a response"` button, opening/focusing the inline phase upload panel when `canUploadDocument` is true.
+3. **W4:** Phase workflow questions are plain free-text only (no new question types in this increment) and are applied automatically once when that phase becomes current on an order.
+4. **S1:** The administrator Default folders list continues to apply to every new order alongside any per-phase Document/Audio folders whose switch is turned on.
+5. **Versioning:** Existing orders keep their pinned workflow version and are never retroactively altered by newly published versions or workflow clones.
+
+---
 
 ## Quality, accessibility, and verification gates
 
-- **Responsive:** Every new/updated screen and dialog tested at `320 px`, `768 px`, and `1280 px` with zero horizontal overflow.
+- **Responsive:** Every new/updated screen and dialog verified at `320 px`, `768 px`, and `1280 px` with zero horizontal overflow.
 - **Accessibility:** Keyboard-only operation, visible focus indicators, proper labels and live regions, minimum `44 px` (`min-h-11`) interactive targets on updated controls, and `0` axe violations.
-- **Server authority:** Client displays server validation issues verbatim and gates `"Upload a response"` strictly on `stage.canUploadDocuments`.
-- **Tests:** Client and server tests covering each requirement (`W1`–`W4`, `C1`, `S1`) written so each test fails if the behaviour is removed.
+- **Server authority:** Client displays server validation issues verbatim and gates `"Upload a response"` strictly on `stage.canUploadDocument`.
 - **Checks before every push:** `scripts/dev/tc.sh` and whole-repo `scripts/dev/lint.sh .` clean (`EXIT 0`), one heavy command at a time across peers, single `Co-authored-by` trailer, plain push (no force push).
