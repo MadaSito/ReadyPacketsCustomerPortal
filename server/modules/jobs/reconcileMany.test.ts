@@ -4,7 +4,7 @@
  */
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { newRequestContext } from "../../core/requestContext.js";
+import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createTestDeps, fakePrincipal } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
@@ -189,6 +189,35 @@ describe("jobs.admin.reconcileMany", () => {
     expect(await gateCount()).toBe(1);
     expect((await events("job.unknown.acknowledged")).map((event) => event.jobId)).toEqual([b]);
     expect(await events("job.unknown.batch_reconciled")).toMatchObject([{ outcome: "failed", safeCounts: { failed: 1 } }]);
+  });
+
+  it("logs one structured warning per failed item with ids, batch, request id and error class only", async () => {
+    const f = fixture();
+    const a = await unknownJob(f, HOUSEKEEPING);
+    const b = await unknownJob(f, HOUSEKEEPING);
+    const original = f.audit.record.bind(f.audit);
+    const spy = vi.spyOn(f.audit, "record").mockImplementation(async (event, tx) => {
+      if (event.eventName === "job.unknown.acknowledged" && event.jobId === a) throw new Error("synthetic secret detail 4111");
+      return original(event, tx);
+    });
+    const warn = vi.fn();
+    const logger = { ...f.h.deps.logger, warn };
+    const admin = createJobsAdmin({ ...f.h.deps, audit: f.audit, jobs: f.jobs, mailer: createMailer({ ...f.h.deps, audit: f.audit, jobs: f.jobs }), logger });
+    const request = newRequestContext("test", { requestId: "req_batch_test", traceId: "0af7651916cd43dd8448eb211c80319c" });
+    let result!: Awaited<ReturnType<typeof admin.reconcileMany>>;
+    try {
+      result = await runWithRequestContext(request, () =>
+        admin.reconcileMany(f.operator, { publicIds: [a, b], externalSystemsChecked: false, ...word }));
+    } finally { spy.mockRestore(); }
+    expect(result.counts).toMatchObject({ failed: 1, reconciled: 1 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [message, context] = warn.mock.calls[0]!;
+    expect(message).toBe("job reconciliation item failed");
+    expect(context).toEqual({
+      component: "jobs.admin", job_id: a, batch_id: result.batchId, error_class: "Error",
+      request_id: "req_batch_test", trace_id: "0af7651916cd43dd8448eb211c80319c",
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/synthetic|secret|4111|payload/);
   });
 
   it("returns AUDIT_UNAVAILABLE with the batch id when the summary fails, keeping the items, and a repeat records a summary", async () => {

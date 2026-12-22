@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-o
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import { ulid, ULID_PATTERN } from "../../core/ids.js";
+import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, ModuleHealth, SessionPrincipal, Tx } from "../../core/types.js";
 import { roleHasCapability, STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
@@ -368,8 +369,16 @@ export function createJobsAdmin(deps: ModuleDeps) {
         try {
           const result = await db.transaction((tx) => reconcileUnknownJob(tx, publicId, batchId));
           items.push({ publicId, outcome: result.outcome, jobType: result.type, reconciledAt: result.reconciledAt });
-        } catch {
+        } catch (error) {
           // The item's transaction rolled back: no reconciledAt, no per-job event. Other items continue.
+          // Log the error class or code only: never its message text or the payload.
+          const errorClass = error instanceof DomainError ? `${error.code}:${error.reasonCode}`
+            : error instanceof Error ? error.name : typeof error;
+          deps.logger.warn("job reconciliation item failed", {
+            component: "jobs.admin", job_id: publicId, batch_id: batchId,
+            error_class: /^[A-Za-z0-9_:]{1,80}$/.test(errorClass) ? errorClass : "unrecognised",
+            request_id: getRequestContext()?.requestId ?? null, trace_id: getRequestContext()?.traceId ?? null,
+          });
           items.push({ publicId, outcome: "failed", jobType: typeOf.get(publicId) ?? null, reconciledAt: null });
         }
       }

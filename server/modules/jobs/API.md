@@ -100,6 +100,8 @@ interface MailTemplateStore {
     - At most 100 unique ids. `externalSystemsChecked` must be true when any selected type is outside `SUPERSEDABLE_SCHEDULED_TYPES`.
     - Every item goes through the same rule as `acknowledgeUnknown`, in its own transaction. Each item reports one of `reconciled | skipped_already_reconciled | skipped_not_unknown | not_found | failed`.
     - Audit: one `job.unknown.acknowledged` per reconciled job (with `batch_id` and `job_type`) and one `job.unknown.batch_reconciled` summary.
+    - A failed item logs one `job reconciliation item failed` warning. It carries only `job_id`, `batch_id`, `error_class` (error class or domain code), `request_id` and `trace_id`, with no message text or payload.
+    - When the summary write fails, the call returns `AUDIT_UNAVAILABLE` with `batchId`. That first batch's per-job events keep its `batch_id`, and no summary is ever written for it. A retry has its own `batch_id`; its summary shows `reconciled: 0` and skipped items. Auditors must not expect exactly one summary per `batch_id`. The per-job events, not the summary, are the record that a job was reconciled.
     - Nothing is re-run, retried or resent, and the upgrade gate is unchanged.
   - `jobs.admin.awaitingReconciliation({ type? }) → { total, byType[{ type, count, externalEffect }], jobs[{ publicId, type }], truncated, batchMax }` requires `jobs.read`.
   - `jobs.admin.list` accepts `unreconciledOnly`.
