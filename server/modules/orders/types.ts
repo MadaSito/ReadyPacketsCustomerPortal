@@ -170,6 +170,11 @@ export interface PortableSelection {
   orderIds?: number[];
   /** Increment 08 (D3): orders whose id OR group_root_order_id is in the list (whole groups). */
   groupRootIds?: number[];
+  /**
+   * Increment 24 (L6): with both `customerIds` and `groupRootIds`, match orders of those customers OR in those groups
+   * (a mixed records selection). Default: every given filter must match.
+   */
+  union?: boolean;
   /** Increment 09 (D2): include trashed orders and tombstones (whole-installation export only). Default: live only. */
   includeTrashed?: boolean;
 }
