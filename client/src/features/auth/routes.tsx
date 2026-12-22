@@ -13,6 +13,7 @@ export const authFeature: FeatureRoutes = {
     { path: "/privacy", access: "public", title: "Portal privacy notice", component: lazy(() => import("./pages/PrivacyPage")) },
     { path: "/terms", access: "public", title: "Portal terms of use", component: lazy(() => import("./pages/TermsPage")) },
     { path: "/mfa", access: "transition", title: "Two-step verification", component: lazy(() => import("./pages/MfaChallengePage")) },
+    { path: "/mfa/choose", access: "transition", title: "Choose how to verify your sign-in", component: lazy(() => import("./pages/MfaChoicePage")) },
     { path: "/mfa/enrol", access: "transition", title: "Set up two-step verification", component: lazy(() => import("./pages/MfaEnrolPage")) },
     { path: "/mfa/recovery-codes", access: "transition", title: "Recovery codes", component: lazy(() => import("./pages/RecoveryCodesPage")) },
     { path: "/change-password", access: "transition", title: "Set a new password", component: lazy(() => import("./pages/ChangePasswordPage")) },

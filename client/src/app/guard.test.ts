@@ -98,6 +98,26 @@ describe("route guard", () => {
     expect(decideRoute("customer", "/orders", { status: "error" })).toEqual({ kind: "unavailable" });
     expect(decideRoute("public", "/sign-in", { status: "error" })).toEqual({ kind: "render" });
   });
+  it("increment 23 (LA4): choose_mfa_method renders /mfa/choose and cannot reach data or other transition routes", () => {
+    const choosing: SessionView = { status: "remediation", role: "customer", nextStep: "choose_mfa_method", welcomeHostsMfa: true };
+    expect(stepPath("choose_mfa_method")).toBe("/mfa/choose");
+    expect(stepPath("choose_mfa_method", true)).toBe("/mfa/choose");
+    expect(decideRoute("transition", "/mfa/choose", choosing)).toEqual({ kind: "render" });
+    for (const [access, path] of [
+      ["customer", "/"],
+      ["customer", "/orders"],
+      ["customer", "/account/security"],
+      ["staff", "/admin"],
+      ["admin", "/admin/settings/sign-in-verification"],
+      ["public", "/sign-in"],
+      ["transition", "/mfa"],
+      ["transition", "/mfa/enrol"],
+      ["transition", "/welcome"],
+    ] as const) {
+      expect(decideRoute(access, path, choosing)).toEqual({ kind: "redirect", to: "/mfa/choose" });
+    }
+    expect(safeNextPath("/mfa/choose")).toBeNull();
+  });
   it("safeNextPath rejects open redirects and auth screens", () => {
     for (const bad of ["https://evil.example.test", "//evil.example.test", "/\\evil", "javascript:alert(1)", "/sign-in", "/mfa", "/x\u0000"]) expect(safeNextPath(bad)).toBeNull();
     expect(safeNextPath("/orders/01H?tab=files")).toBe("/orders/01H?tab=files");

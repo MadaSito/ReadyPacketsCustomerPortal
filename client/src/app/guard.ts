@@ -3,19 +3,21 @@
  * decides which screen to show. A remediation session is always sent to the screen of its nextStep and can
  * never see data screens; a full session never sees transition screens; no decision can loop.
  */
-import type { TransitionStep, UserRole } from "@shared/domain";
+import type { UserRole } from "@shared/domain";
+import type { ClientTransitionStep } from "@/lib/authApi";
 import type { RouteAccess } from "@/lib/routes";
 
 export type SessionView =
   | { status: "loading" }
   | { status: "anonymous" }
   | { status: "error" }
-  | { status: "remediation"; role: UserRole; nextStep: TransitionStep; welcomeHostsMfa?: boolean }
+  | { status: "remediation"; role: UserRole; nextStep: ClientTransitionStep; welcomeHostsMfa?: boolean }
   | { status: "full"; role: UserRole };
 
 /** Canonical screen per transition step (first entry) plus other screens that may legitimately host it. */
-export const STEP_PATHS: Record<TransitionStep, readonly string[]> = {
+export const STEP_PATHS: Record<ClientTransitionStep, readonly string[]> = {
   verify_email: ["/verify-email"],
+  choose_mfa_method: ["/mfa/choose"],
   mfa_challenge: ["/mfa"],
   enroll_mfa: ["/mfa/enrol"],
   // Enrolment shows the freshly issued codes inline; /mfa/recovery-codes handles reissue after a lost response.
@@ -28,14 +30,14 @@ export const STEP_PATHS: Record<TransitionStep, readonly string[]> = {
 };
 
 /** Increment 12 (D2): the pre-MFA steps `/welcome` hosts (canonically) when `identity.me.welcomeHostsMfa` is true. */
-export const WELCOME_HOSTED_STEPS: ReadonlySet<TransitionStep> = new Set<TransitionStep>(["enroll_mfa", "acknowledge_recovery_codes"]);
+export const WELCOME_HOSTED_STEPS: ReadonlySet<ClientTransitionStep> = new Set<ClientTransitionStep>(["enroll_mfa", "acknowledge_recovery_codes"]);
 
 /** Screens that may host `step` for this session; the first is canonical. */
-export function stepPathsFor(step: TransitionStep, welcomeHostsMfa = false): readonly string[] {
+export function stepPathsFor(step: ClientTransitionStep, welcomeHostsMfa = false): readonly string[] {
   return welcomeHostsMfa && WELCOME_HOSTED_STEPS.has(step) ? ["/welcome", ...STEP_PATHS[step]] : STEP_PATHS[step];
 }
 
-export function stepPath(step: TransitionStep, welcomeHostsMfa = false): string {
+export function stepPath(step: ClientTransitionStep, welcomeHostsMfa = false): string {
   return stepPathsFor(step, welcomeHostsMfa)[0]!;
 }
 
