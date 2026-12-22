@@ -1,0 +1,58 @@
+/**
+ * Increment 25 (D10.1, B6.1, B10.1): the one function that decides whether a factory reset holds the gate.
+ *
+ * Held when a run has `active_slot = 1` and is either past `scheduled` (running, paused, failed after start) or is
+ * `scheduled` with `now < start_deadline`. A scheduled run past its deadline is not held even before anyone reads it;
+ * the lazy move to `expired` only records what already happened. `start_deadline` is never NULL (written at confirm).
+ *
+ * The same rule is exported as SQL for readers that cannot call this module (deploy/upgrade.sh, the backup account).
+ * Fail closed: a read error is reported to the caller, which must refuse.
+ */
+import { and, eq, gt, ne, or } from "drizzle-orm";
+import type { DbOrTx } from "../../core/types.js";
+import { factoryResetRuns, type FactoryResetRunState, type FactoryResetStage } from "./schema.js";
+
+/** SQL twin of `isHeld` for shell and backup readers (`?` = now, UTC `DATETIME(3)`). */
+export const HELD_SQL =
+  "SELECT COUNT(*) AS held FROM `factory_reset_runs` WHERE `active_slot` = 1 AND (`state` <> 'scheduled' OR `start_deadline` > ?)";
+
+/** Same rule with the database clock, for deploy/upgrade.sh (no application clock there). */
+export const HELD_SQL_DB_CLOCK =
+  "SELECT COUNT(*) AS held FROM `factory_reset_runs` WHERE `active_slot` = 1 AND (`state` <> 'scheduled' OR `start_deadline` > UTC_TIMESTAMP(3))";
+
+export interface HeldRun {
+  readonly publicId: string;
+  readonly state: FactoryResetRunState;
+  readonly stage: FactoryResetStage | null;
+  readonly stageIndex: number;
+}
+
+/** Pure rule over a row (also used by tests and by the lazy expiry). */
+export function rowHoldsGate(row: { state: FactoryResetRunState; activeSlot: number | null; startDeadline: Date }, now: Date): boolean {
+  if (row.activeSlot !== 1) return false;
+  return row.state !== "scheduled" || row.startDeadline.getTime() > now.getTime();
+}
+
+/** The held run, or null. Pass `tx` to read inside a transaction (no lock; callers that need one lock the row). */
+export async function heldRun(db: DbOrTx, now: Date): Promise<HeldRun | null> {
+  const rows = await db
+    .select({
+      publicId: factoryResetRuns.publicId,
+      state: factoryResetRuns.state,
+      stage: factoryResetRuns.stage,
+      stageIndex: factoryResetRuns.stageIndex,
+    })
+    .from(factoryResetRuns)
+    .where(
+      and(
+        eq(factoryResetRuns.activeSlot, 1),
+        or(ne(factoryResetRuns.state, "scheduled"), gt(factoryResetRuns.startDeadline, now)),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function isHeld(db: DbOrTx, now: Date): Promise<boolean> {
+  return (await heldRun(db, now)) !== null;
+}

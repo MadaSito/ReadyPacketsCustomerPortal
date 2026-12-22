@@ -142,6 +142,18 @@ export function createJobsAdmin(deps: ModuleDeps) {
     return gate?.active ?? false;
   }
 
+  /** Increment 25 (D10.5): the factory reset's public state for banners; no counts. An unreadable run table reads as held. */
+  async function factoryResetBanner(): Promise<{ active: true; state: string } | null> {
+    const reset = deps.services.factoryReset as ModuleDeps["services"]["factoryReset"] | undefined;
+    if (!reset) return null;
+    try {
+      const run = await reset.gate.heldRun();
+      return run ? { active: true, state: run.state } : null;
+    } catch {
+      return { active: true, state: "unknown" };
+    }
+  }
+
   async function limitVerification(subject: "request" | "confirm") {
     const verdict = await deps.rateLimiter.consume("expensive", `mail:audit-copy:${subject}`, 1);
     if (!verdict.allowed) {
@@ -253,7 +265,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
     },
     async maintenanceBanner() {
       const active = await isDraining();
-      return { active, message: active ? activeMessage : null };
+      return { active, message: active ? activeMessage : null, factoryReset: await factoryResetBanner() };
     },
     maintenance: {
       customerAccess: customerMaintenance.customerAccess,
@@ -271,7 +283,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
       const active = await isDraining();
       const counts = await drainCounts(db);
       return { active, ...counts, state: !active ? "open" as const : counts.unresolved > 0 ? "unproved" as const
-        : counts.running > 0 ? "draining" as const : "queue_drained" as const };
+        : counts.running > 0 ? "draining" as const : "queue_drained" as const, factoryReset: await factoryResetBanner() };
     },
     async setMaintenance(principal: SessionPrincipal | null, input: { active: boolean; expectedActive: boolean }) {
       await authorize(principal, "maintenance.manage");
