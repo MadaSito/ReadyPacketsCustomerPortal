@@ -28,13 +28,14 @@ import {
   INTEGRATIONS_STRIPE_FLAG,
   INTEGRATIONS_POSTHOG_ALLOWED_ORIGINS,
 } from "../integrations/settings.js";
-import { configImportHookFor, registerConfigImportHook } from "./configImportHooks.js";
+import { clearConfigImportHooks, configImportHookFor, registerConfigImportHook } from "./configImportHooks.js";
 import {
   CONFIG_FORMAT,
   CONFIG_V2_MAX_DOCUMENT_BYTES,
   MAX_ACCESS_CRITICAL_CONFIRMATIONS,
   createConfigTransfer,
   type ConfigTransfer,
+  type LegacyV1Body,
 } from "./configTransfer.js";
 import {
   checksumLegacyV1DocumentForTests,
@@ -89,6 +90,8 @@ beforeAll(async () => {
 });
 afterAll(() => t.cleanup());
 beforeEach(async () => {
+  // Each test starts with no owner hooks; the connection-hook block registers its own (order independent).
+  clearConfigImportHooks();
   await t.db.delete(platformSettings);
   h = createTestDeps({ db: t.db });
   store = createSettingsStore({ db: t.db, clock: h.clock, logger: silentLogger, crypto: h.deps.crypto, audit: h.audit });
@@ -557,6 +560,84 @@ describe("connection owner hooks (C10.2, C10.3; M4, L8, L10)", () => {
     expect(await reasonOf(applyWith(document, preview.digest, ["connections", "general"], [INTEGRATIONS_SMTP_CONFIG.key], stale))).toBe("STEP_UP_REQUIRED");
     expect(await readSetting(store, COLOR)).toBe("blue");
     expect((await readSetting(store, INTEGRATIONS_SMTP_CONFIG)).fromName).toBe("Other");
+  });
+
+  const v1Document = (settings: LegacyV1Body["settings"]) =>
+    signLegacyV1DocumentForTests({
+      format: CONFIG_FORMAT as typeof CONFIG_FORMAT,
+      formatVersion: 1 as const,
+      exportedAt: "2026-11-01T00:00:00.000Z",
+      source: { installationId: "older-install", releaseRef: "older" },
+      settings,
+      secrets: null,
+    }, PASS);
+
+  it("a v1 HMAC file goes through the same owner hook: confirmation, capability, egress before the transaction and the secret-clearing rule", async () => {
+    await store.update(INTEGRATIONS_SMTP_CONFIG.key, { ...SMTP, host: "smtp-old.example.test", passwordLast4: "ab12" });
+    await store.updateSecret(INTEGRATIONS_SMTP_PASSWORD.key, SMTP_PASSWORD);
+    await store.update(SMTP_FLAG, true);
+    h.audit.clear();
+    const document = await v1Document([{ key: INTEGRATIONS_SMTP_CONFIG.key, value: SMTP }]);
+    const preview = await transfer.preview(document, PASS, actor);
+    expect(preview.formatVersion).toBe(1);
+    expect(preview.rejected).toEqual([]);
+    expect(preview.skipped.map((s) => s.reason)).not.toContain("OWNER_MANAGED");
+    expect(preview.categories.find((c) => c.key === "connections")).toMatchObject({ defaultSelected: false, changes: 1 });
+    const change = preview.changes.find((c) => c.key === INTEGRATIONS_SMTP_CONFIG.key)!;
+    expect(change).toMatchObject({ category: "connections", change: "modify", accessCritical: true });
+    expect(change.from).toContain("smtp-old.example.test");
+    expect(change.to).toContain("smtp.example.test");
+    expect(change.consequence).toBe(`SMTP password must be re-entered; mail will be off until verified again. ${emailCodeSentence(3)}`);
+    expect(preview.reenter.map((r) => r.key)).toContain(INTEGRATIONS_SMTP_PASSWORD.key);
+
+    // Access-critical: refused without the exact confirmation; nothing changes.
+    expect(await reasonOf(applyWith(document, preview.digest, ["connections"]))).toBe("CONFIG_ACCESS_CRITICAL_UNCONFIRMED");
+    expect(await readSetting(store, INTEGRATIONS_SMTP_CONFIG)).toMatchObject({ host: "smtp-old.example.test", passwordLast4: "ab12" });
+
+    // Owner capability (M4): without it the key is skipped, the connections category has nothing to apply, nothing is written.
+    await withoutAdminCapabilities(["integrations.manage", "mail.manage"], async () => {
+      const denied = await transfer.preview(document, PASS, actor);
+      expect(denied.skipped).toEqual(expect.arrayContaining([
+        { key: INTEGRATIONS_SMTP_CONFIG.key, label: INTEGRATIONS_SMTP_CONFIG.label, reason: "OWNER_CAPABILITY_REQUIRED", capability: "integrations.manage or mail.manage" },
+      ]));
+      expect(denied.changes.map((c) => c.key)).not.toContain(INTEGRATIONS_SMTP_CONFIG.key);
+      expect(await reasonOf(applyWith(document, denied.digest, ["connections"], [INTEGRATIONS_SMTP_CONFIG.key]))).toBe("CONFIG_CATEGORY_INVALID");
+    });
+    expect(await readSetting(store, INTEGRATIONS_SMTP_CONFIG)).toMatchObject({ host: "smtp-old.example.test", passwordLast4: "ab12" });
+    expect((await store.describeOne(INTEGRATIONS_SMTP_PASSWORD.key)).configured).toBe(true);
+    expect(h.audit.named("integration.smtp.updated")).toHaveLength(0);
+
+    // Confirmed: egress is prepared outside every transaction, then the endpoint change clears the bound secret.
+    egressProbe = [];
+    try {
+      await applyWith(document, preview.digest, ["connections"], [INTEGRATIONS_SMTP_CONFIG.key]);
+      expect(egressProbe).toEqual([{ lockFree: true }]);
+    } finally {
+      egressProbe = null;
+    }
+    expect(await readSetting(store, INTEGRATIONS_SMTP_CONFIG)).toMatchObject({ host: "smtp.example.test", passwordLast4: null });
+    expect((await store.describeOne(INTEGRATIONS_SMTP_PASSWORD.key)).configured).toBe(false);
+    expect(await store.storedValue(SMTP_FLAG)).toBe(false);
+    expect(cleared).toEqual(["smtp"]);
+    expect(h.audit.named("integration.smtp.updated")).toEqual([expect.objectContaining({ attributes: expect.objectContaining({ enabled: false, password_updated: true }) })]);
+    expect(h.audit.named("platform.config.imported").at(-1)).toMatchObject({ attributes: { format_version: "1", integrity: "authenticated" } });
+  });
+
+  it("a v1 HMAC file with the Stripe flag on is rejected INCOMPLETE_CONNECTION and blocks the connections category; the flag stays off", async () => {
+    await store.update(COLOR.key, "blue");
+    const document = await v1Document([
+      { key: COLOR.key, value: "green" },
+      { key: INTEGRATIONS_STRIPE_CONFIG.key, value: { ...DEFAULT_STRIPE_CONFIG } },
+      { key: STRIPE_FLAG, value: true },
+    ]);
+    const preview = await transfer.preview(document, PASS, actor);
+    expect(preview.formatVersion).toBe(1);
+    expect(preview.rejected).toEqual([{ key: STRIPE_FLAG, reason: "INCOMPLETE_CONNECTION" }]);
+    expect(await reasonOf(applyWith(document, preview.digest, ["connections", "general"]))).toBe("IMPORT_HAS_REJECTIONS");
+    expect(await readSetting(store, COLOR)).toBe("blue");
+    await applyWith(document, preview.digest, ["general"]);
+    expect(await readSetting(store, COLOR)).toBe("green");
+    expect(await store.storedValue(STRIPE_FLAG)).not.toBe(true);
   });
 
   it("never exports *Last4 and the destination keeps its own", async () => {

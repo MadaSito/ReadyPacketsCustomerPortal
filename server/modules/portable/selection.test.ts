@@ -4,7 +4,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestDeps, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
@@ -27,7 +27,8 @@ import * as ordersSchema from "../orders/schema.js";
 import { createPortableModule } from "./index.js";
 import { portableRouter } from "./router.js";
 import * as portableSchema from "./schema.js";
-import { queryKindOf } from "./selection.js";
+import { queryKindOf, SELECTION_LIMITS } from "./selection.js";
+import { PACKAGE_LIMITS, TRANSFER_MAX_OBJECTS, TRANSFER_MAX_RECORDS } from "./transferPolicy.js";
 
 const testSchema = {
   ...identitySchema, ...ordersSchema, ...filesSchema, ...portableSchema, ...billingProfileSchema,
@@ -110,6 +111,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(() => t?.cleanup());
 beforeEach(() => h.audit.clear());
+afterEach(() => vi.restoreAllMocks());
 
 describe("selection pickers", () => {
   it("returns only the table fields, needs no step-up, and audits counts and filter shape without the text", async () => {
@@ -298,6 +300,75 @@ describe("mixed records selection (L6)", () => {
   });
 });
 
+describe("scan and package limits (A4)", () => {
+  /** The selection reads identity lazily, so a spy that forwards a small raw-row budget reaches the real scan. */
+  function withMatchBudget(rawBudget: number) {
+    const identity = h.services.identity;
+    const real = identity.matchPortableCustomersInTx.bind(identity);
+    vi.spyOn(identity, "matchPortableCustomersInTx").mockImplementation((db, filter, stopAt) => real(db, filter, stopAt, rawBudget));
+  }
+
+  it("a customer filter whose scan runs out of raw rows is refused PORTABLE_SELECTION_TOO_BROAD at count, preview and export", async () => {
+    const filter = { query: "Greene" };
+    // The real budget counts both Greene customers.
+    const counted = await h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: filter } } });
+    expect(counted.matches.customers).toMatchObject({ count: 2, capped: false });
+    // A 1-row budget ends the scan before the second match: the count would be wrong, so it is refused instead.
+    withMatchBudget(1);
+    await expect(h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: filter } } }))
+      .rejects.toMatchObject({ code: "VALIDATION", reasonCode: "PORTABLE_SELECTION_TOO_BROAD" });
+    const part = { filter, expectedCount: 2, token: counted.matches.customers!.token! };
+    await expect(h.services.portable.selection.preview(admin, { selection: { kind: "records", customers: part } }))
+      .rejects.toMatchObject({ reasonCode: "PORTABLE_SELECTION_TOO_BROAD" });
+    await expect(h.services.portable.startExport(admin, { selection: { kind: "records", customers: part }, passphrase: PASSPHRASE }))
+      .rejects.toMatchObject({ reasonCode: "PORTABLE_SELECTION_TOO_BROAD" });
+    expect(h.audit.named("portable.export.refused")).toEqual([expect.objectContaining({ reasonCode: "PORTABLE_SELECTION_TOO_BROAD" })]);
+    expect(h.audit.named("portable.export.requested")).toEqual([]);
+  });
+
+  it("a budget that covers the scan is not refused (the refusal is the budget, not the filter)", async () => {
+    withMatchBudget(1000);
+    const counted = await h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: { query: "Greene" } } } });
+    expect(counted.matches.customers).toMatchObject({ count: 2, capped: false });
+  });
+
+  type FilePage = Awaited<ReturnType<TestHarness["services"]["files"]["portableFiles"]>>;
+  const filePage = (sizes: number[]): FilePage => ({ items: sizes.map((size) => ({ size })), nextCursor: null }) as unknown as FilePage;
+  const cases: { limit: keyof typeof SELECTION_LIMITS; max: number; stub: () => void }[] = [
+    {
+      limit: "records_per_type", max: TRANSFER_MAX_RECORDS,
+      stub: () => {
+        const items = Array.from({ length: TRANSFER_MAX_RECORDS + 1 }, (_, i) => ({ id: 1_000_000 + i, publicId: ulid(), ownerUserId: zeus.userId, groupRootOrderId: null }));
+        vi.spyOn(h.services.orders.portableSelection, "closureInTx").mockResolvedValue({ groupRoots: [], items });
+        vi.spyOn(h.services.files, "portableFiles").mockResolvedValue(filePage([]));
+      },
+    },
+    { limit: "objects", max: TRANSFER_MAX_OBJECTS, stub: () => void vi.spyOn(h.services.files, "portableFiles").mockResolvedValue(filePage(Array.from({ length: TRANSFER_MAX_OBJECTS + 1 }, () => 1))) },
+    { limit: "object_bytes", max: PACKAGE_LIMITS.maxObjectBytes, stub: () => void vi.spyOn(h.services.files, "portableFiles").mockResolvedValue(filePage([PACKAGE_LIMITS.maxObjectBytes + 1])) },
+    { limit: "total_bytes", max: SELECTION_LIMITS.total_bytes, stub: () => void vi.spyOn(h.services.files, "portableFiles").mockResolvedValue(filePage([100 * 1024 * 1024, 100 * 1024 * 1024])) },
+  ];
+  for (const { limit, max, stub } of cases) {
+    it(`pre-flight: a selection over the ${limit} limit is reported by preview and refused by startExport as PORTABLE_SELECTION_TOO_LARGE ${limit}`, async () => {
+      const ledger = async () => Number((await t.db.select({ n: sql<number>`count(*)` }).from(portableSchema.portableExports))[0]?.n);
+      const ledgerBefore = await ledger();
+      const selection = { kind: "records" as const, customers: { ids: [zeus.publicId] } };
+      const clean = await h.services.portable.selection.preview(admin, { selection });
+      expect(clean.exceeded).toEqual([]);
+      stub();
+      const preview = await h.services.portable.selection.preview(admin, { selection });
+      expect(preview.exceeded).toEqual([{ limit, max }]);
+      h.audit.clear();
+      await expect(h.services.portable.startExport(admin, { selection, passphrase: PASSPHRASE }))
+        .rejects.toMatchObject({ reasonCode: "PORTABLE_SELECTION_TOO_LARGE", details: { limit, max } });
+      expect(h.audit.named("portable.export.refused")).toEqual([
+        expect.objectContaining({ reasonCode: "PORTABLE_SELECTION_TOO_LARGE", attributes: expect.objectContaining({ exceeded_limit: limit }) }),
+      ]);
+      expect(h.audit.named("portable.export.requested")).toEqual([]);
+      expect(await ledger()).toBe(ledgerBefore);
+    });
+  }
+});
+
 describe("router contract", () => {
   it("bounds ids at 500 per kind and needs at least one part", async () => {
     const ids = Array.from({ length: 501 }, () => ulid());
@@ -307,16 +378,34 @@ describe("router contract", () => {
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
-  it("caps a count at 500 and gives no token; a filter export over 500 is refused by name", async () => {
+  it("a filter counted at 500 gets a token; when it grows past 500 before startExport the export is refused TOO_LARGE roots_customers, and a count over 500 is capped with no token", async () => {
+    const filter = { status: "pending_activation" as const };
+    const before = await h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: filter } } });
+    const existing = before.matches.customers!.count;
+    expect(existing).toBeLessThan(500);
     const many = await t.db.transaction(async (tx) => {
       const created = [];
-      for (let i = 0; i < 499; i += 1) {
+      for (let i = 0; i < 500 - existing; i += 1) {
         created.push(await h.services.identity.createPendingCustomer({ email: `bulk.${i}@example.test`, name: `Bulk Fixture ${i}`, createdAt: CREATED }, { tx }));
       }
       return created;
     });
-    expect(many).toHaveLength(499);
-    const counted = await h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: { status: "pending_activation" } } } });
-    expect(counted.matches.customers).toEqual({ count: 500, capped: true, token: null });
+    expect(many).toHaveLength(500 - existing);
+    const atLimit = await h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: filter } } });
+    expect(atLimit.matches.customers).toEqual({ count: 500, capped: false, token: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    const part = { filter, expectedCount: 500, token: atLimit.matches.customers!.token! };
+
+    // One more match after the preview: the export re-runs the filter and refuses by name, before any ledger row.
+    await customer("Bulk Fixture Late", "bulk.late@example.test");
+    h.audit.clear();
+    await expect(h.services.portable.startExport(admin, { selection: { kind: "records", customers: part }, passphrase: PASSPHRASE }))
+      .rejects.toMatchObject({ reasonCode: "PORTABLE_SELECTION_TOO_LARGE", details: { limit: "roots_customers", max: 500 } });
+    expect(h.audit.named("portable.export.refused")).toEqual([
+      expect.objectContaining({ reasonCode: "PORTABLE_SELECTION_TOO_LARGE", attributes: expect.objectContaining({ exceeded_limit: "roots_customers" }) }),
+    ]);
+    expect(h.audit.named("portable.export.requested")).toEqual([]);
+
+    const capped = await h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: filter } } });
+    expect(capped.matches.customers).toEqual({ count: 500, capped: true, token: null });
   }, 120_000);
 });

@@ -1018,10 +1018,11 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     },
     /**
      * Increment 24 (L5): the customers a filter matches inside the caller's snapshot, stopping at `stopAt`.
-     * Refuses PORTABLE_SELECTION_TOO_BROAD when the raw-row budget runs out first.
+     * Refuses PORTABLE_SELECTION_TOO_BROAD when the raw-row budget runs out first. `rawBudget` is a test seam only:
+     * production callers never pass it, so the budget is MATCH_RAW_BUDGET (20,000 rows).
      */
-    async matchPortableCustomersInTx(db: DbOrTx, filter: PortableCustomerFilter, stopAt: number) {
-      const result = await scanCustomers(db, filter, { before: null, want: stopAt, rawBudget: MATCH_RAW_BUDGET });
+    async matchPortableCustomersInTx(db: DbOrTx, filter: PortableCustomerFilter, stopAt: number, rawBudget: number = MATCH_RAW_BUDGET) {
+      const result = await scanCustomers(db, filter, { before: null, want: stopAt, rawBudget });
       if (result.budgetHit) {
         throw validation("PORTABLE_SELECTION_TOO_BROAD", "This search matches too broadly to count. Narrow the search and try again.");
       }
