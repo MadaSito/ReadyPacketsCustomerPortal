@@ -497,6 +497,28 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
     /** Increment 23 (M1): `factor` = the family that proved it (totp | passkey | recovery_code | email_code). */
     markStepUp: (sessionId: string, opts: { tx?: Tx; proof: MfaProof; factor?: StepUpFactor }) => rotateWith(sessionId, { kind: "step_up", proof: proofOf(opts), factor: opts.factor }, opts.tx),
 
+    /**
+     * Increment 23 (D5.6, L4): the session KEPT after a self-service method change, inside the commit transaction.
+     * Rotates the token and CSRF secret (anti-fixation), sets `mfa_proof` to the proof just made for the new factor
+     * (replacing, not combining: the old method's proof no longer describes this account), clears the step-up proof,
+     * time and factor and the pending value. The sign-in time and absolute expiry are never touched.
+     */
+    async keepAfterMethodChange(sessionId: string, opts: { tx: Tx; proof: MfaProof }): Promise<IssuedSession> {
+      const proof = proofOf(opts);
+      const row = await sessionRow(opts.tx, sessionId, true);
+      const now = deps.clock.now();
+      if (!row || row.revokedAt !== null || row.absoluteExpiresAt.getTime() <= now.getTime() || row.authMethod !== "local") throw sessionNotCurrent();
+      const token = randomToken(32);
+      const csrfSecret = randomToken(32);
+      await opts.tx.update(userSessions).set({
+        mfaVerifiedAt: now, mfaProof: proof, stepUpAt: null, stepUpProof: null, stepUpFactor: null,
+        mfaPendingKind: null, mfaPendingMethod: null,
+        tokenHash: deps.crypto.hashToken(token), csrfSecretEnc: deps.crypto.encrypt(csrfSecret, csrfAad(row.publicId)),
+        rotatedAt: now, lastSeenAt: now,
+      }).where(eq(userSessions.id, row.id));
+      return issued(row.publicId, token, csrfSecret, row.absoluteExpiresAt);
+    },
+
     /** Ends one session. Without `tx` it opens its own transaction (sign-out, resolver expiry) so R3 invalidation runs. */
     async revoke(sessionId: string, reason: string, opts: { tx?: Tx } = {}): Promise<void> {
       if (opts.tx) await endWhere(opts.tx, eq(userSessions.publicId, sessionId), reason, true);
@@ -616,7 +638,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       principal: SessionPrincipal,
       tx: Tx,
       opts: { lock?: "update" | "share" } = {},
-    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof: MfaProof | null; stepUpProof: MfaProof | null }> {
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof: MfaProof | null; stepUpProof: MfaProof | null; stepUpFactor: StepUpFactor | null }> {
       const lock = opts.lock ?? "update";
       const [user] = await tx.select().from(users).where(eq(users.id, principal.userId)).limit(1).for(lock);
       const row = await sessionRow(tx, principal.sessionId, lock === "share" ? "share" : true);
@@ -637,7 +659,11 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         pendingSteps = pendingSteps.filter((step) => !OPS_WAIVABLE_STEPS.has(step));
       }
       const proofs = acceptedProofs(row, user);
-      return { pendingSteps, role: user.role, stepUpAt: proofs.stepUpAt, mfaVerifiedAt: proofs.mfaVerifiedAt, mfaProof: proofs.mfaProof, stepUpProof: proofs.stepUpProof };
+      return {
+        pendingSteps, role: user.role, stepUpAt: proofs.stepUpAt, mfaVerifiedAt: proofs.mfaVerifiedAt, mfaProof: proofs.mfaProof, stepUpProof: proofs.stepUpProof,
+        // Increment 23 (M1): the step-up's factor family, only while the step-up itself is accepted.
+        stepUpFactor: proofs.stepUpAt ? (row.stepUpFactor ?? null) : null,
+      };
     },
 
     /**

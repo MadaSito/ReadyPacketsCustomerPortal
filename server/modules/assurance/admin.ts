@@ -4,11 +4,10 @@ import { conflict, DomainError, forbidden, notFound } from "../../core/errors.js
 import { TOTP_FAILURE_LIMIT } from "./breakGlass.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import type { MfaMethod } from "../../../shared/mfaMethod.js";
-import { invalidateEmailCodes } from "./emailCodes.js";
 import type { AdminCredentialInput, AdminMfaTarget, AdminSetMfaMethodInput } from "./input.js";
 import { assertCurrent, requireFresh, strongVerificationRequired, throttle, type CurrentSession } from "./policy.js";
 import { allowsEmail, identityMfa } from "./ports.js";
-import { lastMethodChangeInTx, writeStoredMethodInTx } from "./methodChange.js";
+import { applyMethodChangeInTx, lastMethodChangeInTx } from "./methodChange.js";
 import { getPasskeys, getState, lockAccount } from "./store.js";
 
 type IdentityUser = NonNullable<Awaited<ReturnType<ModuleDeps["services"]["identity"]["getUserByPublicId"]>>>;
@@ -217,7 +216,6 @@ export function createCredentialAdmin(deps: ModuleDeps) {
       const method = input.method;
       const wantsEmail = allowsEmail(method);
       return scope(actor, publicId, async (tx, target) => {
-        const identity = deps.services.identity;
         const ports = identityMfa(deps);
         const facts = await ports.mfaMethodInTx(tx, target.id);
         if (!facts) throw notFound("USER_NOT_FOUND");
@@ -228,16 +226,16 @@ export function createCredentialAdmin(deps: ModuleDeps) {
           if (await ports.hasVerifiedEntraLinkInTx(tx, target.id)) throw externalUnsupported();
           if (!facts.emailVerified) throw conflict("EMAIL_NOT_VERIFIED", "This account's e-mail address is not verified, so e-mail codes cannot be used.");
         }
-        if (facts.stored === method) return { ok: true as const, method, sessionsRevoked: 0 };
-        const sessionsRevoked = await identity.sessions.revokeAllForUser(target.id, { reason: "ADMIN_MFA_METHOD_CHANGE", tx });
-        const factorsRemoved = method === "email";
-        if (factorsRemoved) await deps.services.assurance.resetSecondFactors(target.id, tx);
-        await writeStoredMethodInTx(deps, tx, target.id, method, "administrator", { actorUserId: actor.userId });
-        await invalidateEmailCodes(deps, tx, { userId: target.id });
+        // Increment 23: storing the same method on a choosing account still records it (ends the pending choice).
+        if (facts.stored === method && facts.choicePending !== true) return { ok: true as const, method, sessionsRevoked: 0 };
+        // D5.4: the one shared rule (revoke all, reset factors for `email`, write, invalidate codes).
+        const { sessionsRevoked, factorsRemoved } = await applyMethodChangeInTx(deps, tx, target.id, method, {
+          source: "administrator", actorUserId: actor.userId, revokeReason: "ADMIN_MFA_METHOD_CHANGE",
+        });
         await deps.audit.record({
           category: "admin", eventName: "admin.user.mfa_method_changed", action: "update", outcome: "completed",
           actor: { role: actor.role, userId: actor.userId }, resource: { type: "user", publicId: target.publicId },
-          attributes: { previous_method: facts.stored, method, factors_removed: factorsRemoved },
+          attributes: { previous_method: facts.stored, method, factors_removed: factorsRemoved, source: "administrator" },
           safeCounts: { revoked_count: sessionsRevoked },
         }, tx);
         await deps.services.engagement.notify({

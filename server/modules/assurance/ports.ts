@@ -40,7 +40,7 @@ export interface IdentityMfaPorts {
   queueMethodNoticeInTx(tx: Tx, userId: number, input: { method: MfaMethod; factorsRemoved: boolean }): Promise<void>;
   stampChangeCoolingInTx(tx: Tx, userId: number): Promise<Date>;
   /** Advisory L1: a verified Entra link on a local account (the Entra sign-in path cannot verify e-mail codes). */
-  hasVerifiedEntraLinkInTx(tx: Tx, userId: number): Promise<boolean>;
+  hasVerifiedEntraLinkInTx(tx: DbOrTx, userId: number): Promise<boolean>;
 }
 
 function unavailable(): never {

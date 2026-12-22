@@ -7,7 +7,7 @@ import type { ModuleDeps } from "../../container.js";
 import { notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, ModuleHealth, ModuleLifecycle, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
 import type { AuthMethod, TransitionStep, UserRole } from "../../../shared/domain.js";
-import type { MfaDefaultChoice, MfaMethod, MfaPendingKind, MfaProof } from "../../../shared/mfaMethod.js";
+import type { MfaDefaultChoice, MfaMethod, MfaPendingKind, MfaProof, StepUpFactor } from "../../../shared/mfaMethod.js";
 import { createAdminService, type AdminService, type CustomerListItem, type Page } from "./admin.js";
 import { createBreakGlassService } from "./breakGlass.js";
 import { createSsoService, type SsoService } from "./sso/service.js";
@@ -126,7 +126,9 @@ export interface IdentityModule extends ModuleLifecycle {
       principal: SessionPrincipal,
       tx: Tx,
       opts?: { lock?: "update" | "share" },
-    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; stepUpProof?: MfaProof | null }>;
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; stepUpProof?: MfaProof | null; stepUpFactor?: StepUpFactor | null }>;
+    /** Increment 23 (D5.6, L4): the kept session after a self-service method change (commit transaction only). */
+    keepAfterMethodChange(sessionId: string, opts: { tx: Tx; proof: MfaProof }): Promise<IssuedSession>;
     getState(sessionId: string, opts?: { tx?: DbOrTx }): Promise<SessionState | null>;
     /** Server-side only (background jobs; never tRPC/HTTP). Full principal of a live session, or throws. See API.md. */
     principalForJob(sessionId: string, expectedUserId: number, opts?: { tx?: Tx }): Promise<SessionPrincipal>;
@@ -224,7 +226,7 @@ export interface IdentityModule extends ModuleLifecycle {
     /** Increment 17 port (assurance): may this session receive / redeem an e-mail code right now? See API.md. */
     isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number; purpose?: string }): Promise<boolean>;
     /** Increment 17 port (assurance, review L1): true when the account has a VERIFIED Entra link. Read in the caller's tx. */
-    hasVerifiedEntraLinkInTx(tx: Tx, userId: number): Promise<boolean>;
+    hasVerifiedEntraLinkInTx(tx: DbOrTx, userId: number): Promise<boolean>;
   };
   searchCustomers(
     principal: SessionPrincipal,
@@ -325,6 +327,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       rotate: sessions.rotate,
       revoke: sessions.revoke,
       revokeAllForUser: sessions.revokeAllForUser,
+      keepAfterMethodChange: sessions.keepAfterMethodChange,
       assertCurrent: sessions.assertCurrent,
       principalForJob: sessions.principalForJob,
       getState: sessions.getState,

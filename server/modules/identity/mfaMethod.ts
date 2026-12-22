@@ -17,7 +17,7 @@ import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import type { AuthMethod, UserRole } from "../../../shared/domain.js";
 import {
   MFA_DEFAULT_CHOICES, MFA_METHODS, effectiveMfaMethod, firstChoiceOf, firstChoiceOffer, isChoosingAccount, sessionEffectiveMfaMethod,
-  type FirstChoiceOption, type MfaDefaultChoice, type MfaMethod, type MfaPendingKind, type MfaProof,
+  SELF_CHANGE_OFF, type FirstChoiceOption, type MfaDefaultChoice, type MfaMethod, type MfaPendingKind, type MfaProof, type SelfChangeView,
 } from "../../../shared/mfaMethod.js";
 import { readSetting, writeSetting } from "../platform/settingsRegistry.js";
 import { liveUserPredicate } from "./live.js";
@@ -109,6 +109,7 @@ type AssuranceEmailPorts = {
   invalidateEmailCodesInTx?: (tx: Tx, input: { userId: number; sessionIds?: readonly string[] }) => Promise<number>;
   getAssuranceState?: (userId: number, tx?: DbOrTx) => Promise<{ strongFactorEnrolled?: boolean; totpEnrolled?: boolean; passkeyCount?: number }>;
   promotionEligibilityInTx?: (tx: Tx, userId: number) => Promise<{ eligible: true } | { eligible: false; reason: "used_email_codes" | "no_authenticator" }>;
+  selfChangeState?: (principal: SessionPrincipal) => Promise<SelfChangeView>;
 };
 
 export const PROMOTION_MESSAGES = {
@@ -358,7 +359,8 @@ export function createMfaMethodService(
       // Increment 23 (D2.3): storing a method always ends a pending first-sign-in choice (and its session values).
       if (previous === method && (!emailCapable(method) || row.mfaEmailCapableSince) && row.mfaChoicePendingSince === null) return { previous, changed: false };
       await store(tx, row, method);
-      return { previous, changed: previous !== method };
+      // Ending a pending first-sign-in choice records the method too (LA2 "last change"), even when it is unchanged.
+      return { previous, changed: previous !== method || row.mfaChoicePendingSince !== null };
     },
 
     /**
@@ -430,6 +432,8 @@ export function createMfaMethodService(
           ? { methods: firstChoiceOffer({ allowed: await readSetting(deps.settings, MFA_CUSTOMER_METHODS), emailVerified: state.emailVerified, mailReady: await mailReady() }).methods }
           : null,
         pending: session && session.userId === row.id ? state.sessionPending : null,
+        // Increment 23 (D4): assurance computes it (step-up families, factors, windows); off when the port is absent.
+        selfChange: typeof port?.selfChangeState === "function" ? await port.selfChangeState(principal) : SELF_CHANGE_OFF,
       };
     },
 
@@ -549,6 +553,8 @@ export interface MeMfa {
   choice: { methods: FirstChoiceOption[] } | null;
   /** Increment 23 (D4): this session's pending value. */
   pending: { kind: MfaPendingKind; method: MfaMethod } | null;
+  /** Increment 23 (D4, LA1): what this session may change itself to (server-computed availability and times). */
+  selfChange: SelfChangeView;
 }
 
 export interface MfaSettingsInput { method?: MfaDefaultChoice; customerMethods?: MfaMethod[]; customerSelfChange?: boolean }

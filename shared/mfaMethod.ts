@@ -87,3 +87,28 @@ export function firstChoiceOffer(input: { allowed: readonly MfaMethod[]; emailVe
   }
   return { methods, stepRequired: dbAvailable >= 2 };
 }
+
+/** Increment 23 (D5.2): which step-up families a self-service move accepts. */
+export type SelfChangeStepUp = "strong" | "strong_or_recovery" | "any";
+export type SelfChangeUnavailableReason = "NOT_OFFERED" | "MAIL_NOT_READY" | "EMAIL_NOT_VERIFIED" | "COOLING" | "CHANGE_LIMIT";
+export type SelfChangeDisallowedReason = "SETTING_OFF" | "NOT_A_CUSTOMER" | "EXTERNAL_ACCOUNT" | "EXTERNAL_SESSION" | "CHOICE_PENDING";
+export interface SelfChangeOption {
+  method: MfaMethod;
+  current: boolean;
+  available: boolean;
+  unavailableReason: SelfChangeUnavailableReason | null;
+  /** ISO-8601 UTC, computed by the server (LA1). null when available or not time-bound. */
+  availableAt: string | null;
+  removesFactors: boolean;
+  needsProof: "totp" | "email" | null;
+  stepUp: SelfChangeStepUp;
+}
+/** Increment 23 (D4): `identity.me.mfa.selfChange` and `assurance.getState.selfChange`. */
+export interface SelfChangeView {
+  allowed: boolean;
+  reason: SelfChangeDisallowedReason | null;
+  /** The verified address, masked (orders `maskEmail`); null when unverified or not allowed. */
+  maskedEmail: string | null;
+  options: SelfChangeOption[];
+}
+export const SELF_CHANGE_OFF: SelfChangeView = { allowed: false, reason: "SETTING_OFF", maskedEmail: null, options: [] };
