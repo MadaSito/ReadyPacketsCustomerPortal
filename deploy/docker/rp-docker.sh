@@ -4,6 +4,7 @@
 #   ./rp-docker.sh up --domain portal.example.com [--acme-email you@example.com | --tls-internal]
 #   ./rp-docker.sh admin --email admin@example.com --name "Full Name" [--password-file <file>]
 #   ./rp-docker.sh recover-admin --email admin@example.com
+#   ./rp-docker.sh factory-reset-release
 #   ./rp-docker.sh catalog [--dry-run]
 #   ./rp-docker.sh status | logs [service] | down | destroy
 #
@@ -38,6 +39,9 @@ Usage:
         hidden. A password file must be readable only by its owner and is not removed for you.
   rp-docker.sh recover-admin --email <email>
         Recover an existing active administrator on an interactive terminal (logging disabled).
+  rp-docker.sh factory-reset-release
+        Release a started factory reset that cannot be continued from the portal, on an interactive
+        terminal (logging disabled). Maintenance stays on; nothing is deleted, restored or started.
   rp-docker.sh catalog [--dry-run]
         Load the shipped ReadyPackets offerings into the catalogue (--dry-run changes nothing).
   rp-docker.sh status          Show the containers and whether the portal reports ready.
@@ -280,6 +284,15 @@ cmd_recover_admin() {
     compose run --rm --no-deps recover-admin node dist/ops/recover-admin.js --email "$email"
 }
 
+cmd_factory_reset_release() {
+    (( $# == 0 )) || { usage >&2; exit 64; }
+    [[ -t 0 && -t 1 && -t 2 ]] || die "releasing a factory reset requires an interactive terminal on stdin, stdout and stderr"
+    need_docker
+    need_env
+    [[ -n $(compose ps --quiet db 2>/dev/null || true) ]] || die "the database container is not running. Start the stack first with: rp-docker.sh up"
+    compose run --rm --no-deps recover-admin node dist/ops/factory-reset-release.js
+}
+
 cmd_catalog() {
     local args=()
     while (( $# )); do
@@ -349,6 +362,7 @@ main() {
         up) cmd_up "$@" ;;
         admin) cmd_admin "$@" ;;
         recover-admin) cmd_recover_admin "$@" ;;
+        factory-reset-release) cmd_factory_reset_release "$@" ;;
         catalog) cmd_catalog "$@" ;;
         status) cmd_status "$@" ;;
         logs) cmd_logs "$@" ;;

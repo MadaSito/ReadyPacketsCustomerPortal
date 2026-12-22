@@ -1217,6 +1217,48 @@ describe("identity module (MySQL)", () => {
         expect((await identity.admin.standardiseReferencesPreview(principal)).toConvert).toBe(0);
       });
 
+      it("erased means purge timestamps, not a reason label: purged and reset tombstones are skipped, a live customer labelled PURGED converts; the order display agrees (L-25i)", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        await drain(principal);
+        const purged = await makeUser();
+        const reset = await makeUser();
+        const mislabelled = await makeUser();
+        const old: Record<number, string> = {};
+        for (const u of [purged, reset, mislabelled]) old[u.id] = await setLegacy(principal, u.id, u.publicId);
+        const now = h.clock.now();
+        // An ordinary purged account (as tombstoneColumns writes it), a factory-reset tombstone (the shared runner
+        // function) and a live customer whose reason code was set to PURGED directly (no purge timestamps).
+        await db.db.update(users).set({ purgedAt: now, statusReasonCode: "PURGED" }).where(eq(users.id, purged.id));
+        await db.db.update(users).set(factoryResetTombstoneColumns(h.deps.crypto, reset.publicId, now)).where(eq(users.id, reset.id));
+        await db.db.update(users).set({ status: "suspended", statusReasonCode: "PURGED" }).where(eq(users.id, mislabelled.id));
+        const purgedBefore = await userRow(purged.id);
+        const resetBefore = await userRow(reset.id);
+
+        const preview = await identity.admin.standardiseReferencesPreview(principal);
+        expect(preview.toConvert).toBe(1);
+        expect(await drain(principal)).toEqual({ converted: 1, failed: 0, remaining: 0 });
+
+        // Skipped exactly as before: no reference change, no history row, no version bump.
+        for (const [u, before] of [[purged, purgedBefore], [reset, resetBefore]] as const) {
+          expect(await userRow(u.id)).toMatchObject({ customerRef: before.customerRef, version: before.version });
+          const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+          expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toEqual([]);
+        }
+        // Converted: the mislabelled live customer is not erased.
+        const converted = (await userRow(mislabelled.id)).customerRef!;
+        expect(converted).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+        const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, mislabelled.id));
+        expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toEqual([expect.objectContaining({ previousReference: old[mislabelled.id], newReference: converted })]);
+
+        // The erased-orders display (orderRef isErased) agrees: erased label for both tombstones, plain ID for the live one.
+        const at = h.clock.now();
+        expect(await identity.customerRefForOrder(purged.id, { createdAt: at })).toMatch(/^erased:/);
+        expect(await identity.customerRefForOrder(reset.id, { createdAt: at })).toMatch(/^erased:/);
+        expect(await identity.customerRefForOrder(mislabelled.id, { createdAt: at })).toBe(converted);
+        await db.db.update(users).set({ purgedAt: now }).where(eq(users.id, mislabelled.id)); // leave the DB clean for later drains
+      });
+
       it("a failing customer is counted, the others convert, and the cursor moves past it", async () => {
         const admin = await makeUser({ role: "admin" });
         const { principal } = await session(admin.email, { stepUp: true });

@@ -155,6 +155,8 @@ function Canvas({ label, nodes, edges, selected = null, onSelect, onMove, onConn
   // Keyboard moves can change the reading order (nodes are sorted top-to-bottom, left-to-right). The browser
   // drops focus when the focused element is re-inserted, so put it back on the step that was just moved.
   const refocusNode = useRef<string | null>(null);
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(fitTimerRef.current), []);
   useEffect(() => {
     const id = refocusNode.current;
     if (!id) return;
@@ -368,7 +370,8 @@ function Canvas({ label, nodes, edges, selected = null, onSelect, onMove, onConn
                 onArrange(arrangeFlow(nodes, edges));
                 setMessage("Steps arranged from left to right.");
                 // Fit once the new positions have rendered.
-                window.setTimeout(() => void flow.fitView({ ...INSTANT, ...FIT }), 60);
+                clearTimeout(fitTimerRef.current);
+                fitTimerRef.current = setTimeout(() => void flow.fitView({ ...INSTANT, ...FIT }), 60);
               }}
             >
               Tidy layout
