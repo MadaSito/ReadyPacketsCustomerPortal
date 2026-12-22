@@ -1270,6 +1270,10 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     - N-25r: `readdir` re-reads the whole name list on every call (O(n) names per call), but entries at or before the
       cursor are skipped by a name comparison before any stat, reference check or unlink. No entry is re-examined.
       Recorded as a follow-up for very large stores.
+    - N-25t (wording): the preview carries `backupsNotice` (`BACKUPS_KEPT` or `BACKUPS_DELETED` in `runner.ts`), shown
+      next to the backups option before confirm, and the report's `notices` records the same sentence for the choice
+      made. Kept archives still hold the erased data, and restoring one (or a drill) brings it back. Off-server copies
+      are never touched in either case. The admin guide says the same.
 
 ## Appendix — table classification (r2 content of the manifest)
 

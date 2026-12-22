@@ -630,6 +630,7 @@ export function createRunner(deps: ModuleDeps) {
       }
       const notices = [NOTICES_QUEUED];
       if (optionsOf(run).configuration) notices.push(MAIL_SETTINGS_RESET);
+      notices.push(backupsNotice(optionsOf(run).backups)); // N-25t: which backups choice was made, and what it means
       progress.notices = [...new Set([...progress.notices, ...notices])];
     });
   }
@@ -688,6 +689,18 @@ export const NOTICES_QUEUED = "Notices are queued. Set up mail first, then turn 
 /** N-t: option iii resets the mail delivery settings (SMTP and Microsoft Graph configuration, sender, routing). */
 export const MAIL_SETTINGS_RESET = "This reset also cleared the mail settings, so completion notices cannot be sent until mail is "
   + "set up again.";
+/**
+ * N-25t: what the backups choice leaves behind. Shown in the preview next to the option and recorded in the report.
+ */
+export const BACKUPS_KEPT = "Backup archives on this server are kept and still contain the erased customers and orders. "
+  + "Restoring one, or running a restore drill from one, brings that data back: into a scratch database for a drill, "
+  + "into the live database for a real restore. Off-server backup copies are never touched by a reset; deal with them "
+  + "separately.";
+export const BACKUPS_DELETED = "Backup archives on this server are deleted. Off-server backup copies are never touched by a "
+  + "reset and may still contain the erased customers and orders; deal with them separately.";
+export function backupsNotice(deleteBackups: boolean): string {
+  return deleteBackups ? BACKUPS_DELETED : BACKUPS_KEPT;
+}
 const SWEEP_MTIME_MARGIN_MS = 5 * 60_000;
 /** N-r (iv): report notice when the final seal after completion failed (the audit seal job seals it later). */
 export const FINAL_SEAL_PENDING = "The last audit events of this reset are not sealed yet. The audit seal job seals them; "

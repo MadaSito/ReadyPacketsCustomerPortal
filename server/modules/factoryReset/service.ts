@@ -14,7 +14,7 @@ import {
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, backupsNotice, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -684,6 +684,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
           // Lead 3:13 PM: option iii resets the mail settings; the preview says so before confirm.
           mailSettingsReset: options.configuration,
           mailSettingsResetNotice: options.configuration ? MAIL_SETTINGS_RESET : null,
+          // N-25t: next to the backups option, before confirm: what kept (or deleted) archives mean for erased data.
+          backupsNotice: backupsNotice(options.backups),
           requiredAcknowledgements: required,
           confirmationHost: hostOf(deps.config.canonicalOrigin),
           cancelWindowMinutes: CANCEL_WINDOW_MINUTES as 10,

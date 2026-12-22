@@ -2689,6 +2689,12 @@ A factory reset ends by queueing a "finished" notice for every administrator. No
   retried by itself. Resend it from the mail log within the 72 hours.
 - The "reset configuration" option also clears the mail settings (SMTP, Microsoft Graph, sender and routing). After
   such a reset, completion notices cannot be sent until mail is set up again. The preview says so before you confirm.
+- Backups. Without the "delete local backup archives" option, the backup archives on this server are kept and still
+  contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back:
+  into a scratch database for a drill, into the live database for a real restore. With the option, the archives on
+  this server are deleted. In both cases off-server copies (remote backup copies and any copies you made yourself) are
+  never touched by the reset. You, the owner, must deal with them separately. The preview says this next to the option
+  before you confirm, and the report records which choice was made.
 - A backup that starts while a reset is being confirmed is refused and its record is marked failed in the same step,
   so it never blocks a later confirm as "running".
 - If confirm is blocked by "A backup is being written" and no backup is really running (for example a record left

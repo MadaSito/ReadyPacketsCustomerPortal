@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ACCOUNT_BATCH, DELETE_BATCH, MAIL_SETTINGS_RESET, NOTICES_QUEUED, RUNNER_LIMITS, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
+import { ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, DELETE_BATCH, MAIL_SETTINGS_RESET, NOTICES_QUEUED, RUNNER_LIMITS, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
 import { FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
 import { TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
@@ -28,6 +28,7 @@ let admin: ReadyAdmin;
 
 type Preview = {
   previewToken: string; requiredAcknowledgements: string[]; mailSettingsReset: boolean; mailSettingsResetNotice: string | null;
+  backupsNotice: string;
 };
 type Run = {
   runId: string; state: string; stage: string | null; stageIndex: number; lastReasonCode: string | null; abandonedBy: string | null;
@@ -63,6 +64,8 @@ async function confirmAndWait(options = { staff: false, backups: false, configur
   // Lead 3:13 PM: the option iii preview says before confirm that completion notices need mail set up again.
   expect(p.mailSettingsReset).toBe(options.configuration);
   expect(p.mailSettingsResetNotice).toBe(options.configuration ? MAIL_SETTINGS_RESET : null);
+  // N-25t: the preview says what the backups choice leaves behind.
+  expect(p.backupsNotice).toBe(options.backups ? BACKUPS_DELETED : BACKUPS_KEPT);
   await freshStepUp();
   const acknowledgements = Object.fromEntries(p.requiredAcknowledgements.map((key) => [key, true]));
   const run = Browser.ok(await admin.browser.mutate<Run>("factoryReset.confirm", {
@@ -478,6 +481,7 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(await count("SELECT COUNT(*) AS n FROM platform_presentation_images WHERE storage_key = ?", [shared])).toBe(1);
     const [[report]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string }]];
     expect(JSON.parse(report!.c).notRemoved.still_referenced).toBeGreaterThanOrEqual(1);
+    expect(JSON.parse(report!.c).notices).toContain(BACKUPS_DELETED); // N-25t: the report records the choice
   });
   it("N-r: a stage that deletes does not start until the audit log is sealed and spooled; the run fails continuably and resumes", async () => {
     await sys.t.pool.query(`INSERT INTO order_name_history (order_id, old_name, new_name, actor_role, created_at)
@@ -621,7 +625,7 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(notices).toHaveLength(1);
     expect(notices[0]!.e.getTime() - notices[0]!.c.getTime()).toBe(72 * 60 * 60_000);
     const [[report]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string }]];
-    expect(JSON.parse(report!.c).notices).toEqual(expect.arrayContaining([NOTICES_QUEUED, MAIL_SETTINGS_RESET]));
+    expect(JSON.parse(report!.c).notices).toEqual(expect.arrayContaining([NOTICES_QUEUED, MAIL_SETTINGS_RESET, BACKUPS_KEPT]));
     // Rendered by the mail module from the template registered in code (mail_templates is empty).
     // Option iii resets the mail delivery settings, so a delivery attempt before mail is set up holds the notice
     // (MAIL_NOT_CONFIGURED); a held notice is sent by a resend from the mail log while it is unexpired (72 h).
