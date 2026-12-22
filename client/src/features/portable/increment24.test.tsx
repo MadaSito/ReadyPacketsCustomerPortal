@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as trpcModule from "@/lib/trpc";
 import { expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import { PORTABLE_SCOPE_EXPLANATION } from "./api";
+import { ConfigurationTransferTab } from "./components/ConfigurationTransferTab";
 import NewExport from "./pages/NewExport";
 import Transfers from "./pages/Transfers";
 
@@ -405,5 +406,124 @@ describe("Increment 24: record pickers and confirm step", () => {
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByRole("heading", { name: "Review and encrypt" })).toBeInTheDocument();
     expect(screen.getByText("Selected customers (public IDs)")).toBeInTheDocument();
+  });
+});
+
+describe("ConfigurationTransferTab (Increment 24 Part C, r3.1)", () => {
+  it("renders notCarried, unticks Connections by default, previews with step-up + consequences + emailCodeAccounts, and applies confirmed access-critical changes", async () => {
+    handlers.set("platform.admin.config.categories", () => ({
+      categories: [
+        { key: "general", label: "General", defaultSelected: true, settingCount: 5 },
+        { key: "identity", label: "Identity and sign-in", defaultSelected: true, settingCount: 4 },
+        { key: "connections", label: "Connections", defaultSelected: false, settingCount: 3 },
+      ],
+      reenter: [{ key: "mail.smtp.password", label: "SMTP password" }],
+      notCarried: [
+        "Secrets and API credentials",
+        "Active user accounts and sessions",
+      ],
+    }));
+
+    handlers.set("platform.admin.config.importPreview", () => ({
+      digest: "a".repeat(64),
+      formatVersion: 2,
+      exportedAt: "2026-12-22T10:00:00.000Z",
+      sourceRelease: "2026.12.22",
+      categories: [
+        { key: "identity", label: "Identity and sign-in", defaultSelected: true, changes: 1 },
+        { key: "connections", label: "Connections", defaultSelected: false, changes: 1 },
+      ],
+      changes: [
+        {
+          key: "identity.mfa.email_code_enabled",
+          label: "Email verification codes",
+          category: "identity",
+          change: "modify",
+          from: "true",
+          to: "false",
+          truncated: false,
+          accessCritical: true,
+          consequence: "Accounts using email codes will need another MFA method to sign in.",
+        },
+        {
+          key: "mail.smtp.host",
+          label: "SMTP host",
+          category: "connections",
+          change: "modify",
+          from: "smtp.old.test",
+          to: "smtp.new.test",
+          truncated: false,
+          accessCritical: false,
+          consequence: "Outgoing mail will switch to the new SMTP host after re-entering the password.",
+        },
+      ],
+      rejected: [
+        { key: "feature.integrations.smtp", reason: "INCOMPLETE_CONNECTION" },
+      ],
+      skipped: [
+        { key: "legacy.unknown.key", label: null, reason: "UNKNOWN_SETTING" },
+        {
+          key: "payments.stripe.mode",
+          label: "Stripe mode",
+          reason: "OWNER_CAPABILITY_REQUIRED",
+          capability: "payments.manage",
+        },
+      ],
+      accessCritical: { emailCodeAccounts: 7 },
+      reenter: [{ key: "mail.smtp.password", label: "SMTP password" }],
+      counts: { add: 0, modify: 2, unchanged: 0, rejected: 1 },
+    }));
+
+    handlers.set("platform.admin.config.importApply", () => ({
+      applied: 1,
+      categories: ["identity"],
+    }));
+
+    const { container } = renderUi(<ConfigurationTransferTab />, {
+      path: "/admin/portable?tab=configuration",
+      api: fakeAuthApi({ assuranceState }),
+    });
+
+    expect(await screen.findByText("What this file does not carry")).toBeInTheDocument();
+    expect(screen.getByText("Secrets and API credentials")).toBeInTheDocument();
+
+    const connectionsCheckbox = screen.getByRole("checkbox", { name: /Connections/i });
+    expect(connectionsCheckbox).not.toBeChecked();
+
+    // Upload a mock JSON file and enter passphrase for importPreview.
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const mockFile = new File(['{"version":2}'], "config-v2.json", { type: "application/json" });
+    Object.defineProperty(mockFile, "text", { value: async () => '{"version":2}' });
+    fireEvent.change(fileInput, { target: { files: [mockFile] } });
+
+    await userEvent.type(screen.getByLabelText(/^Import passphrase/i), "a-very-strong-passphrase-12345");
+    await userEvent.click(screen.getByRole("button", { name: "Preview changes" }));
+
+    expect((await screen.findAllByText(/Accounts using email codes will need another MFA method to sign in\./)).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/7 accounts currently sign in with e-mail verification codes\./)).toBeInTheDocument();
+    expect(screen.getByText(/Incomplete connection configuration/)).toBeInTheDocument();
+    expect(screen.getByText(/legacy\.unknown\.key/)).toBeInTheDocument();
+    expect(screen.getByText(/Requires additional owner permission \(payments\.manage\)/)).toBeInTheDocument();
+
+    const applyButton = screen.getByRole("button", { name: "Apply selected categories" });
+    expect(applyButton).toBeDisabled();
+
+    await userEvent.click(screen.getByRole("checkbox", { name: /Confirm change to Email verification codes/i }));
+    expect(applyButton).toBeEnabled();
+
+    await expectNoAxeViolations(container);
+
+    await userEvent.click(applyButton);
+
+    await waitFor(() => {
+      const applyCall = calls.find((c) => c.path === "platform.admin.config.importApply");
+      expect(applyCall?.input).toEqual({
+        document: '{"version":2}',
+        passphrase: "a-very-strong-passphrase-12345",
+        expectedPreviewDigest: "a".repeat(64),
+        categories: ["identity"],
+        confirmAccessCritical: ["identity.mfa.email_code_enabled"],
+      });
+    });
   });
 });

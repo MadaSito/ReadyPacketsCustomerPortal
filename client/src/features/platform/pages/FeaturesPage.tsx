@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ToggleLeft } from "lucide-react";
+import { ArrowRight, ToggleLeft } from "lucide-react";
+import { Link } from "wouter";
 import { useTRPC } from "@/lib/trpc";
-import { Callout, Card, EmptyState, ErrorState, PageHeader, Skeleton, Switch } from "@/ui";
-import type { SettingView } from "../model";
+import { Badge, buttonClasses, Callout, Card, EmptyState, ErrorState, PageHeader, Skeleton, Switch } from "@/ui";
+import { managedPage, type SettingView } from "../model";
 import { PlatformNav } from "../PlatformNav";
 import { useGuarded } from "../useGuarded";
 
@@ -11,11 +12,34 @@ export function FeaturesView({ flags, pendingKey, onToggle }: { flags: SettingVi
   return (
     <Card title="Optional features" description="Every feature starts off. Turning one on takes effect within a few seconds on every server.">
       <ul className="divide-y divide-line">
-        {flags.map((flag) => (
-          <li key={flag.key} className="py-3">
-            <Switch label={flag.label} description={flag.description} checked={flag.value === true} disabled={pendingKey === flag.key} onCheckedChange={(enabled) => onToggle(flag, enabled)} />
-          </li>
-        ))}
+        {flags.map((flag) => {
+          const ownerPage = flag.ownerWriteOnly || flag.managedBy ? managedPage(flag) : undefined;
+          if (ownerPage || flag.ownerWriteOnly) {
+            return (
+              <li key={flag.key} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-medium text-ink">{flag.label}</p>
+                    <Badge tone={flag.value === true ? "success" : "neutral"}>{flag.value === true ? "On" : "Off"}</Badge>
+                    {ownerPage ? <Badge tone="info">Managed on {ownerPage.label}</Badge> : <Badge tone="neutral">Read-only</Badge>}
+                  </div>
+                  <p className="text-sm text-muted">{flag.description}</p>
+                </div>
+                {ownerPage ? (
+                  <Link href={ownerPage.href} className={buttonClasses("ghost", "sm")} aria-label={`Open ${ownerPage.label} to manage ${flag.label}`}>
+                    Open {ownerPage.label}
+                    <ArrowRight aria-hidden="true" className="size-4" />
+                  </Link>
+                ) : null}
+              </li>
+            );
+          }
+          return (
+            <li key={flag.key} className="py-3">
+              <Switch label={flag.label} description={flag.description} checked={flag.value === true} disabled={pendingKey === flag.key} onCheckedChange={(enabled) => onToggle(flag, enabled)} />
+            </li>
+          );
+        })}
       </ul>
     </Card>
   );
