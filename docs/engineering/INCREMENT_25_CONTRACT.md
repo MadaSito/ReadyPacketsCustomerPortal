@@ -1,8 +1,10 @@
-# Increment 25 contract — factory reset (DESIGN, revision 2)
+# Increment 25 contract — factory reset (DESIGN, r2.1: revision 2 with addenda A and B)
 
 Status: revision 2, design only. No product code until mfa_security_reviewer says the design is ready to build and
 the lead confirms. r2 writes in the lead's rulings (two messages, 10:18 and 10:19) and the reviewer's r1 findings
-M1–M5, L1–L5 and N1–N7, and adds a frozen API (section "Frozen API").
+M1–M5, L1–L5 and N1–N7, and adds a frozen API (section "Frozen API"). Addendum A (lead's rulings on r2, 10:25)
+is at the end, before the appendix. Addendum B (r2.1: the reviewer's r2 re-read and the lead's ruling, 10:28)
+follows it. Where they differ, B wins over A and both win over the body. The Frozen API is re-frozen as r2.1 (B8).
 
 Branch `feat/increment-25-factory-reset`, cut from `main` `565be7d2`. Owners:
 - Server, contract, central gate, files sweep and owner manifest, strong-actor port, backup interleaving, and the
@@ -232,7 +234,7 @@ sorted ids of kept administrators. Single use: `SHA-256(token)` is stored in the
    `promo_codes.redemption_count` when option iii is off).
 7. Administrators' own rows in `REMOVE` tables (for example their notifications) are removed with the table.
 8. Rows the reset itself writes after a stage (its queued mails) are written after that stage completes.
-9. Removed accounts: deleted. A removed staff account still referenced by a kept row (only possible under option i
+9. Removed accounts: customers are erased in place, not deleted (r2.1, B1). Staff accounts are deleted. A removed staff account still referenced by a kept row (only possible under option i
    without option iii, for example a knowledge article author) is erased in place with the existing identity
    tombstone routine (`purged_at`, keyed e-mail placeholder, name erased, factors and sessions removed) and counted
    as `staff_erased_in_place`. Authorship is never rewritten.
@@ -364,8 +366,7 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
      `/api/payments/return`, the signed webhook path and the SAML ACS path, with `503`, `Retry-After: 600`,
      reason `FACTORY_RESET_IN_PROGRESS`; nothing is recorded by the modules (L4);
    - every non-GET/HEAD request to module raw routes (`/api/<module>/…`);
-   - every tRPC mutation except an explicit allowlist: `factoryReset.*`, password sign-in, the MFA challenge, step-up,
-     and sign-out.
+   - every tRPC mutation except the exact allowlist in addendum A1.
 3. Identity (hook, read by identity_builder) refuses to issue a session to any non-administrator while the gate is
    held, inside the session-issuing transaction. Administrators may sign in, and only `factoryReset.*` mutations
    work for them.
@@ -466,7 +467,10 @@ type ReasonCode =
   | "LEGAL_HOLD_PRESENT" | "RESET_ALREADY_OPEN" | "BACKUP_RUNNING" | "PORTABLE_TRANSFER_OPEN"
   | "TRASH_PURGE_OPEN" | "EVIDENCE_CHANNELS_FAILED" | "WINDOW_OPEN" | "WINDOW_CLOSED" | "RUN_EXPIRED"
   | "RUN_NOT_FOUND" | "INVALID_STATE" | "LEASE_HELD" | "LEASE_LOST" | "LOCKOUT_RISK"
-  | "OBJECT_OWNER_UNDECLARED" | "RATE_LIMITED" | "FACTORY_RESET_IN_PROGRESS";
+  | "OBJECT_OWNER_UNDECLARED" | "RATE_LIMITED" | "FACTORY_RESET_IN_PROGRESS"
+  // r2.1 (addenda A and B)
+  | "MANIFEST_CHANGED" | "HOST_RELEASE" | "EVIDENCE_PENDING" | "AUDIT_SEAL_INCOMPLETE"
+  | "EVIDENCE_NOT_INDEPENDENT" | "STALE_RUNNING";
 
 type CountLine = { category: Category; label: string; count: number };
 
@@ -481,9 +485,12 @@ type PreviewView = {
   removed: CountLine[]; kept: CountLine[]; resetByConfiguration: CountLine[];
   stays: string[]; external: { label: string; count: number | null }[];
   administratorsKept: { total: number; disabled: number; trashed: number; losingAccess: number };
-  evidence: { mailRecipients: number; siemDestinations: number; offBoxEvidence: boolean };
+  evidence: {
+    mailRecipients: number; otherRecipients: number; siemDestinations: number; offBoxEvidence: boolean;
+    recentChannelChanges: number; // B4.3
+  };
   lastVerifiedBackupAt: string | null; backupRecommendation: string;
-  requiredAcknowledgements: ("evidence_exported" | "no_off_box_evidence")[];
+  requiredAcknowledgements: ("evidence_exported" | "no_off_box_evidence" | "evidence_channels_changed")[];
   confirmationHost: string; cancelWindowMinutes: 10;
   previewToken: string; expiresAt: string;
 };
@@ -499,12 +506,14 @@ type RunView = {
   lease: { held: boolean; byYou: boolean; expiresAt: string | null };
   removed: CountLine[]; notRemoved: (CountLine & { reason: "invalid_key" | "object_missing" | "still_referenced" | "held" })[];
   evidence: {
-    mail: { recipients: number; sent: number; failed: number };
+    state: "pending" | "sent" | "none_acknowledged" | "failed"; // B2
+    mail: { recipients: number; sent: number; failed: number; otherThanActor: number };
     siem: { destinationName: string; status: "delivered" | "failed" | "skipped" }[];
   };
   spool: { destinationName: string; state: "spooled" | "spool_full" | "disabled" | "failing" }[];
   lastReasonCode: ReasonCode | null; plainStatus: string;
   can: { cancel: boolean; start: boolean; continue: boolean; abandon: boolean };
+  abandonedBy: "administrator" | "host_operator" | null; // A4
   external: { label: string; count: number | null }[];
   notices: string[]; // for example "Security e-mails are held until mail is configured again."
 };
@@ -515,7 +524,7 @@ type RunView = {
 | `factoryReset.readiness` | query | none | `Readiness` | full admin |
 | `factoryReset.current` | query | none | `RunView \| null` | full admin; also moves an overdue `scheduled` run to `expired` |
 | `factoryReset.preview` | mutation | `{ options: ResetOptions }` | `PreviewView` | D1.2, preconditions |
-| `factoryReset.confirm` | mutation | `{ previewToken: string; confirmationHost: string; acknowledgements: { evidence_exported?: true; no_off_box_evidence?: true } }` | `RunView` | D1.2, step-up after preview, D4.1 |
+| `factoryReset.confirm` | mutation | `{ previewToken: string; confirmationHost: string; acknowledgements: { evidence_exported?: true; no_off_box_evidence?: true; evidence_channels_changed?: true } }` | `RunView` | D1.2, step-up after preview, D4.1 |
 | `factoryReset.cancel` | mutation | `{ runId: string }` | `RunView` | D1.2, fresh step-up, state `scheduled` |
 | `factoryReset.start` | mutation | `{ runId: string }` | `RunView` | D1.2, step-up after confirm, window ended, before deadline |
 | `factoryReset.continue` | mutation | `{ runId: string }` | `RunView` | D1.2, D1.4, lease |
@@ -527,9 +536,11 @@ Ports (server-internal):
 - `factoryReset.gate.isHeld(tx?)`.
 - `backup.factoryReset.deleteLocalArchives(run)`.
 - `files` `sweepNamespace(...)`.
-- `siem.spoolNow({ upToSeq, signal? })` and `siem.transmitNow({ eventIds, timeoutMs })` (observability_builder).
+- `siem.spoolNow({ upToSeq, signal? })` and `siem.transmitNow({ eventIds, timeoutMs })` (observability_builder);
+  `transmitNow` returns `reasonCode: "UNSEALED"` with `status: "failed"` for an unsealed event (B3).
 
-Migration: one additive file creating `factory_reset_runs`. No changes to existing tables.
+Migration: one additive file creating `factory_reset_runs` (with the r2.1 columns `evidence_state`,
+`evidence_completed_at`, `manifest_version`, `abandoned_by`). No changes to existing tables.
 
 ## Tests
 
@@ -584,9 +595,345 @@ Server unless marked.
 - R2-Q2: Allowlisted tRPC mutations while the gate is held: sign-in, MFA, step-up, sign-out and `factoryReset.*`
   only. Should password change or the administrator's own factor changes also be allowed (proposed: no)?
 
+## Addendum A — lead's rulings on r2 (10:25)
+
+R2-Q1 accepted: a run not started within 60 minutes after the 10-minute window expires. Expiry releases the gate,
+is audited (`platform.factory_reset.expired`), and is notified the same way as cancel (direct mail and SIEM
+transmit, D8.3).
+
+### A1 — Rule: steps required to complete sign-in are allowed; elective credential changes are not
+
+While the gate is held, a tRPC mutation passes the gate only if it is listed below. A "step" procedure passes only
+when the caller's session is **not** full and the procedure belongs to the session's **first** pending step
+(`pendingSteps[0]`, `shared/domain.ts` `TRANSITION_STEPS`). Identity still refuses every non-administrator session
+(D10.3), so in practice only administrators reach these steps.
+
+| Procedure | Allowed when |
+| --- | --- |
+| `identity.signIn` | always (sessions are issued to administrators only) |
+| `identity.signOut` | always |
+| `identity.changePassword` | first pending step is `change_password` (forced change on expiry, after an administrator reset or after host recovery) |
+| `identity.verifyEmail` | the token belongs to an administrator account (public procedure; checked inside identity) |
+| `identity.resendVerification` | first pending step is `verify_email` (mail is queued, not delivered, during maintenance; stated on screen) |
+| `assurance.challenge` | first pending step is `mfa_challenge` (every factor kind in `factorInput`, passkey assertion included) |
+| `assurance.beginPasskeyAuthentication` | first pending step is `mfa_challenge` |
+| `assurance.beginTotpEnrollment`, `assurance.confirmTotpEnrollment` | first pending step is `enroll_mfa` (forced enrolment) |
+| `assurance.acknowledgeRecoveryCodes`, `assurance.recoverUnacknowledgedCodes` | first pending step is `acknowledge_recovery_codes` |
+| `compliance.policies.enforcement.accept` | first pending step is `accept_policy` (remediation mode only, the existing `acceptRemediation` path) |
+| `assurance.stepUp` | full session (the reset needs it) |
+| `factoryReset.*` | per D1 |
+
+Refused while the gate is held (elective), with `FACTORY_RESET_IN_PROGRESS`, among others:
+- `identity.changePassword` from a full session;
+- `identity.requestPasswordReset`, `identity.resetPassword`, `identity.activateAccount`, `identity.register`;
+- `identity.sessions.*`, `identity.profile.update`;
+- `assurance.regenerateRecoveryCodes`, `assurance.disableTotp`;
+- `assurance.beginPasskeyRegistration`, `finishPasskeyRegistration`, `renamePasskey`, `removePasskey`;
+- `assurance.beginMfaMethodChange`, `commitMfaMethodChange`, `cancelMfaMethodChange`;
+- `assurance.chooseMfaMethod`, `resetMfaChoice`, `assurance.admin.*`;
+- `assurance.sendEmailCode` (r2.1, B5.7);
+- `compliance.policies.enforcement.decline`.
+
+The D10.6 manifest test asserts this exact table: every tRPC mutation is either here, in `factoryReset.*`, or
+refused.
+
+A forgotten password is not a sign-in step: the way back for an administrator who cannot sign in is the host
+recovery command (A3). Password-reset mail would not be delivered during maintenance anyway.
+
+### A2 — Kept administrators are not forced into new sign-in steps by the reset itself
+
+Administrators and staff can be required to accept a policy (audience `all` or `staff`,
+`server/modules/compliance/policyEnforcement.ts`). If r2's `REMOVE` of every policy acceptance stood, each kept
+administrator would face `accept_policy` at the next sign-in, in the middle of the run. Correction:
+- `policy_acceptances`, `policy_accepted_copies`, `policy_declines` and `policy_enforcement_actions` become
+  `REMOVE_OWNED`: rows of removed accounts go; rows of kept accounts stay.
+- With option iii the policy documents are reset, and the kept rows go with them.
+- The appendix is updated. The N6 acknowledgement still applies to the removed rows.
+
+The reset never changes `must_change_password`, factors or recovery codes of kept administrators. It only revokes
+their sessions.
+
+### A3 — Host recovery while a run is open
+
+`scripts/ops/recover-admin.ts` (`scripts/ops/lib/recoverAdmin.ts`, host terminal only) keeps working while a run is
+open:
+- it is not an HTTP entry point, so the gate does not apply;
+- it changes only the recovered administrator's password, sessions and factors;
+- it does not read or write `factory_reset_runs`.
+
+The recovered administrator then completes sign-in through the A1 steps: password, forced `change_password`,
+`enroll_mfa`, `acknowledge_recovery_codes`. After a fresh step-up they can continue the run (D1.4).
+
+It does not release the gate. Its revoking the lease holder's session makes the lease lapse; the run becomes
+`paused` and is continued as usual.
+
+`scripts/ops/create-admin.ts` already refuses when an active administrator exists. While a run is open it also
+refuses with "A factory reset is in progress; use recover-admin." This covers the case of a run whose actor has since
+been disabled.
+
+### A4 — A started run that can never be continued from the web
+
+Examples:
+- the database was restored from an operator snapshot or dump taken mid-run (the portal's own backups refuse while
+  the gate is held, D12);
+- no local strong administrator can be recovered;
+- the release was replaced and the stored manifest version no longer matches.
+
+The way out is a new host-only command, `scripts/ops/factory-reset-release.ts` (built into
+`dist/ops/factory-reset-release.js`), with the same custody as `recover-admin`:
+1. Private interactive terminal only (refuses piped input or redirected output, exit 64).
+2. Prints the open run (state, stage, counts so far, `confirmedAt`) and the canonical host. The operator retypes the
+   host, then the word `ABANDON`.
+3. In one transaction it moves the run to `abandoned` with `abandoned_by = 'host_operator'`, keeps the partial report,
+   clears `active_slot`, and records `platform.factory_reset.abandoned` (`severity: FATAL`, `actor: { role: "system" }`,
+   `attributes: { actor_type: "host-operator" }`, reason `HOST_RELEASE`). It also writes the "reset abandoned" mail to
+   the outbox for every administrator.
+4. It does not turn maintenance off, does not delete or restore anything, and does not start a new run.
+5. Exit codes: 0 released, 1 refused or failed, 64 usage or confirmation, 78 configuration.
+
+There is no other bypass. No environment variable, setting or flag skips the gate. The web `abandon` (D9.6) stays the
+normal path.
+
+Manifest version: the run row stores the manifest version it started with (`manifest_version` column, additive).
+`continue` refuses `MANIFEST_CHANGED` when the running release has a different manifest. The screen then says "This
+reset was started by an earlier release. Abandon it with the host command and start again."
+
+`deploy/upgrade.sh` refuses to upgrade while a run is open. It reads `factory_reset_runs.active_slot` the same way it
+reads `job_maintenance`, skipping the check when the table does not exist yet. The message names the host command.
+
+Frozen API changes:
+- `ReasonCode` gains `MANIFEST_CHANGED` and `HOST_RELEASE`;
+- `RunView` gains `abandonedBy: "administrator" | "host_operator" | null`;
+- the run table gains `manifest_version` and `abandoned_by`.
+
+### A5 — Tests added
+
+1. Sole administrator mid-run: start a run, run host recovery on the only administrator, then sign in with the
+   temporary password and complete `change_password`, `enroll_mfa` and `acknowledge_recovery_codes` with the gate
+   held. Step up, continue, and the run completes.
+2. Elective changes refused while the gate is held, one per refused procedure in A1. Each step procedure is refused
+   when its step is not the session's first pending step.
+3. Forced password change on expiry is allowed while the gate is held.
+4. Host recovery while a run is open: it succeeds, `factory_reset_runs` is unchanged, and the gate is still held.
+5. `create-admin` refuses while a run is open.
+6. `factory-reset-release`: refuses without a TTY; refuses a wrong host or a missing `ABANDON`. On success the run is
+   `abandoned` by `host_operator`, the gate is released, maintenance is still on, and the event and mail are written.
+7. `MANIFEST_CHANGED` on a manifest-version mismatch; `upgrade.sh` refuses while a run is open (CI shell test).
+8. A kept administrator who had accepted a required staff policy is not asked again after the reset (A2).
+
+## Addendum B — reviewer's r2 re-read and lead's ruling (10:28): r2.1
+
+The reviewer's verdict on `a286e6b4`: ready to build once M-A is written in; L-A to L-E are build conditions with
+tests. The lead accepted M-A and L-A to L-E and set the tombstone conditions in B1. Where this addendum differs from
+the body or from addendum A, this addendum wins. The Frozen API section is updated in place (re-frozen as r2.1); B8
+lists every change.
+
+### B1 — Customers are erased in place, not deleted (M-A)
+
+Why: `customer_ref_reservations.user_id` is `NOT NULL REFERENCES users(id) ON DELETE no action`
+(`server/modules/identity/schema.ts` 191–193; FK `customer_ref_reservations_user_id_users_id_fk`). D5.5 keeps those
+rows as keyed tokens (K4), D9.5 forbids disabling foreign-key checks, and the migration may not change existing
+tables. Deleting a customer who ever had an ID would therefore fail.
+
+Rule (replaces D5.9 for customers): every customer account is erased in place with the identity tombstone routine
+(`tombstoneColumns`, `server/modules/identity/trash.ts`), whether or not it ever had an ID. One rule for every
+customer keeps the run predictable and the test simple. Customers that were already tombstones before the run are
+re-marked the same way. Staff under option i keep the D5.9 rule (deleted, or erased in place when a kept row refers
+to them), and their tombstones follow the same conditions below.
+
+The `accounts` stage, per account, in one transaction and child-first:
+1. removes every `REMOVE_OWNED` row of the account (factors, passkeys, recovery codes, sessions, SSO identities,
+   profile, addresses and contact rows, preferences, and so on, as classified in the appendix);
+2. rewrites the `users` row with `tombstoneColumns(...)` plus the columns below;
+3. leaves `customer_ref_reservations` pointing at the tombstone (already rewritten to `erased:` tokens in the
+   `customer_ids` stage).
+
+`users` columns of a reset tombstone, checked column by column against the migrations (`0000_baseline.sql`,
+`0008`, `0009`, `0015`, `0020`):
+
+| Column | Value after the reset | Personal? |
+| --- | --- | --- |
+| `email_enc` | encrypted fixed placeholder `deleted-<ulid>@tombstone.invalid` (column is `NOT NULL`) | no: placeholder only |
+| `email_index` | keyed index of that placeholder (unique) | no |
+| `name_enc` | encrypted fixed text `Deleted account` (column is `NOT NULL`) | no: placeholder only |
+| `first_name_enc`, `last_name_enc`, `preferred_name_enc` | `NULL` | erased |
+| `name_first_prefix_index`, `name_last_prefix_index` | `NULL` | erased |
+| `customer_ref` | `NULL` (the old ID survives only as the keyed `erased:` token in `customer_ref_reservations`) | erased |
+| `email_verified_at` | `NULL` | erased |
+| `password_hash`, `password_changed_at` | `NULL`; `must_change_password` false | erased |
+| `trash_reason` | `NULL` (free text) | erased |
+| `trashed_at`, `trashed_by_user_id`, `trash_batch_id` | `NULL` | erased |
+| `mfa_email_capable_since`, `mfa_choice_pending_since`, `mfa_change_cooling_until` | `NULL` (added to the routine for the reset) | erased |
+| `mfa_method` | `authenticator`; `auth_source` `local` | no |
+| `status` | `deactivated`; `status_reason_code` `FACTORY_RESET`; `status_changed_at` = run time | no |
+| `purge_started_at`, `purged_at` | run time | no |
+| `id`, `public_id`, `role`, `origin`, `version`, `created_at`, `updated_at` | kept | no: `public_id` is the pseudonymous reference the kept audit log already uses |
+
+The `users` table has no phone or address column; those live in tables classified `REMOVE_OWNED` and are removed in
+step 1.
+
+Conditions (lead):
+1. A reset tombstone holds no personal data. The only non-null text columns are the two fixed placeholders above.
+2. Tombstones with `status_reason_code = 'FACTORY_RESET'` are excluded from every list, count, search, picker,
+   export and portable package, the trash and "include trashed" views included. Existing tombstone handling
+   (Increment 09) already hides tombstones from live reads. The identity-side change makes every
+   `includeTrashed` and export path also skip `FACTORY_RESET` rows. That diff goes to identity_builder.
+3. They cannot sign in: `deactivated`, no password, no factor, no SSO identity, and the placeholder address is in the
+   reserved `tombstone.invalid` domain.
+4. They cannot be restored: no trash record or batch remains (`trash_records` is `REMOVE`), and the restore and
+   portable-import paths refuse rows with `purged_at` set, as they already do.
+5. Honest wording in the preview and the report. The `customers` line reads "Customers: erased. An empty placeholder
+   row with no personal data remains so that old customer IDs are never reissued." The `staff_erased_in_place` line
+   uses the same sentence for staff.
+
+`Category` is unchanged. `customers` now counts customers erased in place. The forwarded count key stays
+`removed_customers`, and the catalogue description says "erased in place".
+
+### B2 — Evidence is persisted before `start` (L-A)
+
+New column `evidence_state` (`pending` | `sent` | `none_acknowledged` | `failed`) and `evidence_completed_at`.
+1. The run row commits with `evidence_state = 'pending'` (or `none_acknowledged` when the token carried
+   `no_off_box_evidence` and no channel exists).
+2. The evidence step (D8.3) records each recipient and destination result in the run row as it completes. A crash
+   leaves `pending` with the results recorded so far.
+3. `current` and `start` resume a `pending` evidence step idempotently, skipping recipients and destinations that
+   already have a result. Delivery is at least once: a crash between a send and its record can send one notice
+   twice. That is stated, and preferred to sending none.
+4. `start` refuses with `EVIDENCE_PENDING` unless `evidence_state` is `sent` or `none_acknowledged`.
+5. If the resumed step cannot meet B4, the run moves to `failed` before any delete and the gate is released, as in
+   D8.3.5.
+6. The cancel window is measured from the evidence, not from the confirm: `window_ends_at = evidence_completed_at +
+   10 min` and `start_deadline = window_ends_at + 60 min`. A late resumed step therefore still gives recipients the
+   full 10 minutes. A run whose evidence is still `pending` 60 minutes after `confirmed_at` expires.
+
+### B3 — Seal until the confirmed event is sealed (L-B)
+
+`sealPending` stops after `maxBatches` (default 20, `server/modules/audit/chain.ts` 224–233), so one call can leave a
+backlog during maintenance. The evidence step and every spool point (D8.4):
+1. call `sealPending` in a loop until `audit_chain_head.head_seq` reaches the confirmed event's `seq` (for spool
+   points, the latest event the run wrote), bounded by 30 seconds in total;
+2. then write a signed checkpoint with `createCheckpoint` (`chain.ts` 370);
+3. if the bound passes first, the evidence step fails with `AUDIT_SEAL_INCOMPLETE`: the run moves to `failed` and the
+   gate is released. At a spool point after the start, the stage pauses with the same reason and the run can be
+   continued.
+
+`siem.transmitNow` refuses an event that is not sealed and returns `status: "failed", reasonCode: "UNSEALED"` for
+that destination. A refusal counts as a failed SIEM channel (observability_builder's port; interface in B8).
+
+### B4 — Evidence must reach someone other than the actor (L-E)
+
+1. "At least one channel delivered" now means: at least one SIEM destination `delivered`, or mail sent to at least
+   one administrator other than the acting one. Mail to the actor alone is not enough when another administrator
+   with a verified address exists. If no other administrator has a verified address and no SIEM destination is
+   enabled, the preview requires `no_off_box_evidence` as before.
+2. Otherwise the evidence step fails with `EVIDENCE_NOT_INDEPENDENT`: the run moves to `failed` and the gate is
+   released.
+3. Preview check: if a SIEM destination was disabled, deleted or changed, or the mail transport settings were
+   changed, in the 24 hours before the preview, the preview lists the number of changes and requires the new
+   acknowledgement `evidence_channels_changed`. The check reads the kept audit log for the configuration-change
+   events of those two areas. observability_builder supplies the closed list of event names.
+
+### B5 — The gate classifies by effect, not by HTTP method (L-C)
+
+1. Route manifest (part of D10.6): every Express route is listed as `read_only` or `writer`. A test fails when a
+   mounted route is not listed. The gate refuses every `writer` route while held, whatever its method.
+2. Known GET routes that write, all `writer` and answered with the D10 503 while held:
+   - `/api/identity/sso/start` and `/api/identity/sso/callback` (write `sso_auth_requests`;
+     `server/modules/identity/http.ts` 68 and 88);
+   - `/api/storage/oauth/callback/:provider` (writes `storage_connections`, including a flow started before the
+     confirm; `server/modules/storage/oauth/http.ts` 71);
+   - the file download and playback GETs (write `file_access_log` and tickets; `server/modules/files/http.ts` 216
+     and 276).
+   A kept administrator who signs in only through SSO therefore cannot sign in during a run. That is intended: only a
+   local strong administrator can act on a run (M3/L5), and `administratorsKept.losingAccess` already covers SSO.
+3. Writer GET manifest test: it names the routes above and fails if any is classified `read_only`. A second test
+   holds the gate, calls every `read_only` route with a valid session, and compares a checksum of every table except
+   the append-only audit tables before and after. Any change fails the test and names the route.
+4. tRPC: the gate classifies a call by the procedure's type in the router definition (`query` or `mutation`), never
+   by the HTTP method. Queries that write (for example `factoryReset.current`, which records an expiry) are listed
+   as writers in the manifest and are allowed only through the allowlist.
+5. A tRPC batch is refused as a whole, with every path answered `FACTORY_RESET_IN_PROGRESS`, if any path in it is not
+   allowlisted.
+6. The allowlist is exact procedure paths, with no prefixes or wildcards. `factoryReset.*` in A1 is shorthand for
+   the nine paths of the Frozen API. It never includes registration, the password-reset request, elective factor
+   enrolment or the e-mail-code send.
+7. Change to A1 for L-C: `assurance.sendEmailCode` is removed from the allowlist. A kept administrator who uses only
+   the e-mail method cannot complete sign-in while a run is open. Such an administrator could not act on the run
+   anyway (D1.2), and mail is held during maintenance.
+8. Forced enrolment stays allowed (`beginTotpEnrollment` and `confirmTotpEnrollment`, only when `enroll_mfa` is the
+   session's first pending step, from a session that is not full). This follows the lead's R2-Q2 exception: a
+   recovered sole administrator must be able to enrol. It is not elective enrolment, and the A5.2 test refuses it
+   from a full session.
+
+### B6 — Gate expiry is a time comparison (L-D)
+
+1. `gate.isHeld(tx?)` returns true for state `running` or `paused`, `failed` after `started_at`, or `scheduled` with
+   `now < start_deadline`. A `scheduled` run past its deadline is not held, by pure time comparison, even if nobody
+   has read the run. The lazy move to `expired` in `current`, `start` and `preview` only records what already
+   happened (audit and notices).
+2. The same rule is written as SQL for readers that cannot call the port. `deploy/upgrade.sh` and the backup account
+   (schema-wide `SELECT`, `deploy/mysql/accounts.sql` 19) use it.
+3. Stale backup rows: a `backup_archives` row in `running` is stale when its `job_public_id` names a `job_runs` row
+   that is not `running` or whose lease has expired, or, for a row without a job (`cli`), when `updated_at` is more
+   than 6 hours old. Readiness reports a stale row in the plain reason of `BACKUP_RUNNING`. Confirm, in the same
+   locking read as D12, moves stale rows to `unknown` with `reason_code = 'STALE_RUNNING'` (retention never prunes
+   `unknown`, `server/modules/backup/retention.ts`), audits it, and continues. A live `running` row still refuses.
+
+### B7 — Notes
+
+- N-a: the D5.3 / D11 caller scan covers `storage.newUploadKey` (`server/modules/files/storage.ts` 169, called from
+  `server/modules/files/index.ts` 1450) as well as `newKey`. `isReferenced` is evaluated at sweep time, so objects
+  of `CONFIG` rows removed under option iii are swept.
+- N-b: confirmed, no change (grants and lock order).
+- N-c: with option iii, `storage_connections` is removed, and off-site copy records in `backup_remote_copies` then
+  name a connection that no longer exists (no FK). The preview's `external[]` gains the line "Off-site backup copies
+  stay in your storage account; their connection is removed, so the portal can no longer reach them," with the
+  count.
+- N-d: noted. Elective password and factor changes are refused; the A1 sign-in steps stay allowed (lead's R2-Q2).
+- N-e: noted.
+
+### B8 — Frozen API r2.1 (changes to the section above, already applied there)
+
+- `ReasonCode` gains `EVIDENCE_PENDING`, `AUDIT_SEAL_INCOMPLETE`, `EVIDENCE_NOT_INDEPENDENT`, `STALE_RUNNING`
+  (together with A4's `MANIFEST_CHANGED` and `HOST_RELEASE`).
+- `PreviewView.evidence` gains `otherRecipients: number` and `recentChannelChanges: number`.
+- `requiredAcknowledgements` and the `confirm` input's `acknowledgements` gain `evidence_channels_changed`.
+- `RunView.evidence` gains `state: "pending" | "sent" | "none_acknowledged" | "failed"` and `mail.otherThanActor`.
+- `RunView` gains `abandonedBy` (A4).
+- `siem.transmitNow` result `reasonCode` may be `UNSEALED`.
+- Run table columns added: `evidence_state`, `evidence_completed_at`, `manifest_version`, `abandoned_by`. Still one
+  additive migration with no change to existing tables.
+- Unchanged: procedure names, kinds and inputs other than the acknowledgement, `Category`, `Stage`, `RunState`.
+
+### B9 — Tests added
+
+1. M-A: reset an installation with a customer who has a retired ID (a `customer_ref_reservations` row) and one who
+   never had an ID. The run completes, and both are tombstones with `status_reason_code = 'FACTORY_RESET'`. The FK
+   edge test (D9.5) covers `customer_ref_reservations → users`.
+2. Tombstone personal data: after a reset, every personal column in the B1 table is `NULL` for every reset
+   tombstone. `email_enc` and `name_enc` decrypt to the fixed placeholders. No `REMOVE_OWNED` row of a tombstone
+   remains.
+3. Tombstone visibility: after a reset, every admin-facing and customer-facing read that returns accounts returns
+   no tombstone public id. The test covers the account-returning queries from the D10.6 manifest, the trash and
+   include-trashed views, search and pickers, CSV exports and the portable package. Sign-in and restore of a
+   tombstone are refused.
+4. L-A: kill the process after the run row commits and before the evidence step. `start` refuses `EVIDENCE_PENDING`.
+   `current` resumes the step without re-sending to recipients already recorded, and the window is measured from
+   `evidence_completed_at`.
+5. L-B: with a sealing backlog larger than `maxBatches`, the confirmed event is sealed before transmit. A transmit of
+   an unsealed event returns `UNSEALED` and counts as failed. When the time bound passes, the run fails with
+   `AUDIT_SEAL_INCOMPLETE` and the gate is released.
+6. L-C: the route manifest is complete. The writer GET manifest test and the read-only checksum test pass. A batch
+   with one non-allowlisted path is refused whole. `sendEmailCode` and elective enrolment are refused.
+7. L-D: a `scheduled` run past `start_deadline` with no read in between is not held. A stale `running` backup row is
+   reconciled to `unknown` at confirm, and a live one refuses.
+8. L-E: mail delivered only to the actor while another verified administrator exists fails with
+   `EVIDENCE_NOT_INDEPENDENT`. A SIEM destination disabled 2 hours before the preview requires
+   `evidence_channels_changed`.
+
 ## Appendix — table classification (r2 content of the manifest)
 
-REMOVE 123, REMOVE_OWNED 14, ERASE 1, KEEP 36, CONFIG 48, BACKUP 1 (223 tables).
+REMOVE 119, REMOVE_OWNED 18, ERASE 1, KEEP 36, CONFIG 48, BACKUP 1 (223 tables; addendum A2).
 
 | Table | Class | Note |
 | --- | --- | --- |
@@ -749,11 +1096,11 @@ REMOVE 123, REMOVE_OWNED 14, ERASE 1, KEEP 36, CONFIG 48, BACKUP 1 (223 tables).
 | `platform_presentation_images` | CONFIG | branding (rows and files/ objects) |
 | `platform_reencrypt_checkpoints` | KEEP | key-rotation state |
 | `platform_settings` | CONFIG | settings; audit, SIEM and ownerWriteOnly keys never reset |
-| `policy_acceptances` | REMOVE | consent evidence (N6 acknowledgement) |
-| `policy_accepted_copies` | REMOVE | stamped copies |
-| `policy_declines` | REMOVE | consent evidence |
+| `policy_acceptances` | REMOVE_OWNED | consent evidence of removed accounts (N6); kept accounts' rows stay unless option iii removes the documents (A2) |
+| `policy_accepted_copies` | REMOVE_OWNED | stamped copies of removed accounts (A2) |
+| `policy_declines` | REMOVE_OWNED | declines of removed accounts (A2) |
 | `policy_documents` | CONFIG | policy texts |
-| `policy_enforcement_actions` | REMOVE | per-customer enforcement |
+| `policy_enforcement_actions` | REMOVE_OWNED | enforcement of removed accounts (A2) |
 | `policy_enforcement_preferences` | CONFIG | per-document settings |
 | `policy_notice_preferences` | CONFIG | per-document settings |
 | `policy_notice_recipients` | REMOVE | notice delivery |
