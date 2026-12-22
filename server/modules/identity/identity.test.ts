@@ -20,9 +20,12 @@ import { identityRouter } from "./router.js";
 import { CUSTOMER_REF_PATTERN, deriveNameParts } from "./normalize.js";
 import { customerRefErasureToken } from "./users.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
+import { tombstoneColumns } from "./trash.js";
 import { createPasswordHasher } from "./password/hasher.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, users, userSessions } from "./schema.js";
 import { factoryResetRuns } from "../factoryReset/schema.js";
+import { MANIFEST_VERSION } from "../factoryReset/manifest.js";
+import { ulid } from "../../core/ids.js";
 
 /** D1: tests written with one display name use the same lazy split as legacy accounts. */
 const partsOf = (name: string) => deriveNameParts(name);
@@ -1446,6 +1449,49 @@ describe("identity module (MySQL)", () => {
       expect(signed.nextStep).toBe("enroll_mfa");
     });
 
+    /** Increment 25: an open factory reset run (state `running` holds the gate whatever the clock says, B6.1). */
+    const openRun = async () => {
+      const at = new Date("2026-12-22T10:00:00.000Z");
+      await db.db.insert(factoryResetRuns).values({
+        publicId: ulid(), state: "running", optionsJson: JSON.stringify({ staff: false, backups: false, configuration: false }),
+        fingerprint: "0".repeat(64), previewTokenHash: ulid().padEnd(64, "0"), actorUserId: 1, actorSessionId: ulid(),
+        acknowledgementsJson: "[]", confirmedAt: at, windowEndsAt: at, startDeadline: at, countsJson: "{}",
+        notRemovedJson: "{}", evidenceState: "pending", evidenceJson: "{}", manifestVersion: MANIFEST_VERSION, activeSlot: 1,
+      });
+    };
+    const countUsers = async () => (await db.db.select({ id: users.id }).from(users)).length;
+
+    it("create-admin refuses FACTORY_RESET_IN_PROGRESS while a factory reset run is open, even with no active administrator; nothing is written (A3, A5.5)", async () => {
+      await db.db.update(users).set({ status: "deactivated" }).where(eq(users.role, "admin"));
+      await openRun();
+      try {
+        const before = await countUsers();
+        h.audit.events.length = 0;
+        await rejects(provision("admin", "bootstrap_admin"), "FACTORY_RESET_IN_PROGRESS");
+        build({ deploymentProfile: "preview" });
+        await rejects(provision("customer", "demo_seed"), "FACTORY_RESET_IN_PROGRESS");
+        expect(await countUsers()).toBe(before);
+        expect(h.audit.named("identity.account.provisioned")).toEqual([]);
+      } finally {
+        await db.pool.query("DELETE FROM `factory_reset_runs`");
+      }
+      // Released (no open run): the same bootstrap now succeeds.
+      const created = await provision("admin", "bootstrap_admin");
+      expect((await userRow(created.userId)).role).toBe("admin");
+    });
+
+    it("create-admin fails closed when the factory reset run state cannot be read (A3)", async () => {
+      await db.db.update(users).set({ status: "deactivated" }).where(eq(users.role, "admin"));
+      const before = await countUsers();
+      await db.pool.query("RENAME TABLE `factory_reset_runs` TO `factory_reset_runs_unreadable`");
+      try {
+        await expect(provision("admin", "bootstrap_admin")).rejects.toThrow();
+        expect(await countUsers()).toBe(before);
+      } finally {
+        await db.pool.query("RENAME TABLE `factory_reset_runs_unreadable` TO `factory_reset_runs`");
+      }
+    });
+
     it("bootstrap refuses when an active administrator exists (ADMIN_EXISTS)", async () => {
       await makeUser({ role: "admin" });
       await rejects(provision("admin", "bootstrap_admin"), "ADMIN_EXISTS");
@@ -2105,6 +2151,62 @@ describe("identity module (MySQL)", () => {
       expect(row.version).toBe(before + 2);
       expect(result.version).toBe(row.version);
       expect(h.audit.named("admin.staff.role_changed")[0]?.attributes).toMatchObject({ mfa_method_reset: true });
+    });
+  });
+
+  describe("increment 25 (B1 condition 2): a customer erased in place by a factory reset", () => {
+    /** The runner's write (factoryReset/runner.ts accountsBatch): the identity tombstone plus the reset columns. */
+    async function resetTombstone(user: { id: number; publicId: string }) {
+      const t = h.clock.now();
+      await db.db.update(users).set({
+        ...tombstoneColumns(h.deps.crypto, user.publicId, t),
+        statusReasonCode: "FACTORY_RESET", purgeStartedAt: t, trashedAt: null, trashedByUserId: null, trashBatchId: null,
+        mfaEmailCapableSince: null, mfaChoicePendingSince: null, mfaChangeCoolingUntil: null, mfaMethod: "authenticator",
+      }).where(eq(users.id, user.id));
+    }
+    const codeOf = (promise: Promise<unknown>) => promise.then(() => "RESOLVED", (error: unknown) => (error instanceof DomainError ? error.reasonCode : "THREW"));
+
+    it("appears in no list, search, lookup, trash view or portable export read, cannot sign in and cannot be reactivated", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const before = await userRow(customer.id);
+      const reference = before.customerRef!;
+      await resetTombstone(customer);
+      const { principal } = await session(admin.email, { stepUp: true });
+
+      // Lists and search (customer list, search by e-mail, reference, name and status).
+      for (const query of [undefined, customer.email, reference, "Synthetic"]) {
+        const page = await identity.admin.searchCustomers(principal, { ...(query ? { query } : {}) });
+        expect(page.items.map((item: { publicId: string }) => item.publicId), String(query)).not.toContain(customer.publicId);
+      }
+      const deactivated = await identity.admin.searchCustomers(principal, { status: "deactivated" });
+      expect(deactivated.items.map((item: { publicId: string }) => item.publicId)).not.toContain(customer.publicId);
+      expect(await identity.searchCustomers(principal, { status: "deactivated" }).then((page: { items: { publicId: string }[] }) => page.items.map((item) => item.publicId))).not.toContain(customer.publicId);
+      // Pickers and lookups other modules use.
+      expect(await identity.findCustomerIds(customer.email)).toEqual([]);
+      expect(await identity.findCustomerIds(reference)).toEqual([]);
+      expect(await identity.findCustomerIds("deleted", { status: "deactivated" })).not.toContain(customer.id);
+      expect((await identity.getUsersByIds([customer.id])).has(customer.id)).toBe(false);
+      expect(await identity.getUser(customer.id)).toBeNull();
+      expect(await identity.getUserByPublicId(customer.publicId)).toBeNull();
+      expect(await identity.findUserIdByEmail(customer.email)).toBeNull();
+      expect(await identity.findUserIdByEmail(customer.email, { includeTrashed: true })).toBeNull();
+      // Detail, trash view ("include trashed").
+      expect(await codeOf(identity.admin.getCustomer(principal, customer.publicId))).toBe("USER_NOT_FOUND");
+      const trashed = await identity.trash.listTrashedCustomers();
+      expect(trashed.items.map((item: { publicId: string }) => item.publicId)).not.toContain(customer.publicId);
+      // Portable export reads, live and with trash state.
+      for (const opts of [{}, { includeTrashed: true }]) {
+        // Scoped to this customer by public id: the shared test table holds rows other tests wrote under other keys.
+        const rows = await db.db.transaction((tx) => identity.portableCustomers(tx as Tx, null, 500, [customer.publicId], opts));
+        expect(rows.map((row) => row.publicId), JSON.stringify(opts)).not.toContain(customer.publicId);
+      }
+      // Sign-in and reactivation.
+      expect(await codeOf(identity.auth.signIn({ email: customer.email, password: PW }, {}))).toBe("BAD_CREDENTIALS");
+      expect(await codeOf(identity.admin.setCustomerStatus(principal, customer.publicId, "active", "REVIEW_CLEARED"))).toBe("USER_NOT_FOUND");
+      const after = await userRow(customer.id);
+      expect(after).toMatchObject({ status: "deactivated", statusReasonCode: "FACTORY_RESET", passwordHash: null, customerRef: null });
+      expect(h.audit.named("admin.customer.status_changed")).toEqual([]);
     });
   });
 });

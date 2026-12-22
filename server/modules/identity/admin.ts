@@ -15,7 +15,7 @@ import { CUSTOMER_REF_PATTERN, namePrefixes, normalizeEmail, normalizeName, type
 import type { ApiCaller, ApiListQuery, ApiPage, CustomerDto } from "../publicApi/ports.js";
 import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
-import { liveUserPredicate } from "./live.js";
+import { liveUserPredicate, notFactoryResetTombstone } from "./live.js";
 import type { MfaMethod } from "../../../shared/mfaMethod.js";
 import { isMfaMethod, mfaStateOf, promotionRefused } from "./mfaMethod.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
@@ -948,8 +948,9 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
 
     async portableCustomers(tx: DbOrTx, after: string | null, limit: number, publicIds?: readonly string[], opts: { includeTrashed?: boolean } = {}) {
       const bounded = Math.min(Math.max(limit, 1), 500);
-      const conditions: SQL[] = [eq(users.role, "customer")];
       // Increment 09: live accounts only unless the export asks for trash state (then tombstones come too).
+      // Increment 25 (B1 condition 2): a factory-reset placeholder is never exported, trash state or not.
+      const conditions: SQL[] = [eq(users.role, "customer"), notFactoryResetTombstone()];
       if (!opts.includeTrashed) conditions.push(liveUserPredicate());
       if (after) conditions.push(gt(users.publicId, after));
       if (publicIds) {

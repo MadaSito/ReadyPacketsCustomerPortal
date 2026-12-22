@@ -11,7 +11,7 @@
  *
  * A trashed or tombstoned account must look exactly like a row that never existed (no existence oracle).
  */
-import { and, asc, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { DbOrTx, Tx } from "../../core/types.js";
 import { users } from "./schema.js";
 
@@ -20,6 +20,18 @@ type TrashColumns = { trashedAt: typeof users.trashedAt; purgedAt: typeof users.
 /** SQL: `<t>.trashed_at IS NULL AND <t>.purged_at IS NULL`. */
 export function liveUserPredicate(table: TrashColumns = users): SQL {
   return and(isNull(table.trashedAt), isNull(table.purgedAt)) as SQL;
+}
+
+/** Increment 25 (B1): the status reason of a customer erased in place by a factory reset. */
+export const FACTORY_RESET_TOMBSTONE_REASON = "FACTORY_RESET";
+
+/**
+ * Increment 25 (B1 condition 2): SQL `NOT (<t>.status_reason_code <=> 'FACTORY_RESET')`. Paths that deliberately
+ * include tombstones (trash views, "all" exports) AND this in so a factory-reset placeholder never appears. Null-safe:
+ * ordinary accounts have status_reason_code NULL and pass.
+ */
+export function notFactoryResetTombstone(table: { statusReasonCode: typeof users.statusReasonCode } = users): SQL {
+  return sql`NOT (${table.statusReasonCode} <=> ${FACTORY_RESET_TOMBSTONE_REASON})`;
 }
 
 /** Plain-row form for code that already holds a users row. */
