@@ -414,7 +414,7 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   // Increment 23: customer MFA method self-choice and admin customer-method policy settings (closed enums & booleans only; never codes or addresses).
   "source", "from_methods", "to_methods", "from_enabled", "to_enabled",
   // Increment 25: factory reset stages, options, and evidence channels (closed enums & booleans only; run_public_id withheld).
-  "stage", "evidence_channel", "option_staff", "option_backups", "option_configuration", "reason_code",
+  "stage", "evidence_channel", "evidence_independent", "option_staff", "option_backups", "option_configuration", "reason_code",
 ]);
 
 const MFA_METHOD_SET_VOCAB: ReadonlySet<string> = new Set([

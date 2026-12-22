@@ -2589,7 +2589,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     resourceType: "factory_reset_run",
     description:
       "Administrator confirmed a factory-reset run after re-authentication, cooldown, and evidence-channel checks; run_public_id is withheld locally.",
-    forwardedAttributes: ["option_staff", "option_backups", "option_configuration"],
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "evidence_independent"],
     forwardedSafeCounts: [],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,

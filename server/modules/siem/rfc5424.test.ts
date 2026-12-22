@@ -2625,6 +2625,35 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(findSiemCatalogueEntry("platform.factory_reset.completed")!.description).toContain(
       "customers erased in place",
     );
+    expect(findSiemCatalogueEntry("platform.factory_reset.confirmed")!.forwardedAttributes).toContain(
+      "evidence_independent",
+    );
+
+    const confirmed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.factory_reset.confirmed",
+        severity_text: "WARN",
+        action: "transition",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: false,
+        option_backups: true,
+        option_configuration: false,
+        evidence_independent: true,
+        run_public_id: "01JRESET000000000000000002",
+      },
+    });
+    expect(confirmed.attributes).toEqual({
+      option_staff: false,
+      option_backups: true,
+      option_configuration: false,
+      evidence_independent: true,
+    });
+    expect(confirmed.dropped_attributes).toBe(1);
 
     // Valid stage, options, reason_code, category safe_counts pass; run_public_id and unknown stage/channel are withheld.
     const r21ReasonCodes = [

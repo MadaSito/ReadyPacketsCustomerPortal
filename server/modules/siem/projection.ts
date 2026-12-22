@@ -331,7 +331,8 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "stamp_accepted_copy",
   "from_enabled",
   "to_enabled",
-  // Increment 25: factory reset option booleans.
+  // Increment 25: factory reset option and evidence-independence booleans.
+  "evidence_independent",
   "option_staff",
   "option_backups",
   "option_configuration",
