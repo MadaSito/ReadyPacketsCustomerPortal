@@ -2,7 +2,7 @@
 
 - **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`)
 - **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
-- **Status:** Revision 2.2 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26f`, `N-26a`–`N-26k`).
+- **Status:** Revision 2.3 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26g`, `N-26a`–`N-26n`).
 - **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`). Migration number is **not assigned yet** (`0021` and `0022` are reserved by increments 24 and 25; number assigned only after increments 24 and 25 merge).
 
 ---
@@ -90,7 +90,7 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 - Extend `orders.admin.workflows.drafts.create` input when `from === "copy"` and `workflowId` is omitted:
   - Add optional `copyDraftId: ulidSchema.optional()`.
   - **`N-26c` validation & parsing:**
-    - Reject `copyDraftId` combined with `workflowId` or `copyVersionId` with distinct reason codes (`COPY_SOURCE_CONFLICT` / `COPY_DRAFT_WITH_WORKFLOW`).
+    - Reject `copyDraftId` combined with `copyVersionId` (`COPY_SOURCE_CONFLICT`) or with `workflowId` (`COPY_DRAFT_WITH_WORKFLOW`).
     - Preserve `COPY_VERSION_REQUIRED` for existing callers that provide neither `copyVersionId` nor `copyDraftId`.
     - Parse the source draft's stored `definition` through the draft definition schema (`draftDefinitionSchema.parse(...)`) rather than `structuredClone` of raw JSON.
     - Confirmed: `orderWorkflowDrafts` already enforces `uniqueIndex("order_workflow_drafts_key_uq").on(t.workflowKey)` (`server/modules/orders/schema.ts:208`) alongside `order_workflows_key_uq` (`schema.ts:148`), protecting concurrent clones with the same key.
@@ -114,9 +114,10 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
   export const stageQuestionTemplateSchema = z.strictObject({
     key: z.string().regex(STAGE_QUESTION_KEY_REGEX),
     prompt: stageQuestionPromptSchema, // 1..2000 chars plain text
-    required: z.boolean().default(true),
+    required: z.boolean().default(false),
   });
   ```
+- **Empty array normalization (`L-26g`):** When the last question is removed from a phase, the client omits the `questions` key completely, and the server normalizes any empty `questions: []` array to absent (`undefined`) on save/import so unchanged or emptied workflows export cleanly as v5 without `questions: []`.
 - **Plain text rule (`N-26a`):** Uses the same normalization rule as `normalizeQuestionText` (`server/modules/orders/questions.ts:26-33`: NFC normalization, CRLF → LF, trim, length `1..2,000`, reject control characters `Cc`) **and additionally rejects Unicode bidi control characters** (`U+202A`–`U+202E`, `U+2066`–`U+2069`). Rendered as plain text everywhere, never as HTML.
 - **Validation (`validateStages` + transfer import `N-26b`):**
   - At most `20` questions per phase; keys unique within the phase (`STAGE_QUESTION_KEY_DUPLICATE`).
@@ -263,6 +264,9 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 | `N-26i` | **Accepted** | `workflow.draft.changed` audit event carries `safeCounts.acceptance_gates_removed` (count only) when acceptance gates are removed on draft save. |
 | `N-26j` | **Accepted** | An order created or imported in a locked or non-working phase receives that phase's templates when a later transition reopens it or makes it current (tested in the creation-route test). |
 | `N-26k` | **Accepted** | `safeCounts.acceptance_gates_removed` in `workflow.draft.changed` is computed on the server by comparing the stored draft definition (or base version) against the saved definition — never from a client-supplied count. |
+| `L-26g` | **Accepted** | Removing the last phase question omits the `questions` key on the client and normalizes empty `questions: []` to absent on the server so v5 exports never carry `questions: []`. |
+| `N-26m` | **Accepted** | Aligned W3 copy reason codes across server and contract to `COPY_SOURCE_CONFLICT` (both `copyVersionId` and `copyDraftId`) and `COPY_DRAFT_WITH_WORKFLOW` (`copyDraftId` with `workflowId`). |
+| `N-26n` | **Accepted** | Aligned `stageQuestionTemplateSchema.required` default to `false` across schema, client, and contract. |
 
 ---
 

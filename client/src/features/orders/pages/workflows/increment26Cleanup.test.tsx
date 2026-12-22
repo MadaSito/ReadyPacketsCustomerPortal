@@ -542,6 +542,10 @@ describe("Increment 26 W4: phase-level workflow questions", () => {
     expect(screen.getByText(q1!.key)).toBeInTheDocument();
 
     await expectNoAxeViolations(container);
+
+    // L-26g: removing the last question omits the `questions` key completely.
+    await user.click(screen.getByRole("button", { name: "Remove question 1" }));
+    expect("questions" in latestStage).toBe(false);
   });
 
   it("renders Workflow label in staff console when askedBy.kind is workflow, and renders 60 questions cleanly for customers", async () => {
