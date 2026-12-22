@@ -47,6 +47,7 @@ export default function FactoryResetPage() {
   const [preview, setPreview] = useState<PreviewView | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [confirmPending, setConfirmPending] = useState(false);
+  const [confirmRecovering, setConfirmRecovering] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [previewStale, setPreviewStale] = useState(false);
   const [terminalRun, setTerminalRun] = useState<RunView | null>(null);
@@ -56,8 +57,16 @@ export default function FactoryResetPage() {
   const readinessQuery = useQuery({
     queryKey: ["factoryReset", "readiness"],
     queryFn: () => api.readiness(),
+  });
+
+  const hasReadinessOpenRun = Boolean(readinessQuery.data?.openRun);
+  const currentQuery = useQuery({
+    queryKey: ["factoryReset", "current"],
+    queryFn: () => api.current(),
+    enabled: hasReadinessOpenRun || confirmPending || confirmRecovering,
     refetchInterval: (query) => {
-      const openState = query.state.data?.openRun?.state;
+      if (confirmPending || confirmRecovering) return 3_000;
+      const openState = query.state.data?.state ?? readinessQuery.data?.openRun?.state;
       return openState === "scheduled" || openState === "running" || openState === "paused" ? 5_000 : false;
     },
   });
@@ -71,6 +80,7 @@ export default function FactoryResetPage() {
     onMutate: () => {
       setPreviewError(null);
       setConfirmError(null);
+      setConfirmRecovering(false);
       setPreviewStale(false);
     },
     onSuccess: (data) => {
@@ -83,6 +93,7 @@ export default function FactoryResetPage() {
 
   const handleConfirm = async (input: ConfirmInput) => {
     setConfirmError(null);
+    setConfirmRecovering(false);
     setPreviewStale(false);
     setConfirmPending(true);
     try {
@@ -90,6 +101,7 @@ export default function FactoryResetPage() {
         reason: "Scheduling a factory reset requires fresh administrator verification.",
       });
       setPreview(null);
+      setConfirmRecovering(false);
       if (isTerminalRunState(run.state)) {
         setTerminalRun(run);
       } else {
@@ -99,6 +111,19 @@ export default function FactoryResetPage() {
     } catch (error) {
       if (error instanceof StepUpCancelledError) return;
       const formatted = formatFactoryResetError(error);
+      if (formatted.code === null) {
+        // Confirm can take up to ~100s while evidence is delivered; a proxy timeout or network drop
+        // may happen after the server already scheduled the run. Poll read-only `current` to recover.
+        setConfirmRecovering(true);
+        const latest = await currentQuery.refetch();
+        if (latest.data && !isTerminalRunState(latest.data.state)) {
+          setPreview(null);
+          setConfirmRecovering(false);
+          setConfirmError(null);
+          await refreshAll();
+          return;
+        }
+      }
       setConfirmError(formatted.message);
       if (formatted.code === "PREVIEW_STALE") {
         setPreviewStale(true);
@@ -130,7 +155,8 @@ export default function FactoryResetPage() {
   };
 
   const readiness = readinessQuery.data;
-  const openRun = readiness?.openRun ?? null;
+  const openRun =
+    currentQuery.isSuccess ? currentQuery.data : (readiness?.openRun ?? null);
   const activeRun = openRun && !isTerminalRunState(openRun.state) ? openRun : null;
 
   return (
@@ -187,8 +213,11 @@ export default function FactoryResetPage() {
               () => api.abandon({ runId: activeRun.runId, confirmationHost }),
             )
           }
-          onRefresh={() => void readinessQuery.refetch()}
-          refreshing={readinessQuery.isFetching}
+          onRefresh={() => {
+            void currentQuery.refetch();
+            void readinessQuery.refetch();
+          }}
+          refreshing={currentQuery.isFetching || readinessQuery.isFetching}
         />
       ) : terminalRun ? (
         <RunReportPanel
@@ -196,6 +225,7 @@ export default function FactoryResetPage() {
           onStartAnother={() => {
             setTerminalRun(null);
             setPreview(null);
+            setConfirmRecovering(false);
             void readinessQuery.refetch();
           }}
         />
@@ -204,6 +234,7 @@ export default function FactoryResetPage() {
           key={preview.previewToken}
           preview={preview}
           confirmPending={confirmPending}
+          confirmRecovering={confirmRecovering}
           confirmError={confirmError}
           previewStale={previewStale}
           onConfirm={(input) => void handleConfirm(input)}
@@ -211,6 +242,7 @@ export default function FactoryResetPage() {
           onBack={() => {
             setPreview(null);
             setConfirmError(null);
+            setConfirmRecovering(false);
             setPreviewStale(false);
           }}
         />

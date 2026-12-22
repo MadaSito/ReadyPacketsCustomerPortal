@@ -125,14 +125,16 @@ export function RunActivePanel({
             />
 
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                disabled={!run.can.cancel || actionPending !== null}
-                loading={actionPending === "cancel"}
-                onClick={onCancel}
-              >
-                Cancel reset
-              </Button>
+              {run.can.cancel ? (
+                <Button
+                  variant="secondary"
+                  disabled={actionPending !== null}
+                  loading={actionPending === "cancel"}
+                  onClick={onCancel}
+                >
+                  Cancel reset
+                </Button>
+              ) : null}
               <Button
                 variant="danger"
                 disabled={!run.can.start || actionPending !== null}
@@ -143,9 +145,9 @@ export function RunActivePanel({
               </Button>
             </div>
 
-            {windowOpen ? (
+            {windowOpen || run.evidence.state === "pending" ? (
               <p className="text-xs text-text-secondary">
-                No data is deleted during the cancel window. Start becomes available once the cancel window ends and evidence delivery completes.
+                No data is deleted until you start the reset. Start becomes available once the cancel window ends and evidence delivery completes.
               </p>
             ) : null}
           </div>
@@ -201,6 +203,17 @@ export function RunActivePanel({
             />
 
             <div className="flex flex-wrap items-center gap-2">
+              {run.can.cancel ? (
+                <Button
+                  variant="secondary"
+                  disabled={actionPending !== null}
+                  loading={actionPending === "cancel"}
+                  onClick={onCancel}
+                >
+                  Cancel reset
+                </Button>
+              ) : null}
+
               {run.can.continue ? (
                 <Button
                   variant="primary"

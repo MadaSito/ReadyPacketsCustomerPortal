@@ -99,7 +99,8 @@ export type ReasonCode =
   | "EVIDENCE_PENDING"
   | "AUDIT_SEAL_INCOMPLETE"
   | "EVIDENCE_NOT_INDEPENDENT"
-  | "STALE_RUNNING";
+  | "STALE_RUNNING"
+  | "STEP_FAILED";
 
 export type RequiredAcknowledgement =
   | "evidence_exported"
@@ -160,6 +161,8 @@ export type Readiness = {
   openRun: RunView | null;
 };
 
+export type EvidenceIndependence = "independent" | "no_channel" | "only_recent_channels";
+
 export type PreviewView = {
   options: ResetOptions;
   removed: CountLine[];
@@ -173,6 +176,7 @@ export type PreviewView = {
     otherRecipients: number;
     siemDestinations: number;
     offBoxEvidence: boolean;
+    independence?: EvidenceIndependence;
     recentChannelChanges: number;
   };
   lastVerifiedBackupAt: string | null;
@@ -287,10 +291,20 @@ export const ACKNOWLEDGEMENT_COPY: Record<RequiredAcknowledgement, string> = {
   evidence_exported:
     "I have exported any issued invoices, receipts, and policy acceptance records that must be retained before they are removed.",
   no_off_box_evidence:
-    "I understand no mail route or enabled SIEM destination is configured, so off-box evidence will not be sent for this reset.",
+    "I understand no independent mail route or enabled SIEM destination is configured outside this server, so independent off-box evidence will not be sent for this reset.",
   evidence_channels_changed:
     "I have reviewed recent changes to mail or SIEM destinations and confirm the current evidence channels are expected.",
 };
+
+export function acknowledgementCopyForPreview(
+  ack: RequiredAcknowledgement,
+  independence?: EvidenceIndependence,
+): string {
+  if (ack === "no_off_box_evidence" && independence === "only_recent_channels") {
+    return "I understand the only channels outside this server were added or changed in the last 24 hours, so they do not count as independent evidence for this reset.";
+  }
+  return ACKNOWLEDGEMENT_COPY[ack];
+}
 
 export const STAGE_LABELS: Record<Stage, string> = {
   revoke_sessions: "Revoke other sessions",
@@ -352,6 +366,7 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   LOCKOUT_RISK: "This reset cannot proceed because it would leave no local MFA administrator.",
   MANIFEST_CHANGED: "The server release changed while this run was open. Review or abandon the run.",
   STALE_RUNNING: "The previous runner stopped unexpectedly. You can continue or abandon this run.",
+  STEP_FAILED: "A reset stage failed. Review the error and either continue or abandon this run.",
   FACTORY_RESET_IN_PROGRESS: "A factory reset is open and holds the system gate.",
 };
 

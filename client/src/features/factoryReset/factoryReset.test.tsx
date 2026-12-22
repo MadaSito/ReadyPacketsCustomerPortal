@@ -233,6 +233,7 @@ describe("Factory reset screens (Increment 25)", () => {
 
     const { container } = renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => currentReadiness,
+      "factoryReset.current": () => currentReadiness.openRun,
       "factoryReset.preview": previewSpy,
       "factoryReset.confirm": (input) => {
         currentReadiness = { ...readyFixture, canPreview: false, openRun: scheduledRunFixture };
@@ -286,6 +287,7 @@ describe("Factory reset screens (Increment 25)", () => {
     const user = userEvent.setup();
     renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => null,
       "factoryReset.preview": () => previewFixture,
       "factoryReset.confirm": () => {
         throw new FakeTrpcError(409, {
@@ -317,6 +319,7 @@ describe("Factory reset screens (Increment 25)", () => {
 
     const { container } = renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => ({ ...readyFixture, canPreview: false, openRun: pausedRunFixture }),
+      "factoryReset.current": () => pausedRunFixture,
       "factoryReset.continue": continueSpy,
       "factoryReset.abandon": abandonSpy,
     });
@@ -388,5 +391,86 @@ describe("Factory reset screens (Increment 25)", () => {
     });
     renderUi(<MaintenanceBanner />, { api });
     expect(await screen.findByText(/Factory reset is in progress \(stage 3 of 16\)/)).toBeInTheDocument();
+  });
+
+  it("warns on only_recent_channels evidence independence (L-I) and requires no_off_box_evidence acknowledgement", async () => {
+    const user = userEvent.setup();
+    const recentOnlyPreview: PreviewView = {
+      ...previewFixture,
+      evidence: {
+        ...previewFixture.evidence,
+        offBoxEvidence: false,
+        independence: "only_recent_channels",
+      },
+      requiredAcknowledgements: ["evidence_exported", "no_off_box_evidence"],
+    };
+
+    const { container } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => recentOnlyPreview,
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+
+    expect(
+      await screen.findByText(
+        "The only channels outside this server were added or changed in the last 24 hours, so they do not count as independent evidence.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", {
+        name: /only channels outside this server were added or changed in the last 24 hours/i,
+      }),
+    ).toBeInTheDocument();
+
+    await expectNoAxeViolations(container);
+  });
+
+  it("drives Cancel reset strictly from can.cancel even after window close while evidence is pending (L-H)", async () => {
+    const pendingEvidencePastWindow: RunView = {
+      ...scheduledRunFixture,
+      windowEndsAt: new Date(Date.now() - 60_000).toISOString(),
+      evidence: {
+        ...scheduledRunFixture.evidence,
+        state: "pending",
+      },
+      can: { cancel: true, start: false, continue: false, abandon: false },
+    };
+
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, canPreview: false, openRun: pendingEvidencePastWindow }),
+      "factoryReset.current": () => pendingEvidencePastWindow,
+    });
+
+    expect(await screen.findByRole("button", { name: "Cancel reset" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Start reset" })).toBeDisabled();
+  });
+
+  it("polls read-only current to recover when confirm times out at a proxy (N-n)", async () => {
+    const user = userEvent.setup();
+    let currentRun: RunView | null = null;
+
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => currentRun,
+      "factoryReset.preview": () => previewFixture,
+      "factoryReset.confirm": () => {
+        currentRun = scheduledRunFixture;
+        throw new Error("Gateway timeout");
+      },
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+    await screen.findByLabelText(/Type the canonical host name/i);
+
+    await user.click(screen.getByRole("checkbox", { name: /I have exported any issued invoices/i }));
+    await user.click(screen.getByRole("checkbox", { name: /I have reviewed recent changes to mail or SIEM destinations/i }));
+    await user.type(screen.getByLabelText(/Type the canonical host name/i), "portal.example.test");
+    await user.click(screen.getByRole("button", { name: "Schedule factory reset" }));
+
+    expect(await screen.findByText(/Factory reset is scheduled/i)).toBeInTheDocument();
   });
 });

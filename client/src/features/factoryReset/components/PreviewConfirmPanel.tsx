@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueList } from "@/ui";
 import {
-  ACKNOWLEDGEMENT_COPY,
+  acknowledgementCopyForPreview,
   formatRemaining,
   honestCategoryNote,
   type ConfirmInput,
@@ -17,6 +17,7 @@ import {
 interface PreviewConfirmPanelProps {
   preview: PreviewView;
   confirmPending: boolean;
+  confirmRecovering?: boolean;
   confirmError: string | null;
   previewStale: boolean;
   onConfirm: (input: ConfirmInput) => void;
@@ -27,6 +28,7 @@ interface PreviewConfirmPanelProps {
 export function PreviewConfirmPanel({
   preview,
   confirmPending,
+  confirmRecovering = false,
   confirmError,
   previewStale,
   onConfirm,
@@ -70,12 +72,21 @@ export function PreviewConfirmPanel({
     });
   };
 
+  const independence =
+    preview.evidence.independence ?? (preview.evidence.offBoxEvidence ? "independent" : "no_channel");
+
   return (
     <div className="grid min-w-0 gap-4">
       <Callout tone="danger" title="Destructive action: review every count before scheduling">
         Scheduling a factory reset opens a {preview.cancelWindowMinutes}-minute cancel window before any data is deleted, locks the system gate, and requires fresh administrator verification.
         Preview expires in <span className="font-semibold tabular-nums">{formatRemaining(preview.expiresAt, nowMs)}</span> ({formatDateTime(preview.expiresAt)}).
       </Callout>
+
+      {confirmRecovering ? (
+        <Callout tone="info" title="Checking whether the factory reset was scheduled" live="polite">
+          Confirmation can take up to 100 seconds while evidence is sent, and a proxy may time out first. Checking the current run status automatically.
+        </Callout>
+      ) : null}
 
       {confirmError ? (
         <div ref={errorRef} tabIndex={-1} className="outline-none">
@@ -208,8 +219,12 @@ export function PreviewConfirmPanel({
               {
                 label: "Off-box evidence",
                 value: (
-                  <Badge tone={preview.evidence.offBoxEvidence ? "success" : "warning"}>
-                    {preview.evidence.offBoxEvidence ? "Configured" : "None configured"}
+                  <Badge tone={independence === "independent" ? "success" : "warning"}>
+                    {independence === "independent"
+                      ? "Independent"
+                      : independence === "only_recent_channels"
+                        ? "Recent channels only"
+                        : "None configured"}
                   </Badge>
                 ),
               },
@@ -223,6 +238,19 @@ export function PreviewConfirmPanel({
               },
             ]}
           />
+          {independence === "only_recent_channels" ? (
+            <div className="mt-3">
+              <Callout tone="warning" title="No independent off-box evidence">
+                The only channels outside this server were added or changed in the last 24 hours, so they do not count as independent evidence.
+              </Callout>
+            </div>
+          ) : independence === "no_channel" ? (
+            <div className="mt-3">
+              <Callout tone="warning" title="No independent off-box evidence">
+                No mail route or enabled SIEM destination is configured outside this server, so independent off-box evidence will not be sent for this reset.
+              </Callout>
+            </div>
+          ) : null}
           <p className="mt-3 text-xs text-text-secondary">{preview.backupRecommendation}</p>
         </Card>
       </div>
@@ -269,7 +297,9 @@ export function PreviewConfirmPanel({
                       setCheckedAcks((prev) => ({ ...prev, [ack]: event.target.checked }))
                     }
                   />
-                  <span className="text-sm text-text-primary">{ACKNOWLEDGEMENT_COPY[ack]}</span>
+                  <span className="text-sm text-text-primary">
+                    {acknowledgementCopyForPreview(ack, preview.evidence.independence)}
+                  </span>
                 </label>
               ))}
             </fieldset>
