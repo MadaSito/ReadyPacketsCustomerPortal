@@ -177,7 +177,7 @@ the table below.
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | `Usage:` text, then the prompt returns (exit code 64; `echo $?` prints `64`) | No commit was passed to `deploy/upgrade.sh`, usually because `TARGET_SHA` was empty. Nothing was changed. | Set `TARGET_SHA` with `sudo git` as in step 4, check that `printf` prints 40 characters, and run the upgrader again. |
-| `there are N unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading`, followed (from increment 20) by one indented line per job type, for example `audit.chain.seal: 6`, and `(unrecognised type): N` for type names that are not only lower-case letters, digits, `_` and `.` | Background jobs were interrupted (often by a restart or reboot) and their outcome is unknown. The script stopped at this check, before it fenced anything: nothing was stopped, traffic was not fenced, and no backup or migration ran. From increment 20 the check runs before the build and again after it. If it stopped before the build, nothing was built; if it stopped after the build, the new release is built and is reused next time. | Sign in as an administrator. Open **Jobs**, set **Job status** to **Unknown outcome**, and press **Details** on each job. Work only on jobs whose **Reconciliation recorded** is empty; the filter also lists jobs already reconciled. For a job that reaches another system (see the list below), check that system first. Press **Record reconciliation**, type `RECONCILED`, and confirm in **Confirm it's you** with your **Password** and **6-digit code**. This re-runs nothing, and the job cannot be retried afterwards. Redo a missing effect through its own feature instead. There is no bulk action. Then start Maintenance (section 3), wait for **Queue drained**, and run the same upgrade command again. |
+| `there are N unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading`, followed (from increment 20) by one indented line per job type, for example `audit.chain.seal: 6`, and `(unrecognised type): N` for type names that are not only lower-case letters, digits, `_` and `.` | Background jobs were interrupted (often by a restart or reboot) and their outcome is unknown. The script stopped at this check, before it fenced anything: nothing was stopped, traffic was not fenced, and no backup or migration ran. From increment 20 the check runs before the build and again after it. If it stopped before the build, nothing was built; if it stopped after the build, the new release is built and is reused next time. | Sign in as an administrator; recording a reconciliation needs the maintenance permission (`maintenance.manage`). From increment 22, open **Jobs** and press **Awaiting reconciliation (N)**: it lists only unknown-outcome jobs with no reconciliation recorded, the same jobs this check counts. For a job that reaches another system (see the list below), check that system first. Tick the jobs, or press **Select all N awaiting reconciliation** (at most 100 per request, oldest first; run it again for the rest), then press **Record reconciliation for N selected**. The dialog groups the jobs by type and marks each type **External effect** or **Housekeeping**; when any type has an external effect, tick **I have checked the other systems for the job types listed**. Type `RECONCILED`, press **Record reconciliation**, and confirm in **Confirm it's you** with your **Password** and **6-digit code**. The result lists any job that was not recorded and gives an **Audit reference** for the Audit Centre. If the portal still runs a release before increment 22 (for example while you upgrade to increment 22), it has no bulk action: set **Job status** to **Unknown outcome**, press **Details** on each job whose **Reconciliation recorded** is empty, and use **Record reconciliation** there with the same word and confirmation. Either way this re-runs, retries and resends nothing, and the jobs cannot be retried afterwards; redo a missing effect through its own feature instead. The upgrade check itself is unchanged and cannot be bypassed. Then start Maintenance (section 3), wait for **Queue drained**, and run the same upgrade command again. |
 | `queue is not cleanly drained after stopping services (running=N, unknown=M); inspect job_runs before upgrading` | Traffic is fenced and the services are stopped (`phase=draining`). Jobs were still running, or became unknown, when the worker stopped. No backup or migration ran. | Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in [section 6](#6-recovery-if-an-upgrade-stops-mid-way), then reconcile as in the row above. To prevent it, start Maintenance and wait for **Queue drained** before a `--yes` run. With `--yes` and Maintenance off, the script does not wait for running jobs, and stopping the worker during a job can create a new unknown outcome. |
 | `fatal: detected dubious ownership in repository at '/opt/readypackets-src'` | `git` ran as your own user in the root-owned clone. | Repeat the command with `sudo`, as in sections 2 and 4. Do not change the clone's owner: `deploy/upgrade.sh` refuses a clone that does not belong to root. |
 | `checked-out HEAD (…) does not match target commit (…)` | The clone is at a different commit from the one you passed. Nothing was changed. | Repeat section 2, then step 4. |
@@ -302,6 +302,55 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 22: no migration
+
+<!-- delivery_builder: facts from feat/increment-22-bulk-reconcile at 29f203dc (server/modules/jobs/admin.ts, router.ts, queue.ts, API.md, server/modules/siem/catalogue.ts, client/src/features/jobs/**, package.json) and docs/engineering/INCREMENT_22_CONTRACT.md. -->
+
+**Upgrading TO increment 22: the first upgrade still uses the one-by-one path.** The unknown-jobs check runs while the
+old release is still live, and the old release has no bulk action. If the refusal appears, record the reconciliations
+one by one on **Job details**, as before; the bulk action is available from the first upgrade after this one.
+
+Increment 22 adds a bulk action for jobs whose outcome is unknown, so a blocked upgrade can be cleared without opening
+each job. It has **no database migration and no schema change**: 20 migrations stay applied (`0000` to `0019`).
+
+- **The upgrade check is unchanged.** `deploy/upgrade.sh` still refuses while any job is **Unknown outcome** with no
+  reconciliation recorded, with the same message and per-type lines ([troubleshooting table](#did-the-upgrade-apply)).
+  There is no bypass, and `--yes` does not skip it.
+- **Bulk action on Jobs** (`/admin/jobs`), for administrators with the maintenance permission (`maintenance.manage`):
+  1. Press **Awaiting reconciliation (N)**. The list shows only unknown-outcome jobs with no reconciliation recorded,
+     the same jobs the upgrade check counts. The **Status** cell shows **Awaiting reconciliation** for these jobs and
+     **Recorded** with the time for jobs already reconciled. On **Maintenance**, **Review N jobs awaiting
+     reconciliation** opens the same list.
+  2. Tick jobs, or press **Select all N awaiting reconciliation**. One request takes at most **100** jobs, oldest
+     first; run the action again for the rest.
+  3. Press **Record reconciliation for N selected**. The dialog groups the jobs by type and marks each type
+     **External effect** or **Housekeeping** (the ten database-only housekeeping types of increment 20). For an
+     external-effect type, check the other system first, then tick **I have checked the other systems for the job
+     types listed**; the server refuses the request without it.
+  4. Type `RECONCILED`, press **Record reconciliation** and confirm in **Confirm it's you** (step-up, valid for
+     10 minutes).
+  5. The result shows how many jobs were recorded, lists any job that was skipped or not confirmed, and gives an
+     **Audit reference** with **Copy audit reference** and **View audit entries for this batch**.
+- **What it does and does not do.** Each job goes through the same rule as the single **Record reconciliation** on
+  **Job details**, in its own transaction, and gets the same audit event. Nothing is re-run, retried, re-queued or
+  resent, and a reconciled job cannot be retried afterwards. A job that is no longer unknown, or is already
+  reconciled, is skipped and left as it is. Do not set `reconciled_at` in SQL: that skips the audit trail.
+- **Audit and SIEM.** Each reconciled job writes `job.unknown.acknowledged` (as before, now with `batch_id` and
+  `job_type` when written by a batch), and each request writes one `job.unknown.batch_reconciled` summary with
+  outcome counts. Both are INFO in category `job`. `batch_id` stays in the Audit Centre and is not forwarded. Find a
+  batch in the Audit Centre with **Find by ID** and the audit reference (its `request_id`); a CEF destination carries
+  no `request_id`, so find it there by its trace id (`cs2`).
+- **Database driver.** The `mysql2` driver is held at exactly `3.25.0` (fix for advisory GHSA-f763-mv98-7rv9).
+  Nothing to do on upgrade.
+
+### Known limits (increment 22)
+
+- At most 100 jobs per request; larger backlogs need several runs of the action.
+- If the summary entry cannot be written, the jobs already processed stay recorded with their own audit events and the
+  page says so; run the action again for any job still marked **Awaiting reconciliation**.
+- Whether the effect of an external-effect job reached the other system is not checked by the portal; the tick box
+  records that you checked it.
+
 ## Increment 21: migrations `0017`, `0018` and `0019`
 
 <!-- delivery_builder: facts from feat/increment-21-policies-order-flow (migrations/0017-0019, server/modules/orders/*, files/*, compliance/*, opsAlerts/schema.ts, platform/settings.ts, shared/customerNav.ts) and docs/engineering/INCREMENT_21_CONTRACT.md. -->
@@ -420,7 +469,8 @@ safer on small servers. It has **no database migration and no schema change**: 1
   2. On **Jobs** (`/admin/jobs`), record a reconciliation for each unknown job, as in the
      [troubleshooting table](#did-the-upgrade-apply). Check first that it is a housekeeping type; if it is
      `backup.create`, `backup.verify`, `backup.retention.prune`, `files.retention` or a job that reaches another
-     system, check that effect first. There is no bulk action. Do not set `reconciled_at` in SQL: that skips the audit
+     system, check that effect first. That release has no bulk action; the bulk action on **Jobs** arrives with
+     increment 22 ([Increment 22](#increment-22-no-migration)). Do not set `reconciled_at` in SQL: that skips the audit
      trail.
   3. Run the upgrade (sections 2–5). If the refusal appears, it now lists the job types with counts.
 - **What changes for administrators.**
