@@ -5,7 +5,7 @@ import { useSession } from "@/lib/session";
 import { errorMessage } from "@/lib/trpc";
 import { Button, Callout, Spinner } from "@/ui";
 import { AuthLayout } from "../components/AuthLayout";
-import { PreviewLinkCallout, useOneTimeToken } from "../components/bits";
+import { FormError, PreviewLinkCallout, useFocusOnError, useOneTimeToken } from "../components/bits";
 import { useContinueAfterAuth } from "../useAuthNavigation";
 
 type State = { kind: "idle" } | { kind: "verifying" } | { kind: "verified" } | { kind: "failed"; message: string };
@@ -19,6 +19,10 @@ export default function VerifyEmailPage() {
   const [resent, setResent] = useState<Accepted | null>(null);
   const [resendError, setResendError] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
+  const [continuing, setContinuing] = useState(false);
+  const [continueError, setContinueError] = useState<string | null>(null);
+  const [continueAttempt, setContinueAttempt] = useState(0);
+  const continueErrorRef = useFocusOnError(continueError, continueAttempt);
   const startedFor = useRef<string | null>(null);
 
   useEffect(() => {
@@ -50,6 +54,18 @@ export default function VerifyEmailPage() {
     }
   };
 
+  const handleContinue = async () => {
+    setContinuing(true);
+    try {
+      await proceed(null, me?.user.role);
+    } catch (err) {
+      setContinueError(`Your email address is confirmed, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
+      setContinueAttempt((n) => n + 1);
+    } finally {
+      setContinuing(false);
+    }
+  };
+
   if (state.kind === "verifying") {
     return (
       <AuthLayout title="Verifying your email">
@@ -66,9 +82,12 @@ export default function VerifyEmailPage() {
           Thanks — your email address is confirmed.
         </Callout>
         {signedIn ? (
-          <Button block className="mt-6" onClick={() => void proceed(null, me?.user.role)}>
-            Continue
-          </Button>
+          <div className="mt-6 flex flex-col gap-3">
+            <FormError message={continueError} focusRef={continueErrorRef} />
+            <Button block loading={continuing} disabled={continuing} onClick={() => void handleContinue()}>
+              {continueError ? "Retry" : "Continue"}
+            </Button>
+          </div>
         ) : (
           <Button asChild block className="mt-6">
             <Link href="/sign-in">Sign in to continue</Link>

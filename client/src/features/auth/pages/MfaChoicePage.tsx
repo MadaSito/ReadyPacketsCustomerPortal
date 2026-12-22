@@ -13,7 +13,7 @@ import { useSignOut } from "@/lib/signOut";
 import { errorMessage, safeError } from "@/lib/trpc";
 import { Button, Callout, RadioGroup, Skeleton } from "@/ui";
 import { AuthLayout } from "../components/AuthLayout";
-import { FormError, useFocusOnError } from "../components/bits";
+import { FormError, SessionRefreshRetry, useFocusOnError } from "../components/bits";
 import { useContinueAfterAuth } from "../useAuthNavigation";
 
 export default function MfaChoicePage() {
@@ -31,10 +31,26 @@ export default function MfaChoicePage() {
   const [selected, setSelected] = useState<MfaChoiceMethod | "">("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [choiceSaved, setChoiceSaved] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshAttempt, setRefreshAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const errorRef = useFocusOnError(error);
 
   const effectiveSelected: MfaChoiceMethod | "" =
     selected && offered.some((opt) => opt.method === selected && opt.available) ? selected : firstAvailable;
+
+  const continueAfterChoice = async () => {
+    setRetrying(true);
+    try {
+      await proceed(null, me?.user.role);
+    } catch (err) {
+      setRefreshError(`Your verification method is saved, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
+      setRefreshAttempt((n) => n + 1);
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -46,13 +62,15 @@ export default function MfaChoicePage() {
     setBusy(true);
     try {
       await api.chooseMfaMethod({ method: effectiveSelected });
-      await proceed(null, me?.user.role);
     } catch (err) {
       const reason = safeError(err)?.reasonCode;
       setError(selfChangeRefusalMessage(reason, errorMessage(err, "We could not save your choice. Try again.")));
-    } finally {
       setBusy(false);
+      return;
     }
+    setBusy(false);
+    setChoiceSaved(true);
+    await continueAfterChoice();
   };
 
   return (
@@ -61,7 +79,20 @@ export default function MfaChoicePage() {
       title="Choose how to verify your sign-in"
       description="Pick the second step you want to use after entering your password."
     >
-      {query.isPending ? (
+      {choiceSaved ? (
+        refreshError ? (
+          <SessionRefreshRetry
+            message={refreshError}
+            attempt={refreshAttempt}
+            retrying={retrying}
+            onRetry={() => void continueAfterChoice()}
+          />
+        ) : (
+          <div role="status" aria-label="Continuing">
+            <Skeleton lines={2} />
+          </div>
+        )
+      ) : query.isPending ? (
         <Skeleton lines={4} />
       ) : offered.length === 0 ? (
         <Callout tone="warning" live="polite">
