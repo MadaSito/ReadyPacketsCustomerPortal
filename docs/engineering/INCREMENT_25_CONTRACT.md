@@ -1096,7 +1096,8 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     - Restore from trash: `identity/trash.ts` restores customers only (`restoreCustomerInTx`). There is no
       administrator restore path today, so no case is needed. If one is added, it must set `status_changed_at`.
     - `confirm` records `evidence_independent: true | false` on `platform.factory_reset.confirmed`.
-      observability_builder agreed to forward this boolean. It is added to the forwarded list after his Inc 24 pass.
+      observability_builder forwards it (envelope allowlist, `EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS` and the catalogue's
+      `forwardedAttributes`, commit e1fbf1b6).
 
 ### B12 — Checkpoint 2 build notes (engineer, for the reviewer's read)
 
@@ -1116,8 +1117,8 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
 5. A step error sets the run `failed` with `STEP_FAILED` and audits `.stage_failed`. Committed units stay committed.
    `continue` resumes from the stored progress.
 6. `revoke_sessions` ends every session except the actor's current one, including other administrators' sessions.
-   They sign in again, which is allowed while the gate is held (A1). This is stricter than N-p's
-   "non-administrator"; reviewer, please confirm.
+   They sign in again, which is allowed while the gate is held (A1). This matches A2 ("It only revokes their
+   sessions") and is stricter than N-p's "non-administrator"; reviewer, please confirm.
 7. Accounts:
    - Customers become `FACTORY_RESET` tombstones.
    - Staff (option i) are deleted. Where a kept row still references them (errno 1451), they are erased in place
