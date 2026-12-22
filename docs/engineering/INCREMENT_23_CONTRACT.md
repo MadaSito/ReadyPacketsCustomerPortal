@@ -70,6 +70,26 @@ As-built corrections found while testing (phase 1):
 - Entra linking when the stored method is already `authenticator` now also clears a pending choice and every
   session's pending value (`clearChoiceInTx`), not only when the stored method changes [N3].
 
+As built (phase 2, self-service change):
+- `beginMfaMethodChange` answers `{ ok, method, committed, needsProof, sessionsRevoked }`. `committed` is `true` only for
+  `both` → `authenticator` when the account already has a strong factor enrolled (authenticator app or passkey), so
+  no new proof is needed (D5.3; the step-up rule still applies); then
+  `needsProof` is `null` and `sessionsRevoked` is the count of other sessions ended. Otherwise `committed` is `false`
+  and `needsProof` is `"totp"` or `"email"`. `commitMfaMethodChange` answers `{ ok, method, sessionsRevoked }`.
+- `selfChange.options` always lists all three methods. The current method is listed with `current: true`,
+  `available: false` and `stepUp: "any"`.
+- Cooling (L2) refuses targets that add e-mail codes (`email`, `both`) only; moving to `authenticator` is never cooled.
+- One new error code, additive to the frozen list: `TOTP_ENROLLMENT_REQUIRED`. `commitMfaMethodChange` gives it when the
+  target needs a new authenticator; that commit goes through `begin/confirmTotpEnrollment` instead.
+- `applyMethodChangeInTx` (`assurance/methodChange.ts`) is the one shared write: end sessions (all, or all but the kept
+  one), remove second factors when the target is `email`, write the stored method with the LA2 columns, retire e-mail
+  codes. It writes no audit event and sends no notice. Each caller does that (administrator: `admin.ts`; self-service:
+  `factors.ts`), so the audit event names stay as they were (D5.4 wording corrected).
+- New audit event `auth.mfa_method.self_change_cancelled` `{ method }` (customer cancelled the pending change).
+- The administrator writing the same method to an account that is waiting to choose ends the choice and now records
+  `lastChange` `{ source: "administrator" }` (identity `setMfaMethodInTx` reports `changed: true` in that case).
+- Not tested yet: refusal of a self-change from an Entra/SSO session (covered by the shared D6 predicate only).
+
 ## r4 — Frozen API
 
 - `TransitionStep` gains `choose_mfa_method` (after `verify_email`); client route `/mfa/choose`.
@@ -85,7 +105,7 @@ As-built corrections found while testing (phase 1):
 - Errors: `MFA_METHOD_NOT_OFFERED`, `MAIL_NOT_READY`, `EMAIL_NOT_VERIFIED`, `MFA_METHOD_ALREADY_SET`,
   `MFA_CHOICE_PENDING`, `SELF_CHANGE_DISABLED`, `STEP_UP_REQUIRED`, `STRONG_VERIFICATION_REQUIRED`,
   `MFA_CHANGE_NOT_STARTED`, `MFA_CHANGE_COOLING` / `SELF_CHANGE_LIMIT` / `RATE_LIMITED` (with `retryAfterSeconds`),
-  `NOT_A_CUSTOMER`, `AUTHENTICATOR_ALWAYS_ALLOWED`.
+  `NOT_A_CUSTOMER`, `AUTHENTICATOR_ALWAYS_ALLOWED`, `TOTP_ENROLLMENT_REQUIRED` (added as built, phase 2).
 - `assurance.admin.getMfaMethod` gains `choicePending` and `lastChange: null | { at, source }`.
 - `identity.admin.mfaDefault.get` → `{ method, defaultMethod, customerMethods, customerSelfChange, notices: [{ code, message }], customersWaitingToChoose }`.
   `method` is the back-compatible `MfaMethod` (`authenticator` when S1 = `choose`). `set` takes
@@ -334,6 +354,7 @@ audit event):
 - `auth.mfa_method.self_changed` `{ previous_method, method, factors_removed, source: "self_service" }` with
   `safeCounts.revoked_count`;
 - `auth.mfa_method.self_change_denied` `{ reasonCode }`.
+- `auth.mfa_method.self_change_cancelled` `{ method }` (added as built).
 
 `admin.user.mfa_method_changed` gains `source: "administrator"`. All are added to the SIEM catalogue.
 
