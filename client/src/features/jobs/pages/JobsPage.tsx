@@ -2,7 +2,9 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { ListChecks } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link, useSearch } from "wouter";
+import { roleHasCapability } from "@shared/capabilities";
 import { JOB_INTERRUPTED_SUPERSEDED, JOB_INTERRUPTED_SUPERSEDED_LABEL } from "@shared/jobInterruptions";
+import { useSession } from "@/lib/session";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
   Badge, Button, Callout, DataTable, DateTime, EmptyState, Field, FilterBar, LoadMore,
@@ -13,7 +15,7 @@ import {
   isAwaitingReconciliation,
   type ReconcileBatchResult,
 } from "../bulkReconcile";
-import { BulkReconcileDialog, BulkReconcileResultCallout } from "../BulkReconcileDialog";
+import { BatchAuditReference, BulkReconcileDialog, BulkReconcileResultCallout } from "../BulkReconcileDialog";
 import { Id, jobStates } from "../controls";
 import { ScheduleAttentionCallouts } from "../ScheduleAttentionCallouts";
 
@@ -31,6 +33,8 @@ export default function JobsPage() {
   const trpc = useTRPC();
   const qc = useQueryClient();
   const stepUp = useStepUp();
+  const { me } = useSession();
+  const canViewAudit = Boolean(me?.user.role && roleHasCapability(me.user.role, "audit.read"));
   const search = useSearch();
   const initialAwaiting = new URLSearchParams(search).get("awaitingReconciliation") === "1";
 
@@ -47,7 +51,11 @@ export default function JobsPage() {
   const [preparingDialog, setPreparingDialog] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [batchResult, setBatchResult] = useState<ReconcileBatchResult | null>(null);
-  const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<{
+    message: string;
+    requestId?: string | null;
+    batchId?: string | null;
+  } | null>(null);
 
   const reconcileButtonRef = useRef<HTMLButtonElement>(null);
   const awaitingFilterRef = useRef<HTMLButtonElement>(null);
@@ -66,6 +74,7 @@ export default function JobsPage() {
   const reconcileMany = useMutation(trpc.jobs.admin.reconcileMany.mutationOptions());
 
   const rows = result.data?.pages.flatMap((page) => page.items) ?? [];
+  const selectableOnPage = rows.filter((row) => isAwaitingReconciliation(row)).length;
   const awaiting = awaitingQuery.data;
   const awaitingTotal = awaiting?.total ?? 0;
 
@@ -112,7 +121,7 @@ export default function JobsPage() {
     if (awaiting.truncated) {
       const remaining = Math.max(0, awaiting.total - awaiting.jobs.length);
       setCapNotice(
-        `Selected the first ${awaiting.jobs.length} oldest jobs awaiting reconciliation (maximum ${awaiting.batchMax} per batch). Run this action again for the remaining ${remaining}.`,
+        `Selected the first ${awaiting.jobs.length} oldest ${awaiting.jobs.length === 1 ? "job" : "jobs"} awaiting reconciliation (maximum ${awaiting.batchMax} per batch). Run this action again for the remaining ${remaining}.`,
       );
     } else {
       setCapNotice(null);
@@ -196,16 +205,17 @@ export default function JobsPage() {
         safe?.details && typeof safe.details === "object" && "batchId" in safe.details && typeof safe.details.batchId === "string"
           ? safe.details.batchId
           : null;
+      const errorRequestId = typeof safe?.requestId === "string" && safe.requestId ? safe.requestId : null;
       if (safe?.reasonCode === "JOB_RECONCILE_SUMMARY_UNRECORDED" || safe?.domainCode === "AUDIT_UNAVAILABLE") {
-        setBatchError(
-          detailsBatchId
-            ? `The jobs were recorded as reconciled, but the summary entry was not written. Batch ${detailsBatchId}. The list has been refreshed to show the current state.`
-            : "The jobs were recorded as reconciled, but the summary entry was not written. The list has been refreshed to show the current state.",
-        );
+        setBatchError({
+          message: "The jobs were recorded as reconciled, but the summary entry was not written. The list has been refreshed to show the current state.",
+          requestId: errorRequestId,
+          batchId: detailsBatchId,
+        });
       } else if (safe?.reasonCode === "JOB_RECONCILE_CONFIRMATION_INVALID" || safe?.domainCode === "BAD_INPUT") {
-        setBatchError("Type RECONCILED to confirm. The list has been refreshed to show the current state.");
+        setBatchError({ message: "Type RECONCILED to confirm. The list has been refreshed to show the current state." });
       } else {
-        setBatchError(`${errorMessage(failure)} The list has been refreshed to show the current state.`);
+        setBatchError({ message: `${errorMessage(failure)} The list has been refreshed to show the current state.` });
       }
       void qc.invalidateQueries(trpc.jobs.admin.pathFilter());
     } finally {
@@ -256,9 +266,9 @@ export default function JobsPage() {
         ) : null}
       </div>
 
-      {awaiting?.truncated ? (
+      {awaiting?.truncated && !capNotice ? (
         <p className="text-sm text-body">
-          Up to {awaiting.batchMax} oldest jobs can be reconciled per batch. Run the action again for the remaining{" "}
+          Up to {awaiting.batchMax} oldest {awaiting.batchMax === 1 ? "job" : "jobs"} can be reconciled per batch. Run the action again for the remaining{" "}
           {awaiting.total - awaiting.jobs.length}.
         </p>
       ) : null}
@@ -294,14 +304,25 @@ export default function JobsPage() {
     {batchError ? (
       <div className="mb-4">
         <Callout tone="danger" title="Bulk reconciliation error" live="assertive">
-          {batchError}
+          <div className="flex min-w-0 flex-col gap-2">
+            <p>{batchError.message}</p>
+            <BatchAuditReference
+              requestId={batchError.requestId}
+              batchId={batchError.batchId}
+              canViewAudit={canViewAudit}
+            />
+          </div>
         </Callout>
       </div>
     ) : null}
 
     {batchResult ? (
       <div className="mb-4">
-        <BulkReconcileResultCallout result={batchResult} onDismiss={() => setBatchResult(null)} />
+        <BulkReconcileResultCallout
+          result={batchResult}
+          canViewAudit={canViewAudit}
+          onDismiss={() => setBatchResult(null)}
+        />
       </div>
     ) : null}
 
@@ -312,7 +333,7 @@ export default function JobsPage() {
         onSelectedKeysChange: handleSelectedKeysChange,
         isSelectable: (row) => isAwaitingReconciliation(row),
         rowLabel: (row) => `Select ${row.type} updated ${formatRowTime(row.updatedAt)}`,
-        noun: "jobs awaiting reconciliation",
+        noun: selectableOnPage === 1 ? "job awaiting reconciliation" : "jobs awaiting reconciliation",
       }}
       columns={[
         { key: "type", header: "Job type", primary: true, cell: (row) => <Id value={row.type} /> },
@@ -350,7 +371,7 @@ export default function JobsPage() {
       rowActions={(row) => <Button asChild variant="secondary" className="shrink-0"><Link aria-label={`Details for job ${row.publicId}`} href={`/admin/jobs/${row.publicId}`}>Details</Link></Button>}
       empty={<EmptyState icon={ListChecks} title="No matching jobs" description="Change the filters or check back when work has been queued." />} />
     <LoadMore hasMore={result.hasNextPage} loading={result.isFetchingNextPage} onLoadMore={() => void result.fetchNextPage()}
-      summary={!result.isPending && !result.isError ? `Showing ${rows.length} jobs` : undefined} />
+      summary={!result.isPending && !result.isError ? `Showing ${rows.length} ${rows.length === 1 ? "job" : "jobs"}` : undefined} />
 
     <BulkReconcileDialog
       open={dialogOpen}

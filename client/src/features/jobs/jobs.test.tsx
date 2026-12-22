@@ -524,9 +524,12 @@ describe("Jobs administration pages", () => {
       });
 
       const selectAllBtn = await screen.findByRole("button", { name: "Select first 2 of 5 awaiting reconciliation" });
+      expect(screen.getAllByText(/remaining 3/i)).toHaveLength(1);
       await user.click(selectAllBtn);
       expect(screen.getByText(/2 jobs selected for reconciliation/)).toBeInTheDocument();
       expect(screen.getByText(/Selected the first 2 oldest jobs awaiting reconciliation \(maximum 2 per batch\)\. Run this action again for the remaining 3\./)).toBeInTheDocument();
+      // Only one over-cap notice is shown when rows are selected (not both static and selection notices).
+      expect(screen.getAllByText(/remaining 3/i)).toHaveLength(1);
     });
 
     it("C3 & C7: housekeeping-only batch omits external tick, validates RECONCILED word, runs one step-up, and updates only after server answer", async () => {
@@ -547,6 +550,7 @@ describe("Jobs administration pages", () => {
         reconciled = true;
         return {
           batchId: "01JD0000000000000000000099",
+          requestId: "req_batch_99",
           items: [
             { publicId: idA, outcome: "reconciled", jobType: "audit.chain.seal", reconciledAt: date },
             { publicId: idB, outcome: "reconciled", jobType: "audit.chain.seal", reconciledAt: date },
@@ -557,6 +561,12 @@ describe("Jobs administration pages", () => {
 
       const api: AuthApi = {
         ...fakeAuthApi(),
+        me: async () => ({
+          user: { publicId: "u_admin", role: "admin", name: "Admin User", email: "admin@example.test", status: "active" },
+          state: "full",
+          pendingSteps: [],
+          nextStep: null,
+        }),
         assuranceState: async () => ({
           mfaEnrolled: true, recoveryCodesAcknowledged: true, passkeyCount: 0, totpEnrolled: true, recoveryCodesRemaining: 8,
         }),
@@ -616,6 +626,14 @@ describe("Jobs administration pages", () => {
       await user.click(within(stepUpDialog).getByRole("button", { name: "Verify" }));
 
       expect(await screen.findByText("Reconciliation recorded")).toBeInTheDocument();
+      expect(screen.getByText("req_batch_99")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy audit reference" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View audit entries for this batch" })).toHaveAttribute(
+        "href",
+        "/admin/audit?correlationId=req_batch_99",
+      );
+      expect(screen.getByText("Batch 01JD0000000000000000000099")).toBeInTheDocument();
+      await expectNoAxeViolations();
       expect(stepUpCalls).toBe(1);
       expect(reconcileMany).toHaveBeenLastCalledWith({
         publicIds: [idA, idB],
@@ -632,6 +650,7 @@ describe("Jobs administration pages", () => {
         afterReconcile = true;
         return {
           batchId: "01JD0000000000000000000098",
+          requestId: "req_batch_98",
           items: [
             { publicId: idA, outcome: "reconciled", jobType: "storage.copy_file", reconciledAt: date },
             { publicId: idB, outcome: "skipped_already_reconciled", jobType: "jobs.mail.deliver", reconciledAt: date },
@@ -718,9 +737,18 @@ describe("Jobs administration pages", () => {
       expect(screen.getByRole("button", { name: "Record reconciliation for 1 selected" })).toBeInTheDocument();
     });
 
-    it("C4: handles AUDIT_UNAVAILABLE summary failure honestly with batchId, clears selection, and refetches", async () => {
+    it("C4: handles AUDIT_UNAVAILABLE summary failure honestly with audit reference and batchId, clears selection, and refetches", async () => {
       const user = userEvent.setup();
       let listCalls = 0;
+      const adminApi: AuthApi = {
+        ...fakeAuthApi(),
+        me: async () => ({
+          user: { publicId: "u_admin", role: "admin", name: "Admin User", email: "admin@example.test", status: "active" },
+          state: "full",
+          pendingSteps: [],
+          nextStep: null,
+        }),
+      };
       renderConsole(<JobsPage />, {
         "jobs.admin.scheduleAttention": () => ({ items: [] }),
         "jobs.admin.awaitingReconciliation": () => ({
@@ -746,7 +774,11 @@ describe("Jobs administration pages", () => {
             requestId: "req_audit_fail",
           });
         },
-      });
+      }, "/admin/jobs", adminApi);
+
+      // Count-1 plurals: "Showing 1 job" and "0 of 1 job awaiting reconciliation selected".
+      expect(await screen.findByText("Showing 1 job")).toBeInTheDocument();
+      expect(screen.getByText("0 of 1 job awaiting reconciliation selected")).toBeInTheDocument();
 
       await user.click(await screen.findByRole("button", { name: "Select all 1 awaiting reconciliation" }));
       await user.click(screen.getByRole("button", { name: "Record reconciliation for 1 selected" }));
@@ -755,7 +787,14 @@ describe("Jobs administration pages", () => {
       const callsBefore = listCalls;
       await user.click(within(dialog).getByRole("button", { name: "Record reconciliation" }));
 
-      expect(await screen.findByText(/The jobs were recorded as reconciled, but the summary entry was not written\. Batch 01JD0000000000000000000077\./)).toBeInTheDocument();
+      expect(await screen.findByText(/The jobs were recorded as reconciled, but the summary entry was not written\./)).toBeInTheDocument();
+      expect(screen.getByText("req_audit_fail")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy audit reference" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View audit entries for this batch" })).toHaveAttribute(
+        "href",
+        "/admin/audit?correlationId=req_audit_fail",
+      );
+      expect(screen.getByText("Batch 01JD0000000000000000000077")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Record reconciliation for/ })).not.toBeInTheDocument();
       expect(listCalls).toBeGreaterThan(callsBefore);
     });

@@ -28,6 +28,7 @@ export interface ReconcileBatchItem {
 
 export interface ReconcileBatchResult {
   batchId: string;
+  requestId: string | null;
   items: ReconcileBatchItem[];
   counts: {
     requested: number;

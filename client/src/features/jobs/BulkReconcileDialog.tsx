@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type RefObject } from "react";
 import { Link } from "wouter";
-import { Badge, Button, Callout, Checkbox, Dialog } from "@/ui";
+import { Badge, Button, Callout, Checkbox, CopyButton, Dialog } from "@/ui";
 import {
   formatReconcileOutcome,
   reconciliationGuidanceForType,
@@ -150,11 +150,48 @@ export function BulkReconcileDialog({
   );
 }
 
+export function BatchAuditReference({
+  requestId,
+  batchId,
+  canViewAudit,
+}: {
+  requestId: string | null | undefined;
+  batchId?: string | null;
+  canViewAudit: boolean;
+}) {
+  if (!requestId && !batchId) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 text-sm">
+      {requestId ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 break-all">
+            Audit reference: <code className="font-mono text-xs">{requestId}</code>
+          </span>
+          <CopyButton value={requestId} label="Copy audit reference" />
+          {canViewAudit ? (
+            <Link
+              href={`/admin/audit?correlationId=${encodeURIComponent(requestId)}`}
+              className="inline-flex min-h-11 items-center text-sm font-medium text-action underline"
+            >
+              View audit entries for this batch
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+      {batchId ? (
+        <p className="min-w-0 break-all text-xs text-muted">Batch {batchId}</p>
+      ) : null}
+    </div>
+  );
+}
+
 export function BulkReconcileResultCallout({
   result,
+  canViewAudit = false,
   onDismiss,
 }: {
   result: ReconcileBatchResult;
+  canViewAudit?: boolean;
   onDismiss: () => void;
 }) {
   const { counts, items } = result;
@@ -174,7 +211,7 @@ export function BulkReconcileResultCallout({
 
   return (
     <Callout tone={tone} title={title} live={counts.failed > 0 ? "assertive" : "polite"}>
-      <div className="flex flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-3">
         {counts.failed > 0 ? (
           <p className="font-medium text-ink">
             {`Not confirmed for ${counts.failed} ${counts.failed === 1 ? "job" : "jobs"}. The list has been refreshed - any still marked 'Awaiting reconciliation' can be selected and tried again.`}
@@ -187,19 +224,24 @@ export function BulkReconcileResultCallout({
           {" · "}Not found: <strong className="tabular-nums">{counts.not_found}</strong>
           {" · "}Not confirmed: <strong className="tabular-nums">{counts.failed}</strong>
         </p>
+        <BatchAuditReference
+          requestId={result.requestId}
+          batchId={result.batchId}
+          canViewAudit={canViewAudit}
+        />
         {notRecorded.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <p className="font-medium text-ink">Jobs not recorded</p>
-            <ul className="flex flex-col gap-1.5">
+            <ul className="flex min-w-0 flex-col gap-1.5">
               {notRecorded.map((item) => (
                 <li
                   key={item.publicId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-3 py-2 text-sm"
+                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-3 py-2 text-sm"
                 >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                     <Id value={item.publicId} />
-                    {item.jobType ? <span className="text-muted">({item.jobType})</span> : null}
-                    <span>{formatReconcileOutcome(item.outcome)}</span>
+                    {item.jobType ? <span className="min-w-0 break-all text-muted">({item.jobType})</span> : null}
+                    <span className="min-w-0 break-words">{formatReconcileOutcome(item.outcome)}</span>
                   </div>
                   {item.outcome !== "not_found" ? (
                     <Link
