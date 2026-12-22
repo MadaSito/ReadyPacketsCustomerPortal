@@ -1,6 +1,7 @@
 # Increment 23 contract — customers choose and change their own sign-in verification method
 
-Status: DRAFT for design review (security reviewer) and the lead's go-ahead. No product code is written before both.
+Status: DRAFT, revision 2. Design review by the security reviewer: "sound once M1–M3 and L1–L4 are written in". This
+revision writes them in (marked [M1]…[L5], [N2], [N3]). It still waits for the lead's go-ahead; no product code yet.
 
 Branch `feat/increment-23-mfa-self-choice`, cut from `main` `d6e3afa4`. Server: assurance_builder. Client: client_builder
 (after increment 22's UI). This contract builds on `docs/engineering/INCREMENT_17_CONTRACT.md` (D1–D11 and
@@ -54,7 +55,8 @@ D2.3 The administrator's per-customer "Change" (`assurance.admin.setMfaMethod`) 
 win at that moment:
 - "Change" clears a pending choice (D3) and revokes all sessions (17-R10), so any in-progress choice or self-change
   dies with its session.
-- "Reset MFA" keeps the stored method and the pending flag as they are.
+- "Reset MFA" keeps the stored method and the pending flag as they are, clears every session's pending values,
+  and starts the D5.7 cooling window [L2].
 
 D2.4 Existing installations (contradiction C3):
 - **Proposal A (recommended).** Code defaults stay conservative (table above). Fresh installs and existing installs
@@ -72,10 +74,17 @@ D3.1 Data (migration `0020_increment_23`, additive, nullable, no backfill):
 - `users.mfa_choice_pending_since` (UTC datetime, NULL). Non-NULL = "this customer has not chosen yet". While it is
   set, the stored `users.mfa_method` stays `authenticator`. Every code path that does not know about choices
   therefore sees the safest value, and the 17-R20 marker is not stamped.
-- `user_sessions.mfa_pending_method` (enum `authenticator` \| `email` \| `both`, NULL). The method **this session**
-  is establishing: a first-sign-in choice, or a self-service change target (D5). It dies with the session and is
-  never copied by rotation into another user's context.
-- Existing rows: both columns NULL ⇒ behaviour identical to `main` (upgrade test pins it).
+- [M3] `user_sessions.mfa_pending_kind` (enum `first_choice` \| `self_change`, NULL) and
+  `user_sessions.mfa_pending_method` (enum `authenticator` \| `email` \| `both`, NULL). They are set and cleared
+  together (both NULL or both set; a DB CHECK enforces it). Each reader names the kind it accepts:
+  - the first-sign-in rules (D3.3–D3.5) read only `first_choice`;
+  - self-service (D5) reads only `self_change`.
+
+  The values die with the session, and rotation keeps them only on the same user's rotated session.
+- [M1] `user_sessions.step_up_factor` (enum `totp` \| `passkey` \| `recovery_code` \| `email_code`, NULL). Written
+  by `markStepUp` alongside `step_up_proof`, and cleared with it. `proofOf()` keeps mapping a recovery code to
+  `strong` for every existing rule; only D5.2 reads the factor family.
+- Existing rows: all new columns NULL ⇒ behaviour identical to `main` (upgrade test pins it).
 
 D3.2 Who is "choosing", and the offered list. One shared pure function in `shared/mfaMethod.ts`:
 
@@ -86,7 +95,8 @@ choiceOffer({ role, authSource, entraLinked, choicePendingSince, emailVerified, 
 ```
 
 - `null` unless customer ∧ local ∧ not Entra-linked ∧ `choicePendingSince ≠ NULL`.
-- `methods` = S2 in a fixed order (`authenticator`, `email`, `both`).
+- `methods` = S2 ∩ {`authenticator`, `email`} in that order. [L1] `both` is never offered at first sign-in. A
+  customer adds the second method later on the Security page (D5), when `both` ∈ S2.
 - `available = false` with a reason:
   - `EMAIL_NOT_VERIFIED`: the address is not verified. It never is at this point, because `verify_email` comes first.
   - `MAIL_NOT_READY`: only when the caller passed `mailReady = false`.
@@ -97,8 +107,8 @@ choiceOffer({ role, authSource, entraLinked, choicePendingSince, emailVerified, 
 
 D3.3 New transition step `choose_mfa_method`, placed after `verify_email` and before `mfa_challenge` in
 `TRANSITION_STEPS`. Derivation rules, all local sessions only:
-- **Step pending:** the account is choosing, `stepRequired` is true and the session has no `mfa_pending_method`.
-- **Session effective method:** the session's `mfa_pending_method` when the account is choosing, otherwise the
+- **Step pending:** the account is choosing, `stepRequired` is true and the session has no `first_choice` pending value.
+- **Session effective method:** the session's `first_choice` pending method when the account is choosing, otherwise the
   user-level `effectiveMfaMethod`. One function, `sessionEffectiveMethod(user, session)`, in `shared/mfaMethod.ts`.
   It is used by:
   - step derivation (`mfaFacts`);
@@ -111,38 +121,50 @@ D3.3 New transition step `choose_mfa_method`, placed after `verify_email` and be
 
   The identity port becomes `mfaMethodInTx(db, userId, { sessionId? })`. Without a session id the user-level
   value applies, which is `authenticator` while choosing: fail safe.
-- **Then:** `authenticator` → `enroll_mfa` (today's QR flow); `email` or `both` → `mfa_challenge` with the e-mail
-  code ("Send code" flow, purpose `challenge`). `both` at first sign-in proves with an e-mail code. An app can be
-  added later on Security (17-R13 unchanged: no optional enrolment page).
+  A `self_change` pending value never changes the session effective method. The account keeps its stored method
+  until the D5 commit.
+- **Then:** `authenticator` → `enroll_mfa` (today's QR flow); `email` → `mfa_challenge` with the e-mail code
+  ("Send code" flow, purpose `challenge`). 17-R13 is unchanged: there is no optional enrolment page.
 
 D3.4 Procedures (tRPC, `assurance.*`, POST, origin and CSRF checks as today):
 - `chooseMfaMethod({ method })`: only when the first pending step is `choose_mfa_method`. Refused when:
   - the method is not offered or not available (`MFA_METHOD_NOT_OFFERED`, `MAIL_NOT_READY`, `EMAIL_NOT_VERIFIED`);
   - the account has already chosen (`MFA_METHOD_ALREADY_SET`).
 
-  Writes `user_sessions.mfa_pending_method` under the user → session lock. Audit `auth.mfa_method.choice_started`
+  Writes the `first_choice` pending value under the user → session lock. Audit `auth.mfa_method.choice_started`
   `{ method }`. Rate-limited (`auth_high_risk`).
 - `resetMfaChoice()`: a choosing session may go back to the choice before success. It clears
-  `mfa_pending_method`, retires this session's pending TOTP setup and e-mail codes, and is audited.
+  the pending value, retires this session's pending TOTP setup and e-mail codes, and is audited.
+- [N2] Both procedures start with `requireTransition(actor, "choose_mfa_method")`, or for the reset, a
+  `first_choice` pending value. The `signIn` and `register` answers are unchanged, so choosing adds no enumeration
+  signal. A test pins identical sign-in answers for choosing and non-choosing accounts.
 
 D3.5 Recording (the only place a choice becomes the account's method). In the **same transaction** as the first
 successful proof of the chosen factor:
 - `confirmTotpEnrollment` success (authenticator), or
-- `challenge` success with an e-mail code (`email`/`both`).
+- `challenge` success with an e-mail code (`email`).
 
 The commit is one identity port, `commitChosenMethodInTx(tx, userId, sessionId)`, under the locks the proof already
 holds (user → session → assurance account). It re-checks the D6 refusals and S2 under lock, then:
 1. stores `users.mfa_method`, stamping the 17-R20 marker for `email`/`both` (existing `setMfaMethodInTx`);
-2. clears `mfa_choice_pending_since` and the session's `mfa_pending_method`;
-3. writes audit `auth.mfa_method.chosen` `{ method, source: "first_sign_in" }`.
+2. clears `mfa_choice_pending_since`;
+3. [M3] clears the `first_choice` pending values on **all** of the user's sessions, and retires every other
+   session's pending TOTP setup and unredeemed e-mail codes;
+4. writes audit `auth.mfa_method.chosen` `{ method, source: "first_sign_in" }`;
+5. [L5] queues the security notice (D5.8) "Two-step verification is set up: <method>".
 
-Sessions are not revoked: this is the account's first method and the session just proved it. Anything
+Sessions are not revoked: this is the account's first method and the session just proved it. [L3] If the re-check
+under lock refuses, the whole transaction rolls back, **including the proof**: the code or TOTP step stays
+unconsumed, the session stays unverified, and no method is recorded. The procedure then clears this session's
+pending value in its own transaction, writes `auth.mfa_method.choice_denied` `{ reasonCode }`, and answers with the
+refusal. The next request shows the choice step again. Anything
 half-finished (abandoned QR, unused code, ended session) records nothing, and the next sign-in asks again.
 
 D3.6 Interactions:
 - An administrator sets a method → pending cleared (D2.3).
-- Role change away from customer, Entra linking, host recovery → pending cleared, in the existing
-  `forceAuthenticatorInTx` and role-change transactions.
+- Role change away from customer, Entra linking, host recovery → `mfa_choice_pending_since` **and** [N3] every
+  session's pending kind/method (both kinds) cleared, in the existing `forceAuthenticatorInTx` and role-change
+  transactions.
 - Import with an explicit method → that method, no pending.
 - New accounts:
   - S1 = `choose`: a local customer created by registration, an administrator or an import without a value is
@@ -155,7 +177,7 @@ D3.6 Interactions:
 `identity.me.mfa` (existing block) gains:
 - `choice`: `null` | `{ methods: [{ method, available, unavailableReason }] }`. Present only while the first
   pending step is `choose_mfa_method`. Mail readiness is read outside any transaction, as in `getSecurityState`.
-- `pendingMethod`: `null` | `authenticator` \| `email` \| `both` (this session's `mfa_pending_method`), so the
+- `pending`: `null` | `{ kind: "first_choice" | "self_change", method }` (this session's pending values), so the
   challenge/enrol screen can offer "Choose a different method" (calls `resetMfaChoice`).
 - `selfChange`: `{ allowed: boolean, reason: null | "SETTING_OFF" | "NOT_A_CUSTOMER" | "EXTERNAL_ACCOUNT" | "EXTERNAL_SESSION", options: [{ method, current, available, unavailableReason, removesFactors, needsProof: "totp" | "email" | null }] }`.
 - Unchanged: `storedMethod`, `effectiveMethod` (now session-effective), `authenticatorEnrolled`, `emailAvailable`,
@@ -173,15 +195,17 @@ D5.1 Preconditions, checked before the transaction and again under lock:
 - the account is not choosing;
 - target ∈ S2, target ≠ current stored method.
 
-D5.2 Fresh step-up with the **current** method, never weaker:
-- If the account has an enrolled authenticator app or passkey, the step-up proof must be `strong`
-  (`stepUpProof = strong`).
-- An `email` step-up proof is accepted only when the account has no strong factor (an `email` account, or `both`
-  without an app).
-- Freshness: the existing `STEP_UP_MAX_AGE_MS`.
+D5.2 Fresh step-up with the **current** method, never weaker, read from `user_sessions.step_up_factor` [M1]:
+- **A move that removes strong factors or adds e-mail** (to `email`, or `authenticator` → `both`) needs a `totp`
+  or `passkey` step-up. A `recovery_code` step-up is refused (`STRONG_VERIFICATION_REQUIRED`), and so is an
+  `email_code` one when a strong factor exists.
+- **A move to `authenticator`** (from `email` or `both`) accepts a `totp`, `passkey` or `recovery_code` step-up. If
+  the account has no strong factor (an `email` account, or `both` without an app or passkey), it accepts an
+  `email_code` step-up.
+- Freshness: the existing `STEP_UP_MAX_AGE_MS`. The factor family is checked again under lock at commit.
 
 D5.3 Two-phase change. `beginMfaMethodChange({ method })` validates D5.1/D5.2/D5.7 and records the target in
-`user_sessions.mfa_pending_method`. The change commits only after proof of the **new** factor, in the same
+the session's pending value with kind `self_change` [M3]. The change commits only after proof of the **new** factor, in the same
 transaction as that proof:
 
 | From → to | Proof before commit | Factors removed at commit |
@@ -198,6 +222,26 @@ transaction as that proof:
   <masked address>."
 - Safer variant offered in the UI copy: "Keep your app and add e-mail codes (both)", when `both` ∈ S2.
 - `cancelMfaMethodChange()` clears the target and retires this session's pending setup/codes.
+- TOTP enrolment for an `email` account: today `familyTx` refuses authenticator-family work when the effective
+  method is `email`. It is allowed **only** for `begin/confirmTotpEnrollment` in a session whose `self_change`
+  target includes the authenticator family. Passkey and recovery-code mutations stay refused until the commit. The
+  confirm is the commit: one transaction, one shared rule.
+- [M3] `method_change` e-mail codes:
+  - Issued by `sendEmailCode({ purpose: "method_change" })` only for a full session with a live `self_change`
+    target of `email` or `both`, the D5.2 step-up still fresh, and the cooling and limit rules passed.
+  - Redeemed only by `commitMfaMethodChange({ code })`, for that session's target. They are never accepted by
+    `challenge`, `stepUp`, `verifySecondFactor` or recovery-code reissue, and those purposes' codes are never
+    accepted by the commit.
+  - Delivery guard (`canDeliverEmailCode`): today it refuses unless the user-level method allows e-mail, which
+    would block authenticator → email. For purpose `method_change` it instead requires the issuance's session to
+    be live with a `self_change` target of `email` or `both`, the address unchanged and verified. The guard keys on
+    purpose plus target; the other purposes keep today's rule.
+- [L3] Refused commit (any re-check under lock fails: S3, S2, role or source, step-up freshness or family, cooling,
+  limit, mail or address, the target changed):
+  - the whole transaction rolls back, **including the proof**, so nothing is consumed or recorded;
+  - a second transaction clears the session's `self_change` value, retires its pending TOTP setup and
+    `method_change` codes, and writes `auth.mfa_method.self_change_denied` `{ reasonCode }`;
+  - the answer is the refusal.
 
 D5.4 One rule, two callers. The administrator's `setMfaMethod` and the self-service path share:
 - `planMethodChange(facts, target, { actor: "administrator" | "self", mailReady, strongEnrolled })` — pure, returns
@@ -220,34 +264,52 @@ audit event):
 
 `admin.user.mfa_method_changed` gains `source: "administrator"`. All are added to the SIEM catalogue.
 
-D5.6 Sessions after a self-service change (contradiction C2):
+D5.6 Sessions after a self-service change (contradiction C2; reviewer ruling 1 amends 17-R10 **for self-service
+only**, following the `changePassword` precedent, `identity/auth.ts` 754–760):
 - Every **other** session of the account is revoked.
-- The current session is **kept**, its id rotated (anti-fixation), and its `mfaProof` set to the proof just made
-  for the new factor (`strong` for TOTP, `email` for an e-mail code). Its step-up freshness is cleared.
-- Outstanding e-mail codes of all sessions are invalidated.
-- Reason: the person at this screen has just proved both the old method (step-up) and the new factor in this very
-  session. Revoking it too adds friction without protection.
-- If the reviewer prefers 17-R10 unchanged (revoke all, sign in again), the change is one flag in
-  `applyMethodChangeInTx`.
+- The current session is **kept**:
+  - its id is rotated (anti-fixation);
+  - its `mfaProof` is set to the proof just made for the new factor (`strong` for TOTP, `email` for an e-mail
+    code; the immediate `both` → `authenticator` case keeps its strong proof);
+  - its step-up proof, factor and freshness are cleared;
+  - its pending values are cleared.
+- [L4] The kept session keeps its original sign-in time and absolute expiry. Rotation never extends either.
+- Rotation, revocation of the other sessions, clearing step-up, and invalidating every session's e-mail codes and
+  pending TOTP setups all happen in the **commit transaction**.
+- The administrator path is unchanged: it revokes all sessions.
 
 D5.7 Abuse controls:
 - Per-account `auth_high_risk` throttle on begin and commit.
 - At most 3 committed self-changes per rolling 24 hours per account, stored as a window column on
   `assurance_accounts` like the e-mail windows (`SELF_CHANGE_LIMIT`, `retryAfterSeconds`).
-- **Cooling rule (proposal; the reviewer decides):** no move that **adds e-mail** (to `email` or `both`) within
-  24 hours of a password reset or password change (`users.password_changed_at`). Refused `MFA_CHANGE_COOLING`
-  with `retryAfterSeconds`. Rationale: a mailbox attacker who resets the password must not be able to stay on, in
-  case a session is ever obtained.
+- **Cooling rule (accepted, reviewer ruling 4 + L2):** no move that **adds e-mail** (to `email` or `both`) within
+  24 hours after any of:
+  - a password reset or change;
+  - an administrator "Reset MFA";
+  - an e-mail address change.
+
+  Stored as `users.mfa_change_cooling_until` (UTC datetime, NULL). Those three transactions set it to
+  max(current, now + 24 h). Checked at begin, at `method_change` code issuance and again under lock at commit.
+  Refused `MFA_CHANGE_COOLING` with `retryAfterSeconds`. Rationale: a mailbox attacker who resets the password must
+  not be able to stay on, in case a session is ever obtained.
 - Moves to `authenticator` are never cooled.
 
-D5.8 Notification: `engagement.notify` kind `security.mfa_method_changed` (`security.*` bypasses preferences and
-digests).
+D5.8 Notification [M2]. Today only the **in-app** item is forced for `security.*`
+(`engagement/notificationsService.ts` `resolvePreference`). The e-mail follows the preference, which is off by
+default. So the notice is two things, both queued in the commit transaction:
+1. a **mandatory transactional security mail**, template `auth.mfa_method_changed`. It is a new identity
+   template, also added to the system mail catalogue, and is sent like `auth.password_changed`, regardless of
+   notification preferences. The mail has no links that carry tokens and no code;
+2. the in-app item, `engagement.notify` kind `security.mfa_method_changed`.
+
+Tested with default preferences (no preference rows): the mail is queued.
 - Title: "You changed how you verify your sign-in". Body states the new method and whether the app, passkeys and
   recovery codes were removed, then "If this was not you, reset your password and contact support". Link:
   `/account/security`.
 - Sent to the account address, also when moving to `email` (the address is unchanged).
-- First-sign-in recording sends no notification. The account had no method before, so there is nothing to warn
-  about.
+- [L5] First-sign-in recording also sends the mail and the in-app item, with the text "Two-step verification is
+  now set up for your account: <method>. If this was not you, reset your password and contact support."
+  (template variant `auth.mfa_method_chosen`).
 
 ## D6 — Server-side refusals (even if no UI sends them)
 
@@ -286,36 +348,49 @@ step must show "Update the app to continue", never skip.
    - register → verify → `choose_mfa_method`;
    - authenticator path completes (method recorded at confirm);
    - e-mail path completes (recorded at the code);
-   - `both` path completes.
+   - `both` is never offered and `chooseMfaMethod(both)` is refused [L1];
+   - recording clears pending values and retires setups/codes on all of the user's sessions [M3];
+   - the first-sign-in notice (mail + in-app) is queued [L5];
+   - a refusal under lock at recording rolls back the proof and clears pending [L3].
 4. Half-finished choice records nothing (abandoned QR, unused code, ended session); next sign-in asks again;
    `resetMfaChoice` works.
 5. Mail not ready ⇒ e-mail listed unavailable; `chooseMfaMethod(email)` refused; `sendEmailCode` refused.
 6. Self-change matrix (S3 on), every row of D5.3:
    - fresh step-up required with the current method; an e-mail step-up is refused when a strong factor exists;
+   - a recovery-code step-up is refused for moves to `email`/`both` and accepted for moves to `authenticator` [M1];
+   - `method_change` codes: refused by `challenge`/`stepUp`/`verifySecondFactor`; other purposes refused by the
+     commit; delivered during authenticator → email; not delivered without a live `self_change` target [M3];
    - a downgrade to `email` removes app, passkeys and recovery codes exactly as the administrator path (same
      assertions as the administrator test);
-   - other sessions end, the current one is kept and rotated;
-   - the notification is queued;
+   - other sessions end, the current one is kept and rotated with unchanged sign-in time and absolute expiry [L4];
+   - with default preferences (no rows) the mandatory security mail and the in-app item are queued [M2];
+   - a refusal under lock at commit rolls back the proof, clears the target and is audited [L3];
    - audit events are written;
-   - limit and cooling are enforced.
+   - limit and cooling are enforced; cooling starts after a password reset/change, an administrator Reset MFA and an
+     e-mail change, and is re-checked at commit [L2].
 7. Refusals (D6): staff, administrator, SSO / Entra session; S3 off; S2 excludes the method; forced input.
 8. Administrator change while a choice or self-change is pending ⇒ the administrator wins, pending cleared, sessions
-   revoked.
+   revoked. Role change and Entra linking clear the account flag and every session's pending values [N3].
+9a. [N2] `signIn`/`register` answers are identical for choosing and non-choosing accounts; the choice procedures
+   refuse sessions not at `choose_mfa_method`.
 9. Migration: existing users and sessions unchanged (columns NULL); the upgrade test passes; existing settings
    unchanged (proposal A: no settings rows written).
 10. The administrator `setMfaMethod` suite passes unchanged after the shared-rule refactor.
 
 ## D10 — Files (server)
 
-- **identity:** `schema.ts` (two columns), `mfaMethod.ts` (ports: session-aware method, commit, pending clear),
+- **identity:** `schema.ts` (users: choice flag, cooling; sessions: pending kind/method, step-up factor), `mail.ts`
+  (`auth.mfa_method_changed`, `auth.mfa_method_chosen`), password/e-mail change paths (cooling stamp), `mfaMethod.ts` (ports: session-aware method, commit, pending clear),
   `transitions.ts`, `settings.ts` (S1 `choose`, S2, S3), `auth.ts` (`initialMfaMethod` `choose`), `API.md`.
 - **assurance:** `factors.ts`, `admin.ts` (shared rule), a new `methodChange.ts`, `emailCodes.ts` + `schema.ts`
   (purpose `method_change`, self-change window), `router.ts`, `input.ts`, `API.md`.
 - **shared:** `mfaMethod.ts` (`choiceOffer`, `sessionEffectiveMethod`), `domain.ts` (step).
-- **jobs:** the pre-handoff guard passes the session id. One line, coordinated with the jobs owner.
+- **assurance `canDeliverEmailCode`** (the jobs pre-handoff guard, owned by assurance): the purpose + target rule (M3).
+- **mailTemplates:** `systemCatalogue.ts` entries for the two new templates.
 - **Migration:** `migrations/0020_increment_23.sql` plus meta. Additive only:
-  - `users.mfa_choice_pending_since`;
-  - `user_sessions.mfa_pending_method`;
+  - `users.mfa_choice_pending_since`, `users.mfa_change_cooling_until`;
+  - `user_sessions.mfa_pending_kind`, `user_sessions.mfa_pending_method` (+ CHECK both-or-neither),
+    `user_sessions.step_up_factor`;
   - `assurance_email_codes.purpose` enum + `method_change`;
   - `assurance_accounts` self-change window.
 
@@ -331,3 +406,19 @@ step must show "Update the app to continue", never skip.
   - one heavy check at a time;
   - synthetic data only, no codes, addresses or names in tests, logs or docs;
   - no claims of certification or guaranteed compliance.
+
+## Revision log
+
+- r1 (8cebd240): first draft.
+- r2: security design review written in.
+  - M1: step-up factor family; recovery code only for moves to the authenticator app.
+  - M2: mandatory security mail.
+  - M3: pending kind, `method_change` code scope and delivery rule, all-session clearing.
+  - L1: no `both` at first sign-in.
+  - L2: cooling triggers, checked at commit.
+  - L3: refusal under lock.
+  - L4: kept-session times.
+  - L5: notice at first choice.
+  - N2: enumeration test.
+  - N3: role change and Entra link clear session pending values.
+  - Rulings: 1–6 accepted, 7 = no. Proposal A endorsed. The Q1 skip alternative was rejected.
