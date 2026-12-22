@@ -34,7 +34,7 @@ export default function MfaChallengePage() {
   const continueAfterVerify = async () => {
     setRetrying(true);
     try {
-      await proceed(null, me?.user.role);
+      await proceed(null);
     } catch (err) {
       setRefreshError(`Your verification succeeded, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
       setRefreshAttempt((n) => n + 1);
@@ -46,7 +46,7 @@ export default function MfaChallengePage() {
   const continueAfterReset = async () => {
     setResetting(true);
     try {
-      await proceed(null, me?.user.role);
+      await proceed(null);
     } catch (err) {
       setResetError(`Your choice was cleared, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
       setResetAttempt((n) => n + 1);

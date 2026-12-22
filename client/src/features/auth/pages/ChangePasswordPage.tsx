@@ -22,7 +22,7 @@ export default function ChangePasswordPage() {
   const continueAfterChange = async (nextStep: TransitionStep | null) => {
     setRetrying(true);
     try {
-      await proceed(nextStep, me?.user.role);
+      await proceed(nextStep);
     } catch (err) {
       setRefreshError(`Your new password is saved, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
       setRefreshAttempt((n) => n + 1);

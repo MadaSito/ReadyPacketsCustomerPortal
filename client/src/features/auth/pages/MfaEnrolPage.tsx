@@ -26,7 +26,7 @@ export default function MfaEnrolPage() {
   const continueAfterReset = async () => {
     setResetting(true);
     try {
-      await proceed(null, me?.user.role);
+      await proceed(null);
     } catch (err) {
       setResetError(`Your choice was cleared, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
       setResetAttempt((n) => n + 1);
@@ -56,7 +56,7 @@ export default function MfaEnrolPage() {
       title={stage === "codes" ? MFA_CODES_TITLE : MFA_ENROL_TITLE}
       description={stage === "codes" ? MFA_CODES_DESCRIPTION : MFA_ENROL_DESCRIPTION}
     >
-      <MfaEnrolmentPanel onComplete={() => proceed(null, me?.user.role)} />
+      <MfaEnrolmentPanel onComplete={() => proceed(null)} />
       {canChangeChoice ? (
         <div className="mt-5 flex flex-col items-start gap-2">
           {resetDone && resetError ? (

@@ -43,7 +43,7 @@ export default function MfaChoicePage() {
   const continueAfterChoice = async () => {
     setRetrying(true);
     try {
-      await proceed(null, me?.user.role);
+      await proceed(null);
     } catch (err) {
       setRefreshError(`Your verification method is saved, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
       setRefreshAttempt((n) => n + 1);

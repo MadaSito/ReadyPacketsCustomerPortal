@@ -57,7 +57,7 @@ export default function VerifyEmailPage() {
   const handleContinue = async () => {
     setContinuing(true);
     try {
-      await proceed(null, me?.user.role);
+      await proceed(null);
     } catch (err) {
       setContinueError(`Your email address is confirmed, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
       setContinueAttempt((n) => n + 1);

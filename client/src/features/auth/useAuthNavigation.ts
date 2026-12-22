@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearch } from "wouter";
-import type { TransitionStep, UserRole } from "@shared/domain";
+import type { TransitionStep } from "@shared/domain";
 import { homeFor, safeNextPath, stepPath } from "@/app/guard";
 import { ME_QUERY_KEY, useAuthApi, type MeResult } from "@/lib/authApi";
 import { isUnauthenticated } from "@/lib/session";
@@ -18,7 +18,7 @@ export function useContinueAfterAuth() {
   const [, navigate] = useLocation();
   const search = useSearch();
   const queryClient = useQueryClient();
-  return async (nextStep: TransitionStep | null, role?: UserRole) => {
+  return async (nextStep: TransitionStep | null) => {
     let me: MeResult;
     try {
       me = await queryClient.fetchQuery({
@@ -42,6 +42,6 @@ export function useContinueAfterAuth() {
       return;
     }
     const next = safeNextPath(new URLSearchParams(search).get("next"));
-    navigate(next ?? homeFor(role ?? me.user.role), { replace: true });
+    navigate(next ?? homeFor(me.user.role), { replace: true });
   };
 }

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthApi } from "@/lib/authApi";
 import { clearRecoveryBatch, stageRecoveryBatch, useRecoveryBatch } from "@/lib/recoveryBatch";
-import { useSession } from "@/lib/session";
 import { errorMessage } from "@/lib/trpc";
 import { Callout, Skeleton } from "@/ui";
 import { AuthLayout } from "../components/AuthLayout";
@@ -17,7 +16,6 @@ import { useContinueAfterAuth } from "../useAuthNavigation";
  */
 export default function RecoveryCodesPage() {
   const api = useAuthApi();
-  const { me } = useSession();
   const proceed = useContinueAfterAuth();
   const batch = useRecoveryBatch();
   const [acknowledged, setAcknowledged] = useState(false);
@@ -29,7 +27,7 @@ export default function RecoveryCodesPage() {
   const continueAfterAck = async () => {
     setRetrying(true);
     try {
-      await proceed(null, me?.user.role);
+      await proceed(null);
     } catch (err) {
       setRefreshError(`Your recovery codes are saved as acknowledged, but we couldn't continue right now. ${errorMessage(err, "Try again.")}`);
       setRefreshAttempt((n) => n + 1);
