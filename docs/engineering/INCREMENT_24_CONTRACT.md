@@ -1,8 +1,9 @@
 # Increment 24 contract — portable transfer selection, workflow export and configuration export
 
-Status: revision 3. r2 wrote in the lead's rulings on r1 (Q1–Q8 and the additional rulings) and froze the API.
+Status: revision 3.1. r3.1 writes in the reviewer's re-read of r3 (M4, L8–L10, N6–N8) and the lead's ruling on
+it (section "Changes in r3.1"). r2 wrote in the lead's rulings on r1 (Q1–Q8 and the additional rulings) and froze the API.
 r3 writes in the lead's ruling on the reviewer's design read of r2 (M1–M3, L1–L7, N1–N4; section "Changes in r3").
-Parts A and B are in build on this branch. Part C (configuration) is on hold until the reviewer has re-read r3.
+Parts A and B are in build on this branch. Part C (configuration) may be built from r3.1.
 
 Branch `feat/increment-24-portable-selection-config`, cut from `main` `565be7d2` (increments 22 and 23 merged).
 Server and contract: identity_builder. SIEM catalogue names: coordinated with observability_builder, who owns
@@ -166,6 +167,18 @@ never settings.
 | L2 | `config.importPreview` and `config.importApply` go through the unbatched client link; the size test measures the whole request. | C4 |
 | L3 | Strict v2 outer schema, `cipher` in the AAD, passphrase counting rule stated. | C3 |
 
+## Changes in r3.1
+
+| # | Change | Where |
+| --- | --- | --- |
+| L9 | Replaces the blanket wording. Every setting or flag with an owner page is in exactly one of two classes: owner-only (refused by the generic write) or generic-writable (declares a `writeCapability` that the generic write enforces). The registry build refuses a `managedBy` key that is neither; a registry-walking test checks every key. | C10.1 |
+| M4 | Each owner hook checks its owner's own capability with step-up, in the transaction, on every route into the hook. Without it the preview lists the key as skipped `OWNER_CAPABILITY_REQUIRED`, naming the capability. | C10.2 |
+| L8 | The three connection flags are owner-only and go through their owner hook, in a stated order, with the owner's completeness check. The generic `features.set` refuses them. | C10.3 |
+| L10 | `*Last4` fields are stripped from preview summaries, as well as from export. | C2, C5 |
+| N6 | The SMTP owner page keeping the password across an endpoint change is recorded as an accepted risk. | C10.4.1 |
+| N7 | `payments.*` confirmed outside the hooks (generic-writable class, not exportable). | C10.1 |
+| N8 | The e-mail-code account count is read in the preview snapshot, is informative only and is not in the digest. | C7 |
+
 ## A — Selection
 
 A1. Picker reads (`portable.admin.selection.customers`, `.orders`):
@@ -255,7 +268,8 @@ C1. Categories:
   `backup.offsite.policy`.
 - `connections` is `defaultSelected: false` at export and at import. Every other category is `defaultSelected:
   true`.
-- A connection setting is imported only through its owner's import hook (C10), never by a plain store write.
+- An `ownerHook` setting or flag is imported only through its owner's import hook (C10), never by a plain store
+  write.
 
 C2. Always skipped:
 - Settings declared `transfer: "environment"`: `backup.recovery.sandbox_root` and
@@ -264,8 +278,9 @@ C2. Always skipped:
 - Other non-exportable settings: reason `NOT_EXPORTABLE`.
 - Secrets: listed in `reenter` by label, never by value, with reason `SECRET` in `skipped`.
 - Bookkeeping fields inside a connection value are never exported: `passwordLast4` (SMTP) and any other
-  `*Last4` field are removed at export and ignored at import (the hook keeps the destination's own value, or clears
-  it with the secret).
+  `*Last4` field are removed at export, removed from the preview's `from` and `to` summaries (L10), and ignored at
+  import. The hook keeps the destination's own value while the secret is kept, and clears it when it clears the
+  secret.
 - The document never holds an installation id, origin or host path. A registry test asserts that every setting
   whose schema or description mentions an origin, host path or installation id is `environment` or `connection`.
 
@@ -312,7 +327,7 @@ C5. Preview (M2):
 - Known keys are checked against the registry schema and the same cross-record validators as the settings write
   path (`afterLock` hooks, dry run). Connection settings are checked by their owner hook's preview (C10).
 - Every change has `from` and `to` summaries rendered by the server: the canonical JSON of the stored and
-  incoming values, cut to 2,048 characters, with `truncated`.
+  incoming values with every `*Last4` field removed (L10), cut to 2,048 characters, with `truncated`.
 - A known setting that is not exportable, owner-managed, secret, environment-bound, duplicated or invalid goes to
   `rejected` with a reason.
 - The digest binds the plaintext digest and the current setting versions.
@@ -334,8 +349,9 @@ C7. Access-critical settings (M3):
 - The preview lists the access-critical changes in the selected categories, each with a server-written
   `consequence`. For the mail entries it reads, for example: "Mail delivery will be off until SMTP is verified
   again. 12 accounts sign in with an e-mail code and cannot sign in until then; no one can reset a password by
-  e-mail." The number is the count of active accounts whose effective method is e-mail code, read in the
-  preview.
+  e-mail." The number is the count of active accounts whose effective method is e-mail code. It is read in the
+  preview snapshot, is informative only and is not part of the digest (N8), so an unrelated sign-up never makes a
+  preview stale.
 - `importApply.confirmAccessCritical` must equal that set exactly: set equality after de-duplication, over the
   `add` and `modify` changes in the selected categories. Otherwise the apply refuses with
   `CONFIG_ACCESS_CRITICAL_UNCONFIRMED` and changes nothing.
@@ -345,7 +361,7 @@ C8. Apply:
 - Applies only the changes in the selected `categories`. Rejections in unselected categories do not block;
   rejections in selected categories do (`IMPORT_HAS_REJECTIONS`).
 - Checks every `writeCapability` with its own step-up, as v1 does.
-- Writes connection settings through their owner hooks (C10) in the same transaction.
+- Writes `ownerHook` settings and connection flags through their owner hooks (C10) in the same transaction.
 - Is atomic.
 
 C9. The Configuration tab shows `notCarried`, a server-provided list of what the file does NOT carry:
@@ -354,51 +370,102 @@ C9. The Configuration tab shows `notCarried`, a server-provided list of what the
 - policy texts, automations, intake forms;
 - secrets, which are re-entered on the destination.
 
-C10. Owner import hooks for connection settings (M1):
-- Each connection setting has an owner hook with `preview(tx, incoming)` and `apply(tx, incoming, actor)`.
-- The hook runs the owner's own checks: the egress pre-check for the SMTP endpoint (host, port, TLS),
-  the owner's field validation, and completeness against the flag.
-- When the endpoint or identity part changes and a secret is configured, the hook, in the same transaction:
-  clears the bound secret, clears the verified state, turns the feature flag off, lists the secret in `reenter`,
-  and records the owner's audit event (`integration.smtp.updated`, `integration.graph.updated`,
-  `integration.stripe.diagnostic_updated`, or `backup.offsite_policy.updated`).
-  - SMTP: host, port, TLS mode or username. Bound secret `integrations.smtp.password`; flag
-    `feature.integrations.smtp`.
-  - Graph: tenant id or client id. Bound secret `integrations.graph.client_secret`; flag
-    `feature.integrations.graph`.
-  - Stripe (inert diagnostic receiver): publishable key. Bound secrets `integrations.stripe.secret_key` and
-    `integrations.stripe.webhook_secret`; flag `feature.integrations.stripe`.
-  - `backup.offsite.policy`: destination ids that do not exist on the destination are rejected
-    (`INVALID_VALUE`); nothing is cleared.
+C10. Owner-only settings, owner hooks and the generic write path (M1, M4, L8, L9).
+
+C10.1 Two classes (L9). Every setting or flag with an owner page (`managedBy`) is in exactly one class:
+- (a) Owner-only: `ownerWriteOnly` (not transferable) or `ownerHook` (transferable only through the owner's import
+  hook). `platform.admin.settings.update`, `.setSecret` and `.features.set` refuse it with `FORBIDDEN` /
+  `SETTING_OWNER_MANAGED` and the owner page's `href`. The owner page writes it through its own checked procedure.
+- (b) Generic-writable: it declares a `writeCapability`. The generic write enforces it in the transaction, with its
+  own step-up rule, in addition to `platform.settings.manage`.
+- `defineSetting` / `defineSecret` refuse a `managedBy` key that is in neither class, so the registry cannot be
+  built with one. `settingsOwnerBoundary.test.ts` walks the whole registry. It asserts that each `managedBy` key
+  is in one class, that every class (a) key is refused generically with its `href`, and that every class (b) key
+  is refused without its capability and accepted with it.
+
+Class (a), owner-only, and why:
+
+| Keys | Marker | Why |
+| --- | --- | --- |
+| `integrations.smtp.config`, `integrations.smtp.password`, `feature.integrations.smtp` | `ownerHook` | Connection. The owner (`integrations.admin.smtp.update`) runs egress, field and completeness checks and clears verification. |
+| `integrations.graph.config`, `integrations.graph.client_secret`, `feature.integrations.graph` | `ownerHook` | Connection; same, through `integrations.admin.graph.update`. |
+| `integrations.stripe.config`, `integrations.stripe.secret_key`, `integrations.stripe.webhook_secret`, `feature.integrations.stripe` | `ownerHook` | Connection (inert diagnostic receiver), through `integrations.admin.stripe.update`. |
+| `backup.offsite.policy` | `ownerHook` (gains `managedBy: /admin/backups`) | Connection. The owner (`backup.admin.updateOffsiteConfig`) checks destination ids. |
+| `files.audio_conversion`, `files.document_editing` | `ownerHook` | No `writeCapability`; the Files page writes them through its own procedure and validation. |
+| `orders.attention_alert_hours`, `orders.attention_alerts_enabled` | `ownerHook` | No `writeCapability`; written by `opsAlerts.updateReminderConfig`. |
+| `identity.mfa.customer_methods`, `identity.mfa.customer_self_change`, `identity.mfa.default_method.customer`, `trash.auto_purge.enabled`, `trash.retention.customer_days`, `trash.retention.order_days` | `ownerWriteOnly` (unchanged) | Owner flows with typed confirmation; not transferable. |
+
+Class (b), generic-writable with the owner's capability. These are written through `platform.admin.settings.update`
+by design, or have an owner page whose capability the generic write enforces:
+`automations.config` (`automations.manage`); `community.config` (`community.manage`);
+`compliance.policies.default_enforcement_warning` and `orders.agreement_gate` (`policies.manage`);
+`http.rate_limit.*` (six keys), `protection.signin_bans` and `security.correlation` (`security.firewall.manage`);
+`jobs.mail.{audit_copy,branding,retain_content,retention_days,routing,sender}` (`mail.manage`);
+`knowledge.config` (`platform.settings.manage`); `payments.{config,diagnostics,receipts,small_totals}` and the five
+`payments.*` secrets (`payments.manage`); `privacy.consent.{policy_version,renew_months,retention_months}` and
+`privacy.cookie_inventory` (`privacy.consent.manage`); `promotions.policy` (`promotions.manage`);
+`referrals.program` (`referrals.manage`).
+- N7: `payments.*` are in class (b), are not exportable and are outside the connection hooks.
+- Not audited in this increment: whether each class (b) owner page runs checks beyond the schema, the
+  capability and the cross-record validators that the generic write also runs. The class rule guarantees the owner's
+  capability; it does not prove the rest. This is listed in STATUS open notes for a later pass.
+- The presentation keys have no `managedBy` and are unchanged.
+- Callers checked: no screen writes a class (a) key through the generic path. The mail pages write only
+  `jobs.mail.*`, the consent page only `privacy.*`, and the community page uses `community.admin.settings`.
+  Seed and ops scripts do not call `updateSetting`. The generic settings screen already sends `managedBy` keys
+  to their owner pages (`client/src/features/platform/model.ts`).
+
+C10.2 Owner import hooks (M1, M4). Each `ownerHook` key has a hook with `preview(tx, actor, incoming)` and
+`apply(tx, actor, incoming)`, owned by its module:
+- Capability (M4): the hook checks its owner's own capability with fresh step-up, in the transaction, on every route
+  into it. That covers v2 import, v1 import and any later caller.
+  - SMTP and Graph: any of `integrations.manage`, `mail.manage` (`MAIL_ADMIN_CAPABILITIES`).
+  - Stripe: `integrations.manage`.
+  - Off-site backup: `backup.retention.manage` and `storage.manage`.
+  - Files: the Files settings procedure's capability.
+  - Attention alerts: `ops.alerts.manage`.
+  - An actor without it sees the key in `skipped` with reason `OWNER_CAPABILITY_REQUIRED` and `capability`
+    named. It is not applied and does not block the rest, so the apply never half-succeeds.
+  - Test: an actor with `platform.settings.manage` only cannot import an SMTP change.
+- Checks: the owner's own validation. For SMTP this is the save-time egress pre-check (host, port, TLS) and the field
+  checks. For off-site backup, destination ids that do not exist are rejected as `INVALID_VALUE`.
+- Endpoint or identity change: when the endpoint or identity part changes and a secret is configured, the hook does
+  the following in the same transaction. It clears the bound secret and its `*Last4`, clears the verified state,
+  turns the connection flag off, lists the secret in `reenter`, and records the owner's audit event
+  (`integration.smtp.updated`, `integration.graph.updated`, `integration.stripe.diagnostic_updated`,
+  `backup.offsite_policy.updated`).
+  - SMTP: host, port, TLS mode or username → `integrations.smtp.password`, `feature.integrations.smtp`.
+  - Graph: tenant id or client id → `integrations.graph.client_secret`, `feature.integrations.graph`.
+  - Stripe: publishable key → `integrations.stripe.secret_key`, `integrations.stripe.webhook_secret`,
+    `feature.integrations.stripe`.
 - The preview says so in plain words, for example "SMTP password must be re-entered; mail will be off until
   verified again."
 
-Same gap on `main` today (answer to the lead's M1 question). Yes. `platform.admin.settings.update` and
-`.setSecret` refuse only settings marked `ownerWriteOnly` (`platform/settingsRegistry.ts` `assertGenericWriteAllowed`).
-The connection settings `integrations.smtp.config`, `integrations.graph.config` and `integrations.stripe.config`,
-and their secrets `integrations.smtp.password`, `integrations.graph.client_secret`,
-`integrations.stripe.secret_key` and `integrations.stripe.webhook_secret`, carry `managedBy` but not
-`ownerWriteOnly` and declare no `writeCapability`. So an administrator with fresh step-up and
-`platform.settings.manage` can write them through the generic path and skip the owner's checks
-(`integrations/smtp.ts` `updateConfig`): the save-time egress pre-check, the field checks, the completeness check
-when the flag is on, clearing the verified state on an endpoint change, the `passwordLast4` bookkeeping (it can
-be set to any value), and the owner's audit event. The settings screen sends these keys to their owner pages
-(`client/src/features/platform/model.ts`), so the gap is reachable by a direct API call, not from the UI, and only
-by an administrator. The send path still runs its own egress check. Impact: a stale "verified" state, a forged
-last-4 hint, a missing owner audit event and a skipped completeness check. It is not a privilege escalation.
+C10.3 Connection flags (L8). The three connection flags go only through their owner hook, in this order per
+connection: config first, then the secret-clearing rule, then the flag.
+- A flag the hook turned off in the same apply stays off, even if the file says on. The preview shows
+  "stays off: verify again first".
+- A flag turned on (by the file, with no endpoint change) is checked for completeness exactly as the owner page does
+  (endpoint, secret, sender for SMTP). If it is incomplete, it is `rejected` with `INCOMPLETE_CONNECTION` and blocks its
+  category.
+- A flag-only change to on with a complete connection is still access-relevant and appears in C7.
 
-Fix in this increment, on the settings path too:
-- The seven keys above are refused on `settings.update` and `settings.setSecret` with `SETTING_OWNER_MANAGED` and
-  the owner page's `href` (a new registry flag `ownerHook: true`, checked in `assertGenericWriteAllowed`). The
-  owner pages already write through `integrations.admin.{smtp,graph,stripe}.update` and are unchanged.
-- Configuration v1 import goes through the same hooks.
-- Tests: the generic update and setSecret refuse each key; the owner page still saves; an import that changes the
-  SMTP host clears the password, the verified state and the flag in one transaction and records the event.
-- Out of reach of this fix: payment provider settings (`payments.*`) declare `writeCapability: payments.manage`;
-  they are not connection settings in this file and are not exportable. I list them for the reviewer to confirm.
-- Owner hooks keep the owner's current rule for the owner page itself: the SMTP page keeps the password when the
-  endpoint changes and clears only the verified state. The stricter rule (clear the secret) applies to import,
-  where the file's endpoint was not typed by this administrator.
+C10.4 Same gap on `main` today (answer to the lead's M1 question). Yes. `platform.admin.settings.update` and
+`.setSecret` refused only `ownerWriteOnly` keys, and `.features.set` refused nothing. The seven connection
+settings and secrets, the three connection flags and the four Files and alert settings could be written by an
+administrator with fresh step-up and `platform.settings.manage` through a direct API call (not from the UI). That
+skipped the owner's checks: the save-time egress pre-check, the field and completeness checks, clearing of the
+verified state, the `passwordLast4` bookkeeping (it could be set to any value), the owner's capability (M4) and
+the owner's audit event. The send path still runs its own egress check. It is admin-only with step-up and is
+not a privilege escalation. The fix is C10.1, committed on this branch and recorded in STATUS open notes.
+Until the part C hooks are built, configuration v1 import skips every `ownerHook` key as `OWNER_MANAGED` instead
+of writing it through the generic store.
+
+C10.4.1 Accepted risk (N6). The SMTP owner page keeps the stored password when an administrator changes the host,
+port, TLS mode or username, and clears only the verified state. This is accepted because a step-up administrator
+holding the mail capability typed the new endpoint, and the send-time egress check still runs
+(`integrations/smtp.ts` send path). Import is stricter (C10.2) because the file's endpoint was not typed on this
+portal.
 
 ## D — Controls
 
@@ -534,8 +601,9 @@ importPreview: mutation { document: string /* ≤240 KiB */; passphrase: string 
        changes: { key: string; label: string; category: ConfigCategory; change: "add" | "modify" | "unchanged";
                   from: string | null; to: string; truncated: boolean; accessCritical: boolean;
                   consequence: string | null /* server text for access-critical and connection changes */ }[];
-       rejected: { key: string; reason: "NOT_EXPORTABLE" | "INVALID_VALUE" | "DUPLICATE" | "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" }[];
-       skipped: { key: string; label: string | null; reason: "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" | "NOT_EXPORTABLE" | "UNKNOWN_SETTING" }[];
+       rejected: { key: string; reason: "NOT_EXPORTABLE" | "INVALID_VALUE" | "DUPLICATE" | "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" | "INCOMPLETE_CONNECTION" }[];
+       skipped: { key: string; label: string | null; reason: "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" | "NOT_EXPORTABLE" | "UNKNOWN_SETTING" | "OWNER_CAPABILITY_REQUIRED";
+                  capability?: string /* only with OWNER_CAPABILITY_REQUIRED */ }[];
        accessCritical: { emailCodeAccounts: number };
        reenter: { key: string; label: string }[];
        counts: { add: number; modify: number; unchanged: number; rejected: number } }
@@ -627,7 +695,9 @@ F3. Tests:
   - a crafted file's categories, labels and flags are ignored; unknown keys are skipped (M2);
   - the mail access-critical entries and the e-mail-code account count (M3);
   - owner import hooks clear the secret, the verified state and the flag on an endpoint change (M1);
-  - the generic `settings.update` / `setSecret` refuse the seven connection keys (C10).
+  - owner hooks refuse an actor without the owner capability (M4), order the flags and check completeness (L8);
+  - `*Last4` never appears in export or preview summaries (L10);
+  - the registry-walking class test for every `managedBy` key (C10.1, L9).
 - Registry test for environment and connection classification.
 - Client: keyboard, labels, live region, 320 px layout, and no client-built id lists.
 

@@ -382,6 +382,28 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 24 (in build): table selection, workflow export controls, configuration v2
+
+Branch `feat/increment-24-portable-selection-config` (PR #77). Contract: `docs/engineering/INCREMENT_24_CONTRACT.md`.
+This section holds open notes recorded during the build; the final summary is written at merge.
+
+Open notes:
+- Medium. Defect found on `main` and fixed on this branch (commit `a2ce8c12`; settings views in the commit after
+  it). The generic settings write (`platform.admin.settings.update`, `setSecret`, `features.set`) accepted
+  settings that have their own owner page and checked procedure. These were the SMTP, Graph and Stripe connection
+  settings, their secrets and flags, `backup.offsite.policy`, the two Files settings and the two attention-alert
+  settings. Reach: an administrator with fresh step-up could write them by a direct API call (not from the UI),
+  which skipped the owner's checks: the save-time egress pre-check, the completeness check, clearing of the
+  verified state, the `passwordLast4` bookkeeping, the owner's capability and the owner's audit event. It is
+  admin-only with step-up and is not a privilege escalation; the send path still runs its own egress check. Fix:
+  each `managedBy` setting is now either owner-only (refused by the generic write) or declares the owner's
+  `writeCapability`. The registry refuses a key that is neither, and `settingsOwnerBoundary.test.ts` walks every
+  key (contract C10).
+- Low. Not audited: whether each generic-writable owner page (class (b) in C10.1) runs checks beyond the schema,
+  the capability and the validators that the generic write also runs.
+- Low, accepted risk (reviewer N6): the SMTP page keeps the stored password when the endpoint changes and clears
+  only the verified state.
+
 ## Increment 23: customers choose and change their own sign-in verification method
 
 Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_23_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #75, branch `feat/increment-23-mfa-self-choice`, cut from `main` at `d6e3afa4`, merged with `main` at `76d2dd2f` (`aada1802`), with the increment 22 branch at `29f203dc` (`08067ad7`) and with `main` at `7edbc10d` (`b7f9e28e`). Migration `0020_increment_23` (additive): 21 migrations (`0000`–`0020`).
