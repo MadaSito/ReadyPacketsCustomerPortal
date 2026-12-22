@@ -251,6 +251,20 @@ export function PreviewConfirmPanel({
               </Callout>
             </div>
           ) : null}
+          {preview.backupsNotice ? (
+            <div className="mt-3">
+              <Callout
+                tone={preview.options.backups ? "info" : "warning"}
+                title={
+                  preview.options.backups
+                    ? "Delete local backup archives: enabled"
+                    : "Delete local backup archives: kept on this server"
+                }
+              >
+                {preview.backupsNotice}
+              </Callout>
+            </div>
+          ) : null}
           <p className="mt-3 text-xs text-text-secondary">{preview.backupRecommendation}</p>
         </Card>
       </div>
