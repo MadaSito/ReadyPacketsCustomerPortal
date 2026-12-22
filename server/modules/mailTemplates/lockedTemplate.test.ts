@@ -20,6 +20,7 @@ import { sendTemplateActionConfigSchema } from "./automationAction.js";
 import { createMailTemplatesModule, type MailTemplatesModule } from "./index.js";
 import { mailTemplates, mailTemplateVersions } from "./schema.js";
 import { isLockedMailTemplate, mailTemplateLockReason } from "./systemCatalogue.js";
+import { containsSixDigitCode } from "../../../tests/helpers/digitRuns.js";
 
 /** Stand-in with the registration contract jobs/mail.ts requires (identity owns the real registration). */
 const EMAIL_CODE_BUILTIN: MailTemplate = {
@@ -31,7 +32,6 @@ const EMAIL_CODE_BUILTIN: MailTemplate = {
     `Hello ${String(name)},\n\nYour ReadyPackets verification code is: ${String(code)}\n\nIt expires in ${String(minutes)} minutes and works once.`,
 };
 
-const SIX_DIGITS = /(?<!\d)\d{6}(?!\d)/;
 
 let tdb: TestDb;
 let h: TestHarness;
@@ -118,7 +118,7 @@ describe("increment 17 — locked e-mail code template in the Template Centre (R
     expect(detail.systemDefault?.subject).toBe("Your ReadyPackets sign-in code");
     expect(detail.systemDefault?.bodyText).toContain("{{code}}");
     expect(detail.declaredVars.find((v) => v.name === "code")).toMatchObject({ sensitive: true, required: true });
-    expect(JSON.stringify(detail)).not.toMatch(SIX_DIGITS);
+    expect(containsSixDigitCode(detail)).toBe(false);
   });
 
   it("a planted published override is never reported or resolved", async () => {
@@ -164,7 +164,7 @@ describe("increment 17 — locked e-mail code template in the Template Centre (R
       const serialised = JSON.stringify(event);
       expect(serialised).not.toContain("Zeus");
       expect(serialised).not.toContain("example.test");
-      expect(serialised).not.toMatch(SIX_DIGITS);
+      expect(containsSixDigitCode(serialised)).toBe(false);
     }
   });
 

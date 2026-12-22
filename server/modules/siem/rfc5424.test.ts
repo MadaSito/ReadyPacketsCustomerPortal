@@ -2209,4 +2209,136 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(decryptFailed.attributes).toEqual({ viewer_role: "customer" });
     expect(decryptFailed.dropped_attributes).toBe(1);
   });
+
+  it("maps Increment 22 unknown-job reconciliation events and ensures emitted job.unknown.* events are catalogued", () => {
+    const adminSource = readFileSync(new URL("../jobs/admin.ts", import.meta.url), "utf8");
+    const emittedUnknownEvents = [...new Set(adminSource.match(/job\.unknown\.[a-z0-9_]+/g) ?? [])];
+    expect(emittedUnknownEvents.length).toBeGreaterThanOrEqual(2);
+    for (const eventName of emittedUnknownEvents) {
+      const entry = findSiemCatalogueEntry(eventName);
+      expect(entry, `Missing SIEM catalogue entry for emitted event ${eventName}`).not.toBeNull();
+      expect(entry?.eventName).toBe(eventName);
+      expect(entry?.category).toBe("job");
+      expect(entry?.forwardable).toBe(true);
+    }
+
+    expect(findSiemCatalogueEntry("job.unknown.acknowledged")).toMatchObject({
+      eventName: "job.unknown.acknowledged",
+      category: "job",
+      defaultSeverity: "INFO",
+      resourceType: "job",
+      forwardedAttributes: ["job_type", "schedule_key", "attempt"],
+      forwardedSafeCounts: [],
+      withheldLocalKeys: ["batch_id", "schedule_slot", "payload"],
+      forwardable: true,
+      increment: "22",
+    });
+
+    expect(findSiemCatalogueEntry("job.unknown.batch_reconciled")).toMatchObject({
+      eventName: "job.unknown.batch_reconciled",
+      category: "job",
+      defaultSeverity: "INFO",
+      resourceType: "job_admin",
+      forwardedAttributes: ["external_systems_checked"],
+      forwardedSafeCounts: [
+        "requested",
+        "reconciled",
+        "skipped_already_reconciled",
+        "skipped_not_unknown",
+        "not_found",
+        "failed",
+        "external_effect",
+        "housekeeping",
+      ],
+      withheldLocalKeys: ["batch_id"],
+      forwardable: true,
+      increment: "22",
+    });
+
+    const ackHousekeeping = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.unknown.acknowledged",
+        severity_text: "INFO",
+        action: "transition",
+        outcome: "completed",
+        reason_code: "JOB_RECONCILIATION_ATTESTED",
+        actor_role: "admin",
+        resource_type: "job",
+      }),
+      attributes: {
+        batch_id: "01JBATCH000000000000000001",
+        job_type: "audit.chain.seal",
+        schedule_key: "audit.chain.seal",
+        schedule_slot: "2026-12-21T08:00:00.000Z",
+        attempt: 1,
+        payload: "secret-payload",
+      },
+    });
+    expect(ackHousekeeping.attributes).toEqual({
+      job_type: "audit.chain.seal",
+      schedule_key: "audit.chain.seal",
+      attempt: 1,
+    });
+    expect(ackHousekeeping.dropped_attributes).toBe(3);
+
+    const ackExternalEffect = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.unknown.acknowledged",
+        severity_text: "INFO",
+        action: "transition",
+        outcome: "completed",
+        reason_code: "JOB_RECONCILIATION_ATTESTED",
+        actor_role: "admin",
+        resource_type: "job",
+      }),
+      attributes: {
+        batch_id: "01JBATCH000000000000000002",
+        job_type: "mail.send",
+      },
+    });
+    expect(ackExternalEffect.event_name).toBe("job.unknown.acknowledged");
+    expect(ackExternalEffect.attributes).toEqual({});
+    expect(ackExternalEffect.dropped_attributes).toBe(2);
+
+    const batchSummary = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "job",
+        event_name: "job.unknown.batch_reconciled",
+        severity_text: "INFO",
+        action: "reconcile_batch",
+        outcome: "completed",
+        reason_code: "JOB_RECONCILIATION_ATTESTED",
+        actor_role: "admin",
+        resource_type: "job_admin",
+      }),
+      attributes: {
+        batch_id: "01JBATCH000000000000000003",
+        external_systems_checked: true,
+      },
+      safe_counts: {
+        requested: 5,
+        reconciled: 3,
+        skipped_already_reconciled: 1,
+        skipped_not_unknown: 0,
+        not_found: 1,
+        failed: 0,
+        external_effect: 1,
+        housekeeping: 2,
+      },
+    });
+    expect(batchSummary.attributes).toEqual({ external_systems_checked: true });
+    expect(batchSummary.dropped_attributes).toBe(1);
+    expect(batchSummary.safe_counts).toEqual({
+      requested: 5,
+      reconciled: 3,
+      skipped_already_reconciled: 1,
+      skipped_not_unknown: 0,
+      not_found: 1,
+      failed: 0,
+      external_effect: 1,
+      housekeeping: 2,
+    });
+  });
 });

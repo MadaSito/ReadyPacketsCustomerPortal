@@ -30,6 +30,7 @@ import {
 import { auditEvents } from "../audit/schema.js";
 import { users } from "../identity/schema.js";
 import { onboardingProgress } from "./schema.js";
+import { containsSixDigitCode } from "../../../tests/helpers/digitRuns.js";
 
 const BUILDER = "onboarding.admin";
 const RUNNER = "onboarding.runner";
@@ -205,7 +206,7 @@ describe("increment 17 — welcome wizard mfa step for e-mail code and both (R13
       expect(attributes).toContain('"step_type":"mfa"');
       expect(JSON.stringify(mfaEvent)).not.toContain("Zeus");
       expect(JSON.stringify(mfaEvent)).not.toContain("example.test");
-      expect(attributes).not.toMatch(/(?<!\d)\d{6}(?!\d)/);
+      expect(containsSixDigitCode(attributes)).toBe(false);
 
       // Going back from the next step still lands on the pre-MFA slide; walking forward does not stop at mfa again.
       const back = active(

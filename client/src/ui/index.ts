@@ -52,7 +52,7 @@ export { EmailLink, mailtoHref, type EmailLinkProps } from "./EmailLink";
 export { DataTable, type Column, type DataTableProps, type DataTableSelection, type SortState } from "./DataTable";
 export { FilterBar, type FilterBarProps } from "./FilterBar";
 export { FileDropzone, type FileDropzoneProps } from "./FileDropzone";
-export { CopyButton, CodeBlock, DateTime, Money, formatDateTime, type CopyButtonProps, type CodeBlockProps, type DateTimeProps, type MoneyProps } from "./Data";
+export { CopyButton, CodeBlock, CodeIdentifier, DateTime, Money, formatDateTime, type CopyButtonProps, type CodeBlockProps, type CodeIdentifierProps, type DateTimeProps, type MoneyProps } from "./Data";
 export { StepUpProvider, useStepUp, isStepUpRequired, StepUpCancelledError, type StepUpApi } from "./StepUp";
 export { BrandLogo, BRAND_LOGO_LABEL, type BrandLogoProps } from "./BrandLogo";
 export { Wizard, type WizardProps, type WizardStep } from "./Wizard";

@@ -193,6 +193,32 @@ describe("audit center page", () => {
     expect(within(drawer).getByText("Sealed #4")).toBeInTheDocument();
   });
 
+  it("pins ?correlationId=<ULID> to include a request_id term in audit.search (Increment 22 audit link guard)", async () => {
+    const reqUlid = ULID(9);
+    window.location.hash = `#/admin/audit?correlationId=${reqUlid}`;
+    const search = vi.fn((_input: unknown) => ({ items: [], nextCursor: null, freshness: { headSeq: 0, lastSealedAt: null } }));
+    handlers["audit.search"] = search;
+    renderUi(<AuditCenterPage />, { path: "/admin/audit" });
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    const input = search.mock.calls[0]![0] as unknown as {
+      query: { where?: { terms: { terms?: { field: string; op: string; value: string }[] }[] } };
+    };
+    const idTerms = input.query.where?.terms[0]?.terms ?? [];
+    expect(idTerms).toContainEqual({ field: "request_id", op: "eq", value: reqUlid });
+    expect(screen.getByRole("searchbox", { name: "Find by ID" })).toHaveValue(reqUlid);
+  });
+
+  it("falls back to default filters when ?correlationId= does not match the accepted pattern", async () => {
+    window.location.hash = "#/admin/audit?correlationId=invalid%20id%20%3Cscript%3E";
+    const search = vi.fn((_input: unknown) => ({ items: [], nextCursor: null, freshness: { headSeq: 0, lastSealedAt: null } }));
+    handlers["audit.search"] = search;
+    renderUi(<AuditCenterPage />, { path: "/admin/audit" });
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    const input = search.mock.calls[0]![0] as unknown as { query: { where?: { terms: unknown[] } } };
+    expect(input.query.where).toBeUndefined();
+    expect(screen.getByRole("searchbox", { name: "Find by ID" })).toHaveValue("");
+  });
+
   it("applies ?saved=<id> exactly as stored and can return to the filters", async () => {
     const stored = { from: "2026-10-01T00:00:00.000Z", to: "2026-10-02T00:00:00.000Z", where: { kind: "group" as const, op: "and" as const, terms: [{ field: "category" as const, op: "eq" as const, value: "admin" }] } };
     window.location.hash = `#/admin/audit?saved=${ULID(5)}`;

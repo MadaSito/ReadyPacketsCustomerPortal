@@ -1,5 +1,5 @@
 import { Check, Copy } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { formatMoney, type Money as MoneyValue } from "@shared/domain";
 import { Button } from "./Button";
 import { cn } from "./cn";
@@ -114,5 +114,30 @@ export interface MoneyProps {
 export function Money({ value, className }: MoneyProps) {
   if (!value) return <span className={cn("text-muted", className)}>—</span>;
   return <span className={cn("tabular-nums", className)}>{formatMoney(value)}</span>;
+}
+
+export interface CodeIdentifierProps {
+  /** Dotted or underscore-delimited identifier (e.g. reason code or job type). */
+  value: string;
+  className?: string;
+}
+
+/**
+ * Renders a technical identifier (reason code, job type) with `<wbr />` wrap opportunities after
+ * `.` and `_` so it wraps at delimiter boundaries instead of mid-word (`break-all`).
+ */
+export function CodeIdentifier({ value, className }: CodeIdentifierProps) {
+  const segments = value.split(/([._])/);
+  return (
+    <code className={cn("font-mono break-words", className)}>
+      {segments.map((segment, index) => (
+        segment === "." || segment === "_" ? (
+          <Fragment key={index}>{segment}<wbr /></Fragment>
+        ) : segment ? (
+          <Fragment key={index}>{segment}</Fragment>
+        ) : null
+      ))}
+    </code>
+  );
 }
 
