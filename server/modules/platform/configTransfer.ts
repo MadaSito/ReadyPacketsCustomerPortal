@@ -465,7 +465,11 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
     return ok;
   }
 
-  async function plan(raw: string, passphrase: string, actor: SessionPrincipal): Promise<Plan> {
+  /**
+   * `only`: the apply's chosen categories. Owner hooks outside them are neither prepared (no DNS work for a category
+   * the administrator did not choose) nor previewed; their watch versions still bind the digest.
+   */
+  async function plan(raw: string, passphrase: string, actor: SessionPrincipal, only?: ReadonlySet<ConfigCategory>): Promise<Plan> {
     const decoded = await decode(raw, passphrase);
     const changes: ImportChange[] = [];
     const rejected: ImportRejection[] = [];
@@ -560,11 +564,15 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
     const hookReenter = new Set<string>();
     const consequences = new Map<string, string>();
     // N13: DNS and egress checks run here, outside every transaction; the hooks re-check the result by value.
-    for (const group of hookGroups) group.prepared = group.hook.prepare ? await group.hook.prepare(actor, group.incoming) : undefined;
+    const included = (group: HookGroup) => !only || only.has(group.category);
+    for (const group of hookGroups) {
+      if (included(group) && group.hook.prepare) group.prepared = await group.hook.prepare(actor, group.incoming);
+    }
     const emailCodeAccounts = await db.transaction(async (tx: Tx) => {
       const count = deps.emailCodeAccounts ? await deps.emailCodeAccounts(tx) : 0;
       for (const group of hookGroups) {
         for (const key of group.hook.watch) versions[key] ??= (await settings.describeOne(key)).version;
+        if (!included(group)) continue;
         const result = await group.hook.preview(tx, actor, group.incoming, { emailCodeAccounts: count, prepared: group.prepared });
         for (const item of result.rejected) reject(item.key, item.reason, group.category);
         for (const [key, text] of Object.entries(result.consequences)) consequences.set(key, text);
@@ -663,7 +671,7 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
       if (options.confirmAccessCritical.length > MAX_ACCESS_CRITICAL_CONFIRMATIONS) {
         throw validation("CONFIG_ACCESS_CRITICAL_UNCONFIRMED", "Confirm each sign-in and session change separately before importing.");
       }
-      const result = await plan(raw, options.passphrase, actor);
+      const result = await plan(raw, options.passphrase, actor, new Set<ConfigCategory>(selected));
       if (result.preview.digest !== options.expectedDigest) {
         throw new DomainError("CONFLICT", "PREVIEW_STALE", "Settings changed since the preview. Preview the import again.");
       }

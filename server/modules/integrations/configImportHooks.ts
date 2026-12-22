@@ -39,7 +39,7 @@ import {
   type SmtpConfigSetting,
   type StripeConfigSetting,
 } from "./settings.js";
-import { isCompleteSmtpEndpoint, legacySenderFromCfg, readSharedMailSenderFromStore } from "./smtp.js";
+import { isCompleteSmtpEndpoint, isSmtpEndpointChange, legacySenderFromCfg, readSharedMailSenderFromStore, smtpEndpointKey } from "./smtp.js";
 
 const MAIL_ADMIN_CAPABILITIES: readonly Capability[] = ["integrations.manage", "mail.manage"];
 const SMTP_FLAG = flagKey(INTEGRATIONS_SMTP_FLAG.flag);
@@ -79,7 +79,6 @@ interface SmtpPrepared {
   allowed: boolean;
 }
 
-const endpointKey = (cfg: SmtpConfigSetting): string => JSON.stringify([cfg.host.toLowerCase(), cfg.port, cfg.tlsMode]);
 
 function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigImportHook {
   function validateFieldsSync(cfg: SmtpConfigSetting): boolean {
@@ -99,7 +98,7 @@ function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigIm
   async function prepare(_actor: SessionPrincipal, incoming: ConfigHookIncoming): Promise<SmtpPrepared> {
     const fileCfg = incoming.get(INTEGRATIONS_SMTP_CONFIG.key) as SmtpConfigSetting | undefined;
     if (!fileCfg) return { endpoint: null, allowed: true };
-    const endpoint = endpointKey(fileCfg);
+    const endpoint = smtpEndpointKey(fileCfg);
     if (fileCfg.host === "" || !validateFieldsSync(fileCfg)) return { endpoint, allowed: true };
     try {
       await egress.assertAllowed({ host: fileCfg.host, port: fileCfg.port, protocol: fileCfg.tlsMode === "implicit" ? "smtps:" : "smtp:" }, "smtp");
@@ -113,7 +112,7 @@ function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigIm
   function validateFields(cfg: SmtpConfigSetting, prepared: unknown): boolean {
     if (!validateFieldsSync(cfg)) return false;
     const p = prepared as SmtpPrepared | undefined;
-    if (!p || p.endpoint !== endpointKey(cfg)) {
+    if (!p || p.endpoint !== smtpEndpointKey(cfg)) {
       throw new DomainError("CONFLICT", "PREVIEW_STALE", "Settings changed since the preview. Preview the import again.");
     }
     return p.allowed;
@@ -127,9 +126,8 @@ function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigIm
     const rejected: ConfigHookPreview["rejected"] = [];
     let next = fileCfg ?? prev;
     if (fileCfg && !validateFields(fileCfg, prepared)) rejected.push({ key: INTEGRATIONS_SMTP_CONFIG.key, reason: "INVALID_VALUE" });
-    // N12: host names are case-insensitive, so a case-only difference keeps the password.
-    const endpointChanged =
-      prev.host.toLowerCase() !== next.host.toLowerCase() || prev.port !== next.port || prev.tlsMode !== next.tlsMode || prev.username !== next.username;
+    // N12: host names are case-insensitive, so a case-only difference keeps the password (same rule as the owner page).
+    const endpointChanged = isSmtpEndpointChange(prev, next);
     const clearing = endpointChanged && hasPassword;
     if (clearing) next = { ...next, passwordLast4: null };
     const fileFlag = incoming.get(SMTP_FLAG) as boolean | undefined;

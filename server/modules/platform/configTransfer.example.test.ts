@@ -28,7 +28,7 @@ import {
   INTEGRATIONS_STRIPE_FLAG,
   INTEGRATIONS_POSTHOG_ALLOWED_ORIGINS,
 } from "../integrations/settings.js";
-import { registerConfigImportHook } from "./configImportHooks.js";
+import { configImportHookFor, registerConfigImportHook } from "./configImportHooks.js";
 import {
   CONFIG_FORMAT,
   CONFIG_V2_MAX_DOCUMENT_BYTES,
@@ -451,6 +451,32 @@ describe("connection owner hooks (C10.2, C10.3; M4, L8, L10)", () => {
       egressProbe = null;
     }
     expect(await readSetting(store, INTEGRATIONS_SMTP_CONFIG)).toMatchObject({ host: "smtp.example.test" });
+  });
+
+  it("a prepared egress verdict for another endpoint is refused as a stale preview, never trusted (N13)", async () => {
+    const hook = configImportHookFor(INTEGRATIONS_SMTP_CONFIG.key)!;
+    const incoming = new Map<string, unknown>([[INTEGRATIONS_SMTP_CONFIG.key, SMTP]]);
+    const other = await hook.prepare!(actor, new Map<string, unknown>([[INTEGRATIONS_SMTP_CONFIG.key, { ...SMTP, host: "smtp-other.example.test" }]]));
+    const err = await t.db
+      .transaction((tx) => hook.preview(tx, actor, incoming, { emailCodeAccounts: 0, prepared: other }))
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err).toMatchObject({ code: "CONFLICT", reasonCode: "PREVIEW_STALE" });
+    const none = await t.db.transaction((tx) => hook.preview(tx, actor, incoming, { emailCodeAccounts: 0, prepared: undefined })).catch((e: unknown) => e);
+    expect(none).toMatchObject({ code: "CONFLICT", reasonCode: "PREVIEW_STALE" });
+    // A file without SMTP config needs no egress verdict.
+    const empty = await hook.prepare!(actor, new Map());
+    expect(empty).toEqual({ endpoint: null, allowed: true });
+  });
+
+  it("a denied egress check is an INVALID_VALUE rejection in the preview, so apply never refuses a clean preview (N13)", async () => {
+    await store.update(INTEGRATIONS_SMTP_CONFIG.key, SMTP);
+    const { document } = await exportAll(["connections"]);
+    await store.update(INTEGRATIONS_SMTP_CONFIG.key, { ...SMTP, host: "smtp-old.example.test" });
+    egressBlocked.add("smtp.example.test");
+    const preview = await transfer.preview(document, PASS, actor);
+    expect(preview.rejected).toEqual([expect.objectContaining({ key: INTEGRATIONS_SMTP_CONFIG.key, reason: "INVALID_VALUE" })]);
+    expect(JSON.stringify(preview)).not.toContain("EGRESS_DESTINATION_DENIED");
   });
 
   it("a flag turned on by the file stays off when the same apply clears the password", async () => {

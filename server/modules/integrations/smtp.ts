@@ -201,6 +201,19 @@ export function createHardenedNodemailerOptions(options: SmtpTransportConnection
 const defaultTransportFactory: SmtpTransportFactory = (options) =>
   nodemailer.createTransport(createHardenedNodemailerOptions(options));
 
+/**
+ * Egress identity of an SMTP endpoint: host (case-insensitive, as DNS names are), port and TLS mode. Shared by the
+ * owner page and configuration import so both agree on what an endpoint change is.
+ */
+export function smtpEndpointKey(cfg: Pick<SmtpConfigSetting, "host" | "port" | "tlsMode">): string {
+  return JSON.stringify([cfg.host.trim().toLowerCase(), cfg.port, cfg.tlsMode]);
+}
+
+/** True when the endpoint or the sign-in user changes; a stored password and the verification then no longer apply. */
+export function isSmtpEndpointChange(prev: SmtpConfigSetting, next: SmtpConfigSetting): boolean {
+  return smtpEndpointKey(prev) !== smtpEndpointKey(next) || prev.username !== next.username;
+}
+
 export function isCompleteSmtpEndpoint(cfg: SmtpConfigSetting, hasPassword: boolean): boolean {
   return (
     cfg.host.trim().length > 0 &&
@@ -645,12 +658,7 @@ export function createSmtpService(
         }
         await deps.settings.set(flagKey(INTEGRATIONS_SMTP_FLAG.flag), input.enabled, tx);
 
-        const endpointChanged =
-          prevCfg.host !== nextCfg.host ||
-          prevCfg.port !== nextCfg.port ||
-          prevCfg.tlsMode !== nextCfg.tlsMode ||
-          prevCfg.username !== nextCfg.username ||
-          input.password !== undefined;
+        const endpointChanged = isSmtpEndpointChange(prevCfg, nextCfg) || input.password !== undefined;
 
         if (endpointChanged) {
           await checks.clearVerification("smtp", tx);
