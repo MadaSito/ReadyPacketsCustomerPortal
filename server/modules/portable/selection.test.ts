@@ -3,7 +3,7 @@
  * Synthetic data only (example.test addresses, fixture names).
  */
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDeps, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
@@ -11,6 +11,7 @@ import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
+import { ROLE_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { createBillingProfileModule } from "../billingProfile/index.js";
 import * as billingProfileSchema from "../billingProfile/schema.js";
 import { orderPolicyAcceptances } from "../compliance/acceptanceSchema.js";
@@ -142,6 +143,20 @@ describe("selection pickers", () => {
     await expect(h.services.portable.selection.orders(staff, {})).rejects.toMatchObject({ reasonCode: "CAPABILITY_NOT_GRANTED" });
   });
 
+  it("denies a role that holds portable.export without the list capability, and audits it (N11)", async () => {
+    for (const [capability, call] of [
+      ["customers.read_all", () => h.services.portable.selection.customers(admin, {})],
+      ["orders.read_all", () => h.services.portable.selection.orders(admin, {})],
+    ] as const) {
+      h.audit.clear();
+      await withoutAdminCapability(capability, async () => {
+        await expect(call()).rejects.toMatchObject({ reasonCode: "CAPABILITY_NOT_GRANTED" });
+      });
+      expect(h.audit.named("portable.authorization.denied")).toEqual([expect.objectContaining({ reasonCode: "CAPABILITY_NOT_GRANTED" })]);
+      expect(h.audit.named("portable.selection.searched")).toEqual([]);
+    }
+  });
+
   it("picker pages and the export matcher agree (one matcher, L5)", async () => {
     const seen: string[] = [];
     let cursor: string | undefined;
@@ -163,7 +178,59 @@ describe("selection pickers", () => {
   });
 });
 
+/** No shipped role holds portable.export without both list capabilities, so the test narrows the admin role briefly. */
+async function withoutAdminCapability(capability: Capability, run: () => Promise<void>) {
+  const grants = ROLE_CAPABILITIES.admin as Set<Capability>;
+  grants.delete(capability);
+  try {
+    await run();
+  } finally {
+    grants.add(capability);
+  }
+}
+
+describe("export scope (least privilege, N10)", () => {
+  it("every export kind needs customers.read_all and orders.read_all, refused before any ledger row", async () => {
+    const selections = [
+      { kind: "all" as const },
+      { kind: "customers" as const, ids: [zeus.publicId] },
+      { kind: "orders" as const, ids: [zeusOrder.publicId] },
+      { kind: "records" as const, customers: { ids: [zeus.publicId] } },
+      { kind: "records" as const, orders: { ids: [zeusOrder.publicId] } },
+    ];
+    for (const capability of ["customers.read_all", "orders.read_all"] as const) {
+      for (const selection of selections) {
+        h.audit.clear();
+        await withoutAdminCapability(capability, async () => {
+          await expect(h.services.portable.startExport(admin, { selection, passphrase: PASSPHRASE }))
+            .rejects.toMatchObject({ reasonCode: "CAPABILITY_NOT_GRANTED" });
+        });
+        expect(h.audit.named("portable.authorization.denied")).toHaveLength(1);
+        expect(h.audit.named("portable.export.requested")).toEqual([]);
+      }
+    }
+    const [{ n }] = await t.db.select({ n: sql<number>`count(*)` }).from(portableSchema.portableExports);
+    expect(Number(n)).toBe(0);
+  });
+});
+
 describe("select all matching (token, L4)", () => {
+  it("binds the order filter's dates: two filters that differ only in dates give different tokens (N9)", async () => {
+    const count = (from: string) => h.services.portable.selection.preview(admin, {
+      selection: { kind: "records", countOnly: { orders: { customerId: hera.publicId, from } } },
+    });
+    const early = await count("2025-01-01T00:00:00.000Z");
+    const later = await count("2025-02-01T00:00:00.000Z");
+    expect(early.matches.orders?.count).toBe(2);
+    expect(later.matches.orders?.count).toBe(2);
+    expect(early.matches.orders?.token).toMatch(/^[0-9a-f]{64}$/);
+    expect(early.matches.orders?.token).not.toBe(later.matches.orders?.token);
+    // A token minted for one date range is refused for the other, even though the matched set is equal.
+    await expect(h.services.portable.selection.preview(admin, { selection: { kind: "records", orders: {
+      filter: { customerId: hera.publicId, from: "2025-02-01T00:00:00.000Z" }, expectedCount: 2, token: early.matches.orders!.token!,
+    } } })).rejects.toMatchObject({ reasonCode: "PORTABLE_SELECTION_CHANGED" });
+  });
+
   it("counts, then exports exactly the matched set; the same count with a different set is refused", async () => {
     const filter = { status: "pending_activation" as const };
     const counted = await h.services.portable.selection.preview(admin, { selection: { kind: "records", countOnly: { customers: filter } } });

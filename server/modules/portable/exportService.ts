@@ -10,7 +10,7 @@ import { collectAndWriteExport } from "./collectors/index.js";
 import { createSelectionService } from "./selection.js";
 import { portableExports } from "./schema.js";
 import {
-  assertCurrentTransferActor, assertNotDraining, authorizeTransfer, EXPORT_TTL_MS, pageLimit, PORTABLE_EXPORT_JOB, PORTABLE_RETENTION_JOB,
+  assertCurrentTransferActor, assertNotDraining, authorizeExportScope, authorizeTransfer, EXPORT_TTL_MS, pageLimit, PORTABLE_EXPORT_JOB, PORTABLE_RETENTION_JOB,
   type ExportSelection, type PageInput,
 } from "./transferPolicy.js";
 
@@ -147,6 +147,7 @@ export function createExportService(deps: ModuleDeps) {
 
     async startExport(principal: SessionPrincipal, input: { selection: ExportSelection; passphrase: string }) {
       await authorizeTransfer(deps, principal, "portable.export");
+      await authorizeExportScope(deps, principal);
       await assertNotDraining(deps);
       const { selection, passphrase } = input;
       if (typeof passphrase !== "string" || passphrase.length < 16 || passphrase.length > 512) {

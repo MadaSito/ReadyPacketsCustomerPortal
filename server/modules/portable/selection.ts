@@ -76,6 +76,8 @@ function orderFilter(input: OrderFilterInput): PortableOrderFilter {
 
 /** Deterministic, sorted-key JSON (token input). */
 function canonical(value: unknown): string {
+  // N9: a Date has no own enumerable entries, so bind its instant explicitly.
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1));
