@@ -45,7 +45,16 @@ export interface Page<T> {
 const MAX_LIMIT = 100;
 /** Increment 24: raw rows one picker page or one selection match may read (name prefixes over-select). */
 const PICKER_RAW_BUDGET = 1000;
-const MATCH_RAW_BUDGET = 20_000;
+export const MATCH_RAW_BUDGET = 20_000;
+
+/**
+ * Increment 24 test seam (D10): the raw-row budget a selection match actually uses. A caller may only LOWER it; a
+ * larger value is capped at MATCH_RAW_BUDGET; anything but a safe integer >= 1 (fractions, 0, negatives, NaN,
+ * infinities, none) is MATCH_RAW_BUDGET, so `.limit()` never sees a fractional value.
+ */
+export function effectiveMatchRawBudget(requested?: number): number {
+  return requested !== undefined && Number.isSafeInteger(requested) && requested >= 1 ? Math.min(requested, MATCH_RAW_BUDGET) : MATCH_RAW_BUDGET;
+}
 
 export interface PortableCustomerFilter {
   query?: string;
@@ -1019,10 +1028,11 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     /**
      * Increment 24 (L5): the customers a filter matches inside the caller's snapshot, stopping at `stopAt`.
      * Refuses PORTABLE_SELECTION_TOO_BROAD when the raw-row budget runs out first. `rawBudget` is a test seam only:
-     * production callers never pass it, so the budget is MATCH_RAW_BUDGET (20,000 rows).
+     * production callers never pass it, and it can only lower the budget (`effectiveMatchRawBudget`, at most
+     * MATCH_RAW_BUDGET = 20,000 rows).
      */
-    async matchPortableCustomersInTx(db: DbOrTx, filter: PortableCustomerFilter, stopAt: number, rawBudget: number = MATCH_RAW_BUDGET) {
-      const result = await scanCustomers(db, filter, { before: null, want: stopAt, rawBudget });
+    async matchPortableCustomersInTx(db: DbOrTx, filter: PortableCustomerFilter, stopAt: number, rawBudget?: number) {
+      const result = await scanCustomers(db, filter, { before: null, want: stopAt, rawBudget: effectiveMatchRawBudget(rawBudget) });
       if (result.budgetHit) {
         throw validation("PORTABLE_SELECTION_TOO_BROAD", "This search matches too broadly to count. Narrow the search and try again.");
       }

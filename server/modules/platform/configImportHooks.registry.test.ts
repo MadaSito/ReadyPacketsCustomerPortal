@@ -53,6 +53,21 @@ describe("configuration import hooks registry", () => {
     expect(travelling).toEqual([]);
   });
 
+  it("after the container is built the registry holds exactly the six owner hooks and their keys, whatever the module creation order (N-24c)", () => {
+    // createPlatformModule empties the registry (platform/module.ts) and runs first in createContainer
+    // (container.ts). If a hook-owning module were ever created before it, its hook would be wiped and this map,
+    // built from the container alone, would lose that entry.
+    const registered = Object.fromEntries(listConfigImportHooks().map((hook) => [hook.id, [...hook.keys].sort()]));
+    expect(registered).toEqual({
+      backup_offsite: ["backup.offsite.policy"],
+      files_rules: ["files.audio_conversion", "files.document_editing"],
+      graph: ["feature.integrations.graph", "integrations.graph.config"],
+      ops_alerts_attention: ["orders.attention_alert_hours", "orders.attention_alerts_enabled"],
+      smtp: ["feature.integrations.smtp", "integrations.smtp.config"],
+      stripe: ["feature.integrations.stripe", "integrations.stripe.config"],
+    });
+  });
+
   it("the ops alerts hook names both capabilities it requires (review b)", () => {
     const hook = listConfigImportHooks().find((h) => h.id === "ops_alerts_attention")!;
     expect(hook.capability).toBe("platform.settings.manage and ops.alerts.manage");

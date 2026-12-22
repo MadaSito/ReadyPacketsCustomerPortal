@@ -625,6 +625,7 @@ describe("connection owner hooks (C10.2, C10.3; M4, L8, L10)", () => {
 
   it("a v1 HMAC file with the Stripe flag on is rejected INCOMPLETE_CONNECTION and blocks the connections category; the flag stays off", async () => {
     await store.update(COLOR.key, "blue");
+    await store.update(STRIPE_FLAG, false);
     const document = await v1Document([
       { key: COLOR.key, value: "green" },
       { key: INTEGRATIONS_STRIPE_CONFIG.key, value: { ...DEFAULT_STRIPE_CONFIG } },
@@ -637,7 +638,7 @@ describe("connection owner hooks (C10.2, C10.3; M4, L8, L10)", () => {
     expect(await readSetting(store, COLOR)).toBe("blue");
     await applyWith(document, preview.digest, ["general"]);
     expect(await readSetting(store, COLOR)).toBe("green");
-    expect(await store.storedValue(STRIPE_FLAG)).not.toBe(true);
+    expect(await store.storedValue(STRIPE_FLAG)).toBe(false);
   });
 
   it("never exports *Last4 and the destination keeps its own", async () => {

@@ -20,6 +20,7 @@ import { policyEnforcementActions, policyEnforcementPreferences } from "../compl
 import { policyAcceptances, policyDocuments, policyVersions } from "../compliance/schema.js";
 import { createFilesModule } from "../files/index.js";
 import * as filesSchema from "../files/schema.js";
+import { effectiveMatchRawBudget, MATCH_RAW_BUDGET } from "../identity/admin.js";
 import { createIdentityModule } from "../identity/index.js";
 import * as identitySchema from "../identity/schema.js";
 import { createOrdersModule } from "../orders/index.js";
@@ -301,6 +302,19 @@ describe("mixed records selection (L6)", () => {
 });
 
 describe("scan and package limits (A4)", () => {
+  it("the rawBudget test seam can only lower the 20,000-row scan budget, never raise or remove it", () => {
+    expect(MATCH_RAW_BUDGET).toBe(20_000);
+    expect(effectiveMatchRawBudget()).toBe(20_000);
+    expect(effectiveMatchRawBudget(1)).toBe(1);
+    expect(effectiveMatchRawBudget(19_999)).toBe(19_999);
+    expect(effectiveMatchRawBudget(20_001)).toBe(20_000);
+    expect(effectiveMatchRawBudget(1_000_000)).toBe(20_000);
+    expect(effectiveMatchRawBudget(Number.MAX_SAFE_INTEGER)).toBe(20_000);
+    for (const odd of [0.5, 1.5, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2]) {
+      expect(effectiveMatchRawBudget(odd)).toBe(20_000);
+    }
+  });
+
   /** The selection reads identity lazily, so a spy that forwards a small raw-row budget reaches the real scan. */
   function withMatchBudget(rawBudget: number) {
     const identity = h.services.identity;
