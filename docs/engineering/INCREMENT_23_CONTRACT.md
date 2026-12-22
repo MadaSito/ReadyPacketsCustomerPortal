@@ -88,7 +88,23 @@ As built (phase 2, self-service change):
 - New audit event `auth.mfa_method.self_change_cancelled` `{ method }` (customer cancelled the pending change).
 - The administrator writing the same method to an account that is waiting to choose ends the choice and now records
   `lastChange` `{ source: "administrator" }` (identity `setMfaMethodInTx` reports `changed: true` in that case).
-- Not tested yet: refusal of a self-change from an Entra/SSO session (covered by the shared D6 predicate only).
+- Intended (review N4): an administrator writing the stored method again to an account that is waiting to choose
+  ends the waiting state, records `lastChange` with source `administrator` and revokes the account's sessions.
+
+Review fixes (on aada1802, reviewer + lead):
+- F1: when a change commits with no new-factor proof (`both` → `authenticator`), the kept session's label comes
+  from the step-up factor of this change, mapped as sign-in maps it (`proofOf`: app, passkey and recovery code →
+  `strong`, e-mail code → `email`). `email` is kept only if the new method allows e-mail; otherwise it is refused.
+  A commit proved by a `method_change` code is labelled `email`; a TOTP confirm is labelled `strong`.
+- F2: `assertCurrent` returns `stepUpFactor` only when it agrees with the accepted `stepUpProof`
+  (`email_code` ⇔ `email`); a disagreement reads as NULL (fails closed).
+- F3: with a strong factor enrolled, a recovery-code step-up is accepted only for a move to `authenticator`.
+- F4: the 3-per-24 h window is read with a locking read inside the transaction (lock order: users row in
+  `assertCurrent`, then the assurance account). No concurrent-commit test: a commit revokes the user's other
+  sessions under the users-row lock, so a second session of the same user cannot reach its own commit.
+- F5: `setPassword` stamps cooling when a password hash existed before the write (not on `password_changed_at`).
+- D6 tests added: a local customer in an Entra session is refused with `EXTERNAL_SESSION` (begin and commit); a
+  staff account is refused with `NOT_A_CUSTOMER`.
 
 ## r4 — Frozen API
 

@@ -122,7 +122,7 @@ export interface StageWorkspace {
    * can accept now (`orders.requirements.forOrder` → `canAccept`). Accepting one is not a phase edit, so this is
    * independent of the phase state, lock and `waitingOn`. Always 0 for staff, read-only viewers and blocked orders.
    * The client shows "Complete these items before continuing" from this field, never from workflow settings.
-   * Set by `orders.stages.workspace` (optional in the type for older clients and fixtures; absent = 0).
+   * Set by `orders.stages.workspace`; required in the type, and the base workspace answers 0 before it is filled.
    */
   customerAcknowledgementsPending: number;
 }
