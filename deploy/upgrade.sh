@@ -150,7 +150,25 @@ unknown_jobs_gate() {
         while IFS=$'\t' read -r name count; do printf '\n  %s: %s' "$name" "$count"; done)
     die "there are $unknown_jobs unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading$by_type"
 }
+# An open factory reset (scheduled before its start deadline, running, paused, or failed after it started) stops the
+# upgrade: before the build, again after it, and once more after the services are stopped. The rule is the SQL twin
+# of the portal's own gate (server/modules/factoryReset/gate.ts HELD_SQL_DB_CLOCK), read with the same root socket
+# session as job_maintenance. A database from before increment 25 has no factory_reset_runs table and has no reset
+# to wait for. A read that fails stops the upgrade (set -e); there is no option that skips this check.
+factory_reset_gate() {
+    local has_table held
+    has_table=$(mysql_schema -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'factory_reset_runs'") ||
+        die 'could not check for the factory_reset_runs table; the upgrade stops because an open factory reset cannot be ruled out'
+    [[ $has_table =~ ^[01]$ ]] || die 'unexpected answer while checking for the factory_reset_runs table'
+    ((has_table == 1)) || return 0
+    held=$(mysql_schema -e "SELECT COUNT(*) AS held FROM \`factory_reset_runs\` WHERE \`active_slot\` = 1 AND (\`state\` <> 'scheduled' OR \`start_deadline\` > UTC_TIMESTAMP(3))") ||
+        die 'could not read factory_reset_runs; the upgrade stops because an open factory reset cannot be ruled out'
+    [[ $held =~ ^[0-9]+$ ]] || die 'unexpected answer while reading factory_reset_runs'
+    ((held == 0)) ||
+        die 'a factory reset is open on this installation; finish or abandon it before upgrading. See it in Administration -> Factory reset (/admin/factory-reset). A started reset that cannot be continued from the portal can be released on this server only, from an interactive root terminal: sudo bash deploy/factory-reset-release.sh (see docs/operations/UPGRADE.md)'
+}
 unknown_jobs_gate
+factory_reset_gate
 if [[ ! -d "$release" ]]; then build_memory_warning "$mem_kb" "$swap_kb"; fi
 
 build_release
@@ -158,6 +176,7 @@ build_release
 maint_active=$(mysql_schema -e 'SELECT COALESCE((SELECT active FROM job_maintenance WHERE id = 1), 0)')
 running_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'running'")
 unknown_jobs_gate
+factory_reset_gate
 
 if ((assume_yes && running_jobs > 0 && maint_active == 1)); then
     for _ in $(seq 1 30); do
@@ -220,6 +239,7 @@ running_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'run
 unknown_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'unknown' AND reconciled_at IS NULL")
 ((running_jobs == 0 && unknown_jobs == 0)) ||
     die "queue is not cleanly drained after stopping services (running=$running_jobs, unknown=$unknown_jobs); inspect job_runs before upgrading"
+factory_reset_gate
 
 for trigger in cli pre_upgrade; do
     [[ $(systemctl show "readypackets-backup@$trigger.service" -p ActiveState --value) == inactive ]] ||
