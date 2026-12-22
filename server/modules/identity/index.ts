@@ -8,7 +8,7 @@ import { notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, ModuleHealth, ModuleLifecycle, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
 import type { AuthMethod, TransitionStep, UserRole } from "../../../shared/domain.js";
 import type { MfaDefaultChoice, MfaMethod, MfaPendingKind, MfaProof, StepUpFactor } from "../../../shared/mfaMethod.js";
-import { createAdminService, type AdminService, type CustomerListItem, type Page } from "./admin.js";
+import { createAdminService, type AdminService, type CustomerListItem, type Page, type PortableCustomerFilter } from "./admin.js";
 import { createBreakGlassService } from "./breakGlass.js";
 import { createSsoService, type SsoService } from "./sso/service.js";
 import { registerSamlMetadataCheck } from "../jobs/samlMetadata.js";
@@ -36,7 +36,7 @@ import type { TrashParticipant } from "../trash/ports.js";
 export type PublicLoadOptions = Omit<LoadOptions, "includeGone">;
 const publicLoad = (opts?: PublicLoadOptions): LoadOptions | undefined => (opts ? { ...(opts.tx ? { tx: opts.tx } : {}), ...(opts.forUpdate ? { forUpdate: true } : {}) } : undefined);
 
-export type { CustomerListItem, IssuedSession, Page, SessionListItem, SessionState, UserStatus, UserView };
+export type { CustomerListItem, IssuedSession, Page, PortableCustomerFilter, SessionListItem, SessionState, UserStatus, UserView };
 
 /** Increment 12: who asked identity to end sessions (audit attribute `source`). */
 export type SessionEndSource = "policy_enforcement" | "onboarding";
@@ -189,6 +189,14 @@ export interface IdentityModule extends ModuleLifecycle {
       trash: { trashedAt: Date; batchId: string | null; reason: string | null; purgeStartedAt: Date | null; purgedAt: Date | null } | null;
     }[]
   >;
+  /** Increment 24 (portable picker): one page of live customers; the caller authorises and audits. See API.md. */
+  portableSelectionCustomers(
+    db: DbOrTx,
+    filter: PortableCustomerFilter,
+    page: { cursor?: string; limit: number },
+  ): Promise<{ items: { publicId: string; customerRef: string | null; name: string; email: string; status: UserStatus; createdAt: Date }[]; nextCursor: string | null }>;
+  /** Increment 24 (L5): the live customers a filter matches in the caller's snapshot, at most `stopAt`. */
+  matchPortableCustomersInTx(db: DbOrTx, filter: PortableCustomerFilter, stopAt: number): Promise<{ userId: number; publicId: string }[]>;
   /** Increment 09 (portable only): UNGATED reference read by internal id or public id. Never by e-mail. */
   portableCustomerRefInTx(
     tx: DbOrTx,
@@ -373,6 +381,8 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
     trash,
     findUserIdByEmail: admin.findUserIdByEmail,
     portableCustomers: admin.portableCustomers,
+    portableSelectionCustomers: admin.portableSelectionCustomers,
+    matchPortableCustomersInTx: admin.matchPortableCustomersInTx,
     searchCustomers: admin.searchCustomers,
     findCustomerIds: admin.findCustomerIds,
     customerRefAt: admin.customerRefAt,
