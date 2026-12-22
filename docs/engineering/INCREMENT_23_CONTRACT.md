@@ -1,0 +1,333 @@
+# Increment 23 contract — customers choose and change their own sign-in verification method
+
+Status: DRAFT for design review (security reviewer) and the lead's go-ahead. No product code is written before both.
+
+Branch `feat/increment-23-mfa-self-choice`, cut from `main` `d6e3afa4`. Server: assurance_builder. Client: client_builder
+(after increment 22's UI). This contract builds on `docs/engineering/INCREMENT_17_CONTRACT.md` (D1–D11 and
+revisions R1–R23, called "17-Rn" below). Where this file changes a 17 rule it says so explicitly.
+
+Owner's need, summarised: today a new customer is put on the administrator's default method without being asked,
+and cannot change it. The owner wants (1) new customers to be asked at first sign-in (e-mail code or authenticator
+app) and (2) customers to be able to switch later on their Security page.
+
+## Where the code contradicts the brief (read first)
+
+| # | Brief / earlier rule | What the code does today | Proposal |
+| --- | --- | --- | --- |
+| C1 | 17-D2.3 "Users cannot change their own method" | Enforced: every method write is admin-only (`assurance/admin.ts` `setMfaMethod`, live role `admin`). | This increment deliberately reverses it, for **customers only** and only when setting S3 is on (D5). |
+| C2 | Brief R4 "end the account's OTHER sessions" | 17-R10: "Any change of a user's method revokes **all** of that user's sessions … No selective revocation." | Self-service keeps the current session, rotated, with its proof re-labelled (D5.6). This needs the reviewer to amend 17-R10 for the self-service path only. The administrator path still revokes everything. |
+| C3 | Brief R2 "existing installations keep their current default" | Settings are read through the registry. An unwritten setting returns the **code** default (`readSetting`). Most installs have never written `identity.mfa.default_method.customer`. | Changing the code default would silently change every such install. Either keep the code defaults conservative (proposal A, recommended), or seed explicit rows for existing installs in the migration (proposal B). See D2.4. |
+| C4 | Brief R3 "the method is recorded only when the first challenge succeeds" | Every server decision (step derivation, `sendEmailCode`, e-mail-code proof, the jobs pre-handoff guard `canDeliverEmailCode`, TOTP-family guards) reads the **user-level** effective method (`mfaMethodInTx` → `effectiveMfaMethod`). Nothing is per session. | An unrecorded choice must still let the session use the chosen factor. The rule becomes session-aware in one place (D3.3) and the port gains a session argument. This is the largest part of the change. |
+| C5 | Brief R3 "If only one method is available, no choice step" | Step derivation is a pure function of DB facts, evaluated on every request, sometimes inside a transaction. Mail readiness (`jobAdmin.getEmailCodeMailReadiness`) reads settings and the mail route and "must never run inside the transaction" (`factors.ts`). | The step's presence depends only on DB facts: the allowed list (S2) ∩ verified address. Mail readiness only marks e-mail **unavailable** in the list and refuses it if forced. So "mail down" shows the step with one usable option instead of skipping it (D3.2). Open question Q1 has an alternative. |
+| C6 | 17-R20 sticky marker | Storing `email`/`both` stamps `users.mfa_email_capable_since`, never cleared. The account can then never be promoted to administrator. | It applies to customer self-choice too (unchanged rule). Customers are not promotable to administrator without the existing checks anyway. Stated so nobody is surprised (D7). |
+| C7 | Brief R2 "Staff stay administrator-set" | Already true. `initialMfaMethod` gives non-customers `authenticator`. | No change. A customer whose role changes to staff loses any pending choice (D3.6). |
+
+## D1 — Scope
+
+1. Customer accounts (`role = customer`) whose `authSource = local` and that have **no verified Entra link** (the 17-R9
+   predicate `hasVerifiedEntraLinkInTx`). Staff, administrators, SSO/external accounts: unchanged, refused
+   server-side (D6).
+2. Local-password sessions only (17-R9). An Entra session never sees the choice step and cannot self-change.
+3. Unchanged rules: administrators never use e-mail codes (17-R1). Promotion needs a strong factor and an empty marker
+   (17-R16/R19/R20). Lock order (17-R3). E-mail code mechanics (17-D4, R4, R11, R18).
+
+## D2 — Administrator settings ("Settings → Sign-in verification")
+
+All three settings are owner-managed. Each needs an administrator with a fresh **strong** step-up (same
+`authorizeInTx` as today's default), writes a name-free audit event and is excluded from the generic editor and
+configuration import (`ownerWriteOnly`, `exportable: false`).
+
+| Key | Values | Code default (proposal A) |
+| --- | --- | --- |
+| S1 `identity.mfa.default_method.customer` (exists) | `authenticator` \| `email` \| `both` \| **`choose`** (new: "Let the customer choose at first sign-in") | `authenticator` (unchanged) |
+| S2 `identity.mfa.customer_methods` (new) | Non-empty set ⊆ {`authenticator`, `email`, `both`}. Must contain `authenticator` (refused otherwise: `AUTHENTICATOR_ALWAYS_ALLOWED`). | {`authenticator`, `email`} |
+| S3 `identity.mfa.customer_self_change` (new) | boolean | `false` |
+
+D2.1 S2 limits **both** the first-sign-in choice and self-change. It never changes an existing account's stored
+method. An account already on a method outside S2 keeps it (an administrator can change it). It may only move to
+methods inside S2.
+
+D2.2 Saving S1 = `choose` while S2 = {`authenticator`} is allowed. The UI warns that customers will not be asked,
+because only one method is offered (D3.2).
+
+D2.3 The administrator's per-customer "Change" (`assurance.admin.setMfaMethod`) and "Reset MFA" keep working. They
+win at that moment:
+- "Change" clears a pending choice (D3) and revokes all sessions (17-R10), so any in-progress choice or self-change
+  dies with its session.
+- "Reset MFA" keeps the stored method and the pending flag as they are.
+
+D2.4 Existing installations (contradiction C3):
+- **Proposal A (recommended).** Code defaults stay conservative (table above). Fresh installs and existing installs
+  behave identically until an administrator opts in. Nothing about a security setting changes on upgrade, and no
+  data migration touches the settings table. The owner's own install is an existing install, so the owner switches
+  S1 to `choose` and S3 on once. The admin guide says so.
+- Proposal B (if the lead wants "choose" as the fresh-install default). Code default S1 = `choose`, S3 = `true`.
+  Migration 0020 inserts explicit rows S1 = `authenticator` and S3 = `false` **only if** the settings rows are absent
+  and the `users` table is non-empty (an existing install). Drawback: a data migration on another module's table,
+  and an install upgraded with zero users would be treated as fresh.
+
+## D3 — First sign-in choice (a server state, one for web and apps)
+
+D3.1 Data (migration `0020_increment_23`, additive, nullable, no backfill):
+- `users.mfa_choice_pending_since` (UTC datetime, NULL). Non-NULL = "this customer has not chosen yet". While it is
+  set, the stored `users.mfa_method` stays `authenticator`. Every code path that does not know about choices
+  therefore sees the safest value, and the 17-R20 marker is not stamped.
+- `user_sessions.mfa_pending_method` (enum `authenticator` \| `email` \| `both`, NULL). The method **this session**
+  is establishing: a first-sign-in choice, or a self-service change target (D5). It dies with the session and is
+  never copied by rotation into another user's context.
+- Existing rows: both columns NULL ⇒ behaviour identical to `main` (upgrade test pins it).
+
+D3.2 Who is "choosing", and the offered list. One shared pure function in `shared/mfaMethod.ts`:
+
+```
+choiceOffer({ role, authSource, entraLinked, choicePendingSince, emailVerified, allowed /* S2 */, mailReady? })
+  → null                                   // not a choosing account
+  | { methods: [{ method, available, unavailableReason }] , stepRequired: boolean }
+```
+
+- `null` unless customer ∧ local ∧ not Entra-linked ∧ `choicePendingSince ≠ NULL`.
+- `methods` = S2 in a fixed order (`authenticator`, `email`, `both`).
+- `available = false` with a reason:
+  - `EMAIL_NOT_VERIFIED`: the address is not verified. It never is at this point, because `verify_email` comes first.
+  - `MAIL_NOT_READY`: only when the caller passed `mailReady = false`.
+- `stepRequired` = at least two methods are available by **DB facts** (S2 ∩ verified address). Mail readiness is
+  not a DB fact (C5).
+- When `stepRequired` is false, the session behaves as the single offered method (`authenticator` in practice),
+  and the method is recorded on its first success, as below.
+
+D3.3 New transition step `choose_mfa_method`, placed after `verify_email` and before `mfa_challenge` in
+`TRANSITION_STEPS`. Derivation rules, all local sessions only:
+- **Step pending:** the account is choosing, `stepRequired` is true and the session has no `mfa_pending_method`.
+- **Session effective method:** the session's `mfa_pending_method` when the account is choosing, otherwise the
+  user-level `effectiveMfaMethod`. One function, `sessionEffectiveMethod(user, session)`, in `shared/mfaMethod.ts`.
+  It is used by:
+  - step derivation (`mfaFacts`);
+  - `sendEmailCode`;
+  - e-mail-code proof;
+  - TOTP-family guards (`familyTx`);
+  - `getSecurityState`;
+  - `identity.me`;
+  - the jobs pre-handoff guard (it has the issuance's session id).
+
+  The identity port becomes `mfaMethodInTx(db, userId, { sessionId? })`. Without a session id the user-level
+  value applies, which is `authenticator` while choosing: fail safe.
+- **Then:** `authenticator` → `enroll_mfa` (today's QR flow); `email` or `both` → `mfa_challenge` with the e-mail
+  code ("Send code" flow, purpose `challenge`). `both` at first sign-in proves with an e-mail code. An app can be
+  added later on Security (17-R13 unchanged: no optional enrolment page).
+
+D3.4 Procedures (tRPC, `assurance.*`, POST, origin and CSRF checks as today):
+- `chooseMfaMethod({ method })`: only when the first pending step is `choose_mfa_method`. Refused when:
+  - the method is not offered or not available (`MFA_METHOD_NOT_OFFERED`, `MAIL_NOT_READY`, `EMAIL_NOT_VERIFIED`);
+  - the account has already chosen (`MFA_METHOD_ALREADY_SET`).
+
+  Writes `user_sessions.mfa_pending_method` under the user → session lock. Audit `auth.mfa_method.choice_started`
+  `{ method }`. Rate-limited (`auth_high_risk`).
+- `resetMfaChoice()`: a choosing session may go back to the choice before success. It clears
+  `mfa_pending_method`, retires this session's pending TOTP setup and e-mail codes, and is audited.
+
+D3.5 Recording (the only place a choice becomes the account's method). In the **same transaction** as the first
+successful proof of the chosen factor:
+- `confirmTotpEnrollment` success (authenticator), or
+- `challenge` success with an e-mail code (`email`/`both`).
+
+The commit is one identity port, `commitChosenMethodInTx(tx, userId, sessionId)`, under the locks the proof already
+holds (user → session → assurance account). It re-checks the D6 refusals and S2 under lock, then:
+1. stores `users.mfa_method`, stamping the 17-R20 marker for `email`/`both` (existing `setMfaMethodInTx`);
+2. clears `mfa_choice_pending_since` and the session's `mfa_pending_method`;
+3. writes audit `auth.mfa_method.chosen` `{ method, source: "first_sign_in" }`.
+
+Sessions are not revoked: this is the account's first method and the session just proved it. Anything
+half-finished (abandoned QR, unused code, ended session) records nothing, and the next sign-in asks again.
+
+D3.6 Interactions:
+- An administrator sets a method → pending cleared (D2.3).
+- Role change away from customer, Entra linking, host recovery → pending cleared, in the existing
+  `forceAuthenticatorInTx` and role-change transactions.
+- Import with an explicit method → that method, no pending.
+- New accounts:
+  - S1 = `choose`: a local customer created by registration, an administrator or an import without a value is
+    stored `authenticator` with `mfa_choice_pending_since = now`;
+  - S1 = anything else: as today (`initialMfaMethod` gains the `choose` case only).
+- Existing accounts never become choosing. Switching S1 to `choose` affects only accounts created afterwards.
+
+## D4 — Server fields for the client (no client derivation)
+
+`identity.me.mfa` (existing block) gains:
+- `choice`: `null` | `{ methods: [{ method, available, unavailableReason }] }`. Present only while the first
+  pending step is `choose_mfa_method`. Mail readiness is read outside any transaction, as in `getSecurityState`.
+- `pendingMethod`: `null` | `authenticator` \| `email` \| `both` (this session's `mfa_pending_method`), so the
+  challenge/enrol screen can offer "Choose a different method" (calls `resetMfaChoice`).
+- `selfChange`: `{ allowed: boolean, reason: null | "SETTING_OFF" | "NOT_A_CUSTOMER" | "EXTERNAL_ACCOUNT" | "EXTERNAL_SESSION", options: [{ method, current, available, unavailableReason, removesFactors, needsProof: "totp" | "email" | null }] }`.
+- Unchanged: `storedMethod`, `effectiveMethod` (now session-effective), `authenticatorEnrolled`, `emailAvailable`,
+  `sessionProof`, `adminRule`.
+
+`assurance.getSecurityState` mirrors `selfChange` for the Security page. `TransitionStep` gains `choose_mfa_method`.
+The client's `STEP_PATHS` is a `Record<TransitionStep, …>`, so the type-check forces a screen for it.
+
+## D5 — Self-service change (Security page)
+
+D5.1 Preconditions, checked before the transaction and again under lock:
+- S3 on;
+- customer, local, not Entra-linked;
+- local-password session, full state;
+- the account is not choosing;
+- target ∈ S2, target ≠ current stored method.
+
+D5.2 Fresh step-up with the **current** method, never weaker:
+- If the account has an enrolled authenticator app or passkey, the step-up proof must be `strong`
+  (`stepUpProof = strong`).
+- An `email` step-up proof is accepted only when the account has no strong factor (an `email` account, or `both`
+  without an app).
+- Freshness: the existing `STEP_UP_MAX_AGE_MS`.
+
+D5.3 Two-phase change. `beginMfaMethodChange({ method })` validates D5.1/D5.2/D5.7 and records the target in
+`user_sessions.mfa_pending_method`. The change commits only after proof of the **new** factor, in the same
+transaction as that proof:
+
+| From → to | Proof before commit | Factors removed at commit |
+| --- | --- | --- |
+| `email` → `authenticator` / `both`; `both` (no app) → `authenticator` | Enrol and confirm an authenticator code in this session (`beginTotpEnrollment` / `confirmTotpEnrollment`, allowed because the session's pending target includes the authenticator family) | none |
+| `both` (with app/passkey) → `authenticator` | none (the strong step-up is the proof); commits immediately | none |
+| `authenticator` → `both` | an e-mail code sent to the verified address and verified in this session (new purpose `method_change`) | none |
+| `authenticator` / `both` → `email` | an e-mail code (`method_change`), then commit | authenticator app, passkeys, recovery codes, through the **same** `resetSecondFactors` routine as the administrator path |
+
+- Proving the new e-mail factor before switching is my addition to the brief. It stops a customer locking
+  themselves out to a mailbox that never receives codes.
+- Moving to `email` needs a verified address and ready mail at begin and at commit. The UI must say plainly before
+  begin: "Your authenticator app, passkeys and recovery codes will be removed. You will sign in with a code sent to
+  <masked address>."
+- Safer variant offered in the UI copy: "Keep your app and add e-mail codes (both)", when `both` ∈ S2.
+- `cancelMfaMethodChange()` clears the target and retires this session's pending setup/codes.
+
+D5.4 One rule, two callers. The administrator's `setMfaMethod` and the self-service path share:
+- `planMethodChange(facts, target, { actor: "administrator" | "self", mailReady, strongEnrolled })` — pure, returns
+  refusal or `{ removesFactors, needsProof }`. The administrator plan always has `needsProof: null`.
+- `applyMethodChangeInTx(tx, target, method, { source, keepSessionId? })`. It:
+  - revokes sessions;
+  - runs `resetSecondFactors` when moving to `email`;
+  - calls `setMfaMethodInTx`;
+  - invalidates e-mail codes;
+  - writes the audit event and sends the notification.
+
+  The administrator path keeps today's behaviour exactly (its tests stay as they are). No copied logic.
+
+D5.5 Audit events (name-free, no address, no code, no secret; correlation id from the request context as for every
+audit event):
+- `auth.mfa_method.self_change_started` `{ previous_method, method }`;
+- `auth.mfa_method.self_changed` `{ previous_method, method, factors_removed, source: "self_service" }` with
+  `safeCounts.revoked_count`;
+- `auth.mfa_method.self_change_denied` `{ reasonCode }`.
+
+`admin.user.mfa_method_changed` gains `source: "administrator"`. All are added to the SIEM catalogue.
+
+D5.6 Sessions after a self-service change (contradiction C2):
+- Every **other** session of the account is revoked.
+- The current session is **kept**, its id rotated (anti-fixation), and its `mfaProof` set to the proof just made
+  for the new factor (`strong` for TOTP, `email` for an e-mail code). Its step-up freshness is cleared.
+- Outstanding e-mail codes of all sessions are invalidated.
+- Reason: the person at this screen has just proved both the old method (step-up) and the new factor in this very
+  session. Revoking it too adds friction without protection.
+- If the reviewer prefers 17-R10 unchanged (revoke all, sign in again), the change is one flag in
+  `applyMethodChangeInTx`.
+
+D5.7 Abuse controls:
+- Per-account `auth_high_risk` throttle on begin and commit.
+- At most 3 committed self-changes per rolling 24 hours per account, stored as a window column on
+  `assurance_accounts` like the e-mail windows (`SELF_CHANGE_LIMIT`, `retryAfterSeconds`).
+- **Cooling rule (proposal; the reviewer decides):** no move that **adds e-mail** (to `email` or `both`) within
+  24 hours of a password reset or password change (`users.password_changed_at`). Refused `MFA_CHANGE_COOLING`
+  with `retryAfterSeconds`. Rationale: a mailbox attacker who resets the password must not be able to stay on, in
+  case a session is ever obtained.
+- Moves to `authenticator` are never cooled.
+
+D5.8 Notification: `engagement.notify` kind `security.mfa_method_changed` (`security.*` bypasses preferences and
+digests).
+- Title: "You changed how you verify your sign-in". Body states the new method and whether the app, passkeys and
+  recovery codes were removed, then "If this was not you, reset your password and contact support". Link:
+  `/account/security`.
+- Sent to the account address, also when moving to `email` (the address is unchanged).
+- First-sign-in recording sends no notification. The account had no method before, so there is nothing to warn
+  about.
+
+## D6 — Server-side refusals (even if no UI sends them)
+
+| Case | Code |
+| --- | --- |
+| Not a customer (staff, administrator) | `NOT_A_CUSTOMER` (403); administrators also `ADMIN_REQUIRES_AUTHENTICATOR` from the port |
+| External account / verified Entra link / Entra session | `EXTERNAL_ACCOUNT_UNSUPPORTED` / `EXTERNAL_SESSION` |
+| Method outside S2 or unknown | `MFA_METHOD_NOT_OFFERED` |
+| S3 off (self-change) | `SELF_CHANGE_DISABLED` |
+| Stale or too weak step-up (D5.2) | `STEP_UP_REQUIRED` / `STRONG_VERIFICATION_REQUIRED` |
+| Mail not ready / address not verified (e-mail targets) | `MAIL_NOT_READY` / `EMAIL_NOT_VERIFIED` |
+| Choice on an account that already has a method; self-change while choosing | `MFA_METHOD_ALREADY_SET` / `MFA_CHOICE_PENDING` |
+| Commit with no matching pending target in this session | `MFA_CHANGE_NOT_STARTED` |
+| Cooling, rate limits | `MFA_CHANGE_COOLING`, `SELF_CHANGE_LIMIT`, `RATE_LIMITED` (with `retryAfterSeconds`) |
+
+## D7 — Honest limits
+
+- E-mail codes stay weaker than an authenticator app (17 limits unchanged). Self-service lets a customer choose the
+  weaker option. The UI says so in one plain sentence.
+- A customer who ever stores `email` or `both` gets the 17-R20 marker and can never be promoted to administrator.
+- Mail outage: an `email` customer cannot sign in until mail is restored (17). A choosing customer sees e-mail as
+  unavailable and can still pick the app.
+
+## D8 — Mobile
+
+`choose_mfa_method` is a server transition step with server-provided options. The mobile app presents it the same
+way as the web (docs/mobile: one state machine). No app ships today (MS-03 not built). When one does, an unknown
+step must show "Update the app to continue", never skip.
+
+## D9 — Tests (each fails without the change)
+
+1. Pure matrix for `choiceOffer` and `sessionEffectiveMethod`: role × source × Entra link × pending × S2 × verified ×
+   mail.
+2. `deriveSteps`: `choose_mfa_method` order and presence. Single-method ⇒ no step.
+3. Integration, S1 = `choose`:
+   - register → verify → `choose_mfa_method`;
+   - authenticator path completes (method recorded at confirm);
+   - e-mail path completes (recorded at the code);
+   - `both` path completes.
+4. Half-finished choice records nothing (abandoned QR, unused code, ended session); next sign-in asks again;
+   `resetMfaChoice` works.
+5. Mail not ready ⇒ e-mail listed unavailable; `chooseMfaMethod(email)` refused; `sendEmailCode` refused.
+6. Self-change matrix (S3 on), every row of D5.3:
+   - fresh step-up required with the current method; an e-mail step-up is refused when a strong factor exists;
+   - a downgrade to `email` removes app, passkeys and recovery codes exactly as the administrator path (same
+     assertions as the administrator test);
+   - other sessions end, the current one is kept and rotated;
+   - the notification is queued;
+   - audit events are written;
+   - limit and cooling are enforced.
+7. Refusals (D6): staff, administrator, SSO / Entra session; S3 off; S2 excludes the method; forced input.
+8. Administrator change while a choice or self-change is pending ⇒ the administrator wins, pending cleared, sessions
+   revoked.
+9. Migration: existing users and sessions unchanged (columns NULL); the upgrade test passes; existing settings
+   unchanged (proposal A: no settings rows written).
+10. The administrator `setMfaMethod` suite passes unchanged after the shared-rule refactor.
+
+## D10 — Files (server)
+
+- **identity:** `schema.ts` (two columns), `mfaMethod.ts` (ports: session-aware method, commit, pending clear),
+  `transitions.ts`, `settings.ts` (S1 `choose`, S2, S3), `auth.ts` (`initialMfaMethod` `choose`), `API.md`.
+- **assurance:** `factors.ts`, `admin.ts` (shared rule), a new `methodChange.ts`, `emailCodes.ts` + `schema.ts`
+  (purpose `method_change`, self-change window), `router.ts`, `input.ts`, `API.md`.
+- **shared:** `mfaMethod.ts` (`choiceOffer`, `sessionEffectiveMethod`), `domain.ts` (step).
+- **jobs:** the pre-handoff guard passes the session id. One line, coordinated with the jobs owner.
+- **Migration:** `migrations/0020_increment_23.sql` plus meta. Additive only:
+  - `users.mfa_choice_pending_since`;
+  - `user_sessions.mfa_pending_method`;
+  - `assurance_email_codes.purpose` enum + `method_change`;
+  - `assurance_accounts` self-change window.
+
+  It does nothing to existing rows (proposal A).
+
+## Process
+
+- Design review by `mfa_security_reviewer` before any service code. Then the lead's go-ahead, then client_builder
+  gets this file.
+- Usual rules:
+  - type-check and whole-repo lint before every push; pull --rebase, then a plain push; no force push;
+  - trailer once;
+  - one heavy check at a time;
+  - synthetic data only, no codes, addresses or names in tests, logs or docs;
+  - no claims of certification or guaranteed compliance.
