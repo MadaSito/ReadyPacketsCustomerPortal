@@ -15,7 +15,7 @@ import { CUSTOMER_REF_PATTERN, namePrefixes, normalizeEmail, normalizeName, type
 import type { ApiCaller, ApiListQuery, ApiPage, CustomerDto } from "../publicApi/ports.js";
 import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
-import { liveUserPredicate, notFactoryResetTombstone } from "./live.js";
+import { isSystemStatusReasonCode, liveUserPredicate, notFactoryResetTombstone } from "./live.js";
 import type { MfaMethod } from "../../../shared/mfaMethod.js";
 import { isMfaMethod, mfaStateOf, promotionRefused } from "./mfaMethod.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
@@ -63,7 +63,8 @@ function escapeLike(value: string): string {
 /** Increment 16: SQL flags for the bulk conversion (case-sensitive match of the generated shape; erased accounts). */
 const standardSql = sql<number>`COALESCE(${users.customerRef} IS NOT NULL AND REGEXP_LIKE(${users.customerRef}, '^RPCUS-[A-Z0-9]{7}-[A-Z0-9]{8}$', 'c'), 0)`;
 /** Null-safe throughout (`<=>`): ordinary accounts have status_reason_code NULL and must evaluate to 0, never NULL. */
-const erasedSql = sql<number>`(${users.purgedAt} IS NOT NULL OR ${users.purgeStartedAt} IS NOT NULL OR (${users.statusReasonCode} <=> 'PURGED'))`;
+/** L-25i: structural only (timestamps); a PURGED reason code alone never marks a row erased. */
+const erasedSql = sql<number>`(${users.purgedAt} IS NOT NULL OR ${users.purgeStartedAt} IS NOT NULL)`;
 /** Increment 16: result of one bulk conversion call. `remaining` counts every customer still not converted (incl. failed). */
 export type StandardiseRunResult = { converted: number; failed: number; remaining: number; nextCursor: string | null; done: boolean };
 
@@ -72,8 +73,8 @@ const toConvertWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 0 AN
 const alreadyStandardWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 1)`;
 const skippedNoNameWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 0 AND ${erasedSql} = 1)`;
 /** Name erased or being erased (tombstone / permanent deletion started): never converted. */
-function isErasedRow(row: Pick<UserRow, "purgedAt" | "purgeStartedAt" | "statusReasonCode">): boolean {
-  return row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
+function isErasedRow(row: Pick<UserRow, "purgedAt" | "purgeStartedAt">): boolean {
+  return row.purgedAt !== null || row.purgeStartedAt !== null;
 }
 
 export function createAdminService(i: AuthInternals, auth: AuthService) {
@@ -366,6 +367,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     eventName: string,
     capability: Capability,
   ): Promise<{ status: UserStatus }> {
+    // L-25i: system reason codes (PURGED, FACTORY_RESET, ...) are never stored by a status change, from any caller.
+    if (isSystemStatusReasonCode(reasonCode)) throw validation("INVALID_INPUT", "That reason code is reserved for the system.");
     return deps.db.transaction(async (tx) => {
       // Break-glass policy lock before any users lock (assurance contract, decision 3).
       if (roles.includes("admin")) await deps.services.assurance.lockLocalAdministratorPolicy(tx);
