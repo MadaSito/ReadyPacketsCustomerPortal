@@ -3,9 +3,14 @@ import { and, eq, isNull } from "drizzle-orm";
 import { Secret } from "otpauth";
 import QRCode from "qrcode";
 import type { ModuleDeps } from "../../container.js";
-import { isFirstChoiceMethod, firstChoiceOffer, type MfaMethod, type MfaProof, type StepUpFactor } from "../../../shared/mfaMethod.js";
+import {
+  MFA_METHODS, SELF_CHANGE_OFF, isFirstChoiceMethod, firstChoiceOffer, type MfaMethod, type MfaProof, type SelfChangeDisallowedReason,
+  type SelfChangeView, type StepUpFactor,
+} from "../../../shared/mfaMethod.js";
 import { readSetting } from "../platform/settingsRegistry.js";
-import { MFA_CUSTOMER_METHODS } from "../identity/settings.js";
+import { MFA_CUSTOMER_METHODS, MFA_CUSTOMER_SELF_CHANGE } from "../identity/settings.js";
+import { maskEmail } from "../orders/access.js";
+import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import { conflict, DomainError, forbidden, notFound } from "../../core/errors.js";
 import type { AuditEventInput, DbOrTx, SafeAttributeValue, SessionPrincipal, Tx } from "../../core/types.js";
@@ -16,7 +21,10 @@ import {
   retireIssuance, sendLimit, verifyEmailCode,
 } from "./emailCodes.js";
 import type { reissueFactor, SecondFactorInput, SendEmailCodeInput } from "./input.js";
-import { recordMethodChangeInTx } from "./methodChange.js";
+import {
+  applyMethodChangeInTx, planMethodChange, recordMethodChangeInTx, selfChangeOptions, selfChangeWindow, stepUpSatisfies,
+  SELF_CHANGES_PER_DAY, type MethodChangeFacts,
+} from "./methodChange.js";
 import * as passkeys from "./passkeys.js";
 import { assertCurrent, badProof, isFull, requireFresh, requireFull, requireTransition, throttle, type CurrentSession } from "./policy.js";
 import { allowsAuthenticator, allowsEmail, identityMfa, proofSessions, type MfaMethodFacts } from "./ports.js";
@@ -26,7 +34,7 @@ import {
   TOTP_TTL_MS, type AssuranceAccount,
 } from "./store.js";
 
-type EventOptions = Partial<Pick<AuditEventInput, "action" | "outcome" | "reasonCode" | "severity">> & {
+type EventOptions = Partial<Pick<AuditEventInput, "action" | "outcome" | "reasonCode" | "severity" | "safeCounts">> & {
   attributes?: Record<string, SafeAttributeValue>;
 };
 type ReissueFactor = z.infer<typeof reissueFactor>;
@@ -36,7 +44,12 @@ type ProofResult = boolean | { limited: LimitReason; retryAfterSeconds: number }
 type AuditActor = Pick<SessionPrincipal, "userId" | "userPublicId" | "role">;
 interface AuthenticationBinding {
   sessionId?: string;
-  purpose?: passkeys.AuthenticationPurpose;
+  purpose?: passkeys.AuthenticationPurpose | "method_change";
+  /**
+   * Increment 23 (M3): set ONLY by commitMfaMethodChange — the session's self_change target. A `method_change`
+   * e-mail code is accepted only with it (and never by challenge, stepUp, verifySecondFactor or reissue).
+   */
+  methodChangeTarget?: MfaMethod;
   /** True only when the caller established that the bound session is a live local-password session. */
   localSession?: boolean;
 }
@@ -84,12 +97,50 @@ function choiceError(reason: "MFA_METHOD_NOT_OFFERED" | "EMAIL_NOT_VERIFIED" | "
   }
 }
 
+/** Increment 23 (D5): a self-service re-check refused under lock; the caller's transaction rolls back (L3). */
+class SelfChangeRefusal extends Error {
+  constructor(readonly refusal: DomainError) { super(refusal.reasonCode); }
+}
+
+const DISALLOWED_ERRORS: Record<SelfChangeDisallowedReason, string> = {
+  SETTING_OFF: "SELF_CHANGE_DISABLED", NOT_A_CUSTOMER: "NOT_A_CUSTOMER", EXTERNAL_ACCOUNT: "EXTERNAL_ACCOUNT_UNSUPPORTED",
+  EXTERNAL_SESSION: "EXTERNAL_SESSION", CHOICE_PENDING: "MFA_CHOICE_PENDING",
+};
+const UNAVAILABLE_ERRORS = {
+  NOT_OFFERED: "MFA_METHOD_NOT_OFFERED", MAIL_NOT_READY: "MAIL_NOT_READY", EMAIL_NOT_VERIFIED: "EMAIL_NOT_VERIFIED",
+  COOLING: "MFA_CHANGE_COOLING", CHANGE_LIMIT: "SELF_CHANGE_LIMIT",
+} as const;
+
+function selfChangeError(reason: string, retryAfterSeconds?: number): DomainError {
+  switch (reason) {
+    case "SELF_CHANGE_DISABLED":
+      return new DomainError("FORBIDDEN", reason, "Changing your verification method yourself is turned off. Contact support to change it.");
+    case "NOT_A_CUSTOMER": return new DomainError("FORBIDDEN", reason, "Only customer accounts can change their own verification method.");
+    case "MFA_CHOICE_PENDING": return conflict(reason, "Choose your verification method first.");
+    case "MFA_METHOD_ALREADY_SET": return conflict(reason, "This is already your verification method.");
+    case "MFA_CHANGE_COOLING":
+      return new DomainError("RATE_LIMITED", reason, "For your protection, e-mail codes cannot be added for 24 hours after a password or security reset.", { retryAfterSeconds: retryAfterSeconds ?? 60 });
+    case "SELF_CHANGE_LIMIT":
+      return new DomainError("RATE_LIMITED", reason, "Your verification method was changed too many times today. Try again later.", { retryAfterSeconds: retryAfterSeconds ?? 60 });
+    case "STEP_UP_REQUIRED": return new DomainError("STEP_UP_REQUIRED", reason, "Confirm your password and second factor to continue.");
+    case "STRONG_VERIFICATION_REQUIRED":
+      return new DomainError("FORBIDDEN", reason, "Confirm with your authenticator app or passkey to make this change.");
+    case "ACCOUNT_STEP_PENDING": return new DomainError("REMEDIATION_REQUIRED", reason, "Finish securing your account to continue.");
+    case "TOTP_ENROLLMENT_REQUIRED": return conflict(reason, "Set up your authenticator app to finish this change.");
+    case "MFA_METHOD_NOT_OFFERED": case "EMAIL_NOT_VERIFIED": case "MAIL_NOT_READY": case "EXTERNAL_SESSION":
+    case "EXTERNAL_ACCOUNT_UNSUPPORTED": case "MFA_CHANGE_NOT_STARTED":
+      return choiceError(reason as Parameters<typeof choiceError>[0]);
+    default: return conflict("MFA_CHANGE_NOT_STARTED", "Start the change again.");
+  }
+}
+
 export function createFactorService(deps: ModuleDeps) {
   async function record(eventName: string, tx: Tx | undefined, actor?: AuditActor, options?: EventOptions, passkeyId?: string) {
     await deps.audit.record({
       category: "security", eventName, action: options?.action ?? "authenticate", outcome: options?.outcome ?? "completed",
       severity: options?.severity, reasonCode: options?.reasonCode,
       ...(options?.attributes && { attributes: options.attributes }),
+      ...(options?.safeCounts && { safeCounts: options.safeCounts }),
       ...(actor && { actor: { userId: actor.userId, role: actor.role } }),
       ...(passkeyId ? { resource: { type: "passkey", publicId: passkeyId } }
         : actor ? { resource: { type: "user", publicId: actor.userPublicId } } : {}),
@@ -115,21 +166,28 @@ export function createFactorService(deps: ModuleDeps) {
     return facts;
   }
 
-  /** R12: authenticator, passkey and recovery-code mutations need a method that includes the authenticator family. */
-  async function requireAuthenticatorFamily(db: DbOrTx, userId: number, sessionId?: string): Promise<void> {
-    if (!allowsAuthenticator((await methodFacts(db, userId, sessionId)).effective)) throw authenticatorNotAllowed();
+  /**
+   * R12: authenticator, passkey and recovery-code mutations need a method that includes the authenticator family.
+   * Increment 23 (D5.3): `selfChangeEnrolment` (begin/confirmTotpEnrollment only) also accepts a FULL session whose
+   * `self_change` target includes the authenticator family — the confirm is the commit.
+   */
+  async function requireAuthenticatorFamily(db: DbOrTx, actor: SessionPrincipal, selfChangeEnrolment = false): Promise<void> {
+    const facts = await methodFacts(db, actor.userId, actor.sessionId);
+    if (allowsAuthenticator(facts.effective)) return;
+    if (selfChangeEnrolment && isFull(actor) && facts.sessionPending?.kind === "self_change" && allowsAuthenticator(facts.sessionPending.method)) return;
+    throw authenticatorNotAllowed();
   }
 
   /** Checked before the transaction, under the user lock at the start, and again before commit. */
   async function familyTx<T>(
     actor: SessionPrincipal, work: (tx: Tx, account: AssuranceAccount, now: Date, current: CurrentSession) => Promise<T>,
-    guardLocalAdmin = false,
+    guardLocalAdmin = false, selfChangeEnrolment = false,
   ): Promise<T> {
-    await requireAuthenticatorFamily(deps.db, actor.userId, actor.sessionId);
+    await requireAuthenticatorFamily(deps.db, actor, selfChangeEnrolment);
     return actorTx(actor, async (tx, account, now, current) => {
-      await requireAuthenticatorFamily(tx, actor.userId, actor.sessionId);
+      await requireAuthenticatorFamily(tx, actor, selfChangeEnrolment);
       const result = await work(tx, account, now, current);
-      await requireAuthenticatorFamily(tx, actor.userId, actor.sessionId);
+      await requireAuthenticatorFamily(tx, actor, selfChangeEnrolment);
       return result;
     }, guardLocalAdmin);
   }
@@ -190,6 +248,135 @@ export function createFactorService(deps: ModuleDeps) {
   const onChoiceRefusal = (actor: SessionPrincipal) => (error: unknown): Promise<never> =>
     error instanceof ChoiceRefusal ? choiceDenied(actor, error.refusal) : Promise.reject(error);
 
+  /** Increment 23 (D5.1): why this session may not change its method at all (null = it may). */
+  async function selfChangeDisallowed(db: DbOrTx, tx: Tx | undefined, actor: SessionPrincipal, facts: MfaMethodFacts): Promise<SelfChangeDisallowedReason | null> {
+    if (!await readSetting(deps.settings, MFA_CUSTOMER_SELF_CHANGE, tx)) return "SETTING_OFF";
+    if (facts.role !== "customer") return "NOT_A_CUSTOMER";
+    if (facts.authSource !== "local" || await identityMfa(deps).hasVerifiedEntraLinkInTx(db, actor.userId)) return "EXTERNAL_ACCOUNT";
+    if (actor.authMethod !== "local") return "EXTERNAL_SESSION";
+    if (facts.choicePending) return "CHOICE_PENDING";
+    return null;
+  }
+
+  async function changeFacts(db: DbOrTx, tx: Tx | undefined, actor: SessionPrincipal, facts: MfaMethodFacts, mailReady: boolean, now: Date): Promise<MethodChangeFacts> {
+    const [row] = await db.select({ times: assuranceAccounts.mfaSelfChangeTimes }).from(assuranceAccounts)
+      .where(eq(assuranceAccounts.userId, actor.userId)).limit(1);
+    return {
+      current: facts.stored,
+      allowed: await readSetting(deps.settings, MFA_CUSTOMER_METHODS, tx),
+      strongEnrolled: (await getState(db, actor.userId)).strongFactorEnrolled,
+      emailVerified: facts.emailVerified,
+      mailReady,
+      coolingUntil: facts.changeCoolingUntil ?? null,
+      changeTimes: selfChangeWindow(row?.times, +now),
+      now,
+    };
+  }
+
+  /**
+   * Increment 23 (D5.1, D5.2, D5.7): the self-service re-check under the caller's locks (user -> session ->
+   * assurance account). With `requirePending`, the session's `self_change` target must still be `target`. Runs
+   * BEFORE any code is evaluated (L6). A refusal is a SelfChangeRefusal: the transaction rolls back (L3).
+   */
+  async function selfGate(
+    tx: Tx, actor: SessionPrincipal, current: CurrentSession, target: string,
+    opts: { mailReady: boolean; requirePending: boolean; now: Date },
+  ) {
+    const refuse = (reason: string, retryAfterSeconds?: number): never => { throw new SelfChangeRefusal(selfChangeError(reason, retryAfterSeconds)); };
+    const facts = await methodFacts(tx, actor.userId, actor.sessionId);
+    const disallowed = await selfChangeDisallowed(tx, tx, actor, facts);
+    if (disallowed) refuse(DISALLOWED_ERRORS[disallowed]);
+    if (!isFull(actor) || current.pendingSteps.length > 0) refuse("ACCOUNT_STEP_PENDING");
+    if (!(MFA_METHODS as readonly string[]).includes(target)) refuse("MFA_METHOD_NOT_OFFERED");
+    const method = target as MfaMethod;
+    if (opts.requirePending && (facts.sessionPending?.kind !== "self_change" || facts.sessionPending.method !== method)) refuse("MFA_CHANGE_NOT_STARTED");
+    if (method === facts.stored) refuse("MFA_METHOD_ALREADY_SET");
+    const plan = planMethodChange(await changeFacts(tx, tx, actor, facts, opts.mailReady, opts.now), method, { actor: "self" });
+    if (plan.refused) {
+      const retry = plan.availableAt ? Math.max(1, Math.ceil((+plan.availableAt - +opts.now) / 1000)) : undefined;
+      refuse(UNAVAILABLE_ERRORS[plan.refused], retry);
+    }
+    if (plan.refused) throw new Error("unreachable");
+    // D5.2: a fresh step-up made with a family the move accepts, read from the session row under lock.
+    const age = current.stepUpAt ? +opts.now - +current.stepUpAt : Number.NaN;
+    if (!(age >= 0 && age <= STEP_UP_MAX_AGE_MS)) refuse("STEP_UP_REQUIRED");
+    if (!stepUpSatisfies(plan.stepUp, current.stepUpFactor)) refuse("STRONG_VERIFICATION_REQUIRED");
+    return { facts, method, plan };
+  }
+
+  /**
+   * Increment 23 (D5.4, D5.6, D5.8): the self-service commit, in the transaction that made the proof of the new
+   * factor. Shared write (other sessions revoked, factors removed for `email`, method + LA2 stamp, e-mail codes
+   * invalidated), then: every session's pending value and pending TOTP setup retired, the 24 h window stamped,
+   * this session kept and rotated with `proof`, the mandatory mail, the in-app item and the audit event.
+   */
+  async function selfChangeCommitInTx(tx: Tx, actor: SessionPrincipal, now: Date, previous: MfaMethod, method: MfaMethod, proof: MfaProof) {
+    const applied = await applyMethodChangeInTx(deps, tx, actor.userId, method, {
+      source: "self_service", keepSessionId: actor.sessionId, revokeReason: "SELF_MFA_METHOD_CHANGE",
+    });
+    await identityMfa(deps).clearSessionPendingInTx(tx, actor.userId, {});
+    const [row] = await tx.select({ times: assuranceAccounts.mfaSelfChangeTimes }).from(assuranceAccounts)
+      .where(eq(assuranceAccounts.userId, actor.userId)).limit(1);
+    const times = [...selfChangeWindow(row?.times, +now).slice(-(SELF_CHANGES_PER_DAY - 1)), +now];
+    await tx.update(assuranceAccounts).set({ ...clearedPending, mfaSelfChangeTimes: times, updatedAt: now })
+      .where(eq(assuranceAccounts.userId, actor.userId));
+    const issued = await deps.services.identity.sessions.keepAfterMethodChange(actor.sessionId, { tx, proof });
+    await identityMfa(deps).queueMethodNoticeInTx(tx, actor.userId, { method, factorsRemoved: applied.factorsRemoved });
+    await deps.services.engagement.notify({
+      userId: actor.userId, kind: "security.mfa_method_changed", title: "Your sign-in verification method was changed",
+      body: `You changed how you verify your sign-in to ${method === "email" ? "e-mail codes" : method === "both" ? "an authenticator app or e-mail codes" : "an authenticator app"}.${applied.factorsRemoved ? " Your authenticator app, passkeys and recovery codes were removed." : ""} Your other sessions were signed out. If this was not you, reset your password and contact support.`,
+      link: "/account/security", skipEmail: true,
+    }, tx);
+    await record("auth.mfa_method.self_changed", tx, actor, {
+      action: "update",
+      attributes: { previous_method: previous, method, factors_removed: applied.factorsRemoved, source: "self_service" },
+      safeCounts: { revoked_count: applied.sessionsRevoked },
+    });
+    return { method, sessionsRevoked: applied.sessionsRevoked, factorsRemoved: applied.factorsRemoved, issued };
+  }
+
+  /** L3: after a refused self-change (its transaction rolled back), clear this session's target, setup and codes; audit. */
+  async function selfChangeDenied(actor: SessionPrincipal, refusal: DomainError): Promise<never> {
+    try {
+      await deps.db.transaction(async (tx) => {
+        await assertCurrent(deps, actor, tx);
+        const now = deps.clock.now();
+        const facts = await methodFacts(tx, actor.userId, actor.sessionId);
+        if (facts.sessionPending?.kind === "self_change") {
+          await identityMfa(deps).setSessionPendingInTx(tx, { userId: actor.userId, sessionId: actor.sessionId, pending: null });
+        }
+        const account = await lockAccount(tx, actor.userId, now);
+        if (account.pendingTotpSessionId === actor.sessionId) {
+          await tx.update(assuranceAccounts).set({ ...clearedPending, updatedAt: now }).where(eq(assuranceAccounts.id, account.id));
+        }
+        await invalidateEmailCodes(deps, tx, { userId: actor.userId, sessionIds: [actor.sessionId] });
+        await record("auth.mfa_method.self_change_denied", tx, actor, { action: "update", outcome: "denied", reasonCode: refusal.reasonCode, severity: "WARN" });
+      });
+    } catch (error) {
+      deps.logger.warn("assurance.mfa_self_change.deny_cleanup_failed", { reasonCode: error instanceof DomainError ? error.reasonCode : "ERROR" });
+    }
+    throw refusal;
+  }
+
+  const onSelfChangeRefusal = (actor: SessionPrincipal) => (error: unknown): Promise<never> =>
+    error instanceof SelfChangeRefusal ? selfChangeDenied(actor, error.refusal) : Promise.reject(error);
+
+  /** Increment 23 (D4): the Security page block. Reads on the pool (never inside a transaction): settings and mail. */
+  async function selfChangeView(actor: SessionPrincipal): Promise<SelfChangeView> {
+    const facts = await methodFacts(deps.db, actor.userId, actor.sessionId);
+    const disallowed = await selfChangeDisallowed(deps.db, undefined, actor, facts);
+    if (disallowed) return { ...SELF_CHANGE_OFF, reason: disallowed };
+    const now = deps.clock.now();
+    const base = await changeFacts(deps.db, undefined, actor, facts, false, now);
+    const mailReady = base.allowed.some(allowsEmail) ? await emailMailReady() : false;
+    const subject = await deps.services.identity.getUser(actor.userId);
+    return {
+      allowed: true, reason: null,
+      maskedEmail: subject?.emailVerified && facts.emailVerified ? maskEmail(subject.email) : null,
+      options: selfChangeOptions({ ...base, mailReady }),
+    };
+  }
+
   async function emailAudit(eventName: string, tx: Tx | undefined, actor: AuditActor, purpose: string, options: EventOptions = {}) {
     await record(eventName, tx, actor, { ...options, attributes: { purpose, factor: "email_code" } });
   }
@@ -239,7 +426,13 @@ export function createFactorService(deps: ModuleDeps) {
     if (!facts) return false;
     if (input.method === "email_code") {
       const purpose = binding.purpose;
-      if (!allowsEmail(facts.effective) || !binding.localSession || !binding.sessionId || !purpose || !EMAIL_PURPOSES.has(purpose)) {
+      // Increment 23 (M3): a `method_change` code proves the TARGET (the current method may be authenticator); it is
+      // accepted only with the commit's binding, and that binding accepts nothing else.
+      const methodChange = purpose === "method_change";
+      const allowed = methodChange
+        ? binding.methodChangeTarget !== undefined && allowsEmail(binding.methodChangeTarget)
+        : binding.methodChangeTarget === undefined && allowsEmail(facts.effective) && !!purpose && EMAIL_PURPOSES.has(purpose);
+      if (!allowed || !binding.localSession || !binding.sessionId || !purpose) {
         if (actor) await emailAudit("auth.email_code.denied", tx, actor, purpose ?? "none", {
           outcome: "denied", reasonCode: "EMAIL_CODE_NOT_ALLOWED", severity: "WARN",
         });
@@ -279,6 +472,7 @@ export function createFactorService(deps: ModuleDeps) {
       }
       return false;
     }
+    if (binding.methodChangeTarget !== undefined || binding.purpose === "method_change") return false;
     if (!allowsAuthenticator(facts.effective)) return false;
     if (input.method === "totp") {
       if (!account.totpSecretEnc || account.totpFailures >= TOTP_FAILURE_LIMIT ||
@@ -441,10 +635,100 @@ export function createFactorService(deps: ModuleDeps) {
       });
       return ok;
     },
+    /**
+     * Increment 23 (D5.3): start a self-service change. Validates D5.1/D5.2/D5.7 under lock and records this
+     * session's `self_change` target. `both` (with an app or passkey) → `authenticator` needs no new proof (the
+     * strong step-up is the proof) and commits here, in the same transaction.
+     */
+    async beginMfaMethodChange(actor: SessionPrincipal, input: { method: string }) {
+      requireFresh(actor, deps.clock.now());
+      await throttle(deps, actor.userId);
+      const target = input.method;
+      // Readiness reads settings on its own connection; never inside the transaction.
+      const mailReady = (MFA_METHODS as readonly string[]).includes(target) && allowsEmail(target as MfaMethod) ? await emailMailReady() : true;
+      const result = await actorTx(actor, async (tx, account, now, current) => {
+        const { facts, method, plan } = await selfGate(tx, actor, current, target, { mailReady, requirePending: false, now });
+        if (plan.refused) throw new Error("unreachable");
+        // A new target replaces an earlier one: retire this session's setup and codes for it.
+        if (account.pendingTotpSessionId === actor.sessionId) {
+          await tx.update(assuranceAccounts).set({ ...clearedPending, updatedAt: now }).where(eq(assuranceAccounts.id, account.id));
+        }
+        await invalidateEmailCodes(deps, tx, { userId: actor.userId, sessionIds: [actor.sessionId] });
+        await record("auth.mfa_method.self_change_started", tx, actor, { action: "update", attributes: { previous_method: facts.stored, method } });
+        if (plan.needsProof === null) {
+          const committed = await selfChangeCommitInTx(tx, actor, now, facts.stored, method, current.mfaProof === "email" ? "email" : "strong");
+          return { committed: true as const, needsProof: null, ...committed };
+        }
+        const written = await identityMfa(deps).setSessionPendingInTx(tx, { userId: actor.userId, sessionId: actor.sessionId, pending: { kind: "self_change", method } });
+        if (!written) throw new SelfChangeRefusal(selfChangeError("EXTERNAL_SESSION"));
+        return { committed: false as const, needsProof: plan.needsProof, method, sessionsRevoked: 0, issued: undefined };
+      }).catch(onSelfChangeRefusal(actor));
+      deps.logger.info("assurance.mfa_self_change.started", { method: result.method, committed: result.committed });
+      return {
+        data: { ok: true as const, method: result.method, committed: result.committed, needsProof: result.needsProof, sessionsRevoked: result.sessionsRevoked },
+        issued: result.issued,
+      };
+    },
+    /** D5.3: abandon this session's target; retires its pending TOTP setup and codes. */
+    async cancelMfaMethodChange(actor: SessionPrincipal) {
+      requireFull(actor);
+      await throttle(deps, actor.userId);
+      await actorTx(actor, async (tx, account, now) => {
+        const facts = await methodFacts(tx, actor.userId, actor.sessionId);
+        if (facts.sessionPending?.kind !== "self_change") throw choiceError("MFA_CHANGE_NOT_STARTED");
+        await identityMfa(deps).setSessionPendingInTx(tx, { userId: actor.userId, sessionId: actor.sessionId, pending: null });
+        if (account.pendingTotpSessionId === actor.sessionId) {
+          await tx.update(assuranceAccounts).set({ ...clearedPending, updatedAt: now }).where(eq(assuranceAccounts.id, account.id));
+        }
+        await invalidateEmailCodes(deps, tx, { userId: actor.userId, sessionIds: [actor.sessionId] });
+        await record("auth.mfa_method.self_change_cancelled", tx, actor, { action: "update", attributes: { method: facts.sessionPending.method } });
+      });
+      return ok;
+    },
+    /**
+     * D5.3: commit a target whose proof is an e-mail code (`method_change`, this session). L6: the re-checks run
+     * under lock BEFORE the code is evaluated; a refusal rolls everything back (L3) and clears the target. A wrong
+     * code commits its attempt counter. Authenticator targets commit through confirmTotpEnrollment instead.
+     */
+    async commitMfaMethodChange(actor: SessionPrincipal, input: { code?: string | undefined }) {
+      requireFull(actor);
+      await throttle(deps, actor.userId);
+      const pre = await methodFacts(deps.db, actor.userId, actor.sessionId);
+      if (pre.sessionPending?.kind !== "self_change") throw choiceError("MFA_CHANGE_NOT_STARTED");
+      const target = pre.sessionPending.method;
+      const mailReady = allowsEmail(target) ? await emailMailReady() : true;
+      let limited: { limited: LimitReason; retryAfterSeconds: number } | null = null;
+      const result = await actorTx(actor, async (tx, account, now, current) => {
+        const { facts, method, plan } = await selfGate(tx, actor, current, target, { mailReady, requirePending: true, now });
+        if (plan.refused) throw new Error("unreachable");
+        if (plan.needsProof === "totp") throw selfChangeError("TOTP_ENROLLMENT_REQUIRED");
+        let proofKind: MfaProof = current.mfaProof === "email" ? "email" : "strong";
+        if (plan.needsProof === "email") {
+          if (!input.code) return null;
+          const outcome = await proof(tx, account, { method: "email_code", code: input.code }, {
+            sessionId: actor.sessionId, purpose: "method_change", localSession: actor.authMethod === "local", methodChangeTarget: method,
+          }, actor);
+          if (outcome !== true) {
+            if (outcome !== false) limited = outcome;
+            return null;
+          }
+          proofKind = "email";
+        }
+        return selfChangeCommitInTx(tx, actor, now, facts.stored, method, proofKind);
+      }, target === "email").catch(onSelfChangeRefusal(actor));
+      const hold = limited as { limited: LimitReason; retryAfterSeconds: number } | null;
+      if (hold) throw rateLimited(hold.limited, hold.retryAfterSeconds, "Too many unsuccessful codes. Wait and try again.");
+      if (!result) throw badProof();
+      deps.logger.info("assurance.mfa_self_change.committed", { method: result.method, sessionsRevoked: result.sessionsRevoked });
+      return { data: { ok: true as const, method: result.method, sessionsRevoked: result.sessionsRevoked }, issued: result.issued };
+    },
+    /** Increment 23 (D4) port for identity.me: the self-change block of this session. */
+    selfChangeState: (actor: SessionPrincipal) => selfChangeView(actor),
     async getSecurityState(actor: SessionPrincipal) {
       const pre = await methodFacts(deps.db, actor.userId, actor.sessionId);
       // Readiness reads settings on its own connection; never inside the transaction.
       const mailReady = allowsEmail(pre.effective) ? await emailMailReady() : false;
+      const selfChange = await selfChangeView(actor);
       return deps.db.transaction(async (tx) => {
         // A session can be revoked between request resolution and this read.
         const current = await assertCurrent(deps, actor, tx);
@@ -462,6 +746,8 @@ export function createFactorService(deps: ModuleDeps) {
           recoveryCodesRemaining: await recoveryCount(tx, actor.userId),
           /** Increment 23 (D4): this session's pending value. */
           pending: facts.sessionPending ?? null,
+          /** Increment 23 (D4): the Security page's self-change block (same as identity.me.mfa.selfChange). */
+          selfChange,
         };
       });
     },
@@ -501,18 +787,34 @@ export function createFactorService(deps: ModuleDeps) {
       if (actor.role === "admin" || actor.authMethod !== "local") return refuse("EMAIL_CODE_NOT_ALLOWED");
       if (purpose === "step_up" && input.password === undefined) return refuse("AUTHENTICATION_PROOF_INVALID");
       const pre = await methodFacts(deps.db, actor.userId, actor.sessionId);
-      if (!allowsEmail(pre.effective)) return refuse("EMAIL_CODE_NOT_ALLOWED");
+      // Increment 23 (M3): a method_change code is for the session's self_change TARGET (e-mail or both).
+      const methodChange = purpose === "method_change";
+      const emailFor = (facts: MfaMethodFacts) => methodChange
+        ? facts.sessionPending?.kind === "self_change" && allowsEmail(facts.sessionPending.method)
+        : allowsEmail(facts.effective);
+      if (!emailFor(pre)) return refuse("EMAIL_CODE_NOT_ALLOWED");
       if (!pre.emailVerified) return refuse("EMAIL_NOT_VERIFIED");
       // R14: a capture-only or disabled route does not count. Never falls back to QR enrolment.
       if (!await emailMailReady()) return refuse("MAIL_NOT_READY");
       let passwordFailed = false;
-      const outcome = await actorTx(actor, async (tx, account, now) => {
+      let gateRefusal: DomainError | null = null;
+      const outcome = await actorTx(actor, async (tx, account, now, current) => {
         const facts = await methodFacts(tx, actor.userId, actor.sessionId);
         const subject = await deps.services.identity.getUser(actor.userId, { tx });
-        if (!subject || !allowsEmail(facts.effective) || facts.role === "admin" || facts.authSource !== "local") {
+        if (!subject || !emailFor(facts) || facts.role === "admin" || facts.authSource !== "local") {
           return { refused: "EMAIL_CODE_NOT_ALLOWED" as SendRefusal, tx };
         }
         if (!facts.emailVerified || !subject.emailVerified) return { refused: "EMAIL_NOT_VERIFIED" as SendRefusal, tx };
+        if (methodChange) {
+          // D5.3 [M3]: the D5.1/D5.2/D5.7 re-checks (S3, S2, fresh step-up family, cooling, limit) under lock.
+          try {
+            await selfGate(tx, actor, current, facts.sessionPending!.method, { mailReady: true, requirePending: true, now });
+          } catch (error) {
+            if (!(error instanceof SelfChangeRefusal)) throw error;
+            gateRefusal = error.refusal;
+            return { refused: "EMAIL_CODE_NOT_ALLOWED" as SendRefusal, tx };
+          }
+        }
         const limit = await sendLimit(tx, account, actor.sessionId, now);
         if (limit) return { refused: limit.reason as SendRefusal, retryAfterSeconds: limit.retryAfterSeconds, tx };
         // R5/R11: for step-up the password is verified before a code is issued (and again at redemption).
@@ -533,6 +835,13 @@ export function createFactorService(deps: ModuleDeps) {
       if (passwordFailed) {
         try { await deps.services.identity.signInSignals?.publish({ kind: "password", outcome: "failure", userId: actor.userId }); }
         catch { /* best effort */ }
+      }
+      const gate = gateRefusal as DomainError | null;
+      if (gate) {
+        await emailAudit("auth.email_code.send_denied", undefined, actor, purpose, {
+          action: "create", outcome: "denied", reasonCode: gate.reasonCode, severity: "WARN",
+        });
+        throw gate;
       }
       if (outcome.refused) return refuse(outcome.refused, "retryAfterSeconds" in outcome ? outcome.retryAfterSeconds : undefined);
       deps.logger.info("assurance.email_code.sent", { purpose });
@@ -599,16 +908,25 @@ export function createFactorService(deps: ModuleDeps) {
           await record("auth.totp.enrollment_started", tx, actor, { action: "create" });
         }
         return { secret, otpauthUri, qrDataUrl };
-      });
+      }, false, true);
     },
     async confirmTotpEnrollment(actor: SessionPrincipal, code: string) {
       authorizeTotpEnrollment(actor, deps.clock.now());
       await throttle(deps, actor.userId);
       const refusal: { stale: "TOTP_SETUP_EXPIRED" | "TOTP_SETUP_REPLACED" | null } = { stale: null };
+      // Increment 23 (D5.3): a full session whose self_change target includes the authenticator family commits it here.
+      const pre = isFull(actor) ? await methodFacts(deps.db, actor.userId, actor.sessionId) : null;
+      // Only targets whose proof IS this enrolment (from `email`, or `both` without app/passkey → `authenticator`);
+      // an ordinary app replacement while another target is pending stays an ordinary replacement.
+      const selfTarget = pre?.sessionPending?.kind === "self_change" && allowsAuthenticator(pre.sessionPending.method)
+        && (pre.stored === "email" || (pre.stored === "both" && pre.sessionPending.method === "authenticator")) ? pre.sessionPending.method : null;
+      const selfMailReady = selfTarget && allowsEmail(selfTarget) ? await emailMailReady() : true;
       const result = await familyTx(actor, async (tx, account, now, current) => {
         authorizeTotpEnrollment(actor, now);
-        // Increment 23 (L6): the first-choice re-check runs before the code is looked at.
+        // Increment 23 (L6): the first-choice / self-change re-check runs before the code is looked at.
         if (!isFull(actor)) await choiceGate(tx, actor, false);
+        const self = selfTarget ? await selfGate(tx, actor, current, selfTarget, { mailReady: selfMailReady, requirePending: true, now }) : null;
+        const commitsChange = self !== null && !self.plan.refused && self.plan.needsProof === "totp";
         if (!isFull(actor) && account.totpSecretEnc) {
           await denied("auth.totp.enrollment_denied", actor, tx);
           return null;
@@ -646,12 +964,17 @@ export function createFactorService(deps: ModuleDeps) {
         // Lead ruling (b): confirming the new app IS proof of the new factor. A full session whose verification
         // or step-up came from an e-mail code becomes strong here, so the recovery codes it receives are shown
         // to strong proof only (R12/R18). Administration stays refused through the sticky e-mail marker (ruling c).
+        if (commitsChange && self) {
+          // D5.3/D5.6: the confirm is the commit — same transaction, the shared rule, this session kept as strong.
+          const committed = await selfChangeCommitInTx(tx, actor, now, self.facts.stored, self.method, "strong");
+          return { data: recovery, issued: committed.issued };
+        }
         const upgrade = isFull(actor) && (current.mfaProof === "email" || current.stepUpProof === "email");
         const issued = !isFull(actor)
           ? await proofSessions(deps).markMfaVerified(actor.sessionId, { tx, proof: "strong" })
           : upgrade ? await proofSessions(deps).markStepUp(actor.sessionId, { tx, proof: "strong" }) : undefined;
         return { data: recovery, issued };
-      }).catch(onChoiceRefusal(actor));
+      }, false, true).catch(onChoiceRefusal(actor)).catch(onSelfChangeRefusal(actor));
       // Thrown after the transaction so the refusal stays in the audit trail.
       if (refusal.stale) {
         throw conflict(refusal.stale, refusal.stale === "TOTP_SETUP_EXPIRED"
