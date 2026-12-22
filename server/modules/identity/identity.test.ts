@@ -2002,8 +2002,16 @@ describe("identity module (MySQL)", () => {
     it("default setting: administrator with fresh step-up only; audited name-free and code-free", async () => {
       const admin = await makeUser({ role: "admin" });
       const fresh = await session(admin.email, { stepUp: true });
-      expect(await identity.mfa.getDefault(fresh.principal)).toMatchObject({ method: "authenticator", defaultMethod: "authenticator" });
-      expect(await identity.mfa.setDefault(fresh.principal, "both")).toMatchObject({ method: "both", defaultMethod: "both", changed: true });
+      // Increment 23 (LA3): the full settings view, exactly (mail is not ready in this harness, so e-mail codes warn).
+      const mailNotReady = { code: "EMAIL_MAIL_NOT_READY", message: "E-mail codes are offered, but outgoing mail is not ready. Customers cannot use e-mail codes until mail delivery works." };
+      expect(await identity.mfa.getDefault(fresh.principal)).toEqual({
+        method: "authenticator", defaultMethod: "authenticator", customerMethods: ["authenticator", "email"], customerSelfChange: false,
+        notices: [mailNotReady], customersWaitingToChoose: 0,
+      });
+      expect(await identity.mfa.setDefault(fresh.principal, "both")).toEqual({
+        method: "both", defaultMethod: "both", customerMethods: ["authenticator", "email"], customerSelfChange: false,
+        notices: [mailNotReady], customersWaitingToChoose: 0, changed: true,
+      });
       expect(h.audit.named("admin.settings.mfa_default_changed")[0]).toMatchObject({
         outcome: "completed",
         attributes: { setting_key: "identity.mfa.default_method.customer", from_method: "authenticator", to_method: "both" },

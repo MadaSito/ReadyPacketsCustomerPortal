@@ -1,5 +1,5 @@
 /**
- * Increment 23 (D9): first-sign-in method choice, cooling stamps and the settings view, against the real identity
+ * Increment 23 (D9): first-sign-in method choice, self-service change, cooling stamps and the settings view, against the real identity
  * and assurance modules (real sessions, transitions and tRPC middleware). Synthetic data only.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -344,5 +344,251 @@ describe("increment 23: first-sign-in method choice (real identity + assurance)"
     await (await a.now()).assurance.admin.setMfaMethod({ customerId: waiting.publicId, method: "both" });
     const changed = await (await a.now()).assurance.admin.getMfaMethod({ customerId: waiting.publicId });
     expect(changed).toMatchObject({ method: "both", choicePending: false, lastChange: { source: "administrator" } });
+  });
+
+  // ───────────────────────── Phase 2: self-service change (D5, D9 #6–#8) ─────────────────────────
+
+  /** S3 on, S2 = all three; a full customer session on `method` with a fresh step-up of `stepUp`. */
+  async function selfHarness(opts: { methods?: ("authenticator" | "email" | "both")[] } = {}) {
+    const t = harness({ methods: opts.methods ?? ["authenticator", "email", "both"] });
+    await t.h.settings.set("identity.mfa.customer_self_change", true);
+    async function account(method: "authenticator" | "email" | "both", stepUp: "totp" | "recovery_code" | "email_code" | null = method === "email" ? "email_code" : "totp") {
+      const c = await t.customer();
+      await db.db.update(users).set({ mfaChoicePendingSince: null, mfaMethod: method === "email" ? "email" : "authenticator", mfaChangeCoolingUntil: null })
+        .where(eq(users.id, c.userId));
+      const b = t.browser();
+      await b.api(null).identity.signIn({ email: c.email, password: c.password });
+      let secret: string | null = null;
+      let recovery: string[] = [];
+      if (method === "email") {
+        await (await b.now()).assurance.sendEmailCode({ purpose: "challenge" });
+        await (await b.now()).assurance.challenge({ method: "email_code", code: t.codes.at(-1)!.code });
+      } else {
+        const setup = await (await b.now()).assurance.beginTotpEnrollment();
+        secret = setup.secret;
+        const batch = await (await b.now()).assurance.confirmTotpEnrollment({ code: totp(secret).generate({ timestamp: +t.h.clock.now() }) });
+        recovery = batch.recoveryCodes ?? [];
+        await (await b.now()).assurance.acknowledgeRecoveryCodes({ recoverySetId: batch.recoverySetId! });
+        if (method === "both") await db.db.update(users).set({ mfaMethod: "both", mfaEmailCapableSince: t.h.clock.now() }).where(eq(users.id, c.userId));
+      }
+      const code = () => totp(secret!).generate({ timestamp: +t.h.clock.now() });
+      async function doStepUp(kind: "totp" | "recovery_code" | "email_code") {
+        t.h.clock.advance(30_000);
+        if (kind === "totp") await (await b.now()).assurance.stepUp({ password: c.password, factor: { method: "totp", code: code() } });
+        else if (kind === "recovery_code") await (await b.now()).assurance.stepUp({ password: c.password, factor: { method: "recovery_code", code: recovery.pop()! } });
+        else {
+          t.h.clock.advance(61_000); // the per-session resend delay after the sign-in code
+          await (await b.now()).assurance.sendEmailCode({ purpose: "step_up", password: c.password });
+          await (await b.now()).assurance.stepUp({ password: c.password, factor: { method: "email_code", code: t.codes.at(-1)!.code } });
+        }
+      }
+      if (stepUp) await doStepUp(stepUp);
+      const principal = (await b.resolve())!;
+      expect(principal.state).toBe("full");
+      return { ...c, b, code, secret, doStepUp };
+    }
+    const assurance = async (userId: number) =>
+      (await db.db.select().from(assuranceSchema.assuranceAccounts).where(eq(assuranceSchema.assuranceAccounts.userId, userId)).limit(1))[0];
+    const recoveryLeft = async (userId: number) =>
+      (await db.db.select().from(assuranceSchema.assuranceRecoveryCodes).where(eq(assuranceSchema.assuranceRecoveryCodes.userId, userId))).length;
+    return { ...t, account, assurance, recoveryLeft };
+  }
+
+  it("D5.3 authenticator → email: method_change code, factors removed, other sessions end, this one kept (L4, M2, M3)", async () => {
+    const t = await selfHarness();
+    const c = await t.account("authenticator");
+    // A second session of the same account (ends at commit).
+    const other = t.browser();
+    await other.api(null).identity.signIn({ email: c.email, password: c.password });
+    const currentId = (await c.b.resolve())!.sessionId;
+    const before = (await t.sessionRows(c.userId)).find((s) => s.publicId === currentId);
+    const view = await (await c.b.now()).assurance.getState();
+    expect(view.selfChange).toMatchObject({ allowed: true, reason: null });
+    expect(view.selfChange.maskedEmail).toMatch(/^.•+@example\.test$/);
+    expect(view.selfChange.options).toEqual([
+      { method: "authenticator", current: true, available: false, unavailableReason: null, availableAt: null, removesFactors: false, needsProof: null, stepUp: "any" },
+      { method: "email", current: false, available: true, unavailableReason: null, availableAt: null, removesFactors: true, needsProof: "email", stepUp: "strong" },
+      { method: "both", current: false, available: true, unavailableReason: null, availableAt: null, removesFactors: false, needsProof: "email", stepUp: "strong" },
+    ]);
+    expect((await (await c.b.now()).identity.me()).mfa.selfChange).toEqual(view.selfChange);
+
+    // M3: no method_change code without a live self_change target.
+    await expect((await c.b.now()).assurance.sendEmailCode({ purpose: "method_change" })).rejects.toMatchObject({ cause: { reasonCode: "EMAIL_CODE_NOT_ALLOWED" } });
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "email" })).resolves.toEqual({ ok: true, method: "email", committed: false, needsProof: "email", sessionsRevoked: 0 });
+    expect((await (await c.b.now()).assurance.getState()).pending).toEqual({ kind: "self_change", method: "email" });
+    await (await c.b.now()).assurance.sendEmailCode({ purpose: "method_change" });
+    const code = t.codes.at(-1)!.code;
+    const [issue] = await db.db.select().from(assuranceSchema.assuranceEmailCodes).where(eq(assuranceSchema.assuranceEmailCodes.userId, c.userId));
+    expect(issue!.purpose).toBe("method_change");
+    expect(await t.h.services.assurance.canDeliverEmailCode({ issueId: issue!.publicId, userId: c.userId, recipientAddress: c.email })).toBe(true);
+    // M3: the code is accepted by nothing but the commit.
+    await expect((await c.b.now()).assurance.stepUp({ password: c.password, factor: { method: "email_code", code } })).rejects.toBeDefined();
+    expect(await t.h.services.assurance.verifySecondFactor(c.userId, { method: "email_code", code }, { sessionId: (await c.b.resolve())!.sessionId, purpose: "step_up" })).toBe(false);
+    // A wrong code is refused (and counted); the right one commits.
+    await expect((await c.b.now()).assurance.commitMfaMethodChange({ code: code === "000000" ? "111111" : "000000" })).rejects.toMatchObject({ cause: { reasonCode: "AUTHENTICATION_PROOF_INVALID" } });
+    const tokenBefore = c.b.token();
+    await expect((await c.b.now()).assurance.commitMfaMethodChange({ code })).resolves.toEqual({ ok: true, method: "email", sessionsRevoked: 1 });
+    expect(c.b.token()).not.toBe(tokenBefore);
+
+    const row = await t.userRow(c.userId);
+    expect(row.mfaMethod).toBe("email");
+    expect(row.mfaEmailCapableSince).not.toBeNull();
+    // Same assertions as the administrator downgrade: app, passkeys and recovery codes are gone.
+    const account = await t.assurance(c.userId);
+    expect(account?.totpSecretEnc ?? null).toBeNull();
+    expect(account?.recoverySetId ?? null).toBeNull();
+    expect(await t.recoveryLeft(c.userId)).toBe(0);
+    expect(account?.mfaSelfChangeTimes).toEqual([+t.h.clock.now()]);
+    expect(account?.mfaMethodChangeSource).toBe("self_service");
+    // L4: the kept session — same id, sign-in time and absolute expiry; e-mail proof; step-up and pending cleared.
+    const kept = await c.b.resolve();
+    expect(kept?.sessionId).toBe(before!.publicId);
+    expect(kept?.state).toBe("full");
+    const after = (await t.sessionRows(c.userId)).find((s) => s.publicId === before!.publicId)!;
+    expect(+after.authenticatedAt).toBe(+before!.authenticatedAt);
+    expect(+after.absoluteExpiresAt).toBe(+before!.absoluteExpiresAt);
+    expect(after).toMatchObject({ mfaProof: "email", stepUpAt: null, stepUpProof: null, stepUpFactor: null, mfaPendingKind: null, mfaPendingMethod: null, revokedAt: null });
+    expect(await other.resolve()).toBeNull();
+    // M2: mandatory mail (no address or code in it) and the in-app item; D5.5 audit events.
+    const mail = t.h.mailer.sent.filter((m) => m.template === "auth.mfa_method_changed");
+    expect(mail).toHaveLength(1);
+    expect(JSON.stringify(mail[0]!.vars)).not.toContain(c.email);
+    expect(JSON.stringify(mail[0]!.vars)).not.toContain(code);
+    expect(t.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: "security.mfa_method_changed" }), expect.anything());
+    expect(t.h.audit.named("auth.mfa_method.self_change_started")[0]).toMatchObject({ attributes: { previous_method: "authenticator", method: "email" } });
+    expect(t.h.audit.named("auth.mfa_method.self_changed")[0]).toMatchObject({
+      attributes: { previous_method: "authenticator", method: "email", factors_removed: true, source: "self_service" }, safeCounts: { revoked_count: 1 },
+    });
+    // The code is spent; no delivery for a session without a target.
+    expect(await t.h.services.assurance.canDeliverEmailCode({ issueId: issue!.publicId, userId: c.userId, recipientAddress: c.email })).toBe(false);
+  });
+
+  it("D5.2 step-up families: recovery code refused for → email, accepted for → authenticator; e-mail step-up refused when strong exists", async () => {
+    const t = await selfHarness();
+    const r = await t.account("authenticator", "recovery_code");
+    await expect((await r.b.now()).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "STRONG_VERIFICATION_REQUIRED" } });
+    expect(t.h.audit.named("auth.mfa_method.self_change_denied").at(-1)).toMatchObject({ reasonCode: "STRONG_VERIFICATION_REQUIRED" });
+    await expect((await r.b.now()).assurance.beginMfaMethodChange({ method: "both" })).rejects.toMatchObject({ cause: { reasonCode: "STRONG_VERIFICATION_REQUIRED" } });
+
+    // both (with app) → authenticator: a recovery-code step-up is enough and the change commits at begin.
+    const b = await t.account("both", "recovery_code");
+    const other = t.browser();
+    await other.api(null).identity.signIn({ email: b.email, password: b.password });
+    await expect((await b.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).resolves.toEqual({ ok: true, method: "authenticator", committed: true, needsProof: null, sessionsRevoked: 1 });
+    expect((await t.userRow(b.userId)).mfaMethod).toBe("authenticator");
+    expect((await b.b.resolve())?.state).toBe("full");
+    expect(await other.resolve()).toBeNull();
+
+    // both (with app), e-mail step-up → authenticator: refused (a strong factor exists).
+    const e = await t.account("both", null);
+    await e.doStepUp("email_code");
+    await expect((await e.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).rejects.toMatchObject({ cause: { reasonCode: "STRONG_VERIFICATION_REQUIRED" } });
+    // No step-up at all.
+    const n = await t.account("authenticator", null);
+    await expect((await n.b.now()).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "STEP_UP_REQUIRED" } });
+  });
+
+  it("D5.3 email → authenticator: TOTP enrolment allowed only with the target; the confirm commits (strong, session kept)", async () => {
+    const t = await selfHarness();
+    const c = await t.account("email");
+    await expect((await c.b.now()).assurance.beginTotpEnrollment()).rejects.toMatchObject({ cause: { reasonCode: "AUTHENTICATOR_NOT_ALLOWED" } });
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).resolves.toMatchObject({ committed: false, needsProof: "totp" });
+    // Commit without the enrolment is refused; passkeys stay refused until the commit.
+    await expect((await c.b.now()).assurance.commitMfaMethodChange({})).rejects.toMatchObject({ cause: { reasonCode: "TOTP_ENROLLMENT_REQUIRED" } });
+    await expect((await c.b.now()).assurance.beginPasskeyRegistration()).rejects.toBeDefined();
+    const sessionId = (await c.b.resolve())!.sessionId;
+    const setup = await (await c.b.now()).assurance.beginTotpEnrollment();
+    t.h.clock.advance(30_000);
+    const batch = await (await c.b.now()).assurance.confirmTotpEnrollment({ code: totp(setup.secret).generate({ timestamp: +t.h.clock.now() }) });
+    expect(batch.recoveryCodes?.length).toBeGreaterThan(0);
+    expect((await t.userRow(c.userId)).mfaMethod).toBe("authenticator");
+    const kept = (await t.sessionRows(c.userId)).find((s) => s.publicId === sessionId)!;
+    expect(kept).toMatchObject({ mfaProof: "strong", stepUpAt: null, mfaPendingKind: null, revokedAt: null });
+    expect(t.h.audit.named("auth.mfa_method.self_changed")[0]).toMatchObject({ attributes: { previous_method: "email", method: "authenticator", factors_removed: false } });
+  });
+
+  it("L3/L6: a refusal under lock at commit (S3 turned off) rolls back the proof, clears the target, audits; the code is retired", async () => {
+    const t = await selfHarness();
+    const c = await t.account("authenticator");
+    await (await c.b.now()).assurance.beginMfaMethodChange({ method: "email" });
+    await (await c.b.now()).assurance.sendEmailCode({ purpose: "method_change" });
+    const code = t.codes.at(-1)!.code;
+    await t.h.settings.set("identity.mfa.customer_self_change", false);
+    await expect((await c.b.now()).assurance.commitMfaMethodChange({ code })).rejects.toMatchObject({ cause: { reasonCode: "SELF_CHANGE_DISABLED" } });
+    expect((await t.userRow(c.userId)).mfaMethod).toBe("authenticator");
+    expect((await t.assurance(c.userId))?.totpSecretEnc).not.toBeNull();
+    expect((await t.sessionRows(c.userId)).every((s) => s.mfaPendingKind === null)).toBe(true);
+    expect(t.h.audit.named("auth.mfa_method.self_change_denied").at(-1)).toMatchObject({ reasonCode: "SELF_CHANGE_DISABLED", outcome: "denied" });
+    expect(t.h.audit.named("auth.mfa_method.self_changed")).toHaveLength(0);
+    // Re-enabled and restarted: the old code was retired with the refusal.
+    await t.h.settings.set("identity.mfa.customer_self_change", true);
+    await (await c.b.now()).assurance.beginMfaMethodChange({ method: "email" });
+    await expect((await c.b.now()).assurance.commitMfaMethodChange({ code })).rejects.toMatchObject({ cause: { reasonCode: "AUTHENTICATION_PROOF_INVALID" } });
+  });
+
+  it("D5.7 cooling and the 3-per-24h limit: visible with server availableAt, enforced at begin, issuance and commit", async () => {
+    const t = await selfHarness();
+    const c = await t.account("authenticator");
+    const until = await db.db.transaction((tx) => t.h.services.identity.mfa.stampChangeCoolingInTx(tx as Tx, c.userId));
+    const options = (await (await c.b.now()).assurance.getState()).selfChange.options;
+    expect(options.find((o) => o.method === "email")).toMatchObject({ available: false, unavailableReason: "COOLING", availableAt: until.toISOString(), removesFactors: true, needsProof: "email" });
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "both" })).rejects.toMatchObject({ cause: { reasonCode: "MFA_CHANGE_COOLING", details: { retryAfterSeconds: DAY / 1000 } } });
+
+    // Cooling stamped after begin and issuance is re-checked under lock at commit.
+    const d = await t.account("authenticator");
+    await (await d.b.now()).assurance.beginMfaMethodChange({ method: "both" });
+    await (await d.b.now()).assurance.sendEmailCode({ purpose: "method_change" });
+    await db.db.transaction((tx) => t.h.services.identity.mfa.stampChangeCoolingInTx(tx as Tx, d.userId));
+    await expect((await d.b.now()).assurance.commitMfaMethodChange({ code: t.codes.at(-1)!.code })).rejects.toMatchObject({ cause: { reasonCode: "MFA_CHANGE_COOLING" } });
+    expect((await t.userRow(d.userId)).mfaMethod).toBe("authenticator");
+
+    // Limit: three commits inside the window block a fourth, at issuance too.
+    const e = await t.account("authenticator");
+    const now = +t.h.clock.now();
+    const times = [now - 3_600_000, now - 7_200_000, now - 60_000];
+    await db.db.update(assuranceSchema.assuranceAccounts).set({ mfaSelfChangeTimes: times }).where(eq(assuranceSchema.assuranceAccounts.userId, e.userId));
+    const limited = (await (await e.b.now()).assurance.getState()).selfChange.options.find((o) => o.method === "email");
+    expect(limited).toMatchObject({ unavailableReason: "CHANGE_LIMIT", availableAt: new Date(now - 7_200_000 + DAY).toISOString() });
+    await expect((await e.b.now()).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "SELF_CHANGE_LIMIT" } });
+  });
+
+  it("D6 refusals: S3 off, S2 excludes the target, forced input, administrators, not started, already set", async () => {
+    const t = await selfHarness({ methods: ["authenticator", "email"] });
+    const c = await t.account("authenticator");
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "both" })).rejects.toMatchObject({ cause: { reasonCode: "MFA_METHOD_NOT_OFFERED" } });
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).rejects.toMatchObject({ cause: { reasonCode: "MFA_METHOD_ALREADY_SET" } });
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "sms" } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect((await c.b.now()).assurance.commitMfaMethodChange({})).rejects.toMatchObject({ cause: { reasonCode: "MFA_CHANGE_NOT_STARTED" } });
+    await expect((await c.b.now()).assurance.cancelMfaMethodChange()).rejects.toMatchObject({ cause: { reasonCode: "MFA_CHANGE_NOT_STARTED" } });
+    await (await c.b.now()).assurance.beginMfaMethodChange({ method: "email" });
+    await expect((await c.b.now()).assurance.cancelMfaMethodChange()).resolves.toEqual({ ok: true });
+    expect(t.h.audit.named("auth.mfa_method.self_change_cancelled")[0]).toMatchObject({ attributes: { method: "email" } });
+    await t.h.settings.set("identity.mfa.customer_self_change", false);
+    expect((await (await c.b.now()).assurance.getState()).selfChange).toEqual({ allowed: false, reason: "SETTING_OFF", maskedEmail: null, options: [] });
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "SELF_CHANGE_DISABLED" } });
+    await t.h.settings.set("identity.mfa.customer_self_change", true);
+    const a = await t.admin();
+    expect((await (await a.now()).assurance.getState()).selfChange).toMatchObject({ allowed: false, reason: "NOT_A_CUSTOMER", options: [] });
+    await expect((await a.now()).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "NOT_A_CUSTOMER" } });
+  });
+
+  it("D9 #8: an administrator change while a self-change is pending wins; a choosing account set to authenticator ends the choice", async () => {
+    const t = await selfHarness();
+    const a = await t.admin();
+    const c = await t.account("authenticator");
+    await (await c.b.now()).assurance.beginMfaMethodChange({ method: "email" });
+    await (await c.b.now()).assurance.sendEmailCode({ purpose: "method_change" });
+    const code = t.codes.at(-1)!.code;
+    await (await a.now()).assurance.admin.setMfaMethod({ customerId: c.publicId, method: "both" });
+    expect(t.h.audit.named("admin.user.mfa_method_changed").at(-1)).toMatchObject({ attributes: { method: "both", source: "administrator" } });
+    expect(await c.b.resolve()).toBeNull();
+    expect((await t.userRow(c.userId)).mfaMethod).toBe("both");
+    expect(code).toMatch(/^\d{6}$/);
+    // Same stored method on a choosing account: the administrator's choice is recorded (no silent no-op).
+    const w = await t.customer();
+    expect((await t.userRow(w.userId)).mfaChoicePendingSince).not.toBeNull();
+    await (await a.now()).assurance.admin.setMfaMethod({ customerId: w.publicId, method: "authenticator" });
+    expect((await t.userRow(w.userId)).mfaChoicePendingSince).toBeNull();
+    expect((await (await a.now()).assurance.admin.getMfaMethod({ customerId: w.publicId })).lastChange).toMatchObject({ source: "administrator" });
   });
 });
