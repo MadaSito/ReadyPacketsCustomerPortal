@@ -27,8 +27,8 @@ export interface OrderOwnerRef {
 }
 
 export function createOrderRefService(deps: ModuleDeps, repo: UserRepo, customerRefAt: (userId: number, at: Date, opts?: { tx?: DbOrTx }) => Promise<string | null>) {
-  const isErased = (row: { purgedAt: Date | null; purgeStartedAt: Date | null; statusReasonCode: string | null }) =>
-    row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
+  // L-25i: structural only (timestamps); a PURGED reason code alone never shows a live customer's orders as erased.
+  const isErased = (row: { purgedAt: Date | null; purgeStartedAt: Date | null }) => row.purgedAt !== null || row.purgeStartedAt !== null;
 
   return {
     /**
@@ -100,7 +100,7 @@ export function createOrderRefService(deps: ModuleDeps, repo: UserRepo, customer
     async customerRefForOrder(userId: number, anchor: { refHistoryId?: number | null; createdAt?: Date }, opts: { tx?: DbOrTx } = {}): Promise<string | null> {
       const db = opts.tx ?? deps.db;
       const [owner] = await db
-        .select({ customerRef: users.customerRef, purgedAt: users.purgedAt, purgeStartedAt: users.purgeStartedAt, statusReasonCode: users.statusReasonCode })
+        .select({ customerRef: users.customerRef, purgedAt: users.purgedAt, purgeStartedAt: users.purgeStartedAt })
         .from(users)
         .where(eq(users.id, userId))
         .limit(1);

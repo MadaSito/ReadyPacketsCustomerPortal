@@ -26,12 +26,36 @@ export function liveUserPredicate(table: TrashColumns = users): SQL {
 export const FACTORY_RESET_TOMBSTONE_REASON = "FACTORY_RESET";
 
 /**
- * Increment 25 (B1 condition 2): SQL `NOT (<t>.status_reason_code <=> 'FACTORY_RESET')`. Paths that deliberately
- * include tombstones (trash views, "all" exports) AND this in so a factory-reset placeholder never appears. Null-safe:
- * ordinary accounts have status_reason_code NULL and pass.
+ * Increment 25 (L-25i): every status reason code the system itself writes. An administrator's status change may never
+ * store one of these (identity setStatus and the router both refuse them), so a code alone can never make a live
+ * account look erased, imported-in-trash or quarantined. Writers: trash.ts tombstoneColumns (PURGED),
+ * factoryResetTombstoneColumns (FACTORY_RESET), auth.ts activation (ACTIVATED), admin.ts portable import
+ * (IMPORTED_IN_TRASH), backup/continuity.ts (RESTORE_QUARANTINE, RESTORE_MISSING_IN_LIVE).
  */
-export function notFactoryResetTombstone(table: { statusReasonCode: typeof users.statusReasonCode } = users): SQL {
-  return sql`NOT (${table.statusReasonCode} <=> ${FACTORY_RESET_TOMBSTONE_REASON})`;
+export const SYSTEM_STATUS_REASON_CODES = [
+  "ACTIVATED",
+  FACTORY_RESET_TOMBSTONE_REASON,
+  "IMPORTED_IN_TRASH",
+  "PURGED",
+  "RESTORE_MISSING_IN_LIVE",
+  "RESTORE_QUARANTINE",
+] as const;
+
+export function isSystemStatusReasonCode(code: string): boolean {
+  return (SYSTEM_STATUS_REASON_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * Increment 25 (B1 condition 2, L-25i): SQL `NOT (<t>.status_reason_code <=> 'FACTORY_RESET' AND <t>.purge_started_at
+ * IS NOT NULL)`. Paths that deliberately include tombstones (trash views, "all" exports) AND this in so a factory-reset
+ * placeholder never appears. Structural, not label-only: a factory-reset tombstone always carries purge_started_at
+ * (factoryResetTombstoneColumns), so a live row whose reason code was somehow set to FACTORY_RESET is never dropped.
+ * Null-safe: ordinary accounts have status_reason_code NULL and pass.
+ */
+export function notFactoryResetTombstone(
+  table: { statusReasonCode: typeof users.statusReasonCode; purgeStartedAt: typeof users.purgeStartedAt } = users,
+): SQL {
+  return sql`NOT (${table.statusReasonCode} <=> ${FACTORY_RESET_TOMBSTONE_REASON} AND ${table.purgeStartedAt} IS NOT NULL)`;
 }
 
 /** Plain-row form for code that already holds a users row. */

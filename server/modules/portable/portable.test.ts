@@ -21,6 +21,7 @@ import { createFilesModule } from "../files/index.js";
 import * as filesSchema from "../files/schema.js";
 import { createIdentityModule } from "../identity/index.js";
 import * as identitySchema from "../identity/schema.js";
+import { factoryResetTombstoneColumns } from "../identity/trash.js";
 import { createOrdersModule } from "../orders/index.js";
 import { ordersRouter } from "../orders/router.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "../orders/testSupport.js";
@@ -789,11 +790,8 @@ describe("increment 09: trash state, tombstones and erasure of portable copies",
       const reset = await customer("reset.owner@example.test", "Reset Owner");
       const { users } = identitySchema;
       await sourceDb.db.update(users).set({ trashedAt: TRASHED, purgedAt: PURGED, statusReasonCode: "PURGED" }).where(eq(users.id, purged.userId));
-      // The factory reset runner's in-place tombstone: purge_started_at and purged_at set, trash columns cleared.
-      await sourceDb.db.update(users).set({
-        status: "deactivated", statusReasonCode: "FACTORY_RESET", purgeStartedAt: PURGED, purgedAt: PURGED,
-        trashedAt: null, trashBatchId: null, customerRef: null,
-      }).where(eq(users.id, reset.userId));
+      // The factory reset runner's in-place tombstone, from the function the runner itself uses, so the two cannot drift.
+      await sourceDb.db.update(users).set(factoryResetTombstoneColumns(source.deps.crypto, reset.publicId, PURGED)).where(eq(users.id, reset.userId));
 
       const admin = source.admins[0]!;
       const started = await source.services.portable.startExport(admin, { selection: { kind: "all" }, passphrase: PASSPHRASE });
