@@ -1,8 +1,8 @@
-# Increment 26 — Order Workflow Clean-up Contract (Revision 2)
+# Increment 26 — Order Workflow Clean-up Contract (Revision 2.1)
 
 - **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`)
 - **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
-- **Status:** Revision 2 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26e`, `N-26a`–`N-26e`).
+- **Status:** Revision 2.1 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26f`, `N-26a`–`N-26i`).
 - **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`). Migration number is **not assigned yet** (`0021` and `0022` are reserved by increments 24 and 25; number assigned only after increments 24 and 25 merge).
 
 ---
@@ -149,9 +149,11 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 
 ### Runtime application, idempotency, caps, atomicity, and consumers
 
-- **When applied:** Inside the same order-locked database transaction (`SELECT ... FOR UPDATE` on `orders`) whenever a phase becomes current (initial order creation into a format-3 workflow, or any status transition that enters a format-3 phase).
-- **Atomicity & duplicate handling (`Point 6`, `L-26b`):**
-  - **No `INSERT IGNORE`.** Insert each template row inside the order-locked transaction; catch **only** MySQL duplicate-key error (`errno === 1062` / `code === "ER_DUP_ENTRY"`) on `order_questions_template_uq` and treat it as "already applied" (`skipped += 1`). Any other error (foreign key failure, truncation, encryption error) aborts and rolls back the entire transition with a clear error.
+- **When applied (`L-26f`):** One shared helper `applyPhaseTemplatesInTx(orderId, tx)` called inside the order-locked transaction from:
+  1. **Every order-creation route** (checkout, staff-created, invoice/manual, portable import commit, and any other caller that inserts into `orders`), applying templates for the order's current phase **only when that phase is in a working state (`open` or `reopened`)** — completed, canceled, and locked orders receive nothing. A server test enumerates every route that inserts into `orders` and fails if any route creates an order without calling `applyPhaseTemplatesInTx`.
+  2. **Every status transition that makes a format-3 phase current.**
+- **Atomicity & duplicate handling (`Point 6`, `L-26b`, `N-26f`):**
+  - **No `INSERT IGNORE`.** Insert each template row inside the order-locked transaction; catch **only** MySQL duplicate-key error (`errno === 1062` / `code === "ER_DUP_ENTRY"`) **whose error message names `order_questions_template_uq`** and treat it as "already applied" (`skipped += 1`). Any other error — including a `1062` collision on `public_id` or any foreign-key/truncation/encryption error — aborts and rolls back the entire transition with a clear error.
   - Concurrent transitions into the same phase serialize on the order row lock and are additionally guarded by `order_questions_template_uq`; retries are idempotent and never create duplicates.
 - **Re-pinning & portable import (`Point 2`):**
   - Verified in production code (`server/modules/orders/orderService.ts:411`, `server/modules/orders/portable.ts:511`): orders are **never** re-pinned to a different `workflowVersionId` after creation. Existing orders stay bound to their pinned workflow version and do not change when new workflow versions are published.
@@ -161,8 +163,9 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
   - Template questions always apply (schema limit `20` per phase) and never fail a transition.
   - The existing `MAX_STAGE_QUESTIONS = 40` cap in `orders.questions.ask` applies to **staff ad-hoc questions only** (`template_key IS NULL`, including withdrawn ad-hoc questions).
   - Resulting maximum per phase is **60** (`20` workflow templates + `40` staff ad-hoc). Staff and customer question lists must render up to 60 items cleanly without layout issues.
-- **Required answers (`Point 5`):**
+- **Required answers (`Point 5`, `N-26h`):**
   - Already enforced server-side by `assertStageQuestionsAnswered(orderId, workflowVersionId, stageKey, tx)` (`server/modules/orders/questions.ts:48-52`), called from both `stages.ts:536` (phase submit) and `orderService.ts:1471,2278` (customer status exit). Because template rows are stored in `order_questions` with `required = q.required`, this existing server rule enforces required template answers automatically.
+  - **Scope (`N-26h`):** As today, `"required"` gates **customer submission and customer status exits** — it does not block staff transitions. The designer hint next to the checkbox states this in plain words (`"Required questions must be answered by the customer before they can submit this phase; staff can still move the order."`).
 - **Notifications (`Point 4`):**
   - Applying template questions sends **zero** per-question emails, push messages, or in-app notifications (even when 20 questions are applied at once). Customers receive only the normal transition notification (at most one notice for the status/phase change, if configured on the transition).
 - **Nullable `asked_by_user_id` consumers & API shape (`Point 3`, `L-26e`):**
@@ -220,8 +223,9 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
   createAudio: z.boolean().optional(),
   ```
 - **Helper at point of use:** Export `stageCreatesDocumentsFolder(folders)` (`folders.createDocuments !== false`) and `stageCreatesAudioFolder(folders)` (`folders.createAudio !== false`).
-- **Storage & export hygiene (`L-26a`):**
+- **Storage & export hygiene (`L-26a`, `N-26g`):**
   - Never write `createDocuments: true` or `createAudio: true` into stored definitions or transfer exports; omit the key when `true` and store/export it **only** when `false`.
+  - **Server enforcement (`N-26g`):** `drafts.save` and transfer import strip `createDocuments: true` and `createAudio: true` before storing, so stored definitions carry the keys only when `false` regardless of what a client sends.
   - Existing workflow definitions parse and re-serialize byte-for-byte identically; `packageDigest`, draft-vs-version equality, and v5 exports of untouched workflows remain unchanged.
   - Bump workflow transfer format to `TRANSFER_FORMAT_VERSION_CLEANUP = 6` **only** when an exported workflow contains non-empty `stage.questions` or `createDocuments === false` / `createAudio === false`.
 
@@ -253,6 +257,10 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 | `N-26c` | **Accepted** | Distinct error codes for `copyDraftId` with `workflowId` or `copyVersionId`; keep `COPY_VERSION_REQUIRED`; parse source draft through draft schema; confirmed `order_workflow_drafts_key_uq` exists. |
 | `N-26d` | **Accepted** | Single shared `canActorUploadStageDocument` predicate used by both `resolveStageForUpload` and `buildWorkspace`; typo `canUploadDocuments` fixed to `canUploadDocument`. |
 | `N-26e` | **Accepted** | Order row lock + `order_questions_template_uq` guarantee concurrency/reopen safety; documented that template prompts are plain-text admin config while `order_questions.prompt_enc` is encrypted. |
+| `N-26f` | **Accepted** | Treat errno `1062` as "already applied" only when the error names `order_questions_template_uq`; any other duplicate key (e.g. `public_id`) fails the transition. |
+| `N-26g` | **Accepted** | Server strips `createDocuments: true` and `createAudio: true` on `drafts.save` and transfer import so stored definitions only ever carry `false`. |
+| `N-26h` | **Accepted** | Documented that required template questions gate customer submit/exit (not staff actions), with plain-language hint in the designer. |
+| `N-26i` | **Accepted** | `workflow.draft.changed` audit event carries `safeCounts.acceptance_gates_removed` (count only) when acceptance gates are removed on draft save. |
 
 ---
 
