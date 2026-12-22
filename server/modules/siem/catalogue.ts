@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "23";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23";
 }
 
 /**
@@ -2165,6 +2165,41 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: ["payload", "schedule_slot"],
     forwardable: true,
     increment: "20",
+  },
+
+  /* ------------------- Increment 22: single & bulk reconciliation of unknown-outcome jobs */
+  {
+    eventName: "job.unknown.acknowledged",
+    category: "job",
+    defaultSeverity: "INFO",
+    resourceType: "job",
+    description: "Administrator recorded manual reconciliation for an unknown-outcome job (single action or batch, JOB_RECONCILIATION_ATTESTED); forwards closed housekeeping job_type/schedule_key and numeric attempt when present, with batch_id and schedule_slot withheld locally.",
+    forwardedAttributes: ["job_type", "schedule_key", "attempt"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["batch_id", "schedule_slot", "payload"],
+    forwardable: true,
+    increment: "22",
+  },
+  {
+    eventName: "job.unknown.batch_reconciled",
+    category: "job",
+    defaultSeverity: "INFO",
+    resourceType: "job_admin",
+    description: "Administrator submitted a bulk reconciliation batch for unknown-outcome jobs (JOB_RECONCILIATION_ATTESTED); carries external_systems_checked attestation flag and per-outcome/effect safe counts, with batch_id withheld locally.",
+    forwardedAttributes: ["external_systems_checked"],
+    forwardedSafeCounts: [
+      "requested",
+      "reconciled",
+      "skipped_already_reconciled",
+      "skipped_not_unknown",
+      "not_found",
+      "failed",
+      "external_effect",
+      "housekeeping",
+    ],
+    withheldLocalKeys: ["batch_id"],
+    forwardable: true,
+    increment: "22",
   },
 
   /* ------------------------------------------------------- Baseline auth, audit & SIEM events */

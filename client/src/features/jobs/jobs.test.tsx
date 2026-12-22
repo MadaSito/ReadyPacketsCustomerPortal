@@ -8,9 +8,10 @@ import { Route } from "wouter";
 import type { AppRouter } from "@server/trpc/root";
 import { JOB_INTERRUPTED_SUPERSEDED, JOB_INTERRUPTED_SUPERSEDED_LABEL, SCHEDULE_ATTENTION_TITLE } from "@shared/jobInterruptions";
 import { RouteFocus } from "@/app/RouteFocus";
+import type { AuthApi } from "@/lib/authApi";
 import { TRPCProvider } from "@/lib/trpc";
 import { pageA11y } from "@/test/a11y";
-import { createTestQueryClient, expectNoAxeViolations, renderUi } from "@/ui/testing";
+import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import { CustomerMaintenanceBanner } from "./CustomerMaintenanceBanner";
 import JobDetailPage from "./pages/JobDetailPage";
 import JobsPage from "./pages/JobsPage";
@@ -24,7 +25,29 @@ const date = new Date("2026-11-20T12:00:00.000Z");
 const customerOff = { enabled: false, message: "", startsAt: null, endsAt: null, active: false, phase: "off", version: 0 };
 const workerOpen = { active: false, running: 0, unresolved: 0, state: "open" };
 
-function renderConsole(page: ReactElement, records: Record<string, (input: unknown) => unknown>, path?: string) {
+const emptyAwaiting = { total: 0, byType: [], jobs: [], truncated: false, batchMax: 100 };
+
+class FakeTrpcError extends Error {
+  constructor(
+    public readonly httpStatus: number,
+    public readonly safe: {
+      domainCode: string;
+      reasonCode: string;
+      safeMessage: string;
+      details?: Record<string, unknown>;
+      requestId: string;
+    },
+  ) {
+    super(safe.safeMessage);
+  }
+}
+
+function renderConsole(
+  page: ReactElement,
+  records: Record<string, (input: unknown) => unknown>,
+  path?: string,
+  api?: AuthApi,
+) {
   const queryClient = createTestQueryClient();
   const client = createTRPCClient<AppRouter>({
     links: [httpBatchLink({
@@ -35,18 +58,33 @@ function renderConsole(page: ReactElement, records: Record<string, (input: unkno
         const data = JSON.parse((typeof init?.body === "string" ? init.body : url.searchParams.get("input")) || "{}") as
           Record<string, Parameters<typeof superjson.deserialize>[0]>;
         const paths = url.pathname.slice("/rpc/".length).split(",");
-        const result = paths.map((path, index) => {
-          const respond = records[path];
-          if (!respond) throw new Error(`Unexpected test request: ${path}`);
+        let status = 200;
+        const result = paths.map((p, index) => {
+          const respond = records[p];
+          if (!respond) throw new Error(`Unexpected test request: ${p}`);
           const input = data[index] === undefined ? undefined : superjson.deserialize(data[index]!);
-          return { result: { data: superjson.serialize(respond(input)) } };
+          try {
+            return { result: { data: superjson.serialize(respond(input)) } };
+          } catch (err) {
+            if (err instanceof FakeTrpcError) {
+              status = err.httpStatus;
+              return {
+                error: superjson.serialize({
+                  message: err.safe.safeMessage,
+                  code: -32000,
+                  data: { code: "BAD_REQUEST", httpStatus: err.httpStatus, path: p, safe: err.safe },
+                }),
+              };
+            }
+            throw err;
+          }
         });
-        return Response.json(result);
+        return Response.json(result, { status });
       },
     })],
   });
   return renderUi(page, {
-    queryClient, path, wrapper: (ui) => <TRPCProvider trpcClient={client} queryClient={queryClient}>{ui}</TRPCProvider>,
+    queryClient, path, api, wrapper: (ui) => <TRPCProvider trpcClient={client} queryClient={queryClient}>{ui}</TRPCProvider>,
   });
 }
 
@@ -54,13 +92,21 @@ describe("Jobs administration pages", () => {
   it("displays unknown outcomes distinctly in the list and links to job details", async () => {
     renderConsole(<JobsPage />, {
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => ({
+        total: 1,
+        byType: [{ type: "test.delivery", count: 1, externalEffect: true }],
+        jobs: [{ publicId: jobId, type: "test.delivery" }],
+        truncated: false,
+        batchMax: 100,
+      }),
       "jobs.admin.list": () => ({
-        items: [{ publicId: jobId, type: "test.delivery", state: "unknown", attempt: 1, maxAttempts: 1, updatedAt: date }],
+        items: [{ publicId: jobId, type: "test.delivery", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date }],
         nextCursor: null,
       }),
     });
     const table = await screen.findByRole("table", { name: "Background jobs" });
     expect(within(table).getByText("Unknown outcome")).toBeInTheDocument();
+    expect(within(table).getByText("Awaiting reconciliation")).toBeInTheDocument();
     expect(within(table).getByRole("link", { name: `Details for job ${jobId}` })).toHaveAttribute("href", `/admin/jobs/${jobId}`);
     await expectNoAxeViolations();
   });
@@ -210,6 +256,7 @@ describe("Jobs administration pages", () => {
     });
     renderConsole(<MaintenancePage />, {
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.maintenance": () => active
         ? { active, running: 0, unresolved: 1, state: "unproved" }
         : { active, running: 0, unresolved: 0, state: "open" },
@@ -238,6 +285,7 @@ describe("Jobs administration pages", () => {
     const end = vi.fn(() => ({ ended: 3 }));
     renderConsole(<MaintenancePage />, {
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.maintenance": () => workerOpen,
       "jobs.admin.customerMaintenance": () => settings,
       "jobs.admin.setCustomerMaintenance": save,
@@ -285,6 +333,7 @@ describe("Jobs administration pages", () => {
     </main>, {
       "jobs.maintenance.customerAccess": () => ({ active: true, message: "Planned maintenance", expectedEnd: date.toISOString() }),
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.maintenance": () => workerOpen,
       "jobs.admin.customerMaintenance": () => ({ ...customerOff, enabled: true, active: true, phase: "active" }),
     }, "/admin/maintenance");
@@ -295,17 +344,18 @@ describe("Jobs administration pages", () => {
   it("shows the superseded reason under Status in the list and in Summary Reason on detail", async () => {
     const view = renderConsole(<JobsPage />, {
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.list": () => ({
         items: [
-          { publicId: jobId, type: "audit.chain.seal", state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED, attempt: 1, maxAttempts: 1, updatedAt: date },
+          { publicId: jobId, type: "audit.chain.seal", state: "failed", reconciledAt: null, reasonCode: JOB_INTERRUPTED_SUPERSEDED, attempt: 1, maxAttempts: 1, updatedAt: date },
         ],
         nextCursor: null,
       }),
     });
     const table = await screen.findByRole("table", { name: "Background jobs" });
     expect(within(table).getByText(JOB_INTERRUPTED_SUPERSEDED_LABEL)).toBeInTheDocument();
-    // No new column added: Job type, Status, Attempts, Updated, Actions (5 headers).
-    expect(within(table).getAllByRole("columnheader")).toHaveLength(5);
+    // Columns: Select, Job type, Status (includes reconciliation state), Attempts, Updated, Actions (6 headers).
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(6);
     await expectNoAxeViolations();
     view.unmount();
 
@@ -325,7 +375,7 @@ describe("Jobs administration pages", () => {
     const user = userEvent.setup();
     const list = vi.fn((input: unknown) => ({
       items: [
-        { publicId: jobId, type: (input as { type?: string } | undefined)?.type ?? "audit.chain.seal", state: "failed", reasonCode: JOB_INTERRUPTED_SUPERSEDED, attempt: 1, maxAttempts: 1, updatedAt: date },
+        { publicId: jobId, type: (input as { type?: string } | undefined)?.type ?? "audit.chain.seal", state: "failed", reconciledAt: null, reasonCode: JOB_INTERRUPTED_SUPERSEDED, attempt: 1, maxAttempts: 1, updatedAt: date },
       ],
       nextCursor: null,
     }));
@@ -350,6 +400,7 @@ describe("Jobs administration pages", () => {
           },
         ],
       }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.list": list,
     });
     await screen.findByRole("heading", { name: SCHEDULE_ATTENTION_TITLE });
@@ -387,6 +438,7 @@ describe("Jobs administration pages", () => {
         ],
       }),
       "jobs.admin.maintenance": () => workerOpen,
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.customerMaintenance": () => customerOff,
     });
     await screen.findByRole("heading", { name: SCHEDULE_ATTENTION_TITLE });
@@ -401,5 +453,381 @@ describe("Jobs administration pages", () => {
     expect(within(attention).getByRole("link", { name: "Open Jobs" })).toHaveAttribute("href", "/admin/jobs");
     expect(within(attention).queryByRole("button")).not.toBeInTheDocument();
     await expectNoAxeViolations();
+  });
+
+  describe("Increment 22: bulk reconciliation of unknown-outcome jobs", () => {
+    const idA = "01JD0000000000000000000011";
+    const idB = "01JD0000000000000000000012";
+    const idC = "01JD0000000000000000000013";
+    const idD = "01JD0000000000000000000014";
+
+    it("C1 & C2: shows per-row reconciliation status, filters via Awaiting reconciliation, and disables non-awaiting checkboxes", async () => {
+      const user = userEvent.setup();
+      const list = vi.fn(() => ({
+        items: [
+          { publicId: idA, type: "audit.chain.seal", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
+          { publicId: idB, type: "jobs.mail.deliver", state: "unknown", reconciledAt: date, attempt: 1, maxAttempts: 1, updatedAt: date },
+          { publicId: idC, type: "storage.copy_file", state: "completed", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
+        ],
+        nextCursor: null,
+      }));
+      renderConsole(<JobsPage />, {
+        "jobs.admin.scheduleAttention": () => ({ items: [] }),
+        "jobs.admin.awaitingReconciliation": () => ({
+          total: 1,
+          byType: [{ type: "audit.chain.seal", count: 1, externalEffect: false }],
+          jobs: [{ publicId: idA, type: "audit.chain.seal" }],
+          truncated: false,
+          batchMax: 100,
+        }),
+        "jobs.admin.list": list,
+      });
+
+      const table = await screen.findByRole("table", { name: "Background jobs" });
+      expect(within(table).getByText("Awaiting reconciliation")).toBeInTheDocument();
+      expect(within(table).getByText("Recorded")).toBeInTheDocument();
+
+      const checkboxes = within(table).getAllByRole("checkbox");
+      // Header + 3 rows
+      expect(checkboxes).toHaveLength(4);
+      expect(checkboxes[1]).toBeEnabled();
+      expect(checkboxes[2]).toBeDisabled();
+      expect(checkboxes[3]).toBeDisabled();
+      expect(checkboxes[1]).toHaveAccessibleName(/Select audit\.chain\.seal updated/);
+
+      const shortcut = screen.getByRole("button", { name: "Awaiting reconciliation (1)" });
+      await user.click(shortcut);
+      expect(list).toHaveBeenCalledWith(expect.objectContaining({ state: "unknown", unreconciledOnly: true }));
+      await expectNoAxeViolations();
+    });
+
+    it("C2: shows the server cap notice when awaitingReconciliation is truncated", async () => {
+      const user = userEvent.setup();
+      renderConsole(<JobsPage />, {
+        "jobs.admin.scheduleAttention": () => ({ items: [] }),
+        "jobs.admin.awaitingReconciliation": () => ({
+          total: 5,
+          byType: [{ type: "audit.chain.seal", count: 5, externalEffect: false }],
+          jobs: [
+            { publicId: idA, type: "audit.chain.seal" },
+            { publicId: idB, type: "audit.chain.seal" },
+          ],
+          truncated: true,
+          batchMax: 2,
+        }),
+        "jobs.admin.list": () => ({
+          items: [
+            { publicId: idA, type: "audit.chain.seal", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
+          ],
+          nextCursor: null,
+        }),
+      });
+
+      const selectAllBtn = await screen.findByRole("button", { name: "Select first 2 of 5 awaiting reconciliation" });
+      expect(screen.getAllByText(/remaining 3/i)).toHaveLength(1);
+      await user.click(selectAllBtn);
+      expect(screen.getByText(/2 jobs selected for reconciliation/)).toBeInTheDocument();
+      expect(screen.getByText(/Selected the first 2 oldest jobs awaiting reconciliation \(maximum 2 per batch\)\. Run this action again for the remaining 3\./)).toBeInTheDocument();
+      // Only one over-cap notice is shown when rows are selected (not both static and selection notices).
+      expect(screen.getAllByText(/remaining 3/i)).toHaveLength(1);
+    });
+
+    it("C3 & C7: housekeeping-only batch omits external tick, validates RECONCILED word, runs one step-up, and updates only after server answer", async () => {
+      const user = userEvent.setup();
+      let reconciled = false;
+      let stepUpCalls = 0;
+      let mutationAttempt = 0;
+      const reconcileMany = vi.fn((_input: unknown) => {
+        mutationAttempt += 1;
+        if (mutationAttempt === 1) {
+          throw new FakeTrpcError(403, {
+            domainCode: "STEP_UP_REQUIRED",
+            reasonCode: "STEP_UP_REQUIRED",
+            safeMessage: "Please verify your identity to continue.",
+            requestId: "req_stepup",
+          });
+        }
+        reconciled = true;
+        return {
+          batchId: "01JD0000000000000000000099",
+          requestId: "req_batch_99",
+          items: [
+            { publicId: idA, outcome: "reconciled", jobType: "audit.chain.seal", reconciledAt: date },
+            { publicId: idB, outcome: "reconciled", jobType: "audit.chain.seal", reconciledAt: date },
+          ],
+          counts: { requested: 2, reconciled: 2, skipped_already_reconciled: 0, skipped_not_unknown: 0, not_found: 0, failed: 0 },
+        };
+      });
+
+      const api: AuthApi = {
+        ...fakeAuthApi(),
+        me: async () => ({
+          user: { publicId: "u_admin", role: "admin", name: "Admin User", email: "admin@example.test", status: "active" },
+          state: "full",
+          pendingSteps: [],
+          nextStep: null,
+        }),
+        assuranceState: async () => ({
+          mfaEnrolled: true, recoveryCodesAcknowledged: true, passkeyCount: 0, totpEnrolled: true, recoveryCodesRemaining: 8,
+        }),
+        stepUp: async () => {
+          stepUpCalls += 1;
+          return { ok: true };
+        },
+      };
+
+      renderConsole(<JobsPage />, {
+        "jobs.admin.scheduleAttention": () => ({ items: [] }),
+        "jobs.admin.awaitingReconciliation": () => reconciled
+          ? emptyAwaiting
+          : {
+              total: 2,
+              byType: [{ type: "audit.chain.seal", count: 2, externalEffect: false }],
+              jobs: [
+                { publicId: idA, type: "audit.chain.seal" },
+                { publicId: idB, type: "audit.chain.seal" },
+              ],
+              truncated: false,
+              batchMax: 100,
+            },
+        "jobs.admin.list": () => ({
+          items: [
+            { publicId: idA, type: "audit.chain.seal", state: "unknown", reconciledAt: reconciled ? date : null, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idB, type: "audit.chain.seal", state: "unknown", reconciledAt: reconciled ? date : null, attempt: 1, maxAttempts: 1, updatedAt: date },
+          ],
+          nextCursor: null,
+        }),
+        "jobs.admin.reconcileMany": reconcileMany,
+      }, "/admin/jobs", api);
+
+      await user.click(await screen.findByRole("button", { name: "Select all 2 awaiting reconciliation" }));
+      await user.click(screen.getByRole("button", { name: "Record reconciliation for 2 selected" }));
+
+      const dialog = await screen.findByRole("dialog", { name: "Record reconciliation for 2 jobs?" });
+      expect(within(dialog).getByText(/nothing to check in other systems/i)).toBeInTheDocument();
+      expect(within(dialog).queryByRole("checkbox", { name: /I have checked the other systems/i })).not.toBeInTheDocument();
+      const submitBtn = within(dialog).getByRole("button", { name: "Record reconciliation" });
+      expect(submitBtn).toBeDisabled();
+      await expectNoAxeViolations(dialog);
+
+      await user.type(within(dialog).getByRole("textbox", { name: /type reconciled to confirm/i }), "RECONCILE");
+      expect(submitBtn).toBeDisabled();
+      await user.type(within(dialog).getByRole("textbox", { name: /type reconciled to confirm/i }), "D");
+      expect(submitBtn).toBeEnabled();
+
+      // Still no optimistic change before submitting.
+      expect(reconciled).toBe(false);
+      await user.click(submitBtn);
+
+      // Step-up dialog opens once for the whole batch.
+      const stepUpDialog = await screen.findByRole("dialog", { name: "Confirm it's you" });
+      await user.type(within(stepUpDialog).getByLabelText(/^Password/), "synthetic-pass-123");
+      await user.type(within(stepUpDialog).getByLabelText(/^6-digit code/), "123456");
+      await user.click(within(stepUpDialog).getByRole("button", { name: "Verify" }));
+
+      expect(await screen.findByText("Reconciliation recorded")).toBeInTheDocument();
+      expect(screen.getByText("req_batch_99")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy audit reference" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View audit entries for this batch" })).toHaveAttribute(
+        "href",
+        "/admin/audit?correlationId=req_batch_99",
+      );
+      expect(screen.getByText("Batch 01JD0000000000000000000099")).toBeInTheDocument();
+      await expectNoAxeViolations();
+      expect(stepUpCalls).toBe(1);
+      expect(reconcileMany).toHaveBeenLastCalledWith({
+        publicIds: [idA, idB],
+        confirmation: "RECONCILED",
+        externalSystemsChecked: false,
+      });
+      expect(screen.queryByRole("button", { name: /Record reconciliation for/ })).not.toBeInTheDocument();
+    });
+
+    it("C3, C4 & L3: external-effect batch requires the checked tick, refetches before reporting unconfirmed items, and keeps only still-awaiting rows selected", async () => {
+      const user = userEvent.setup();
+      let afterReconcile = false;
+      const reconcileMany = vi.fn(() => {
+        afterReconcile = true;
+        return {
+          batchId: "01JD0000000000000000000098",
+          requestId: "req_batch_98",
+          items: [
+            { publicId: idA, outcome: "reconciled", jobType: "storage.copy_file", reconciledAt: date },
+            { publicId: idB, outcome: "skipped_already_reconciled", jobType: "jobs.mail.deliver", reconciledAt: date },
+            { publicId: idC, outcome: "failed", jobType: "integrations.webhooks.deliver", reconciledAt: null },
+            { publicId: idD, outcome: "failed", jobType: "storage.copy_file", reconciledAt: null },
+          ],
+          counts: { requested: 4, reconciled: 1, skipped_already_reconciled: 1, skipped_not_unknown: 0, not_found: 0, failed: 2 },
+        };
+      });
+
+      renderConsole(<JobsPage />, {
+        "jobs.admin.scheduleAttention": () => ({ items: [] }),
+        "jobs.admin.awaitingReconciliation": () => (afterReconcile
+          ? {
+              // Refetched server state: idD is still awaiting, while idC actually committed before timing out.
+              total: 1,
+              byType: [{ type: "storage.copy_file", count: 1, externalEffect: true }],
+              jobs: [{ publicId: idD, type: "storage.copy_file" }],
+              truncated: false,
+              batchMax: 100,
+            }
+          : {
+              total: 4,
+              byType: [
+                { type: "integrations.webhooks.deliver", count: 1, externalEffect: true },
+                { type: "jobs.mail.deliver", count: 1, externalEffect: true },
+                { type: "storage.copy_file", count: 2, externalEffect: true },
+              ],
+              jobs: [
+                { publicId: idA, type: "storage.copy_file" },
+                { publicId: idB, type: "jobs.mail.deliver" },
+                { publicId: idC, type: "integrations.webhooks.deliver" },
+                { publicId: idD, type: "storage.copy_file" },
+              ],
+              truncated: false,
+              batchMax: 100,
+            }),
+        "jobs.admin.list": () => ({
+          items: [
+            { publicId: idA, type: "storage.copy_file", state: "unknown", reconciledAt: afterReconcile ? date : null, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idB, type: "jobs.mail.deliver", state: "unknown", reconciledAt: date, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idC, type: "integrations.webhooks.deliver", state: "unknown", reconciledAt: afterReconcile ? date : null, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idD, type: "storage.copy_file", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
+          ],
+          nextCursor: null,
+        }),
+        "jobs.admin.reconcileMany": reconcileMany,
+      });
+
+      await user.click(await screen.findByRole("button", { name: "Select all 4 awaiting reconciliation" }));
+      await user.click(screen.getByRole("button", { name: "Record reconciliation for 4 selected" }));
+
+      const dialog = await screen.findByRole("dialog", { name: "Record reconciliation for 4 jobs?" });
+      expect(within(dialog).getByText(/Check the destination folder in SharePoint or OneDrive/i)).toBeInTheDocument();
+      expect(within(dialog).getByText(/use Resend on Mail/i)).toBeInTheDocument();
+      expect(within(dialog).getByText(/use Redeliver on the webhook deliveries page/i)).toBeInTheDocument();
+
+      const submitBtn = within(dialog).getByRole("button", { name: "Record reconciliation" });
+      await user.type(within(dialog).getByRole("textbox", { name: /type reconciled to confirm/i }), "RECONCILED");
+      // Still disabled until the external-systems checkbox is ticked.
+      expect(submitBtn).toBeDisabled();
+
+      await user.click(within(dialog).getByRole("checkbox", { name: /I have checked the other systems for the job types listed/ }));
+      expect(submitBtn).toBeEnabled();
+      await expectNoAxeViolations(dialog);
+
+      await user.click(submitBtn);
+
+      expect(
+        await screen.findByText(
+          "Not confirmed for 2 jobs. The list has been refreshed - any still marked 'Awaiting reconciliation' can be selected and tried again.",
+        ),
+      ).toBeInTheDocument();
+      expect(reconcileMany).toHaveBeenCalledWith({
+        publicIds: [idA, idB, idC, idD],
+        confirmation: "RECONCILED",
+        externalSystemsChecked: true,
+      });
+      // Non-recorded items are listed individually.
+      expect(screen.getByText(idB)).toBeInTheDocument();
+      expect(screen.getByText(idC)).toBeInTheDocument();
+      expect(screen.getByText(idD)).toBeInTheDocument();
+      // Only idD (still awaiting per refetched server state) stays selected; idC (which committed) is cleared.
+      expect(screen.getByRole("button", { name: "Record reconciliation for 1 selected" })).toBeInTheDocument();
+    });
+
+    it("C4: handles AUDIT_UNAVAILABLE summary failure honestly with audit reference and batchId, clears selection, and refetches", async () => {
+      const user = userEvent.setup();
+      let listCalls = 0;
+      const adminApi: AuthApi = {
+        ...fakeAuthApi(),
+        me: async () => ({
+          user: { publicId: "u_admin", role: "admin", name: "Admin User", email: "admin@example.test", status: "active" },
+          state: "full",
+          pendingSteps: [],
+          nextStep: null,
+        }),
+      };
+      renderConsole(<JobsPage />, {
+        "jobs.admin.scheduleAttention": () => ({ items: [] }),
+        "jobs.admin.awaitingReconciliation": () => ({
+          total: 1,
+          byType: [{ type: "audit.chain.seal", count: 1, externalEffect: false }],
+          jobs: [{ publicId: idA, type: "audit.chain.seal" }],
+          truncated: false,
+          batchMax: 100,
+        }),
+        "jobs.admin.list": () => {
+          listCalls += 1;
+          return {
+            items: [{ publicId: idA, type: "audit.chain.seal", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date }],
+            nextCursor: null,
+          };
+        },
+        "jobs.admin.reconcileMany": () => {
+          throw new FakeTrpcError(503, {
+            domainCode: "AUDIT_UNAVAILABLE",
+            reasonCode: "JOB_RECONCILE_SUMMARY_UNRECORDED",
+            safeMessage: "The jobs were processed but the batch summary could not be recorded. Refresh to see their state.",
+            details: { batchId: "01JD0000000000000000000077" },
+            requestId: "req_audit_fail",
+          });
+        },
+      }, "/admin/jobs", adminApi);
+
+      // Count-1 plurals: "Showing 1 job" and "0 of 1 job awaiting reconciliation selected".
+      expect(await screen.findByText("Showing 1 job")).toBeInTheDocument();
+      expect(screen.getByText("0 of 1 job awaiting reconciliation selected")).toBeInTheDocument();
+
+      await user.click(await screen.findByRole("button", { name: "Select all 1 awaiting reconciliation" }));
+      await user.click(screen.getByRole("button", { name: "Record reconciliation for 1 selected" }));
+      const dialog = await screen.findByRole("dialog", { name: "Record reconciliation for 1 job?" });
+      await user.type(within(dialog).getByRole("textbox", { name: /type reconciled to confirm/i }), "RECONCILED");
+      const callsBefore = listCalls;
+      await user.click(within(dialog).getByRole("button", { name: "Record reconciliation" }));
+
+      expect(await screen.findByText(/The jobs were recorded as reconciled, but the summary entry was not written\./)).toBeInTheDocument();
+      expect(screen.getByText("req_audit_fail")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy audit reference" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View audit entries for this batch" })).toHaveAttribute(
+        "href",
+        "/admin/audit?correlationId=req_audit_fail",
+      );
+      expect(screen.getByText("Batch 01JD0000000000000000000077")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Record reconciliation for/ })).not.toBeInTheDocument();
+      expect(listCalls).toBeGreaterThan(callsBefore);
+    });
+
+    it("C5 / L1: MaintenancePage links using awaitingReconciliation total (not status.unresolved) and omits when 0", async () => {
+      const view = renderConsole(<MaintenancePage />, {
+        "jobs.admin.scheduleAttention": () => ({ items: [] }),
+        "jobs.admin.maintenance": () => ({ active: true, running: 0, unresolved: 5, state: "unproved" }),
+        "jobs.admin.awaitingReconciliation": () => ({
+          total: 2,
+          byType: [{ type: "audit.chain.seal", count: 2, externalEffect: false }],
+          jobs: [
+            { publicId: idA, type: "audit.chain.seal" },
+            { publicId: idB, type: "audit.chain.seal" },
+          ],
+          truncated: false,
+          batchMax: 100,
+        }),
+        "jobs.admin.customerMaintenance": () => customerOff,
+      });
+      const link = await screen.findByRole("link", { name: "Review 2 jobs awaiting reconciliation" });
+      expect(link).toHaveAttribute("href", "/admin/jobs?awaitingReconciliation=1");
+      await expectNoAxeViolations();
+      view.unmount();
+
+      renderConsole(<MaintenancePage />, {
+        "jobs.admin.scheduleAttention": () => ({ items: [] }),
+        "jobs.admin.maintenance": () => ({ active: true, running: 0, unresolved: 2, state: "unproved" }),
+        "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
+        "jobs.admin.customerMaintenance": () => customerOff,
+      });
+      await screen.findByRole("button", { name: "End maintenance" });
+      expect(screen.queryByRole("link", { name: /awaiting reconciliation/i })).not.toBeInTheDocument();
+    });
   });
 });

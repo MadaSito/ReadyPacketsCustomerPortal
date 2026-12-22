@@ -2,7 +2,7 @@
 import type { ReactNode } from "react";
 import { Eye, FolderPlus, Search } from "lucide-react";
 import {
-  Badge, Button, Callout, CodeBlock, CopyButton, DataTable, DateTime, EmptyState, KeyValueList, Section, StatusBadge,
+  Badge, Button, Callout, CodeBlock, CodeIdentifier, CopyButton, DataTable, DateTime, EmptyState, KeyValueList, Section, StatusBadge,
 } from "@/ui";
 import { label, outcomeState, PIVOT_LABELS, severityTone, type AuditEnvelope, type EventDetail } from "./model";
 
@@ -48,7 +48,7 @@ export function EventsTable({ rows, loading, error, onRetry, onOpen, empty }: {
         { key: "severity", header: "Severity", cell: (e) => <SeverityBadge severity={e.severity_text} /> },
         { key: "outcome", header: "Outcome", cell: (e) => <OutcomeBadge outcome={e.outcome} /> },
         { key: "actor", header: "Actor", cell: (e) => label(e.actor_role), hideOnMobile: true },
-        { key: "reason", header: "Reason", cell: (e) => (e.reason_code ? <code className="text-xs break-all">{e.reason_code}</code> : <span className="text-muted">None</span>), hideOnMobile: true },
+        { key: "reason", header: "Reason", cell: (e) => (e.reason_code ? <CodeIdentifier value={e.reason_code} className="text-xs" /> : <span className="text-muted">None</span>), hideOnMobile: true },
       ]}
     />
   );

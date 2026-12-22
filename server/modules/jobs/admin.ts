@@ -1,7 +1,8 @@
-import { and, asc, desc, eq, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
-import { ULID_PATTERN } from "../../core/ids.js";
+import { ulid, ULID_PATTERN } from "../../core/ids.js";
+import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, ModuleHealth, SessionPrincipal, Tx } from "../../core/types.js";
 import { roleHasCapability, STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
@@ -13,6 +14,7 @@ import { renderBrandedMail } from "../mailTemplates/brandLayout.js";
 import { wrapInertPreviewFallbackDocument } from "../mailTemplates/previewDocument.js";
 import { inertPlainTextToDeliveryHtml, projectInertMailPreviewHtml, wrapDeliveryHtmlDocument } from "../mailTemplates/sanitizer.js";
 import { createCustomerMaintenance } from "./customerMaintenance.js";
+import { SUPERSEDABLE_SCHEDULED_TYPES } from "./housekeeping.js";
 import { allowsMailCapture, mailAudit, mailEngineFor } from "./mail.js";
 import { loadMailPreviewLogo } from "./mailBranding.js";
 import { brandingSample, type MailBrandingSample } from "./mailBrandingSamples.js";
@@ -24,7 +26,15 @@ import { type JOB_STATES, jobAttempts, jobMaintenance, jobRuns, type MAIL_STATES
 type JobState = (typeof JOB_STATES)[number];
 type MailState = (typeof MAIL_STATES)[number];
 type Page = { limit?: number; cursor?: string };
-export type JobList = Page & { type?: string; state?: JobState };
+export type JobList = Page & { type?: string; state?: JobState; unreconciledOnly?: boolean };
+
+/** Increment 22 (docs/engineering/INCREMENT_22_CONTRACT.md): server cap on one bulk reconciliation. */
+export const JOB_RECONCILE_BATCH_MAX = 100;
+export const JOB_RECONCILE_CONFIRMATION = "RECONCILED";
+/** One classification: a type outside the portal-only housekeeping list has an effect outside the portal. */
+export const jobTypeHasExternalEffect = (type: string): boolean => !SUPERSEDABLE_SCHEDULED_TYPES.has(type);
+export type ReconcileOutcome = "reconciled" | "not_found" | "skipped_already_reconciled" | "skipped_not_unknown";
+export type ReconcileManyInput = { publicIds: readonly string[]; confirmation: string; externalSystemsChecked: boolean };
 export type MailList = Page & { state?: MailState };
 export type OutboxJobDisposition =
   | { state: "running_live" }
@@ -58,6 +68,18 @@ function pageLimit(input: Page): number {
   return limit;
 }
 
+const DRIVER_ERROR_CODE = /^ER_[A-Z0-9_]{1,60}$/;
+/** A MySQL driver code (e.g. ER_LOCK_WAIT_TIMEOUT) on the error or its causes; nothing else from the error is read. */
+function driverErrorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && DRIVER_ERROR_CODE.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 function pageOf<T extends { publicId: string }>(rows: T[], limit: number) {
   const items = rows.slice(0, limit);
   return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.publicId : null };
@@ -70,6 +92,26 @@ export function createJobsAdmin(deps: ModuleDeps) {
     (${jobRuns.state} = 'unknown' and ${jobRuns.reconciledAt} is null)
      or (${jobRuns.state} = 'queued' and ${jobRuns.interruptionPending} = true)
   )`;
+  // The upgrade gate's predicate (deploy/upgrade.sh): unknown outcome with no reconciliation recorded.
+  const awaitingReconciliation = and(eq(jobRuns.state, "unknown"), isNull(jobRuns.reconciledAt))!;
+
+  /**
+   * The one reconciliation rule, shared by the single action and the batch. Locks the row, records
+   * reconciledAt, drops the payload and writes `job.unknown.acknowledged` in the caller's transaction, so
+   * a failed audit write rolls the reconciliation back.
+   */
+  async function reconcileUnknownJob(tx: Tx, publicId: string, batchId?: string) {
+    const [row] = await tx.select().from(jobRuns).where(eq(jobRuns.publicId, publicId)).limit(1).for("update");
+    if (!row) return { outcome: "not_found" as ReconcileOutcome, type: null, reconciledAt: null };
+    if (row.state !== "unknown") return { outcome: "skipped_not_unknown" as ReconcileOutcome, type: row.type, reconciledAt: row.reconciledAt };
+    if (row.reconciledAt) return { outcome: "skipped_already_reconciled" as ReconcileOutcome, type: row.type, reconciledAt: row.reconciledAt };
+    const reconciledAt = clock.now();
+    await tx.update(jobRuns).set({ reconciledAt, payloadEnc: null, updatedAt: reconciledAt }).where(eq(jobRuns.id, row.id));
+    await jobAudit(deps, tx, row, "job.unknown.acknowledged", "completed", "JOB_RECONCILIATION_ATTESTED", false, undefined,
+      batchId ? { batch_id: batchId, job_type: row.type } : undefined);
+    return { outcome: "reconciled" as ReconcileOutcome, type: row.type, reconciledAt };
+  }
+
   const mailer = () => {
     const implementation = mailEngineFor(deps.mailer);
     if (!implementation) throw new DomainError("UNAVAILABLE", "MAIL_ADMIN_UNAVAILABLE", "Mail administration is unavailable.");
@@ -260,6 +302,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
       const rows = await db.select(jobView).from(jobRuns).where(and(
         input.type === undefined ? undefined : eq(jobRuns.type, input.type),
         input.state === undefined ? undefined : eq(jobRuns.state, input.state),
+        input.unreconciledOnly ? awaitingReconciliation : undefined,
         input.cursor === undefined ? undefined : lt(jobRuns.publicId, input.cursor),
       )).orderBy(desc(jobRuns.publicId)).limit(limit + 1);
       return pageOf(rows, limit);
@@ -306,16 +349,92 @@ export function createJobsAdmin(deps: ModuleDeps) {
     async acknowledgeUnknown(principal: SessionPrincipal | null, publicId: string) {
       await authorize(principal, "maintenance.manage");
       return db.transaction(async (tx) => {
-        const [row] = await tx.select().from(jobRuns).where(eq(jobRuns.publicId, publicId)).limit(1).for("update");
-        if (!row) throw notFound();
-        if (row.state !== "unknown" || row.reconciledAt) {
+        const result = await reconcileUnknownJob(tx, publicId);
+        if (result.outcome === "not_found") throw notFound();
+        if (result.outcome !== "reconciled") {
           throw conflict("JOB_RECONCILIATION_UNAVAILABLE", "This job is not awaiting reconciliation.");
         }
-        const reconciledAt = clock.now();
-        await tx.update(jobRuns).set({ reconciledAt, payloadEnc: null, updatedAt: reconciledAt }).where(eq(jobRuns.id, row.id));
-        await jobAudit(deps, tx, row, "job.unknown.acknowledged", "completed", "JOB_RECONCILIATION_ATTESTED");
-        return { publicId: row.publicId, state: "unknown" as const, reconciledAt };
+        return { publicId, state: "unknown" as const, reconciledAt: result.reconciledAt };
       });
+    },
+    async reconcileMany(principal: SessionPrincipal | null, input: ReconcileManyInput) {
+      await authorize(principal, "maintenance.manage");
+      const ids = input.publicIds;
+      if (ids.length === 0) throw validation("JOB_RECONCILE_BATCH_EMPTY", "Select at least one job.");
+      if (ids.length > JOB_RECONCILE_BATCH_MAX) {
+        throw validation("JOB_RECONCILE_BATCH_TOO_LARGE", `Select at most ${JOB_RECONCILE_BATCH_MAX} jobs.`, { max: JOB_RECONCILE_BATCH_MAX });
+      }
+      if (ids.some((id) => !ULID_PATTERN.test(id))) throw validation("JOB_RECONCILE_BATCH_INVALID_ID", "A selected job reference is not valid.");
+      if (new Set(ids).size !== ids.length) throw validation("JOB_RECONCILE_BATCH_DUPLICATE", "A job was selected more than once.");
+      if (input.confirmation !== JOB_RECONCILE_CONFIRMATION) {
+        throw validation("JOB_RECONCILE_CONFIRMATION_INVALID", `Type ${JOB_RECONCILE_CONFIRMATION} to confirm.`);
+      }
+      const known = await db.select({ publicId: jobRuns.publicId, type: jobRuns.type }).from(jobRuns)
+        .where(inArray(jobRuns.publicId, [...ids]));
+      const typeOf = new Map(known.map((row) => [row.publicId, row.type]));
+      if (!input.externalSystemsChecked && known.some((row) => jobTypeHasExternalEffect(row.type))) {
+        throw validation("JOB_RECONCILE_ATTESTATION_REQUIRED", "Confirm that you have checked the other systems these jobs affect.");
+      }
+      const batchId = ulid(clock.now().getTime());
+      const items: { publicId: string; outcome: ReconcileOutcome | "failed"; jobType: string | null; reconciledAt: Date | null }[] = [];
+      for (const publicId of ids) {
+        try {
+          const result = await db.transaction((tx) => reconcileUnknownJob(tx, publicId, batchId));
+          items.push({ publicId, outcome: result.outcome, jobType: result.type, reconciledAt: result.reconciledAt });
+        } catch (error) {
+          // The item's transaction rolled back: no reconciledAt, no per-job event. Other items continue.
+          // Log the error class or code only: never its message text or the payload.
+          const errorClass = error instanceof DomainError ? `${error.code}:${error.reasonCode}`
+            : error instanceof Error ? error.name : typeof error;
+          const dbErrorCode = driverErrorCode(error);
+          deps.logger.warn("job reconciliation item failed", {
+            component: "jobs.admin", job_id: publicId, batch_id: batchId,
+            ...(dbErrorCode ? { db_error_code: dbErrorCode } : {}),
+            error_class: /^[A-Za-z0-9_:]{1,80}$/.test(errorClass) ? errorClass : "unrecognised",
+            request_id: getRequestContext()?.requestId ?? null, trace_id: getRequestContext()?.traceId ?? null,
+          });
+          items.push({ publicId, outcome: "failed", jobType: typeOf.get(publicId) ?? null, reconciledAt: null });
+        }
+      }
+      const tally = (outcome: (typeof items)[number]["outcome"]) => items.filter((item) => item.outcome === outcome).length;
+      const reconciledTypes = items.filter((item) => item.outcome === "reconciled").map((item) => item.jobType ?? "");
+      const counts = {
+        requested: ids.length, reconciled: tally("reconciled"),
+        skipped_already_reconciled: tally("skipped_already_reconciled"), skipped_not_unknown: tally("skipped_not_unknown"),
+        not_found: tally("not_found"), failed: tally("failed"),
+      };
+      try {
+        await deps.audit.record({
+          category: "job", eventName: "job.unknown.batch_reconciled", action: "reconcile_batch",
+          outcome: counts.failed ? "failed" : "completed", reasonCode: "JOB_RECONCILIATION_ATTESTED",
+          resource: { type: "job_admin" },
+          attributes: { batch_id: batchId, external_systems_checked: input.externalSystemsChecked },
+          safeCounts: {
+            ...counts,
+            external_effect: reconciledTypes.filter(jobTypeHasExternalEffect).length,
+            housekeeping: reconciledTypes.filter((type) => !jobTypeHasExternalEffect(type)).length,
+          },
+        });
+      } catch {
+        throw new DomainError("AUDIT_UNAVAILABLE", "JOB_RECONCILE_SUMMARY_UNRECORDED",
+          "The jobs were processed but the batch summary could not be recorded. Refresh to see their state.", { batchId });
+      }
+      // The operator's audit reference: the Audit Centre finds the batch's events by this request_id.
+      return { batchId, requestId: getRequestContext()?.requestId ?? null, items, counts };
+    },
+    async awaitingReconciliation(principal: SessionPrincipal | null, input: { type?: string } = {}) {
+      await authorize(principal, "jobs.read");
+      const where = and(awaitingReconciliation, input.type === undefined ? undefined : eq(jobRuns.type, input.type));
+      const grouped = await db.select({ type: jobRuns.type, count: sql<number>`count(*)`.mapWith(Number) })
+        .from(jobRuns).where(where).groupBy(jobRuns.type).orderBy(asc(jobRuns.type));
+      const jobs = await db.select({ publicId: jobRuns.publicId, type: jobRuns.type }).from(jobRuns).where(where)
+        .orderBy(asc(jobRuns.createdAt), asc(jobRuns.publicId)).limit(JOB_RECONCILE_BATCH_MAX);
+      const total = grouped.reduce((sum, row) => sum + row.count, 0);
+      return {
+        total,
+        byType: grouped.map((row) => ({ type: row.type, count: row.count, externalEffect: jobTypeHasExternalEffect(row.type) })),
+        jobs, truncated: total > jobs.length, batchMax: JOB_RECONCILE_BATCH_MAX,
+      };
     },
     async schedules(principal: SessionPrincipal | null) {
       await authorize(principal, "jobs.read");
