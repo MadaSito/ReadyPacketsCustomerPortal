@@ -2402,6 +2402,23 @@ the delivery and ordering guarantees.
     to the list. Open the latest run and check its reason. The callout has no button and is not cleared by
     acknowledging runs: it disappears when a run of that schedule completes. The audit log and SIEM get
     `job.schedule.not_completing` (ERROR) when it appears and `job.schedule.recovered` (INFO) when it clears.
+  - **Awaiting reconciliation (increment 22).** On **Jobs**, the **Status** cell of an unknown-outcome job shows
+    **Awaiting reconciliation**, or **Recorded** with the time once a reconciliation is recorded. **Awaiting
+    reconciliation (N)** lists only the jobs still awaiting it (the jobs that stop an upgrade). On **Maintenance**,
+    **Review N jobs awaiting reconciliation** opens that list.
+  - **Record reconciliation for several jobs (increment 22).** Needs `maintenance.manage` and step-up. Tick jobs, or
+    press **Select all N awaiting reconciliation** (at most 100 per request, oldest first), then **Record
+    reconciliation for N selected**. The dialog groups the jobs by type as **External effect** or **Housekeeping**.
+    When an external-effect type is selected, check the other system first and tick **I have checked the other
+    systems for the job types listed**. Type `RECONCILED`, press **Record reconciliation** and confirm it's you. Each
+    job follows the same rule as **Record reconciliation** on **Job details**: nothing is re-run, retried or resent,
+    the job cannot be retried afterwards, and a job that is no longer awaiting reconciliation is skipped. The upgrade
+    check is unchanged. The result lists jobs that were skipped or not confirmed.
+  - **Find a batch in the Audit Centre.** The result shows an **Audit reference**. Use **Copy audit reference**, or
+    **View audit entries for this batch** (needs `audit.read`), which opens the [Audit centre](#audit-centre) with the
+    reference in **Find by ID**. It finds the batch summary `job.unknown.batch_reconciled` and one
+    `job.unknown.acknowledged` per reconciled job; each acknowledgement also keeps its job's own correlation ID. In a
+    CEF SIEM destination, search by the trace ID (`cs2`) instead, because CEF carries no request ID.
 - **Schedules** (`/admin/schedules`): recurring jobs. Missed slots are skipped, not replayed.
 - **Mail** (`/admin/mail`): the outgoing queue and attempts without recipients or content. "Accepted" means the SMTP
   server accepted the message, not that it was delivered. Held or refused messages can be resent while still valid.

@@ -28,3 +28,4 @@ values redacted. Newest last.
 | 2026-12-10 | [2026-12-10-session-01.md](2026-12-10-session-01.md) | Increment 18: order flow, customer file removal, decision message, customer-ID folders; increment 19: Open SharePoint folder link, flow order for older-format workflows |
 | 2026-12-11 | [2026-12-11-session-01.md](2026-12-11-session-01.md) | Upgrade stopped at the unknown-jobs check; increment 20: interrupted housekeeping jobs settle by themselves, safer upgrade on small servers |
 | 2026-12-20 | [2026-12-20-session-01.md](2026-12-20-session-01.md) | Increment 21: policy centre with stamped accepted copies, one order button and customer-submitted phases, workflow restore, customer file versions, customer menu; CI client step |
+| 2026-12-21 | [2026-12-21-session-01.md](2026-12-21-session-01.md) | Owner's upgrade reported; mysql2 held at 3.25.0 for an advisory; increment 22: record reconciliation for many unknown-outcome jobs at once |

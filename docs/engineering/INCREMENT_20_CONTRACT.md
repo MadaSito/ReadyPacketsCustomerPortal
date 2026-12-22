@@ -442,6 +442,7 @@ swapon --show; free -m; ls -l /swapfile.readypackets
 ## J. Decisions and open questions
 
 - Q1 (decided): there is no bulk action, so no step-up question remains. `acknowledgeUnknown` keeps the existing 10-minute `maintenance.manage` window.
+  Later: increment 22 added a bulk action with the same rule, permission and step-up; see [INCREMENT_22_CONTRACT](INCREMENT_22_CONTRACT.md).
 - Q2 (decided): moot with section D dropped. Maintenance ON remains the recommended practice before an upgrade (R25).
 - Q3 (decided): out of scope. It is listed as a known limit in the docs (R25).
 - Q4 (decided): mandatory, as R12.
