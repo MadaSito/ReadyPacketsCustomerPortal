@@ -206,6 +206,7 @@ const workflowsAdmin = router({
           // Increment 07 QA: "phases" = the ReadyPackets phases workflow (stored with source "standard").
           from: z.enum([...WORKFLOW_DRAFT_SOURCES, "phases"]),
           copyVersionId: id.optional(),
+          copyDraftId: id.optional(),
           workflowId: id.optional(),
           workflowKey: statusKey.optional(),
           name: nfc(1, 120).optional(),

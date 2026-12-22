@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23" | "26";
 }
 
 /**
@@ -881,6 +881,18 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: ["order_public_id", "question_public_id", "answer_text"],
     forwardable: true,
     increment: "07",
+  },
+  {
+    eventName: "order.questions.phase_applied",
+    category: "business",
+    defaultSeverity: "INFO",
+    resourceType: "order",
+    description: "System applied workflow-defined phase question templates when an order entered a phase (counts and ids only, no prompt text).",
+    forwardedAttributes: ["stage_key", "workflow_version_number"],
+    forwardedSafeCounts: ["applied", "skipped"],
+    withheldLocalKeys: ["order_public_id", "question_text", "prompt"],
+    forwardable: true,
+    increment: "26",
   },
   {
     eventName: "order.admin_task.*",
@@ -2351,10 +2363,10 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     category: "admin",
     defaultSeverity: "INFO",
     resourceType: "workflow",
-    description: "Staff saved or restored a workflow draft (optionally restoring from a prior published version).",
-    forwardedAttributes: ["restored_from_version_number", "existing_workflow"],
-    forwardedSafeCounts: [],
-    withheldLocalKeys: [],
+    description: "Staff created, cloned, saved, or restored a workflow draft (optionally from a prior published version or open draft).",
+    forwardedAttributes: ["restored_from_version_number", "existing_workflow", "source_version_public_id", "source_draft_public_id"],
+    forwardedSafeCounts: ["acceptance_gates_removed"],
+    withheldLocalKeys: ["prompt", "question_text"],
     forwardable: true,
     increment: "21",
   },

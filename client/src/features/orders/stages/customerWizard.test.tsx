@@ -81,7 +81,7 @@ const stage = (patch: Partial<WizardStage>): WizardStage => ({
   key: "intake", customerLabel: "Intake", index: 0, state: "open", completed: false, locked: false, viewable: true, progression: "next",
   acknowledgement: { policy: "none", source: "message", message: null, textSha256: null, policyDocument: null, evidence: null },
   contentMarkdown: null, decisionMessage: null, governance: null, actions, submittedAt: null, review: null,
-  canNext: true, canSubmit: false, waitingOn: null, canReview: false, canReopen: false, ...patch,
+  canNext: true, canSubmit: false, canUploadDocument: false, waitingOn: null, canReview: false, canReopen: false, ...patch,
 });
 const ws = (patch: Partial<WizardWorkspace> = {}): WizardWorkspace => {
   const stages = patch.stages ?? [

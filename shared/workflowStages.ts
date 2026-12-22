@@ -19,6 +19,8 @@ export const STAGE_ALERT_TEXT_MAX = 280;
 export const STAGE_COMPLETION_DELAY_MAX_MINUTES = 43_200; // 30 days
 export const STAGE_WEIGHT_MAX = 100;
 export const STAGE_FOLDER_MAX = 400;
+export const MAX_STAGE_TEMPLATE_QUESTIONS = 20;
+export const STAGE_QUESTION_PROMPT_MAX = 2_000;
 
 export const STAGE_ACTION_KEYS = ["uploadDocuments", "answerQuestions", "recordAudio", "uploadAudio", "teamFileReview"] as const;
 export type StageActionKey = (typeof STAGE_ACTION_KEYS)[number];
@@ -170,6 +172,48 @@ export const stageActionsEnabledSchema = z.strictObject({
   teamFileReview: z.boolean().default(false),
 });
 
+export const stageQuestionKeySchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Use lowercase letters, digits, underscores or hyphens.");
+
+const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/u;
+
+/**
+ * Normalizes and validates a phase question prompt: NFC, plain text 1..2000 chars, no markup,
+ * no disallowed control characters, and no bidirectional override/isolate controls.
+ */
+export function normalizeStageQuestionPrompt(text: string): string | null {
+  const cleaned = text.normalize("NFC").replace(/\r\n?/gu, "\n").trim();
+  if (
+    cleaned.length < 1 ||
+    cleaned.length > STAGE_QUESTION_PROMPT_MAX ||
+    /\p{Cc}/u.test(cleaned.replace(/[\n\t]/gu, "")) ||
+    BIDI_CONTROLS.test(cleaned) ||
+    /<\s*[a-z!/?]/i.test(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+export const stageQuestionTemplateSchema = z.strictObject({
+  key: stageQuestionKeySchema,
+  prompt: z
+    .string()
+    .transform((value) => value.normalize("NFC").replace(/\r\n?/gu, "\n").trim())
+    .pipe(
+      z
+        .string()
+        .min(1, "Enter a question prompt.")
+        .max(STAGE_QUESTION_PROMPT_MAX, `Keep the question prompt at ${STAGE_QUESTION_PROMPT_MAX.toLocaleString("en-US")} characters or fewer.`)
+        .refine((value) => !/\p{Cc}/u.test(value.replace(/[\n\t]/gu, "")), "Use plain text without control characters.")
+        .refine((value) => !BIDI_CONTROLS.test(value), "Use plain text without bidirectional control characters.")
+        .refine((value) => !/<\s*[a-z!/?]/i.test(value), "Use plain text without markup."),
+    ),
+  required: z.boolean().default(false),
+});
+export type StageQuestionTemplate = z.output<typeof stageQuestionTemplateSchema>;
+
 export const workflowStageSchema = z.strictObject({
   key: stageKeySchema,
   customerLabel: stageLabel,
@@ -188,6 +232,11 @@ export const workflowStageSchema = z.strictObject({
    * transfer import. Never used in e-mails, notifications, push, audit or SIEM.
    */
   decisionMessage: stagePlainText(STAGE_DECISION_MESSAGE_MAX).optional(),
+  /**
+   * Increment 26 (W4): workflow-defined phase questions applied idempotently when the phase opens.
+   * Omitted when unused so existing definitions re-serialize byte-identically.
+   */
+  questions: z.array(stageQuestionTemplateSchema).max(MAX_STAGE_TEMPLATE_QUESTIONS).optional(),
   progression: z.enum(STAGE_PROGRESSIONS).default("next"),
   adminTasks: z.array(z.enum(STAGE_ADMIN_TASKS)).max(STAGE_ADMIN_TASKS.length).default([]),
   /** Empty or absent = nothing runs (D5 default). */
@@ -231,6 +280,26 @@ export function validateStages(stages: readonly WorkflowStage[], statusKeys: Rea
       issues.push({ path: at("statusKeys"), code: "STAGE_STATUS_DUPLICATE", message: `Phase ${stage.customerLabel} lists a status twice.` });
     if (new Set(stage.adminTasks).size !== stage.adminTasks.length)
       issues.push({ path: at("adminTasks"), code: "STAGE_TASK_DUPLICATE", message: `Phase ${stage.customerLabel} lists an administrator task twice.` });
+    if (stage.questions && stage.questions.length > 0) {
+      const seenQuestionKeys = new Set<string>();
+      stage.questions.forEach((question, qIndex) => {
+        if (seenQuestionKeys.has(question.key)) {
+          issues.push({
+            path: at("questions", qIndex, "key"),
+            code: "STAGE_QUESTION_KEY_DUPLICATE",
+            message: `Question key ${question.key} is used twice in phase ${stage.customerLabel}.`,
+          });
+        }
+        seenQuestionKeys.add(question.key);
+      });
+      if (!stage.actions.answerQuestions) {
+        issues.push({
+          path: at("questions"),
+          code: "STAGE_QUESTIONS_ACTION_OFF",
+          message: "Turn on “Answer questions” for this phase, or remove its questions.",
+        });
+      }
+    }
     const completion = stage.stageActions?.completion;
     if (completion?.kind === "range" && completion.min > completion.max)
       issues.push({ path: at("stageActions", "completion"), code: "STAGE_COMPLETION_RANGE", message: "The lowest percentage must not be above the highest." });

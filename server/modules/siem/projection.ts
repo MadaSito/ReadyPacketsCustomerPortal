@@ -34,6 +34,8 @@ const SAFE_ATTR_KEY = /^[a-z][a-z0-9_]{0,39}$/;
  * Arbitrary free-form text keys (`note`, `comment`, `summary`, `customer_label`, etc.) are NEVER exported.
  */
 export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  "source_version_public_id",
+  "source_draft_public_id",
   "step_key",
   "step_type",
   "on_decline",
@@ -255,6 +257,7 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "window_minutes",
   "workflow_format",
   "workflow_version",
+  "workflow_version_number",
   "restored_from_version_number",
   "from_version",
   "to_version",
@@ -333,6 +336,7 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
 export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
+  "applied",
   "steps",
   "issues",
   "visible_steps",
@@ -439,6 +443,7 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "uncertain_events",
   "unpublished",
   "workflows",
+  "acceptance_gates_removed",
 ]);
 
 const SAFE_PURGE_COUNT_KEY_RE = /^(?:deleted|kept)_[a-z0-9_]{1,31}$/;
@@ -556,6 +561,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
 const SAFE_VOCAB_IDENTIFIER_RE = /^[a-z0-9][a-z0-9_.:/-]{0,63}$/;
 /** Controlled machine reason codes (all-uppercase or all-lowercase identifier; never mixed-case tokens or prose). */
 const SAFE_REASON_CODE_RE = /^(?:[A-Z0-9][A-Z0-9_.:-]{0,63}|[a-z0-9][a-z0-9_.:/-]{0,63})$/;
+const SAFE_ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const SAFE_SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const SAFE_ID_RE = /^[A-Za-z0-9_.:/-]{1,80}$/;
 
@@ -610,6 +616,9 @@ function cleanIsoUtc(value: string | null | undefined, fallbackIso: string): str
 }
 
 function isSafeAllowlistedStringValue(key: string, value: string): boolean {
+  if (key === "source_version_public_id" || key === "source_draft_public_id") {
+    return SAFE_ULID_RE.test(value);
+  }
   const closedVocab = EXTERNAL_ENUM_VOCABULARIES[key];
   if (closedVocab) {
     return closedVocab.has(value);

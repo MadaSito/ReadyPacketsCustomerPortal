@@ -609,4 +609,25 @@ describe("order status catalogue (Increment 07 D2)", () => {
     const manyCorrupted = await mod.statusCatalog.getManyInTx(["packet_seal_check"]);
     expect(manyCorrupted.get("packet_seal_check")?.color).toBeNull();
   });
+
+  it("returns blockingDrafts only to callers with workflows.manage (Inc 26 W1 / L-26d)", async () => {
+    const draft = await mod.workflows.createDraft(adminWithStepUp.principal, {
+      from: "phases",
+      workflowKey: "blocking_draft_check",
+      name: "Blocking Draft Workflow",
+    });
+
+    const adminList = await call(adminWithStepUp.principal).statusCatalog.list({ includeRetired: true, includeUsage: true });
+    const adminIntake = adminList.find((s) => s.key === "intake_open")!;
+    expect(adminIntake.usage?.draftCount).toBeGreaterThanOrEqual(1);
+    expect(adminIntake.usage?.blockingDrafts).toEqual(
+      expect.arrayContaining([{ publicId: draft.publicId, name: "Blocking Draft Workflow" }]),
+    );
+
+    // Staff holds orders.read_all but NOT workflows.manage -> draftCount stays visible, blockingDrafts omitted.
+    const staffList = await call(staffUser.principal).statusCatalog.list({ includeRetired: true, includeUsage: true });
+    const staffIntake = staffList.find((s) => s.key === "intake_open")!;
+    expect(staffIntake.usage?.draftCount).toBeGreaterThanOrEqual(1);
+    expect(staffIntake.usage?.blockingDrafts).toBeUndefined();
+  });
 });

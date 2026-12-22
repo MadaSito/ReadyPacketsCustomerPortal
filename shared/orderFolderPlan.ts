@@ -21,7 +21,7 @@ import {
   safeOrderFileFolderValue,
 } from "./orderFileFolder.js";
 import { ORDER_FOLDER_TEMPLATE_MAX_DEPTH, orderFolderNameIssue, orderFolderNameKey } from "./orderFolderTemplate.js";
-import { DEFAULT_STAGE_FOLDERS, STAGE_FILE_SYNC_ROLES } from "./orderStageFileSync.js";
+import { DEFAULT_STAGE_FOLDERS, isStageFolderCreated, STAGE_FILE_SYNC_ROLES } from "./orderStageFileSync.js";
 import { deriveStages } from "./workflowStages.js";
 
 export const ORDER_FOLDER_KINDS = ["documents", "audio"] as const;
@@ -44,6 +44,8 @@ export interface OrderFolderPlanPhase {
    */
   literal: boolean;
   folders: Record<OrderFolderKind, string>;
+  /** Format 3: omitted when both switches are enabled (default true); present only when false. */
+  createFolders?: Partial<Record<OrderFolderKind, boolean>> | undefined;
   /** Format 3: connection public ids selected in this phase (any role), de-duplicated; [] = "Do not transfer". */
   fileSync: string[];
 }
@@ -118,7 +120,7 @@ export interface FolderPlanDefinition {
         key: string;
         staffLabel: string;
         statusKeys: readonly string[];
-        folders?: { documents?: string | undefined; audio?: string | undefined } | undefined;
+        folders?: { documents?: string | undefined; audio?: string | undefined; createDocuments?: boolean | undefined; createAudio?: boolean | undefined } | undefined;
         fileSync?: Partial<Record<(typeof STAGE_FILE_SYNC_ROLES)[number], string | null>> | undefined;
       }[]
     | undefined;
@@ -134,14 +136,23 @@ export function folderPlanSourceOf(definition: FolderPlanDefinition): OrderFolde
   const template = definition.storageFolder?.trim() || DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
   let phases: OrderFolderPlanPhase[];
   if (format === 3) {
-    phases = definition.stages!.map((stage) => ({
-      key: stage.key,
-      label: stage.staffLabel,
-      statusKeys: [...stage.statusKeys],
-      literal: false,
-      folders: { documents: stage.folders?.documents ?? DEFAULT_STAGE_FOLDERS.documents, audio: stage.folders?.audio ?? DEFAULT_STAGE_FOLDERS.audio },
-      fileSync: [...new Set(STAGE_FILE_SYNC_ROLES.flatMap((role) => (stage.fileSync?.[role] ? [stage.fileSync[role]!] : [])))],
-    }));
+    phases = definition.stages!.map((stage) => {
+      const createDocuments = isStageFolderCreated(stage.folders, "documents");
+      const createAudio = isStageFolderCreated(stage.folders, "audio");
+      const createFolders: Partial<Record<OrderFolderKind, boolean>> | undefined =
+        !createDocuments || !createAudio
+          ? { ...(!createDocuments ? { documents: false } : {}), ...(!createAudio ? { audio: false } : {}) }
+          : undefined;
+      return {
+        key: stage.key,
+        label: stage.staffLabel,
+        statusKeys: [...stage.statusKeys],
+        literal: false,
+        folders: { documents: stage.folders?.documents ?? DEFAULT_STAGE_FOLDERS.documents, audio: stage.folders?.audio ?? DEFAULT_STAGE_FOLDERS.audio },
+        ...(createFolders ? { createFolders } : {}),
+        fileSync: [...new Set(STAGE_FILE_SYNC_ROLES.flatMap((role) => (stage.fileSync?.[role] ? [stage.fileSync[role]!] : [])))],
+      };
+    });
   } else {
     phases = deriveStages(definition).map((stage) => ({
       key: stage.key,
@@ -462,11 +473,16 @@ export function resolveOrderFolderPlan(
   const validFull = (segments: string[]) => segments.length <= ORDER_FOLDER_SEGMENTS_MAX && isResolvedOrderFileFolder(segments);
 
   const template = source.template;
+  let routeASwitchedOff = false;
   if (!template.includes("{phase}")) add(routeA, routeAPath(template, base, null, null), validFull);
   else
     for (const phase of source.phases) {
       if (managedPhase(phase)) continue; // R19: its files go to route B, never to this tree.
       for (const kind of ORDER_FOLDER_KINDS) {
+        if (phase.createFolders?.[kind] === false) {
+          routeASwitchedOff = true;
+          continue;
+        }
         const folder = safely(() => phaseFolder(phase, kind, base));
         add(routeA, folder === undefined ? null : safely(() => routeAPath(template, base, phase, folder)) ?? null, validFull);
       }
@@ -506,25 +522,41 @@ export function resolveOrderFolderPlan(
       }
     } else routeA.skipped += extra.length;
   }
+  // Increment 26 (S1): when every phase folder is switched off and no slots/default folders produced a path,
+  // still pre-create the order's own anchor folder so "Find SharePoint folder" keeps working.
+  if (routeASwitchedOff && routeA.paths.length === 0 && template.includes("{phase}")) {
+    const anchor = expandSegments(orderFolderBaseOf(template).segments, base, null, ORDER_TOKENS);
+    add(routeA, anchor, validFull);
+  }
 
   const managed: OrderFolderPlan["managed"] = [];
   if (source.format === 3) {
-    const byConnection = new Map<string, Bucket>();
+    const byConnection = new Map<string, Bucket & { switchedOff: boolean }>();
     const root = managedRootOf(base);
     for (const phase of source.phases) {
       if (phase.fileSync.length === 0) continue;
+      for (const connectionPublicId of phase.fileSync) {
+        if (!byConnection.has(connectionPublicId)) byConnection.set(connectionPublicId, { ...bucket(), switchedOff: false });
+      }
       for (const kind of ORDER_FOLDER_KINDS) {
+        if (phase.createFolders?.[kind] === false) {
+          for (const connectionPublicId of phase.fileSync) byConnection.get(connectionPublicId)!.switchedOff = true;
+          continue;
+        }
         const folder = safely(() => phaseFolder(phase, kind, base));
         for (const connectionPublicId of phase.fileSync) {
-          let entry = byConnection.get(connectionPublicId);
-          if (!entry) byConnection.set(connectionPublicId, (entry = bucket()));
+          const entry = byConnection.get(connectionPublicId)!;
           add(entry, folder ?? null, (segments) => validFull([...root, ...segments]));
         }
       }
     }
     if (extra.length > 0)
       for (const entry of byConnection.values()) for (const path of extra) addTemplate(entry, path, root);
-    for (const [connectionPublicId, entry] of byConnection) managed.push({ connectionPublicId, paths: entry.paths, skippedInvalid: entry.skipped });
+    for (const [connectionPublicId, entry] of byConnection) {
+      // Increment 26 (S1): zero-phase-folder Route B still creates the order's own anchor root (`[]` relative to root).
+      if (entry.switchedOff && entry.paths.length === 0 && validFull(root)) entry.paths.push([]);
+      managed.push({ connectionPublicId, paths: entry.paths, skippedInvalid: entry.skipped });
+    }
   }
   const skippedInvalid = routeA.skipped + managed.reduce((sum, entry) => sum + entry.skippedInvalid, 0);
   return { orderFiles, orderFilesSkippedInvalid: routeA.skipped, managed, skippedInvalid, templateBase };

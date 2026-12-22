@@ -17,6 +17,7 @@ import {
   statusCatalogLabelSchema,
   validateStatusCancelCategoryRule,
 } from "../../../shared/orderStatusCatalog.js";
+import { roleHasCapability } from "../../../shared/capabilities.js";
 import { adminProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 
 const expectedVersionSchema = z.number().int().min(1).max(2_147_483_647);
@@ -76,7 +77,12 @@ export const statusCatalogRouter = router({
   list: staffProcedure
     .use(requireCapability("orders.read_all"))
     .input(listInputSchema)
-    .query(({ ctx, input }) => ctx.services.orders.statusCatalog.list(input)),
+    .query(({ ctx, input }) =>
+      ctx.services.orders.statusCatalog.list({
+        ...input,
+        includeBlockingDrafts: roleHasCapability(ctx.session.role, "workflows.manage"),
+      }),
+    ),
 
   attentionCounts: staffProcedure
     .use(requireCapability("orders.read_all"))

@@ -2589,4 +2589,70 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       housekeeping: 2,
     });
   });
+
+  it("projects Increment 26 workflow clone source IDs and order.questions.phase_applied counts while stripping prompt text", () => {
+    const appliedEntry = findSiemCatalogueEntry("order.questions.phase_applied");
+    expect(appliedEntry).not.toBeNull();
+    expect(appliedEntry?.category).toBe("business");
+    expect(appliedEntry?.increment).toBe("26");
+    expect(appliedEntry?.forwardedAttributes).toEqual(["stage_key", "workflow_version_number"]);
+    expect(appliedEntry?.forwardedSafeCounts).toEqual(["applied", "skipped"]);
+
+    const draftEntry = findSiemCatalogueEntry("workflow.draft.changed");
+    expect(draftEntry?.forwardedAttributes).toContain("source_version_public_id");
+    expect(draftEntry?.forwardedAttributes).toContain("source_draft_public_id");
+
+    const sourceDraftId = "01J26DRAFT0000000000000001";
+    const cloned = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "workflow.draft.changed",
+        action: "create",
+        outcome: "completed",
+        resource_type: "order_workflow_draft",
+      }),
+      attributes: {
+        existing_workflow: false,
+        source_draft_public_id: sourceDraftId,
+        prompt: "Secret question text must be stripped",
+      },
+    });
+    expect(cloned.attributes).toEqual({ existing_workflow: false, source_draft_public_id: sourceDraftId });
+    expect(cloned.dropped_attributes).toBe(1);
+
+    // Non-ULID value in source_draft_public_id is rejected by SAFE_ULID_RE.
+    const badClone = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "workflow.draft.changed",
+        action: "create",
+        outcome: "completed",
+        resource_type: "order_workflow_draft",
+      }),
+      attributes: { source_draft_public_id: "not-a-ulid-prompt-text" },
+    });
+    expect(badClone.attributes).toEqual({});
+    expect(badClone.dropped_attributes).toBe(1);
+
+    const applied = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "order.questions.phase_applied",
+        action: "apply",
+        outcome: "completed",
+        resource_type: "order",
+        actor_role: "system",
+      }),
+      attributes: {
+        stage_key: "phase_1_intake",
+        workflow_version_number: 3,
+        order_public_id: "01JORDER000000000000000001",
+        prompt: "Never forward prompt text",
+      },
+      safe_counts: { applied: 4, skipped: 1 },
+    });
+    expect(applied.attributes).toEqual({ stage_key: "phase_1_intake", workflow_version_number: 3 });
+    expect(applied.safe_counts).toEqual({ applied: 4, skipped: 1 });
+    expect(applied.dropped_attributes).toBe(2);
+  });
 });

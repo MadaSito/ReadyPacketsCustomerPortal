@@ -75,6 +75,8 @@ export interface StageWorkspaceStage {
    *  "status_action" = finish it with the order's named actions (e.g. Approve / Request changes). */
   waitingOn: "payment" | "team" | "status_action" | null;
   canSubmit: boolean;
+  /** Increment 26 (C1 / S4): server-computed permission for the customer to upload a document in this phase now. */
+  canUploadDocument: boolean;
   canReview: boolean;
   canReopen: boolean;
   /** Lead ruling (fd47cee6), staff view: "Request changes" on this phase reopens it for the customer (current phase,
@@ -395,6 +397,39 @@ export function createStagesService(deps: StagesDeps) {
   }
   deps.gates.attachPhaseView?.(phasesFor);
 
+type CustomerUploadDenial = "not_owner" | "order_locked" | "stage_not_open" | "stage_locked" | "stage_action_off";
+
+/**
+ * Increment 26 (C1 / S4): single shared server predicate for customer phase upload eligibility.
+ * Used by both `buildWorkspace` (`canUploadDocument`) and `resolveStageForUpload` (upload admission).
+ */
+function customerUploadDenial(input: {
+  derived: boolean;
+  owner: boolean;
+  orderLockedNow: boolean;
+  canceled: boolean;
+  isCurrent: boolean;
+  state: StageViewState;
+  phaseLocked: boolean;
+  actionAllowed: boolean;
+}): CustomerUploadDenial | null {
+  if (!input.owner) return "not_owner";
+  if (input.orderLockedNow) return "order_locked";
+  if (input.canceled || !input.isCurrent) return "stage_not_open";
+  if (!workingStates.has(input.state)) return "stage_not_open";
+  if (input.derived) return null;
+  if (input.phaseLocked) return "stage_locked";
+  if (!input.actionAllowed) return "stage_action_off";
+  return null;
+}
+
+function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
+  if (denial === "not_owner") throw forbidden("ORDER_READ_ONLY");
+  if (denial === "stage_locked" || denial === "order_locked") throw stageLocked();
+  if (denial === "stage_action_off") throw stageActionOff();
+  throw stageNotOpen();
+}
+
   async function buildWorkspace(db: DbOrTx, principal: SessionPrincipal, view: OrderAccessView, bound: BoundWorkflow): Promise<StageWorkspace> {
     const projection = await project(db, view, bound);
     const staff = isStaffSide(view);
@@ -444,6 +479,18 @@ export function createStagesService(deps: StagesDeps) {
         /** Lead ruling (QA e8fe1ec): why the customer has no Next/Submit on the current phase (null = they do, or not theirs). */
         waitingOn: step.waitingOn,
         canSubmit: step.canSubmit,
+        canUploadDocument:
+          !staff &&
+          customerUploadDenial({
+            derived: projection.model.derived,
+            owner,
+            orderLockedNow,
+            canceled: projection.canceled,
+            isCurrent: current,
+            state,
+            phaseLocked: locked,
+            actionAllowed: stage.actions.uploadDocuments,
+          }) === null,
         canReview: v3 && staff && roleHasCapability(principal.role, "orders.stage.review") && (state === "submitted" || state === "in_review") && !projection.canceled,
         canReopen:
           v3 && principal.role === "admin" && view.accessRole === "admin" && !projection.canceled && !orderLockedNow && (locked || state === "submitted" || state === "in_review" || state === "accepted") && viewable,
@@ -923,9 +970,24 @@ export function createStagesService(deps: StagesDeps) {
       const projection = await project(tx, view, bound);
       const staff = input.actor === null || isStaffSide(view);
       const current = projection.currentIndex >= 0 ? projection.model.stages[projection.currentIndex]! : null;
+      const owner = view.accessRole === "owner";
+      const orderLockedNow = view.lockState !== "none";
       if (projection.model.derived) {
         if (!input.stageKey) return null;
         if (!current || current.key !== input.stageKey) throw stageNotOpen();
+        if (!staff) {
+          const denial = customerUploadDenial({
+            derived: true,
+            owner,
+            orderLockedNow,
+            canceled: projection.canceled,
+            isCurrent: true,
+            state: stateAt(projection, projection.currentIndex),
+            phaseLocked: false,
+            actionAllowed: true,
+          });
+          if (denial) throwCustomerUploadDenial(denial);
+        }
         return { stageKey: current.key, statusKey: view.statusKey, governance: null };
       }
       let stageKey = input.stageKey ?? null;
@@ -940,11 +1002,19 @@ export function createStagesService(deps: StagesDeps) {
       if (staff) {
         if (!isViewable(projection, index)) throw stageNotOpen();
       } else {
-        if (projection.canceled || index !== projection.currentIndex || !workingStates.has(state)) throw stageNotOpen();
-        if (projection.lockedKeys.has(stage.key)) throw stageLocked();
         // A customer "legacy" upload into a format-3 phase needs the phase's document upload action.
         const allowed = input.intent === "legacy" ? stage.actions.uploadDocuments : intentAction[input.intent](stage, input.slotKey);
-        if (!allowed) throw stageActionOff();
+        const denial = customerUploadDenial({
+          derived: false,
+          owner,
+          orderLockedNow,
+          canceled: projection.canceled,
+          isCurrent: index === projection.currentIndex,
+          state,
+          phaseLocked: projection.lockedKeys.has(stage.key),
+          actionAllowed: allowed,
+        });
+        if (denial) throwCustomerUploadDenial(denial);
       }
       const statusKey = stage.statusKeys.includes(view.statusKey) ? view.statusKey : stage.statusKeys[0]!;
       return { stageKey: stage.key, statusKey, governance: stage.governance ?? {} };

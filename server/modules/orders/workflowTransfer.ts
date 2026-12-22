@@ -48,10 +48,18 @@ export const TRANSFER_FORMAT_VERSION_COLORS = 4;
  * uses one, so other files stay readable by increment 10-17 installations (which refuse version 5 cleanly).
  */
 export const TRANSFER_FORMAT_VERSION_DECISION = 5;
+/**
+ * Increment 26 (W4, S1): version 6 adds optional phase `questions` and per-phase folder creation switches
+ * (`folders.createDocuments`, `folders.createAudio`). Written only when an exported workflow uses non-empty
+ * `questions` or switches a phase folder off (`false`), so other files stay readable by earlier installations.
+ */
+export const TRANSFER_FORMAT_VERSION_CLEANUP = 6;
 /** Versions this installation can import. Each version's files are a subset of the next. */
-export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3, 4, 5];
+export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6];
 /** The version to write for a set of exported (package) definitions. */
 export function transferFormatVersionFor(definitions: readonly { stages?: readonly unknown[]; states?: readonly { color?: unknown }[] }[]): number {
+  if (definitions.some((definition) => (definition.stages ?? []).some((stage) => stageUsesCleanupFields(stage))))
+    return TRANSFER_FORMAT_VERSION_CLEANUP;
   if (definitions.some((definition) => (definition.stages ?? []).some((stage) => stageDecisionMessage(stage) !== null)))
     return TRANSFER_FORMAT_VERSION_DECISION;
   if (definitions.some((definition) => (definition.states ?? []).some((state) => typeof state.color === "string") ||
@@ -70,6 +78,58 @@ export function stageDecisionMessage(stage: unknown): unknown {
   if (!stage || typeof stage !== "object" || Array.isArray(stage) || !Object.hasOwn(stage, "decisionMessage")) return null;
   const value = (stage as Record<string, unknown>).decisionMessage;
   return value === undefined ? null : value;
+}
+
+/** Increment 26 (W4, S1): true when a phase carries non-empty `questions` or switches a folder off (`false`). */
+export function stageUsesCleanupFields(stage: unknown): boolean {
+  if (!stage || typeof stage !== "object" || Array.isArray(stage)) return false;
+  const record = stage as Record<string, unknown>;
+  if (Object.hasOwn(record, "questions")) {
+    const questions = record.questions;
+    if (Array.isArray(questions) && questions.length > 0) return true;
+  }
+  if (Object.hasOwn(record, "folders")) {
+    const folders = record.folders;
+    if (folders && typeof folders === "object" && !Array.isArray(folders)) {
+      const f = folders as Record<string, unknown>;
+      if ((Object.hasOwn(f, "createDocuments") && f.createDocuments === false) || (Object.hasOwn(f, "createAudio") && f.createAudio === false)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Path of the first v6-only phase field (`questions`, `folders.createDocuments`, `folders.createAudio`), or null. */
+function cleanupFieldPath(workflows: unknown): string | null {
+  if (!Array.isArray(workflows)) return null;
+  for (const [w, workflow] of workflows.entries()) {
+    if (!workflow || typeof workflow !== "object" || Array.isArray(workflow) || !Object.hasOwn(workflow, "definition")) continue;
+    const definition = (workflow as Record<string, unknown>).definition;
+    if (!definition || typeof definition !== "object" || Array.isArray(definition) || !Object.hasOwn(definition, "stages")) continue;
+    const stages = (definition as Record<string, unknown>).stages;
+    if (!Array.isArray(stages)) continue;
+    for (const [s, stage] of stages.entries()) {
+      if (!stage || typeof stage !== "object" || Array.isArray(stage)) continue;
+      const record = stage as Record<string, unknown>;
+      if (Object.hasOwn(record, "questions") && record.questions !== undefined) {
+        return `workflows.${w}.definition.stages.${s}.questions`;
+      }
+      if (Object.hasOwn(record, "folders")) {
+        const folders = record.folders;
+        if (folders && typeof folders === "object" && !Array.isArray(folders)) {
+          const f = folders as Record<string, unknown>;
+          if (Object.hasOwn(f, "createDocuments") && f.createDocuments !== undefined) {
+            return `workflows.${w}.definition.stages.${s}.folders.createDocuments`;
+          }
+          if (Object.hasOwn(f, "createAudio") && f.createAudio !== undefined) {
+            return `workflows.${w}.definition.stages.${s}.folders.createAudio`;
+          }
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /** Path of the first phase `decisionMessage` in raw package workflows (untrusted), or null. */
@@ -166,7 +226,14 @@ export type PackagePolicy = z.output<typeof packagePolicySchema>;
 
 const packageSchema = z.strictObject({
   format: z.literal(TRANSFER_FORMAT),
-  formatVersion: z.union([z.literal(1), z.literal(TRANSFER_FORMAT_VERSION), z.literal(TRANSFER_FORMAT_VERSION_STAGES), z.literal(TRANSFER_FORMAT_VERSION_COLORS), z.literal(TRANSFER_FORMAT_VERSION_DECISION)]),
+  formatVersion: z.union([
+    z.literal(1),
+    z.literal(TRANSFER_FORMAT_VERSION),
+    z.literal(TRANSFER_FORMAT_VERSION_STAGES),
+    z.literal(TRANSFER_FORMAT_VERSION_COLORS),
+    z.literal(TRANSFER_FORMAT_VERSION_DECISION),
+    z.literal(TRANSFER_FORMAT_VERSION_CLEANUP),
+  ]),
   exportedAt: z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), "Use an ISO date."),
   source: z.strictObject({ release: z.string().max(80), label: z.string().max(120) }),
   // Bounded far above the product limit so "51 workflows" is reported as a plain blocking error, not a schema dump.
@@ -293,6 +360,13 @@ export function parsePackage(packageText: string): ParsedPackage {
     // R30: a phase decision message exists only from version 5; an older stamp with one was edited by hand.
     throw refuse("PACKAGE_INVALID", "The file does not match the workflow export format. It may have been edited by hand.", {
       issuePaths: [decisionPath], issueCodes: ["unrecognized_keys"],
+    });
+  }
+  const cleanupPath = head.formatVersion < TRANSFER_FORMAT_VERSION_CLEANUP ? cleanupFieldPath(head.workflows) : null;
+  if (cleanupPath) {
+    // Increment 26: phase questions and folder switches exist only from version 6; an older stamp was edited by hand.
+    throw refuse("PACKAGE_INVALID", "The file does not match the workflow export format. It may have been edited by hand.", {
+      issuePaths: [cleanupPath], issueCodes: ["unrecognized_keys"],
     });
   }
   const badColor = unknownColorPath(head.workflows);
