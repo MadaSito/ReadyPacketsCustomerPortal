@@ -16,6 +16,7 @@ import { PASSWORD_RESET_JOB } from "../identity/auth.js";
 import { deriveNameParts } from "../identity/normalize.js";
 import { createIdentityModule } from "../identity/index.js";
 import { createMfaMethodService } from "../identity/mfaMethod.js";
+import { acceptedStepUpFactor } from "../identity/sessions.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, userSessions, users } from "../identity/schema.js";
 import { createAssuranceModule } from "./index.js";
 import { lastMethodChangeInTx } from "./methodChange.js";
@@ -251,6 +252,24 @@ describe("increment 23: first-sign-in method choice (real identity + assurance)"
     const until = await db.db.transaction((tx) => t.h.services.identity.mfa.stampChangeCoolingInTx(tx as Tx, c.userId));
     expect(+until).toBe(+t.h.clock.now() + DAY);
     expect(+(await t.userRow(c.userId)).mfaChangeCoolingUntil!).toBe(+until);
+  });
+
+  it("review F5: cooling is decided on an existing hash, so a legacy row (hash, NULL password_changed_at) is stamped", async () => {
+    const t = harness();
+    const c = await t.customer();
+    await db.db.update(users).set({ passwordChangedAt: null, mfaChangeCoolingUntil: null }).where(eq(users.id, c.userId));
+    expect((await t.userRow(c.userId)).passwordHash).not.toBeNull();
+    await t.h.services.identity.setPassword(c.userId, randomToken(24), { mustChange: true });
+    expect(+(await t.userRow(c.userId)).mfaChangeCoolingUntil!).toBe(+t.h.clock.now() + DAY);
+    // A first password (no hash yet, even with a stray timestamp) is not a replacement.
+    const created = await db.db.transaction((tx) => t.h.services.identity.auth.insertUser(tx as Tx, {
+      email: `${ulid(+t.h.clock.now() + 1).toLowerCase()}@example.test`, name: "Zeus Greene", role: "customer", status: "active", origin: "admin",
+      emailVerifiedAt: t.h.clock.now(),
+    }));
+    await db.db.update(users).set({ passwordChangedAt: t.h.clock.now() }).where(eq(users.id, created.id));
+    expect((await t.userRow(created.id)).passwordHash).toBeNull();
+    await t.h.services.identity.setPassword(created.id, randomToken(24), { mustChange: false });
+    expect((await t.userRow(created.id)).mfaChangeCoolingUntil).toBeNull();
   });
 
   it("cooling (LA1): forgotten-password reset, admin set-password link and changePassword stamp; activation does not", async () => {
@@ -590,5 +609,93 @@ describe("increment 23: first-sign-in method choice (real identity + assurance)"
     await (await a.now()).assurance.admin.setMfaMethod({ customerId: w.publicId, method: "authenticator" });
     expect((await t.userRow(w.userId)).mfaChoicePendingSince).toBeNull();
     expect((await (await a.now()).assurance.admin.getMfaMethod({ customerId: w.publicId })).lastChange).toMatchObject({ source: "administrator" });
+  });
+  it("review F1: both → authenticator labels the kept session by the step-up factor (an e-mail sign-in stays fully signed in)", async () => {
+    const t = await selfHarness();
+    // A both customer whose session label is "email" (as after an e-mail-code sign-in) with a fresh strong step-up.
+    const c = await t.account("both", "totp");
+    const sessionId = (await c.b.resolve())!.sessionId;
+    await db.db.update(userSessions).set({ mfaProof: "email" }).where(eq(userSessions.publicId, sessionId));
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).resolves.toMatchObject({ committed: true, method: "authenticator" });
+    expect((await t.sessionRows(c.userId)).find((s) => s.publicId === sessionId)).toMatchObject({ mfaProof: "strong", revokedAt: null });
+    const kept = await c.b.resolve();
+    expect(kept?.state).toBe("full");
+    // A recovery-code step-up is labelled as a recovery-code sign-in is labelled ("strong"), never more.
+    const r = await t.account("both", "recovery_code");
+    await (await r.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" });
+    const rid = (await r.b.resolve())!.sessionId;
+    expect((await t.sessionRows(r.userId)).find((s) => s.publicId === rid)).toMatchObject({ mfaProof: "strong" });
+    // A commit proved by the e-mail code is labelled "email" even after a strong step-up (not stronger than the new proof).
+    const e = await t.account("authenticator", "totp");
+    await (await e.b.now()).assurance.beginMfaMethodChange({ method: "both" });
+    await (await e.b.now()).assurance.sendEmailCode({ purpose: "method_change" });
+    await (await e.b.now()).assurance.commitMfaMethodChange({ code: t.codes.at(-1)!.code });
+    const eid = (await e.b.resolve())!.sessionId;
+    expect((await t.sessionRows(e.userId)).find((s) => s.publicId === eid)).toMatchObject({ mfaProof: "email", revokedAt: null });
+    expect((await e.b.resolve())?.state).toBe("full");
+  });
+
+  it("review F2: the step-up factor counts only when it agrees with the step-up proof (both directions fail closed)", async () => {
+    expect(acceptedStepUpFactor("totp", "strong")).toBe("totp");
+    expect(acceptedStepUpFactor("recovery_code", "strong")).toBe("recovery_code");
+    expect(acceptedStepUpFactor("email_code", "email")).toBe("email_code");
+    expect(acceptedStepUpFactor("email_code", "strong")).toBeNull();
+    expect(acceptedStepUpFactor("totp", "email")).toBeNull();
+    expect(acceptedStepUpFactor("passkey", null)).toBeNull();
+    expect(acceptedStepUpFactor(null, "strong")).toBeNull();
+    const t = await selfHarness();
+    // Stale strong factor next to an e-mail step-up proof (older build): refused, nothing changes.
+    const c = await t.account("both", "totp");
+    const sid = (await c.b.resolve())!.sessionId;
+    await db.db.update(userSessions).set({ stepUpProof: "email", stepUpFactor: "totp" }).where(eq(userSessions.publicId, sid));
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).rejects.toMatchObject({ cause: { reasonCode: "STRONG_VERIFICATION_REQUIRED" } });
+    expect((await t.userRow(c.userId)).mfaMethod).toBe("both");
+    // Stale e-mail factor next to a strong proof: also NULL, so a recovery-accepting move is refused too.
+    const d = await t.account("both", "totp");
+    const did = (await d.b.resolve())!.sessionId;
+    await db.db.update(userSessions).set({ stepUpProof: "strong", stepUpFactor: "email_code" }).where(eq(userSessions.publicId, did));
+    await expect((await d.b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).rejects.toMatchObject({ cause: { reasonCode: "STRONG_VERIFICATION_REQUIRED" } });
+    expect((await t.userRow(d.userId)).mfaMethod).toBe("both");
+  });
+
+  it("review F3: a recovery-code step-up is accepted only for a move to authenticator (email → both is refused)", async () => {
+    const t = await selfHarness();
+    // An e-mail account that still holds a strong factor (an app from before), stepped up with a recovery code.
+    const c = await t.account("both", "recovery_code");
+    await db.db.update(users).set({ mfaMethod: "email" }).where(eq(users.id, c.userId));
+    const option = (await (await c.b.now()).assurance.getState()).selfChange.options.find((o) => o.method === "both");
+    expect(option).toMatchObject({ stepUp: "strong" });
+    await expect((await c.b.now()).assurance.beginMfaMethodChange({ method: "both" })).rejects.toMatchObject({ cause: { reasonCode: "STRONG_VERIFICATION_REQUIRED" } });
+    expect((await t.userRow(c.userId)).mfaMethod).toBe("email");
+  });
+
+  it("D6: a local-password customer in an Entra session is refused (EXTERNAL_SESSION); staff are refused (NOT_A_CUSTOMER)", async () => {
+    const t = await selfHarness();
+    const c = await t.account("authenticator", "totp");
+    const sid = (await c.b.resolve())!.sessionId;
+    await db.db.update(userSessions).set({ authMethod: "entra" }).where(eq(userSessions.publicId, sid));
+    const principal = await c.b.resolve();
+    expect(principal?.authMethod).toBe("entra");
+    expect((await c.b.api(principal).assurance.getState()).selfChange).toMatchObject({ allowed: false, reason: "EXTERNAL_SESSION", options: [] });
+    await expect(c.b.api(principal).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "EXTERNAL_SESSION" } });
+    await expect(c.b.api(principal).assurance.commitMfaMethodChange({})).rejects.toMatchObject({ cause: { reasonCode: expect.stringMatching(/EXTERNAL_SESSION|MFA_CHANGE_NOT_STARTED/) } });
+    expect((await t.userRow(c.userId)).mfaMethod).toBe("authenticator");
+    // A pending target from a local session cannot be committed once the session is an Entra one.
+    const d = await t.account("authenticator", "totp");
+    await (await d.b.now()).assurance.beginMfaMethodChange({ method: "both" });
+    await (await d.b.now()).assurance.sendEmailCode({ purpose: "method_change" });
+    const code = t.codes.at(-1)!.code;
+    const did = (await d.b.resolve())!.sessionId;
+    await db.db.update(userSessions).set({ authMethod: "entra" }).where(eq(userSessions.publicId, did));
+    await expect((await d.b.now()).assurance.commitMfaMethodChange({ code })).rejects.toMatchObject({ cause: { reasonCode: "EXTERNAL_SESSION" } });
+    expect((await t.userRow(d.userId)).mfaMethod).toBe("authenticator");
+    // Staff (a customer whose role became staff) cannot use the customer path.
+    const s = await t.account("authenticator", "totp");
+    await db.db.update(users).set({ role: "staff" }).where(eq(users.id, s.userId));
+    const sp = await s.b.resolve();
+    expect(sp?.role).toBe("staff");
+    expect((await s.b.api(sp).assurance.getState()).selfChange).toMatchObject({ allowed: false, reason: "NOT_A_CUSTOMER", options: [] });
+    await expect(s.b.api(sp).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "NOT_A_CUSTOMER" } });
+    expect((await t.userRow(s.userId)).mfaMethod).toBe("authenticator");
   });
 });
