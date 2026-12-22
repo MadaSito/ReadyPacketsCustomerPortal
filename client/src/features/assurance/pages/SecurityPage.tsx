@@ -4,7 +4,7 @@ import { Fingerprint, KeyRound, Smartphone } from "lucide-react";
 import { Suspense, useState, type FormEvent, type ReactNode } from "react";
 import type { UserRole } from "@shared/domain";
 import { SECURITY_CARDS } from "@/app/registry";
-import type { MfaMethod, MfaPendingState, MfaProof, MfaSelfChangeState } from "@/lib/mfaMethod";
+import type { MfaMethod } from "@/lib/mfaMethod";
 import { clearRecoveryBatch, stageRecoveryBatch } from "@/lib/recoveryBatch";
 import type { SecurityCard } from "@/lib/routes";
 import { RUNTIME } from "@/lib/runtime";
@@ -15,21 +15,10 @@ import {
   ErrorState, Field, Input, PageHeader, Skeleton, Spinner, StepUpCancelledError, useStepUp,
 } from "@/ui";
 import type { StepUpApi } from "@/ui";
-import {
-  beginMfaMethodChange,
-  cancelMfaMethodChange,
-  commitMfaMethodChange,
-  sendMethodChangeEmailCode,
-} from "../selfChangeClient";
 import { SignInVerificationCard, type SelfChangeActions } from "../components/SignInVerificationCard";
 
 type AssuranceClient = ReturnType<typeof useTRPCClient>["assurance"];
-export type SecurityState = Awaited<ReturnType<AssuranceClient["getState"]["query"]>> & {
-  method?: MfaMethod;
-  sessionProof?: { mfa: MfaProof | null; stepUp: MfaProof | null };
-  pending?: MfaPendingState | null;
-  selfChange?: MfaSelfChangeState;
-};
+export type SecurityState = Awaited<ReturnType<AssuranceClient["getState"]["query"]>>;
 export type Passkeys = Awaited<ReturnType<AssuranceClient["listPasskeys"]["query"]>>;
 type Setup = Awaited<ReturnType<AssuranceClient["beginTotpEnrollment"]["mutate"]>>;
 type PasskeySetup = Awaited<ReturnType<AssuranceClient["beginPasskeyRegistration"]["mutate"]>>;
@@ -100,10 +89,10 @@ export default function SecurityPage() {
     renamePasskey: (publicId, name) => api.renamePasskey.mutate({ publicId, name }),
     removePasskey: (publicId) => api.removePasskey.mutate({ publicId }),
     selfChange: {
-      beginChange: (method) => beginMfaMethodChange(trpcClient, method),
-      cancelChange: () => cancelMfaMethodChange(trpcClient),
-      commitChange: (code) => commitMfaMethodChange(trpcClient, code),
-      sendMethodChangeCode: () => sendMethodChangeEmailCode(trpcClient),
+      beginChange: (method) => api.beginMfaMethodChange.mutate({ method }),
+      cancelChange: () => api.cancelMfaMethodChange.mutate(),
+      commitChange: (code) => api.commitMfaMethodChange.mutate(code !== undefined ? { code } : {}),
+      sendMethodChangeCode: () => api.sendEmailCode.mutate({ purpose: "method_change" }),
       beginTotp: () => api.beginTotpEnrollment.mutate(),
       confirmTotp: (code) => api.confirmTotpEnrollment.mutate({ code }),
     },

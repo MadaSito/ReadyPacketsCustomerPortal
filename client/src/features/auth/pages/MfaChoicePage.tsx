@@ -26,14 +26,14 @@ export default function MfaChoicePage() {
     (opt): opt is { method: MfaChoiceMethod; available: boolean; unavailableReason: "EMAIL_NOT_VERIFIED" | "MAIL_NOT_READY" | null } =>
       opt.method === "authenticator" || opt.method === "email",
   );
-  const firstAvailable = offered.find((opt) => opt.available)?.method ?? "";
+  const firstAvailable: MfaChoiceMethod | "" = offered.find((opt) => opt.available)?.method ?? "";
 
-  const [selected, setSelected] = useState<string>("");
+  const [selected, setSelected] = useState<MfaChoiceMethod | "">("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const errorRef = useFocusOnError(error);
 
-  const effectiveSelected =
+  const effectiveSelected: MfaChoiceMethod | "" =
     selected && offered.some((opt) => opt.method === selected && opt.available) ? selected : firstAvailable;
 
   const submit = async (event: FormEvent) => {
@@ -45,7 +45,7 @@ export default function MfaChoicePage() {
     setError(null);
     setBusy(true);
     try {
-      await api.chooseMfaMethod({ method: effectiveSelected as MfaChoiceMethod });
+      await api.chooseMfaMethod({ method: effectiveSelected });
       await proceed(null, me?.user.role);
     } catch (err) {
       const reason = safeError(err)?.reasonCode;
@@ -75,7 +75,7 @@ export default function MfaChoicePage() {
             variant="cards"
             value={effectiveSelected}
             onValueChange={(value) => {
-              setSelected(value);
+              if (value === "authenticator" || value === "email") setSelected(value);
               setError(null);
             }}
             options={offered.map((opt) => ({

@@ -10,6 +10,10 @@ import type {
   MfaMethod,
   MfaPendingKind,
   MfaProof,
+  SelfChangeDisallowedReason,
+  SelfChangeOption,
+  SelfChangeUnavailableReason,
+  SelfChangeView,
 } from "@shared/mfaMethod";
 
 export type { MfaMethod, MfaProof };
@@ -173,37 +177,10 @@ export interface MfaPendingState {
   method: MfaMethod;
 }
 
-export type MfaSelfChangeReason =
-  | "SETTING_OFF"
-  | "NOT_A_CUSTOMER"
-  | "EXTERNAL_ACCOUNT"
-  | "EXTERNAL_SESSION"
-  | "CHOICE_PENDING";
-
-export type MfaSelfChangeUnavailableReason =
-  | "NOT_OFFERED"
-  | "MAIL_NOT_READY"
-  | "EMAIL_NOT_VERIFIED"
-  | "COOLING"
-  | "CHANGE_LIMIT";
-
-export interface MfaSelfChangeOption {
-  method: MfaMethod;
-  current: boolean;
-  available: boolean;
-  unavailableReason: MfaSelfChangeUnavailableReason | null;
-  availableAt: string | null;
-  removesFactors: boolean;
-  needsProof: "totp" | "email" | null;
-  stepUp: "strong" | "strong_or_recovery" | "any";
-}
-
-export interface MfaSelfChangeState {
-  allowed: boolean;
-  reason: MfaSelfChangeReason | null;
-  maskedEmail?: string | null;
-  options: MfaSelfChangeOption[];
-}
+export type MfaSelfChangeReason = SelfChangeDisallowedReason;
+export type MfaSelfChangeUnavailableReason = SelfChangeUnavailableReason;
+export type MfaSelfChangeOption = SelfChangeOption;
+export type MfaSelfChangeState = SelfChangeView;
 
 export type AdminMfaLastChangeSource = "self_service" | "administrator" | "first_sign_in";
 
@@ -328,6 +305,8 @@ export function selfChangeRefusalMessage(reasonCode: string | undefined, fallbac
       return "Changing your own sign-in verification method is currently turned off.";
     case "MFA_CHANGE_NOT_STARTED":
       return "That verification change is no longer active. Start again if you still want to switch.";
+    case "TOTP_ENROLLMENT_REQUIRED":
+      return "Set up an authenticator app before completing this change.";
     case "MFA_CHANGE_COOLING":
       return fallback;
     case "SELF_CHANGE_LIMIT":

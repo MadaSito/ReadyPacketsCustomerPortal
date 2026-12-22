@@ -43,8 +43,16 @@ export interface TotpConfirmData {
   recoverySetId: string | null;
 }
 
+export interface BeginSelfChangeResult {
+  ok: true;
+  method: MfaMethod;
+  committed: boolean;
+  needsProof: "totp" | "email" | null;
+  sessionsRevoked: number;
+}
+
 export interface SelfChangeActions {
-  beginChange: (method: MfaMethod) => Promise<unknown>;
+  beginChange: (method: MfaMethod) => Promise<BeginSelfChangeResult>;
   cancelChange: () => Promise<unknown>;
   commitChange: (code?: string) => Promise<unknown>;
   sendMethodChangeCode: () => Promise<SendEmailCodeResult>;
@@ -113,23 +121,29 @@ export function SignInVerificationCard({
     setSuccessMessage(null);
     setBusy(true);
     try {
-      await stepUp.run(() => actions.beginChange(target.method), {
+      const res = await stepUp.run(() => actions.beginChange(target.method), {
         reason: "Verify your identity before changing your sign-in verification method.",
       });
-      if (target.needsProof === null) {
+      if (res.committed) {
+        const msg = `Sign-in verification changed to ${mfaMethodLabel(target.method)}. Your other devices were signed out and a security notice was sent to your e-mail address.`;
+        setSelectedMethod("");
+        setStep({ kind: "idle" });
+        setSuccessMessage(msg);
+        onChanged(msg);
+      } else if (res.needsProof === "totp") {
+        const setup = await actions.beginTotp();
+        setCode("");
+        setStep({ kind: "totp", option: target, setup });
+      } else if (res.needsProof === "email") {
+        setCode("");
+        setStep({ kind: "email", option: target });
+      } else {
         await actions.commitChange();
         const msg = `Sign-in verification changed to ${mfaMethodLabel(target.method)}. Your other devices were signed out and a security notice was sent to your e-mail address.`;
         setSelectedMethod("");
         setStep({ kind: "idle" });
         setSuccessMessage(msg);
         onChanged(msg);
-      } else if (target.needsProof === "totp") {
-        const setup = await actions.beginTotp();
-        setCode("");
-        setStep({ kind: "totp", option: target, setup });
-      } else {
-        setCode("");
-        setStep({ kind: "email", option: target });
       }
     } catch (err) {
       if (err instanceof StepUpCancelledError) return;
@@ -285,7 +299,9 @@ export function SignInVerificationCard({
               variant="cards"
               value={selectedMethod}
               onValueChange={(value) => {
-                setSelectedMethod(value as MfaMethod);
+                if (value === "authenticator" || value === "email" || value === "both") {
+                  setSelectedMethod(value);
+                }
                 setError(null);
                 setSuccessMessage(null);
               }}
@@ -325,6 +341,7 @@ export function SignInVerificationCard({
                     <Button
                       variant="secondary"
                       disabled={busy}
+                      className="max-[359px]:py-2"
                       onClick={() => {
                         setSelectedMethod("both");
                         setError(null);
@@ -341,6 +358,7 @@ export function SignInVerificationCard({
               <Button
                 disabled={!selectedOption || busy}
                 loading={busy}
+                className="max-[359px]:py-2"
                 onClick={() => {
                   if (selectedOption) void startSwitch(selectedOption);
                 }}

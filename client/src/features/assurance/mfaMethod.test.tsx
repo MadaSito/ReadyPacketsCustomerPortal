@@ -5,6 +5,7 @@ import {
   PROMOTION_NO_AUTHENTICATOR_MESSAGE,
   PROMOTION_USED_EMAIL_CODES_MESSAGE,
   STRONG_VERIFICATION_REQUIRED_MESSAGE,
+  selfChangeRefusalMessage,
 } from "@/lib/mfaMethod";
 import { promotionRefusalMessage } from "@/features/identity/pages/StaffPage";
 import type { StepUpApi } from "@/ui";
@@ -255,7 +256,13 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
 
     it("warns before moving to e-mail only, offers safer both alternative, proves via e-mail code, and passes axe", async () => {
       const user = userEvent.setup();
-      const beginChange = vi.fn().mockResolvedValue({ ok: true });
+      const beginChange = vi.fn().mockResolvedValue({
+        ok: true as const,
+        method: "email" as const,
+        committed: false,
+        needsProof: "email" as const,
+        sessionsRevoked: 0,
+      });
       const cancelChange = vi.fn().mockResolvedValue({ ok: true });
       const commitChange = vi.fn().mockResolvedValue({ ok: true });
       const sendMethodChangeCode = vi.fn().mockResolvedValue({
@@ -378,7 +385,22 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
 
     it("supports TOTP proof with Cancel calling cancelMfaMethodChange, cooling/limit availableAt, and immediate both->authenticator", async () => {
       const user = userEvent.setup();
-      const beginChange = vi.fn().mockResolvedValue({ ok: true });
+      const beginChange = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true as const,
+          method: "authenticator" as const,
+          committed: false,
+          needsProof: "totp" as const,
+          sessionsRevoked: 0,
+        })
+        .mockResolvedValueOnce({
+          ok: true as const,
+          method: "authenticator" as const,
+          committed: true,
+          needsProof: null,
+          sessionsRevoked: 1,
+        });
       const cancelChange = vi.fn().mockResolvedValue({ ok: true });
       const commitChange = vi.fn().mockResolvedValue({ ok: true });
       const beginTotp = vi.fn().mockResolvedValue({
@@ -517,7 +539,7 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
 
       await user.click(screen.getByRole("radio", { name: /Authenticator app \(QR code\)/i }));
       await user.click(screen.getByRole("button", { name: "Switch to Authenticator app (QR code)" }));
-      expect(commitChange).toHaveBeenCalledWith();
+      expect(commitChange).not.toHaveBeenCalled();
       expect(
         await screen.findByText(/Your other devices were signed out and a security notice was sent to your e-mail address\./i),
       ).toBeInTheDocument();
@@ -572,6 +594,12 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
       ).toBeInTheDocument();
       expect(screen.queryByText(/Waiting for the customer to choose/i)).not.toBeInTheDocument();
       await expectNoAxeViolations(container);
+    });
+
+    it("maps TOTP_ENROLLMENT_REQUIRED to clear customer copy", () => {
+      expect(selfChangeRefusalMessage("TOTP_ENROLLMENT_REQUIRED", "fallback")).toBe(
+        "Set up an authenticator app before completing this change.",
+      );
     });
   });
 });

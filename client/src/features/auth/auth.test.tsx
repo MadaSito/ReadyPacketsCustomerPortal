@@ -231,9 +231,12 @@ describe("MFA", () => {
 
   it("enrolment → recovery codes shown once → explicit acknowledgment → continue", async () => {
     clearRecoveryBatch();
-    const acknowledgeRecoveryCodes = vi.fn(async (_: { recoverySetId: string }) => ({ ok: true as const }));
     const codes = ["AAAAA-BBBBB", "CCCCC-DDDDD"];
     let step: MeResult["nextStep"] = "enroll_mfa";
+    const acknowledgeRecoveryCodes = vi.fn(async (_: { recoverySetId: string }) => {
+      step = null;
+      return { ok: true as const };
+    });
     const api = fakeAuthApi({
       me: async () => remediationMe(step),
       beginTotpEnrollment: async () => ({ secret: "JBSWY3DPEHPK3PXP", otpauthUri: "otpauth://totp/x", qrDataUrl: "data:image/png;base64,iVBORw0KGgo=" }),

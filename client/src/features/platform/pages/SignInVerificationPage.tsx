@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MFA_METHODS } from "@shared/mfaMethod";
+import { MFA_DEFAULT_CHOICES, MFA_METHODS } from "@shared/mfaMethod";
 import {
   MFA_DEFAULT_METHOD_LABELS,
   MFA_METHOD_DESCRIPTIONS,
@@ -14,16 +14,10 @@ import { Button, Callout, Card, Checkbox, ErrorState, Field, PageHeader, Select,
 import { PlatformNav } from "../PlatformNav";
 import { useGuarded } from "../useGuarded";
 
-const DEFAULT_OPTIONS: Array<{ value: MfaDefaultMethod; label: string }> = [
-  ...MFA_METHODS.map((value) => ({
-    value: value as MfaDefaultMethod,
-    label: MFA_METHOD_LABELS[value],
-  })),
-  {
-    value: "choose",
-    label: MFA_DEFAULT_METHOD_LABELS.choose,
-  },
-];
+const DEFAULT_OPTIONS: Array<{ value: MfaDefaultMethod; label: string }> = MFA_DEFAULT_CHOICES.map((value) => ({
+  value,
+  label: MFA_DEFAULT_METHOD_LABELS[value],
+}));
 
 export interface SignInVerificationSaveInput {
   method: MfaDefaultMethod;
@@ -117,7 +111,10 @@ export function SignInVerificationView({
             options={DEFAULT_OPTIONS}
             value={selectedMethod}
             disabled={pending}
-            onChange={(event) => setDraftMethod(event.target.value as MfaDefaultMethod)}
+            onChange={(event) => {
+              const next = MFA_DEFAULT_CHOICES.find((choice) => choice === event.target.value);
+              if (next) setDraftMethod(next);
+            }}
           />
         </Field>
 
