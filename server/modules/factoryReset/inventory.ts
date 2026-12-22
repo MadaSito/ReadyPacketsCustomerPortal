@@ -73,8 +73,8 @@ const add = (map: Map<Category, number>, category: Category, n: number) => { map
 
 /**
  * Counts what the reset would change, and the fingerprint (D3): per-category counts, the maximum id of every changed
- * table with an `id`, the CONFIG table counts and maxima when option iii is on, the sorted kept administrator ids,
- * the options and the manifest version.
+ * table with an `id` (for `REMOVE_OWNED` tables: of the removed rows only, L-M), the CONFIG table counts and maxima
+ * when option iii is on, the kept staff total, the sorted kept administrator ids, the options and the manifest version.
  */
 /**
  * Per-request counters that every call (the preview and the confirm themselves included) writes. They are counted and
@@ -111,6 +111,12 @@ export async function takeInventory(db: DbOrTx, options: ResetOptions): Promise<
     } else if (entry.class === "REMOVE_OWNED") {
       add(removed, category, await scalar(db, sql`SELECT COUNT(*) AS n FROM ${t} WHERE ${ownedByRemoved(table, roles)}`));
       add(kept, category, await scalar(db, sql`SELECT COUNT(*) AS n FROM ${t} WHERE NOT (${ownedByRemoved(table, roles)})`));
+      // L-M: only the rows the run removes are part of the plan. Kept administrators' own rows (sessions, passkey
+      // step-up challenges, sign-in history) change with every sign-in or step-up and must not make the preview stale.
+      if (withId.has(table)) {
+        maxima[table] = await scalar(db, sql`SELECT COALESCE(MAX(id), 0) AS n FROM ${t} WHERE ${ownedByRemoved(table, roles)}`);
+      }
+      continue;
     } else {
       const n = await scalar(db, sql`SELECT COUNT(*) AS n FROM ${t}`);
       add(entry.class === "CONFIG" ? configuration : removed, category, n);
@@ -131,8 +137,10 @@ export async function takeInventory(db: DbOrTx, options: ResetOptions): Promise<
   const counts: Record<string, number> = {};
   for (const [category, n] of removed) counts[`removed_${category}`] = n;
   for (const [category, n] of configuration) counts[`config_${category}`] = n;
+  // Kept counts are shown but not fingerprinted (L-M), except the kept staff total: a staff account created or
+  // removed between preview and confirm changes what option i would have meant.
   const fingerprint = createHash("sha256").update(JSON.stringify({
-    manifest: MANIFEST_VERSION, options, counts, kept: Object.fromEntries(kept), maxima, admins: admins.map((a) => a.id),
+    manifest: MANIFEST_VERSION, options, counts, keptStaff: kept.get("staff") ?? 0, maxima, admins: admins.map((a) => a.id),
   })).digest("hex");
   for (const [category, n] of volatile) {
     add(removed, category, n);

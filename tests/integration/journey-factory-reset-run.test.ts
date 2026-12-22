@@ -4,12 +4,19 @@
  * MANIFEST_CHANGED. SYNTHETIC data only (example.test).
  */
 import { spawnSync } from "node:child_process";
+import { utimes } from "node:fs/promises";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { RUNNER_LIMITS, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
+import { ACCOUNT_BATCH, DELETE_BATCH, MAIL_SETTINGS_RESET, NOTICES_QUEUED, RUNNER_LIMITS, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
 import { FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
 import { TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
 import { ulid } from "../../server/core/ids.js";
+import { createObjectStorage } from "../../server/modules/files/storage.js";
+import { MAIL_CAPTURE } from "../../server/modules/jobs/mail.js";
+import { readSetting } from "../../server/modules/platform/settingsRegistry.js";
+import { silentLogger } from "../helpers/fakes.js";
+import { syntheticAuthenticator } from "../../server/modules/assurance/webauthn.test-fixture.js";
 import { describeOpenRun, releaseFactoryReset } from "../../scripts/ops/lib/factoryResetRelease.js";
 import {
   HOST, bootstrapAdmin, Browser, createSystem, enrolTotp, linkToken, nextTotpStep, registerCustomer, stepUp, STRONG_PASSWORD, totpCode,
@@ -89,7 +96,10 @@ beforeAll(async () => {
   }));
 }, 180_000);
 afterAll(async () => sys?.close());
-afterEach(() => { RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS; vi.restoreAllMocks(); });
+afterEach(() => {
+  Object.assign(RUNNER_LIMITS, { stepBudgetMs: STEP_BUDGET_MS, accountDeleteBatch: DELETE_BATCH, accountUnits: ACCOUNT_BATCH });
+  vi.restoreAllMocks();
+});
 
 describe("factory reset, checkpoint 2 (the run)", () => {
   it("start refuses inside the waiting period and with a step-up older than the confirm", async () => {
@@ -284,7 +294,7 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(await count("SELECT COUNT(*) AS n FROM job_maintenance WHERE active = 1")).toBe(1);
     await expect(releaseFactoryReset(services, HOST, "ABANDON")).rejects.toMatchObject({ reasonCode: "HOST_RELEASE_INELIGIBLE" });
   });
-  it("fingerprint: the administrator's own requests between preview and confirm never move it; removable data does", async () => {
+  it("fingerprint: the administrators' own requests and rows between preview and confirm never move it; removable data does (B12.10, L-M)", async () => {
     const options = { staff: true, backups: false, configuration: false };
     // Every table with its row count and MAX(id), to name exactly what the administrator's requests write.
     const snapshot = async () => {
@@ -343,6 +353,278 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       await sys.t.pool.query("DELETE FROM users WHERE public_id = ?", [publicId]);
     }
     expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(false);
+
+    // L-M regression, one confirm per step-up method the server allows an administrator, against the real
+    // database-backed rate limiter. The e-mail code is not one: no administrator can hold the e-mail method (B10.4).
+    const adminId = await count("SELECT id AS n FROM users WHERE public_id = ?", [admin.publicId]);
+    const insertSession = (userId: number) => {
+      const sid = ulid(sys.clock.now().getTime());
+      const t = sys.clock.now();
+      return sys.t.pool.query(`INSERT INTO user_sessions (public_id, user_id, token_hash, csrf_secret_enc, authenticated_at, last_seen_at, absolute_expires_at)
+        VALUES (?, ?, ?, 'synthetic', ?, ?, ?)`, [sid, userId, sid.toLowerCase().padEnd(64, "0"), t, t, new Date(t.getTime() + 3_600_000)]);
+    };
+    const confirmThenCancel = async (between: () => Promise<void>) => {
+      await freshStepUp();
+      const pv = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options }));
+      await between();
+      const acks = Object.fromEntries(pv.requiredAcknowledgements.map((key) => [key, true]));
+      const confirmed = Browser.ok(await admin.browser.mutate<Run>("factoryReset.confirm", { previewToken: pv.previewToken, confirmationHost: HOST, acknowledgements: acks }));
+      expect(confirmed.state).toBe("scheduled");
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: confirmed.runId }));
+      expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(false);
+    };
+
+    // (a) Authenticator code step-up between preview and confirm.
+    await confirmThenCancel(() => freshStepUp());
+
+    // (b) Passkey step-up between preview and confirm: the real WebAuthn ceremony (begin writes a step_up row to
+    // assurance_challenges, a REMOVE_OWNED table; before L-M this made confirm refuse PREVIEW_STALE every time).
+    const device = syntheticAuthenticator(sys.config.canonicalOrigin);
+    await freshStepUp();
+    const reg = Browser.ok(await admin.browser.mutate<{ challengeId: string; options: { challenge: string } }>("assurance.beginPasskeyRegistration"));
+    Browser.ok(await admin.browser.mutate("assurance.finishPasskeyRegistration", {
+      challengeId: reg.challengeId, response: device.registration(reg.options.challenge), name: "Synthetic key",
+    }));
+    let counter = 1;
+    const passkeyStepUp = async () => {
+      sys.clock.advance(1_000); // the step-up must be later than the preview's issuedAt; TOTP step-ups advance the clock themselves
+      const begin = Browser.ok(await admin.browser.mutate<{ challengeId: string; options: { challenge: string } }>(
+        "assurance.beginPasskeyAuthentication", { purpose: "step_up" }));
+      counter += 1;
+      Browser.ok(await admin.browser.mutate("assurance.stepUp", {
+        password: admin.password, factor: { method: "passkey", challengeId: begin.challengeId, response: device.authentication(begin.options.challenge, counter) },
+      }));
+    };
+    await confirmThenCancel(passkeyStepUp);
+
+    // (c) A second administrator signing in for real between preview and confirm (user_sessions,
+    // identity_sign_in_events and assurance rows of a kept account).
+    const second = { email: "athena.second@example.test", password: STRONG_PASSWORD, secret: "" };
+    await sys.t.db.transaction((tx) => sys.container.services.identity.provisionLocalAccount({
+      email: second.email, name: "Athena Second", role: "admin", password: second.password, mustChangePassword: false,
+    }, { tx, reason: "demo_seed" }));
+    const enrolBrowser = sys.browser();
+    Browser.ok(await enrolBrowser.mutate("identity.signIn", { email: second.email, password: second.password }));
+    second.secret = (await enrolTotp(sys, enrolBrowser)).secret;
+    await confirmThenCancel(async () => {
+      const secondBrowser = sys.browser();
+      Browser.ok(await secondBrowser.mutate("identity.signIn", { email: second.email, password: second.password }));
+      nextTotpStep(sys.clock);
+      Browser.ok(await secondBrowser.mutate("assurance.challenge", { method: "totp", code: totpCode(second.secret, sys.clock) }));
+      await freshStepUp();
+    });
+    // The second administrator stays out of the later tests' way.
+    await sys.t.pool.query("UPDATE users SET status = 'suspended' WHERE email_index = ?", [sys.container.services.crypto.blindIndex(second.email, "users.email")]);
+    expect(adminId).toBeGreaterThan(0);
+
+    // A new session of an account the run removes (a customer) is part of the plan: confirm refuses PREVIEW_STALE.
+    const customerId = await count("SELECT id AS n FROM users WHERE role = 'customer' AND status = 'active' ORDER BY id DESC LIMIT 1");
+    await freshStepUp();
+    const p4 = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options }));
+    await insertSession(customerId);
+    await freshStepUp();
+    const ack4 = Object.fromEntries(p4.requiredAcknowledgements.map((key) => [key, true]));
+    expect((await admin.browser.mutate("factoryReset.confirm", { previewToken: p4.previewToken, confirmationHost: HOST, acknowledgements: ack4 }))
+      .error?.safe.reasonCode).toBe("PREVIEW_STALE");
   });
 
+  it("option ii and L-N: local archives are removed, off-site records stay, and an object a kept row still names survives", async () => {
+    const storage = createObjectStorage({ config: { storageDir: sys.config.storageDir }, logger: silentLogger });
+    const now = sys.clock.now();
+    const adminId = await count("SELECT id AS n FROM users WHERE public_id = ?", [admin.publicId]);
+    // One local archive with an off-site copy record.
+    const archiveKey = storage.newKey("backups");
+    await storage.put(archiveKey, Buffer.from("synthetic archive"));
+    const archiveId = ulid(now.getTime() + 1);
+    await sys.t.pool.query(`INSERT INTO backup_archives (public_id, state, installation_id, release_ref, storage_key, created_at, updated_at)
+      VALUES (?, 'completed', 'synthetic-installation', 'synthetic', ?, ?, ?)`, [archiveId, archiveKey, now, now]);
+    const backupId = await count("SELECT id AS n FROM backup_archives WHERE public_id = ?", [archiveId]);
+    await sys.t.pool.query(`INSERT INTO backup_remote_copies (public_id, backup_id, connection_public_id, provider_kind, connection_name, object_name, archive_sha256)
+      VALUES (?, ?, 'conn-synthetic', 'sftp', 'Off-site (synthetic)', 'rp-backup-synthetic.tar', ?)`, [ulid(now.getTime() + 2), backupId, "b".repeat(64)]);
+    const remoteBefore = (await sys.t.pool.query("SELECT * FROM backup_remote_copies ORDER BY id"))[0];
+    // One object named by a removed row (a finished portable export) and by a kept row (a branding image, kept
+    // without option iii); and one object named only by the removed row.
+    const shared = storage.newKey("files");
+    await storage.put(shared, Buffer.from("synthetic shared object"));
+    const onlyRemoved = storage.newKey("exports");
+    await storage.put(onlyRemoved, Buffer.from("synthetic export"));
+    for (const [i, key] of [shared, onlyRemoved].entries()) {
+      await sys.t.pool.query(`INSERT INTO portable_exports (public_id, requested_by, requester_public_id, requester_session_id, state, selection, storage_key, expires_at)
+        VALUES (?, ?, ?, 'synthetic-session', 'completed', 'all', ?, ?)`, [ulid(now.getTime() + 10 + i), adminId, admin.publicId, key, new Date(now.getTime() + 86_400_000)]);
+    }
+    await sys.t.pool.query(`INSERT INTO platform_presentation_images (public_id, storage_key, mime_type, byte_size, sha256, width, height)
+      VALUES (?, ?, 'image/png', 23, ?, 1, 1)`, [ulid(now.getTime() + 20), shared, "c".repeat(64)]);
+
+    const runId = await confirmAndWait({ staff: false, backups: true, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    const started = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    const done = started.state === "running" ? await continueUntilDone(runId) : started; // a full step budget may finish in start
+    expect(done.state).toBe("completed");
+
+    await expect(storage.stat(archiveKey)).resolves.toBeNull();
+    expect((await sys.t.pool.query("SELECT storage_key AS k, reason_code AS r FROM backup_archives WHERE public_id = ?", [archiveId]))[0])
+      .toEqual([{ k: null, r: "FACTORY_RESET_PURGED" }]);
+    expect((await sys.t.pool.query("SELECT * FROM backup_remote_copies ORDER BY id"))[0]).toEqual(remoteBefore);
+    expect(await count("SELECT COUNT(*) AS n FROM portable_exports")).toBe(0);
+    await expect(storage.stat(shared)).resolves.not.toBeNull(); // L-N: the kept branding row still names it
+    await expect(storage.stat(onlyRemoved)).resolves.toBeNull();
+    expect(await count("SELECT COUNT(*) AS n FROM platform_presentation_images WHERE storage_key = ?", [shared])).toBe(1);
+    const [[report]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string }]];
+    expect(JSON.parse(report!.c).notRemoved.still_referenced).toBeGreaterThanOrEqual(1);
+  });
+  it("N-r: a stage that deletes does not start until the audit log is sealed and spooled; the run fails continuably and resumes", async () => {
+    await sys.t.pool.query(`INSERT INTO order_name_history (order_id, old_name, new_name, actor_role, created_at)
+      VALUES (999999, 'Synthetic old', 'Synthetic new', 'system', ?)`, [sys.clock.now()]);
+    const runId = await confirmAndWait();
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    const untilStopped = async () => {
+      for (let i = 0; i < 20; i += 1) {
+        const run = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId }));
+        if (run.state !== "running") return run;
+      }
+      throw new Error("run did not stop");
+    };
+
+    // (1) The local seal fails: the run stops at the start of `orders`, nothing in orders is deleted.
+    const seal = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockRejectedValue(new Error("synthetic seal fault"));
+    const failedSeal = await untilStopped();
+    expect(failedSeal).toMatchObject({ state: "failed", stage: "orders", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
+    expect(seal.mock.calls.length).toBeGreaterThanOrEqual(3); // bounded retry
+    expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
+    expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(true);
+    seal.mockRestore();
+
+    // (2) An enabled SIEM destination whose spool fails blocks the same way; disabling it (an audited change) is the
+    // only way past.
+    const destination = ulid(sys.clock.now().getTime());
+    await sys.t.pool.query(`INSERT INTO siem_destinations (public_id, name, format, host, categories_json, enabled)
+      VALUES (?, 'Synthetic SIEM', 'rfc5424', 'siem.example.test', '[]', 1)`, [destination]);
+    const spool = vi.spyOn(sys.container.services.siem, "spoolNow")
+      .mockResolvedValue({ destinations: [{ publicId: destination, state: "failing", spooled: 0 }], cursorSeq: 0 });
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    const failedSpool = await untilStopped();
+    expect(failedSpool).toMatchObject({ state: "failed", stage: "orders", lastReasonCode: "SIEM_SPOOL_INCOMPLETE" });
+    expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
+    spool.mockRejectedValue(new Error("synthetic spool fault"));
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    expect(await untilStopped()).toMatchObject({ state: "failed", lastReasonCode: "SIEM_SPOOL_INCOMPLETE" });
+    expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
+    spool.mockRestore();
+    await sys.t.pool.query("UPDATE siem_destinations SET enabled = 0 WHERE public_id = ?", [destination]);
+
+    // (3) With the fault gone the run continues and completes.
+    sys.clock.advance(5 * 60_000 + 1);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+    expect((await continueUntilDone(runId)).state).toBe("completed");
+    expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(0);
+    await sys.t.pool.query("DELETE FROM siem_destinations WHERE public_id = ?", [destination]);
+  });
+  it("N-s and N-u/N-v: an account larger than one chunk is removed across units and resumed; the sweep keeps an object written mid-run", async () => {
+    const storage = createObjectStorage({ config: { storageDir: sys.config.storageDir }, logger: silentLogger });
+    const publicId = ulid(sys.clock.now().getTime());
+    const email = "nike.chunked@example.test";
+    const { crypto } = sys.container.services;
+    await sys.t.pool.query("INSERT INTO users (public_id, role, status, email_enc, email_index, name_enc) VALUES (?, 'customer', 'active', ?, ?, ?)", [
+      publicId, crypto.encrypt(email, `users.email:${publicId}`), crypto.blindIndex(email, "users.email"), crypto.encrypt("Nike Chunked", `users.name:${publicId}`),
+    ]);
+    const userId = await count("SELECT id AS n FROM users WHERE public_id = ?", [publicId]);
+    for (let i = 0; i < 7; i += 1) {
+      const sid = ulid(sys.clock.now().getTime() + i);
+      const t = sys.clock.now();
+      await sys.t.pool.query(`INSERT INTO user_sessions (public_id, user_id, token_hash, csrf_secret_enc, authenticated_at, last_seen_at, absolute_expires_at, revoked_at)
+        VALUES (?, ?, ?, 'synthetic', ?, ?, ?, ?)`, [sid, userId, sid.toLowerCase().padEnd(64, "0"), t, t, new Date(t.getTime() + 3_600_000), t]);
+    }
+    // An orphan object written an hour ago (swept) and, later, one written mid-run (kept).
+    const oldOrphan = storage.newKey("files");
+    await storage.put(oldOrphan, Buffer.from("synthetic old orphan"));
+    const hourAgo = new Date(Date.now() - 60 * 60_000);
+    await utimes(join(sys.config.storageDir, oldOrphan), hourAgo, hourAgo);
+
+    const runId = await confirmAndWait();
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    RUNNER_LIMITS.accountDeleteBatch = 3;
+    RUNNER_LIMITS.accountUnits = 1;
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    const midRun = storage.newKey("files");
+    await storage.put(midRun, Buffer.from("synthetic mid-run upload"));
+    const sessions = () => count("SELECT COUNT(*) AS n FROM user_sessions WHERE user_id = ?", [userId]);
+    let calls = 0;
+    // One unit per call; the rate-limit window is re-opened every 25 calls.
+    const until = async (done: () => Promise<boolean>) => {
+      for (let i = 0; i < 600; i += 1) {
+        if (await done()) return;
+        if (calls++ % 25 === 24) {
+          // A new rate-limit window; the lease lapses too, so taking it again needs a fresh step-up (D9.4).
+          sys.clock.advance(5 * 60_000 + 1);
+          await freshStepUp();
+        }
+        const run = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId }));
+        expect(run.state).toBe("running");
+      }
+      throw new Error("condition not reached");
+    };
+    await until(async () => (await sessions()) < 7);
+    // Interrupted after one chunk: three rows gone, the account row still open, the cursor names the account.
+    expect(await sessions()).toBe(4);
+    expect(await count("SELECT COUNT(*) AS n FROM users WHERE id = ? AND status = 'active'", [userId])).toBe(1);
+    const [[mid]] = (await sys.t.pool.query("SELECT counts_json AS c, stage FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string; stage: string }]];
+    expect(mid!.stage).toBe("accounts");
+    expect(JSON.parse(mid!.c).account).toMatchObject({ userId });
+
+    // Continued by another session after the lease lapses: the same account resumes, then closes.
+    sys.clock.advance(5 * 60_000 + 1);
+    const other = await signInAgain();
+    await freshStepUp(other);
+    RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+    RUNNER_LIMITS.accountUnits = 25;
+    expect((await continueUntilDone(runId, other)).state).toBe("completed");
+    admin = { ...admin, browser: other };
+    expect(await sessions()).toBe(0);
+    expect((await sys.t.pool.query("SELECT status, status_reason_code AS r FROM users WHERE id = ?", [userId]))[0]).toEqual([{ status: "deactivated", r: "FACTORY_RESET" }]);
+    await expect(storage.stat(oldOrphan)).resolves.toBeNull();
+    await expect(storage.stat(midRun)).resolves.not.toBeNull();
+    const [[end]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string }]];
+    const sweep = JSON.parse(end!.c).sweep as Record<string, { removed: number; kept: number; last: string | null }>;
+    expect(sweep.files!.removed).toBeGreaterThanOrEqual(1);
+    expect(sweep.files!.kept).toBeGreaterThanOrEqual(1);
+  });
+  it("N-t and option iii: the finished notice waits 72 hours, the report says why, and it renders from the built-in template", async () => {
+    const runId = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    const started = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    expect((started.state === "running" ? await continueUntilDone(runId) : started).state).toBe("completed");
+    expect(await count("SELECT COUNT(*) AS n FROM mail_templates")).toBe(0);
+    const [notices] = (await sys.t.pool.query(`SELECT expires_at AS e, created_at AS c FROM mail_outbox WHERE template = 'factory_reset.finished'
+      ORDER BY id DESC LIMIT 1`)) as unknown as [{ e: Date; c: Date }[]];
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.e.getTime() - notices[0]!.c.getTime()).toBe(72 * 60 * 60_000);
+    const [[report]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string }]];
+    expect(JSON.parse(report!.c).notices).toEqual(expect.arrayContaining([NOTICES_QUEUED, MAIL_SETTINGS_RESET]));
+    // Rendered by the mail module from the template registered in code (mail_templates is empty).
+    // Option iii resets the mail delivery settings, so a delivery attempt before mail is set up holds the notice
+    // (MAIL_NOT_CONFIGURED); a held notice is sent by a resend from the mail log while it is unexpired (72 h).
+    const [[held]] = (await sys.t.pool.query("SELECT public_id AS id, state FROM mail_outbox WHERE template = 'factory_reset.finished' ORDER BY id DESC LIMIT 1")) as unknown as [[{ id: string; state: string }]];
+    expect(["queued", "held"]).toContain(held!.state);
+    // "Set up mail": here the test system's capture transport.
+    await sys.container.services.settings.set(MAIL_CAPTURE.key, true);
+    expect(await readSetting(sys.container.services.settings, MAIL_CAPTURE)).toBe(true);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate("jobs.admin.setMaintenance", { active: false, expectedActive: true }));
+    await sys.drainJobs();
+    const [[after]] = (await sys.t.pool.query("SELECT state FROM mail_outbox WHERE public_id = ?", [held!.id])) as unknown as [[{ state: string }]];
+    if (after!.state === "held") Browser.ok(await admin.browser.mutate("jobs.admin.resend", { publicId: held!.id }));
+    const mail = await sys.inbox(admin.email);
+    expect(mail.some((m) => m.subject.startsWith("Factory reset finished on ") && m.text.includes("has finished"))).toBe(true);
+  });
 });

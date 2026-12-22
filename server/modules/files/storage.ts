@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, opendir, rename, rm, unlink } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, opendir, readdir, rename, rm, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { isAbsolute, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -17,6 +17,8 @@ const uploadOwnedLeaf = /^(?:\.partial-)?f1[0-9a-f]{30}$/u;
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
+const SWEEPABLE_NAMESPACES: ReadonlySet<string> = new Set(["files", "staging", "exports", "quarantine"]);
+
 export interface LocalObjectStorage extends ObjectStorage {
   newUploadKey(): string;
   checkRoot(): Promise<void>;
@@ -25,12 +27,15 @@ export interface LocalObjectStorage extends ObjectStorage {
    * Increment 25 (factory reset, objects_sweep): unlink unreferenced objects of one namespace. Only well-formed leaves
    * that are regular, single-link, owner-only files are touched; anything else is refused and counted, never
    * followed. `isReferenced` is asked for every candidate key; a key it reports (or that is busy) is kept.
+   * N-u: leaves are visited in sorted order after `after` (the previous call's `last`), at most `limit` per call.
+   * N-v: a file modified at or after `modifiedBefore` is kept (written while the sweep runs; its row may not be
+   * committed yet).
    */
   sweepNamespace(
     name: "files" | "staging" | "exports" | "quarantine",
     isReferenced: (key: string) => Promise<boolean>,
-    options?: { signal?: AbortSignal; limit?: number },
-  ): Promise<{ removed: number; kept: number; refused: number; more: boolean }>;
+    options?: { signal?: AbortSignal; limit?: number; after?: string; modifiedBefore?: Date },
+  ): Promise<{ removed: number; kept: number; refused: number; more: boolean; last: string | null }>;
   inspect<T>(key: string, inspect: (read: (offset: number, length: number) => Promise<Buffer>, size: number) => Promise<T>): Promise<T>;
   withConversionDirectory<T>(work: (path: string) => Promise<T>): Promise<T>;
 }
@@ -340,17 +345,25 @@ export function createObjectStorage({ config, logger }: { config: Pick<AppConfig
       });
     },
     async sweepNamespace(name, isReferenced, options = {}) {
+      // Closed list at runtime too: never an empty, root, nested or backups namespace.
+      if (!SWEEPABLE_NAMESPACES.has(name)) throw new DomainError("VALIDATION", "INVALID_OBJECT_KEY", "Unknown storage namespace.");
       const directory = await namespace(name);
-      const limit = options.limit ?? 1000;
+      const limit = Math.max(1, options.limit ?? 1000);
       let removed = 0;
       let kept = 0;
       let refused = 0;
-      let more = false;
+      let last: string | null = null;
       try {
-        for await (const entry of await opendir(fdPath(directory))) {
+        // N-u: sorted, resumed after the cursor. The listing is still read whole (names only); the per-entry work
+        // (reference queries, opens) is done once per entry across calls.
+        const entries = (await readdir(fdPath(directory), { withFileTypes: true }))
+          .filter((e) => options.after === undefined || e.name > options.after)
+          .sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+        const batch = entries.slice(0, limit);
+        for (const entry of batch) {
           options.signal?.throwIfAborted();
-          if (removed >= limit) { more = true; break; }
           const leaf = entry.name;
+          last = leaf;
           const key = `${name}/${leaf}`;
           const wellFormed = keyPattern.test(key) || (name === "staging" && uploadOwnedLeaf.test(leaf));
           if (!entry.isFile() || !wellFormed) { refused++; continue; }
@@ -359,6 +372,7 @@ export function createObjectStorage({ config, logger }: { config: Pick<AppConfig
           try {
             const file = await openRegular(path);
             try {
+              if (options.modifiedBefore && (await file.stat()).mtime.getTime() >= options.modifiedBefore.getTime()) { kept++; continue; }
               await unlink(path);
               removed++;
             } finally {
@@ -369,7 +383,7 @@ export function createObjectStorage({ config, logger }: { config: Pick<AppConfig
           }
         }
         if (removed) await directory.sync();
-        return { removed, kept, refused, more };
+        return { removed, kept, refused, more: entries.length > batch.length, last };
       } finally {
         await directory.close();
       }

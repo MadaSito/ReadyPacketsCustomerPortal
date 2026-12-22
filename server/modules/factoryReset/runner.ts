@@ -31,10 +31,13 @@ export const LEASE_MS = 60_000;
 /** One start/continue call works for at most this long (wall clock), then returns with the run still running. */
 export const STEP_BUDGET_MS = 20_000;
 /** Test seam: integration tests lower the step budget to drive a run unit by unit. Never read from configuration. */
-export const RUNNER_LIMITS: { stepBudgetMs: number } = { stepBudgetMs: STEP_BUDGET_MS };
 export const DELETE_BATCH = 500;
 export const OBJECT_BATCH = 100;
 export const ACCOUNT_BATCH = 25;
+/** Test seam: the step budget, and the per-account chunk size and units per `accounts` call (N-s). */
+export const RUNNER_LIMITS: { stepBudgetMs: number; accountDeleteBatch: number; accountUnits: number } = {
+  stepBudgetMs: STEP_BUDGET_MS, accountDeleteBatch: DELETE_BATCH, accountUnits: ACCOUNT_BATCH,
+};
 const MYSQL_ROW_IS_REFERENCED = 1451;
 
 export type NotRemovedReason = "invalid_key" | "object_missing" | "still_referenced" | "held";
@@ -53,14 +56,27 @@ export interface Progress {
   done: string[];
   /** Users-id cursor for the per-account stages. */
   cursor: number;
+  /** N-s: the account being removed and its owned tables already emptied (null between accounts). */
+  account: { userId: number; done: string[] } | null;
   /** Object keys whose owner rows are committed as deleted and whose objects are still to delete. */
   pendingObjects: string[];
   sessionsRevoked: number;
   external: { label: string; count: number | null }[];
-  sweep: Record<string, { removed: number; kept: number; refused: number }>;
+  /** Per namespace; `last` is the sorted-order cursor (N-u). */
+  sweep: Record<string, { removed: number; kept: number; refused: number; last?: string | null }>;
   spool: { destinationPublicId: string; state: string; spooled: number }[];
   verify: { ok: boolean; failures: string[] } | null;
   notices: string[];
+  /**
+   * N-r: the highest stage index at whose start every audit event so far was sealed (and spooled to every enabled
+   * SIEM destination). A stage at index EVIDENCE_FROM_STAGE or later does not start below it. -1: none yet.
+   */
+  sealedThroughStageIndex: number;
+  /**
+   * N-v: host wall-clock time (ms) of the run's first unit. File modification times are host wall-clock times, so the
+   * sweep compares them with this rather than with the application clock.
+   */
+  startedWallMs?: number;
   /** `removed` as it was when the current stage began (stage_completed reports the difference: at most 16 counts). */
   stageBase: Record<string, number>;
 }
@@ -71,8 +87,8 @@ export function parseProgress(text: string): Progress {
   const isProgress = typeof raw.planned === "object" && raw.planned !== null;
   const base: Progress = {
     planned: isProgress ? (raw.planned as Record<string, number>) : (raw as Record<string, number>),
-    removed: {}, notRemoved: {}, objectsRemoved: 0, watermarks: {}, done: [], cursor: 0, pendingObjects: [],
-    sessionsRevoked: 0, external: [], sweep: {}, spool: [], verify: null, notices: [], stageBase: {},
+    removed: {}, notRemoved: {}, objectsRemoved: 0, watermarks: {}, done: [], cursor: 0, account: null, pendingObjects: [],
+    sessionsRevoked: 0, external: [], sweep: {}, spool: [], verify: null, notices: [], sealedThroughStageIndex: -1, stageBase: {},
   };
   return isProgress ? { ...base, ...(raw as Partial<Progress>), planned: base.planned } : base;
 }
@@ -145,6 +161,7 @@ export function createRunner(deps: ModuleDeps) {
     return db.transaction(async (tx) => {
       const run = await lockFenced(tx, fence);
       const progress = parseProgress(run.countsJson);
+      progress.startedWallMs ??= Date.now();
       const result = await work(tx, run, progress);
       const t = now();
       await tx.update(factoryResetRuns).set({
@@ -155,41 +172,55 @@ export function createRunner(deps: ModuleDeps) {
     });
   }
 
-  const optionsOf = (run: RunRow): ResetOptions => {
+  const optionsOf = (run: Pick<RunRow, "optionsJson">): ResetOptions => {
     try { return JSON.parse(run.optionsJson) as ResetOptions; } catch { return { staff: false, backups: false, configuration: false }; }
   };
 
   /* ------------------------------------------------------------------------------------------------ objects */
 
-  /** Delete objects whose owner rows are committed as gone. Idempotent: a missing object is already gone. */
+  /**
+   * Delete objects whose owner rows are committed as gone. Idempotent: a missing object is already gone. N-s: the
+   * keys are classified here, after the owner rows' transaction committed (no storage call inside a unit): a key that a
+   * kept row still names is kept (L-N), an invalid key or a missing object is counted, the rest are deleted.
+   */
   async function drainPendingObjects(fence: Fence): Promise<void> {
-    const [run] = await db.select({ countsJson: factoryResetRuns.countsJson }).from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId));
+    const [run] = await db.select({ countsJson: factoryResetRuns.countsJson, optionsJson: factoryResetRuns.optionsJson })
+      .from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId));
     const pending = run ? parseProgress(run.countsJson).pendingObjects : [];
     if (pending.length === 0) return;
+    const options = optionsOf(run!);
     let removed = 0;
+    const notRemoved: Partial<Record<NotRemovedReason, number>> = {};
+    const count = (reason: NotRemovedReason) => { notRemoved[reason] = (notRemoved[reason] ?? 0) + 1; };
     const failed: string[] = [];
     for (const key of pending) {
+      // L-N: a key that a kept row still references is never deleted, even when a removed row also named it.
+      if (await isKeptKey(key, options)) { count("still_referenced"); continue; }
+      let present: boolean;
+      try {
+        present = (await deps.storage.stat(key)) !== null;
+      } catch (error) {
+        count(error instanceof DomainError && error.reasonCode === "INVALID_OBJECT_KEY" ? "invalid_key" : "object_missing");
+        continue;
+      }
+      if (!present) { count("object_missing"); continue; }
       try { await deps.storage.delete(key); removed += 1; } catch { failed.push(key); }
     }
     await unit(fence, async (_tx, _run, progress) => {
       progress.pendingObjects = progress.pendingObjects.filter((k) => !pending.includes(k) || failed.includes(k));
       progress.objectsRemoved += removed;
+      for (const [reason, n] of Object.entries(notRemoved) as [NotRemovedReason, number][]) {
+        progress.notRemoved[reason] = (progress.notRemoved[reason] ?? 0) + n;
+      }
     });
     if (failed.length > 0) throw new DomainError("UNAVAILABLE", "OBJECT_DELETE_FAILED", "Some files could not be deleted; continue to retry.");
   }
 
-  /** Classify the keys of rows about to be deleted: valid and present keys become pending deletions. */
-  async function collectKeys(progress: Progress, keys: (string | null)[]): Promise<void> {
+  /** The keys of rows about to be deleted become pending deletions (classified after commit, N-s). */
+  function collectKeys(progress: Progress, keys: (string | null)[]): void {
     for (const key of keys) {
       if (key === null || key === "") continue;
-      try {
-        const stat = await deps.storage.stat(key);
-        if (stat === null) progress.notRemoved.object_missing = (progress.notRemoved.object_missing ?? 0) + 1;
-        else progress.pendingObjects.push(key);
-      } catch (error) {
-        const reason = error instanceof DomainError && error.reasonCode === "INVALID_OBJECT_KEY" ? "invalid_key" : "object_missing";
-        progress.notRemoved[reason] = (progress.notRemoved[reason] ?? 0) + 1;
-      }
+      if (!progress.pendingObjects.includes(key)) progress.pendingObjects.push(key);
     }
   }
 
@@ -228,7 +259,7 @@ export function createRunner(deps: ModuleDeps) {
         const cols = sql.join(keyColumns.map((c) => sql.identifier(c)), sql`, `);
         const batch = await rows<Record<string, unknown>>(tx, sql`SELECT id, ${cols} FROM ${sql.identifier(table)}
           WHERE ${where} ORDER BY id LIMIT ${OBJECT_BATCH} FOR UPDATE`);
-        await collectKeys(progress, batch.flatMap((r) => keyColumns.map((c) => (typeof r[c] === "string" ? r[c] : null))));
+        collectKeys(progress, batch.flatMap((r) => keyColumns.map((c) => (typeof r[c] === "string" ? r[c] : null))));
         n = batch.length === 0 ? 0 : affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)}
           WHERE id IN (${sql.join(batch.map((r) => sql`${Number(r.id)}`), sql`, `)})`));
         add(progress, categoryOf(table), n);
@@ -289,21 +320,36 @@ export function createRunner(deps: ModuleDeps) {
     return tableBatch(fence, "customer_ref_history");
   }
 
-  /** One removed account per transaction: its owned rows child-first, then the account row. */
+  /**
+   * One unit per transaction (N-s): the current account's next owned table loses at most `accountDeleteBatch` rows;
+   * the account row is closed (tombstone, or deleted) only once every owned table of it is empty. The account and the
+   * owned tables already emptied are kept in progress, so an interrupted run resumes the same account.
+   */
   async function accountsBatch(fence: Fence): Promise<boolean> {
     const ownedTables = STAGE_TABLES.accounts.filter((t) => t !== "users");
-    for (let i = 0; i < ACCOUNT_BATCH; i += 1) {
+    for (let i = 0; i < RUNNER_LIMITS.accountUnits; i += 1) {
       const more = await unit(fence, async (tx, run, progress) => {
         const roles = removedRoles(optionsOf(run));
-        const [account] = await tx.select().from(users).where(and(
-          sql`${users.id} > ${progress.cursor}`, sql`${users.role} IN (${sql.join(roles.map((r) => sql`${r}`), sql`, `)})`,
-        )).orderBy(users.id).limit(1).for("update");
-        if (!account) { progress.cursor = 0; return false; }
+        const roleIn = sql`${users.role} IN (${sql.join(roles.map((r) => sql`${r}`), sql`, `)})`;
+        const [account] = progress.account
+          ? await tx.select().from(users).where(and(eq(users.id, progress.account.userId), roleIn)).limit(1).for("update")
+          : await tx.select().from(users).where(and(sql`${users.id} > ${progress.cursor}`, roleIn)).orderBy(users.id).limit(1).for("update");
+        if (!account) {
+          if (progress.account) { progress.cursor = progress.account.userId; progress.account = null; return true; }
+          progress.cursor = 0;
+          return false;
+        }
         if (account.id === run.actorUserId || account.role === "admin") throw new Error("FACTORY_RESET_ADMIN_IN_REMOVED_SET");
-        for (const table of ownedTables) {
+        const current = progress.account?.userId === account.id ? progress.account : { userId: account.id, done: [] as string[] };
+        progress.account = current;
+        const table = ownedTables.find((t) => !current.done.includes(t));
+        if (table) {
           const owner = ownerPredicate(table, account.id, account.publicId);
-          const n = affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${owner}`));
+          const limit = Math.max(1, RUNNER_LIMITS.accountDeleteBatch);
+          const n = affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${owner} LIMIT ${limit}`));
           add(progress, categoryOf(table), n);
+          if (n < limit) current.done.push(table);
+          return true;
         }
         const t = now();
         const tombstone = {
@@ -327,6 +373,7 @@ export function createRunner(deps: ModuleDeps) {
           }
         }
         progress.cursor = account.id;
+        progress.account = null;
         return true;
       });
       if (!more) return true;
@@ -381,12 +428,18 @@ export function createRunner(deps: ModuleDeps) {
         for (const table of owner.ownerTables) if (!KEPT_KEY_QUERIES[table]) throw new Error(`OBJECT_OWNER_UNDECLARED:${table}`);
       }
     }
+    // N-v: an object written from five minutes before the run's first unit onwards is kept: an administrator's upload
+    // (a kept knowledge attachment or branding image) may not have committed its row yet.
+    const modifiedBefore = new Date((progress.startedWallMs ?? Date.now()) - SWEEP_MTIME_MARGIN_MS);
     for (const name of NAMESPACES) {
       if (name === "backups" || progress.done.includes(`sweep:${name}`)) continue;
-      const result = await local.sweepNamespace(name, (key) => isKeptKey(key, options), { limit: 500 });
+      const after = progress.sweep[name]?.last ?? undefined;
+      const result = await local.sweepNamespace(name, (key) => isKeptKey(key, options), { limit: 500, after, modifiedBefore });
       await unit(fence, async (_tx, _run, p) => {
         const s = p.sweep[name] ?? { removed: 0, kept: 0, refused: 0 };
-        p.sweep[name] = { removed: s.removed + result.removed, kept: result.kept, refused: result.refused };
+        p.sweep[name] = {
+          removed: s.removed + result.removed, kept: s.kept + result.kept, refused: s.refused + result.refused, last: result.last ?? s.last ?? null,
+        };
         p.objectsRemoved += result.removed;
         if (!result.more) p.done.push(`sweep:${name}`);
       });
@@ -467,16 +520,44 @@ export function createRunner(deps: ModuleDeps) {
     }
   }
 
-  /** Seal the chain so far and push it to every SIEM spool before the next stage deletes anything (D9.4). */
-  async function spoolPoint(fence: Fence): Promise<void> {
-    const sealed = await deps.services.auditCenter.sealPending().catch(() => null);
-    if (!sealed) return;
-    if ((await enabledSiemDestinations(db)).length === 0) return;
-    const result = await deps.services.siem.spoolNow({ upToSeq: sealed.headSeq }).catch(() => null);
-    if (!result) return;
-    await unit(fence, async (_tx, _run, progress) => {
-      progress.spool = result.destinations.map((d) => ({ destinationPublicId: d.publicId, state: d.state, spooled: d.spooled }));
-    });
+  /**
+   * N-r (lead's ruling): no stage that deletes starts unless every audit event up to it is sealed into the local chain
+   * and, for every enabled SIEM destination, spooled. Checked at the start of the stage (not only at the end of the
+   * previous one, whose close has already committed the next stage). The seal is retried a bounded number of times;
+   * a failure fails the run continuably (gate held) with AUDIT_SEAL_INCOMPLETE or SIEM_SPOOL_INCOMPLETE. The only way
+   * past a failing destination is to disable it, which is an audited change. There is no bypass.
+   * `platform.factory_reset.started` and the first two stages' events are covered by the first check (stage index
+   * EVIDENCE_FROM_STAGE): stages 0 and 1 delete nothing (sessions are revoked in place; the external report reads).
+   */
+  async function ensureEvidence(fence: Fence, run: RunRow): Promise<void> {
+    const progress = parseProgress(run.countsJson);
+    if (run.stageIndex < EVIDENCE_FROM_STAGE || progress.sealedThroughStageIndex >= run.stageIndex) return;
+    const [mark] = await rows<{ id: unknown }>(db, sql`SELECT COALESCE(MAX(id), 0) AS id FROM audit_events`);
+    const markId = Number(mark?.id ?? 0);
+    const sealedUpToMark = async () => markId === 0
+      || (await rows(db, sql`SELECT 1 AS n FROM audit_chain WHERE event_row_id = ${markId} LIMIT 1`)).length > 0;
+    let sealed: { headSeq: number } | null = null;
+    for (let attempt = 0; attempt < SEAL_ATTEMPTS && !sealed; attempt += 1) {
+      const result = await deps.services.auditCenter.sealPending().catch(() => null);
+      if (result && await sealedUpToMark()) sealed = result;
+    }
+    if (!sealed) {
+      throw new DomainError("UNAVAILABLE", "AUDIT_SEAL_INCOMPLETE",
+        "The audit log could not be sealed, so the next stage did not start. Continue to try again.");
+    }
+    let spool: Progress["spool"] = progress.spool;
+    if ((await enabledSiemDestinations(db)).length > 0) {
+      const result = await deps.services.siem.spoolNow({ upToSeq: sealed.headSeq }).catch(() => null);
+      if (result) spool = result.destinations.map((d) => ({ destinationPublicId: d.publicId, state: d.state, spooled: d.spooled }));
+      const incomplete = !result || result.destinations.some((d) => d.state !== "disabled" && d.state !== "spooled");
+      if (result) await unit(fence, async (_tx, _run, p) => { p.spool = spool; });
+      if (incomplete) {
+        throw new DomainError("UNAVAILABLE", "SIEM_SPOOL_INCOMPLETE",
+          "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start. "
+          + "Fix the destination or disable it, then continue.");
+      }
+    }
+    await unit(fence, async (_tx, _run, p) => { p.sealedThroughStageIndex = run.stageIndex; });
   }
 
   /** Close the stage under the fence: audit it, move to the next one (or finish the run). */
@@ -515,20 +596,37 @@ export function createRunner(deps: ModuleDeps) {
       }).where(eq(factoryResetRuns.id, run.id));
       return "next" as const;
     });
-    if (outcome === "completed") await deps.services.auditCenter.sealPending().catch(() => null);
-    else await spoolPoint(fence);
+    if (outcome === "completed") {
+      // N-r (iv): the run is complete, nothing is left to delete; a failed final seal is reported, not swallowed.
+      const sealed = await deps.services.auditCenter.sealPending().catch(() => null);
+      if (!sealed) {
+        await db.transaction(async (tx) => {
+          const [row] = await tx.select({ countsJson: factoryResetRuns.countsJson }).from(factoryResetRuns)
+            .where(eq(factoryResetRuns.id, fence.runId)).for("update");
+          if (!row) return;
+          const progress = parseProgress(row.countsJson);
+          progress.notices = [...new Set([...progress.notices, FINAL_SEAL_PENDING])];
+          await tx.update(factoryResetRuns).set({ countsJson: JSON.stringify(progress) }).where(eq(factoryResetRuns.id, fence.runId));
+        });
+      }
+    }
     return outcome;
   }
 
   async function queueFinishedNotices(fence: Fence): Promise<void> {
     const recipients = await noticeRecipients(db);
-    await unit(fence, async (tx, run) => {
+    await unit(fence, async (tx, run, progress) => {
+      // N-t: the outbox is not delivered while worker maintenance is on; the notice waits at the mail maximum (72 h).
+      const expiresAt = new Date(now().getTime() + NOTICE_TTL_MS);
       for (const r of recipients) {
         await deps.mailer.enqueue({
           template: FINISHED_TEMPLATE, to: { userId: r.id }, vars: { host: hostOf(deps.config.canonicalOrigin) },
-          idempotencyKey: `factory-reset:${run.publicId}:finished:${r.publicId}`,
+          idempotencyKey: `factory-reset:${run.publicId}:finished:${r.publicId}`, expiresAt,
         }, tx);
       }
+      const notices = [NOTICES_QUEUED];
+      if (optionsOf(run).configuration) notices.push(MAIL_SETTINGS_RESET);
+      progress.notices = [...new Set([...progress.notices, ...notices])];
     });
   }
 
@@ -543,6 +641,7 @@ export function createRunner(deps: ModuleDeps) {
       const [run] = await db.select().from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId)).limit(1);
       if (!run || run.state !== "running" || run.fencingToken !== fence.token || run.leaseOwner !== fence.owner) throw new LeaseLost();
       const stage = run.stage ?? FACTORY_RESET_STAGES[0];
+      await ensureEvidence(fence, run);
       const finished = await stageBatch(fence, run, stage);
       if (finished) {
         await drainPendingObjects(fence);
@@ -575,6 +674,18 @@ function stageDelta(progress: Progress): Record<string, number> {
 }
 
 export const FINISHED_TEMPLATE = "factory_reset.finished";
+/** N-r: stage index of `orders`, the first stage that deletes. */
+export const EVIDENCE_FROM_STAGE = FACTORY_RESET_STAGES.indexOf("orders");
+const SEAL_ATTEMPTS = 3;
+/** N-t: the mail module's maximum expiry. */
+const NOTICE_TTL_MS = 72 * 60 * 60_000;
+export const NOTICES_QUEUED = "Notices are queued and are sent once maintenance is turned off and mail is set up.";
+/** N-t: option iii resets the mail delivery settings (SMTP and Microsoft Graph configuration, sender, routing). */
+export const MAIL_SETTINGS_RESET = "This reset also cleared the mail settings. Set up mail again before the notices can be sent.";
+const SWEEP_MTIME_MARGIN_MS = 5 * 60_000;
+/** N-r (iv): report notice when the final seal after completion failed (the audit seal job seals it later). */
+export const FINAL_SEAL_PENDING = "The last audit events of this reset are not sealed yet. The audit seal job seals them; "
+  + "check Audit Center integrity once worker maintenance is off.";
 /** A4: written by the host release command for every administrator. */
 export const ABANDONED_TEMPLATE = "factory_reset.abandoned";
 

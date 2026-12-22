@@ -1146,8 +1146,105 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
       `factory_reset.abandoned` mails in one transaction.
     - It does not change maintenance.
     - Adding it to `scripts/build-server.mjs` (one line) is proposed to that file's owner and not done here.
-13. Proposed to their owners and not done here: A3 (`create-admin` refuses while a run is open) and A4
-    (`deploy/upgrade.sh` refuses while a run is open).
+13. Routed to their owners by the lead (2:20 PM): A3 (`create-admin` refuses while a run is open) to identity_builder,
+    and A4 (`deploy/upgrade.sh` refuses while a run is open, plus the build entry) to delivery_builder. The
+    `upgrade.sh` change only adds a refusal. It reads `HELD_SQL_DB_CLOCK`, fails closed on a read error, and its CI
+    step is the A5.7 test.
+
+### B13 — Reviewer's read of 5404cfb2 and the lead's rulings (2:21 and 2:26 PM)
+
+1. L-M (a blocker, by the lead's ruling). The fingerprint took `MAX(id)` over whole `REMOVE_OWNED` tables. Rows of
+   kept accounts moved it, for example a passkey step-up (a `step_up` row in `assurance_challenges`) or another
+   administrator signing in (`user_sessions`, `identity_sign_in_events`). A passkey administrator could therefore
+   never confirm. The maxima of `REMOVE_OWNED` tables are now taken over the rows the run removes only
+   (`ownedByRemoved`, the same predicate as the removed counts shown in the preview). Kept counts are shown but not
+   fingerprinted, except the kept staff total.
+   - The failing test came first. The passkey and second-administrator cases refused `PREVIEW_STALE` against the old
+     inventory.
+   - There is one confirm journey per method an administrator can use: authenticator, and passkey (a real WebAuthn
+     ceremony with the synthetic authenticator). Each runs against the database-backed rate limiter, plus one with a
+     second administrator signing in for real.
+   - The e-mail code is not tested, because no administrator can hold that method (B10.4).
+   - A new row owned by a removed account (a customer session) still refuses `PREVIEW_STALE`.
+   - The earlier snapshot test missed this. It drove only authenticator step-ups, which update the session row and
+     insert none, and only the same administrator's requests.
+2. L-N. Per-object deletion (`drainPendingObjects`) asks the same kept-reference question as the sweep (`isKeptKey`:
+   every `kept` owner, and the `configuration` owners when option iii is off). A key that a kept row still names is
+   counted `still_referenced` and not deleted. Test: one key named by a removed portable export and by a kept
+   branding image survives, and a key named only by the removed export is deleted.
+3. N-r (lead's ruling). No stage that deletes starts unless every audit event up to it is sealed.
+   - `progress.sealedThroughStageIndex` is checked at the top of `step()`, before the stage's first batch, from
+     `orders` (index 2) on. The check is not tied to the end of the previous stage.
+   - Sealing: `sealPending` is retried up to 3 times. It counts as sealed only if the newest `audit_events` row read
+     before the seal is in `audit_chain`. On failure the run fails continuably with `AUDIT_SEAL_INCOMPLETE`, and the
+     gate stays held.
+   - Spool: for every enabled SIEM destination, `spoolNow` must return `spooled`. A thrown call, `failing` or
+     `spool_full` gives `SIEM_SPOOL_INCOMPLETE`. The only way past is to disable the destination, which is an audited
+     change. There is no bypass.
+   - The `platform.factory_reset.started` event and the events of stages 0 and 1 are covered by the first check, at
+     stage index 2. `sealPending` seals every pending event. Stages 0 and 1 delete nothing: sessions are revoked in
+     place and the external report only reads.
+   - A failed final seal after completion adds the `final_seal_pending` notice ("The last audit events of this reset
+     are not sealed yet …") to the report.
+   - Tests: an injected `sealPending` failure, then an injected `spoolNow` failure (a `failing` state, then a thrown
+     call), both after `revoke_sessions`. The run fails at `orders` with the reason, the `orders` row is not deleted,
+     and the run completes once the fault is removed or the destination is disabled.
+4. N-s (lead: both).
+   - Object keys are collected raw inside the unit. `storage.stat` runs only in `drainPendingObjects`, after the owner
+     rows' commit, and classifies `invalid_key` and `object_missing` there.
+   - `accounts` deletes each owned table in chunks of `DELETE_BATCH`, one chunk per unit. The account and its emptied
+     tables are kept in `progress.account`. The `users` row is closed (tombstone, or deleted) only when every owned
+     table is empty.
+   - Test seam: `RUNNER_LIMITS.accountDeleteBatch` and `RUNNER_LIMITS.accountUnits`, never read from configuration.
+   - Test: an account with 7 rows and a chunk of 3, interrupted after one chunk, then continued by another session.
+5. N-u and N-v (the same function).
+   - `sweepNamespace` visits leaves in sorted order after a cursor, kept in `progress.sweep[ns].last`, with at most
+     `limit` per call, so each entry's reference queries run once. The name listing itself is still read whole on
+     each call.
+   - A file modified at or after the run's first unit less 5 minutes is kept and counted `kept`. The floor is
+     host wall-clock time (`progress.startedWallMs`), because file modification times are host wall-clock times.
+   - Tests: a storage unit test of the cursor (each entry is asked once) and the floor, and an integration run in
+     which an old orphan is removed and an object written mid-run survives.
+6. N-t.
+   - The finished notices expire at the mail module's 72-hour maximum.
+   - The report says "Notices are queued and are sent once maintenance is turned off and mail is set up."
+   - SMTP and Microsoft Graph settings (`integrations.smtp.*`, `integrations.graph.*`, `jobs.mail.*`) are in the
+     resettable set. Under option iii the report adds "This reset also cleared the mail settings. Set up mail again
+     before the notices can be sent."
+   - Test: a full option iii run. `mail_templates` is empty afterwards, and the notice renders from the template
+     registered in code once mail is set up and worker maintenance is off.
+   - Found while testing, for the lead: a notice the worker tries before mail is set up ends `held`
+     (`MAIL_NOT_CONFIGURED`). Held mail is not retried by itself; it is sent by a resend from the mail log while it is
+     unexpired (72 h). So the order matters: set up mail first, then turn maintenance off; otherwise resend. The
+     report sentence as ruled does not say this. The test follows the code (it resends if the notice is held).
+7. T-1 is not changed, because the contract requires `NULL`. The B1 table sets `trashed_at`, `trashed_by_user_id` and
+   `trash_batch_id` to `NULL`, and condition 4 says that no trash record or batch remains.
+   - With `trashed_at` set, every trash and "include trashed" read that tests `trashed_at IS NOT NULL` would start
+     returning reset tombstones. That is the class of leak B1 condition 2 forbids.
+   - Ordinary purges keep `trashed_at`, and those readers already exclude them by `purged_at`. Reset tombstones are
+     excluded by both columns.
+   - This is for the lead to rule on before any change.
+8. `sweepNamespace` refuses, at runtime, any name outside `files`, `staging`, `exports` and `quarantine`, including an
+   empty, root, nested or `backups` name (`INVALID_OBJECT_KEY`). Test: bad names, a symlink and a hard link to a
+   root-level file, and the other namespace untouched.
+9. Merge items 3a to 3c:
+   - `backup.factoryReset.deleteLocalArchives` is tested directly (`factory-reset-backup-archives.test.ts`): it
+     refuses a wrong run id, the wrong stage, a stale fence, a run that is not running, and `BACKUP_HELD`. It removes
+     only the local archive objects; other namespaces, the storage root and the off-site copy records stay. Option ii
+     is also covered in a full run.
+   - D12 interleavings are tested with a second connection holding the uncommitted write
+     (`journey-factory-reset-races.test.ts`). Confirm's locking read waits for a starting backup's row and refuses
+     `BACKUP_RUNNING`. A backup's FOR SHARE re-check waits for a confirming run's row and refuses, and the archive row
+     ends `failed`.
+   - A5.4 and A5.1 are in the same file. A recovered administrator signs in to `enroll_mfa` first (recovery clears
+     every factor), then changes the password, as in `recover-admin.test.ts`.
+10. Post-reset reads outside identity (`journey-factory-reset-post-reset.test.ts`, a full run with the staff option):
+    the reports `customers` dataset (custom preview) and built-in customers report, automation recipients (a manual
+    automation addressing staff, run through the job queue), the ticket assignee lookup (refused `INVALID_ASSIGNEE`
+    before the ticket is read), the orders console list by a tombstone public id, and mail to a tombstone `userId`
+    (never captured or sent) return or address no tombstone. The policy-notice audience count is checked at the
+    `audienceUserFilter` predicate that `audienceCounts` uses, for all three audiences, not through a published
+    policy notice. Identity-side reads are identity_builder's file.
 
 ## Appendix — table classification (r2 content of the manifest)
 

@@ -115,6 +115,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   EVIDENCE_CHANNELS_FAILED: "No notice could be delivered, so the reset stopped before anything was deleted.",
   EVIDENCE_NOT_INDEPENDENT: "No notice reached anyone other than you, so the reset stopped before anything was deleted.",
   AUDIT_SEAL_INCOMPLETE: "The audit log could not be sealed in time, so the reset stopped before anything was deleted.",
+  SIEM_SPOOL_INCOMPLETE: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start.",
   WINDOW_CLOSED: "The waiting period has ended; the reset can no longer be cancelled.",
   RUN_EXPIRED: "The reset was not started in time and has expired.",
   RUN_NOT_FOUND: "That reset was not found.",
