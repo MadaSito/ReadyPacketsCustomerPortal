@@ -1,6 +1,6 @@
 # Increment 24 contract — portable transfer selection, workflow export and configuration export
 
-Status: revision 3.1. r3.1 writes in the reviewer's re-read of r3 (M4, L8–L10, N6–N8) and the lead's ruling on
+Status: revision 3.1, with the as-built "Deviations and clarifications" section. r3.1 writes in the reviewer's re-read of r3 (M4, L8–L10, N6–N8) and the lead's ruling on
 it (section "Changes in r3.1"). r2 wrote in the lead's rulings on r1 (Q1–Q8 and the additional rulings) and froze the API.
 r3 writes in the lead's ruling on the reviewer's design read of r2 (M1–M3, L1–L7, N1–N4; section "Changes in r3").
 Parts A and B are in build on this branch. Part C (configuration) may be built from r3.1.
@@ -238,6 +238,15 @@ A4. Limits:
 - A breach refuses with `PORTABLE_SELECTION_TOO_LARGE` and `details: { limit, max }`. The message names the
   limit: "This selection has more than 1,500 files. Select fewer records."
 - The collectors' own limit checks stay authoritative for anything that only shows up while writing.
+- How each refusal is reached through the frozen API (clarification, see "Deviations and clarifications", D2):
+  - An explicit id list over 500 per kind is refused by the router schema (`ids: 1..500, distinct`) with 400
+    `INVALID_INPUT`, not `PORTABLE_SELECTION_TOO_LARGE`.
+  - A filter that matches more than 500 is previewed with `capped: true` and `token: null`. Without a token it
+    cannot be sent to `startExport` (`expectedCount` is 1..500 and `token` is required).
+  - `PORTABLE_SELECTION_TOO_LARGE` with limit `roots_customers` or `roots_orders` is therefore reachable only when
+    a filter counted at 500 or fewer grows past 500 between the preview and `startExport`.
+  - `PORTABLE_SELECTION_TOO_BROAD` is the separate scan cap: a customer filter whose scan would read more than
+    20,000 candidate rows (A1). It is not the 500-root limit.
 
 A5. Manual entry stays available as "Enter public IDs instead", using the existing `customers` / `orders` kinds
 (1..100 ids, unchanged). The manifest keeps `selection: {mode: "fixed", count}`, where count = roots. The package
@@ -458,10 +467,19 @@ skipped the owner's checks: the save-time egress pre-check, the field and comple
 verified state, the `passwordLast4` bookkeeping (it could be set to any value), the owner's capability (M4) and
 the owner's audit event. The send path still runs its own egress check. It is admin-only with step-up and is
 not a privilege escalation. The fix is C10.1, committed on this branch and recorded in STATUS open notes.
-Until the part C hooks are built, configuration v1 import skips every `ownerHook` key as `OWNER_MANAGED` instead
-of writing it through the generic store (L11). Skipped keys are listed in the preview's new `skipped` array and
-`counts.skipped`, are never written, and do not block the rest of the file. Older v1 files that carry the SMTP,
-Graph or Stripe configuration or the connection flags therefore still import.
+As built (part C hooks registered), configuration v1 import treats `ownerHook` keys exactly as v2 does (L11,
+revised; see "Deviations and clarifications", D1):
+- A v1 HMAC file's SMTP, Graph and Stripe configuration and the connection flags go to the **Connections**
+  category, which is not ticked by default. They are applied only through their owner hooks, with every v2
+  protection: the owner's capability (M4), the endpoint or identity rule that clears the bound secret, its
+  `*Last4`, the verified state and the flag (C10.2), the SMTP egress check before the apply transaction (N13), the
+  flag order and completeness check (C10.3), the exact access-critical confirmation (C7) and the old -> new preview.
+- An older or partial connection shape fails the destination registry schema and is `rejected` `INVALID_VALUE`.
+  That blocks apply only when **Connections** is ticked (`IMPORT_HAS_REJECTIONS`); the other categories of the same
+  file still import.
+- The `OWNER_MANAGED` skip remains only where no hook is registered for the key in the running server. Skipped
+  keys are listed in the preview's `skipped` array and `counts.skipped`, are never written, and do not block the
+  rest of the file.
 
 C10.4.1 Accepted risk (N6). The SMTP owner page keeps the stored password when an administrator changes the host,
 port, TLS mode or username, and clears only the verified state. This is accepted because a step-up administrator
@@ -648,6 +666,25 @@ Closed token sets agreed with observability_builder (validated in `audit/envelop
 
 observability_builder commits `catalogue.ts` and the projection allowlists on this branch. Any rename is recorded
 here before the client uses it.
+
+## Deviations and clarifications
+
+Agreed by mail during the build, recorded here so the repository holds them. Each states what is built. Examples
+are synthetic.
+
+| # | Deviation or clarification | Where built | Contract text |
+| --- | --- | --- | --- |
+| D1 | v1 configuration files: with the part C hooks registered, connection keys go to the Connections category and are applied only through the owner hooks with every v2 protection. The interim `OWNER_MANAGED` skip (L11) applies only where no hook is registered. Older or partial connection shapes are `INVALID_VALUE` and block apply only when Connections is ticked. | `server/modules/platform/configTransfer.ts` (`plan`, `apply`) | C10.4 |
+| D2 | Selection limits as reached through the frozen API: over-500 id lists are a 400 schema refusal; a capped filter has no token; roots `TOO_LARGE` only when a filter grows past 500 after its preview; `TOO_BROAD` is the 20,000-row scan cap. | `server/modules/portable/router.ts`, `selection.ts`, `server/modules/identity/admin.ts` | A4 |
+| D3 | The SMTP endpoint comparison ignores letter case in the host (N12). Owner page and import share one rule (`smtpEndpointKey` / `isSmtpEndpointChange` in `integrations/smtp.ts`), so `SMTP.Example.TEST` and `smtp.example.test` are the same endpoint and the password, `*Last4` and flag stay. | `server/modules/integrations/smtp.ts`, `configImportHooks.ts` | C10.2 |
+| D4 | Owner hooks may have a `prepare` step that runs outside every transaction (N13). The SMTP egress (DNS) check runs there, before the apply transaction, and only for the categories chosen on apply. The hook re-checks the prepared verdict by value inside the transaction; a verdict for another endpoint, or none, is refused `PREVIEW_STALE`. A denied egress check is an `INVALID_VALUE` rejection in the preview, so apply never refuses a clean preview. | `server/modules/platform/configTransfer.ts`, `integrations/configImportHooks.ts` | C10.2 |
+| D5 | The hook registry is emptied when each platform module is created (`clearConfigImportHooks()` in `createPlatformModule`), so a container holds only the hooks its own modules register. | `server/modules/platform/configImportHooks.ts`, `platform/module.ts` | C10.2 |
+| D6 | Attention-alert import capability: the hook requires `platform.settings.manage` and `ops.alerts.manage`, and names both in `OWNER_CAPABILITY_REQUIRED`. Off-site backup names `backup.retention.manage and storage.manage`. | `server/modules/opsAlerts/index.ts`, `server/modules/backup/configImportHook.ts` | C10.2 |
+| D7 | The Stripe connection flag can never be imported on: the receiver is inert in this release, so a file with the flag on is `rejected` `INCOMPLETE_CONNECTION` and blocks the Connections category; the flag stays off. | `server/modules/integrations/configImportHooks.ts` | C10.3 |
+| D8 | The selection token binds the order filter's dates (N9). Every portable export needs `customers.read_all` and `orders.read_all` besides `portable.export` (N10), and the pickers refuse and audit a role without the list capability (N11), as `portable.authorization.denied`. | `server/modules/portable/selection.ts`, `transferPolicy.ts` | A3, D |
+| D9 | Refusals of portable procedures by the router middleware are audited by the middleware, not as `portable.authorization.denied`: a role refusal writes `authz.access.denied` and a missing step-up on `startExport` writes the best-effort `authz.step_up.required`, each with the procedure path. `portable.authorization.denied` is written by the portable service's own checks. Unchanged from before increment 24. | `server/trpc/trpc.ts`, `server/modules/portable/transferPolicy.ts` | D |
+| D10 | Test seam: `identity.matchPortableCustomersInTx` takes an optional fourth argument `rawBudget` (default 20,000). Production callers never pass it; the `TOO_BROAD` test passes a small budget instead of seeding 20,000 rows. | `server/modules/identity/admin.ts`, `identity/index.ts` | A1 |
+| D11 | A synthetic secret-shaped value in a configuration-transfer test is listed in `.gitleaksignore` by its commit fingerprint after review; it is not a credential. | `.gitleaksignore` | — |
 
 ## F — Migration, versions, tests, out of scope
 
