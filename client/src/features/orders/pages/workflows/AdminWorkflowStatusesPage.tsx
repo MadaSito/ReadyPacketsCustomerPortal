@@ -22,6 +22,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ListChecks } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { Link } from "wouter";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import {
   Badge,
@@ -271,18 +272,36 @@ export default function AdminWorkflowStatusesPage() {
             {
               key: "usage",
               header: "Usage",
-              hideOnMobile: true,
               cell: (item) => {
                 const activeOrderCount = item.usage?.activeOrderCount ?? 0;
                 const publishedVersionCount = item.usage?.publishedVersionCount ?? 0;
                 const draftCount = item.usage?.draftCount ?? 0;
+                const blockingDrafts =
+                  (item.usage as { blockingDrafts?: ReadonlyArray<{ publicId: string; name: string }> } | undefined)
+                    ?.blockingDrafts ?? [];
                 return (
-                  <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
-                    <span>{`${activeOrderCount} active order${activeOrderCount === 1 ? "" : "s"}`}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{`${publishedVersionCount} workflow${publishedVersionCount === 1 ? "" : "s"}`}</span>
-                    {draftCount > 0 ? (
-                      <Badge tone="warning">{`In ${draftCount} draft${draftCount === 1 ? "" : "s"}`}</Badge>
+                  <div className="flex flex-col gap-1 text-sm text-muted">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{`${activeOrderCount} active order${activeOrderCount === 1 ? "" : "s"}`}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{`${publishedVersionCount} workflow${publishedVersionCount === 1 ? "" : "s"}`}</span>
+                      {draftCount > 0 ? (
+                        <Badge tone="warning">{`In ${draftCount} draft${draftCount === 1 ? "" : "s"}`}</Badge>
+                      ) : null}
+                    </div>
+                    {blockingDrafts.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                        <span>Remove from:</span>
+                        {blockingDrafts.map((draft) => (
+                          <Link
+                            key={draft.publicId}
+                            href={`/admin/workflows/drafts/${draft.publicId}`}
+                            className="font-semibold text-link underline-offset-2 hover:underline"
+                          >
+                            {draft.name}
+                          </Link>
+                        ))}
+                      </div>
                     ) : null}
                   </div>
                 );

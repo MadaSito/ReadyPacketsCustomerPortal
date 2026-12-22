@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,15 @@ import type { WorkflowStage } from "@shared/workflowStages";
 import type * as trpcModule from "@/lib/trpc";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
 import { PhaseForm } from "@/ui/phases/PhaseForm";
+import { PhaseFileSyncSlot, PHASE_FOLDERS_CREATED_HINT } from "@/features/storage/phaseSlots";
+import { StaffPhaseQuestions } from "../../stages/PhaseConsoleWork";
+import { PhaseWizard } from "../../stages/PhaseWizard";
+import { StageQuestions } from "../../stages/StageQuestions";
+import AdminWorkflowsPage from "../AdminWorkflowsPage";
+import AdminWorkflowStatusesPage from "./AdminWorkflowStatusesPage";
 import WorkflowDesignerPage from "./WorkflowDesignerPage";
+import WorkflowVersionPage from "./WorkflowVersionPage";
+import WorkflowVersionsPage from "./WorkflowVersionsPage";
 import {
   inspectStatusReferences,
   removeStateWithResolution,
@@ -29,6 +38,7 @@ vi.mock("@/lib/trpc", async () => {
       {
         get: (_, prop: string) => {
           if (prop === "queryKey") return (input?: unknown) => [path, input];
+          if (prop === "pathKey") return () => [path];
           if (prop === "queryOptions")
             return (input?: unknown, extra?: Record<string, unknown>) => ({
               queryKey: [path, input],
@@ -44,7 +54,7 @@ vi.mock("@/lib/trpc", async () => {
         },
       },
     );
-  return { ...actual, useTRPC: () => node("") };
+  return { ...actual, useTRPC: () => node(""), useTRPCClient: () => node("") };
 });
 
 const DRAFT = "01JTESTDRF0000000000000026";
@@ -292,6 +302,452 @@ describe("Increment 26 W2: larger acceptance controls and 44 px targets", () => 
 
     fireEvent.click(autoRadio);
     expect(onChange).toHaveBeenCalled();
+
+    await expectNoAxeViolations(container);
+  });
+});
+
+describe("Increment 26 W3: cloning workflows, open drafts, and versions", () => {
+  const WF = "01JTESTWF00000000000000026";
+  const VER_2 = "01JTESTWFV000000000000002B";
+  const VER_1 = "01JTESTWFV000000000000002A";
+  const OPEN_DRAFT = "01JTESTDRF0000000000000099";
+
+  it("clones a workflow card with version picker when >1 version exists and clones an open draft via copyDraftId", async () => {
+    const createCalls: unknown[] = [];
+    handlers.set("orders.admin.workflows.list", () => [
+      {
+        publicId: WF,
+        workflowKey: "standard",
+        name: "Standard",
+        isDefault: true,
+        versionNumber: 2,
+        currentVersionPublicId: VER_2,
+        draftPublicId: null,
+        definition: {
+          states: [
+            { key: "submitted", label: "Submitted", customerLabel: "Submitted", kind: "initial", tone: "info" },
+            { key: "done", label: "Done", customerLabel: "Done", kind: "terminal", tone: "success" },
+          ],
+          transitions: [],
+          stages: [baseStage()],
+        },
+      },
+    ]);
+    handlers.set("orders.admin.workflows.drafts.list", () => [
+      {
+        publicId: OPEN_DRAFT,
+        workflowPublicId: null,
+        workflowKey: "rush_jobs",
+        name: "Rush jobs",
+        rowVersion: 1,
+        errorCount: 0,
+        warningCount: 0,
+        updatedAt: now,
+      },
+    ]);
+    handlers.set("orders.admin.workflows.versions", () => ({
+      workflow: { publicId: WF, workflowKey: "standard", name: "Standard", isDefault: true },
+      versions: [
+        { publicId: VER_2, versionNumber: 2, isCurrent: true, createdAt: now, changeNote: "Latest", stateCount: 2, stageCount: 1, transitionCount: 1, orderCount: 0 },
+        { publicId: VER_1, versionNumber: 1, isCurrent: false, createdAt: now, changeNote: "Initial", stateCount: 2, stageCount: 1, transitionCount: 1, orderCount: 3 },
+      ],
+    }));
+    handlers.set("orders.admin.workflows.drafts.create", (input) => {
+      createCalls.push(input);
+      return { publicId: "01JTESTNEWDRF0000000000001" };
+    });
+
+    const user = userEvent.setup();
+    renderUi(
+      <main>
+        <AdminWorkflowsPage />
+      </main>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Clone Standard" }));
+    const wfDialog = await screen.findByRole("dialog", { name: /Clone “Standard”/ });
+    expect(within(wfDialog).getByLabelText(/Workflow name/i)).toHaveValue("Standard (copy)");
+    const versionSelect = await within(wfDialog).findByLabelText(/Version to clone/i);
+    await user.selectOptions(versionSelect, VER_1);
+    await expectNoAxeViolations(wfDialog);
+    await user.click(within(wfDialog).getByRole("button", { name: "Create cloned draft" }));
+
+    expect(createCalls[0]).toMatchObject({
+      from: "copy",
+      copyVersionId: VER_1,
+      name: "Standard (copy)",
+      workflowKey: "standard_copy",
+    });
+
+    await user.click(screen.getAllByRole("button", { name: "Clone draft Rush jobs" })[0]!);
+    const draftDialog = await screen.findByRole("dialog", { name: /Clone draft “Rush jobs”/ });
+    expect(within(draftDialog).getByLabelText(/Workflow name/i)).toHaveValue("Rush jobs (copy)");
+    await user.click(within(draftDialog).getByRole("button", { name: "Create cloned draft" }));
+
+    expect(createCalls[1]).toMatchObject({
+      from: "copy",
+      copyDraftId: OPEN_DRAFT,
+      name: "Rush jobs (copy)",
+      workflowKey: "rush_jobs_copy",
+    });
+  });
+
+  it("shows Clone as new workflow on every version including current, and keeps Restore this version with plain wording", async () => {
+    handlers.set("orders.admin.workflows.versions", () => ({
+      workflow: { publicId: WF, workflowKey: "standard", name: "Standard", isDefault: true },
+      versions: [
+        { publicId: VER_2, versionNumber: 2, isCurrent: true, createdAt: now, changeNote: "Latest", stateCount: 2, stageCount: 1, transitionCount: 1, orderCount: 0 },
+        { publicId: VER_1, versionNumber: 1, isCurrent: false, createdAt: now, changeNote: "Initial", stateCount: 2, stageCount: 1, transitionCount: 1, orderCount: 3 },
+      ],
+    }));
+
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/versions">
+          <WorkflowVersionsPage />
+        </Route>
+      </main>,
+      { path: `/admin/workflows/${WF}/versions` },
+    );
+
+    expect((await screen.findAllByRole("button", { name: /Clone as new workflow.*version 2/i })).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /Clone as new workflow.*version 1/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /Restore this version.*new draft of this workflow from version 1/i }).length).toBeGreaterThan(0);
+  });
+
+  it("shows Clone as new workflow on the current version detail page", async () => {
+    handlers.set("orders.admin.workflows.version", () => ({
+      publicId: VER_2,
+      workflowPublicId: WF,
+      workflowName: "Standard",
+      versionNumber: 2,
+      isCurrent: true,
+      createdAt: now,
+      definition: {
+        states: [
+          { key: "submitted", label: "Submitted", customerLabel: "Submitted", kind: "initial", tone: "info" },
+          { key: "done", label: "Done", customerLabel: "Done", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "submitted", to: "done", allowedBy: ["staff"], notifyCustomer: true, requiresNote: false }],
+      },
+      layout: { nodes: [] },
+      changeNote: "Current version",
+    }));
+
+    const user = userEvent.setup();
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/versions/:versionId">
+          <WorkflowVersionPage />
+        </Route>
+      </main>,
+      { path: `/admin/workflows/versions/${VER_2}` },
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Clone as new workflow" }));
+    const dialog = await screen.findByRole("dialog", { name: "Clone version 2 as new workflow" });
+    expect(within(dialog).getByLabelText(/Workflow name/i)).toHaveValue("Standard (copy)");
+    await expectNoAxeViolations(dialog);
+  });
+});
+
+describe("Increment 26 W1 catalogue: blockingDrafts links", () => {
+  it("links blocking drafts on the status catalogue page when server includes blockingDrafts", async () => {
+    handlers.set("orders.statusCatalog.list", () => [
+      {
+        key: "triage",
+        staffLabel: "Triage",
+        customerLabel: "In review",
+        tone: "info",
+        color: "blue",
+        category: "working",
+        attention: "staff_review",
+        displayOrder: 1,
+        retired: false,
+        version: 1,
+        usage: {
+          activeOrderCount: 0,
+          publishedVersionCount: 0,
+          draftCount: 1,
+          blockingDrafts: [{ publicId: DRAFT, name: "Standard v2 draft" }],
+        },
+      },
+    ]);
+
+    renderUi(
+      <main>
+        <AdminWorkflowStatusesPage />
+      </main>,
+    );
+
+    const draftLinks = await screen.findAllByRole("link", { name: "Standard v2 draft" });
+    expect(draftLinks[0]).toHaveAttribute("href", `/admin/workflows/drafts/${DRAFT}`);
+  });
+});
+
+describe("Increment 26 W4: phase-level workflow questions", () => {
+  it("adds, edits, reorders, removes workflow questions, turns on answerQuestions on first add, and shows read-only key inside Advanced", async () => {
+    let latestStage = baseStage({
+      actions: { answerQuestions: false, uploadDocuments: true, recordAudio: false, uploadAudio: false, teamFileReview: false },
+    });
+    const user = userEvent.setup();
+    const { container, rerender } = renderUi(
+      <main>
+        <PhaseForm
+          stage={latestStage}
+          index={0}
+          idPrefix="w4"
+          statusOptions={[{ key: "submitted", label: "Submitted", tone: "info" }]}
+          workflowStatusKeys={["submitted"]}
+          takenStatuses={new Map()}
+          errors={{}}
+          disabled={false}
+          headingLevel={3}
+          onChange={(next) => {
+            latestStage = next;
+          }}
+        />
+      </main>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add question" }));
+    expect(latestStage.actions.answerQuestions).toBe(true);
+    const q1 = ((latestStage as WorkflowStage & { questions?: Array<{ key: string; prompt: string; required: boolean }> }).questions ?? [])[0];
+    expect(q1?.key).toMatch(/^[a-z0-9][a-z0-9_-]{0,47}$/);
+
+    rerender(
+      <main>
+        <PhaseForm
+          stage={latestStage}
+          index={0}
+          idPrefix="w4"
+          statusOptions={[{ key: "submitted", label: "Submitted", tone: "info" }]}
+          workflowStatusKeys={["submitted"]}
+          takenStatuses={new Map()}
+          errors={{}}
+          disabled={false}
+          headingLevel={3}
+          onChange={(next) => {
+            latestStage = next;
+          }}
+        />
+      </main>,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Question 1 prompt/i), { target: { value: "What is your account reference?" } });
+    expect(((latestStage as WorkflowStage & { questions?: Array<{ prompt: string }> }).questions ?? [])[0]?.prompt).toBe("What is your account reference?");
+    expect(screen.getByText(/Required answers must be provided before the customer can submit this phase/i)).toBeInTheDocument();
+    expect(screen.getByText("Advanced")).toBeInTheDocument();
+    expect(screen.getByText(q1!.key)).toBeInTheDocument();
+
+    await expectNoAxeViolations(container);
+  });
+
+  it("renders Workflow label in staff console when askedBy.kind is workflow, and renders 60 questions cleanly for customers", async () => {
+    const ORDER = "01JTESTORD0000000000000026";
+    handlers.set("orders.questions.list", () => ({
+      questions: [
+        {
+          questionId: "01JTESTQ000000000000000001",
+          prompt: "Confirm your shipping address.",
+          required: true,
+          askedAt: now,
+          withdrawnAt: null,
+          latestAnswer: null,
+          askedBy: { kind: "workflow" },
+          templateKey: "q_1",
+        },
+      ],
+    }));
+    handlers.set("orders.adminTasks.list", () => ({ tasks: [] }));
+
+    renderUi(
+      <main>
+        <StaffPhaseQuestions orderId={ORDER} stageKey="intake" />
+      </main>,
+    );
+    expect(await screen.findByText(/Workflow ·/)).toBeInTheDocument();
+
+    const sixty = Array.from({ length: 60 }, (_, idx) => ({
+      questionId: `01JTESTQ000000000000000${String(idx + 1).padStart(3, "0")}`,
+      prompt: `Question prompt ${idx + 1}`,
+      required: idx < 20,
+      askedAt: now,
+      latestAnswer: null,
+    }));
+    handlers.set("orders.questions.customerList", () => ({ questions: sixty }));
+
+    renderUi(
+      <main>
+        <StageQuestions orderId={ORDER} stageKey="intake" readOnly={false} headingLevel={4} />
+      </main>,
+    );
+    expect(await screen.findByText("Question prompt 1")).toBeInTheDocument();
+    expect(screen.getByText("Question prompt 60")).toBeInTheDocument();
+  });
+});
+
+describe("Increment 26 C1: customer Upload a response button", () => {
+  const makeWorkspace = (overrides: Record<string, unknown>) => ({
+    orderPublicId: "01JTESTORD0000000000000026",
+    version: 1,
+    derived: false,
+    orderLocked: false,
+    currentStageKey: "review",
+    progress: { percent: 50, currentIndex: 0, canceled: false },
+    stages: [
+      {
+        key: "review",
+        index: 0,
+        customerLabel: "Review",
+        state: "active",
+        viewable: true,
+        completed: false,
+        locked: false,
+        reopenNeeded: false,
+        canNext: false,
+        canSubmit: false,
+        waitingOn: "status_action",
+        decisionMessage: "Please review and respond.",
+        actions: { answerQuestions: false, uploadDocuments: true, recordAudio: false, uploadAudio: false, teamFileReview: true },
+        acknowledgement: { mode: "none", text: null, policyId: null, evidence: null },
+        review: null,
+        ...overrides,
+      },
+    ],
+  });
+
+  it("shows Upload a response in Your decision is needed when canUploadDocument is true, and hides it when false", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderUi(
+      <main>
+        <PhaseWizard
+          workspace={makeWorkspace({ canUploadDocument: true }) as never}
+          renderAction={(action) => (action === "uploadDocuments" ? <div data-testid="inline-upload-panel">Upload panel</div> : null)}
+          onNext={async () => {}}
+          onSubmit={async () => {}}
+          busy={false}
+          error={null}
+        />
+      </main>,
+    );
+
+    const uploadBtn = screen.getByRole("button", { name: "Upload a response" });
+    await user.click(uploadBtn);
+    expect(screen.getByTestId("inline-upload-panel")).toBeInTheDocument();
+
+    rerender(
+      <main>
+        <PhaseWizard
+          workspace={makeWorkspace({ canUploadDocument: false }) as never}
+          renderAction={() => null}
+          onNext={async () => {}}
+          onSubmit={async () => {}}
+          busy={false}
+          error={null}
+        />
+      </main>,
+    );
+    expect(screen.queryByRole("button", { name: "Upload a response" })).not.toBeInTheDocument();
+  });
+
+  it("shows Upload a response in unlocked Changes requested when canUploadDocument is true, and hides it when locked", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderUi(
+      <main>
+        <PhaseWizard
+          workspace={
+            makeWorkspace({
+              waitingOn: null,
+              locked: false,
+              state: "reopened",
+              canUploadDocument: true,
+              review: { outcome: "changes_requested", note: "Please upload the signed addendum." },
+            }) as never
+          }
+          renderAction={(action) => (action === "uploadDocuments" ? <div data-testid="changes-upload-panel">Upload panel</div> : null)}
+          onNext={async () => {}}
+          onSubmit={async () => {}}
+          busy={false}
+          error={null}
+        />
+      </main>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Upload a response" }));
+    const uploadSection = screen.getByRole("region", { name: "Upload a response" });
+    expect(within(uploadSection).getByTestId("changes-upload-panel")).toBeInTheDocument();
+
+    rerender(
+      <main>
+        <PhaseWizard
+          workspace={
+            makeWorkspace({
+              waitingOn: null,
+              locked: true,
+              canUploadDocument: false,
+              review: { outcome: "changes_requested", note: "Locked phase." },
+            }) as never
+          }
+          renderAction={() => null}
+          onNext={async () => {}}
+          onSubmit={async () => {}}
+          busy={false}
+          error={null}
+        />
+      </main>,
+    );
+    expect(screen.queryByRole("button", { name: "Upload a response" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Increment 26 S1: per-phase Document and Audio folder creation switches", () => {
+  it("toggles createDocuments and createAudio, storing false when off and omitting key when on", async () => {
+    handlers.set("storage.fileSync.listTargets", () => []);
+    let latest: { folders: Record<string, unknown>; fileSync: { originals: null; conversionStaging: null; intakeDelivery: null } } = {
+      folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" },
+      fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+    };
+    function Harness() {
+      const [val, setVal] = useState(latest);
+      return (
+        <main>
+          <PhaseFileSyncSlot
+            value={val as never}
+            onChange={(next) => {
+              latest = next as typeof latest;
+              setVal(next as typeof latest);
+            }}
+            stageKey="intake"
+            stageIndex={0}
+            stageStatusKeys={["submitted"]}
+            workflowStatusKeys={["submitted"]}
+            idPrefix="s1"
+            disabled={false}
+            headingLevel={4}
+            errors={{}}
+          />
+        </main>
+      );
+    }
+    const user = userEvent.setup();
+    const { container } = renderUi(<Harness />);
+
+    expect(screen.getByText(PHASE_FOLDERS_CREATED_HINT)).toBeInTheDocument();
+    expect(PHASE_FOLDERS_CREATED_HINT).toMatch(/Default folders/i);
+
+    const docSwitch = screen.getByRole("switch", { name: "Create the Document folder for each order" });
+    const audioSwitch = screen.getByRole("switch", { name: "Create the Audio folder for each order" });
+    expect(docSwitch).toBeChecked();
+    expect(audioSwitch).toBeChecked();
+
+    await user.click(audioSwitch);
+    expect(latest.folders.createAudio).toBe(false);
+    expect("createDocuments" in latest.folders).toBe(false);
+
+    await user.click(screen.getByRole("switch", { name: "Create the Audio folder for each order" }));
+    expect("createAudio" in latest.folders).toBe(false);
 
     await expectNoAxeViolations(container);
   });

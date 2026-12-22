@@ -20,6 +20,7 @@ import { SafePolicyText } from "@/lib/agreementGate/SafePolicyText";
 import { Badge } from "../Badge";
 import { WorkflowStatusBadge } from "../StatusColor";
 import { AcknowledgementSection } from "./AcknowledgementSection";
+import { PhaseQuestionsSection, type StageQuestionTemplate } from "./PhaseQuestionsSection";
 import { Callout } from "../Feedback";
 import { Checkbox, Field, Input, Select, Textarea } from "../Field";
 import { cn } from "../cn";
@@ -360,6 +361,36 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           ))}
         </div>
       </fieldset>
+
+      <Region
+        id={id("questions")}
+        headingLevel={headingLevel}
+        title="Questions for this phase"
+        description="Added automatically to every new order that uses this phase. Adding a first question turns on Answer questions above."
+        aside={
+          (() => {
+            const count = ((stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []).length;
+            return <Badge tone={count > 0 ? "info" : "neutral"}>{`${count} configured`}</Badge>;
+          })()
+        }
+      >
+        <PhaseQuestionsSection
+          questions={(stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []}
+          errors={subErrors(errors, "questions")}
+          disabled={disabled}
+          id={id}
+          onChange={(nextQuestions) => {
+            const prevCount = ((stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []).length;
+            const copy = { ...stage } as WorkflowStage & { questions?: StageQuestionTemplate[] };
+            if (nextQuestions.length > 0) copy.questions = nextQuestions;
+            else delete copy.questions;
+            if (prevCount === 0 && nextQuestions.length > 0 && !stage.actions.answerQuestions) {
+              copy.actions = { ...stage.actions, answerQuestions: true };
+            }
+            onChange(copy);
+          }}
+        />
+      </Region>
 
       <Region id={id("gov")} headingLevel={headingLevel} title="Upload governance" description="Optional limits for every customer and staff upload in this phase. Leave a field blank to use the platform limit; the tightest limit applies.">
         <div className="grid min-w-0 gap-3 @lg:grid-cols-2 @3xl:grid-cols-3">

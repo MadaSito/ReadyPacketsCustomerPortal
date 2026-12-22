@@ -2,7 +2,7 @@
 
 - **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`)
 - **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
-- **Status:** Revision 2.1 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26f`, `N-26a`–`N-26i`).
+- **Status:** Revision 2.2 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26f`, `N-26a`–`N-26k`).
 - **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`). Migration number is **not assigned yet** (`0021` and `0022` are reserved by increments 24 and 25; number assigned only after increments 24 and 25 merge).
 
 ---
@@ -150,7 +150,7 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 ### Runtime application, idempotency, caps, atomicity, and consumers
 
 - **When applied (`L-26f`):** One shared helper `applyPhaseTemplatesInTx(orderId, tx)` called inside the order-locked transaction from:
-  1. **Every order-creation route** (checkout, staff-created, invoice/manual, portable import commit, and any other caller that inserts into `orders`), applying templates for the order's current phase **only when that phase is in a working state (`open` or `reopened`)** — completed, canceled, and locked orders receive nothing. A server test enumerates every route that inserts into `orders` and fails if any route creates an order without calling `applyPhaseTemplatesInTx`.
+  1. **Every order-creation route** (checkout, staff-created, invoice/manual, portable import commit, and any other caller that inserts into `orders`), applying templates for the order's current phase **only when that phase is in a working state (`open` or `reopened`)** — completed, canceled, and locked orders receive nothing. An order created or imported in a locked or non-working phase receives that phase's templates when a later transition reopens it or makes it current (item 2 below; `N-26j`). A server test enumerates every route that inserts into `orders` (including the locked/non-working case) and fails if any route creates an order without calling `applyPhaseTemplatesInTx`.
   2. **Every status transition that makes a format-3 phase current.**
 - **Atomicity & duplicate handling (`Point 6`, `L-26b`, `N-26f`):**
   - **No `INSERT IGNORE`.** Insert each template row inside the order-locked transaction; catch **only** MySQL duplicate-key error (`errno === 1062` / `code === "ER_DUP_ENTRY"`) **whose error message names `order_questions_template_uq`** and treat it as "already applied" (`skipped += 1`). Any other error — including a `1062` collision on `public_id` or any foreign-key/truncation/encryption error — aborts and rolls back the entire transition with a clear error.
@@ -261,6 +261,8 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 | `N-26g` | **Accepted** | Server strips `createDocuments: true` and `createAudio: true` on `drafts.save` and transfer import so stored definitions only ever carry `false`. |
 | `N-26h` | **Accepted** | Documented that required template questions gate customer submit/exit (not staff actions), with plain-language hint in the designer. |
 | `N-26i` | **Accepted** | `workflow.draft.changed` audit event carries `safeCounts.acceptance_gates_removed` (count only) when acceptance gates are removed on draft save. |
+| `N-26j` | **Accepted** | An order created or imported in a locked or non-working phase receives that phase's templates when a later transition reopens it or makes it current (tested in the creation-route test). |
+| `N-26k` | **Accepted** | `safeCounts.acceptance_gates_removed` in `workflow.draft.changed` is computed on the server by comparing the stored draft definition (or base version) against the saved definition — never from a client-supplied count. |
 
 ---
 

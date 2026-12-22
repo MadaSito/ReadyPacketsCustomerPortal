@@ -38,10 +38,11 @@ export function RestoreVersionButton({
         size={size}
         variant="secondary"
         leadingIcon={size === "md" ? <RotateCcw aria-hidden="true" /> : undefined}
+        title={`Create a new draft of this same workflow copied from version ${versionNumber}`}
         onClick={() => setConfirmOpen(true)}
       >
         Restore this version
-        {size === "sm" ? <span className="sr-only">{` (version ${versionNumber})`}</span> : null}
+        {size === "sm" ? <span className="sr-only">{` (new draft of this workflow from version ${versionNumber})`}</span> : null}
       </Button>
 
       <ConfirmDialog
