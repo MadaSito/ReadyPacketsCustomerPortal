@@ -419,7 +419,8 @@ export function createJobsAdmin(deps: ModuleDeps) {
         throw new DomainError("AUDIT_UNAVAILABLE", "JOB_RECONCILE_SUMMARY_UNRECORDED",
           "The jobs were processed but the batch summary could not be recorded. Refresh to see their state.", { batchId });
       }
-      return { batchId, items, counts };
+      // The operator's audit reference: the Audit Centre finds the batch's events by this request_id.
+      return { batchId, requestId: getRequestContext()?.requestId ?? null, items, counts };
     },
     async awaitingReconciliation(principal: SessionPrincipal | null, input: { type?: string } = {}) {
       await authorize(principal, "jobs.read");

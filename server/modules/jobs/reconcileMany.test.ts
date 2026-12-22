@@ -5,7 +5,8 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
-import { createCallerFactory } from "../../trpc/trpc.js";
+import { TRPCError } from "@trpc/server";
+import { createCallerFactory, type SafeErrorData } from "../../trpc/trpc.js";
 import { createTestDeps, fakePrincipal } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createAuditEmitter } from "../audit/emitter.js";
@@ -166,6 +167,7 @@ describe("jobs.admin.reconcileMany", () => {
     expect(batchRequest.requestId).toBeTruthy();
     expect(batchRequest.traceId).toBeTruthy();
     expect(summary!.requestId).toBe(batchRequest.requestId);
+    expect(first.requestId).toBe(batchRequest.requestId);
     expect(summary!.correlationId).toBeNull();
     expect(summary!.traceId).toBe(batchRequest.traceId);
     expect(perJob.every((event) => event.requestId === batchRequest.requestId)).toBe(true);
@@ -272,6 +274,35 @@ describe("jobs.admin.reconcileMany", () => {
     expect(again.items.map((item) => item.outcome)).toEqual(["skipped_already_reconciled", "skipped_already_reconciled"]);
     expect(await events("job.unknown.batch_reconciled")).toMatchObject([{ attributes: { batch_id: again.batchId }, safeCounts: { reconciled: 0, skipped_already_reconciled: 2 } }]);
     expect(await events("job.unknown.acknowledged")).toHaveLength(2);
+  });
+
+  it("gives the request id in the standard error envelope when the summary fails, matching the per-job events", async () => {
+    const f = fixture();
+    const a = await unknownJob(f, EXTERNAL);
+    f.h.services.jobAdmin = f.admin as unknown as typeof f.h.services.jobAdmin;
+    const request = newRequestContext("http");
+    const ctx = { services: f.h.services, session: f.operator, request, transport: { issue: () => {}, clear: () => {} } };
+    const original = f.audit.record.bind(f.audit);
+    const spy = vi.spyOn(f.audit, "record").mockImplementation(async (event, tx) => {
+      if (event.eventName === "job.unknown.batch_reconciled") throw new Error("synthetic audit outage");
+      return original(event, tx);
+    });
+    let failure: unknown;
+    try {
+      failure = await runWithRequestContext(request, () => createCallerFactory(jobsRouter)(ctx).admin
+        .reconcileMany({ publicIds: [a], externalSystemsChecked: true, ...word })).catch((error: unknown) => error);
+    } finally { spy.mockRestore(); }
+    expect(failure).toBeInstanceOf(TRPCError);
+    const formatted = jobsRouter._def._config.errorFormatter({
+      error: failure as TRPCError, type: "mutation", path: "admin.reconcileMany", input: undefined, ctx,
+      shape: { message: "", code: -32603, data: { code: "SERVICE_UNAVAILABLE", httpStatus: 503 } },
+    } as never) as { data: { safe: SafeErrorData } };
+    expect(formatted.data.safe).toMatchObject({
+      domainCode: "AUDIT_UNAVAILABLE", reasonCode: "JOB_RECONCILE_SUMMARY_UNRECORDED",
+      requestId: request.requestId, details: { batchId: expect.any(String) },
+    });
+    const [perJob] = await events("job.unknown.acknowledged");
+    expect(perJob!.requestId).toBe(request.requestId);
   });
 
   it("keeps the single action's errors and event through the shared rule", async () => {
