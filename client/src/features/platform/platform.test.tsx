@@ -205,6 +205,28 @@ describe("platform console", () => {
     await waitFor(() => expect(calls.find((c) => c.path === "platform.admin.features.set")?.input).toEqual({ key: "feature.siem.forwarding", enabled: true, expectedVersion: 0 }));
   });
 
+  it("features page links owner-managed connection flags to their owner page instead of toggling", async () => {
+    renderConsole(<FeaturesPage />, {
+      "platform.admin.features.list": () => [
+        view({
+          key: "feature.integrations.smtp",
+          kind: "flag",
+          group: "features",
+          label: "SMTP delivery",
+          description: "Send mail via SMTP.",
+          value: true,
+          version: 1,
+          ownerWriteOnly: true,
+          managedBy: { href: "/admin/email-delivery", label: "E-mail delivery" },
+        }),
+      ],
+    });
+    const link = await screen.findByRole("link", { name: "Open E-mail delivery to manage SMTP delivery" });
+    expect(link).toHaveAttribute("href", "/admin/email-delivery");
+    expect(screen.queryByRole("switch", { name: /SMTP delivery/ })).not.toBeInTheDocument();
+    await expectNoAxeViolations();
+  });
+
   it("features page empty state", async () => {
     renderConsole(<FeaturesPage />, { "platform.admin.features.list": () => [] });
     expect(await screen.findByText("No optional features")).toBeInTheDocument();
@@ -265,10 +287,9 @@ describe("platform console", () => {
     await waitFor(() => expect(calls.find((c) => c.path === "platform.admin.settings.update")?.input).toMatchObject({ key: "platform.presentation.slides", expectedVersion: 2 }));
   });
 
-  it("config transfer page renders and the preview warns about unauthenticated files", async () => {
+  it("config transfer page redirects /admin/settings/transfer to /admin/portable?tab=configuration", async () => {
     renderConsole(<ConfigTransferPage />, {});
-    expect(screen.getByRole("heading", { level: 1, name: "Export and import" })).toBeInTheDocument();
-    await expectNoAxeViolations();
+    expect(screen.queryByRole("heading", { level: 1, name: "Export and import" })).not.toBeInTheDocument();
   });
 
   it("import preview lists changes and rejections", async () => {

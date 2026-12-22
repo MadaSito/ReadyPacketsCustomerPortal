@@ -18,15 +18,16 @@ import {
   Tabs,
   useStepUp,
 } from "@/ui";
+import { ConfigurationTransferTab } from "../components/ConfigurationTransferTab";
 import { WorkflowsTransferTab } from "../components/WorkflowsTransferTab";
 import { describeReason, PHASE_NAMES } from "../format";
 import { downloadPackage, uploadPackage } from "../raw";
 
-type TopTab = "business" | "workflows";
+type TopTab = "business" | "workflows" | "configuration";
 
 function parseTopTab(search: string): TopTab {
   const raw = new URLSearchParams(search).get("tab");
-  if (raw === "workflows") return raw;
+  if (raw === "workflows" || raw === "configuration") return raw;
   return "business";
 }
 
@@ -70,7 +71,7 @@ export default function Transfers() {
   );
 
   function setTopTab(next: string) {
-    const tab: TopTab = next === "workflows" ? next : "business";
+    const tab: TopTab = next === "workflows" || next === "configuration" ? next : "business";
     navigate(tab === "business" ? "/admin/portable" : `/admin/portable?tab=${tab}`, { replace: true });
   }
 
@@ -290,6 +291,7 @@ export default function Transfers() {
         items={[
           { value: "business", label: "Business records", content: businessContent },
           { value: "workflows", label: "Workflows", content: <WorkflowsTransferTab /> },
+          { value: "configuration", label: "Configuration", content: <ConfigurationTransferTab /> },
         ]}
       />
     </div>

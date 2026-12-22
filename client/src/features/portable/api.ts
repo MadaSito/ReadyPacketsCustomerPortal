@@ -86,7 +86,7 @@ export type SelectionLimitKind =
 export interface SelectionMatchCount {
   count: number;
   capped: boolean;
-  token?: string;
+  token?: string | null;
 }
 
 export interface SelectionTotals {
@@ -172,19 +172,21 @@ export interface ConfigExportResult {
 }
 
 export type ConfigRejectReason =
-  | "UNKNOWN_SETTING"
   | "NOT_EXPORTABLE"
   | "INVALID_VALUE"
   | "DUPLICATE"
   | "ENVIRONMENT"
   | "SECRET"
-  | "OWNER_MANAGED";
+  | "OWNER_MANAGED"
+  | "INCOMPLETE_CONNECTION";
 
 export type ConfigSkipReason =
   | "ENVIRONMENT"
   | "SECRET"
   | "OWNER_MANAGED"
-  | "NOT_EXPORTABLE";
+  | "NOT_EXPORTABLE"
+  | "UNKNOWN_SETTING"
+  | "OWNER_CAPABILITY_REQUIRED";
 
 export interface ConfigImportCategorySummary {
   key: ConfigCategory;
@@ -202,6 +204,7 @@ export interface ConfigImportChange {
   to: string;
   truncated: boolean;
   accessCritical: boolean;
+  consequence: string | null;
 }
 
 export interface ConfigImportPreviewResult {
@@ -212,7 +215,15 @@ export interface ConfigImportPreviewResult {
   categories: ConfigImportCategorySummary[];
   changes: ConfigImportChange[];
   rejected: Array<{ key: string; reason: ConfigRejectReason }>;
-  skipped: Array<{ key: string; label: string; reason: ConfigSkipReason }>;
+  skipped: Array<{
+    key: string;
+    label: string | null;
+    reason: ConfigSkipReason;
+    capability?: string;
+  }>;
+  accessCritical: {
+    emailCodeAccounts: number;
+  };
   reenter: ConfigReenterItem[];
   counts: {
     add: number;
@@ -300,13 +311,13 @@ export const CUSTOMER_STATUS_OPTIONS = [
 ] as const;
 
 export const CONFIG_REJECT_REASON_LABELS: Record<ConfigRejectReason, string> = {
-  UNKNOWN_SETTING: "Not recognised by this version",
   NOT_EXPORTABLE: "Cannot be imported",
   INVALID_VALUE: "Invalid value",
   DUPLICATE: "Listed twice",
   ENVIRONMENT: "Server-specific environment setting",
   SECRET: "Secret (must be re-entered manually)",
   OWNER_MANAGED: "Managed by owner only",
+  INCOMPLETE_CONNECTION: "Incomplete connection configuration",
 };
 
 export const CONFIG_SKIP_REASON_LABELS: Record<ConfigSkipReason, string> = {
@@ -314,6 +325,8 @@ export const CONFIG_SKIP_REASON_LABELS: Record<ConfigSkipReason, string> = {
   SECRET: "Secret (re-enter on the destination)",
   OWNER_MANAGED: "Managed by owner only",
   NOT_EXPORTABLE: "Not exportable",
+  UNKNOWN_SETTING: "Not recognised by this version",
+  OWNER_CAPABILITY_REQUIRED: "Requires additional owner permission",
 };
 
 export function formatBytes(bytes: number): string {
