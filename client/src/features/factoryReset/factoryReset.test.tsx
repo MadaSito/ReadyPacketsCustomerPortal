@@ -473,4 +473,66 @@ describe("Factory reset screens (Increment 25)", () => {
 
     expect(await screen.findByText(/Factory reset is scheduled/i)).toBeInTheDocument();
   });
+
+  it("renders SIEM_SPOOL_INCOMPLETE, generalised AUDIT_SEAL_INCOMPLETE, and sentence counts_json.notices", async () => {
+    const failedSpoolRun: RunView = {
+      ...scheduledRunFixture,
+      state: "failed",
+      stage: "objects_sweep",
+      stageIndex: 3,
+      lastReasonCode: "SIEM_SPOOL_INCOMPLETE",
+      plainStatus: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start.",
+      can: { cancel: false, start: false, continue: true, abandon: true },
+      notices: [
+        "This reset also cleared the mail settings. Set up mail again before the notices can be sent.",
+      ],
+    };
+
+    const { container } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, canPreview: false, openRun: failedSpoolRun }),
+      "factoryReset.current": () => failedSpoolRun,
+    });
+
+    expect(
+      await screen.findByText(/could not be queued for every enabled SIEM destination/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/This reset also cleared the mail settings\. Set up mail again before the notices can be sent\./i),
+    ).toBeInTheDocument();
+
+    const { REASON_FALLBACK_MESSAGES } = await import("./api");
+    expect(REASON_FALLBACK_MESSAGES.SIEM_SPOOL_INCOMPLETE).toMatch(/SIEM destination/i);
+    expect(REASON_FALLBACK_MESSAGES.AUDIT_SEAL_INCOMPLETE).not.toMatch(/confirmation event/i);
+    expect(REASON_FALLBACK_MESSAGES.RESET_BUSY).toBe("Another change was being saved at the same moment. Try again.");
+
+    await expectNoAxeViolations(container);
+  });
+
+  it("shows the mailSettingsReset warning notice before confirm when configuration reset is selected", async () => {
+    const user = userEvent.setup();
+    const mailResetPreview: PreviewView = {
+      ...previewFixture,
+      options: { ...previewFixture.options, configuration: true },
+      mailSettingsReset: true,
+      mailSettingsResetNotice:
+        "This reset also cleared the mail settings, so completion notices cannot be sent until mail is set up again.",
+    };
+
+    const { container } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => mailResetPreview,
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+
+    expect(
+      await screen.findByText(
+        "This reset also cleared the mail settings, so completion notices cannot be sent until mail is set up again.",
+      ),
+    ).toBeInTheDocument();
+
+    await expectNoAxeViolations(container);
+  });
 });
