@@ -36,7 +36,7 @@ describe("increment 23: first-sign-in method choice (real identity + assurance)"
   afterAll(() => db?.cleanup());
 
   /**
-   * Lead T2 (runtime half): every audit event these tests make whose catalogue entry is increment 23 (plus the two
+   * Lead T2 (runtime half): every audit event these tests make whose catalogue entry is increment 23 (plus the
    * older event that gained an increment 23 attribute) carries only keys its SIEM catalogue entry names, either
    * forwarded or explicitly withheld. Scoped to this file's harnesses only.
    */
@@ -44,17 +44,27 @@ describe("increment 23: first-sign-in method choice (real identity + assurance)"
   // auth.email_code.* is left out for now: since Increment 17 those events carry `factor`, which their catalogue
   // entries do not list (dropped on export, so nothing leaks). Open note L-S2 (catalogue owner, later increment); add them back then.
   const INC23_TOUCHED = (name: string) => name === "admin.user.mfa_method_changed";
+  // Not vacuous (lead review note 1): every checked event is counted, and afterAll requires each increment 23 event
+  // and admin.user.mfa_method_changed to have been checked at least once across this file.
+  const checked = new Map<string, number>();
   afterEach(() => {
     for (const audit of audits.splice(0)) {
       for (const event of [...audit.events, ...audit.notes]) {
         const entry = findSiemCatalogueEntry(event.eventName);
         if (event.eventName.startsWith("auth.mfa_method.") || event.eventName.startsWith("admin.settings.mfa_")) expect(entry?.eventName, event.eventName).toBe(event.eventName);
         if (!entry || !(entry.increment === "23" || INC23_TOUCHED(event.eventName))) continue;
+        checked.set(event.eventName, (checked.get(event.eventName) ?? 0) + 1);
         const known = new Set([...entry.forwardedAttributes, ...entry.withheldLocalKeys]);
         for (const key of Object.keys(event.attributes ?? {})) expect(known.has(key), `${event.eventName} attribute ${key}`).toBe(true);
         for (const key of Object.keys(event.safeCounts ?? {})) expect(entry.forwardedSafeCounts.includes(key) || entry.withheldLocalKeys.includes(key), `${event.eventName} safeCount ${key}`).toBe(true);
       }
     }
+  });
+
+  afterAll(() => {
+    const required = [...SIEM_EVENT_CATALOGUE.filter((e) => e.increment === "23").map((e) => e.eventName), "admin.user.mfa_method_changed"];
+    expect(required.length).toBe(11);
+    expect(required.filter((name) => !checked.has(name)), "increment 23 events never emitted by this file").toEqual([]);
   });
 
   it("T2 (static): increment 23 catalogue keys are all in the external allowlists", () => {
