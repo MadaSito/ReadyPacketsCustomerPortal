@@ -346,24 +346,19 @@ export default function JobsPage() {
               {row.reasonCode === JOB_INTERRUPTED_SUPERSEDED ? (
                 <span className="max-w-full break-words text-xs text-body">{JOB_INTERRUPTED_SUPERSEDED_LABEL}</span>
               ) : null}
+              {row.state === "unknown" ? (
+                row.reconciledAt ? (
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <span className="sr-only">Reconciliation:</span>
+                    <Badge tone="neutral">Recorded</Badge>
+                    <DateTime value={row.reconciledAt} format="relative" />
+                  </div>
+                ) : (
+                  <Badge tone="warning">Awaiting reconciliation</Badge>
+                )
+              ) : null}
             </div>
           ),
-        },
-        {
-          key: "reconciliation",
-          header: "Reconciliation",
-          cell: (row) => {
-            if (row.state !== "unknown") return <span className="text-muted">—</span>;
-            if (row.reconciledAt) {
-              return (
-                <div className="flex min-w-0 flex-col items-start gap-1">
-                  <Badge tone="neutral">Recorded</Badge>
-                  <DateTime value={row.reconciledAt} format="relative" />
-                </div>
-              );
-            }
-            return <Badge tone="warning">Awaiting reconciliation</Badge>;
-          },
         },
         { key: "attempts", header: "Attempts", align: "end", cell: (row) => <span className="tabular-nums">{row.attempt}/{row.maxAttempts}</span> },
         { key: "updated", header: "Updated", cell: (row) => <DateTime value={row.updatedAt} format="relative" /> },

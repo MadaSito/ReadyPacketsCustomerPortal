@@ -354,8 +354,8 @@ describe("Jobs administration pages", () => {
     });
     const table = await screen.findByRole("table", { name: "Background jobs" });
     expect(within(table).getByText(JOB_INTERRUPTED_SUPERSEDED_LABEL)).toBeInTheDocument();
-    // Columns: Select, Job type, Status, Reconciliation, Attempts, Updated, Actions (7 headers).
-    expect(within(table).getAllByRole("columnheader")).toHaveLength(7);
+    // Columns: Select, Job type, Status (includes reconciliation state), Attempts, Updated, Actions (6 headers).
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(6);
     await expectNoAxeViolations();
     view.unmount();
 
