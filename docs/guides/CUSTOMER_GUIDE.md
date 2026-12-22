@@ -78,9 +78,10 @@ with your password and a second factor.
 
 ### Signing in with an e-mail code
 
-**Available from increment 17**, if ReadyPackets has set your account to **E-mail code** or **Authenticator app or
-e-mail code**. Your **Security** page shows your **Verification method** ("Set by your administrator."); you cannot
-change it yourself.
+**Available from increment 17**, if your account uses **E-mail code** or **Authenticator app or e-mail code**. Your
+**Security** page shows your method under **Sign-in verification**. See
+[Choose or change your verification method](#choose-or-change-your-verification-method) for when you can choose it
+yourself.
 
 1. After your password, choose **E-mail code** if you are offered a choice, then **Send code**.
 2. Open the e-mail "Your ReadyPackets sign-in code" and enter the 6-digit code. A code works for **10 minutes** and
@@ -95,6 +96,25 @@ app if your account allows it, or contact ReadyPackets.
 
 **Never share the code.** ReadyPackets will never ask you for it by phone, chat or e-mail. Anyone who can read your
 mailbox can use a code, so keep your e-mail account protected. An authenticator app is stronger.
+
+### Choose or change your verification method
+
+**Available from increment 23**, only if ReadyPackets has turned it on. Otherwise your method is set by ReadyPackets
+and the **Security** page says "Set by your administrator."
+
+- **At first sign-in:** after you confirm your e-mail address you may see **Choose how to verify your sign-in**. Pick
+  **Authenticator app** or **E-mail code** and press **Continue**. Your choice is saved once you finish setting it up
+  (your first app code, or your first e-mail code). Until then you can press **Choose a different method**.
+- **Later:** on **Security** (`/account/security`), under **Sign-in verification**, choose **Switch to a different
+  method**. You confirm it's you with your current method, then prove the new one (a code from the app, or a code sent
+  to your e-mail). Switching to **E-mail code** removes your authenticator app, passkeys and recovery codes; the page
+  warns you first. Your other signed-in sessions are signed out.
+- For 24 hours after a password reset or change, or after ReadyPackets resets your two-step verification, you cannot
+  switch to a method that adds e-mail codes, and you can make at most three changes in 24 hours. The page shows when you can switch again.
+- After each choice or change you receive a security e-mail and a notification. **If you did not make the change,
+  reset your password and contact ReadyPackets.**
+
+E-mail codes are the weaker option, because anyone who can read your inbox can read the code.
 
 ## Set up an authenticator app
 

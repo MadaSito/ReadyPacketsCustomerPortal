@@ -302,6 +302,73 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 23: migration `0020`
+
+<!-- delivery_builder: facts from feat/increment-23-mfa-self-choice (migrations/0020_increment_23.sql, server/modules/identity/mfaMethod.ts, settings.ts, server/modules/assurance/factors.ts, methodChange.ts, server/modules/siem/catalogue.ts, client/src/features/platform/pages/SignInVerificationPage.tsx) and docs/engineering/INCREMENT_23_CONTRACT.md. Final head and verification: see STATUS.md (increment 23). -->
+
+**Nothing changes for anyone until an administrator opts in** on **Settings** → **Sign-in verification**. After the
+upgrade every account signs in exactly as before.
+
+**Unknown jobs at this upgrade are still reconciled one by one.** The unknown-jobs check runs on the release being
+replaced, which on an installation still on increment 21 or earlier has no bulk action. If it refuses, record the
+reconciliations on **Job details** one at a time on the old release, then run the upgrade again. The bulk action of increment 22 is usable from the upgrade after this one.
+
+Increment 23 lets customers choose their sign-in verification method at first sign-in and change it later on their
+**Security** page. After this upgrade, 21 migrations are applied (`0000` to `0020`).
+
+- **Migration `0020_increment_23` is additive.** It adds nullable columns with no default to `users`, `user_sessions`
+  and `assurance_accounts`, a check that the two new session columns are set together, and the value
+  `method_change` to the e-mail code purpose. It changes no existing row and writes no settings, so every account and
+  session behaves as before. `deploy/upgrade.sh` applies it as usual; never run the SQL by hand.
+- **No manual step.** Upgrade with sections 2–5 as usual, including the backup, fence and `BACKUP-VERIFIED` gates.
+- **What stays the same after the upgrade:** **Default for new customers** keeps its saved value (or the
+  authenticator app if never saved), **Customers can change their own method** is off, and every account keeps its
+  method, app, passkeys and recovery codes.
+- **To turn the new options on** (after the upgrade, as an administrator with an authenticator app or passkey):
+  1. Open **Settings** → **Sign-in verification** (`/admin/settings/sign-in-verification`).
+  2. Under **Methods customers may choose**, tick the methods to offer. **Authenticator app (QR code)** is always on.
+  3. For new customers to choose, set **Default for new customers** to **Let the customer choose at first sign-in**.
+     Only accounts created afterwards are asked; existing accounts never are.
+  4. For customers to change their own method, turn on **Customers can change their own method**.
+  5. Press **Save settings** and confirm it's you. Read any warning the page shows, for example that outgoing mail is
+     not ready.
+  6. If e-mail codes are offered, send yourself a synthetic test message first; see
+     [Sign-in verification](../guides/ADMIN_GUIDE.md#default-for-new-customers-and-customer-self-service).
+- **After upgrading, click these on your own server** if you offer e-mail codes (they were not tested with real mail
+  delivery):
+  1. Create a synthetic test customer, choose **E-mail code** at first sign-in, and check that the code and the
+     "Two-step verification is set up" e-mail arrive.
+  2. With **Customers can change their own method** on, switch that customer once to the authenticator app and once
+     back to an e-mail method, and check that "You changed how you verify your ReadyPackets sign-in" arrives each
+     time.
+  3. If you forward audit events to a SIEM, check that the new `auth.mfa_method.*` events arrive there.
+- **Security mail.** Two new built-in messages are sent whatever the notification preferences: "Two-step verification
+  is set up for your ReadyPackets account" (first choice) and "You changed how you verify your ReadyPackets sign-in"
+  (self-service change). Neither carries a code or a sign-in link.
+- **SIEM.** New audit events: `auth.mfa_method.choice_started`, `auth.mfa_method.choice_reset`,
+  `auth.mfa_method.chosen`, `auth.mfa_method.choice_denied`, `auth.mfa_method.self_change_started`,
+  `auth.mfa_method.self_changed`, `auth.mfa_method.self_change_denied`, `auth.mfa_method.self_change_cancelled`,
+  `admin.settings.mfa_customer_methods_changed` and `admin.settings.mfa_self_change_changed`. If a SIEM rule lists
+  event names, add them.
+- **Don't run old and new server processes side by side.** An earlier server ignores the new columns.
+- **Rollback** (not tested). Before rolling back, set **Default for new customers** back to a fixed method and turn
+  **Customers can change their own method** off, then save: the earlier version does not know the
+  **Let the customer choose at first sign-in** value. Customers still waiting to choose are stored with the
+  authenticator app, so the earlier version asks them to set one up. Methods already chosen or changed stay as they
+  are. Don't drop the new columns by hand.
+
+### Known limits (increment 23)
+
+- E-mail codes stay weaker than an authenticator app; self-service lets a customer choose the weaker option, and the
+  pages say so.
+- A customer account that has ever been set to an e-mail method can never be made an administrator.
+- An account whose method is **E-mail code** cannot sign in while outgoing mail is down. A customer who is still
+  choosing sees e-mail as not available and can pick the app.
+- **Last changed** on the Credentials tab starts empty for every account; earlier changes are only in the audit log.
+- The 24-hour waiting period and the three-changes limit slow down someone who has taken over a mailbox; they do not
+  stop someone who also holds a signed-in session past the waiting period.
+- There is no customer e-mail address change today, so an address change does not start the waiting period yet.
+
 ## Increment 22: no migration
 
 <!-- delivery_builder: facts from feat/increment-22-bulk-reconcile at 29f203dc (server/modules/jobs/admin.ts, router.ts, queue.ts, API.md, server/modules/siem/catalogue.ts, client/src/features/jobs/**, package.json) and docs/engineering/INCREMENT_22_CONTRACT.md. -->

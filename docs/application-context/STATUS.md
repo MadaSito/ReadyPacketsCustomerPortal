@@ -382,6 +382,56 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 23: customers choose and change their own sign-in verification method
+
+Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_23_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #75, branch `feat/increment-23-mfa-self-choice`, cut from `main` at `d6e3afa4`, merged with `main` at `76d2dd2f` (`aada1802`), with the increment 22 branch at `29f203dc` (`08067ad7`) and with `main` at `7edbc10d` (`b7f9e28e`). Migration `0020_increment_23` (additive): 21 migrations (`0000`–`0020`).
+
+<!-- delivery_builder: commits from git log d6e3afa4..b7f9e28e on the branch; facts checked against the code; verification facts relayed by the lead with their labels. -->
+
+| Item | What | Owner | State |
+| --- | --- | --- | --- |
+| G1 | Contract r1–r4: security design review, lead rulings LA1–LA4, frozen API, as-built and review-fix notes | assurance_builder, mfa_security_reviewer, lead | done (`8cebd240`, `3b95e5d2`, `0d910f01`, `b5caa769`, `6cbb88f8`, `12363512`) |
+| G2 | Server, first sign-in: migration `0020`, settings S1 (`choose`) / S2 (methods customers may choose) / S3 (self-change) with notices and waiting count, `choose_mfa_method` step, session-aware method rule, method recorded only with the first successful proof, cooling stamps | assurance_builder | landed; reported by the engineer (`0d9e4a95`, `a10e6d73`, `c769c946`, `c9fb7bf1`, `50a3c139`) |
+| G3 | Server, self-service change: begin/cancel/commit, step-up with the current method, proof of the new method, shared write with the administrator path, other sessions signed out and the current one rotated, 3 changes per 24 h, 24 h waiting period, mandatory security mail and in-app notice | assurance_builder | landed; reported by the engineer (`1e84bc20`, `52a9cf36`, `ca5c2f18`) |
+| G4 | Review fixes F1–F5, D6 refusal tests, catalogue key checks | assurance_builder | landed; reported by the engineer (`25fdea7d`, `18bc10c4`, `2ecf6886`, `fb9a51fa`, `481289a5`, `276ee336`, `000213fa`) |
+| G5 | SIEM catalogue for the ten new audit events | observability_builder | landed; reported by the engineer (`eb28d3cc`) |
+| G6 | Client: **Sign-in verification** settings page, **Choose how to verify your sign-in** (`/mfa/choose`), **Choose a different method**, **Sign-in verification** card on Security, Credentials tab **Last changed**; fresh session refresh after sign-in steps | client_builder | landed; reported by the engineer (`ff139fe8`, `7ff059f3`, `43a75695`, `2be10d6a`, `16de4c71`, `50bf5940`, `9314c120`, `e23d5cd5`) |
+| Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | this commit |
+
+Not changed: staff and administrators stay administrator-set and administrators never use e-mail codes; an account ever set to an e-mail method still cannot be promoted to administrator; the administrator's **Change** signs the user out of every session, as before. Nothing changes on upgrade until an administrator saves the new settings.
+
+Verification:
+
+- **Final code head:** `b7f9e28e` (merge of `main` `7edbc10d`; it adds only main's docs to `000213fa`). Merge conflicts with increment 22 were in `server/modules/siem/catalogue.ts` (increment union line) and `server/modules/siem/rfc5424.test.ts` (both tests kept); the catalogue owner read the resolution. CI: to be read by the lead on the final head.
+- **Full run** (engineer-reported by assurance_builder, on `000213fa`, the same code as the head): frozen install ok; server 214 files, 2787 passed, 4 todo; client 134 files, 1938 passed; build ok. On `b7f9e28e`: type-check, whole-repo lint and `pnpm audit` all exit 0.
+- **Code review** (mfa_security_reviewer, source reading only, no tests run): approved `aada1802` (server), `12363512` (review fixes F1–F5, SIEM catalogue, client wiring) and `9314c120` (session-refresh failure handling and tests). His read of the merge resolution at `b7f9e28e` is pending.
+- **Live QA A** (tester-reported by observability_builder, not clicked by the lead; production-profile preview, head `b7f9e28e`, database migrated from 20 to 21 migrations, `mysql2` `3.25.0`, synthetic data): items 1–11 passed.
+  1. After the upgrade the settings keep their earlier values.
+  2. **Sign-in verification** settings: step-up, warnings, waiting count, 3 audit events.
+  3. First sign-in, authenticator path: a session still at the choice step is blocked (redirect, and the API answers 403 `ACCOUNT_STEP_PENDING`); the security mail is queued.
+  4. A failed session refresh shows **Retry** on 4 flows, including a staff account.
+  5. **Authenticator app or e-mail code** → **Authenticator app** with a recovery code: the other session is signed out; the cancel path works.
+  6. The change-limit message shows the server's time (`availableAt`).
+  7. Credentials tab texts.
+  8. Role and setting guards.
+  9. Layout at 320, 768 and 1280 px, keyboard only, 0 axe violations.
+  10. Audit Centre events contain no code or e-mail address.
+  11. Increment 22 regression.
+- **Live QA B** (tester-reported by observability_builder, not clicked by the lead; development profile, loopback mail sink; same head `b7f9e28e`, a separate throwaway database, no product code edited and no check disabled; the production profile refuses loopback mail by design, so these could not be clicked there):
+  1. First sign-in choosing **E-mail code**: the code arrived and the customer was signed in; the `auth.mfa_method_chosen` security mail arrived.
+  2. All five switches end to end (e-mail → both, both → e-mail, e-mail → authenticator, authenticator → both, authenticator → e-mail with the removal warning): proof asked each time, the other session went from 200 to 401, the `auth.mfa_method_changed` security mail arrived each time.
+  3. A wrong code and a reused sign-in code were refused; codes were refused across purposes both ways (a sign-in code on the method-change screen, a method-change code on the sign-in screen).
+  4. Waiting period after a real password change: both e-mail options disabled, and the message showed the server's `availableAt`.
+  5. At 320 px: 0 px overflow and 0 axe violations on both code-entry screens.
+- **Not tested anywhere:** real delivery of codes and security mails to an external mail server under the production profile; live SIEM forwarding to an external destination (the preview had 0 destinations). Also not tested: Safari and Firefox, physical phones, screen readers, the owner's server.
+
+Defect found and fixed during the build: the first client commit made navigation after a sign-in step follow cached session data. A failed session refresh after acknowledging recovery codes could then leave a user on the reissue form. It was found when the first full client run failed an older test, and fixed for all seven callers with tests (`16de4c71`, `50bf5940`, `9314c120`, `e23d5cd5`). Lesson: run the full suites early, not only the targeted tests.
+
+Open notes (Low unless stated; owner decisions, no change made unless stated):
+
+- **L-S2:** since increment 17 the `auth.email_code.*` audit events carry a constant `factor` attribute that their SIEM catalogue entries neither forward nor list as withheld. Nothing leaks: the SIEM projection drops keys a catalogue entry does not list. Found by the new attribute-key check, which covers the increment 23 events only (`276ee336`). Later fix: complete those entries and widen the check to every event.
+- Increment 22 notes L-D1, L-D2 (`mysql2` stays at exactly `3.25.0`; do not merge PR #73), L-D4, L-CI1, L-UI1 and L-S1 stay open (increment 22 section).
+
 ## Increment 22: bulk reconciliation of unknown-outcome jobs
 
 Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_22_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #74, branch `feat/increment-22-bulk-reconcile`, from `main` at `d6e3afa4`, later merged with `main` at `76d2dd2f`. No migration: 20 migrations (`0000`–`0019`).
@@ -417,7 +467,7 @@ Verification:
 
 Reported by the owner (not verified by the team except where stated):
 
-- The owner's server was upgraded from `03d72307` (increment 19) to `d6e3afa4` (increment 21 with its follow-ups). The first attempt stopped at the unknown-jobs check with six `storage.copy_managed_order_file` attempts; the owner recorded the reconciliations one by one and ran the upgrade again. `release.env` shows `RP_RELEASE_REF=d6e3afa400618b75c8bbbe70a809a36f60937564`, the migration step reported "Migrations are up to date (20 applied)", and the readiness check answered ready (the lead also saw `ready: true` from outside). The backup taken before the upgrade was verified but has no off-host copy (`local_only`).
+- The owner's server was upgraded from `03d72307` (increment 19) to `d6e3afa4` (increment 21 with its follow-ups). The first attempt stopped at the unknown-jobs check with six `storage.copy_managed_order_file` attempts; the owner recorded the reconciliations one by one and ran the upgrade again. `release.env` shows `RP_RELEASE_REF=d6e3afa400618b75c8bbbe70a809a36f60937564`, the migration step reported "Migrations are up to date (20 applied)", and the readiness check answered ready (owner-reported). The backup taken before the upgrade was verified but has no off-host copy (`local_only`).
 - Not verified: the clicked checks of increments 20 and 21 on that server; whether the six files reached SharePoint.
 
 Database driver (PR #76):
