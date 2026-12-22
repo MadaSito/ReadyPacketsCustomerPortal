@@ -55,6 +55,13 @@ export default function MaintenancePage() {
           <Button variant={status.active ? "secondary" : "danger"} disabled={blocked} onClick={() => setExpectedActive(status.active)}>
             {status.active ? "End maintenance" : "Start maintenance"}
           </Button>
+          {status.unresolved > 0 ? (
+            <Button asChild variant="secondary">
+              <Link href="/admin/jobs?awaitingReconciliation=1">
+                {`Review ${status.unresolved} ${status.unresolved === 1 ? "job" : "jobs"} awaiting reconciliation`}
+              </Link>
+            </Button>
+          ) : null}
           <Button asChild variant="ghost"><Link href="/admin/jobs">Inspect jobs</Link></Button>
         </div>
       </Card>
