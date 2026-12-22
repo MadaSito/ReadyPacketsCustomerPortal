@@ -45,6 +45,7 @@ export interface AuditModule extends ModuleLifecycle {
   readSealedEventsByIds(eventIds: readonly string[]): Promise<{ events: AuditEnvelope[]; unsealedEventIds: string[] }>;
   projectForExternal(event: AuditEnvelope): ExternalAuditEvent;
   sealPending(options?: { fullScan?: boolean }): Promise<{ sealed: number; headSeq: number }>;
+  createSystemCheckpoint(reason: "factory_reset"): Promise<{ publicId: string; seq: number; headHash: string }>;
   verifyChain(options?: { fromSeq?: number; maxEvents?: number }): Promise<ChainVerification>;
   /**
    * Package J: installs the in-transaction tap (automations module, from its `init()`). Throws when the
@@ -154,6 +155,7 @@ export function createAuditModule(deps: ModuleDeps): AuditModule {
     tapStats: () => (isDurableAuditEmitter(deps.audit) ? deps.audit.tapStats() : null),
     triggerCatalogue: () => TRIGGER_CATALOGUE,
     sealPending: (options) => chain.sealPending(options),
+    createSystemCheckpoint: (reason) => integrity.createSystemCheckpoint(ctx, reason),
     verifyChain: (options) => chain.verify(options),
 
     orderActivity: bind(ctx, orderActivity.listOrderActivity),
