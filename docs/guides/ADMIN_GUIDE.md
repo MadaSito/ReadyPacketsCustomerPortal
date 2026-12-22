@@ -2679,6 +2679,21 @@ Payment receipts, policy update notices and policy enforcement warnings are edit
 - **Sent** means the mail provider accepted the message. It does not mean the message was delivered or that the policy was accepted.
 - **Failed** includes messages whose outcome was not confirmed or is unknown. A failure never triggers an automatic resend.
 
+## Factory reset: notices and mail afterwards
+
+A factory reset ends by queueing a "finished" notice for every administrator. Notices stay in the mail queue for
+72 hours.
+
+- Notices are sent only once worker maintenance is off and mail is set up. Set up mail first, then turn maintenance
+  off. If maintenance goes off before mail works, the notice is tried, ends "held" (`MAIL_NOT_CONFIGURED`) and is not
+  retried by itself. Resend it from the mail log within the 72 hours.
+- The "reset configuration" option also clears the mail settings (SMTP, Microsoft Graph, sender and routing). After
+  such a reset, completion notices cannot be sent until mail is set up again. The preview says so before you confirm.
+- A backup that starts while a reset is being confirmed is refused and its record is marked failed in the same step,
+  so it never blocks a later reset as "running". A backup record left "running" by a crash is treated as abandoned once
+  its job is no longer running (or after 6 hours if it had no job). The readiness check says so, and confirm marks it
+  unknown.
+
 ## Installing as an app (PWA)
 
 The portal ships a web app manifest (`client/public/manifest.webmanifest`, "ReadyPackets Customer Portal") and a

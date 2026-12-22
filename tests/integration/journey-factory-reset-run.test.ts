@@ -26,7 +26,9 @@ import {
 let sys: System;
 let admin: ReadyAdmin;
 
-type Preview = { previewToken: string; requiredAcknowledgements: string[] };
+type Preview = {
+  previewToken: string; requiredAcknowledgements: string[]; mailSettingsReset: boolean; mailSettingsResetNotice: string | null;
+};
 type Run = {
   runId: string; state: string; stage: string | null; stageIndex: number; lastReasonCode: string | null; abandonedBy: string | null;
   removed: { category: string; count: number }[]; can: { cancel: boolean; start: boolean; continue: boolean; abandon: boolean };
@@ -58,6 +60,9 @@ async function signInAgain(): Promise<Browser> {
 async function confirmAndWait(options = { staff: false, backups: false, configuration: false }): Promise<string> {
   await freshStepUp();
   const p = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options }));
+  // Lead 3:13 PM: the option iii preview says before confirm that completion notices need mail set up again.
+  expect(p.mailSettingsReset).toBe(options.configuration);
+  expect(p.mailSettingsResetNotice).toBe(options.configuration ? MAIL_SETTINGS_RESET : null);
   await freshStepUp();
   const acknowledgements = Object.fromEntries(p.requiredAcknowledgements.map((key) => [key, true]));
   const run = Browser.ok(await admin.browser.mutate<Run>("factoryReset.confirm", {
@@ -178,7 +183,7 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     // Accounts: the customer is a FACTORY_RESET tombstone; staff is gone or erased in place; the administrator stays.
     const [[customer]] = (await sys.t.pool.query("SELECT status, status_reason_code AS reason, password_hash AS pw, customer_ref AS ref FROM users WHERE id = ?", [customerId])) as unknown as [[{ status: string; reason: string; pw: string | null; ref: string | null }]];
     expect(customer).toEqual({ status: "deactivated", reason: "FACTORY_RESET", pw: null, ref: null });
-    expect(await count("SELECT COUNT(*) AS n FROM users WHERE id = ? AND COALESCE(status_reason_code, '') <> 'FACTORY_RESET'", [staffId])).toBe(0);
+    expect(await count("SELECT COUNT(*) AS n FROM users WHERE id = ? AND NOT (status_reason_code <=> 'FACTORY_RESET' AND purge_started_at IS NOT NULL)", [staffId])).toBe(0);
     expect(await count("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'")).toBe(1);
     expect(await count("SELECT COUNT(*) AS n FROM customer_ref_reservations WHERE reference NOT LIKE 'erased:%'")).toBe(0);
     for (const table of ["user_sessions", "identity_tokens", "assurance_accounts", "identity_sign_in_events"]) {
@@ -510,6 +515,12 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     await freshStepUp();
     const failedSpool = await untilStopped();
     expect(failedSpool).toMatchObject({ state: "failed", stage: "orders", lastReasonCode: "SIEM_SPOOL_INCOMPLETE" });
+    expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
+    // L-25m: a result that leaves an enabled destination out (empty list) is not a pass.
+    spool.mockResolvedValue({ destinations: [], cursorSeq: 0 });
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    expect(await untilStopped()).toMatchObject({ state: "failed", stage: "orders", lastReasonCode: "SIEM_SPOOL_INCOMPLETE" });
     expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
     spool.mockRejectedValue(new Error("synthetic spool fault"));
     sys.clock.advance(61_000);

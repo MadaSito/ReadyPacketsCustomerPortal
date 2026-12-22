@@ -15,7 +15,8 @@ import type { ModuleDeps } from "../../container.js";
 import { DomainError } from "../../core/errors.js";
 import type { Tx } from "../../core/types.js";
 import type { LocalObjectStorage } from "../files/storage.js";
-import { tombstoneColumns } from "../identity/trash.js";
+import { notFactoryResetTombstone } from "../identity/live.js";
+import { factoryResetTombstoneColumns } from "../identity/trash.js";
 import { users } from "../identity/schema.js";
 import { isOwnerWriteOnly, listSettingDefinitions } from "../platform/settingsRegistry.js";
 import { categoryOf, type Category } from "./categories.js";
@@ -353,9 +354,7 @@ export function createRunner(deps: ModuleDeps) {
         }
         const t = now();
         const tombstone = {
-          ...tombstoneColumns(deps.crypto, account.publicId, t),
-          statusReasonCode: "FACTORY_RESET", purgeStartedAt: t, trashedAt: null, trashedByUserId: null, trashBatchId: null,
-          mfaEmailCapableSince: null, mfaChoicePendingSince: null, mfaChangeCoolingUntil: null, mfaMethod: "authenticator" as const,
+          ...factoryResetTombstoneColumns(deps.crypto, account.publicId, t),
           version: account.version + 1,
         };
         if (account.role === "customer") {
@@ -482,7 +481,7 @@ export function createRunner(deps: ModuleDeps) {
     }
     const roles = removedRoles(options);
     const liveRemoved = await rows(db, sql`SELECT 1 AS n FROM users WHERE role IN (${sql.join(roles.map((r) => sql`${r}`), sql`, `)})
-      AND COALESCE(status_reason_code, '') <> 'FACTORY_RESET' LIMIT 1`);
+      AND ${notFactoryResetTombstone()} LIMIT 1`);
     if (liveRemoved.length > 0) failures.push("users");
     const chain = await deps.services.auditCenter.verifyChain().catch(() => null);
     if (!chain?.ok) failures.push("AUDIT_CHAIN");
@@ -549,7 +548,12 @@ export function createRunner(deps: ModuleDeps) {
     if ((await enabledSiemDestinations(db)).length > 0) {
       const result = await deps.services.siem.spoolNow({ upToSeq: sealed.headSeq }).catch(() => null);
       if (result) spool = result.destinations.map((d) => ({ destinationPublicId: d.publicId, state: d.state, spooled: d.spooled }));
-      const incomplete = !result || result.destinations.some((d) => d.state !== "disabled" && d.state !== "spooled");
+      // L-25m: every destination enabled now must be in the result and spooled; one missing from it (enabled in
+      // between, skipped or filtered) counts as incomplete. Read after the spool call so a late enable is caught.
+      const enabledNow = await enabledSiemDestinations(db);
+      const spooled = new Set(result?.destinations.filter((d) => d.state === "spooled").map((d) => d.publicId) ?? []);
+      const incomplete = !result || result.destinations.some((d) => d.state !== "disabled" && d.state !== "spooled")
+        || enabledNow.some((d) => !spooled.has(d.publicId));
       if (result) await unit(fence, async (_tx, _run, p) => { p.spool = spool; });
       if (incomplete) {
         throw new DomainError("UNAVAILABLE", "SIEM_SPOOL_INCOMPLETE",
@@ -679,9 +683,11 @@ export const EVIDENCE_FROM_STAGE = FACTORY_RESET_STAGES.indexOf("orders");
 const SEAL_ATTEMPTS = 3;
 /** N-t: the mail module's maximum expiry. */
 const NOTICE_TTL_MS = 72 * 60 * 60_000;
-export const NOTICES_QUEUED = "Notices are queued and are sent once maintenance is turned off and mail is set up.";
+export const NOTICES_QUEUED = "Notices are queued. Set up mail first, then turn maintenance off; a notice tried before mail "
+  + "is set up is held and must be resent from the mail log within 72 hours.";
 /** N-t: option iii resets the mail delivery settings (SMTP and Microsoft Graph configuration, sender, routing). */
-export const MAIL_SETTINGS_RESET = "This reset also cleared the mail settings. Set up mail again before the notices can be sent.";
+export const MAIL_SETTINGS_RESET = "This reset also cleared the mail settings, so completion notices cannot be sent until mail is "
+  + "set up again.";
 const SWEEP_MTIME_MARGIN_MS = 5 * 60_000;
 /** N-r (iv): report notice when the final seal after completion failed (the audit seal job seals it later). */
 export const FINAL_SEAL_PENDING = "The last audit events of this reset are not sealed yet. The audit seal job seals them; "

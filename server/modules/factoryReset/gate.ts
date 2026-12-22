@@ -73,3 +73,31 @@ export function factoryResetInProgress(): DomainError {
 export async function assertFactoryResetNotHeld(db: DbOrTx, now: Date): Promise<void> {
   if (await isHeld(db, now)) throw factoryResetInProgress();
 }
+
+/** N-25n: InnoDB deadlock (ER_LOCK_DEADLOCK, errno 1213), on the error or its cause. */
+export function isDeadlock(error: unknown): boolean {
+  const e = error as { code?: unknown; errno?: unknown; cause?: { code?: unknown; errno?: unknown } } | null;
+  return Boolean(e) && (e!.code === "ER_LOCK_DEADLOCK" || e!.errno === 1213
+    || e!.cause?.code === "ER_LOCK_DEADLOCK" || e!.cause?.errno === 1213);
+}
+
+/** N-25n: attempts of a D12 transaction (confirm, a backup's start) that InnoDB rolled back as a deadlock victim. */
+export const DEADLOCK_ATTEMPTS = 3;
+
+/**
+ * N-25n: the D12 paths take their locks in opposite orders (confirm: run row, then archives; backup: archive row,
+ * then the run row), so InnoDB may roll one back with a deadlock instead of making it wait. The whole transaction is
+ * retried, up to DEADLOCK_ATTEMPTS; after that a retryable CONFLICT, never a 500.
+ */
+export async function retryOnDeadlock<T>(fn: () => Promise<T>, reasonCode: string, attempts = DEADLOCK_ATTEMPTS): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!isDeadlock(error)) throw error;
+      if (attempt >= attempts) {
+        throw new DomainError("CONFLICT", reasonCode, "Another change was being saved at the same moment. Try again.", { retryable: true });
+      }
+    }
+  }
+}

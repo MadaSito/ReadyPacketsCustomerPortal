@@ -2,7 +2,7 @@
  * Backup & disaster-recovery module — public service surface and factory.
  * Owner: recovery_ops_engineer.
  */
-import { assertFactoryResetNotHeld, factoryResetInProgress, heldRun } from "../factoryReset/gate.js";
+import { assertFactoryResetNotHeld, factoryResetInProgress, heldRun, retryOnDeadlock } from "../factoryReset/gate.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -339,6 +339,9 @@ function decodeCursor(cursor: string): { createdAt: Date; id: number } {
   }
 }
 
+/** Increment 25 (N-25p): unlinks between two fence re-checks in deleteLocalArchives. */
+export const ARCHIVE_UNLINK_BATCH = 25;
+
 export function expectedRestoreConfirmationText(backupPublicId: string, targetDatabaseName: string): string {
   return `RESTORE ${backupPublicId} TO ${targetDatabaseName}`;
 }
@@ -640,7 +643,9 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
 
     // Ensure `backup_archives` row exists in `running` state BEFORE snapshot, fenced inside tx!
     let heldByReset = false;
-    await deps.db.transaction(async (tx) => {
+    // N-25n: a deadlock with a confirming reset (D12) retries this whole transaction, then a retryable CONFLICT.
+    await retryOnDeadlock(() => deps.db.transaction(async (tx) => {
+      heldByReset = false;
       await runOpts.assertFence?.(tx);
       const [existing] = await tx
         .select({ id: backupArchives.id })
@@ -675,12 +680,15 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       }
       // Increment 25 (D12): decided again after the running row exists, with a locking read. A reset confirmed in
       // between is seen here; a confirm after this commit sees this running row (its BACKUP_RUNNING locking read).
-      if (await heldRun(tx, deps.clock.now(), "share")) heldByReset = true;
-    });
+      if (await heldRun(tx, deps.clock.now(), "share")) {
+        // N-25o: marked failed in the same transaction, so no `running` row can outlive this refusal.
+        heldByReset = true;
+        await tx.update(backupArchives).set({
+          state: "failed", reasonCode: "FACTORY_RESET_IN_PROGRESS", completedAt: deps.clock.now(), updatedAt: deps.clock.now(),
+        }).where(and(eq(backupArchives.publicId, archivePublicId), eq(backupArchives.state, "running")));
+      }
+    }), "BACKUP_BUSY");
     if (heldByReset) {
-      await deps.db.update(backupArchives).set({
-        state: "failed", reasonCode: "FACTORY_RESET_IN_PROGRESS", completedAt: deps.clock.now(), updatedAt: deps.clock.now(),
-      }).where(and(eq(backupArchives.publicId, archivePublicId), eq(backupArchives.state, "running")));
       deps.logger.warn("A factory reset is in progress; backup skipped.", { backupPublicId: archivePublicId });
       throw factoryResetInProgress();
     }
@@ -2148,10 +2156,13 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           }
           return rowsToDelete;
         });
-        // Phase 2: unlink outside the transaction; a failed unlink keeps the key for a retry.
+        // Phase 2: unlink outside the transaction; a failed unlink keeps the key for a retry. N-25p: the run row and
+        // the fence are checked again before each batch of unlinks, so a host abandon or a lease takeover between
+        // phases stops the deletion at the next batch. A missing object (ENOENT) counts as deleted (storage.delete).
         const succeeded: number[] = [];
         let failed = 0;
-        for (const target of targets) {
+        for (const [index, target] of targets.entries()) {
+          if (index % ARCHIVE_UNLINK_BATCH === 0) await deps.db.transaction(assertRun);
           try {
             if (target.storageKey) await deps.storage.delete(target.storageKey);
             succeeded.push(target.id);

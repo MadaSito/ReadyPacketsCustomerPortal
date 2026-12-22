@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
-import { HELD_SQL, HELD_SQL_DB_CLOCK, heldRun, isHeld, rowHoldsGate } from "./gate.js";
+import { DEADLOCK_ATTEMPTS, HELD_SQL, HELD_SQL_DB_CLOCK, heldRun, isDeadlock, isHeld, retryOnDeadlock, rowHoldsGate } from "./gate.js";
 import { MANIFEST_VERSION } from "./manifest.js";
 import { factoryResetRuns, type FactoryResetRunState } from "./schema.js";
 
@@ -88,5 +88,31 @@ describe("factory reset gate", () => {
     await insertRun("running", 1, min(60));
     const [rows] = await t.pool.query(HELD_SQL_DB_CLOCK);
     expect(Number((rows as { held: number }[])[0]!.held)).toBe(1);
+  });
+});
+
+describe("N-25n: retryOnDeadlock", () => {
+  const deadlock = () => Object.assign(new Error("synthetic deadlock"), { code: "ER_LOCK_DEADLOCK", errno: 1213 });
+  it("recognises the driver's deadlock on the error or its cause, and nothing else", () => {
+    expect(isDeadlock(deadlock())).toBe(true);
+    expect(isDeadlock(new Error("wrapped", { cause: { errno: 1213 } }))).toBe(true);
+    expect(isDeadlock(Object.assign(new Error("lock wait"), { errno: 1205 }))).toBe(false);
+    expect(isDeadlock(null)).toBe(false);
+  });
+  it("retries the whole transaction and returns its result", async () => {
+    let calls = 0;
+    await expect(retryOnDeadlock(async () => { calls += 1; if (calls < DEADLOCK_ATTEMPTS) throw deadlock(); return "ok"; }, "RESET_BUSY")).resolves.toBe("ok");
+    expect(calls).toBe(DEADLOCK_ATTEMPTS);
+  });
+  it("is bounded: after the last attempt a retryable CONFLICT, never the raw driver error", async () => {
+    let calls = 0;
+    await expect(retryOnDeadlock(async () => { calls += 1; throw deadlock(); }, "RESET_BUSY"))
+      .rejects.toMatchObject({ code: "CONFLICT", reasonCode: "RESET_BUSY", details: { retryable: true } });
+    expect(calls).toBe(DEADLOCK_ATTEMPTS);
+  });
+  it("passes any other error through on the first attempt", async () => {
+    let calls = 0;
+    await expect(retryOnDeadlock(async () => { calls += 1; throw new Error("other"); }, "RESET_BUSY")).rejects.toThrow("other");
+    expect(calls).toBe(1);
   });
 });

@@ -100,6 +100,37 @@ describe("factory reset: D12 interleavings and host recovery mid-run", () => {
     expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(false);
   });
 
+  it("N-25n: a real deadlock between a starting backup and confirm never surfaces as a 500", async () => {
+    const input = await preview();
+    conn = await sys.t.pool.getConnection();
+    await conn.query("BEGIN");
+    // The backup's transaction: its running row first ...
+    await conn.query(`INSERT INTO backup_archives (public_id, state, installation_id, release_ref, created_at, updated_at)
+      VALUES ('01JZZZZZZZZZZZZZZZZZZZBK03', 'running', 'synthetic', 'synthetic', ?, ?)`, [sys.clock.now(), sys.clock.now()]);
+    // ... confirm inserts its run row and waits on the archives ...
+    const confirm = admin.browser.mutate<Run>("factoryReset.confirm", input);
+    expect(await settledWithin(confirm, 750)).toBe("pending");
+    // ... then the backup's FOR SHARE re-check of the run rows closes the cycle: InnoDB rolls one side back.
+    const backupSide = await conn.query("SELECT id FROM factory_reset_runs WHERE active_slot = 1 FOR SHARE").then(() => "waited", (e: unknown) => e);
+    if (backupSide === "waited") await conn.query("COMMIT"); else await conn.query("ROLLBACK");
+    conn.release();
+    conn = null;
+    const result = await confirm;
+    expect(result.status).not.toBe(500);
+    if (backupSide === "waited") {
+      // Confirm was the victim: it retried, waited for the committed running row, and refused BACKUP_RUNNING.
+      expect(result.error?.safe.reasonCode).toBe("BACKUP_RUNNING");
+      await sys.t.pool.query("UPDATE backup_archives SET state = 'failed', reason_code = 'SYNTHETIC' WHERE public_id = '01JZZZZZZZZZZZZZZZZZZZBK03'");
+    } else {
+      // The backup side was the victim (errno 1213; runBackupDirect retries it): confirm went through.
+      expect((backupSide as { errno?: number }).errno).toBe(1213);
+      expect(result.data?.state).toBe("scheduled");
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: result.data!.runId }));
+    }
+    expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(false);
+  });
+
   it("D12 (3) and A5.4: during a running run a backup refuses before writing a row; host recovery succeeds and leaves the run as it was", async () => {
     const confirmed = Browser.ok(await admin.browser.mutate<Run>("factoryReset.confirm", await preview()));
     sys.clock.advance(11 * 60_000);

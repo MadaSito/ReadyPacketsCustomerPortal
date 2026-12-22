@@ -8,13 +8,13 @@ import { DomainError, forbidden } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { CATEGORY_LABELS, type Category } from "./categories.js";
-import { rowHoldsGate } from "./gate.js";
+import { retryOnDeadlock, rowHoldsGate } from "./gate.js";
 import {
   PRECONDITIONS, checkPreconditions, enabledSiemDestinations, lastVerifiedBackupAt, noticeRecipients,
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { LEASE_MS, LeaseLost, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -115,6 +115,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   EVIDENCE_CHANNELS_FAILED: "No notice could be delivered, so the reset stopped before anything was deleted.",
   EVIDENCE_NOT_INDEPENDENT: "No notice reached anyone other than you, so the reset stopped before anything was deleted.",
   AUDIT_SEAL_INCOMPLETE: "The audit log could not be sealed in time, so the reset stopped before anything was deleted.",
+  RESET_BUSY: "Another change was being saved at the same moment. Try again.",
   SIEM_SPOOL_INCOMPLETE: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start.",
   WINDOW_CLOSED: "The waiting period has ended; the reset can no longer be cancelled.",
   RUN_EXPIRED: "The reset was not started in time and has expired.",
@@ -680,6 +681,9 @@ export function createFactoryResetService(deps: ModuleDeps) {
           },
           lastVerifiedBackupAt: lastVerified?.toISOString() ?? null,
           backupRecommendation: "Take and verify a backup before you confirm. A reset cannot be undone.",
+          // Lead 3:13 PM: option iii resets the mail settings; the preview says so before confirm.
+          mailSettingsReset: options.configuration,
+          mailSettingsResetNotice: options.configuration ? MAIL_SETTINGS_RESET : null,
           requiredAcknowledgements: required,
           confirmationHost: hostOf(deps.config.canonicalOrigin),
           cancelWindowMinutes: CANCEL_WINDOW_MINUTES as 10,
@@ -709,7 +713,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
       const publicId = ulid(t0.getTime());
       const correlationId = `factory-reset:${publicId}`;
       try {
-        await db.transaction(async (tx) => {
+        // N-25n: a deadlock with a starting backup (D12) retries the whole transaction, then a retryable CONFLICT.
+        await retryOnDeadlock(() => db.transaction(async (tx) => {
           const stepUpAt = await strongActor(tx, principal);
           requireStepUp(stepUpAt, new Date(payload.issuedAt));
           await expireOverdue(tx);
@@ -764,7 +769,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
             WHERE event_name = 'platform.factory_reset.confirmed' AND resource_public_id = ${publicId} ORDER BY id DESC LIMIT 1`);
           if (!event) throw new Error("FACTORY_RESET_CONFIRMED_EVENT_MISSING");
           await tx.update(factoryResetRuns).set({ confirmedEventId: event.eventId }).where(eq(factoryResetRuns.publicId, publicId));
-        });
+        }), "RESET_BUSY");
       } catch (error) {
         // Single use: a second confirm with the same token hits the unique index; one open run: the active slot.
         // N-i: mapped by the driver's error code and the index name, never by message wording alone.

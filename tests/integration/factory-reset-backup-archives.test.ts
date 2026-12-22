@@ -5,7 +5,7 @@
  * (BACKUP_HELD). It touches nothing outside the local backups namespace, and off-site copy records stay as they were.
  * The run row is written directly (the run journey drives the same call through the runner, with option ii).
  */
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ulid } from "../../server/core/ids.js";
@@ -103,7 +103,24 @@ describe("backup.factoryReset.deleteLocalArchives (option ii, item 3a)", () => {
     expect(Number(keyed[0]!.n)).toBe(3);
   });
 
+  it("N-25p: the fence is checked again before the unlinks; a fence lost after the intent phase deletes nothing", async () => {
+    let calls = 0;
+    const flaky = async (tx: Tx) => {
+      calls += 1;
+      if (calls >= 2) throw new Error("LEASE_LOST"); // phase 1 passes; the re-check before the first unlink fails
+      await fence(TOKEN)(tx);
+    };
+    await expect(sys.container.services.backup.factoryReset.deleteLocalArchives({ runPublicId: RUN, stage: "backups", assertFence: flaky }))
+      .rejects.toThrow("LEASE_LOST");
+    expect(calls).toBe(2);
+    expect(await stillThere()).toEqual([true, true, true]);
+    const keyed = await rows<{ n: number }>("SELECT COUNT(*) AS n FROM backup_archives WHERE storage_key IS NOT NULL");
+    expect(Number(keyed[0]!.n)).toBe(3);
+  });
+
   it("with the live fence removes only the local archive objects; other namespaces, the root and off-site records stay", async () => {
+    // N-25p: an archive object already missing on disk (ENOENT) counts as deleted, not as a partial failure.
+    await rm(join(sys.config.storageDir, archiveKeys[1]!));
     const remoteBefore = await rows<Record<string, unknown>>("SELECT * FROM backup_remote_copies ORDER BY id");
     const rootBefore = (await readdir(sys.config.storageDir)).sort();
     const result = await del();

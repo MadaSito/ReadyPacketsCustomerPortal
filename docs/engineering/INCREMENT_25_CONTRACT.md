@@ -1207,10 +1207,12 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
      which an old orphan is removed and an object written mid-run survives.
 6. N-t.
    - The finished notices expire at the mail module's 72-hour maximum.
-   - The report says "Notices are queued and are sent once maintenance is turned off and mail is set up."
+   - The report says "Notices are queued. Set up mail first, then turn maintenance off; a notice tried before mail is
+     set up is held and must be resent from the mail log within 72 hours." (N-25q, the lead's 3:12 PM ruling)
    - SMTP and Microsoft Graph settings (`integrations.smtp.*`, `integrations.graph.*`, `jobs.mail.*`) are in the
-     resettable set. Under option iii the report adds "This reset also cleared the mail settings. Set up mail again
-     before the notices can be sent."
+     resettable set. Under option iii the report adds "This reset also cleared the mail settings, so completion notices
+     cannot be sent until mail is set up again." The preview carries `mailSettingsReset` (boolean) and
+     `mailSettingsResetNotice` (that sentence, or null) so the screen says it before confirm.
    - Test: a full option iii run. `mail_templates` is empty afterwards, and the notice renders from the template
      registered in code once mail is set up and worker maintenance is off.
    - Found while testing, for the lead: a notice the worker tries before mail is set up ends `held`
@@ -1223,7 +1225,8 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
      returning reset tombstones. That is the class of leak B1 condition 2 forbids.
    - Ordinary purges keep `trashed_at`, and those readers already exclude them by `purged_at`. Reset tombstones are
      excluded by both columns.
-   - This is for the lead to rule on before any change.
+   - The lead withdrew T-1 at 3:12 PM on this reasoning: reset tombstones keep `trashed_at` NULL. The columns come
+     from identity's single `factoryResetTombstoneColumns`.
 8. `sweepNamespace` refuses, at runtime, any name outside `files`, `staging`, `exports` and `quarantine`, including an
    empty, root, nested or `backups` name (`INVALID_OBJECT_KEY`). Test: bad names, a symlink and a hard link to a
    root-level file, and the other namespace untouched.
@@ -1245,6 +1248,28 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     (never captured or sent) return or address no tombstone. The policy-notice audience count is checked at the
     `audienceUserFilter` predicate that `audienceCounts` uses, for all three audiences, not through a published
     policy notice. Identity-side reads are identity_builder's file.
+
+11. The reviewer's read of b7725a50 and the lead's 3:12 PM rulings:
+    - L-25m: `ensureEvidence` reads the enabled destinations itself, after the spool call. Any enabled destination
+      that is not `spooled` in the result, including one missing from it, gives `SIEM_SPOOL_INCOMPLETE`. Test:
+      `spoolNow` returns an empty list while a destination is enabled; the run stops at `orders`.
+    - N-25n: confirm's transaction and `runBackupDirect`'s start transaction go through `retryOnDeadlock`
+      (`gate.ts`). On errno 1213 the whole transaction is retried, up to 3 attempts, then `CONFLICT`
+      `RESET_BUSY` / `BACKUP_BUSY` with `retryable: true`. Tests: unit tests of the helper (bounded, other errors pass
+      through), and a real InnoDB deadlock (a second connection holding a running archive row, then reading the run
+      rows `FOR SHARE` while confirm waits). Either side may be the victim; confirm never returns 500.
+    - N-25o: a backup refused by the `FOR SHARE` re-check is now marked failed inside the same transaction, so no
+      `running` row can outlive the refusal. Before this change, a failed separate update could leave a `running`
+      row. B6.3's stale rule would then have covered it: a row whose job is not running, or with no job after 6 h, is
+      not counted by `BACKUP_RUNNING` and is marked unknown at confirm. A direct call (no job) would have blocked
+      confirm for up to 6 h. No new stale rule is needed.
+    - N-25p: phase 2 of `deleteLocalArchives` re-checks the run row and the fence before each batch of 25 unlinks
+      (`ARCHIVE_UNLINK_BATCH`). `storage.delete` treats ENOENT as deleted. Tests: a fence lost after phase 1 deletes
+      nothing and keeps every key; an archive object already missing counts as removed.
+    - N-25q: the report sentence above.
+    - N-25r: `readdir` re-reads the whole name list on every call (O(n) names per call), but entries at or before the
+      cursor are skipped by a name comparison before any stat, reference check or unlink. No entry is re-examined.
+      Recorded as a follow-up for very large stores.
 
 ## Appendix — table classification (r2 content of the manifest)
 
