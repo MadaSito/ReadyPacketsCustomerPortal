@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { SendEmailCodeResult } from "@/lib/authApi";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "@server/trpc/root";
 import {
   EMAIL_CODE_UNIFORM_ERROR,
   MFA_METHOD_DESCRIPTIONS,
@@ -32,30 +33,20 @@ import {
 } from "@/ui";
 import { EmailCodePanel } from "@/ui/EmailCodePanel";
 
-export interface TotpSetupData {
-  secret: string;
-  otpauthUri: string;
-  qrDataUrl: string;
-}
+type AssuranceOutputs = inferRouterOutputs<AppRouter>["assurance"];
 
-export interface TotpConfirmData {
-  recoveryCodes: string[] | null;
-  recoverySetId: string | null;
-}
-
-export interface BeginSelfChangeResult {
-  ok: true;
-  method: MfaMethod;
-  committed: boolean;
-  needsProof: "totp" | "email" | null;
-  sessionsRevoked: number;
-}
+export type TotpSetupData = AssuranceOutputs["beginTotpEnrollment"];
+export type TotpConfirmData = AssuranceOutputs["confirmTotpEnrollment"];
+export type BeginSelfChangeResult = AssuranceOutputs["beginMfaMethodChange"];
+export type CancelSelfChangeResult = AssuranceOutputs["cancelMfaMethodChange"];
+export type CommitSelfChangeResult = AssuranceOutputs["commitMfaMethodChange"];
+export type SendMethodChangeCodeResult = AssuranceOutputs["sendEmailCode"];
 
 export interface SelfChangeActions {
   beginChange: (method: MfaMethod) => Promise<BeginSelfChangeResult>;
-  cancelChange: () => Promise<unknown>;
-  commitChange: (code?: string) => Promise<unknown>;
-  sendMethodChangeCode: () => Promise<SendEmailCodeResult>;
+  cancelChange: () => Promise<CancelSelfChangeResult>;
+  commitChange: (code?: string) => Promise<CommitSelfChangeResult>;
+  sendMethodChangeCode: () => Promise<SendMethodChangeCodeResult>;
   beginTotp: () => Promise<TotpSetupData>;
   confirmTotp: (code: string) => Promise<TotpConfirmData>;
 }

@@ -2,6 +2,8 @@
  * Client presentation helpers for Increment 17 per-user MFA verification methods.
  * Shared domain type and effective-method rule live in `@shared/mfaMethod`.
  */
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "@server/trpc/root";
 import type {
   FirstChoiceMethod,
   FirstChoiceOption,
@@ -189,24 +191,9 @@ export interface AdminMfaLastChange {
   source: AdminMfaLastChangeSource;
 }
 
-export type SignInVerificationNoticeCode =
-  | "CHOICE_SINGLE_METHOD"
-  | "EMAIL_MAIL_NOT_READY"
-  | "SELF_CHANGE_NOTHING_TO_SWITCH";
-
-export interface SignInVerificationNotice {
-  code: SignInVerificationNoticeCode;
-  message: string;
-}
-
-export interface SignInVerificationSettings {
-  method: MfaMethod;
-  defaultMethod: MfaDefaultMethod;
-  customerMethods: MfaMethod[];
-  customerSelfChange: boolean;
-  notices: SignInVerificationNotice[];
-  customersWaitingToChoose: number;
-}
+export type SignInVerificationSettings = inferRouterOutputs<AppRouter>["identity"]["admin"]["mfaDefault"]["get"];
+export type SignInVerificationNotice = SignInVerificationSettings["notices"][number];
+export type SignInVerificationNoticeCode = SignInVerificationNotice["code"];
 
 export const MFA_DEFAULT_METHOD_LABELS: Record<MfaDefaultMethod, string> = {
   ...MFA_METHOD_LABELS,
