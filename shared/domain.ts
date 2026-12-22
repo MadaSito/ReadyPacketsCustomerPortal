@@ -16,6 +16,11 @@ export type AuthMethod = (typeof AUTH_METHODS)[number];
  */
 export const TRANSITION_STEPS = [
   "verify_email",
+  /**
+   * Increment 23 (D3): a customer whose account is waiting for its first verification method chooses it here
+   * (server-provided options). Local-password sessions only; never for staff, administrators or SSO.
+   */
+  "choose_mfa_method",
   "mfa_challenge",
   "enroll_mfa",
   "acknowledge_recovery_codes",
