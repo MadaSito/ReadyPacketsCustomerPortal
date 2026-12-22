@@ -1,8 +1,8 @@
-# Increment 26 — Order Workflow Clean-up Contract (Revision 2.1)
+# Increment 26 — Order Workflow Clean-up Contract (Revision 2.4)
 
-- **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`)
+- **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`, merged `cd42b6e2`)
 - **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
-- **Status:** Revision 2.3 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26h`, `N-26a`–`N-26q`).
+- **Status:** Revision 2.4 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26k`, `N-26a`–`N-26x`).
 - **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`), carried under **provisional number `0021_increment_26.sql`** on this branch to keep `check-migration-bundle.mjs` contiguity green. Renamed and re-indexed to the next free slot when `main` merges in before leaving draft (`0021` is reserved by increment 24 on `main`).
 
 ---
@@ -118,7 +118,7 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
   });
   ```
 - **Empty array normalization (`L-26g`):** When the last question is removed from a phase, the client omits the `questions` key completely, and the server normalizes any empty `questions: []` array to absent (`undefined`) on save/import so unchanged or emptied workflows export cleanly as v5 without `questions: []`.
-- **Plain text rule (`N-26a`):** Uses the same normalization rule as `normalizeQuestionText` (`server/modules/orders/questions.ts:26-33`: NFC normalization, CRLF → LF, trim, length `1..2,000`, reject control characters `Cc`) **and additionally rejects Unicode bidi control characters** (`U+202A`–`U+202E`, `U+2066`–`U+2069`). Rendered as plain text everywhere, never as HTML.
+- **Plain text rule (`N-26a`, `L-26i`):** Uses the same normalization rule as `normalizeQuestionText` (`server/modules/orders/questions.ts:26-33`: NFC normalization, CRLF → LF, trim, length `1..2,000`, reject control characters `Cc`) **and for template prompts only**, additionally rejects Unicode bidi override/isolate control characters (`U+202A`–`U+202E`, `U+2066`–`U+2069`). `LRM` (`U+200E`), `RLM` (`U+200F`), and `ALM` (`U+061C`) are never refused anywhere, and `main`'s rule for customer answers and staff ad-hoc prompts is unchanged. Rendered as plain text everywhere, never as HTML.
 - **Validation (`validateStages` + transfer import `N-26b`):**
   - At most `20` questions per phase; keys unique within the phase (`STAGE_QUESTION_KEY_DUPLICATE`).
   - If `stage.questions?.length > 0` and `!stage.actions.answerQuestions`, refuse with `STAGE_QUESTIONS_ACTION_OFF` (`"Turn on 'Answer questions' for this phase or remove its phase questions."`).
@@ -267,6 +267,16 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 | `L-26g` | **Accepted** | Removing the last phase question omits the `questions` key on the client and normalizes empty `questions: []` to absent on the server so v5 exports never carry `questions: []`. |
 | `N-26m` | **Accepted** | Aligned W3 copy reason codes across server and contract to `COPY_SOURCE_CONFLICT` (both `copyVersionId` and `copyDraftId`) and `COPY_DRAFT_WITH_WORKFLOW` (`copyDraftId` with `workflowId`). |
 | `N-26n` | **Accepted** | Aligned `stageQuestionTemplateSchema.required` default to `false` across schema, client, and contract. |
+| `L-26i` | **Accepted** | Bidi refusal (`U+202A`–`U+202E`, `U+2066`–`U+2069`) applies to template prompts only; `LRM`, `RLM`, and `ALM` are never refused anywhere, and `main`'s rule for customer answers and staff ad-hoc prompts is unchanged. |
+| `L-26j` | **Accepted** | Route-level tests cover transition into a templated phase, portable import of an order in a templated phase, `stages.review` with changes requested, and `stages.reopen` on the current phase (each asserting rows and one `phase_applied` event). |
+| `L-26k` | **Accepted** | Single `insertOrderRowInTx` helper performs the `orders` insert and calls template application, used by both `orderService` and portable import, enforced by a single-writer test across `server/` and `scripts/`. |
+| `N-26r` | **Accepted** | `main` (`cd42b6e2`) merged into `feat/increment-26-workflow-cleanup` (`778ebdb6`); migration renumbering deferred until increment 24 reaches `main`. |
+| `N-26s` | **Accepted** | `crypto` and `audit` are required in `StageRuntimeDeps`; no silent skip. |
+| `N-26t` | **Accepted** | Terminal and canceled states are decided by state `kind` or the model's canceled projection, never by a substring of the status key. |
+| `N-26u` | **Accepted** | Added explanatory comment on template application order/guards. |
+| `N-26v` | **Accepted** | `order.questions.phase_applied` keeps actor role `system` and carries a `trigger` attribute (`create`, `import`, `transition`, `reopen`, `review`); correlation ID ties it to the acting user. |
+| `N-26w` | **Accepted** | One shared strip function; corrected the "without markup" message and docstring. |
+| `N-26x` | **Accepted as is** | Documented as accepted as is in the contract. |
 
 ---
 
