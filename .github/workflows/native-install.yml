@@ -235,13 +235,18 @@ jobs:
           sudo tail -80 /var/log/letsencrypt/letsencrypt.log || true
 
   upgrade:
-    name: upgrade from ${{ matrix.baseline }} (pre-existing admin, customer and order)
-    runs-on: ubuntu-26.04
+    name: upgrade from ${{ matrix.baseline }} on ${{ matrix.runner }} (pre-existing admin, customer and order)
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         baseline: [89c5cb8, f251a10]
+        # Each baseline is upgraded on x64 and on arm64 (L-CI3). Some x64 runners (image ubuntu-26.04 version
+        # 20261214.36.1) hold 127.0.0.2:443 with the runner's own outbound-proxy, so the port pre-step stops with
+        # exit 75 (runner-port-check.sh); the arm64 cell runs the same steps on another runner pool. Merge rule:
+        # docs/application-context/STATUS.md, L-CI3.
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
     steps:
       - uses: actions/checkout@v7 # TODO(pin)
         with:
