@@ -41,7 +41,8 @@ type Tail<F> = F extends (ctx: AuditCtx, principal: P, ...rest: infer R) => infe
 
 export interface AuditModule extends ModuleLifecycle {
   /* ---- for other modules (SIEM, backup, portable) — no principal: trusted server-side callers only ---- */
-  readEventsAfter(cursor: string | null, limit: number): Promise<{ events: AuditEnvelope[]; nextCursor: string | null; headSeq: number; pruned: number; missing: number }>;
+  readEventsAfter(cursor: string | null, limit: number, upToSeq?: number): Promise<{ events: AuditEnvelope[]; nextCursor: string | null; headSeq: number; pruned: number; missing: number }>;
+  readSealedEventsByIds(eventIds: readonly string[]): Promise<{ events: AuditEnvelope[]; unsealedEventIds: string[] }>;
   projectForExternal(event: AuditEnvelope): ExternalAuditEvent;
   sealPending(options?: { fullScan?: boolean }): Promise<{ sealed: number; headSeq: number }>;
   verifyChain(options?: { fromSeq?: number; maxEvents?: number }): Promise<ChainVerification>;
@@ -143,7 +144,8 @@ export function createAuditModule(deps: ModuleDeps): AuditModule {
   deps.jobs.registerSchedule({ name: "audit.retention.daily", type: retention.RETENTION_JOB, everyMs: 24 * 3_600_000 });
 
   return {
-    readEventsAfter: (cursor, limit) => searchSvc.readEventsAfter(ctx, cursor, limit),
+    readEventsAfter: (cursor, limit, upToSeq) => searchSvc.readEventsAfter(ctx, cursor, limit, upToSeq),
+    readSealedEventsByIds: (eventIds) => searchSvc.readSealedEventsByIds(ctx, eventIds),
     projectForExternal,
     registerTap: (tap) => {
       if (!isDurableAuditEmitter(deps.audit)) throw new Error("the audit tap needs the durable audit emitter");

@@ -142,7 +142,9 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "signature_mode",
   "slot",
   "source",
+  "stage",
   "stage_key",
+  "evidence_channel",
   "status",
   "status_attention",
   "status_category",
@@ -329,7 +331,58 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "stamp_accepted_copy",
   "from_enabled",
   "to_enabled",
+  // Increment 25: factory reset option booleans.
+  "option_staff",
+  "option_backups",
+  "option_configuration",
 ]);
+
+/** Closed Increment 25 factory-reset report categories used to build `removed_*` and `not_removed_*` safe_counts keys. */
+export const FACTORY_RESET_CATEGORIES = [
+  "customers",
+  "staff",
+  "staff_erased_in_place",
+  "sessions",
+  "account_factors",
+  "api_keys",
+  "orders",
+  "order_records",
+  "order_files",
+  "file_objects",
+  "messages",
+  "notifications",
+  "support_tickets",
+  "payments",
+  "invoices",
+  "receipts",
+  "policy_acceptances",
+  "policy_copies",
+  "customer_ids_erased",
+  "carts",
+  "intake_submissions",
+  "community_content",
+  "referrals_promotions",
+  "portable_bundles",
+  "trash_records",
+  "job_history",
+  "mail_history",
+  "external_copy_records",
+  "integration_history",
+  "reports",
+  "backups",
+  "configuration",
+  "other_rows",
+] as const;
+
+export const FACTORY_RESET_REMOVED_COUNT_KEYS = FACTORY_RESET_CATEGORIES.map((c) => `removed_${c}` as const);
+export const FACTORY_RESET_NOT_REMOVED_COUNT_KEYS = FACTORY_RESET_CATEGORIES.map((c) => `not_removed_${c}` as const);
+export const FACTORY_RESET_EVIDENCE_COUNT_KEYS = [
+  "mail_sent",
+  "mail_failed",
+  "siem_delivered",
+  "siem_failed",
+  "siem_skipped",
+] as const;
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
 export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
@@ -439,6 +492,10 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "uncertain_events",
   "unpublished",
   "workflows",
+  // Increment 25: factory reset category & evidence counts.
+  ...FACTORY_RESET_REMOVED_COUNT_KEYS,
+  ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS,
+  ...FACTORY_RESET_EVIDENCE_COUNT_KEYS,
 ]);
 
 const SAFE_PURGE_COUNT_KEY_RE = /^(?:deleted|kept)_[a-z0-9_]{1,31}$/;
@@ -459,6 +516,8 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   source: AUDIT_EXTERNAL_ENUM_VOCABULARIES.source!,
   from_methods: AUDIT_EXTERNAL_ENUM_VOCABULARIES.from_methods!,
   to_methods: AUDIT_EXTERNAL_ENUM_VOCABULARIES.to_methods!,
+  stage: AUDIT_EXTERNAL_ENUM_VOCABULARIES.stage!,
+  evidence_channel: AUDIT_EXTERNAL_ENUM_VOCABULARIES.evidence_channel!,
   category: new Set([...VALID_CATEGORIES, "start", "working", "waiting", "done", "canceled"]),
   status_category: new Set(["start", "working", "waiting", "done", "canceled"]),
   status_tone: new Set(["neutral", "info", "success", "warning", "danger"]),

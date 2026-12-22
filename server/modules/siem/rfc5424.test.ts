@@ -2589,4 +2589,144 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       housekeeping: 2,
     });
   });
+
+  it("Increment 25: factory reset catalogue, closed stage/evidence_channel enums, category counts, and run_public_id withholding", () => {
+    const adminEvents = [
+      "platform.factory_reset.previewed",
+      "platform.factory_reset.confirmed",
+      "platform.factory_reset.refused",
+      "platform.factory_reset.cancelled",
+      "platform.factory_reset.started",
+      "platform.factory_reset.continued",
+      "platform.factory_reset.abandoned",
+    ];
+    const systemEvents = [
+      "platform.factory_reset.stage_completed",
+      "platform.factory_reset.stage_failed",
+      "platform.factory_reset.expired",
+      "platform.factory_reset.completed",
+      "platform.factory_reset.evidence_sent",
+    ];
+
+    for (const name of [...adminEvents, ...systemEvents]) {
+      const entry = findSiemCatalogueEntry(name);
+      expect(entry, `missing catalogue entry for ${name}`).not.toBeNull();
+      expect(entry!.increment).toBe("25");
+      expect(entry!.resourceType).toBe("factory_reset_run");
+      expect(entry!.forwardable).toBe(true);
+      expect(entry!.withheldLocalKeys).toContain("run_public_id");
+      expect(entry!.forwardedAttributes).not.toContain("run_public_id");
+      expect(entry!.category).toBe(adminEvents.includes(name) ? "admin" : "system");
+    }
+
+    expect(findSiemCatalogueEntry("platform.factory_reset.previewed")!.description).toContain(
+      "customers erased in place",
+    );
+    expect(findSiemCatalogueEntry("platform.factory_reset.completed")!.description).toContain(
+      "customers erased in place",
+    );
+
+    // Valid stage, options, reason_code, category safe_counts pass; run_public_id and unknown stage/channel are withheld.
+    const r21ReasonCodes = [
+      "MANIFEST_CHANGED",
+      "HOST_RELEASE",
+      "EVIDENCE_PENDING",
+      "AUDIT_SEAL_INCOMPLETE",
+      "EVIDENCE_NOT_INDEPENDENT",
+      "STALE_RUNNING",
+    ];
+    for (const code of r21ReasonCodes) {
+      const refused = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "admin",
+          event_name: "platform.factory_reset.refused",
+          severity_text: "WARN",
+          action: "refuse",
+          outcome: "refused",
+          reason_code: code,
+          actor_role: "admin",
+          resource_type: "factory_reset_run",
+        }),
+        attributes: {
+          reason_code: code,
+          stage: "revoke_sessions",
+          option_staff: false,
+          option_backups: true,
+          option_configuration: false,
+          run_public_id: "01JRESET000000000000000001",
+        },
+      });
+      expect(refused.reason_code).toBe(code);
+      expect(refused.attributes).toEqual({
+        reason_code: code,
+        stage: "revoke_sessions",
+        option_staff: false,
+        option_backups: true,
+        option_configuration: false,
+      });
+      expect("run_public_id" in refused.attributes).toBe(false);
+      expect(refused.dropped_attributes).toBe(1);
+    }
+
+    const rejectedEnums = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "system",
+        event_name: "platform.factory_reset.evidence_sent",
+        severity_text: "INFO",
+        action: "send",
+        outcome: "completed",
+        actor_role: "system",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        stage: "not_a_real_stage",
+        evidence_channel: "webhook",
+      },
+      safe_counts: {
+        mail_sent: 2,
+        mail_failed: 0,
+        siem_delivered: 1,
+        siem_failed: 0,
+        siem_skipped: 1,
+      },
+    });
+    expect(rejectedEnums.attributes).toEqual({});
+    expect(rejectedEnums.dropped_attributes).toBe(2);
+    expect(rejectedEnums.safe_counts).toEqual({
+      mail_sent: 2,
+      mail_failed: 0,
+      siem_delivered: 1,
+      siem_failed: 0,
+      siem_skipped: 1,
+    });
+
+    const completed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "system",
+        event_name: "platform.factory_reset.completed",
+        severity_text: "WARN",
+        action: "complete",
+        outcome: "completed",
+        actor_role: "system",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: true,
+        option_backups: false,
+        option_configuration: true,
+      },
+      safe_counts: {
+        removed_customers: 4,
+        removed_staff_erased_in_place: 1,
+        not_removed_external_copy_records: 2,
+        not_removed_referrals_promotions: 0,
+      },
+    });
+    expect(completed.safe_counts).toEqual({
+      removed_customers: 4,
+      removed_staff_erased_in_place: 1,
+      not_removed_external_copy_records: 2,
+      not_removed_referrals_promotions: 0,
+    });
+  });
 });

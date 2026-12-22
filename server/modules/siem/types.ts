@@ -105,7 +105,10 @@ export interface AuditReadBatch {
 }
 
 export interface AuditReadPort {
-  readEventsAfter(cursor: string | null, limit: number): Promise<AuditReadBatch>;
+  readEventsAfter(cursor: string | null, limit: number, upToSeq?: number): Promise<AuditReadBatch>;
+  readSealedEventsByIds?(
+    eventIds: readonly string[],
+  ): Promise<{ events: readonly AuditEnvelopeLike[]; unsealedEventIds: readonly string[] }>;
   projectForExternal?(event: AuditEnvelopeLike): ExternalAuditEvent;
 }
 
@@ -292,6 +295,25 @@ export interface SiemDeliveryCycleResult {
   deadLettered: number;
 }
 
+export type SiemSpoolDestinationState = "spooled" | "spool_full" | "disabled" | "failing";
+
+export interface SiemSpoolDestinationResult {
+  publicId: string;
+  spooled: number;
+  state: SiemSpoolDestinationState;
+}
+
+export interface SiemSpoolNowResult {
+  destinations: SiemSpoolDestinationResult[];
+  cursorSeq: number;
+}
+
+export interface SiemTransmitNowDestinationResult {
+  publicId: string;
+  status: "delivered" | "failed" | "skipped";
+  reasonCode?: string;
+}
+
 export interface SiemModule extends ModuleLifecycle {
   listDestinations(principal: SessionPrincipal): Promise<SiemDestinationSummary[]>;
   getDestination(principal: SessionPrincipal, publicId: string): Promise<SiemDestinationSummary>;
@@ -319,5 +341,10 @@ export interface SiemModule extends ModuleLifecycle {
     job?: ClaimedJob<unknown>;
     destinationPublicId?: string;
   }): Promise<SiemDeliveryCycleResult>;
+  spoolNow(options: { upToSeq: number; signal?: AbortSignal }): Promise<SiemSpoolNowResult>;
+  transmitNow(options: {
+    eventIds: readonly string[];
+    timeoutMs: number;
+  }): Promise<SiemTransmitNowDestinationResult[]>;
   close(): Promise<void>;
 }

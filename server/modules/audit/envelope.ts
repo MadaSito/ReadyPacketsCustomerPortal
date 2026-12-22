@@ -413,6 +413,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "existing_workflow", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
   // Increment 23: customer MFA method self-choice and admin customer-method policy settings (closed enums & booleans only; never codes or addresses).
   "source", "from_methods", "to_methods", "from_enabled", "to_enabled",
+  // Increment 25: factory reset stages, options, and evidence channels (closed enums & booleans only; run_public_id withheld).
+  "stage", "evidence_channel", "option_staff", "option_backups", "option_configuration", "reason_code",
 ]);
 
 const MFA_METHOD_SET_VOCAB: ReadonlySet<string> = new Set([
@@ -471,6 +473,26 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   source: new Set(["first_sign_in", "self_service", "administrator"]),
   from_methods: MFA_METHOD_SET_VOCAB,
   to_methods: MFA_METHOD_SET_VOCAB,
+  // Increment 25: factory reset closed vocabularies (D7 / Frozen API).
+  stage: new Set([
+    "revoke_sessions",
+    "external_records_report",
+    "orders",
+    "files",
+    "messages",
+    "billing_and_policies",
+    "commerce_and_community",
+    "portable_and_trash",
+    "customer_ids",
+    "accounts",
+    "jobs_and_mail",
+    "backups",
+    "configuration",
+    "objects_sweep",
+    "verify",
+    "report",
+  ]),
+  evidence_channel: new Set(["mail", "siem"]),
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {
