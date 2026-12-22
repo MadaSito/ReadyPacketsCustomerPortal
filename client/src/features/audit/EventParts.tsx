@@ -2,23 +2,9 @@
 import type { ReactNode } from "react";
 import { Eye, FolderPlus, Search } from "lucide-react";
 import {
-  Badge, Button, Callout, CodeBlock, CopyButton, DataTable, DateTime, EmptyState, KeyValueList, Section, StatusBadge,
+  Badge, Button, Callout, CodeBlock, CodeIdentifier, CopyButton, DataTable, DateTime, EmptyState, KeyValueList, Section, StatusBadge,
 } from "@/ui";
 import { label, outcomeState, PIVOT_LABELS, severityTone, type AuditEnvelope, type EventDetail } from "./model";
-
-function ReasonCode({ code }: { code: string }) {
-  const parts = code.split("_");
-  return (
-    <code className="text-xs break-words">
-      {parts.map((part, index) => (
-        <span key={`${index}-${part}`}>
-          {index > 0 ? <>_<wbr /></> : null}
-          {part}
-        </span>
-      ))}
-    </code>
-  );
-}
 
 export function SeverityBadge({ severity }: { severity: string }) {
   return <Badge tone={severityTone(severity)}>{severity}</Badge>;
@@ -62,7 +48,7 @@ export function EventsTable({ rows, loading, error, onRetry, onOpen, empty }: {
         { key: "severity", header: "Severity", cell: (e) => <SeverityBadge severity={e.severity_text} /> },
         { key: "outcome", header: "Outcome", cell: (e) => <OutcomeBadge outcome={e.outcome} /> },
         { key: "actor", header: "Actor", cell: (e) => label(e.actor_role), hideOnMobile: true },
-        { key: "reason", header: "Reason", cell: (e) => (e.reason_code ? <ReasonCode code={e.reason_code} /> : <span className="text-muted">None</span>), hideOnMobile: true, className: "min-w-[11rem]" },
+        { key: "reason", header: "Reason", cell: (e) => (e.reason_code ? <CodeIdentifier value={e.reason_code} className="text-xs" /> : <span className="text-muted">None</span>), hideOnMobile: true },
       ]}
     />
   );

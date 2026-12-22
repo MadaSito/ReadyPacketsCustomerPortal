@@ -7,7 +7,7 @@ import { JOB_INTERRUPTED_SUPERSEDED, JOB_INTERRUPTED_SUPERSEDED_LABEL } from "@s
 import { useSession } from "@/lib/session";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
-  Badge, Button, Callout, DataTable, DateTime, EmptyState, Field, FilterBar, LoadMore,
+  Badge, Button, Callout, CodeIdentifier, DataTable, DateTime, EmptyState, Field, FilterBar, LoadMore,
   PageHeader, Select, StatusBadge, StepUpCancelledError, useStepUp,
 } from "@/ui";
 import {
@@ -336,7 +336,7 @@ export default function JobsPage() {
         noun: selectableOnPage === 1 ? "job awaiting reconciliation" : "jobs awaiting reconciliation",
       }}
       columns={[
-        { key: "type", header: "Job type", primary: true, cell: (row) => <Id value={row.type} /> },
+        { key: "type", header: "Job type", primary: true, cell: (row) => <CodeIdentifier value={row.type} className="text-sm" /> },
         {
           key: "status",
           header: "Status",
