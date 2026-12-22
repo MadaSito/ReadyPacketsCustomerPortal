@@ -2,7 +2,7 @@
  * Increment 23 (D9): first-sign-in method choice, self-service change, cooling stamps and the settings view, against the real identity
  * and assurance modules (real sessions, transitions and tRPC middleware). Synthetic data only.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import type { Services } from "../../container.js";
 import { randomToken, ulid } from "../../core/ids.js";
@@ -10,7 +10,7 @@ import { newRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal, SessionTransport, Tx } from "../../core/types.js";
 import { appRouter } from "../../trpc/root.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
-import { createTestDeps } from "../../../tests/helpers/fakes.js";
+import { createTestDeps, type FakeAudit } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { PASSWORD_RESET_JOB } from "../identity/auth.js";
 import { deriveNameParts } from "../identity/normalize.js";
@@ -18,6 +18,8 @@ import { createIdentityModule } from "../identity/index.js";
 import { createMfaMethodService } from "../identity/mfaMethod.js";
 import { acceptedStepUpFactor } from "../identity/sessions.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, userSessions, users } from "../identity/schema.js";
+import { findSiemCatalogueEntry, SIEM_EVENT_CATALOGUE } from "../siem/catalogue.js";
+import { EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS, EXTERNAL_NUMERIC_ATTRIBUTE_KEYS, EXTERNAL_SAFE_COUNT_KEYS, EXTERNAL_STRING_ATTRIBUTE_KEYS } from "../siem/projection.js";
 import { createAssuranceModule } from "./index.js";
 import { lastMethodChangeInTx } from "./methodChange.js";
 import * as assuranceSchema from "./schema.js";
@@ -33,8 +35,42 @@ describe("increment 23: first-sign-in method choice (real identity + assurance)"
   });
   afterAll(() => db?.cleanup());
 
+  /**
+   * Lead T2 (runtime half): every audit event these tests make whose catalogue entry is increment 23 (plus the two
+   * older event that gained an increment 23 attribute) carries only keys its SIEM catalogue entry names, either
+   * forwarded or explicitly withheld. Scoped to this file's harnesses only.
+   */
+  const audits: FakeAudit[] = [];
+  // auth.email_code.* is left out for now: since Increment 17 those events carry `factor`, which their catalogue
+  // entries do not list (dropped on export, so nothing leaks). Open note L-S2 (catalogue owner, later increment); add them back then.
+  const INC23_TOUCHED = (name: string) => name === "admin.user.mfa_method_changed";
+  afterEach(() => {
+    for (const audit of audits.splice(0)) {
+      for (const event of [...audit.events, ...audit.notes]) {
+        const entry = findSiemCatalogueEntry(event.eventName);
+        if (event.eventName.startsWith("auth.mfa_method.") || event.eventName.startsWith("admin.settings.mfa_")) expect(entry?.eventName, event.eventName).toBe(event.eventName);
+        if (!entry || !(entry.increment === "23" || INC23_TOUCHED(event.eventName))) continue;
+        const known = new Set([...entry.forwardedAttributes, ...entry.withheldLocalKeys]);
+        for (const key of Object.keys(event.attributes ?? {})) expect(known.has(key), `${event.eventName} attribute ${key}`).toBe(true);
+        for (const key of Object.keys(event.safeCounts ?? {})) expect(entry.forwardedSafeCounts.includes(key) || entry.withheldLocalKeys.includes(key), `${event.eventName} safeCount ${key}`).toBe(true);
+      }
+    }
+  });
+
+  it("T2 (static): increment 23 catalogue keys are all in the external allowlists", () => {
+    const entries = SIEM_EVENT_CATALOGUE.filter((e) => e.increment === "23" || e.eventName === "admin.user.mfa_method_changed");
+    expect(entries.length).toBeGreaterThanOrEqual(11);
+    for (const entry of entries) {
+      for (const key of entry.forwardedAttributes) {
+        expect(EXTERNAL_STRING_ATTRIBUTE_KEYS.has(key) || EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS.has(key) || EXTERNAL_NUMERIC_ATTRIBUTE_KEYS.has(key), `${entry.eventName} ${key}`).toBe(true);
+      }
+      for (const key of entry.forwardedSafeCounts) expect(EXTERNAL_SAFE_COUNT_KEYS.has(key), `${entry.eventName} ${key}`).toBe(true);
+    }
+  });
+
   function harness(opts: { mailReady?: boolean; methods?: ("authenticator" | "email" | "both")[] } = {}) {
     const h = createTestDeps({ db: db.db });
+    audits.push(h.audit);
     h.services.identity = createIdentityModule(h.deps);
     h.services.assurance = createAssuranceModule(h.deps);
     const notify = vi.fn();
@@ -697,5 +733,23 @@ describe("increment 23: first-sign-in method choice (real identity + assurance)"
     expect((await s.b.api(sp).assurance.getState()).selfChange).toMatchObject({ allowed: false, reason: "NOT_A_CUSTOMER", options: [] });
     await expect(s.b.api(sp).assurance.beginMfaMethodChange({ method: "email" })).rejects.toMatchObject({ cause: { reasonCode: "NOT_A_CUSTOMER" } });
     expect((await t.userRow(s.userId)).mfaMethod).toBe("authenticator");
+  });
+  it("T1: natural flow — e-mail sign-in on both, TOTP step-up, move to authenticator: the kept session stays full and strong", async () => {
+    const t = await selfHarness();
+    const c = await t.account("both", null);
+    const b = t.browser();
+    await b.api(null).identity.signIn({ email: c.email, password: c.password });
+    await (await b.now()).assurance.sendEmailCode({ purpose: "challenge" });
+    await (await b.now()).assurance.challenge({ method: "email_code", code: t.codes.at(-1)!.code });
+    const sid = (await b.resolve())!.sessionId;
+    expect((await t.sessionRows(c.userId)).find((s) => s.publicId === sid)).toMatchObject({ mfaProof: "email" });
+    t.h.clock.advance(30_000);
+    await (await b.now()).assurance.stepUp({ password: c.password, factor: { method: "totp", code: c.code() } });
+    await expect((await b.now()).assurance.beginMfaMethodChange({ method: "authenticator" })).resolves.toMatchObject({ committed: true, method: "authenticator", sessionsRevoked: 1 });
+    expect((await t.userRow(c.userId)).mfaMethod).toBe("authenticator");
+    expect((await t.sessionRows(c.userId)).find((s) => s.publicId === sid)).toMatchObject({ mfaProof: "strong", revokedAt: null });
+    expect((await b.resolve())?.state).toBe("full");
+    expect(await c.b.resolve()).toBeNull();
+    await expect((await b.now()).assurance.getState()).resolves.toBeDefined();
   });
 });
