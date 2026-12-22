@@ -35,13 +35,11 @@ export interface MeUser {
   customerRef?: string | null;
   status: string;
 }
-export type ClientTransitionStep = TransitionStep | "choose_mfa_method";
-
 export interface MeResult {
   user: MeUser;
   state: "full" | "remediation";
-  pendingSteps: ClientTransitionStep[];
-  nextStep: ClientTransitionStep | null;
+  pendingSteps: TransitionStep[];
+  nextStep: TransitionStep | null;
   /** Increment 12 (D2): the welcome wizard hosts enroll_mfa / acknowledge_recovery_codes on /welcome. */
   welcomeHostsMfa?: boolean;
   /** Increment 17 + 23: per-user MFA verification method, choice, pending, self-change, and session proof. */
@@ -126,7 +124,7 @@ export interface AuthApi {
   bootstrap(): Promise<{ features: Record<string, boolean>; customerNavHidden?: CustomerNavKey[] }>;
   me(): Promise<MeResult>;
   passwordPolicy(): Promise<{ minLength: number; maxLength: number }>;
-  signIn(input: { email: string; password: string }): Promise<{ nextStep: ClientTransitionStep | null }>;
+  signIn(input: { email: string; password: string }): Promise<{ nextStep: TransitionStep | null }>;
   signOut(): Promise<unknown>;
   register(input: {
     email: string;
@@ -144,10 +142,10 @@ export interface AuthApi {
   requestPasswordReset(input: { email: string }): Promise<Accepted>;
   resetPassword(input: { token: string; password: string }): Promise<unknown>;
   activateAccount(input: { token: string; password: string }): Promise<unknown>;
-  changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ nextStep: ClientTransitionStep | null }>;
+  changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ nextStep: TransitionStep | null }>;
   assuranceState(): Promise<AssuranceState>;
-  chooseMfaMethod(input: { method: MfaChoiceMethod }): Promise<{ nextStep?: ClientTransitionStep | null } | unknown>;
-  resetMfaChoice(): Promise<{ nextStep?: ClientTransitionStep | null } | unknown>;
+  chooseMfaMethod(input: { method: MfaChoiceMethod }): Promise<{ nextStep?: TransitionStep | null } | unknown>;
+  resetMfaChoice(): Promise<{ nextStep?: TransitionStep | null } | unknown>;
   beginTotpEnrollment(): Promise<{ secret: string; otpauthUri: string; qrDataUrl: string }>;
   confirmTotpEnrollment(input: { code: string }): Promise<{ recoveryCodes: string[] | null; recoverySetId: string | null }>;
   acknowledgeRecoveryCodes(input: { recoverySetId: string }): Promise<{ ok: true }>;

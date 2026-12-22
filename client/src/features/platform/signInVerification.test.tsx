@@ -22,7 +22,7 @@ describe("SignInVerificationView", () => {
         settings={{
           ...BASE_SETTINGS,
           defaultMethod: "choose",
-          method: "choose",
+          method: "authenticator",
           customersWaitingToChoose: 7,
           notices: [
             {

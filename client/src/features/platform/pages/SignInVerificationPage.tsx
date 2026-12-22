@@ -9,7 +9,7 @@ import {
   type MfaMethod,
   type SignInVerificationSettings,
 } from "@/lib/mfaMethod";
-import { useTRPC, useTRPCClient } from "@/lib/trpc";
+import { useTRPC } from "@/lib/trpc";
 import { Button, Callout, Card, Checkbox, ErrorState, Field, PageHeader, Select, Skeleton, Switch } from "@/ui";
 import { PlatformNav } from "../PlatformNav";
 import { useGuarded } from "../useGuarded";
@@ -35,23 +35,6 @@ function sameMethods(a: readonly MfaMethod[], b: readonly MfaMethod[]): boolean 
   if (a.length !== b.length) return false;
   const setA = new Set(a);
   return b.every((item) => setA.has(item));
-}
-
-function normalizeSettings(raw: unknown): SignInVerificationSettings {
-  const data = (raw ?? {}) as Partial<SignInVerificationSettings> & { method?: MfaDefaultMethod };
-  const defaultMethod: MfaDefaultMethod = data.defaultMethod ?? data.method ?? "authenticator";
-  const customerMethods: MfaMethod[] =
-    Array.isArray(data.customerMethods) && data.customerMethods.length > 0
-      ? data.customerMethods
-      : ["authenticator", "email"];
-  return {
-    method: defaultMethod,
-    defaultMethod,
-    customerMethods,
-    customerSelfChange: Boolean(data.customerSelfChange),
-    notices: Array.isArray(data.notices) ? data.notices : [],
-    customersWaitingToChoose: typeof data.customersWaitingToChoose === "number" ? data.customersWaitingToChoose : 0,
-  };
 }
 
 export function SignInVerificationView({
@@ -200,29 +183,12 @@ export function SignInVerificationView({
   );
 }
 
-interface MfaDefaultProcTree {
-  identity?: {
-    admin?: {
-      mfaDefault?: {
-        set?: { mutate: (input: SignInVerificationSaveInput) => Promise<unknown> };
-      };
-    };
-  };
-}
-
 export default function SignInVerificationPage() {
   const trpc = useTRPC();
-  const trpcClient = useTRPCClient();
   const client = useQueryClient();
   const guarded = useGuarded();
   const query = useQuery(trpc.identity.admin.mfaDefault.get.queryOptions());
-  const set = useMutation({
-    mutationFn: (input: SignInVerificationSaveInput) => {
-      const proc = (trpcClient as unknown as MfaDefaultProcTree).identity?.admin?.mfaDefault?.set;
-      if (!proc) throw new Error("identity.admin.mfaDefault.set is not available");
-      return proc.mutate(input);
-    },
-  });
+  const set = useMutation(trpc.identity.admin.mfaDefault.set.mutationOptions());
 
   return (
     <>
@@ -240,7 +206,7 @@ export default function SignInVerificationPage() {
         <ErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : (
         <SignInVerificationView
-          settings={normalizeSettings(query.data)}
+          settings={query.data}
           pending={set.isPending}
           onSave={async (input) => {
             await guarded(

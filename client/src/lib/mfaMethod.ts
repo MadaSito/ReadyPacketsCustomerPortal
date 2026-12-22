@@ -2,7 +2,15 @@
  * Client presentation helpers for Increment 17 per-user MFA verification methods.
  * Shared domain type and effective-method rule live in `@shared/mfaMethod`.
  */
-import type { MfaMethod, MfaProof } from "@shared/mfaMethod";
+import type {
+  FirstChoiceMethod,
+  FirstChoiceOption,
+  FirstChoiceUnavailableReason,
+  MfaDefaultChoice,
+  MfaMethod,
+  MfaPendingKind,
+  MfaProof,
+} from "@shared/mfaMethod";
 
 export type { MfaMethod, MfaProof };
 
@@ -151,22 +159,17 @@ export function adminMfaRefusalMessage(reasonCode: string | undefined, fallback:
 }
 
 /** Increment 23: customer self-chosen and self-changed sign-in verification types & copy. */
-export type MfaDefaultMethod = MfaMethod | "choose";
-export type MfaChoiceMethod = "authenticator" | "email";
-export type MfaChoiceUnavailableReason = "EMAIL_NOT_VERIFIED" | "MAIL_NOT_READY";
-
-export interface MfaChoiceOption {
-  method: MfaChoiceMethod;
-  available: boolean;
-  unavailableReason: MfaChoiceUnavailableReason | null;
-}
+export type MfaDefaultMethod = MfaDefaultChoice;
+export type MfaChoiceMethod = FirstChoiceMethod;
+export type MfaChoiceUnavailableReason = FirstChoiceUnavailableReason;
+export type MfaChoiceOption = FirstChoiceOption;
 
 export interface MfaChoiceOffer {
   methods: MfaChoiceOption[];
 }
 
 export interface MfaPendingState {
-  kind: "first_choice" | "self_change";
+  kind: MfaPendingKind;
   method: MfaMethod;
 }
 
@@ -220,7 +223,7 @@ export interface SignInVerificationNotice {
 }
 
 export interface SignInVerificationSettings {
-  method: MfaDefaultMethod;
+  method: MfaMethod;
   defaultMethod: MfaDefaultMethod;
   customerMethods: MfaMethod[];
   customerSelfChange: boolean;
