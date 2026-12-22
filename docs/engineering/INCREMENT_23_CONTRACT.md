@@ -156,7 +156,7 @@ holds (user → session → assurance account). It re-checks the D6 refusals and
 Sessions are not revoked: this is the account's first method and the session just proved it. [L3] If the re-check
 under lock refuses, the whole transaction rolls back, **including the proof**: the code or TOTP step stays
 unconsumed, the session stays unverified, and no method is recorded. The procedure then clears this session's
-pending value in its own transaction, writes `auth.mfa_method.choice_denied` `{ reasonCode }`, and answers with the
+pending value **and retires this session's pending TOTP setup and e-mail codes** [L6] in its own transaction, writes `auth.mfa_method.choice_denied` `{ reasonCode }`, and answers with the
 refusal. The next request shows the choice step again. Anything
 half-finished (abandoned QR, unused code, ended session) records nothing, and the next sign-in asks again.
 
@@ -236,6 +236,10 @@ transaction as that proof:
     would block authenticator → email. For purpose `method_change` it instead requires the issuance's session to
     be live with a `self_change` target of `email` or `both`, the address unchanged and verified. The guard keys on
     purpose plus target; the other purposes keep today's rule.
+- [L6] Order inside every commit transaction (D3.5 and D5): the D5/D6 re-checks run under lock **before** the code
+  or TOTP is evaluated. A refusal answers without looking at the code, so the two answers can't be told apart and
+  reveal nothing (no oracle). Once the code is evaluated, a wrong-code answer always commits its attempt counter
+  and lock-out accounting; the L3 rollback never covers it.
 - [L3] Refused commit (any re-check under lock fails: S3, S2, role or source, step-up freshness or family, cooling,
   limit, mail or address, the target changed):
   - the whole transaction rolls back, **including the proof**, so nothing is consumed or recorded;
@@ -421,4 +425,6 @@ step must show "Update the app to continue", never skip.
   - L5: notice at first choice.
   - N2: enumeration test.
   - N3: role change and Entra link clear session pending values.
+- r3: reviewer L6 (re-checks before the code is evaluated; wrong-code counters always committed; the D3.5 refusal
+  retires this session's setups and codes). Reviewer verdict: approved for build at the lead's go-ahead.
   - Rulings: 1–6 accepted, 7 = no. Proposal A endorsed. The Q1 skip alternative was rejected.
