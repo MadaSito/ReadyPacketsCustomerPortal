@@ -663,7 +663,7 @@ describe("assurance: isolated transactional model", () => {
     await expect(caller(full).stepUp({ password, factor })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     await expect(caller(full).stepUp({ password, factor })).resolves.toEqual({ ok: true });
     expect(markMfaVerified).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "strong" });
-    expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "strong" });
+    expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "strong", factor: "recovery_code" });
     expect(issue).toHaveBeenCalledTimes(3);
   });
 
@@ -1023,7 +1023,7 @@ describe("assurance: isolated transactional model", () => {
       vi.mocked(h.services.identity.verifyPassword).mockResolvedValueOnce(false);
       await expect(caller(account).stepUp({ password, factor: { method: "email_code", code } })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
       await expect(caller(account).stepUp({ password, factor: { method: "email_code", code } })).resolves.toEqual({ ok: true });
-      expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "email" });
+      expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "email", factor: "email_code" });
       expectNoCodeLeak(code);
     });
 

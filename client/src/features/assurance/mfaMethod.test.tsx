@@ -57,6 +57,7 @@ describe("Increment 17 — SecurityPage verification method states", () => {
       emailCodeAvailable: true,
       emailCodeUnavailableReason: null,
       sessionProof: { mfa: "email", stepUp: null },
+      pending: null,
     };
     const { container } = renderUi(
       <SecuritySettings
@@ -93,6 +94,7 @@ describe("Increment 17 — SecurityPage verification method states", () => {
       emailCodeAvailable: true,
       emailCodeUnavailableReason: null,
       sessionProof: { mfa: "email", stepUp: null },
+      pending: null,
     };
     const { container } = renderUi(
       <SecuritySettings
@@ -214,6 +216,7 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
         emailCodeAvailable: true,
         emailCodeUnavailableReason: null,
         sessionProof: { mfa: "strong", stepUp: null },
+        pending: null,
         selfChange: { allowed: false, reason: "SETTING_OFF", maskedEmail: null, options: [] },
       };
       const view = renderUi(
@@ -272,6 +275,7 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
         emailCodeAvailable: true,
         emailCodeUnavailableReason: null,
         sessionProof: { mfa: "strong", stepUp: null },
+        pending: null,
         selfChange: {
           allowed: true,
           reason: null,
@@ -395,6 +399,7 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
             emailCodeAvailable: true,
             emailCodeUnavailableReason: null,
             sessionProof: { mfa: "email", stepUp: null },
+            pending: null,
             selfChange: {
               allowed: true,
               reason: null,
@@ -470,6 +475,7 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
             emailCodeAvailable: true,
             emailCodeUnavailableReason: null,
             sessionProof: { mfa: "strong", stepUp: null },
+            pending: null,
             selfChange: {
               allowed: true,
               reason: null,

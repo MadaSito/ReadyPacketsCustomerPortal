@@ -2002,8 +2002,8 @@ describe("identity module (MySQL)", () => {
     it("default setting: administrator with fresh step-up only; audited name-free and code-free", async () => {
       const admin = await makeUser({ role: "admin" });
       const fresh = await session(admin.email, { stepUp: true });
-      expect(await identity.mfa.getDefault(fresh.principal)).toEqual({ method: "authenticator" });
-      expect(await identity.mfa.setDefault(fresh.principal, "both")).toEqual({ method: "both", changed: true });
+      expect(await identity.mfa.getDefault(fresh.principal)).toMatchObject({ method: "authenticator", defaultMethod: "authenticator" });
+      expect(await identity.mfa.setDefault(fresh.principal, "both")).toMatchObject({ method: "both", defaultMethod: "both", changed: true });
       expect(h.audit.named("admin.settings.mfa_default_changed")[0]).toMatchObject({
         outcome: "completed",
         attributes: { setting_key: "identity.mfa.default_method.customer", from_method: "authenticator", to_method: "both" },

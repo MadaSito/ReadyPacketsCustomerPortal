@@ -21,6 +21,7 @@ const defaultState = {
   emailCodeAvailable: false,
   emailCodeUnavailableReason: null,
   sessionProof: { mfa: "strong" as const, stepUp: null },
+  pending: null,
 };
 const missing = () => Promise.reject(new Error("Unexpected synthetic action"));
 afterEach(clearRecoveryBatch);

@@ -152,7 +152,7 @@ export const userSessions = mysqlTable(
     uniqueIndex("user_sessions_token_hash_uq").on(table.tokenHash),
     index("user_sessions_user_idx").on(table.userId, table.revokedAt),
     index("user_sessions_live_idx").on(table.revokedAt, table.lastSeenAt),
-    check("user_sessions_mfa_pending_ck", sql.raw("(`mfa_pending_kind` IS NULL) = (`mfa_pending_method` IS NULL)")),
+    check("user_sessions_mfa_pending_ck", sql`(\`mfa_pending_kind\` IS NULL) = (\`mfa_pending_method\` IS NULL)`),
   ],
 );
 export type UserSessionRow = typeof userSessions.$inferSelect;
