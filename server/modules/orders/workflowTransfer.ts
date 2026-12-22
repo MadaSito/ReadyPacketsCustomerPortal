@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_STAGE_FILE_SYNC } from "../../../shared/orderStageFileSync.js";
 import { ORDER_STATUS_COLORS, orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
-import { MAX_STAGES } from "../../../shared/workflowStages.js";
+import { MAX_STAGES, stripStageDefaults } from "../../../shared/workflowStages.js";
 import { z } from "zod";
 import { validation } from "../../core/errors.js";
 import {
@@ -421,21 +421,7 @@ export function toDraftDefinition(definition: PackageDefinition, resolution: Gat
     if (resolved && "removeGates" in resolved) return [];
     return [{ ...gateRest, policyPublicId: resolved ? resolved.localPolicyPublicId : PLACEHOLDER_POLICY_ID }];
   });
-  const stages = rest.stages?.map((stage) => {
-    const local = stagePolicyToLocal(portableStage(stage), resolution);
-    if (!local || typeof local !== "object" || Array.isArray(local)) return local;
-    const rec = { ...(local as Record<string, unknown>) };
-    if (Object.hasOwn(rec, "questions") && Array.isArray(rec.questions) && rec.questions.length === 0) {
-      delete rec.questions;
-    }
-    if (rec.folders && typeof rec.folders === "object" && !Array.isArray(rec.folders)) {
-      const folders = { ...(rec.folders as Record<string, unknown>) };
-      if (folders.createDocuments === true) delete folders.createDocuments;
-      if (folders.createAudio === true) delete folders.createAudio;
-      rec.folders = folders;
-    }
-    return rec;
-  });
+  const stages = rest.stages?.map((stage) => stripStageDefaults(stagePolicyToLocal(portableStage(stage), resolution)));
   return { ...rest, ...(stages ? { stages } : {}), ...(gates.length ? { acceptanceGates: gates } : {}) };
 }
 

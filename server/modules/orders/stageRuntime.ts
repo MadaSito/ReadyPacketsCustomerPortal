@@ -27,8 +27,8 @@ export interface StageRuntimeDeps {
   clock: Clock;
   services: Services;
   workflows: Pick<WorkflowService, "byVersionId">;
-  crypto?: FieldCrypto;
-  audit?: AuditEmitter;
+  crypto: FieldCrypto;
+  audit: AuditEmitter;
 }
 
 export type StageProgressRow = typeof orderStageProgress.$inferSelect;
@@ -192,7 +192,9 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
         }
         if (toIndex >= 0) {
           await openStage(tx, input.orderId, input.bound.versionId, model.stages[toIndex]!, rows);
-          if (deps.crypto && deps.audit) {
+          // L-26k: order creation (fromStatus === null) already applied templates inside insertOrderRowInTx;
+          // transitions (fromStatus !== null) apply templates here with trigger: "transition".
+          if (input.fromStatus !== null) {
             const [orderRow] = await tx
               .select({ publicId: orders.publicId, lockState: orders.lockState })
               .from(orders)
@@ -208,6 +210,7 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
                   bound: input.bound,
                   statusKey: input.toStatus,
                   lockState: orderRow.lockState,
+                  trigger: "transition",
                 },
               );
             }

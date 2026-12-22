@@ -192,7 +192,7 @@ it("runs the standard phases end to end with owner-only actions, acknowledgement
     // Stored values from the old rule are recalculated by the start-up job (allowed to lower a stale value).
     expect(accepted.progress.percent).toBe(28);
     await db.db.update(orders).set({ progressPercent: 100 }).where(eq(orders.publicId, orderId));
-    const runtime = createStageRuntime({ db: db.db, clock: h.clock, services: h.services, workflows: mod.workflows });
+    const runtime = createStageRuntime({ db: db.db, clock: h.clock, services: h.services, workflows: mod.workflows, crypto: h.deps.crypto, audit: h.deps.audit });
     const startup = createStageStartup({ db: db.db, clock: h.clock, audit: h.deps.audit, logger: h.deps.logger, recalcStoredProgress: runtime.recalcStored });
     expect(await startup.refreshProgress()).toBe(1);
     expect((await row()).progressPercent).toBeLessThan(100);

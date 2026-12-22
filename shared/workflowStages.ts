@@ -176,20 +176,25 @@ export const stageQuestionKeySchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Use lowercase letters, digits, underscores or hyphens.");
 
-const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/u;
+/**
+ * Increment 26 (L-26i / N-26a): bidirectional override and isolate controls refused on template prompts.
+ * Implicit directional marks (LRM U+200E, RLM U+200F, ALM U+061C) are intentionally NOT in this range so
+ * Hebrew and Arabic text works normally everywhere.
+ */
+const BIDI_OVERRIDES = /[\u202a-\u202e\u2066-\u2069]/u;
 
 /**
- * Shared plain-text normalization for order questions and phase question templates (N-26a, N-26o):
+ * Shared plain-text normalization for order questions (answers and ad-hoc prompts) and phase question templates:
  * NFC normalization, CRLF/CR → LF, trim, length `1..max`, rejects disallowed control characters
- * (`Cc` outside `\n`/`\t`) and bidirectional override/isolate controls. Rendered as plain text everywhere.
+ * (`Cc` outside `\n`/`\t`). Rendered as plain text everywhere (markup is treated as literal text).
+ * Does NOT reject bidirectional controls so customer answers and staff ad-hoc prompts stay identical to main (L-26i).
  */
 export function normalizePlainQuestionText(text: string, max: number): string | null {
   const cleaned = text.normalize("NFC").replace(/\r\n?/gu, "\n").trim();
   if (
     cleaned.length < 1 ||
     cleaned.length > max ||
-    /\p{Cc}/u.test(cleaned.replace(/[\n\t]/gu, "")) ||
-    BIDI_CONTROLS.test(cleaned)
+    /\p{Cc}/u.test(cleaned.replace(/[\n\t]/gu, ""))
   ) {
     return null;
   }
@@ -197,11 +202,34 @@ export function normalizePlainQuestionText(text: string, max: number): string | 
 }
 
 /**
- * Normalizes and validates a phase question prompt: NFC, plain text 1..2000 chars, no markup,
- * no disallowed control characters, and no bidirectional override/isolate controls.
+ * Normalizes and validates a workflow phase question template prompt: applies `normalizePlainQuestionText`
+ * (1..2000 chars, NFC, no disallowed control characters) and additionally refuses bidirectional override/isolate
+ * characters (U+202A–U+202E, U+2066–U+2069). Rendered as plain text everywhere.
  */
 export function normalizeStageQuestionPrompt(text: string): string | null {
-  return normalizePlainQuestionText(text, STAGE_QUESTION_PROMPT_MAX);
+  const cleaned = normalizePlainQuestionText(text, STAGE_QUESTION_PROMPT_MAX);
+  if (cleaned === null || BIDI_OVERRIDES.test(cleaned)) return null;
+  return cleaned;
+}
+
+/**
+ * Increment 26 (L-26a, L-26g, L-26h, N-26g, N-26w): single shared strip helper used across draft save,
+ * draft clone (`copyDraftId`), transfer export, and transfer import. Removes empty `questions: []` arrays
+ * and default `true` values of `folders.createDocuments` / `folders.createAudio`.
+ */
+export function stripStageDefaults(stage: unknown): unknown {
+  if (!stage || typeof stage !== "object" || Array.isArray(stage)) return stage;
+  const rec = { ...(stage as Record<string, unknown>) };
+  if (Object.hasOwn(rec, "questions") && Array.isArray(rec.questions) && rec.questions.length === 0) {
+    delete rec.questions;
+  }
+  if (rec.folders && typeof rec.folders === "object" && !Array.isArray(rec.folders)) {
+    const folders = { ...(rec.folders as Record<string, unknown>) };
+    if (folders.createDocuments === true) delete folders.createDocuments;
+    if (folders.createAudio === true) delete folders.createAudio;
+    rec.folders = folders;
+  }
+  return rec;
 }
 
 export const stageQuestionTemplateSchema = z.strictObject({
@@ -209,15 +237,22 @@ export const stageQuestionTemplateSchema = z.strictObject({
   prompt: z
     .string()
     .transform((value, ctx) => {
-      const normalized = normalizeStageQuestionPrompt(value);
-      if (normalized === null) {
+      const cleaned = normalizePlainQuestionText(value, STAGE_QUESTION_PROMPT_MAX);
+      if (cleaned === null) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: `Enter a plain-text question prompt (${STAGE_QUESTION_PROMPT_MAX.toLocaleString("en-US")} characters or fewer, without markup or control characters).`,
+          message: `Enter a plain-text question prompt (1 to ${STAGE_QUESTION_PROMPT_MAX.toLocaleString("en-US")} characters, without control characters).`,
         });
         return z.NEVER;
       }
-      return normalized;
+      if (BIDI_OVERRIDES.test(cleaned)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Remove bidirectional override or isolate control characters (U+202A–U+202E, U+2066–U+2069) from the question prompt.",
+        });
+        return z.NEVER;
+      }
+      return cleaned;
     }),
   required: z.boolean().default(false),
 });

@@ -885,6 +885,7 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
                 bound,
                 statusKey: view.statusKey,
                 lockState: view.lockState,
+                trigger: "review",
                 stageKey: stage.key,
               },
             );
@@ -971,6 +972,7 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
               bound,
               statusKey: view.statusKey,
               lockState: view.lockState,
+              trigger: "reopen",
               stageKey: stage.key,
             },
           );

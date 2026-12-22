@@ -537,7 +537,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   file_visibility: new Set(["private", "shared", "internal", "customer", "customer_visible", "staff_only", "public"]),
   task_kind: new Set(["upload", "acknowledge", "order_note", "record", "respond_document"]),
   selection: new Set(["all", "keys"]),
-  trigger: new Set(["admin", "deadline", "decline", "manual", "retention", "schedule"]),
+  trigger: new Set(["admin", "create", "deadline", "decline", "import", "manual", "reopen", "retention", "review", "schedule", "transition"]),
   enabled_from: new Set(["true", "false"]),
   enabled_to: new Set(["true", "false"]),
   from_value: new Set(["true", "false"]),

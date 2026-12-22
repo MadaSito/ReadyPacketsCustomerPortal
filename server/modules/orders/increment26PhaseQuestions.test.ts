@@ -2,7 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { MAX_STAGE_TEMPLATE_QUESTIONS } from "../../../shared/workflowStages.js";
+import {
+  MAX_STAGE_TEMPLATE_QUESTIONS,
+  normalizePlainQuestionText,
+  normalizeStageQuestionPrompt,
+  stageQuestionTemplateSchema,
+} from "../../../shared/workflowStages.js";
 import { createTestDeps } from "../../../tests/helpers/fakes.js";
 import { createTestDb } from "../../../tests/helpers/testDb.js";
 import { ulid } from "../../core/ids.js";
@@ -16,14 +21,18 @@ import { ordersRouter } from "./router.js";
 import { orderPhaseLocks, orders, orderStageProgress, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
 
-function walkTsFiles(dir: string): string[] {
+function walkSourceFiles(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
   const out: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === "node_modules" || entry.name === "dist") continue;
-      out.push(...walkTsFiles(full));
-    } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+      out.push(...walkSourceFiles(full));
+    } else if (
+      /\.(?:ts|mjs|js)$/.test(entry.name) &&
+      !/\.test\.(?:ts|mjs|js)$/.test(entry.name)
+    ) {
       out.push(full);
     }
   }
@@ -31,22 +40,47 @@ function walkTsFiles(dir: string): string[] {
 }
 
 describe("increment 26 (W4): phase question templates runtime", () => {
-  it("L-26f: enumerates every production order-creation route and confirms template application is wired", () => {
-    const serverRoot = path.resolve(process.cwd(), "server");
-    const filesInsertingOrders = walkTsFiles(serverRoot).filter((file) => {
+  it("L-26k: insertOrderRowInTx in orderInsert.ts is the sole production writer to orders across server/ and scripts/", () => {
+    const repoRoot = process.cwd();
+    const files = [
+      ...walkSourceFiles(path.join(repoRoot, "server")),
+      ...walkSourceFiles(path.join(repoRoot, "scripts")),
+    ];
+
+    const literalMatches: { file: string; count: number }[] = [];
+    const aliasedMatches: { file: string; count: number }[] = [];
+    const rawSqlMatches: { file: string; count: number }[] = [];
+
+    for (const file of files) {
       const content = fs.readFileSync(file, "utf8");
-      return /\.insert\(\s*orders\s*\)/.test(content);
-    });
-    const rel = filesInsertingOrders.map((f) => path.relative(serverRoot, f).replace(/\\/g, "/")).sort();
-    // Every production order creation route in server/ must be accounted for here.
-    expect(rel).toEqual(["modules/orders/orderService.ts", "modules/orders/portable.ts"]);
-    // orderService.ts invokes stageRuntime.afterStatusChangeInTx on createOrder; portable.ts invokes applyPhaseTemplatesInTx.
-    const orderServiceSrc = fs.readFileSync(path.join(serverRoot, "modules/orders/orderService.ts"), "utf8");
-    const portableSrc = fs.readFileSync(path.join(serverRoot, "modules/orders/portable.ts"), "utf8");
-    const stageRuntimeSrc = fs.readFileSync(path.join(serverRoot, "modules/orders/stageRuntime.ts"), "utf8");
-    expect(orderServiceSrc).toContain("afterStatusChangeInTx");
-    expect(stageRuntimeSrc).toContain("applyPhaseTemplatesInTx");
-    expect(portableSrc).toContain("applyPhaseTemplatesInTx");
+      const rel = path.relative(repoRoot, file).replace(/\\/g, "/");
+
+      // 1. Literal Drizzle `.insert(orders)`
+      const literalCount = (content.match(/\.insert\(\s*orders\s*\)/g) ?? []).length;
+      if (literalCount > 0) literalMatches.push({ file: rel, count: literalCount });
+
+      // 2. Aliased imports (`orders as <alias>` or `<ns>.orders`) used in `.insert(...)`
+      let aliasCount = (content.match(/\.insert\(\s*[A-Za-z_$][\w$]*\.orders\s*\)/g) ?? []).length;
+      for (const m of content.matchAll(/\borders\s+as\s+([A-Za-z_$][\w$]*)\b/g)) {
+        const alias = m[1]!;
+        const re = new RegExp(`\\.insert\\(\\s*${alias}\\s*\\)`, "g");
+        aliasCount += (content.match(re) ?? []).length;
+      }
+      if (aliasCount > 0) aliasedMatches.push({ file: rel, count: aliasCount });
+
+      // 3. Raw SQL `INSERT [IGNORE] INTO orders` or `REPLACE INTO orders`
+      const rawCount = (content.match(/\b(?:INSERT(?:\s+IGNORE)?|REPLACE)\s+INTO\s+[`"]?orders[`"]?(?=\s|\()/gi) ?? []).length;
+      if (rawCount > 0) rawSqlMatches.push({ file: rel, count: rawCount });
+    }
+
+    expect(literalMatches).toEqual([{ file: "server/modules/orders/orderInsert.ts", count: 1 }]);
+    expect(aliasedMatches).toEqual([]);
+    expect(rawSqlMatches).toEqual([]);
+
+    const orderServiceSrc = fs.readFileSync(path.join(repoRoot, "server/modules/orders/orderService.ts"), "utf8");
+    const portableSrc = fs.readFileSync(path.join(repoRoot, "server/modules/orders/portable.ts"), "utf8");
+    expect(orderServiceSrc).toContain("insertOrderRowInTx");
+    expect(portableSrc).toContain("insertOrderRowInTx");
   });
 
   it("L-26b / N-26f: recognizes only MySQL 1062 / ER_DUP_ENTRY on order_questions_template_uq", () => {
@@ -62,7 +96,7 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         cause: {
           errno: 1062,
           code: "ER_DUP_ENTRY",
-          sqlMessage: "Duplicate entry '1-1-intake-q_1' for key 'order_questions_template_uq'",
+          sqlMessage: "Duplicate entry '1-1-intake-q_1' for key 'order_questions.order_questions_template_uq'",
         },
       }),
     ).toBe(true);
@@ -79,7 +113,32 @@ describe("increment 26 (W4): phase question templates runtime", () => {
     expect(isTemplateDuplicateError(new Error("boom"))).toBe(false);
   });
 
-  it("applies templates on order creation, transition, portable import, reopen, enforces working-state/idempotency/40-cap/askedBy/concurrent race/0-notifications", async () => {
+  it("L-26i: accepts RLM/LRM/ALM in customer answers, staff ad-hoc prompts, and template prompts while refusing bidi overrides on template prompts only", async () => {
+    const hebrewWithRlm = "שלום\u200f 123";
+    const arabicWithAlmRlm = "مرحبا\u061c\u200f 456";
+    const withLrm = "Order\u200e #42";
+
+    // Plain question text (used by customer answers and staff ad-hoc prompts) keeps main's rule: never refuses RLM/LRM/ALM.
+    expect(normalizePlainQuestionText(hebrewWithRlm, 2000)).toBe(hebrewWithRlm);
+    expect(normalizePlainQuestionText(arabicWithAlmRlm, 2000)).toBe(arabicWithAlmRlm);
+    expect(normalizePlainQuestionText(withLrm, 2000)).toBe(withLrm);
+
+    // Template prompts also accept RLM, LRM, and ALM.
+    expect(normalizeStageQuestionPrompt(hebrewWithRlm)).toBe(hebrewWithRlm);
+    expect(normalizeStageQuestionPrompt(arabicWithAlmRlm)).toBe(arabicWithAlmRlm);
+    expect(normalizeStageQuestionPrompt(withLrm)).toBe(withLrm);
+    expect(stageQuestionTemplateSchema.safeParse({ key: "rtl_q", prompt: hebrewWithRlm, required: false }).success).toBe(true);
+
+    // Template prompts refuse bidirectional override/isolate controls (U+202A–U+202E, U+2066–U+2069) with an explicit reason.
+    for (const ch of ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"]) {
+      const parsed = stageQuestionTemplateSchema.safeParse({ key: "bad_bidi", prompt: `Prompt ${ch} text`, required: false });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues[0]?.message).toMatch(/bidirectional override/i);
+      }
+    }
+
+    // End-to-end route check: staff ad-hoc prompt and customer answer containing RLM in Hebrew/Arabic text succeed.
     const t = await createTestDb({ schema: ordersTestSchema });
     try {
       const h = createTestDeps({ db: t.db });
@@ -92,7 +151,192 @@ describe("increment 26 (W4): phase question templates runtime", () => {
       const call = (session: SessionPrincipal) =>
         caller({ services: h.services, session, request: newRequestContext("test"), transport: { issue() {}, clear() {} } });
 
-      // Build a format-3 workflow where phase 0 has 2 templates (1 required, 1 optional) and phase 1 has 20 templates.
+      const draft = await call(admin.principal).admin.workflows.drafts.create({
+        from: "phases",
+        workflowKey: "l26i_rtl",
+        name: "L26i RTL",
+      });
+      const loaded = await mod.workflows.getDraft(draft.publicId);
+      const stages = structuredClone(loaded.definition.stages ?? []) as Record<string, unknown>[];
+      const stage0Key = stages[0]!.key as string;
+      stages[0] = {
+        ...stages[0],
+        actions: { ...(stages[0]!.actions as Record<string, unknown>), answerQuestions: true },
+      };
+      await call(admin.principal).admin.workflows.drafts.save({
+        draftId: draft.publicId,
+        expectedVersion: 1,
+        name: "L26i RTL",
+        definition: { ...loaded.definition, stages },
+      });
+      await mod.workflows.publishDraft(admin.principal, {
+        draftId: draft.publicId,
+        expectedVersion: 2,
+        makeDefault: true,
+      });
+
+      const group = await mod.catalog.createGroup(admin.principal, {
+        name: "RTL Group",
+        description: "",
+        sortOrder: 1,
+        active: true,
+        groupKey: "rtl-group",
+        packetNumber: 1,
+      });
+      const product = await mod.catalog.createProduct(admin.principal, {
+        groupId: group.publicId,
+        productKey: "rtl-product",
+        sortOrder: 1,
+        active: true,
+        name: "RTL Packet",
+        description: "Synthetic RTL product",
+        features: [],
+        priceMinor: 1000,
+        currency: "USD",
+      });
+      const created = await mod.orders.create(customer.principal, {
+        projectName: "Apollo Greene Packet",
+        items: [{ productPublicId: product.publicId, quantity: 1 }],
+        idempotencyKey: `l26i-${ulid(Date.now())}`,
+      });
+
+      const asked = await call(staff.principal).questions.ask({
+        orderId: created.publicId,
+        stageKey: stage0Key,
+        prompt: hebrewWithRlm,
+        required: true,
+      });
+      const answered = await call(customer.principal).questions.answer({
+        orderId: created.publicId,
+        stageKey: stage0Key,
+        questionId: asked.questionId,
+        body: arabicWithAlmRlm,
+        expectedVersion: 0,
+      });
+      expect(answered.version).toBe(1);
+      const listed = await call(staff.principal).questions.list({ orderId: created.publicId, stageKey: stage0Key });
+      expect(listed.questions[0]!.prompt).toBe(hebrewWithRlm);
+      expect(listed.questions[0]!.latestAnswer?.body).toBe(arabicWithAlmRlm);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("N-26t: applies phase templates for a non-terminal status whose key contains 'cancel' and skips terminal states", async () => {
+    const t = await createTestDb({ schema: ordersTestSchema });
+    try {
+      const h = createTestDeps({ db: t.db });
+      const mod = createOrdersModule(h.deps);
+      Object.assign(h.services, { orders: mod, identity: fakeIdentity(h, t.db) });
+      const admin = await insertUser(h, t.db, { role: "admin", stepUp: true });
+      const customer = await insertUser(h, t.db, { role: "customer" });
+      const caller = createCallerFactory(ordersRouter);
+      const call = (session: SessionPrincipal) =>
+        caller({ services: h.services, session, request: newRequestContext("test"), transport: { issue() {}, clear() {} } });
+
+      const draft = await call(admin.principal).admin.workflows.drafts.create({
+        from: "phases",
+        workflowKey: "n26t_cancel_key",
+        name: "N26t Cancel Key",
+      });
+      const loaded = await mod.workflows.getDraft(draft.publicId);
+      const states = structuredClone(loaded.definition.states);
+      const transitions = structuredClone(loaded.definition.transitions);
+      const stages = structuredClone(loaded.definition.stages ?? []) as Record<string, unknown>[];
+      const stage0Status = (stages[0]!.statusKeys as string[])[0]!;
+      const cancelReviewKey = "pending_cancellation_review";
+      const terminalCancelKey = states.find((s) => s.kind === "terminal" && s.key.includes("cancel"))?.key ?? "cancelled";
+
+      states.push({
+        key: cancelReviewKey,
+        label: "Pending cancellation review",
+        customerLabel: "Cancellation review",
+        kind: "active",
+        tone: "warning",
+      });
+      transitions.push(
+        { from: stage0Status, to: cancelReviewKey, allowedBy: ["staff", "admin"], notifyCustomer: false, requiresNote: false },
+        { from: cancelReviewKey, to: terminalCancelKey, allowedBy: ["staff", "admin"], notifyCustomer: false, requiresNote: false },
+      );
+      stages[0] = {
+        ...stages[0],
+        statusKeys: [...(stages[0]!.statusKeys as string[]), cancelReviewKey],
+        actions: { ...(stages[0]!.actions as Record<string, unknown>), answerQuestions: true },
+        questions: [{ key: "cancel_reason_q", prompt: "Why are you requesting a review?", required: false }],
+      };
+
+      await call(admin.principal).admin.workflows.drafts.save({
+        draftId: draft.publicId,
+        expectedVersion: 1,
+        name: "N26t Cancel Key",
+        definition: { ...loaded.definition, states, transitions, stages },
+      });
+      const pub = await mod.workflows.publishDraft(admin.principal, {
+        draftId: draft.publicId,
+        expectedVersion: 2,
+        makeDefault: false,
+      });
+      const [wf] = await t.db.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, pub.workflowPublicId)).limit(1);
+      const [ver] = await t.db.select().from(orderWorkflowVersions).where(eq(orderWorkflowVersions.workflowId, wf!.id)).limit(1);
+      const bound = await mod.workflows.byVersionId(t.db, ver!.id);
+
+      const orderPublicId = ulid(Date.now());
+      const [inserted] = await t.db
+        .insert(orders)
+        .values({
+          publicId: orderPublicId,
+          reference: orderPublicId,
+          projectName: "Athena Greene Packet",
+          ownerUserId: customer.id,
+          workflowVersionId: ver!.id,
+          statusKey: cancelReviewKey,
+          lockState: "none",
+          subtotalMinor: 100,
+          totalMinor: 100,
+          currency: "USD",
+        })
+        .$returningId();
+
+      // Non-terminal status whose key contains "cancel" MUST receive templates.
+      const resActive = await t.db.transaction((tx) =>
+        applyPhaseTemplatesInTx(
+          tx,
+          { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
+          { orderId: inserted!.id, orderPublicId, bound, statusKey: cancelReviewKey, lockState: "none", trigger: "transition" },
+        ),
+      );
+      expect(resActive).toEqual({ applied: 1, skipped: 0 });
+
+      // Terminal canceled status MUST NOT receive templates.
+      const resTerminal = await t.db.transaction((tx) =>
+        applyPhaseTemplatesInTx(
+          tx,
+          { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
+          { orderId: inserted!.id, orderPublicId, bound, statusKey: terminalCancelKey, lockState: "none", trigger: "transition" },
+        ),
+      );
+      expect(resTerminal).toEqual({ applied: 0, skipped: 0 });
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("L-26j: applies phase templates across order creation, status transition, portable import, stages.review (changes_requested), and stages.reopen (current phase), enforcing idempotency, 40-cap, askedBy, working-state, race, and 0 notifications", async () => {
+    const t = await createTestDb({ schema: ordersTestSchema });
+    try {
+      const h = createTestDeps({ db: t.db });
+      const mod = createOrdersModule(h.deps);
+      Object.assign(h.services, { orders: mod, identity: fakeIdentity(h, t.db) });
+      const admin = await insertUser(h, t.db, { role: "admin", stepUp: true });
+      const staff = await insertUser(h, t.db, { role: "staff" });
+      const customer = await insertUser(h, t.db, { role: "customer" });
+      const caller = createCallerFactory(ordersRouter);
+      const call = (session: SessionPrincipal) =>
+        caller({ services: h.services, session, request: newRequestContext("test"), transport: { issue() {}, clear() {} } });
+
+      // Build a format-3 workflow:
+      // - stage 0: progression "customer" + review_submission (non-locked submit so stages.review changes_requested reopens in place), 2 templates
+      // - stage 1: progression "submit_lock" (locked submit so stages.reopen on current phase unlocks & applies), 20 templates
       const draft = await call(admin.principal).admin.workflows.drafts.create({
         from: "phases",
         workflowKey: "w4_runtime",
@@ -111,6 +355,9 @@ describe("increment 26 (W4): phase question templates runtime", () => {
       const stage1Status = (stages[1]!.statusKeys as string[])[0]!;
       stages[0] = {
         ...stages[0],
+        progression: "next",
+        completesOn: "customer",
+        adminTasks: ["review_submission"],
         actions: { ...(stages[0]!.actions as Record<string, unknown>), answerQuestions: true },
         questions: [
           { key: "req_1", prompt: "What is your mailing address?", required: true },
@@ -119,6 +366,8 @@ describe("increment 26 (W4): phase question templates runtime", () => {
       };
       stages[1] = {
         ...stages[1],
+        progression: "submit_lock",
+        adminTasks: ["review_submission"],
         actions: { ...(stages[1]!.actions as Record<string, unknown>), answerQuestions: true },
         questions: twentyTemplates,
       };
@@ -137,7 +386,6 @@ describe("increment 26 (W4): phase question templates runtime", () => {
       const [ver] = await t.db.select().from(orderWorkflowVersions).where(eq(orderWorkflowVersions.workflowId, wf!.id)).limit(1);
       const bound = await mod.workflows.byVersionId(t.db, ver!.id);
 
-      // Create a catalog product so mod.orders.create exercises the full production creation route.
       const group = await mod.catalog.createGroup(admin.principal, {
         name: "Synthetic W4 Group",
         description: "",
@@ -158,7 +406,7 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         currency: "USD",
       });
 
-      // 1. Order creation via orderService applies phase 0 templates immediately, encrypted with promptAad, 1 audit event, 0 notifications.
+      // 1. Order creation route (orderService.create -> insertOrderRowInTx, trigger: "create").
       const auditsBeforeCreate = h.audit.events.length;
       const mailBeforeCreate = h.mailer.sent.length;
       const created = await mod.orders.create(customer.principal, {
@@ -177,23 +425,19 @@ describe("increment 26 (W4): phase question templates runtime", () => {
       expect(dbRows).toHaveLength(2);
       expect(dbRows.map((r) => r.templateKey)).toEqual(["req_1", "opt_1"]);
       expect(dbRows.every((r) => r.askedByUserId === null)).toBe(true);
-      // Verify encrypted at rest with AAD order_questions.prompt:<publicId>.
       expect(dbRows[0]!.promptEnc).not.toContain("mailing address");
       expect(h.deps.crypto.decrypt(dbRows[0]!.promptEnc, promptAad(dbRows[0]!.publicId))).toBe("What is your mailing address?");
 
-      // One audit event, no prompt text, zero per-question notifications.
-      const phaseAppliedAudit = h.audit.events
-        .slice(auditsBeforeCreate)
-        .filter((e) => e.eventName === "order.questions.phase_applied");
-      expect(phaseAppliedAudit).toHaveLength(1);
-      expect(phaseAppliedAudit[0]!.attributes).toEqual({
+      const createAudits = h.audit.events.slice(auditsBeforeCreate).filter((e) => e.eventName === "order.questions.phase_applied");
+      expect(createAudits).toHaveLength(1);
+      expect(createAudits[0]!.attributes).toEqual({
         stage_key: stage0Key,
         workflow_version_number: bound.versionNumber,
+        trigger: "create",
       });
-      expect(phaseAppliedAudit[0]!.safeCounts).toEqual({ applied: 2, skipped: 0 });
-      expect(JSON.stringify(phaseAppliedAudit[0])).not.toContain("mailing address");
-      const questionMail = h.mailer.sent.slice(mailBeforeCreate).filter((n) => JSON.stringify(n).includes("question"));
-      expect(questionMail).toHaveLength(0);
+      expect(createAudits[0]!.safeCounts).toEqual({ applied: 2, skipped: 0 });
+      expect(JSON.stringify(createAudits[0])).not.toContain("mailing address");
+      expect(h.mailer.sent.slice(mailBeforeCreate).filter((n) => JSON.stringify(n).includes("question"))).toHaveLength(0);
 
       // L-26e: StaffQuestion.askedBy vs CustomerQuestion shape.
       await call(staff.principal).questions.ask({
@@ -239,18 +483,41 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         applyPhaseTemplatesInTx(
           tx,
           { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: orderRow!.id, orderPublicId: created.publicId, bound, statusKey: stage0Status, lockState: "none" },
+          { orderId: orderRow!.id, orderPublicId: created.publicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
         ),
       );
       expect(reapply).toEqual({ applied: 0, skipped: 2 });
-      const afterWithdrawRows = await t.db
-        .select()
-        .from(orderQuestions)
-        .where(and(eq(orderQuestions.orderId, orderRow!.id), eq(orderQuestions.stageKey, stage0Key)));
-      expect(afterWithdrawRows).toHaveLength(3);
-      expect(afterWithdrawRows.find((r) => r.templateKey === "opt_1")?.withdrawnAt).not.toBeNull();
 
-      // 2. L-26c: 40 staff ad-hoc questions already in phase 1 -> transitioning into phase 1 applies all 20 templates (60 total);
+      // 2. Route-level L-26j: stages.review with changes_requested reopens non-locked current phase and applies missing templates (trigger: "review").
+      const wsBeforeSubmit0 = await call(customer.principal).stages.workspace({ orderId: created.publicId });
+      await call(customer.principal).stages.submit({
+        orderId: created.publicId,
+        stageKey: stage0Key,
+        expectedVersion: wsBeforeSubmit0.version,
+      });
+      // Delete the withdrawn template row only to prove stages.review (changes_requested) actually invokes applyPhaseTemplatesInTx on reopen.
+      await t.db.delete(orderQuestions).where(eq(orderQuestions.id, dbRows[1]!.id));
+      const wsBeforeReview = await call(staff.principal).stages.workspace({ orderId: created.publicId });
+      const auditsBeforeReview = h.audit.events.length;
+      const reviewed = await call(staff.principal).stages.review({
+        orderId: created.publicId,
+        stageKey: stage0Key,
+        outcome: "changes_requested",
+        note: "Please clarify delivery notes.",
+        expectedVersion: wsBeforeReview.version,
+      });
+      expect(reviewed.reopenedForChanges).toBe(true);
+      const reviewAudits = h.audit.events.slice(auditsBeforeReview).filter((e) => e.eventName === "order.questions.phase_applied");
+      expect(reviewAudits).toHaveLength(1);
+      expect(reviewAudits[0]!.attributes).toEqual({
+        stage_key: stage0Key,
+        workflow_version_number: bound.versionNumber,
+        trigger: "review",
+      });
+      expect(reviewAudits[0]!.safeCounts).toEqual({ applied: 1, skipped: 1 });
+
+      // 3. Route-level L-26j + L-26c: 40 staff ad-hoc questions already in phase 1 -> status transition route into phase 1
+      //    applies all 20 templates (60 total), emits exactly 1 phase_applied event (trigger: "transition"), 0 notifications;
       //    41st staff ad-hoc ask is refused with QUESTION_LIMIT_REACHED.
       const now = h.deps.clock.now();
       for (let i = 0; i < MAX_STAGE_QUESTIONS; i += 1) {
@@ -267,19 +534,25 @@ describe("increment 26 (W4): phase question templates runtime", () => {
           askedAt: now,
         });
       }
-      const mailBefore20 = h.mailer.sent.length;
-      await t.db.transaction((tx) =>
-        applyPhaseTemplatesInTx(
-          tx,
-          { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: orderRow!.id, orderPublicId: created.publicId, bound, statusKey: stage1Status, lockState: "none" },
-        ),
-      );
-      // Transition order to stage1Status so staff/customer list can read phase 1.
-      await t.db.update(orders).set({ statusKey: stage1Status }).where(eq(orders.id, orderRow!.id));
+      const [currentOrderForTransition] = await t.db.select({ version: orders.version }).from(orders).where(eq(orders.id, orderRow!.id)).limit(1);
+      const auditsBeforeTransition = h.audit.events.length;
+      const mailBeforeTransition = h.mailer.sent.length;
+      await call(staff.principal).transition({
+        orderId: created.publicId,
+        toStatus: stage1Status,
+        expectedVersion: currentOrderForTransition!.version,
+      });
+      const transitionAudits = h.audit.events.slice(auditsBeforeTransition).filter((e) => e.eventName === "order.questions.phase_applied");
+      expect(transitionAudits).toHaveLength(1);
+      expect(transitionAudits[0]!.attributes).toEqual({
+        stage_key: stage1Key,
+        workflow_version_number: bound.versionNumber,
+        trigger: "transition",
+      });
+      expect(transitionAudits[0]!.safeCounts).toEqual({ applied: MAX_STAGE_TEMPLATE_QUESTIONS, skipped: 0 });
       const stage1StaffList = await call(staff.principal).questions.list({ orderId: created.publicId, stageKey: stage1Key });
       expect(stage1StaffList.questions).toHaveLength(MAX_STAGE_QUESTIONS + MAX_STAGE_TEMPLATE_QUESTIONS);
-      expect(h.mailer.sent.slice(mailBefore20).filter((n) => JSON.stringify(n).includes("question"))).toHaveLength(0);
+      expect(h.mailer.sent.slice(mailBeforeTransition).filter((n) => JSON.stringify(n).includes("question"))).toHaveLength(0);
       await expect(
         call(staff.principal).questions.ask({
           orderId: created.publicId,
@@ -289,8 +562,111 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         }),
       ).rejects.toMatchObject({ cause: { code: "CONFLICT", reasonCode: "QUESTION_LIMIT_REACHED" } });
 
-      // 3. Working-state rule (N-26j): locked order / locked phase / terminal status gets 0 templates;
-      //    once unlocked / reopened, templates apply idempotently.
+      // 4. Route-level L-26j: stages.reopen on the current phase unlocks & applies templates (trigger: "reopen"), 1 audit event.
+      const requiredStage1 = stage1StaffList.questions.find((q) => q.templateKey === "t_1")!;
+      await call(customer.principal).questions.answer({
+        orderId: created.publicId,
+        stageKey: stage1Key,
+        questionId: requiredStage1.questionId,
+        body: "Answer for required t_1",
+        expectedVersion: 0,
+      });
+      const wsBeforeSubmit1 = await call(customer.principal).stages.workspace({ orderId: created.publicId });
+      const stage1AckSha = wsBeforeSubmit1.stages.find((s) => s.key === stage1Key)!.acknowledgement.textSha256;
+      await call(customer.principal).stages.submit({
+        orderId: created.publicId,
+        stageKey: stage1Key,
+        expectedVersion: wsBeforeSubmit1.version,
+        ...(stage1AckSha ? { ack: { accepted: true as const, textSha256: stage1AckSha } } : {}),
+      });
+      // Remove one optional template row to verify stages.reopen on the current phase runs applyPhaseTemplatesInTx.
+      await t.db
+        .delete(orderQuestions)
+        .where(and(eq(orderQuestions.orderId, orderRow!.id), eq(orderQuestions.stageKey, stage1Key), eq(orderQuestions.templateKey, "t_20")));
+      const wsBeforeReopen = await call(admin.principal).stages.workspace({ orderId: created.publicId });
+      const auditsBeforeReopen = h.audit.events.length;
+      await call(admin.principal).stages.reopen({
+        orderId: created.publicId,
+        stageKey: stage1Key,
+        reason: "Customer needs to revisit phase 1",
+        confirm: true,
+        expectedVersion: wsBeforeReopen.version,
+      });
+      const reopenAudits = h.audit.events.slice(auditsBeforeReopen).filter((e) => e.eventName === "order.questions.phase_applied");
+      expect(reopenAudits).toHaveLength(1);
+      expect(reopenAudits[0]!.attributes).toEqual({
+        stage_key: stage1Key,
+        workflow_version_number: bound.versionNumber,
+        trigger: "reopen",
+      });
+      expect(reopenAudits[0]!.safeCounts).toEqual({ applied: 1, skipped: MAX_STAGE_TEMPLATE_QUESTIONS - 1 });
+
+      // 5. Route-level L-26j: portable import (mod.importOrder -> insertOrderRowInTx) in a templated phase
+      //    applies templates with trigger: "import" and emits exactly 1 phase_applied event; read-only import applies 0.
+      const auditsBeforeImport = h.audit.events.length;
+      const importedEditable = await t.db.transaction((tx) =>
+        mod.importOrder(
+          {
+            importId: ulid(Date.now()),
+            sourceInstallationId: "src-inst-1",
+            sourceOrderPublicId: ulid(Date.now()),
+            targetOwnerUserId: customer.id,
+            projectName: "Hermes Greene Imported",
+            statusKey: stage0Status,
+            editable: true,
+            subtotalMinor: 5000,
+            totalMinor: 5000,
+            currency: "USD",
+            createdAt: now,
+            lineItems: [],
+            statusHistory: [],
+          },
+          tx,
+        ),
+      );
+      const importedRows = await t.db
+        .select()
+        .from(orderQuestions)
+        .where(and(eq(orderQuestions.orderId, importedEditable.id), eq(orderQuestions.stageKey, stage0Key)));
+      expect(importedRows).toHaveLength(2);
+      const importAudits = h.audit.events.slice(auditsBeforeImport).filter((e) => e.eventName === "order.questions.phase_applied");
+      expect(importAudits).toHaveLength(1);
+      expect(importAudits[0]!.attributes).toEqual({
+        stage_key: stage0Key,
+        workflow_version_number: bound.versionNumber,
+        trigger: "import",
+      });
+      expect(importAudits[0]!.safeCounts).toEqual({ applied: 2, skipped: 0 });
+
+      const auditsBeforeRoImport = h.audit.events.length;
+      const importedReadOnly = await t.db.transaction((tx) =>
+        mod.importOrder(
+          {
+            importId: ulid(Date.now()),
+            sourceInstallationId: "src-inst-1",
+            sourceOrderPublicId: ulid(Date.now()),
+            targetOwnerUserId: customer.id,
+            projectName: "Poseidon Greene ReadOnly",
+            statusKey: stage0Status,
+            editable: false,
+            subtotalMinor: 5000,
+            totalMinor: 5000,
+            currency: "USD",
+            createdAt: now,
+            lineItems: [],
+            statusHistory: [],
+          },
+          tx,
+        ),
+      );
+      const roRows = await t.db
+        .select()
+        .from(orderQuestions)
+        .where(eq(orderQuestions.orderId, importedReadOnly.id));
+      expect(roRows).toHaveLength(0);
+      expect(h.audit.events.slice(auditsBeforeRoImport).filter((e) => e.eventName === "order.questions.phase_applied")).toHaveLength(0);
+
+      // 6. Working-state rule (N-26j) & real-DB concurrent race test on MySQL.
       const order2PublicId = ulid(Date.now());
       const [order2] = await t.db
         .insert(orders)
@@ -307,16 +683,6 @@ describe("increment 26 (W4): phase question templates runtime", () => {
           currency: "USD",
         })
         .$returningId();
-      // Read-only imported order -> 0 applied.
-      const roRes = await t.db.transaction((tx) =>
-        applyPhaseTemplatesInTx(
-          tx,
-          { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "imported_read_only" },
-        ),
-      );
-      expect(roRes).toEqual({ applied: 0, skipped: 0 });
-      // Phase locked -> 0 applied.
       await t.db.insert(orderPhaseLocks).values({
         orderId: order2!.id,
         workflowVersionId: ver!.id,
@@ -331,11 +697,10 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         applyPhaseTemplatesInTx(
           tx,
           { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none" },
+          { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
         ),
       );
       expect(lockedPhaseRes).toEqual({ applied: 0, skipped: 0 });
-      // Release lock + reopen -> templates now apply (N-26j).
       await t.db.update(orderPhaseLocks).set({ state: "unlocked" }).where(eq(orderPhaseLocks.orderId, order2!.id));
       await t.db.update(orders).set({ lockState: "none" }).where(eq(orders.id, order2!.id));
       await t.db.insert(orderStageProgress).values({
@@ -348,20 +713,19 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         updatedAt: now,
       });
 
-      // 4. Real-DB concurrent race test: two simultaneous applyPhaseTemplatesInTx calls on MySQL.
       const [raceA, raceB] = await Promise.all([
         t.db.transaction((tx) =>
           applyPhaseTemplatesInTx(
             tx,
             { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none" },
+            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
           ),
         ),
         t.db.transaction((tx) =>
           applyPhaseTemplatesInTx(
             tx,
             { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none" },
+            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
           ),
         ),
       ]);

@@ -65,12 +65,18 @@ export interface ApplyPhaseTemplatesDeps {
   audit: AuditEmitter;
 }
 
+export type PhaseTemplatesTrigger = "create" | "import" | "transition" | "reopen" | "review";
+
 export interface ApplyPhaseTemplatesInput {
   orderId: number;
   orderPublicId: string;
   bound: BoundWorkflow;
   statusKey: string;
   lockState: string;
+  /** Which runtime path triggered template application (recorded in audit attributes, N-26v). */
+  trigger: PhaseTemplatesTrigger;
+  /** True when the status catalog classifies `statusKey` as canceled (N-26t; never inferred by key substring). */
+  canceled?: boolean;
   /** Optional explicit stage key (used by in-place phase reopen). Defaults to the stage mapped to `statusKey`. */
   stageKey?: string;
 }
@@ -81,11 +87,13 @@ export interface ApplyPhaseTemplatesResult {
 }
 
 /**
- * Increment 26 (W4, L-26b, L-26f, N-26f, N-26j): single helper that materializes workflow-defined phase question
- * templates into `order_questions` inside the caller's transaction (with the order row already locked).
+ * Increment 26 (W4, L-26b, L-26f, N-26f, N-26j, N-26t, N-26u, N-26v): single helper that materializes
+ * workflow-defined phase question templates into `order_questions` inside the caller's transaction (with the
+ * order row already locked).
  *
  * - Runs only for format-3 workflows (`!model.derived`) on unlocked orders (`lockState === "none"`),
- *   in a non-terminal status, on an unlocked phase in a working state (`"open"` or `"reopened"`).
+ *   in a non-terminal, non-canceled status (`statusDef.kind !== "terminal" && !input.canceled`),
+ *   on an unlocked phase in a working state (`"open"` or `"reopened"`).
  * - Idempotent via `order_questions_template_uq`: existing rows (including withdrawn ones) are skipped by index name;
  *   any other DB error propagates and aborts the transaction.
  * - Emits one `order.questions.phase_applied` audit event when `applied > 0` and sends zero per-question notifications.
@@ -96,10 +104,11 @@ export async function applyPhaseTemplatesInTx(
   input: ApplyPhaseTemplatesInput,
 ): Promise<ApplyPhaseTemplatesResult> {
   if (input.lockState !== "none") return { applied: 0, skipped: 0 };
+  if (input.canceled) return { applied: 0, skipped: 0 };
   const model = stageModelOf(input.bound.definition);
   if (model.derived) return { applied: 0, skipped: 0 };
   const statusDef = findState(input.bound.definition, input.statusKey);
-  if (!statusDef || statusDef.kind === "terminal" || input.statusKey.includes("cancel")) {
+  if (!statusDef || statusDef.kind === "terminal") {
     return { applied: 0, skipped: 0 };
   }
   const toIndex = input.stageKey
@@ -137,6 +146,8 @@ export async function applyPhaseTemplatesInTx(
     const askedAt = deps.clock.now();
     const questionId = ulid(askedAt.getTime());
     try {
+      // N-26u: On MySQL / InnoDB, a duplicate-key error (errno 1062 / ER_DUP_ENTRY) rolls back only this single
+      // INSERT statement and leaves the enclosing transaction active and usable without needing a savepoint.
       await tx.insert(questions).values({
         publicId: questionId,
         orderId: input.orderId,
@@ -170,6 +181,7 @@ export async function applyPhaseTemplatesInTx(
         attributes: {
           stage_key: stage.key,
           workflow_version_number: input.bound.versionNumber,
+          trigger: input.trigger,
         },
         safeCounts: { applied, skipped },
       },

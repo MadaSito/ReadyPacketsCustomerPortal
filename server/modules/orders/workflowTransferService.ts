@@ -15,6 +15,7 @@
  */
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { roleHasCapability } from "../../../shared/capabilities.js";
+import { stripStageDefaults } from "../../../shared/workflowStages.js";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
@@ -362,20 +363,12 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
             };
             const gates = (acceptanceGates ?? []).map(({ policyPublicId, ...gate }) => ({ ...gate, policyRef: refFor(policyPublicId) }));
             // Increment 10 (D2.7): a phase policy travels as a package reference, never as a local id.
-            // Increment 26 (L-26g): strip empty `questions: []` and default `true` folder switches on export so
-            // exported packages never carry `questions: []` in a v5 file that would then be refused on import.
+            // Increment 26 (L-26g, N-26w): strip empty `questions: []` and default `true` folder switches on export
+            // via the shared helper so exported packages never carry `questions: []` in a v5 file.
             const portableStages = stages?.map((stage: unknown) => {
-              if (typeof stage !== "object" || stage === null || Array.isArray(stage)) return stage;
-              const record = { ...(stage as Record<string, unknown>) };
-              if (Object.hasOwn(record, "questions") && Array.isArray(record.questions) && record.questions.length === 0) {
-                delete record.questions;
-              }
-              if (record.folders && typeof record.folders === "object" && !Array.isArray(record.folders)) {
-                const folders = { ...(record.folders as Record<string, unknown>) };
-                if (folders.createDocuments === true) delete folders.createDocuments;
-                if (folders.createAudio === true) delete folders.createAudio;
-                record.folders = folders;
-              }
+              const stripped = stripStageDefaults(stage);
+              if (typeof stripped !== "object" || stripped === null || Array.isArray(stripped)) return stripped;
+              const record = stripped as Record<string, unknown>;
               const acknowledgement = record.acknowledgement;
               if (typeof acknowledgement !== "object" || acknowledgement === null) return record;
               const { policyPublicId, ...ack } = acknowledgement as Record<string, unknown>;

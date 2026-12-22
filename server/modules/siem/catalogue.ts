@@ -888,7 +888,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     defaultSeverity: "INFO",
     resourceType: "order",
     description: "System applied workflow-defined phase question templates when an order entered a phase (counts and ids only, no prompt text).",
-    forwardedAttributes: ["stage_key", "workflow_version_number"],
+    forwardedAttributes: ["stage_key", "workflow_version_number", "trigger"],
     forwardedSafeCounts: ["applied", "skipped"],
     withheldLocalKeys: ["order_public_id", "question_text", "prompt"],
     forwardable: true,

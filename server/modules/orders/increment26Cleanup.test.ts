@@ -191,9 +191,8 @@ describe("increment 26 (S3 / W4): phase question validation and transfer v6", ()
     const actionOff = validateDraft(stageWithQuestions([{ key: "q_1", prompt: "Need info", required: true }], false));
     expect(actionOff.some((i) => i.code === "STAGE_QUESTIONS_ACTION_OFF")).toBe(true);
 
-    // Bidi override, control char, >2000 chars, and whitespace-only all rejected; shared with normalizeQuestionText (N-26o).
+    // Control char, >2000 chars, and whitespace-only rejected in both validateDraft and normalizeQuestionText.
     for (const badPrompt of [
-      "Safe text \u202e reversed",
       "Control \u0007 bell",
       "a".repeat(STAGE_QUESTION_PROMPT_MAX + 1),
       "   ",
@@ -202,6 +201,9 @@ describe("increment 26 (S3 / W4): phase question validation and transfer v6", ()
       expect(res.some((i) => i.severity === "error"), badPrompt.slice(0, 30)).toBe(true);
       expect(() => normalizeQuestionText(badPrompt, "prompt")).toThrow(DomainError);
     }
+    // L-26i: bidi override characters are rejected on template prompts (validateDraft), without changing main's normalizeQuestionText.
+    const bidiRes = validateDraft(stageWithQuestions([{ key: "q_bidi", prompt: "Safe text \u202e reversed", required: false }]));
+    expect(bidiRes.some((i) => i.severity === "error")).toBe(true);
 
     // N-26n: required defaults to false.
     const parsedTemplate = stageQuestionTemplateSchema.parse({ key: "q_default", prompt: "Optional by default" });

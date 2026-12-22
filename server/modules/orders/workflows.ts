@@ -11,7 +11,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../.
 import { orders, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { compileRuntimeDefinition, STANDARD_V3_DEFINITION, STANDARD_V3_WORKFLOW_KEY, STANDARD_V3_WORKFLOW_NAME } from "./stageModel.js";
-import { stageAckHasPolicy, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { stageAckHasPolicy, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
 import { DEFAULT_WORKFLOW, usesWorkflowRules, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 import {
   BLANK_DRAFT,
@@ -262,20 +262,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
     if (!parsed.data.stages) return parsed.data;
     return {
       ...parsed.data,
-      stages: parsed.data.stages.map((stage) => {
-        if (!stage || typeof stage !== "object" || Array.isArray(stage)) return stage;
-        const rec = { ...(stage as Record<string, unknown>) };
-        if (Object.hasOwn(rec, "questions") && Array.isArray(rec.questions) && rec.questions.length === 0) {
-          delete rec.questions;
-        }
-        if (rec.folders && typeof rec.folders === "object" && !Array.isArray(rec.folders)) {
-          const folders = { ...(rec.folders as Record<string, unknown>) };
-          if (folders.createDocuments === true) delete folders.createDocuments;
-          if (folders.createAudio === true) delete folders.createAudio;
-          rec.folders = folders;
-        }
-        return rec;
-      }),
+      stages: parsed.data.stages.map(stripStageDefaults),
     };
   }
 

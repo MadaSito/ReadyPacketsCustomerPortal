@@ -2595,7 +2595,7 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(appliedEntry).not.toBeNull();
     expect(appliedEntry?.category).toBe("business");
     expect(appliedEntry?.increment).toBe("26");
-    expect(appliedEntry?.forwardedAttributes).toEqual(["stage_key", "workflow_version_number"]);
+    expect(appliedEntry?.forwardedAttributes).toEqual(["stage_key", "workflow_version_number", "trigger"]);
     expect(appliedEntry?.forwardedSafeCounts).toEqual(["applied", "skipped"]);
 
     const draftEntry = findSiemCatalogueEntry("workflow.draft.changed");
@@ -2646,12 +2646,13 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       attributes: {
         stage_key: "phase_1_intake",
         workflow_version_number: 3,
+        trigger: "transition",
         order_public_id: "01JORDER000000000000000001",
         prompt: "Never forward prompt text",
       },
       safe_counts: { applied: 4, skipped: 1 },
     });
-    expect(applied.attributes).toEqual({ stage_key: "phase_1_intake", workflow_version_number: 3 });
+    expect(applied.attributes).toEqual({ stage_key: "phase_1_intake", workflow_version_number: 3, trigger: "transition" });
     expect(applied.safe_counts).toEqual({ applied: 4, skipped: 1 });
     expect(applied.dropped_attributes).toBe(2);
   });
