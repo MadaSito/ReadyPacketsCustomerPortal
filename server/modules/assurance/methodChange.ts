@@ -74,13 +74,12 @@ export function planMethodChange(facts: MethodChangeFacts, target: MfaMethod, op
     : target === "both"
       ? (facts.current === "email" ? "totp" : "email")
       : "email";
-  // D5.2: never weaker than the current method. Removing strong factors or adding e-mail needs a strong step-up
-  // (when a strong factor exists); a move to authenticator also accepts a recovery code; without any strong
-  // factor (an e-mail account, or both without app/passkey) the e-mail step-up is the strongest there is.
-  const addsEmail = target === "both" && facts.current === "authenticator";
+  // D5.2: never weaker than the current method. With a strong factor enrolled, every move needs a strong step-up;
+  // only a move to authenticator also accepts a recovery code (M1). Without any strong factor (an e-mail account,
+  // or both without app/passkey) the e-mail step-up is the strongest there is.
   const stepUp: SelfChangeStepUp = !facts.strongEnrolled ? "any"
     : target === "authenticator" ? "strong_or_recovery"
-      : (removesFactors || addsEmail) ? "strong" : "strong_or_recovery";
+      : "strong"; // review F3 (M1): a recovery code is accepted only for a move to the authenticator app
   return { refused: null, removesFactors, needsProof, stepUp };
 }
 
