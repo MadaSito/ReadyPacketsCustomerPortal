@@ -60,6 +60,17 @@ export interface SessionState {
  * is worthless once the account is an administrator, external, or set to `authenticator`, and on any non-local
  * session; a NULL proof never counts. Every reader that hands timestamps to other modules goes through this.
  */
+/**
+ * Increment 23 (review F2): the step-up factor as read back. It counts only when it agrees with the accepted
+ * step-up proof (`email_code` ⇔ `email`; `totp`/`passkey`/`recovery_code` ⇔ `strong`). On any disagreement, for
+ * example a row written by an older build that updated `step_up_proof` but left a stale factor, it is NULL
+ * (fails closed: the self-change step-up check then refuses).
+ */
+export function acceptedStepUpFactor(factor: StepUpFactor | null | undefined, proof: MfaProof | null | undefined): StepUpFactor | null {
+  if (!factor || !proof || !(STEP_UP_FACTORS as readonly string[]).includes(factor)) return null;
+  return (factor === "email_code") === (proof === "email") ? factor : null;
+}
+
 export function acceptedProofs(
   session: Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt" | "authMethod"> & Partial<Pick<UserSessionRow, "mfaProof" | "stepUpProof" | "mfaPendingKind" | "mfaPendingMethod">>,
   user: Pick<UserRow, "role"> & Partial<Pick<UserRow, "authSource" | "mfaMethod" | "mfaChoicePendingSince">>,
@@ -662,7 +673,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       return {
         pendingSteps, role: user.role, stepUpAt: proofs.stepUpAt, mfaVerifiedAt: proofs.mfaVerifiedAt, mfaProof: proofs.mfaProof, stepUpProof: proofs.stepUpProof,
         // Increment 23 (M1): the step-up's factor family, only while the step-up itself is accepted.
-        stepUpFactor: proofs.stepUpAt ? (row.stepUpFactor ?? null) : null,
+        stepUpFactor: proofs.stepUpAt ? acceptedStepUpFactor(row.stepUpFactor, proofs.stepUpProof) : null,
       };
     },
 
