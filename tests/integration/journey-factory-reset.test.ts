@@ -729,6 +729,18 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
       const p3 = await preview();
       expect(p3.evidence).toMatchObject({ independence: "independent", offBoxEvidence: true });
       expect(p3.requiredAcknowledgements).not.toContain("no_off_box_evidence");
+      // (4) L-L: an edit of that older destination (endpoint changed) makes it recent again.
+      await sys.t.db.transaction((tx) => emitter.record({
+        category: "admin", eventName: "siem.destination.updated", action: "update", outcome: "completed",
+        resource: { type: "siem_destination", publicId: NEW_DEST }, attributes: { endpoint_changed: true, enabled: true },
+      }, tx));
+      expect((await preview()).evidence).toMatchObject({ independence: "only_recent_channels", offBoxEvidence: false });
+      sys.clock.advance(25 * 3_600_000);
+      await signInAgain();
+      // (5) N-q: an older administrator reactivated in the last 24 hours is not independent either.
+      await sys.t.pool.query("UPDATE siem_destinations SET enabled = 0 WHERE public_id = ?", [NEW_DEST]);
+      await sys.t.pool.query("UPDATE users SET status = 'active', status_changed_at = ? WHERE public_id = ?", [sys.clock.now(), OLD_ADMIN]);
+      expect((await preview()).evidence).toMatchObject({ otherRecipients: 1, independence: "only_recent_channels" });
     } finally {
       route.mockRestore(); send.mockRestore();
       await sys.t.pool.query("DELETE FROM siem_destinations WHERE public_id = ?", [NEW_DEST]);

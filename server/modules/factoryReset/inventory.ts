@@ -236,8 +236,11 @@ const list = (values: readonly string[]) => sql.join(values.map((v) => sql`${v}`
  * path today (the address is set at creation), so creation covers a re-addressed administrator.
  */
 export const ADMIN_CREATION_EVENTS = ["admin.staff.created", "identity.account.provisioned", "identity.sso.provisioned"] as const;
-/** Events that make a SIEM destination deliver (added or re-enabled). */
-export const DESTINATION_ACTIVATION_EVENTS = ["siem.destination.created", "siem.destination.enabled"] as const;
+/**
+ * Events that make a SIEM destination deliver somewhere new: added, re-enabled, or edited (L-L: an update can change
+ * the endpoint or re-enable it while the public id and created_at stay old, so every update counts as recent).
+ */
+export const DESTINATION_ACTIVATION_EVENTS = ["siem.destination.created", "siem.destination.enabled", "siem.destination.updated"] as const;
 
 /**
  * Lead's ruling on L-I (b): the channels changed in the last 24 hours. They are still notified, but they do not count
@@ -250,7 +253,11 @@ export async function recentChannels(db: DbOrTx, now: Date): Promise<{ users: Se
     WHERE occurred_at >= ${since} AND occurred_at <= ${now} AND resource_public_id IS NOT NULL AND (
       (event_name IN (${list(ADMIN_CREATION_EVENTS)}) AND JSON_UNQUOTE(JSON_EXTRACT(attributes, '$.role')) = 'admin')
       OR (event_name = 'admin.staff.role_changed' AND JSON_UNQUOTE(JSON_EXTRACT(attributes, '$.to_role')) = 'admin'))
-    UNION SELECT public_id AS p FROM users WHERE role = 'admin' AND created_at >= ${since} AND created_at <= ${now}`);
+    UNION SELECT public_id AS p FROM users WHERE role = 'admin' AND (
+      (created_at >= ${since} AND created_at <= ${now})
+      -- N-q: reactivated (any status change) or address verified in the window.
+      OR (status_changed_at >= ${since} AND status_changed_at <= ${now})
+      OR (email_verified_at >= ${since} AND email_verified_at <= ${now}))`);
   const destinationRows = await rows<{ p: string }>(db, sql`SELECT resource_public_id AS p FROM audit_events
     WHERE occurred_at >= ${since} AND occurred_at <= ${now} AND resource_public_id IS NOT NULL
       AND event_name IN (${list(DESTINATION_ACTIVATION_EVENTS)})
