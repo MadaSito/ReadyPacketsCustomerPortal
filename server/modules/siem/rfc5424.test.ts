@@ -2209,4 +2209,252 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     expect(decryptFailed.attributes).toEqual({ viewer_role: "customer" });
     expect(decryptFailed.dropped_attributes).toBe(1);
   });
+
+  it("maps every Increment 23 MFA self-choice event emitted by assurance and identity and strips codes, addresses and names", () => {
+    const inc23: [string, string, string, string][] = [
+      ["auth.mfa_method.choice_started", "security", "INFO", "user"],
+      ["auth.mfa_method.chosen", "security", "INFO", "user"],
+      ["auth.mfa_method.choice_denied", "security", "WARN", "user"],
+      ["auth.mfa_method.choice_reset", "security", "INFO", "user"],
+      ["admin.settings.mfa_customer_methods_changed", "admin", "INFO", "setting"],
+      ["admin.settings.mfa_self_change_changed", "admin", "INFO", "setting"],
+      ["auth.mfa_method.self_change_started", "security", "INFO", "user"],
+      ["auth.mfa_method.self_changed", "security", "INFO", "user"],
+      ["auth.mfa_method.self_change_denied", "security", "WARN", "user"],
+      ["auth.mfa_method.self_change_cancelled", "security", "INFO", "user"],
+    ];
+
+    // Scan emitter sources so any new or renamed MFA self-choice/self-change event fails here until catalogued.
+    const emitterPaths = [
+      "server/modules/assurance/factors.ts",
+      "server/modules/assurance/admin.ts",
+      "server/modules/identity/mfaMethod.ts",
+    ];
+    const emitted = new Set<string>();
+    for (const rel of emitterPaths) {
+      const src = readFileSync(join(process.cwd(), rel), "utf8");
+      for (const m of src.matchAll(/["'`](auth\.mfa_method\.[a-z_]+|admin\.settings\.mfa_[a-z_]+|admin\.user\.mfa_method_changed)["'`]/g)) {
+        emitted.add(m[1]!);
+      }
+      expect(src, rel).not.toMatch(/`(?:auth\.mfa_method\.|admin\.settings\.mfa_)\$\{/);
+    }
+    expect(emitted.size).toBeGreaterThanOrEqual(10);
+    for (const name of emitted) {
+      const entry = findSiemCatalogueEntry(name);
+      expect(entry?.eventName, name).toBe(name);
+      expect(entry!.forwardable, name).toBe(true);
+    }
+
+    for (const [name, category, defaultSeverity, resourceType] of inc23) {
+      const entry = findSiemCatalogueEntry(name);
+      expect(entry, name).not.toBeNull();
+      expect(entry!.eventName).toBe(name);
+      expect(entry!.category).toBe(category);
+      expect(entry!.defaultSeverity).toBe(defaultSeverity);
+      expect(entry!.resourceType).toBe(resourceType);
+      expect(entry!.forwardable).toBe(true);
+      expect(entry!.increment).toBe("23");
+    }
+
+    const syntheticCode = ["000", "777"].join("");
+    const chosen = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "auth.mfa_method.chosen",
+        action: "update",
+        outcome: "completed",
+        resource_type: "user",
+      }),
+      attributes: {
+        method: "authenticator",
+        source: "first_sign_in",
+        code: syntheticCode,
+        email_code: syntheticCode,
+        address_ref: "0123456789abcdef0123456789abcdef",
+        customer_name: "Zeus Greene",
+      },
+    });
+    expect(chosen.attributes).toEqual({ method: "authenticator", source: "first_sign_in" });
+    expect(chosen.dropped_attributes).toBe(4);
+
+    const denied = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        severity_text: "WARN",
+        event_name: "auth.mfa_method.choice_denied",
+        action: "update",
+        outcome: "denied",
+        reason_code: "MFA_METHOD_NOT_ALLOWED",
+        resource_type: "user",
+      }),
+      attributes: { code: syntheticCode, address_ref: "0123456789abcdef0123456789abcdef" },
+    });
+    expect(denied.reason_code).toBe("MFA_METHOD_NOT_ALLOWED");
+    expect(denied.attributes).toEqual({});
+    expect(denied.dropped_attributes).toBe(2);
+
+    const methodsChanged = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "admin.settings.mfa_customer_methods_changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "setting",
+      }),
+      attributes: {
+        setting_key: "identity.mfa.customer_methods",
+        from_methods: "authenticator,email",
+        to_methods: "authenticator,email,both",
+        actor_user_id: "42",
+      },
+    });
+    expect(methodsChanged.attributes).toEqual({
+      setting_key: "identity.mfa.customer_methods",
+      from_methods: "authenticator,email",
+      to_methods: "authenticator,email,both",
+    });
+    expect(methodsChanged.dropped_attributes).toBe(1);
+
+    const selfChange = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "admin.settings.mfa_self_change_changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "setting",
+      }),
+      attributes: {
+        setting_key: "identity.mfa.customer_self_change",
+        from_enabled: false,
+        to_enabled: true,
+        actor_user_id: "42",
+      },
+    });
+    expect(selfChange.attributes).toEqual({
+      setting_key: "identity.mfa.customer_self_change",
+      from_enabled: false,
+      to_enabled: true,
+    });
+    expect(selfChange.dropped_attributes).toBe(1);
+
+    // Existing admin.settings.mfa_default_changed now permits "choose" in from_method / to_method.
+    const defaultToChoose = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "admin.settings.mfa_default_changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "setting",
+      }),
+      attributes: {
+        setting_key: "identity.mfa.default_method.customer",
+        from_method: "authenticator",
+        to_method: "choose",
+      },
+    });
+    expect(defaultToChoose.attributes).toEqual({
+      setting_key: "identity.mfa.default_method.customer",
+      from_method: "authenticator",
+      to_method: "choose",
+    });
+
+    // Phase-2 self-change, admin source, and email_code purpose: "method_change".
+    const selfChanged = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "auth.mfa_method.self_changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "user",
+      }),
+      safe_counts: { revoked_count: 2 },
+      attributes: {
+        previous_method: "authenticator",
+        method: "email",
+        factors_removed: true,
+        source: "self_service",
+        code: syntheticCode,
+        address_ref: "0123456789abcdef0123456789abcdef",
+      },
+    });
+    expect(selfChanged.attributes).toEqual({
+      previous_method: "authenticator",
+      method: "email",
+      factors_removed: true,
+      source: "self_service",
+    });
+    expect(selfChanged.safe_counts).toEqual({ revoked_count: 2 });
+    expect(selfChanged.dropped_attributes).toBe(2);
+
+    const adminChanged = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "admin.user.mfa_method_changed",
+        action: "update",
+        outcome: "completed",
+        resource_type: "user",
+      }),
+      safe_counts: { revoked_count: 1 },
+      attributes: {
+        previous_method: "email",
+        method: "authenticator",
+        factors_removed: false,
+        source: "administrator",
+      },
+    });
+    expect(adminChanged.attributes).toEqual({
+      previous_method: "email",
+      method: "authenticator",
+      factors_removed: false,
+      source: "administrator",
+    });
+
+    const emailCodeMethodChange = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "auth.email_code.sent",
+        action: "create",
+        outcome: "completed",
+        resource_type: "user",
+      }),
+      attributes: {
+        purpose: "method_change",
+        factor: "email_code",
+        code: syntheticCode,
+      },
+    });
+    expect(emailCodeMethodChange.attributes).toEqual({
+      purpose: "method_change",
+      factor: "email_code",
+    });
+    expect(emailCodeMethodChange.dropped_attributes).toBe(1);
+
+    // OOV values for closed vocabularies are withheld.
+    const oov = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "security",
+        event_name: "auth.mfa_method.chosen",
+        action: "update",
+        outcome: "completed",
+        resource_type: "user",
+      }),
+      attributes: {
+        source: "freeform_source",
+        from_methods: "authenticator,sms",
+        to_methods: "zeus@example.test",
+      },
+    });
+    expect(oov.attributes).toEqual({});
+    expect(oov.dropped_attributes).toBe(3);
+
+    const wire = [
+      formatRfc5424Message(chosen).text,
+      formatJsonlRecord(methodsChanged).toString("utf8"),
+      formatCefSyslogFrame(selfChange).cefText,
+      formatOtlpLogsPayload([chosen, denied, methodsChanged, selfChange, defaultToChoose]).toString("utf8"),
+    ].join("\n");
+    expect(wire.includes(syntheticCode)).toBe(false);
+    expect(wire).not.toContain("0123456789abcdef0123456789abcdef");
+    expect(wire).not.toContain("Zeus Greene");
+  });
 });

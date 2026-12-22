@@ -80,6 +80,7 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "flag",
   "format",
   "from_method",
+  "from_methods",
   "from_priority",
   "from_role",
   "from_state",
@@ -140,6 +141,7 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "signature_match",
   "signature_mode",
   "slot",
+  "source",
   "stage_key",
   "status",
   "status_attention",
@@ -154,6 +156,7 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "template",
   "tls_mode",
   "to_method",
+  "to_methods",
   "to_priority",
   "to_role",
   "to_state",
@@ -323,6 +326,8 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "was_enabled",
   "existing_workflow",
   "stamp_accepted_copy",
+  "from_enabled",
+  "to_enabled",
 ]);
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
@@ -444,6 +449,9 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   completes_on: AUDIT_EXTERNAL_ENUM_VOCABULARIES.completes_on!,
   acceptance: AUDIT_EXTERNAL_ENUM_VOCABULARIES.acceptance!,
   viewer_role: AUDIT_EXTERNAL_ENUM_VOCABULARIES.viewer_role!,
+  source: AUDIT_EXTERNAL_ENUM_VOCABULARIES.source!,
+  from_methods: AUDIT_EXTERNAL_ENUM_VOCABULARIES.from_methods!,
+  to_methods: AUDIT_EXTERNAL_ENUM_VOCABULARIES.to_methods!,
   category: new Set([...VALID_CATEGORIES, "start", "working", "waiting", "done", "canceled"]),
   status_category: new Set(["start", "working", "waiting", "done", "canceled"]),
   status_tone: new Set(["neutral", "info", "success", "warning", "danger"]),
@@ -531,8 +539,8 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   auth_method: new Set(["password", "totp", "passkey", "webauthn", "recovery_code", "email_code", "session", "token", "oidc", "saml"]),
   mfa_method: new Set(["totp", "passkey", "webauthn", "recovery_code", "email_code", "authenticator", "email", "both", "entra_claim", "entra_managed"]),
   previous_method: new Set(["authenticator", "email", "both"]),
-  from_method: new Set(["authenticator", "email", "both"]),
-  to_method: new Set(["authenticator", "email", "both"]),
+  from_method: new Set(["authenticator", "email", "both", "choose"]),
+  to_method: new Set(["authenticator", "email", "both", "choose"]),
   factor: new Set(["totp", "passkey", "webauthn", "recovery_code", "email_code"]),
   decision: new Set(["allow", "deny", "challenge", "step_up", "quarantine"]),
 };
