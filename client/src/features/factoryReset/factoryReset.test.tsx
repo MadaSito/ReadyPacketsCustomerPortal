@@ -535,4 +535,43 @@ describe("Factory reset screens (Increment 25)", () => {
 
     await expectNoAxeViolations(container);
   });
+
+  it("shows preview.backupsNotice before confirm for both backups=false and backups=true (N-25t)", async () => {
+    const user = userEvent.setup();
+    const keptText =
+      "Backup archives on this server are kept and still contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back: into a scratch database for a drill, into the live database for a real restore. Off-server backup copies are never touched by a reset; deal with them separately.";
+    const deletedText =
+      "Backup archives on this server are deleted. Off-server backup copies are never touched by a reset and may still contain the erased customers and orders; deal with them separately.";
+
+    const { container, unmount } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => ({
+        ...previewFixture,
+        options: { ...previewFixture.options, backups: false },
+        backupsNotice: keptText,
+      }),
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+    expect(await screen.findByText(keptText)).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+    unmount();
+
+    const deletedRun = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => ({
+        ...previewFixture,
+        options: { ...previewFixture.options, backups: true },
+        backupsNotice: deletedText,
+      }),
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+    expect(await screen.findByText(deletedText)).toBeInTheDocument();
+    await expectNoAxeViolations(deletedRun.container);
+  });
 });

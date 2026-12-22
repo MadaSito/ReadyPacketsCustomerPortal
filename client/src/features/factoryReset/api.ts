@@ -183,6 +183,7 @@ export type PreviewView = {
   };
   lastVerifiedBackupAt: string | null;
   backupRecommendation: string;
+  backupsNotice?: string;
   requiredAcknowledgements: RequiredAcknowledgement[];
   mailSettingsReset?: boolean;
   mailSettingsResetNotice?: string | null;
