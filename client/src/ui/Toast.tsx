@@ -3,7 +3,7 @@
  * Non-modal, never steal focus; dismissible; auto-dismiss pauses on hover/focus.
  */
 import { X } from "lucide-react";
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "./cn";
 
 export type ToastTone = "info" | "success" | "warning" | "danger";
@@ -56,9 +56,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const schedule = useCallback(
     (id: number, duration: number) => {
+      clearTimeout(timers.current.get(id));
+      timers.current.delete(id);
       if (duration > 0) timers.current.set(id, setTimeout(() => dismiss(id), duration));
     },
     [dismiss],
+  );
+
+  useEffect(
+    () => () => {
+      for (const timer of timers.current.values()) clearTimeout(timer);
+      timers.current.clear();
+      holds.current.clear();
+    },
+    [],
   );
 
   const show = useCallback(
