@@ -37,7 +37,7 @@
     "lucide-react": "^1.76.0",
     "mammoth": "^1.13.0",
     "mmdb-lib": "^3.0.5",
-    "mysql2": "^3.24.6",
+    "mysql2": "3.25.0",
     "nodemailer": "^10.6.0",
     "otpauth": "^9.6.0",
     "pdfjs-dist": "^6.5.438",
