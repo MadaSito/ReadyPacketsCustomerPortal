@@ -201,7 +201,7 @@ export function createHardenedNodemailerOptions(options: SmtpTransportConnection
 const defaultTransportFactory: SmtpTransportFactory = (options) =>
   nodemailer.createTransport(createHardenedNodemailerOptions(options));
 
-function isCompleteSmtpEndpoint(cfg: SmtpConfigSetting, hasPassword: boolean): boolean {
+export function isCompleteSmtpEndpoint(cfg: SmtpConfigSetting, hasPassword: boolean): boolean {
   return (
     cfg.host.trim().length > 0 &&
     cfg.port >= 1 &&
@@ -222,7 +222,7 @@ function isValidSenderIdentity(sender: SmtpSenderIdentity | null | undefined): s
   return true;
 }
 
-function legacySenderFromCfg(cfg: SmtpConfigSetting): SmtpSenderIdentity | null {
+export function legacySenderFromCfg(cfg: SmtpConfigSetting): SmtpSenderIdentity | null {
   if (!safeEmailAddressSchema.safeParse(cfg.fromAddress).success) return null;
   if (cfg.fromName !== "" && !hasNoHeaderInjection(cfg.fromName)) return null;
   const reply = cfg.replyToAddress.trim();

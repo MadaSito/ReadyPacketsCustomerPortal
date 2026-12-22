@@ -9,7 +9,8 @@ import { SETTING_GROUPS, assertGenericWriteAllowed, getSettingDefinition, listSe
 import type { Capability } from "../../../shared/capabilities.js";
 import type { ActorGuard } from "./actorGuard.js";
 import type { SessionPrincipal } from "../../core/types.js";
-import { MAX_CONFIG_DOCUMENT_BYTES } from "./configTransfer.js";
+import { MAX_ACCESS_CRITICAL_CONFIRMATIONS, MAX_CONFIG_DOCUMENT_BYTES } from "./configTransfer.js";
+import { CONFIG_CATEGORIES } from "./configTransferPolicy.js";
 import { adminProcedure, protectedProcedure, publicProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { recordInputSchema, searchInputSchema } from "./consent.js";
 import type { PlatformModuleImpl } from "./module.js";
@@ -17,7 +18,9 @@ import type { Services } from "../../container.js";
 
 const settingKey = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/).max(96);
 const version = z.number().int().min(0).max(2_147_483_647);
-const passphrase = z.string().min(1).max(1024).optional();
+/** Length rule (NFC, then 16..512 UTF-16 units) is enforced by the service; this is only a transport bound. */
+const passphrase = z.string().min(1).max(1024);
+const configCategories = z.array(z.enum(CONFIG_CATEGORIES)).min(1).max(CONFIG_CATEGORIES.length);
 const documentText = z.string().min(2).max(MAX_CONFIG_DOCUMENT_BYTES);
 
 function impl(services: Services): PlatformModuleImpl {
@@ -128,8 +131,12 @@ export const platformRouter = router({
         }),
     }),
     config: router({
+      /** Increment 24 (C1, C9): categories with transferable settings, secrets to re-enter, what is not carried. */
+      categories: adminProcedure
+        .meta({ rateLimit: "api" })
+        .query(({ ctx }) => impl(ctx.services).configTransfer().categories()),
       export: manage
-        .input(z.strictObject({ includeSecrets: z.boolean(), passphrase }))
+        .input(z.strictObject({ categories: configCategories, passphrase }))
         .meta({ rateLimit: "expensive" })
         .mutation(({ ctx, input }) => {
           const platform = impl(ctx.services);
@@ -138,13 +145,24 @@ export const platformRouter = router({
       importPreview: manage
         .input(z.strictObject({ document: documentText, passphrase }))
         .meta({ rateLimit: "expensive" })
-        .mutation(({ ctx, input }) => impl(ctx.services).configTransfer().preview(input.document, input.passphrase)),
+        .mutation(({ ctx, input }) => impl(ctx.services).configTransfer().preview(input.document, input.passphrase, ctx.session)),
       importApply: manage
-        .input(z.strictObject({ document: documentText, passphrase, expectedPreviewDigest: z.string().regex(/^[0-9a-f]{64}$/) }))
+        .input(z.strictObject({
+          document: documentText,
+          passphrase,
+          expectedPreviewDigest: z.string().regex(/^[0-9a-f]{64}$/),
+          categories: configCategories,
+          confirmAccessCritical: z.array(settingKey).max(MAX_ACCESS_CRITICAL_CONFIRMATIONS),
+        }))
         .meta({ rateLimit: "expensive" })
         .mutation(({ ctx, input }) => {
           const platform = impl(ctx.services);
-          return platform.configTransfer().apply(input.document, input.expectedPreviewDigest, settingWriteGuard(platform, ctx.session, "all"), input.passphrase);
+          return platform.configTransfer().apply(
+            input.document,
+            { passphrase: input.passphrase, expectedDigest: input.expectedPreviewDigest, categories: input.categories, confirmAccessCritical: input.confirmAccessCritical },
+            ctx.session,
+            (keys) => settingWriteGuard(platform, ctx.session, keys),
+          );
         }),
     }),
   }),

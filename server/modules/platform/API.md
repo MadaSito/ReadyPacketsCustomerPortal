@@ -176,9 +176,10 @@ extra **[impl]** `keyIdOf(envelope)`, `needsReencryption(envelope)`, `reencrypt(
 | `admin.setupChecklist` (query) | admin | |
 | `admin.presentation.get` (query) | admin | `{ settings: SettingView[] (presentation group), images: PresentationImageSummary[] }`; edit values via `admin.settings.update` |
 | `admin.presentation.deleteImage` (mutation) | admin + step-up | `{ id }`; `IMAGE_IN_USE` if referenced by slides |
-| `admin.config.export` (mutation) | admin + `platform.settings.manage` (step-up) | `{ includeSecrets, passphrase? }` |
-| `admin.config.importPreview` (mutation) | admin + step-up | dry-run diff, no writes |
-| `admin.config.importApply` (mutation) | admin + step-up | `{ document, passphrase?, expectedPreviewDigest }` |
+| `admin.config.categories` (query) | admin | the configuration categories and their labels (increment 24) |
+| `admin.config.export` (mutation) | admin + `platform.settings.manage` (step-up) | `{ categories, passphrase }` (strict; passphrase required) |
+| `admin.config.importPreview` (mutation) | admin + step-up | `{ document, passphrase }`; dry-run diff, no writes |
+| `admin.config.importApply` (mutation) | admin + step-up | `{ document, passphrase, categories, expectedPreviewDigest, confirmAccessCritical }` |
 
 ### Preview profile
 
@@ -319,3 +320,34 @@ time. No user agent and no IP in clear.
 - Defect fixed: before this change, an administrator with step-up could write those keys through the generic path
   by a direct API call and skip the owner's checks (see `docs/engineering/INCREMENT_24_CONTRACT.md` C10.4).
 - Test: `settingsOwnerBoundary.test.ts` walks the whole registry.
+
+### Configuration transfer v2 (increment 24, part C)
+
+- Format v2 is always encrypted (passphrase required, AES-256-GCM; the header, including the cipher, is in the AAD).
+  The plaintext is only `{ source: { releaseRef }, settings }`: no secrets, no installation id, no environment-bound
+  values and no local bookkeeping fields (`*Last4`, `credentialVersion`, `lastPolicyUnmetSignaled`). A wrong
+  passphrase or a changed byte is `INTEGRITY_MISMATCH`. v1 files are still read when their HMAC checks; v1
+  checksum-only files and v1 files with secrets are refused.
+- Settings are exported and imported by category (`CONFIG_CATEGORIES`). Settings marked `transfer: "environment"`
+  never travel; settings marked `transfer: "connection"` travel only in the connections category, and the
+  destination must re-enter every secret (`counts.reenter`).
+- Access-critical keys (session idle/absolute limits, SMTP/Graph flags and configs) are applied only when listed in
+  `confirmAccessCritical`; the preview states the consequence for the current session and for email-code accounts.
+- `ownerHook` keys are applied only through the owner's import hook, inside the import transaction, with the owner's
+  capability, step-up and audit event. Hooks: `smtp`, `graph`, `stripe` (integrations), `backup_offsite` (backup),
+  `files_rules` (files) and `ops_alerts_attention` (opsAlerts). Connection flags are re-derived by the hook: an SMTP
+  endpoint change clears the password and verification and leaves mail off; Stripe always imports off.
+- `SettingsStore.lockVersionsInTx(keys, tx)` locks the rows in key order so a stale preview fails with
+  `VERSION_MISMATCH` and the whole import rolls back, audit row included.
+
+Differences from `docs/engineering/INCREMENT_24_CONTRACT.md`:
+
+1. Connection flags and connection secrets are in the connections category, not in their feature's category.
+2. The opsAlerts hook requires both `platform.settings.manage` (step-up) and `ops.alerts.manage`; the owner page
+   requires only the first.
+3. Local bookkeeping also covers `credentialVersion` (Graph) and `lastPolicyUnmetSignaled` (backup), which keep their
+   local values.
+4. Hooks live in a process-wide registry filled when each module is created; `configImportHooks.registry.test.ts`
+   checks that every `ownerHook` key has exactly one hook.
+5. The pre-existing generic flag `feature.backup.offhost.enabled` is still generically writable; the backup hook
+   recomputes it from the backups storage assignment on import.

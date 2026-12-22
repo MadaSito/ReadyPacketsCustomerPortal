@@ -305,6 +305,7 @@ const MAIL_MANAGED_BY = { href: "/admin/email-delivery", label: "E-mail delivery
 
 export const INTEGRATIONS_SMTP_FLAG = defineFeatureFlag({
   flag: "integrations.smtp",
+  transfer: "connection",
   owner: "integrations",
   group: "mail",
   label: "Outbound SMTP mail",
@@ -333,6 +334,7 @@ const PAYMENTS_SETUP_MANAGED_BY = { label: "Payment setup", href: "/admin/paymen
 
 export const INTEGRATIONS_STRIPE_FLAG = defineFeatureFlag({
   flag: "integrations.stripe",
+  transfer: "connection",
   owner: "integrations",
   group: "integrations",
   label: "Inert Stripe webhook diagnostic receiver",
@@ -344,6 +346,7 @@ export const INTEGRATIONS_STRIPE_FLAG = defineFeatureFlag({
 
 export const INTEGRATIONS_SMTP_CONFIG = defineSetting({
   key: "integrations.smtp.config",
+  transfer: "connection",
   owner: "integrations",
   group: "mail",
   label: "SMTP transport configuration",
@@ -357,6 +360,7 @@ export const INTEGRATIONS_SMTP_CONFIG = defineSetting({
 
 export const INTEGRATIONS_SMTP_PASSWORD = defineSecret({
   key: "integrations.smtp.password",
+  transfer: "connection",
   owner: "integrations",
   group: "mail",
   label: "SMTP password",
@@ -368,6 +372,7 @@ export const INTEGRATIONS_SMTP_PASSWORD = defineSecret({
 
 export const INTEGRATIONS_GRAPH_FLAG = defineFeatureFlag({
   flag: "integrations.graph",
+  transfer: "connection",
   owner: "integrations",
   group: "mail",
   label: "Microsoft Graph mail & cloud integration",
@@ -378,6 +383,7 @@ export const INTEGRATIONS_GRAPH_FLAG = defineFeatureFlag({
 
 export const INTEGRATIONS_GRAPH_CONFIG = defineSetting({
   key: "integrations.graph.config",
+  transfer: "connection",
   owner: "integrations",
   group: "mail",
   label: "Microsoft Graph configuration",
@@ -391,6 +397,7 @@ export const INTEGRATIONS_GRAPH_CONFIG = defineSetting({
 
 export const INTEGRATIONS_GRAPH_CLIENT_SECRET = defineSecret({
   key: "integrations.graph.client_secret",
+  transfer: "connection",
   owner: "integrations",
   group: "mail",
   label: "Microsoft Graph client secret",
@@ -445,6 +452,7 @@ export const INTEGRATIONS_POSTHOG_HOST = defineSetting({
 
 export const INTEGRATIONS_POSTHOG_ALLOWED_ORIGINS = defineSetting({
   key: "integrations.analytics.posthog_allowed_origins",
+  transfer: "environment",
   owner: "integrations",
   group: "analytics",
   label: "Allowlisted self-hosted PostHog origins",
@@ -456,6 +464,7 @@ export const INTEGRATIONS_POSTHOG_ALLOWED_ORIGINS = defineSetting({
 
 export const INTEGRATIONS_STRIPE_CONFIG = defineSetting({
   key: "integrations.stripe.config",
+  transfer: "connection",
   owner: "integrations",
   group: "integrations",
   label: "Inert Stripe webhook diagnostic settings",
@@ -470,6 +479,7 @@ export const INTEGRATIONS_STRIPE_CONFIG = defineSetting({
 
 export const INTEGRATIONS_STRIPE_SECRET_KEY = defineSecret({
   key: "integrations.stripe.secret_key",
+  transfer: "connection",
   owner: "integrations",
   group: "integrations",
   label: "Inert Stripe diagnostic key",
@@ -486,6 +496,7 @@ export const INTEGRATIONS_STRIPE_SECRET_KEY = defineSecret({
 
 export const INTEGRATIONS_STRIPE_WEBHOOK_SECRET = defineSecret({
   key: "integrations.stripe.webhook_secret",
+  transfer: "connection",
   owner: "integrations",
   group: "integrations",
   label: "Inert Stripe diagnostic webhook secret",

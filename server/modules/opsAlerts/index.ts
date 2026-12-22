@@ -10,6 +10,7 @@ import { currentCorrelation, keyHash } from "../jobs/queue.js";
 import { orders } from "../orders/schema.js";
 import { liveOrderPredicate } from "../orders/trashGate.js";
 import { createActorGuard } from "../platform/actorGuard.js";
+import { registerConfigImportHook } from "../platform/configImportHooks.js";
 import { readSetting, writeSetting } from "../platform/index.js";
 import { ATTENTION_ALERT_HOURS, ATTENTION_ALERTS_ENABLED, registerAttentionReminder } from "./attention.js";
 import { OPS_ALERT_SEVERITIES, OPS_ALERT_SOURCES, OPS_ALERT_STATES, operationalAlerts } from "./schema.js";
@@ -171,6 +172,41 @@ export function createOpsAlertsModule(deps: ModuleDeps) {
       });
     },
   };
+  // Increment 24 (C10.2, M4): configuration import writes the attention-reminder settings only through this hook.
+  // Same checks as `updateReminderConfig` (admin, platform.settings.manage with fresh step-up, live in the
+  // transaction) plus `ops.alerts.manage`, the owner capability named by the contract.
+  registerConfigImportHook({
+    id: "ops_alerts_attention",
+    keys: [ATTENTION_ALERT_HOURS.key, ATTENTION_ALERTS_ENABLED.key],
+    watch: [ATTENTION_ALERT_HOURS.key, ATTENTION_ALERTS_ENABLED.key],
+    capability: "ops.alerts.manage",
+    hasCapability: (role) => role === "admin" && roleHasCapability(role, "ops.alerts.manage") && roleHasCapability(role, "platform.settings.manage"),
+    async preview(_tx, _actor, incoming) {
+      const hours = incoming.get(ATTENTION_ALERT_HOURS.key);
+      const enabled = incoming.get(ATTENTION_ALERTS_ENABLED.key);
+      const rejected: { key: string; reason: "INVALID_VALUE" }[] = [];
+      if (hours !== undefined && !ATTENTION_ALERT_HOURS.schema.safeParse(hours).success) rejected.push({ key: ATTENTION_ALERT_HOURS.key, reason: "INVALID_VALUE" });
+      if (enabled !== undefined && typeof enabled !== "boolean") rejected.push({ key: ATTENTION_ALERTS_ENABLED.key, reason: "INVALID_VALUE" });
+      return { rejected, consequences: {}, reenter: [] };
+    },
+    async apply(tx, principal, incoming) {
+      await createActorGuard(deps.services, clock, principal)(tx);
+      await createActorGuard(deps.services, clock, principal, "ops.alerts.manage")(tx);
+      const enabled = incoming.has(ATTENTION_ALERTS_ENABLED.key)
+        ? ATTENTION_ALERTS_ENABLED.schema.parse(incoming.get(ATTENTION_ALERTS_ENABLED.key))
+        : await readSetting(deps.settings, ATTENTION_ALERTS_ENABLED, tx);
+      const hours = incoming.has(ATTENTION_ALERT_HOURS.key)
+        ? ATTENTION_ALERT_HOURS.schema.parse(incoming.get(ATTENTION_ALERT_HOURS.key))
+        : await readSetting(deps.settings, ATTENTION_ALERT_HOURS, tx);
+      await writeSetting(deps.settings, ATTENTION_ALERTS_ENABLED, enabled, tx);
+      await writeSetting(deps.settings, ATTENTION_ALERT_HOURS, hours, tx);
+      await audit.record({
+        category: "admin", eventName: "ops.alert.attention_configured", action: "update", outcome: "completed",
+        actor: { userId: principal.userId, role: "admin" }, resource: { type: "operational_alert_config" },
+        attributes: { enabled }, safeCounts: { threshold_hours: hours },
+      }, tx);
+    },
+  });
   return { ...service, init: () => registerAttentionReminder(deps, service) };
 }
 

@@ -80,7 +80,8 @@ describe("platform router authorization", () => {
     const remediation = fakePrincipal({ role: "admin", state: "remediation", pendingSteps: ["mfa_enrollment"] as never });
     await expect(caller(remediation).admin.settings.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(caller(fakePrincipal({ role: "customer" })).admin.health()).rejects.toMatchObject({ code: "FORBIDDEN" });
-    await expect(caller(fakePrincipal({ role: "customer" })).admin.config.export({ includeSecrets: false })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller(fakePrincipal({ role: "customer" })).admin.config.export({ categories: ["general"], passphrase: "a synthetic passphrase" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller(fakePrincipal({ role: "staff" })).admin.config.categories()).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(h.audit.named("platform.setting.changed")).toHaveLength(0);
   });
 
@@ -100,13 +101,22 @@ describe("platform router authorization", () => {
     await expect(caller(stale).admin.features.set({ key: "feature.x", enabled: true, expectedVersion: 0 })).rejects.toMatchObject({
       cause: expect.objectContaining({ code: "STEP_UP_REQUIRED" }),
     });
-    await expect(caller(stale).admin.config.export({ includeSecrets: false })).rejects.toMatchObject({ cause: expect.objectContaining({ code: "STEP_UP_REQUIRED" }) });
+    await expect(caller(stale).admin.config.export({ categories: ["general"], passphrase: "a synthetic passphrase" })).rejects.toMatchObject({ cause: expect.objectContaining({ code: "STEP_UP_REQUIRED" }) });
     await expect(caller(stale).admin.presentation.deleteImage({ id: "01ARZ3NDEKTSV4RRFFQ69G5FAV" })).rejects.toMatchObject({
       cause: expect.objectContaining({ code: "STEP_UP_REQUIRED" }),
     });
   });
 
   it("validates inputs strictly", async () => {
+    // Increment 24 (config v2): the passphrase is required, categories are a closed set, `includeSecrets` is gone.
+    await expect(caller(admin()).admin.config.export({ categories: ["general"] } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller(admin()).admin.config.export({ categories: [], passphrase: "a synthetic passphrase" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller(admin()).admin.config.export({ categories: ["nope"] as never, passphrase: "a synthetic passphrase" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller(admin()).admin.config.export({ categories: ["general"], passphrase: "a synthetic passphrase", includeSecrets: true } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller(admin()).admin.config.importApply({
+      document: "{}", passphrase: "a synthetic passphrase", expectedPreviewDigest: "0".repeat(64), categories: ["general"],
+      confirmAccessCritical: Array.from({ length: 21 }, (_, i) => `general.k${String(i)}`),
+    })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(caller(admin()).admin.settings.update({ ...update, extra: 1 } as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(caller(admin()).admin.settings.update({ ...update, key: "../etc" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(caller(admin()).admin.settings.update({ ...update, value: "<script>" })).rejects.toMatchObject({ code: "BAD_REQUEST" });

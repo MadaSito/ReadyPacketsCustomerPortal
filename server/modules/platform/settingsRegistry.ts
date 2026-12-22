@@ -39,12 +39,21 @@ export const SETTING_KEY_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
 export const MAX_SETTING_KEY_LENGTH = 96;
 const FLAG_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 
+/**
+ * Increment 24 (C1, C2): how a setting takes part in a configuration transfer, beyond `exportable`.
+ *  - `connection`: server-specific connection settings (and their secrets and flags). They travel only in the
+ *    configuration category `connections`, which is unticked by default, and are imported through the owner hook.
+ *  - `environment`: holds this server's origin, a host path or an installation id. Never exported or imported.
+ */
+export type SettingTransfer = "connection" | "environment";
+
 interface CommonDefinition {
   key: string;
   owner: string;
   group: SettingGroup;
   label: string;
   description: string;
+  transfer?: SettingTransfer;
 }
 
 export interface ValueSettingDefinition<T> extends CommonDefinition {
@@ -155,7 +164,8 @@ export type AnySettingDefinition = ValueSettingDefinition<any> | SecretSettingDe
 
 const registry = new Map<string, AnySettingDefinition>();
 
-function assertCommon(def: { key: string; owner: string; label: string; description: string }): void {
+function assertCommon(def: { key: string; owner: string; label: string; description: string; transfer?: string }): void {
+  if (def.transfer !== undefined && def.transfer !== "connection" && def.transfer !== "environment") throw new Error(`invalid transfer for ${def.key}`);
   if (!SETTING_KEY_PATTERN.test(def.key) || def.key.length > MAX_SETTING_KEY_LENGTH) {
     throw new Error(`invalid setting key ${def.key}`);
   }
@@ -186,6 +196,7 @@ export function defineSetting<T>(input: {
   managedBy?: SettingManagedBy;
   ownerWriteOnly?: true;
   ownerHook?: true;
+  transfer?: SettingTransfer;
 }): ValueSettingDefinition<T> {
   assertCommon(input);
   assertExtras(input.key, input);
@@ -208,6 +219,7 @@ export function defineSetting<T>(input: {
     ...(input.managedBy ? { managedBy: Object.freeze({ ...input.managedBy }) } : {}),
     ...(input.ownerWriteOnly ? { ownerWriteOnly: true as const } : {}),
     ...(input.ownerHook ? { ownerHook: true as const } : {}),
+    ...(input.transfer ? { transfer: input.transfer } : {}),
   });
 }
 
@@ -225,6 +237,7 @@ export function defineSecret(input: {
   managedBy?: SettingManagedBy;
   ownerWriteOnly?: true;
   ownerHook?: true;
+  transfer?: SettingTransfer;
 }): SecretSettingDefinition {
   assertCommon(input);
   assertExtras(input.key, input);
@@ -245,6 +258,7 @@ export function defineSecret(input: {
     ...(input.managedBy ? { managedBy: Object.freeze({ ...input.managedBy }) } : {}),
     ...(input.ownerWriteOnly ? { ownerWriteOnly: true as const } : {}),
     ...(input.ownerHook ? { ownerHook: true as const } : {}),
+    ...(input.transfer ? { transfer: input.transfer } : {}),
   });
 }
 
@@ -259,6 +273,7 @@ export function defineFeatureFlag(input: {
   clientVisible?: boolean;
   managedBy?: SettingManagedBy;
   ownerHook?: true;
+  transfer?: "connection";
 }): FeatureFlagDefinition {
   if (!FLAG_PATTERN.test(input.flag)) throw new Error(`invalid feature flag ${input.flag}`);
   const key = `feature.${input.flag}`;
@@ -280,6 +295,7 @@ export function defineFeatureFlag(input: {
     clientVisible: input.clientVisible ?? false,
     ...(input.managedBy ? { managedBy: Object.freeze({ ...input.managedBy }) } : {}),
     ...(input.ownerHook ? { ownerHook: true as const } : {}),
+    ...(input.transfer ? { transfer: input.transfer } : {}),
   });
 }
 

@@ -8,7 +8,7 @@
  *  - Every change is durably audited inside the same transaction (audit failure ⇒ no write).
  *  - Short process-local cache (TTL 5 s) of rows, invalidated on local writes; other processes converge within TTL.
  */
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { CryptoError, DomainError, conflict, validation } from "../../core/errors.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import type { AuditEmitter, AuditEventInput, Clock, Db, FieldCrypto, Logger, SafeAttributeValue, SettingsStore, Tx } from "../../core/types.js";
@@ -77,6 +77,11 @@ export interface PlatformSettingsStore extends SettingsStore {
   setFeature(flag: string, enabled: boolean, options?: WriteOptions): Promise<number>;
   /** Raw stored JSON for a declared value/flag key (export); undefined when unset or invalid. */
   storedValue(key: string): Promise<unknown>;
+  /**
+   * Increment 24 (configuration import): locks the rows of `keys` FOR UPDATE inside `tx` and returns each version
+   * (0 for a key without a row). Call after the actor guard (lock order users → sessions → platform_settings).
+   */
+  lockVersionsInTx(keys: readonly string[], tx: Tx): Promise<Record<string, number>>;
   invalidate(key?: string): void;
 }
 
@@ -322,6 +327,16 @@ export function createSettingsStore(deps: SettingsStoreDeps): PlatformSettingsSt
         }),
         options,
       );
+    },
+
+    async lockVersionsInTx(keys, tx) {
+      const sorted = [...new Set(keys)].sort();
+      const out: Record<string, number> = Object.fromEntries(sorted.map((key) => [key, 0]));
+      if (sorted.length === 0) return out;
+      const rows = await tx.select({ key: platformSettings.settingKey, version: platformSettings.version }).from(platformSettings)
+        .where(inArray(platformSettings.settingKey, sorted)).orderBy(platformSettings.settingKey).for("update");
+      for (const row of rows) out[row.key] = row.version;
+      return out;
     },
 
     async setFeature(flag, enabled, options = {}) {

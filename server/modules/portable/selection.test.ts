@@ -209,8 +209,8 @@ describe("export scope (least privilege, N10)", () => {
         expect(h.audit.named("portable.export.requested")).toEqual([]);
       }
     }
-    const [{ n }] = await t.db.select({ n: sql<number>`count(*)` }).from(portableSchema.portableExports);
-    expect(Number(n)).toBe(0);
+    const [row] = await t.db.select({ n: sql<number>`count(*)` }).from(portableSchema.portableExports);
+    expect(Number(row?.n)).toBe(0);
   });
 });
 

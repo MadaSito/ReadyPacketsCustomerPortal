@@ -2,6 +2,8 @@
  * Integrations module — public service surface and factory. Owner: integrations module engineer.
  * Other modules import TYPES from here and reach the instance through `deps.services.integrations` at call time.
  */
+import { registerConfigImportHook } from "../platform/configImportHooks.js";
+import { createIntegrationConfigImportHooks } from "./configImportHooks.js";
 import type { ModuleDeps } from "../../container.js";
 import type { HealthState, ModuleHealth, ModuleLifecycle } from "../../core/types.js";
 import type { SsoStatusSummary } from "../identity/sso/service.js";
@@ -768,6 +770,8 @@ export function createIntegrationsModule(
   const production = createProductionWebhookService(deps, egress, checks);
   const webhooks = createWebhooksService(deps, egress);
   const workflowWebhooks = createWorkflowWebhooksService(deps, { production, webhooks });
+  // Increment 24 (C10.2): configuration import writes the SMTP, Graph and Stripe keys only through these hooks.
+  for (const hook of createIntegrationConfigImportHooks({ deps, checks, egress, graphTokenCache })) registerConfigImportHook(hook);
 
   async function buildAllStatuses(): Promise<ProviderStatus[]> {
     const now = deps.clock.now();

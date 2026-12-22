@@ -16,7 +16,7 @@ import { createAuthService, PASSWORD_RESET_JOB, type PasswordResetJob, type Auth
 import { createCredentialService } from "./credentials.js";
 import { IDENTITY_MAIL_TEMPLATES } from "./mail.js";
 import { argon2ParamsFor, createPasswordHasher } from "./password/hasher.js";
-import type { UserStatus } from "./schema.js";
+import { users, type UserStatus } from "./schema.js";
 import { createGates } from "./gates.js";
 import { createSessionCentre, type SessionCentre } from "./sessionCentre.js";
 import { createSessionPolicy, createSignInLog } from "./sessionPolicy.js";
@@ -28,7 +28,8 @@ import { createOrderRefService, type OrderOwnerRef } from "./orderRef.js";
 import { createMfaMethodService, type MeMfa, type MfaMethodState, type MfaSettingsInput, type MfaSettingsView } from "./mfaMethod.js";
 import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
-import { isTrashedUserInTx, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
+import { isTrashedUserInTx, liveUserPredicate, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { createIdentityTrash, type IdentityTrash } from "./trash.js";
 import type { TrashParticipant } from "../trash/ports.js";
 
@@ -235,6 +236,11 @@ export interface IdentityModule extends ModuleLifecycle {
     isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number; purpose?: string }): Promise<boolean>;
     /** Increment 17 port (assurance, review L1): true when the account has a VERIFIED Entra link. Read in the caller's tx. */
     hasVerifiedEntraLinkInTx(tx: DbOrTx, userId: number): Promise<boolean>;
+    /**
+     * Increment 24 port (platform configuration import, C7/M3): how many live, active accounts sign in with an
+     * e-mail code only (effective method `email`: local, non-admin). Plain read in the caller's snapshot; no lock.
+     */
+    countEmailCodeAccountsInTx(tx: DbOrTx): Promise<number>;
   };
   searchCustomers(
     principal: SessionPrincipal,
@@ -376,6 +382,12 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       stampChangeCoolingInTx: mfa.stampChangeCoolingInTx,
       isEmailCodeSessionLive: sessions.isEmailCodeSessionLive,
       hasVerifiedEntraLinkInTx: (tx, userId) => mfa.hasVerifiedEntraLinkInTx(tx, userId),
+      async countEmailCodeAccountsInTx(tx) {
+        const [row] = await tx.select({ n: sql<number>`count(*)` }).from(users).where(and(
+          eq(users.status, "active"), ne(users.role, "admin"), eq(users.authSource, "local"), eq(users.mfaMethod, "email"), liveUserPredicate(),
+        ));
+        return Number(row?.n ?? 0);
+      },
     },
     portableCustomerRefInTx: admin.portableCustomerRefInTx,
     trash,

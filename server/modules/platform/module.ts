@@ -7,7 +7,7 @@ import type { Capability } from "../../../shared/capabilities.js";
 import { sql } from "drizzle-orm";
 import { DomainError, validation } from "../../core/errors.js";
 import { HEALTH_STATES, type HealthState, type ModuleHealth, type ModuleLifecycle, type SessionPrincipal, type Tx } from "../../core/types.js";
-import type { ModuleDeps } from "../../container.js";
+import type { ModuleDeps, Services } from "../../container.js";
 import type { PlatformFieldCrypto } from "../../security/fieldCrypto.js";
 import { createConfigTransfer, type ConfigTransfer } from "./configTransfer.js";
 import type { HealthReport, PlatformModule, SchemaStatus, SetupChecklistItem } from "./index.js";
@@ -420,9 +420,13 @@ export function createPlatformModule(deps: ModuleDeps): PlatformModuleImpl {
         clock,
         audit,
         settings: settingsAdmin(),
-        installationId: config.installationId,
         releaseRef: config.releaseRef,
         afterLock: slidesAfterLock,
+        // C7 / M3: informative only, never in the digest (N8). 0 only in runtimes without identity (unit harnesses).
+        emailCodeAccounts: async (tx) => {
+          const users = (deps.services.identity as Partial<Services["identity"]> | undefined)?.users;
+          return users && typeof users.countEmailCodeAccountsInTx === "function" ? users.countEmailCodeAccountsInTx(tx) : 0;
+        },
       }),
   };
   return self;

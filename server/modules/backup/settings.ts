@@ -31,6 +31,7 @@ export const BACKUP_RETENTION_MAX_AGE_DAYS = defineSetting({
 
 export const BACKUP_RECOVERY_SANDBOX_ROOT = defineSetting({
   key: "backup.recovery.sandbox_root",
+  transfer: "environment",
   owner: "backup",
   group: "backup",
   label: "Isolated restore sandbox directory",
@@ -95,6 +96,7 @@ export type StoredBackupOffsitePolicy = z.infer<typeof BackupOffsitePolicySchema
 
 export const BACKUP_OFFSITE_POLICY = defineSetting({
   key: "backup.offsite.policy",
+  transfer: "connection",
   owner: "backup",
   group: "backup",
   label: "Off-site backup replication and 3-2-1 evaluation policy",
