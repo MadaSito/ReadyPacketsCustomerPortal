@@ -111,3 +111,5 @@ e8805076af2deddd5b99266415573fae001bedc6:server/modules/integrations/production/
 e8805076af2deddd5b99266415573fae001bedc6:server/modules/integrations/production/production.test.ts:generic-api-key:4000
 e8805076af2deddd5b99266415573fae001bedc6:server/modules/integrations/production/production.test.ts:generic-api-key:4027
 ef2f85e3441183a14d9bc55b19bc05a2eb740348:server/modules/trash/trash.test.ts:generic-api-key:2524
+# 2026-12-22, increment 24: synthetic value in a configuration-transfer test; reviewed by the lead; not a credential
+8f215edb4dd20075933f984cd40a489d626b82eb:server/modules/platform/configTransfer.example.test.ts:generic-api-key:68

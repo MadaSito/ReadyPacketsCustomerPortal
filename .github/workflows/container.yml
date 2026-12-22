@@ -27,12 +27,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Shell scripts (ShellCheck)
-        run: shellcheck -x deploy/docker/*.sh scripts/ci/container-smoke.sh scripts/ci/assert-release-migrations.sh scripts/ci/assert-workflow-import-edge.sh
+        run: shellcheck -x deploy/docker/*.sh scripts/ci/container-smoke.sh scripts/ci/runner-port-check.sh scripts/ci/assert-release-migrations.sh scripts/ci/assert-workflow-import-edge.sh
       - name: Compose file is valid
         env:
           RP_DOMAIN: localhost
           RP_INSTALLATION_ID: rp-000000000000000000000000
         run: docker compose --file deploy/docker/compose.yaml config --quiet
+      # Some hosted runners have their own outbound-proxy on 127.0.0.2:443; that is reported as exit 75
+      # ("runner not usable … re-run this job") instead of install-vps.sh's generic refusal. Nothing is freed.
+      - name: Ports 80 and 443 are free on the runner
+        run: sudo bash scripts/ci/runner-port-check.sh 80 443
       - name: Set up the stack exactly as an operator would (self-signed certificate for localhost)
         run: sudo bash deploy/docker/install-vps.sh --domain localhost --tls-internal
       - name: End-to-end checks
