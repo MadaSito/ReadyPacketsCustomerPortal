@@ -7,6 +7,9 @@ import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { RUNNER_LIMITS, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
+import { FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
+import { TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
+import { ulid } from "../../server/core/ids.js";
 import { describeOpenRun, releaseFactoryReset } from "../../scripts/ops/lib/factoryResetRelease.js";
 import {
   HOST, bootstrapAdmin, Browser, createSystem, enrolTotp, linkToken, nextTotpStep, registerCustomer, stepUp, STRONG_PASSWORD, totpCode,
@@ -90,6 +93,8 @@ afterEach(() => { RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS; vi.restoreAllMock
 
 describe("factory reset, checkpoint 2 (the run)", () => {
   it("start refuses inside the waiting period and with a step-up older than the confirm", async () => {
+    // The first confirm on this server, with no earlier confirm (refused or not): it must succeed (B12.10).
+    expect(await count("SELECT COUNT(*) AS n FROM audit_events WHERE event_name LIKE 'platform.factory_reset.%'")).toBe(0);
     const runId = await confirmAndWait({ staff: true, backups: false, configuration: false });
     await freshStepUp();
     expect((await admin.browser.mutate("factoryReset.start", { runId })).error?.safe.reasonCode).toBe("WINDOW_OPEN");
@@ -279,4 +284,65 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(await count("SELECT COUNT(*) AS n FROM job_maintenance WHERE active = 1")).toBe(1);
     await expect(releaseFactoryReset(services, HOST, "ABANDON")).rejects.toMatchObject({ reasonCode: "HOST_RELEASE_INELIGIBLE" });
   });
+  it("fingerprint: the administrator's own requests between preview and confirm never move it; removable data does", async () => {
+    const options = { staff: true, backups: false, configuration: false };
+    // Every table with its row count and MAX(id), to name exactly what the administrator's requests write.
+    const snapshot = async () => {
+      const [tables] = await sys.t.pool.query(
+        "SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'");
+      const out = new Map<string, string>();
+      for (const { t } of tables as { t: string }[]) {
+        const [cols] = await sys.t.pool.query("SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'id'", [t]);
+        const hasId = Number((cols as { n: number }[])[0]!.n) > 0;
+        const [r] = await sys.t.pool.query(`SELECT COUNT(*) AS n${hasId ? ", COALESCE(MAX(id), 0) AS m" : ""} FROM \`${t}\``);
+        const row = (r as { n: number; m?: number }[])[0]!;
+        out.set(t, `${row.n}:${row.m ?? "-"}`);
+      }
+      return out;
+    };
+    await freshStepUp();
+    const p = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options }));
+    const before = await snapshot();
+    const fingerprintBefore = (await takeInventory(sys.t.db, options)).fingerprint;
+    // What an administrator does between preview and confirm: reads, a step-up, a second preview, a refused confirm.
+    Browser.ok(await admin.browser.query("identity.me"));
+    Browser.ok(await admin.browser.query("factoryReset.readiness"));
+    Browser.ok(await admin.browser.query("factoryReset.current"));
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options }));
+    expect((await admin.browser.mutate("factoryReset.confirm", { previewToken: p.previewToken, confirmationHost: "elsewhere.example.test", acknowledgements: {} }))
+      .error?.safe.reasonCode).toBe("CONFIRMATION_MISMATCH");
+    const after = await snapshot();
+    const changed = [...after.keys()].filter((t) => before.get(t) !== after.get(t)).sort();
+    // Each written table is KEEP (audit), or one of the short explicit volatile list; nothing else.
+    for (const table of changed) {
+      expect(TABLE_MANIFEST[table]?.class === "KEEP" || FINGERPRINT_VOLATILE.has(table), `${table} written between preview and confirm`).toBe(true);
+    }
+    expect((await takeInventory(sys.t.db, options)).fingerprint).toBe(fingerprintBefore);
+    // Guard: if a volatile table were fingerprinted again, a new counter row would move the fingerprint.
+    await sys.t.pool.query("INSERT INTO http_rate_limit_counters (category, slot, hits, reset_at) VALUES ('auth_high_risk', 4000000001, 1, ?)", [sys.clock.now()]);
+    expect((await takeInventory(sys.t.db, options)).fingerprint).toBe(fingerprintBefore);
+    expect([...FINGERPRINT_VOLATILE].sort()).toEqual(["api_rate_windows", "http_rate_limit_counters"]);
+
+    // A real change to removable data (a customer created after the preview) still moves it: confirm refuses.
+    await freshStepUp();
+    const p2 = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options }));
+    const publicId = ulid(sys.clock.now().getTime());
+    const email = "iris.extra@example.test";
+    const { crypto } = sys.container.services;
+    await sys.t.pool.query("INSERT INTO users (public_id, role, status, email_enc, email_index, name_enc) VALUES (?, 'customer', 'active', ?, ?, ?)", [
+      publicId, crypto.encrypt(email, `users.email:${publicId}`), crypto.blindIndex(email, "users.email"), crypto.encrypt("Iris Extra", `users.name:${publicId}`),
+    ]);
+    try {
+      expect((await takeInventory(sys.t.db, options)).fingerprint).not.toBe(fingerprintBefore);
+      await freshStepUp();
+      const acknowledgements = Object.fromEntries(p2.requiredAcknowledgements.map((key) => [key, true]));
+      expect((await admin.browser.mutate("factoryReset.confirm", { previewToken: p2.previewToken, confirmationHost: HOST, acknowledgements }))
+        .error?.safe.reasonCode).toBe("PREVIEW_STALE");
+    } finally {
+      await sys.t.pool.query("DELETE FROM users WHERE public_id = ?", [publicId]);
+    }
+    expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(false);
+  });
+
 });
