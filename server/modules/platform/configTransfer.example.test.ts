@@ -223,7 +223,7 @@ describe("config v2 categories and connections", () => {
 
 describe("config v1 compatibility (C6, L11)", () => {
   const body = (extra: Partial<{ secrets: unknown }> = {}) => ({
-    format: CONFIG_FORMAT,
+    format: CONFIG_FORMAT as typeof CONFIG_FORMAT,
     formatVersion: 1 as const,
     exportedAt: "2026-11-01T00:00:00.000Z",
     source: { installationId: "older-install", releaseRef: "older" },
