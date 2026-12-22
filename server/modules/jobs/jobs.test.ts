@@ -669,6 +669,7 @@ describe("MySQL durable job leases", () => {
     f.h.services.jobAdmin = {
       ...f.admin, startWorker: async () => { throw new Error("unexpected worker start"); },
       registerMailTransport: () => {}, registerMailTemplateStore: () => {},
+      hasSecurityMailRoute: async () => false, sendSecurityNoticeNow: async () => "not_configured",
       getBuiltinMailTemplates: () => [], getMailSenderIdentity: async () => null, getMailReadiness: async () => ({ ready: false }),
       getEmailCodeMailReadiness: async () => ({ ready: false }),
       enqueueEmailCode: async () => { throw new Error("unexpected e-mail code enqueue"); },

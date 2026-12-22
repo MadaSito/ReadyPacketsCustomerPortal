@@ -6,7 +6,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_VERSION } from "../../server/modules/factoryReset/manifest.js";
 import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
-import { HOST, bootstrapAdmin, Browser, createSystem, registerCustomer, stepUp, type ReadyAdmin, type System } from "./harness.js";
+import {
+  HOST, bootstrapAdmin, Browser, createSystem, nextTotpStep, registerCustomer, stepUp, totpCode, type ReadyAdmin, type System,
+} from "./harness.js";
 
 let sys: System;
 let admin: ReadyAdmin;
@@ -33,6 +35,18 @@ async function confirm(p: Preview, overrides: Record<string, unknown> = {}) {
     previewToken: p.previewToken, confirmationHost: HOST.toUpperCase(), acknowledgements, ...overrides,
   });
 }
+
+/** After a long clock jump the session has expired: sign in again (allowed while the gate is held: A1). */
+async function signInAgain(): Promise<void> {
+  const browser = sys.browser();
+  Browser.ok(await browser.mutate("identity.signIn", { email: admin.email, password: admin.password }));
+  nextTotpStep(sys.clock);
+  Browser.ok(await browser.mutate("assurance.challenge", { method: "totp", code: totpCode(admin.secret, sys.clock) }));
+  expect(Browser.ok(await browser.query<{ state: string }>("identity.me")).state).toBe("full");
+  admin = { ...admin, browser };
+}
+
+let readyzBefore = 0;
 
 async function held(): Promise<boolean> {
   return sys.container.services.factoryReset.gate.isHeld();
@@ -67,6 +81,7 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     Browser.ok(await admin.browser.mutate("jobs.admin.setCustomerMaintenance", {
       enabled: true, message: "Planned maintenance.", startsAt: null, endsAt: null, expectedVersion: current.version,
     }));
+    readyzBefore = (await sys.http.get("/readyz").set("Host", HOST)).status;
     const p = await preview();
     expect(p.confirmationHost).toBe(HOST);
     expect(p.removed.find((line) => line.category === "customers")?.count).toBe(1);
@@ -121,7 +136,7 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     const banner = Browser.ok(await admin.browser.query<{ factoryReset: unknown }>("jobs.maintenanceBanner"));
     expect(banner.factoryReset).toEqual({ state: "scheduled", stage: null, stageIndex: 0, stageCount: expect.any(Number) });
     // Readiness still answers while the run is open (K3), and probes are unaffected.
-    await sys.http.get("/readyz").set("Host", HOST).expect((res) => { expect(res.status).not.toBe(503); });
+    expect((await sys.http.get("/readyz").set("Host", HOST)).status).toBe(readyzBefore);
     // Single use and one open run.
     await freshStepUp();
     expect((await confirm(p)).error?.safe.reasonCode).toMatch(/^(PREVIEW_STALE|RESET_ALREADY_OPEN)$/);
@@ -164,6 +179,7 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     expect(await held()).toBe(true);
     sys.clock.advance(61 * 60_000);
     expect(await held()).toBe(false);
+    await signInAgain();
     const p2 = await preview();
     await freshStepUp();
     const next = Browser.ok(await confirm(p2));
@@ -204,6 +220,20 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     await freshStepUp();
     Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: ok.runId }));
     route.mockRestore(); send.mockRestore();
+  });
+
+  it("refuses cancel once the waiting period has ended (WINDOW_CLOSED); the run still holds the gate until its start deadline", async () => {
+    const p = await preview();
+    await freshStepUp();
+    const run = Browser.ok(await confirm(p));
+    sys.clock.advance(11 * 60_000);
+    await signInAgain();
+    await freshStepUp();
+    expect((await admin.browser.mutate("factoryReset.cancel", { runId: run.runId })).error?.safe.reasonCode).toBe("WINDOW_CLOSED");
+    expect(await held()).toBe(true);
+    expect(Browser.ok(await admin.browser.query<Run>("factoryReset.current")).can.cancel).toBe(false);
+    sys.clock.advance(61 * 60_000);
+    expect(await held()).toBe(false);
   });
 
   it("is refused to staff and customers and to a session that is not local", async () => {

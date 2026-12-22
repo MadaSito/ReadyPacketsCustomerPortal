@@ -27,7 +27,7 @@ describe("factory reset preview token", () => {
     const [body, mac] = token.split(".") as [string, string];
     const altered = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, "base64url").toString()), options: { ...payload.options, staff: true } })).toString("base64url");
     expect(verifyPreviewToken(crypto, `${altered}.${mac}`)).toBeNull();
-    expect(verifyPreviewToken(crypto, `${body}.${mac.slice(0, -1)}A`)).toBeNull();
+    expect(verifyPreviewToken(crypto, `${body}.${mac.slice(0, -1)}${mac.endsWith("A") ? "B" : "A"}`)).toBeNull();
     for (const bad of ["", ".", body, `${body}.${mac}.x`, `${body}+.${mac}`, "x".repeat(5000)]) expect(verifyPreviewToken(crypto, bad)).toBeNull();
   });
 
