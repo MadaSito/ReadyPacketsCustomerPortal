@@ -139,3 +139,25 @@ Migration 0016 adds no record type and does not change contract 3.0. Older packa
 - **`order_file_customer_removals` is not exported.** Export collectors read only the tables they name (an allow-list), and none reads this table. A file the customer removed is soft-deleted, so it is not an active current version and is not exported either (`file-history`).
 - **`storage_managed_order_roots`** stays under the `installation-configuration` exclusion, including the new `layout`, `previous_root_enc` and `layout_switched_at` columns. Earlier folder paths are never exported.
 - **`decisionMessage`.** Portable packages carry an order's workflow key, not workflow definitions, so a phase's decision message is not in them; it travels by workflow transfer (format 5).
+
+## Increment 24 coverage (table selection)
+
+Contract 3.0 and package format 3 are unchanged. Migration 0021 appends `records` to `portable_exports.selection`.
+The full rules are in `docs/engineering/INCREMENT_24_CONTRACT.md` (part A).
+
+- **Pickers.** `portable.admin.selection.customers` and `.orders` are cursor-paged reads (limit 1..50). They need
+  `portable.export` plus `customers.read_all` / `orders.read_all`, with no step-up. Each call durably writes
+  `portable.selection.searched` (`target`, `query_kind`, `filter_keys`; count `results`), never the text. If the
+  event cannot be written, the read fails.
+- **Preview.** `portable.admin.selection.preview` (`expensive`) has two forms. With `countOnly` it returns the
+  per-kind `{count, capped, token}`, stopping at 501. With a records selection it returns the server-computed
+  totals and any `exceeded` limits, read in one repeatable-read snapshot.
+- **Export.** `startExport` accepts `{kind: "records", customers?, orders?}`. Each part is either `ids` (1..500) or
+  `{filter, expectedCount, token}`. The token is an HMAC (blind-index key, domain `portable.selection.token.v1`)
+  over the actor, the kind, the filter and the matched ids. The export re-runs the match in its snapshot, and a
+  different count or token refuses with `PORTABLE_SELECTION_CHANGED`. Customers bring their live orders, orders
+  bring their whole group, and a mixed selection is a union. The limits are checked before the ledger row is
+  written: `PORTABLE_SELECTION_TOO_LARGE` with `{limit, max}`, audited as `portable.export.refused`.
+- **Errors.** `PORTABLE_SELECTION_NOT_FOUND` never names the id. `PORTABLE_SELECTION_TOO_BROAD` is returned when a
+  customer name scan would read more than 20,000 rows. `INVALID_CURSOR` is returned for a cursor the server did
+  not issue.

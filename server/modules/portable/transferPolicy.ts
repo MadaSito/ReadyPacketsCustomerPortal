@@ -2,6 +2,7 @@ import type { ModuleDeps } from "../../container.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import { DomainError, forbidden } from "../../core/errors.js";
 import { roleHasCapability } from "../../../shared/capabilities.js";
+import type { RecordsSelection } from "./selection.js";
 
 export const TRANSFER_MAX_BYTES = 192 * 1024 * 1024;
 export const TRANSFER_MAX_RECORDS = 10_000;
@@ -72,7 +73,8 @@ export async function assertCurrentTransferActor(deps: ModuleDeps, principal: Se
 export interface PageInput { cursor?: string; limit?: number }
 export type ExportSelection =
   | { kind: "all" }
-  | { kind: "customers" | "orders"; ids: string[] };
+  | { kind: "customers" | "orders"; ids: string[] }
+  | RecordsSelection;
 
 /** Normalize a bounded cursor input even when called from trusted server code without tRPC. */
 export const pageLimit = (input: PageInput) => Math.max(1, Math.min(100, input.limit ?? 30));

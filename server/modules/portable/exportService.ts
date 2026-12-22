@@ -7,6 +7,7 @@ import { ULID_PATTERN, ulid } from "../../core/ids.js";
 import type { ClaimedJob, JobResult, SessionPrincipal, Tx } from "../../core/types.js";
 import { CustodyError, inPrivateWorkspace, matchBytes, readExactObject, storeValidated } from "./custody.js";
 import { collectAndWriteExport } from "./collectors/index.js";
+import { createSelectionService } from "./selection.js";
 import { portableExports } from "./schema.js";
 import {
   assertCurrentTransferActor, assertNotDraining, authorizeTransfer, EXPORT_TTL_MS, pageLimit, PORTABLE_EXPORT_JOB, PORTABLE_RETENTION_JOB,
@@ -31,6 +32,7 @@ async function lockExport(tx: Tx, publicId: string) {
 }
 
 export function createExportService(deps: ModuleDeps) {
+  const selectionService = createSelectionService(deps);
   async function recordDownload(principal: SessionPrincipal, exportId: string, packageId: string | null,
     outcome: "attempted" | "completed" | "failed" | "unknown" | "refused", reasonCode?: string, tx?: Tx) {
     await deps.audit.record({
@@ -130,6 +132,9 @@ export function createExportService(deps: ModuleDeps) {
   deps.jobs.registerSchedule({ name: "portable.export.retention.hourly", type: PORTABLE_RETENTION_JOB, everyMs: 3_600_000 });
 
   return {
+    /** Increment 24: business-records pickers and the selection preview (see selection.ts). */
+    selection: { customers: selectionService.customers, orders: selectionService.orders, preview: selectionService.preview },
+
     async listExports(principal: SessionPrincipal, input: PageInput) {
       await authorizeTransfer(deps, principal, "portable.export", false);
       const limit = pageLimit(input);
@@ -147,9 +152,32 @@ export function createExportService(deps: ModuleDeps) {
       if (typeof passphrase !== "string" || passphrase.length < 16 || passphrase.length > 512) {
         throw validation("PORTABLE_PASSPHRASE_LENGTH", "Enter a transfer passphrase of 16 to 512 characters.");
       }
-      if (selection.kind !== "all" && (!selection.ids.length || selection.ids.length > 100 ||
+      if ((selection.kind === "customers" || selection.kind === "orders") && (!selection.ids.length || selection.ids.length > 100 ||
         selection.ids.some((id) => !ULID_PATTERN.test(id)) || new Set(selection.ids).size !== selection.ids.length)) {
         throw validation("PORTABLE_SELECTION_INVALID", "Provide 1 to 100 distinct valid public IDs.");
+      }
+      let roots = { customers: selection.kind === "customers" ? selection.ids.length : 0, orders: selection.kind === "orders" ? selection.ids.length : 0 };
+      if (selection.kind === "records") {
+        // Increment 24 (A): resolve and measure the selection before any ledger row or ciphertext exists. The
+        // collector repeats both inside its own snapshot, so this is an early refusal, not the authority.
+        try {
+          roots = await deps.db.transaction(async (tx) => {
+            const resolved = await selectionService.resolveInTx(tx, principal, selection);
+            const plan = await selectionService.preflightInTx(tx, principal, resolved);
+            if (plan.exceeded[0]) throw selectionService.tooLarge(plan.exceeded[0]);
+            return resolved.roots;
+          }, { isolationLevel: "repeatable read", accessMode: "read only" });
+        } catch (error) {
+          if (error instanceof DomainError) {
+            const limit = (error.details as { limit?: string } | undefined)?.limit;
+            await deps.audit.record({
+              category: "portable_transfer", eventName: "portable.export.refused", action: "export", outcome: "refused", severity: "WARN",
+              reasonCode: error.reasonCode, actor: { role: principal.role, userId: principal.userId }, resource: { type: "portable_export" },
+              attributes: { reason_code: error.reasonCode, ...(limit ? { exceeded_limit: limit } : {}) },
+            });
+          }
+          throw error;
+        }
       }
       const now = deps.clock.now();
       const exportId = ulid(now.getTime());
@@ -165,13 +193,15 @@ export function createExportService(deps: ModuleDeps) {
           category: "portable_transfer", eventName: "portable.export.requested", action: "export", outcome: "attempted",
           actor: { role: principal.role, userId: principal.userId }, correlationId: exportId,
           resource: { type: "portable_export", publicId: exportId },
+          attributes: { selection_kind: selection.kind },
+          safeCounts: { roots_customers: roots.customers, roots_orders: roots.orders },
         }, tx);
       });
 
       try {
         const result = await inPrivateWorkspace(async (workspace) => {
           const path = join(workspace, "output.rpkg");
-          const compiled = await collectAndWriteExport(deps, principal, selection, { exportId, workspace, path, passphrase, now });
+          const compiled = await collectAndWriteExport(deps, principal, selection, { exportId, workspace, path, passphrase, now, selection: selectionService });
           if (deps.clock.now().getTime() >= now.getTime() + EXPORT_TTL_MS) {
             throw conflict("PORTABLE_EXPORT_EXPIRED", "The export request expired before its ciphertext could be stored.");
           }

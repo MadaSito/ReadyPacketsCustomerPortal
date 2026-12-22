@@ -42,7 +42,7 @@ export const portableExports = mysqlTable("portable_exports", {
   requesterPublicId: char("requester_public_id", { length: 26 }).notNull(),
   requesterSessionId: varchar("requester_session_id", { length: 128 }).notNull(),
   state: mysqlEnum("state", OPERATION_STATES).notNull().default("running"),
-  selection: mysqlEnum("selection", ["all", "customers", "orders"]).notNull(),
+  selection: mysqlEnum("selection", ["all", "customers", "orders", "records"]).notNull(),
   storageKey: varchar("storage_key", { length: 100 }).notNull(),
   packageId: varchar("package_id", { length: 128 }),
   manifestSha256: char("manifest_sha256", { length: 64 }),
