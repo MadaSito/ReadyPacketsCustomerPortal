@@ -58,21 +58,21 @@ async function environment() {
   h.services.billingProfile = createBillingProfileModule(h.deps);
   h.services.compliance = createComplianceModule(h.deps);
   h.services.portable = createPortableModule(h.deps);
-  const signIn = async (email: string, role: "admin" | "staff", stepUp: boolean): Promise<SessionPrincipal> => {
+  const signIn = async (email: string, role: "admin" | "staff"): Promise<SessionPrincipal> => {
     const user = await t.db.transaction((tx) => identity.auth.insertUser(tx, {
       email, name: "Synthetic operator", role, status: "active", origin: "test", emailVerifiedAt: h.clock.now(),
     }));
     await identity.setPassword(user.id, ADMIN_PASSWORD, { mustChange: false });
     const signed = await identity.auth.signIn({ email, password: ADMIN_PASSWORD }, { userAgent: "vitest" });
     await identity.sessions.markMfaVerified(signed.sessionId, { proof: "strong" });
-    const token = stepUp ? (await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" })).token : signed.token;
+    const { token } = await identity.sessions.markStepUp(signed.sessionId, { proof: "strong" });
     const principal = await identity.sessionResolver.resolve({ token, transport: "cookie" });
     if (!principal || principal.state !== "full") throw new Error("Expected a full session");
     return principal;
   };
-  admin = await signIn("first.admin@example.test", "admin", true);
-  otherAdmin = await signIn("second.admin@example.test", "admin", true);
-  staff = await signIn("staff.member@example.test", "staff", true);
+  admin = await signIn("first.admin@example.test", "admin");
+  otherAdmin = await signIn("second.admin@example.test", "admin");
+  staff = await signIn("staff.member@example.test", "staff");
 }
 
 async function customer(name: string, email: string) {
