@@ -1,7 +1,8 @@
 # Increment 23 contract — customers choose and change their own sign-in verification method
 
-Status: DRAFT, revision 2. Design review by the security reviewer: "sound once M1–M3 and L1–L4 are written in". This
-revision writes them in (marked [M1]…[L5], [N2], [N3]). It still waits for the lead's go-ahead; no product code yet.
+Status: revision 4, in build under the lead's go-ahead (8:12 PM GO). Reviewer verdict on r3: approved for build. r4
+writes in the lead's rulings LA1–LA4, the cooling stamp list and the LA2 columns (approved before they were added),
+and freezes the API field names (section "r4 — Frozen API").
 
 Branch `feat/increment-23-mfa-self-choice`, cut from `main` `d6e3afa4`. Server: assurance_builder. Client: client_builder
 (after increment 22's UI). This contract builds on `docs/engineering/INCREMENT_17_CONTRACT.md` (D1–D11 and
@@ -22,6 +23,74 @@ app) and (2) customers to be able to switch later on their Security page.
 | C5 | Brief R3 "If only one method is available, no choice step" | Step derivation is a pure function of DB facts, evaluated on every request, sometimes inside a transaction. Mail readiness (`jobAdmin.getEmailCodeMailReadiness`) reads settings and the mail route and "must never run inside the transaction" (`factors.ts`). | The step's presence depends only on DB facts: the allowed list (S2) ∩ verified address. Mail readiness only marks e-mail **unavailable** in the list and refuses it if forced. So "mail down" shows the step with one usable option instead of skipping it (D3.2). Open question Q1 has an alternative. |
 | C6 | 17-R20 sticky marker | Storing `email`/`both` stamps `users.mfa_email_capable_since`, never cleared. The account can then never be promoted to administrator. | It applies to customer self-choice too (unchanged rule). Customers are not promotable to administrator without the existing checks anyway. Stated so nobody is surprised (D7). |
 | C7 | Brief R2 "Staff stay administrator-set" | Already true. `initialMfaMethod` gives non-customers `authenticator`. | No change. A customer whose role changes to staff loses any pending choice (D3.6). |
+
+## r4 — Lead rulings LA1–LA4 (as built)
+
+LA1 — cooling is visible and its stamps are listed.
+- `selfChange.options[].unavailableReason` adds `"COOLING"` and `"CHANGE_LIMIT"`. `availableAt` is an ISO-8601 UTC
+  instant computed by the server (cooling end, or the moment the oldest of the 3 commits leaves the 24 h window);
+  `null` when the option is available or the reason is not time-bound. The client never computes it.
+- Stamping transactions (each calls `identity.mfa.stampChangeCoolingInTx(tx, userId)` inside the write transaction):
+  1. `identity.auth.resetPassword` — both token kinds (`password_reset` from "Forgot password" and
+     `admin_set_password` from the administrator's e-mail link) share that one transaction;
+  2. `identity.auth.changePassword`;
+  3. `identity.setPassword` when it **replaces** an existing password (`password_changed_at` not NULL: administrator
+     temporary password, generated or entered);
+  4. `assurance.admin.resetMfa` (which also clears every session's pending value).
+- Not stamped: `insertUser` and `activateAccount` (they set the first password; there is nothing to protect yet).
+- The port is exported on `identity.mfa` and `identity.users` and tested directly. **Any future e-mail address
+  change path must call it in its own transaction.** There is no customer e-mail address change today (D7).
+
+LA2 — administrator Credentials data. `assurance.admin.getMfaMethod` returns `choicePending` (the account is waiting
+to choose at next sign-in; the stored value is `authenticator` meanwhile) and `lastChange: null | { at, source }`,
+`source` ∈ `self_service` | `administrator` | `first_sign_in`. Reading the audit log was not cheap (it is keyed by an
+audit-module pseudonym and subject to retention), so with the lead's approval 0020 adds two nullable columns on
+assurance's own table: `assurance_accounts.mfa_method_changed_at` and `mfa_method_change_source`. They are written in
+the same transaction as the method write, only by `assurance/methodChange.ts` (`writeStoredMethodInTx` for the
+administrator and self-service writes, `recordMethodChangeInTx` for the first-sign-in record). Existing rows stay NULL,
+so `lastChange` is `null`; the UI words that as "No change recorded since this feature was installed".
+
+LA3 — `identity.admin.mfaDefault.get` (and `set`'s answer) returns `notices` and `customersWaitingToChoose` (local
+customer accounts, not deleted, with a pending choice; a count only, never names or addresses):
+- `CHOICE_SINGLE_METHOD` — S1 = `choose` but S2 offers only the authenticator app (no one is asked);
+- `EMAIL_MAIL_NOT_READY` — e-mail codes are offered (S1 or S2) but outgoing mail is not ready;
+- `SELF_CHANGE_NOTHING_TO_SWITCH` — S3 on with a single method in S2.
+
+LA4 — `TransitionStep` stays a `Record` key on the client (`STEP_PATHS`), so the type-check forces a screen. An
+integration test signs a choosing customer in and shows that `orders.list` (a real customer data procedure) and
+`assurance.listPasskeys` refuse the session with no service call.
+
+L6 — as written in r3; built: in `challenge` and `confirmTotpEnrollment` the D3.5 re-checks run under lock before the
+code is evaluated; wrong-code counters are committed in every outcome; the refusal path (`choice_denied`) clears this
+session's pending value and retires its pending TOTP setup and e-mail codes in its own transaction.
+
+As-built corrections found while testing (phase 1):
+- `signIn` derived its first `nextStep` without the session's sign-in method, so a choosing customer was told
+  `enroll_mfa` while the resolver said `choose_mfa_method`. Fixed (the derivation input now carries `authMethod`).
+- Entra linking when the stored method is already `authenticator` now also clears a pending choice and every
+  session's pending value (`clearChoiceInTx`), not only when the stored method changes [N3].
+
+## r4 — Frozen API
+
+- `TransitionStep` gains `choose_mfa_method` (after `verify_email`); client route `/mfa/choose`.
+- `identity.me.mfa` gains `choice`, `pending` and `selfChange`:
+  - `choice: null | { methods: [{ method: "authenticator" | "email", available, unavailableReason: null | "EMAIL_NOT_VERIFIED" | "MAIL_NOT_READY" }] }`
+  - `pending: null | { kind: "first_choice" | "self_change", method }`
+  - `selfChange: { allowed, reason: null | "SETTING_OFF" | "NOT_A_CUSTOMER" | "EXTERNAL_ACCOUNT" | "EXTERNAL_SESSION" | "CHOICE_PENDING", maskedEmail, options: [{ method, current, available, unavailableReason: null | "NOT_OFFERED" | "MAIL_NOT_READY" | "EMAIL_NOT_VERIFIED" | "COOLING" | "CHANGE_LIMIT", availableAt, removesFactors, needsProof: null | "totp" | "email", stepUp: "strong" | "strong_or_recovery" | "any" }] }`
+    (`maskedEmail` uses the orders `maskEmail`; `null` when the address is unverified).
+- `assurance.getState` also returns `pending` and `selfChange`.
+- Procedures: `assurance.chooseMfaMethod({ method })`, `resetMfaChoice()`, `beginMfaMethodChange({ method })`,
+  `cancelMfaMethodChange()`, `commitMfaMethodChange({ code? })`, `sendEmailCode({ purpose: "method_change" })`;
+  `beginTotpEnrollment`/`confirmTotpEnrollment` commit an authenticator self-change target.
+- Errors: `MFA_METHOD_NOT_OFFERED`, `MAIL_NOT_READY`, `EMAIL_NOT_VERIFIED`, `MFA_METHOD_ALREADY_SET`,
+  `MFA_CHOICE_PENDING`, `SELF_CHANGE_DISABLED`, `STEP_UP_REQUIRED`, `STRONG_VERIFICATION_REQUIRED`,
+  `MFA_CHANGE_NOT_STARTED`, `MFA_CHANGE_COOLING` / `SELF_CHANGE_LIMIT` / `RATE_LIMITED` (with `retryAfterSeconds`),
+  `NOT_A_CUSTOMER`, `AUTHENTICATOR_ALWAYS_ALLOWED`.
+- `assurance.admin.getMfaMethod` gains `choicePending` and `lastChange: null | { at, source }`.
+- `identity.admin.mfaDefault.get` → `{ method, defaultMethod, customerMethods, customerSelfChange, notices: [{ code, message }], customersWaitingToChoose }`.
+  `method` is the back-compatible `MfaMethod` (`authenticator` when S1 = `choose`). `set` takes
+  `{ method?, customerMethods?, customerSelfChange? }` (at least one) and answers the same shape plus `changed`.
+- Migration 0020 is frozen after checkpoint (1); later schema needs go to the lead first.
 
 ## D1 — Scope
 
@@ -179,7 +248,7 @@ D3.6 Interactions:
   pending step is `choose_mfa_method`. Mail readiness is read outside any transaction, as in `getSecurityState`.
 - `pending`: `null` | `{ kind: "first_choice" | "self_change", method }` (this session's pending values), so the
   challenge/enrol screen can offer "Choose a different method" (calls `resetMfaChoice`).
-- `selfChange`: `{ allowed: boolean, reason: null | "SETTING_OFF" | "NOT_A_CUSTOMER" | "EXTERNAL_ACCOUNT" | "EXTERNAL_SESSION", options: [{ method, current, available, unavailableReason, removesFactors, needsProof: "totp" | "email" | null }] }`.
+- `selfChange`: `{ allowed: boolean, reason: null | "SETTING_OFF" | "NOT_A_CUSTOMER" | "EXTERNAL_ACCOUNT" | "EXTERNAL_SESSION", options: [{ method, current, available, unavailableReason, removesFactors, needsProof: "totp" | "email" | null }] }`. Superseded by "r4 — Frozen API".
 - Unchanged: `storedMethod`, `effectiveMethod` (now session-effective), `authenticatorEnrolled`, `emailAvailable`,
   `sessionProof`, `adminRule`.
 
@@ -290,10 +359,10 @@ D5.7 Abuse controls:
   24 hours after any of:
   - a password reset or change;
   - an administrator "Reset MFA";
-  - an e-mail address change.
+  - an e-mail address change (a rule for future code: there is no customer e-mail address change today; see LA1).
 
-  Stored as `users.mfa_change_cooling_until` (UTC datetime, NULL). Those three transactions set it to
-  max(current, now + 24 h). Checked at begin, at `method_change` code issuance and again under lock at commit.
+  Stored as `users.mfa_change_cooling_until` (UTC datetime, NULL). Those transactions set it to
+  max(current, now + 24 h) through the one identity port `identity.mfa.stampChangeCoolingInTx(tx, userId)`. Checked at begin, at `method_change` code issuance and again under lock at commit.
   Refused `MFA_CHANGE_COOLING` with `retryAfterSeconds`. Rationale: a mailbox attacker who resets the password must
   not be able to stay on, in case a session is ever obtained.
 - Moves to `authenticator` are never cooled.
@@ -336,6 +405,12 @@ Tested with default preferences (no preference rows): the mail is queued.
 - A customer who ever stores `email` or `both` gets the 17-R20 marker and can never be promoted to administrator.
 - Mail outage: an `email` customer cannot sign in until mail is restored (17). A choosing customer sees e-mail as
   unavailable and can still pick the app.
+- There is no customer e-mail address change today. The cooling trigger for an address change is therefore a rule
+  for future code (any such path must call `stampChangeCoolingInTx`), not something this increment enforces.
+- `lastChange` starts empty: accounts that existed before 0020 show "No change recorded since this feature was
+  installed" until their method next changes. The audit log remains the record of earlier changes.
+- Cooling and the change limit are server-side time windows. They slow an attacker who controls the mailbox; they do
+  not stop one who also holds a signed-in session past the window.
 
 ## D8 — Mobile
 
@@ -396,7 +471,7 @@ step must show "Update the app to continue", never skip.
   - `user_sessions.mfa_pending_kind`, `user_sessions.mfa_pending_method` (+ CHECK both-or-neither),
     `user_sessions.step_up_factor`;
   - `assurance_email_codes.purpose` enum + `method_change`;
-  - `assurance_accounts` self-change window.
+  - `assurance_accounts` self-change window, `mfa_method_changed_at`, `mfa_method_change_source` (LA2).
 
   It does nothing to existing rows (proposal A).
 
@@ -428,3 +503,6 @@ step must show "Update the app to continue", never skip.
 - r3: reviewer L6 (re-checks before the code is evaluated; wrong-code counters always committed; the D3.5 refusal
   retires this session's setups and codes). Reviewer verdict: approved for build at the lead's go-ahead.
   - Rulings: 1–6 accepted, 7 = no. Proposal A endorsed. The Q1 skip alternative was rejected.
+- r4: lead rulings LA1 (cooling visible with server `availableAt`; stamp list; `stampChangeCoolingInTx` port; no
+  e-mail address change today), LA2 (columns approved by the lead), LA3 (notices, waiting count), LA4 (route-guard
+  integration test); L6 as built; frozen API; two as-built corrections (sign-in `nextStep`, Entra clear).

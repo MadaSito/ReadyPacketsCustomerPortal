@@ -17,7 +17,9 @@ This module owns enrolled factors, pending authenticator setup, WebAuthn ceremon
 
 | Procedure | Input and output | Guard |
 | --- | --- | --- |
-| `getState` | none → `AssuranceState & { recoveryCodesRemaining, emailCodeAvailable, emailCodeUnavailableReason: null \| "METHOD_NOT_ALLOWED" \| "EXTERNAL_SESSION" \| "EMAIL_NOT_VERIFIED" \| "MAIL_NOT_READY", sessionProof: { mfa, stepUp } }` | session, own state only |
+| `getState` | none → `AssuranceState & { recoveryCodesRemaining, emailCodeAvailable, emailCodeUnavailableReason: null \| "METHOD_NOT_ALLOWED" \| "EXTERNAL_SESSION" \| "EMAIL_NOT_VERIFIED" \| "MAIL_NOT_READY", sessionProof: { mfa, stepUp }, pending: null \| { kind, method } }` (increment 23; `selfChange` follows in phase 2) | session, own state only |
+| `chooseMfaMethod` | `{ method: "authenticator" \| "email" }` → `{ ok: true }` | remediation with `choose_mfa_method` first; local customer session of a choosing account; the method must be offered (S2, verified address, mail ready for e-mail). Records only this session's pending value; the method is stored at the first successful proof (increment 23) |
+| `resetMfaChoice` | none → `{ ok: true }` | remediation session holding a `first_choice` value; retires this session's pending TOTP setup and e-mail codes |
 | `sendEmailCode` | `{ purpose: "challenge" }` or `{ purpose: "step_up", password }` → `{ sent: true, expiresInSeconds: 600, resendAfterSeconds: 60 }` | `challenge`: remediation with `mfa_challenge` first; `step_up`: full local session, password verified before sending and again at redemption. Never administrators, external accounts or Entra/SAML sessions |
 | `beginTotpEnrollment` | none → `{ secret, otpauthUri, qrDataUrl }` | remediation `enroll_mfa`, or full + fresh step-up |
 | `confirmTotpEnrollment` | `{ code }` → `{ recoveryCodes: string[] \| null, recoverySetId: string \| null }` | same as beginning; same session, unexpired; initial confirmation marks MFA and rotates |
@@ -34,8 +36,8 @@ This module owns enrolled factors, pending authenticator setup, WebAuthn ceremon
 | `renamePasskey` | `{ publicId, name }` → `{ ok: true }` | full + fresh step-up, own credential only |
 | `removePasskey` | `{ publicId }` → `{ ok: true }` | full + fresh step-up, own credential only and at least one other enrolled factor remains |
 | `admin.setCredential` | `{ customerId, mode: "email_link" \| "generate_temporary" }` or `{ customerId, mode: "enter_temporary", password }` → `{ ok: true, temporaryPassword?: string }` | full + `customers.credentials.administer` + fresh step-up |
-| `admin.resetMfa` | `{ customerId }` → `{ ok: true }` | same administration gate |
-| `admin.getMfaMethod` | `{ customerId }` or `{ staffId }` → `{ method, effectiveMethod, role, external, emailVerified, mailReady, totpEnrolled, passkeyCount, self, emailMethodsAllowed }` | live administrator role + capability; no step-up |
+| `admin.resetMfa` | `{ customerId }` → `{ ok: true }` | same administration gate; increment 23: also clears every session's pending value and stamps the 24 h cooling window |
+| `admin.getMfaMethod` | `{ customerId }` or `{ staffId }` → `{ method, effectiveMethod, role, external, emailVerified, mailReady, totpEnrolled, passkeyCount, self, emailMethodsAllowed, choicePending, lastChange: null \| { at, source: "self_service" \| "administrator" \| "first_sign_in" } }` (increment 23 LA2; `lastChange` is null until a change is recorded after migration 0020) | live administrator role + capability; no step-up |
 | `admin.setMfaMethod` | target + `{ method: "authenticator" \| "email" \| "both" }` → `{ ok: true, method, sessionsRevoked }` | live administrator role + capability + fresh step-up |
 
 `SecondFactorInput` is `{ method: "totp" | "recovery_code" | "email_code", code }` or `{ method: "passkey", challengeId, response: AuthenticationResponseJSON }`. Passkey options are SimpleWebAuthn JSON for `optionsJSON`. A recovery-code batch is not retrievable through a read procedure. The browser may hand it off to the acknowledgment screen in memory only, outside of durable storage and the query cache.
@@ -67,6 +69,16 @@ Admin email mode requires a verified address and a ready selected sender and mai
 
 ## Audit, jobs and notifications
 
-Security events: `auth.totp.{enrollment_started,enrollment_superseded,enrollment_denied,enrolled,replaced,disabled,replay_denied,locked}`, `auth.recovery_code.redeemed`, `auth.recovery_codes.{acknowledged,regenerated,reissued,reissue_denied}`, `auth.mfa.{verified,challenge_denied}`, `auth.step_up.{verified,denied}`, `auth.passkey.{registered,registration_denied,manage_denied,renamed,removed,counter_regression}`, `auth.email_code.{sent,send_denied,verified,denied,locked}` (attributes `{ purpose, factor: "email_code" }`, never the code or a name), `admin.credentials.denied`, and sampled `auth.rate_limited`. Admin-category events: `admin.credentials.{set_link_queued,temporary_generated,temporary_set,mfa_reset}` and `admin.user.mfa_method_changed` (attributes `{ previous_method, method, factors_removed }`, safe count `revoked_count`). The first TOTP cooldown and the final lock commit with the corresponding audit event and a fixed, secret-free in-app notification. Identity owns the `auth.admin_set_password` mail template and token redemption.
+Security events: `auth.totp.{enrollment_started,enrollment_superseded,enrollment_denied,enrolled,replaced,disabled,replay_denied,locked}`, `auth.recovery_code.redeemed`, `auth.recovery_codes.{acknowledged,regenerated,reissued,reissue_denied}`, `auth.mfa.{verified,challenge_denied}`, `auth.step_up.{verified,denied}`, `auth.passkey.{registered,registration_denied,manage_denied,renamed,removed,counter_regression}`, `auth.email_code.{sent,send_denied,verified,denied,locked}` (attributes `{ purpose, factor: "email_code" }`, never the code or a name), `admin.credentials.denied`, and sampled `auth.rate_limited`. Admin-category events: `admin.credentials.{set_link_queued,temporary_generated,temporary_set,mfa_reset}` and `admin.user.mfa_method_changed` (attributes `{ previous_method, method, factors_removed }`, safe count `revoked_count`). Increment 23: `auth.mfa_method.{choice_started,chosen,choice_denied,choice_reset}` (attributes `method`, `source: "first_sign_in"` on `chosen`, `reasonCode` on `choice_denied`; never the address or a code). The first TOTP cooldown and the final lock commit with the corresponding audit event and a fixed, secret-free in-app notification. Identity owns the `auth.admin_set_password` mail template and token redemption.
 
 `assurance.prune_ceremonies` removes expired WebAuthn challenges and clears expired staged TOTP secrets in bounded batches every 15 minutes. Expiration is enforced synchronously regardless of job availability.
+
+## Increment 23 — method writes and last change
+
+Every stored-method write goes through `methodChange.ts`: `writeStoredMethodInTx(deps, tx, userId, method, source)`
+(administrator `setMfaMethod`; self-service commit in phase 2) or, for the first-sign-in record whose write happens
+inside identity's `firstChoiceInTx`, `recordMethodChangeInTx(tx, userId, "first_sign_in", now)`. Both stamp
+`assurance_accounts.mfa_method_changed_at` / `mfa_method_change_source` in the same transaction as the write.
+The first-sign-in record (`challenge` with an e-mail code, `confirmTotpEnrollment` for the app) re-checks the choice
+under lock before evaluating the code [L6]; a refusal commits the wrong-code counters, clears this session's pending
+value, retires its setup and codes, audits `auth.mfa_method.choice_denied` and grants no proof [L3].
