@@ -309,6 +309,8 @@ export const INTEGRATIONS_SMTP_FLAG = defineFeatureFlag({
   group: "mail",
   label: "Outbound SMTP mail",
   description: "Enable TLS-verified SMTP delivery for queued outbound portal messages.",
+  managedBy: MAIL_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_CLARITY_FLAG = defineFeatureFlag({
@@ -336,6 +338,8 @@ export const INTEGRATIONS_STRIPE_FLAG = defineFeatureFlag({
   label: "Inert Stripe webhook diagnostic receiver",
   description:
     "Diagnostic signature-verification flag for /api/integrations/webhooks/stripe; live Stripe Checkout and webhooks are configured in Payment setup.",
+  managedBy: PAYMENTS_SETUP_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_SMTP_CONFIG = defineSetting({
@@ -348,6 +352,7 @@ export const INTEGRATIONS_SMTP_CONFIG = defineSetting({
   default: DEFAULT_SMTP_CONFIG,
   sensitivity: "internal",
   managedBy: MAIL_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_SMTP_PASSWORD = defineSecret({
@@ -358,6 +363,7 @@ export const INTEGRATIONS_SMTP_PASSWORD = defineSecret({
   description: "Encrypted SMTP authentication secret.",
   schema: z.string().min(1).max(1024).refine(hasNoHeaderInjection, "Invalid secret characters."),
   managedBy: MAIL_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_GRAPH_FLAG = defineFeatureFlag({
@@ -366,6 +372,8 @@ export const INTEGRATIONS_GRAPH_FLAG = defineFeatureFlag({
   group: "mail",
   label: "Microsoft Graph mail & cloud integration",
   description: "Enable single-tenant Microsoft Graph client-credentials integration and outbound Graph mail.",
+  managedBy: MAIL_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_GRAPH_CONFIG = defineSetting({
@@ -378,6 +386,7 @@ export const INTEGRATIONS_GRAPH_CONFIG = defineSetting({
   default: DEFAULT_GRAPH_CONFIG,
   sensitivity: "internal",
   managedBy: MAIL_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_GRAPH_CLIENT_SECRET = defineSecret({
@@ -389,6 +398,7 @@ export const INTEGRATIONS_GRAPH_CLIENT_SECRET = defineSecret({
   exportable: false,
   schema: z.string().min(1).max(1024).refine(hasNoHeaderInjection, "Invalid client secret characters."),
   managedBy: MAIL_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_CLARITY_PROJECT_ID = defineSetting({
@@ -455,6 +465,7 @@ export const INTEGRATIONS_STRIPE_CONFIG = defineSetting({
   default: DEFAULT_STRIPE_CONFIG,
   sensitivity: "internal",
   managedBy: PAYMENTS_SETUP_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_STRIPE_SECRET_KEY = defineSecret({
@@ -470,6 +481,7 @@ export const INTEGRATIONS_STRIPE_SECRET_KEY = defineSecret({
     .max(256)
     .refine((v) => /^(?:sk|rk)_(?:test|live)_[A-Za-z0-9]{10,220}$/.test(v), "Invalid Stripe secret key format."),
   managedBy: PAYMENTS_SETUP_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_STRIPE_WEBHOOK_SECRET = defineSecret({
@@ -485,6 +497,7 @@ export const INTEGRATIONS_STRIPE_WEBHOOK_SECRET = defineSecret({
     .max(256)
     .refine((v) => /^whsec_[A-Za-z0-9_]{10,220}$/.test(v), "Invalid Stripe webhook signing secret format."),
   managedBy: PAYMENTS_SETUP_MANAGED_BY,
+  ownerHook: true,
 });
 
 export const INTEGRATIONS_PRODUCTION_FLAG = defineFeatureFlag({

@@ -11,6 +11,7 @@ import { platformPresentationImages, platformSettings } from "./schema.js";
 import { PRESENTATION_SUPPORT_TEXT } from "./settings.js";
 import { defineSecret, defineSetting } from "./settingsRegistry.js";
 import { createSettingsStore } from "./settingsStore.js";
+import { DEFAULT_SMTP_CONFIG, INTEGRATIONS_SMTP_CONFIG, INTEGRATIONS_SMTP_FLAG, INTEGRATIONS_SMTP_PASSWORD } from "../integrations/settings.js";
 
 const SECRET = defineSecret({ key: "integrations.test_router_secret", owner: "platform", group: "integrations", label: "Router secret", description: "Synthetic." });
 const OWNED = defineSetting({
@@ -81,6 +82,13 @@ describe("platform router authorization", () => {
     await expect(caller(fakePrincipal({ role: "customer" })).admin.health()).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(caller(fakePrincipal({ role: "customer" })).admin.config.export({ includeSecrets: false })).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(h.audit.named("platform.setting.changed")).toHaveLength(0);
+  });
+
+  it("refuses owner-only connection settings, secrets and flags on the generic write path (increment 24, C10)", async () => {
+    const owned = { cause: expect.objectContaining({ code: "FORBIDDEN", reasonCode: "SETTING_OWNER_MANAGED", details: { href: "/admin/email-delivery" } }) };
+    await expect(caller(admin()).admin.settings.update({ key: INTEGRATIONS_SMTP_CONFIG.key, value: { ...DEFAULT_SMTP_CONFIG, host: "smtp.example.test" }, expectedVersion: 0 })).rejects.toMatchObject(owned);
+    await expect(caller(admin()).admin.settings.setSecret({ key: INTEGRATIONS_SMTP_PASSWORD.key, value: "synthetic-password", expectedVersion: 0 })).rejects.toMatchObject(owned);
+    await expect(caller(admin()).admin.features.set({ key: `feature.${INTEGRATIONS_SMTP_FLAG.flag}`, enabled: true, expectedVersion: 0 })).rejects.toMatchObject(owned);
   });
 
   it("requires a fresh step-up for every change", async () => {

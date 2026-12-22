@@ -303,3 +303,19 @@ time. No user agent and no IP in clear.
   - configuration export, which leaves them out;
   - configuration import, which rejects them as `NOT_EXPORTABLE` in the preview and refuses them again in apply.
   `describe` marks them with `ownerWriteOnly: true`, and the settings page shows them read-only with a link to `managedBy`. The flag is opt-in: other `managedBy` settings keep the generic write, because the mail and consent pages use it. The first users are the three `trash.*` retention settings (recovery_ops_engineer).
+
+## Increment 24 (owner-only settings, C10)
+
+- Every setting or flag with an owner page (`managedBy`) is in exactly one class. Class (a) is owner-only:
+  `ownerWriteOnly`, or the new `ownerHook` (transferable, but imported only through the owner's import hook). Class
+  (b) declares a `writeCapability`, which the generic write enforces. `defineSetting` / `defineSecret` refuse a
+  `managedBy` key that is in neither class.
+- `isGenericWriteRefused(def)` is the class (a) test. `platform.admin.settings.update`, `setSecret` and (new)
+  `features.set` refuse class (a) keys with `FORBIDDEN` / `SETTING_OWNER_MANAGED` and `details.href`. Configuration
+  v1 import skips `ownerHook` keys as `OWNER_MANAGED` until the increment 24 owner hooks exist.
+- `ownerHook` keys: the SMTP, Graph and Stripe connection settings, their secrets and flags;
+  `backup.offsite.policy` (`managedBy: /admin/backups`); `files.audio_conversion`; `files.document_editing`; and
+  `orders.attention_alert_hours` / `orders.attention_alerts_enabled`.
+- Defect fixed: before this change, an administrator with step-up could write those keys through the generic path
+  by a direct API call and skip the owner's checks (see `docs/engineering/INCREMENT_24_CONTRACT.md` C10.4).
+- Test: `settingsOwnerBoundary.test.ts` walks the whole registry.

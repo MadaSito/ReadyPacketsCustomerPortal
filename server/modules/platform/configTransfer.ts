@@ -18,7 +18,7 @@ import { z } from "zod";
 import { DomainError, validation } from "../../core/errors.js";
 import type { AuditEmitter, Clock, Db, Tx } from "../../core/types.js";
 import type { PlatformSettingsStore } from "./settingsStore.js";
-import { assertGenericWriteAllowed, getSettingDefinition, isOwnerWriteOnly, listSettingDefinitions } from "./settingsRegistry.js";
+import { assertGenericWriteAllowed, getSettingDefinition, isGenericWriteRefused, listSettingDefinitions } from "./settingsRegistry.js";
 
 export const CONFIG_FORMAT = "readypackets.platform-config";
 export const CONFIG_FORMAT_VERSION = 1;
@@ -155,7 +155,7 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
     if (options.includeSecrets || options.passphrase !== undefined) assertPassphrase(options.passphrase);
     // Re-validate the actor before touching secrets (short transaction; never held across the KDF).
     await db.transaction(guard);
-    const defs = listSettingDefinitions().filter((def) => def.exportable && !isOwnerWriteOnly(def));
+    const defs = listSettingDefinitions().filter((def) => def.exportable && !isGenericWriteRefused(def));
     const entries: { key: string; value: z.core.util.JSONType }[] = [];
     const secretValues: { key: string; value: string }[] = [];
     for (const def of defs) {
@@ -288,7 +288,7 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
         continue;
       }
       // Owner-managed settings (e.g. trash retention) are never imported: the target keeps its own values.
-      if (!def.exportable || isOwnerWriteOnly(def)) {
+      if (!def.exportable || isGenericWriteRefused(def)) {
         rejected.push({ key: entry.key, reason: "NOT_EXPORTABLE" });
         continue;
       }
@@ -316,7 +316,7 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
         continue;
       }
       // Owner-managed settings (e.g. trash retention) are never imported: the target keeps its own values.
-      if (!def.exportable || isOwnerWriteOnly(def)) {
+      if (!def.exportable || isGenericWriteRefused(def)) {
         rejected.push({ key: entry.key, reason: "NOT_EXPORTABLE" });
         continue;
       }

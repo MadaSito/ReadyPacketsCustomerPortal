@@ -109,5 +109,7 @@ export const BACKUP_OFFSITE_POLICY = defineSetting({
   },
   sensitivity: "internal",
   exportable: true,
+  managedBy: { href: "/admin/backups", label: "Backups" },
+  ownerHook: true,
 });
 

@@ -33,7 +33,7 @@ function impl(services: Services): PlatformModuleImpl {
  * settings (e.g. mail.manage), each re-validated in-transaction with its own step-up rule.
  * `keys === "all"` covers configuration import, which may touch any exportable setting.
  */
-function settingWriteGuard(platform: PlatformModuleImpl, principal: SessionPrincipal, keys: readonly string[] | "all"): ActorGuard {
+export function settingWriteGuard(platform: Pick<PlatformModuleImpl, "actorGuard">, principal: SessionPrincipal, keys: readonly string[] | "all"): ActorGuard {
   const defs = keys === "all" ? listSettingDefinitions() : keys.map((key) => getSettingDefinition(key));
   const extra = new Set<Capability>();
   for (const def of defs) if (def && def.kind !== "flag" && def.writeCapability) extra.add(def.writeCapability);
@@ -92,6 +92,8 @@ export const platformRouter = router({
       set: manage
         .input(z.strictObject({ key: settingKey.refine((k) => k.startsWith("feature."), "must be a feature flag"), enabled: z.boolean(), expectedVersion: version }))
         .mutation(async ({ ctx, input }) => {
+          // Increment 24 (C10, L8): connection flags are switched only on their owner page (completeness check).
+          assertGenericWriteAllowed(input.key);
           const platform = impl(ctx.services);
           const store = platform.settingsAdmin();
           await store.setFeature(input.key.slice("feature.".length), input.enabled, {
