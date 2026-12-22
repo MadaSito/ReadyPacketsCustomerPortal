@@ -258,9 +258,17 @@ export function createFactorService(deps: ModuleDeps) {
     return null;
   }
 
+  function selectTimes(db: DbOrTx, userId: number) {
+    return db.select({ times: assuranceAccounts.mfaSelfChangeTimes }).from(assuranceAccounts)
+      .where(eq(assuranceAccounts.userId, userId)).limit(1);
+  }
+
   async function changeFacts(db: DbOrTx, tx: Tx | undefined, actor: SessionPrincipal, facts: MfaMethodFacts, mailReady: boolean, now: Date): Promise<MethodChangeFacts> {
-    const [row] = await db.select({ times: assuranceAccounts.mfaSelfChangeTimes }).from(assuranceAccounts)
-      .where(eq(assuranceAccounts.userId, actor.userId)).limit(1);
+    // Review F4: inside a transaction the 24 h window is read with a locking read, so two concurrent commits can
+    // never both see "2 of 3". Lock order (as everywhere in assurance): users row FOR UPDATE in assertCurrent,
+    // then the assurance account (lockAccount, already held by every caller here; re-locking it is a no-op).
+    const times = tx ? selectTimes(tx, actor.userId).for("update") : selectTimes(db, actor.userId);
+    const [row] = await times;
     return {
       current: facts.stored,
       allowed: await readSetting(deps.settings, MFA_CUSTOMER_METHODS, tx),
@@ -271,6 +279,20 @@ export function createFactorService(deps: ModuleDeps) {
       changeTimes: selfChangeWindow(row?.times, +now),
       now,
     };
+  }
+
+  /**
+   * Increment 23 (review F1): the kept session's proof label when a change commits with no new-factor proof
+   * (`both` → `authenticator` with a strong factor). It is the label of the step-up made for this change, mapped
+   * as sign-in maps factors (`proofOf`: app, passkey and recovery code → `strong`; e-mail code → `email`), never the
+   * sign-in label. `email` is kept only when the new method still allows e-mail; anything else fails closed.
+   */
+  function changeProofLabel(current: CurrentSession, method: MfaMethod): MfaProof {
+    const factor = current.stepUpFactor ?? null;
+    if (factor === null) throw selfChangeError("STEP_UP_REQUIRED");
+    const label: MfaProof = factor === "email_code" ? "email" : "strong";
+    if (label === "email" && !allowsEmail(method)) throw selfChangeError("STRONG_VERIFICATION_REQUIRED");
+    return label;
   }
 
   /**
@@ -315,8 +337,7 @@ export function createFactorService(deps: ModuleDeps) {
       source: "self_service", keepSessionId: actor.sessionId, revokeReason: "SELF_MFA_METHOD_CHANGE",
     });
     await identityMfa(deps).clearSessionPendingInTx(tx, actor.userId, {});
-    const [row] = await tx.select({ times: assuranceAccounts.mfaSelfChangeTimes }).from(assuranceAccounts)
-      .where(eq(assuranceAccounts.userId, actor.userId)).limit(1);
+    const [row] = await selectTimes(tx, actor.userId).for("update"); // F4: the locked row, never a stale snapshot
     const times = [...selfChangeWindow(row?.times, +now).slice(-(SELF_CHANGES_PER_DAY - 1)), +now];
     await tx.update(assuranceAccounts).set({ ...clearedPending, mfaSelfChangeTimes: times, updatedAt: now })
       .where(eq(assuranceAccounts.userId, actor.userId));
@@ -656,7 +677,7 @@ export function createFactorService(deps: ModuleDeps) {
         await invalidateEmailCodes(deps, tx, { userId: actor.userId, sessionIds: [actor.sessionId] });
         await record("auth.mfa_method.self_change_started", tx, actor, { action: "update", attributes: { previous_method: facts.stored, method } });
         if (plan.needsProof === null) {
-          const committed = await selfChangeCommitInTx(tx, actor, now, facts.stored, method, current.mfaProof === "email" ? "email" : "strong");
+          const committed = await selfChangeCommitInTx(tx, actor, now, facts.stored, method, changeProofLabel(current, method));
           return { committed: true as const, needsProof: null, ...committed };
         }
         const written = await identityMfa(deps).setSessionPendingInTx(tx, { userId: actor.userId, sessionId: actor.sessionId, pending: { kind: "self_change", method } });
@@ -702,7 +723,7 @@ export function createFactorService(deps: ModuleDeps) {
         const { facts, method, plan } = await selfGate(tx, actor, current, target, { mailReady, requirePending: true, now });
         if (plan.refused) throw new Error("unreachable");
         if (plan.needsProof === "totp") throw selfChangeError("TOTP_ENROLLMENT_REQUIRED");
-        let proofKind: MfaProof = current.mfaProof === "email" ? "email" : "strong";
+        if (plan.needsProof === null) return selfChangeCommitInTx(tx, actor, now, facts.stored, method, changeProofLabel(current, method));
         if (plan.needsProof === "email") {
           if (!input.code) return null;
           const outcome = await proof(tx, account, { method: "email_code", code: input.code }, {
@@ -712,9 +733,9 @@ export function createFactorService(deps: ModuleDeps) {
             if (outcome !== false) limited = outcome;
             return null;
           }
-          proofKind = "email";
         }
-        return selfChangeCommitInTx(tx, actor, now, facts.stored, method, proofKind);
+        // The new factor proved here is the e-mail code; every target that needs it still allows e-mail.
+        return selfChangeCommitInTx(tx, actor, now, facts.stored, method, "email");
       }, target === "email").catch(onSelfChangeRefusal(actor));
       const hold = limited as { limited: LimitReason; retryAfterSeconds: number } | null;
       if (hold) throw rateLimited(hold.limited, hold.retryAfterSeconds, "Too many unsuccessful codes. Wait and try again.");
