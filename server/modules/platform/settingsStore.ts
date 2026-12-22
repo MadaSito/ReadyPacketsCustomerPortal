@@ -15,7 +15,7 @@ import type { AuditEmitter, AuditEventInput, Clock, Db, FieldCrypto, Logger, Saf
 import type { Capability } from "../../../shared/capabilities.js";
 import { platformSettings } from "./schema.js";
 import { describeSettingFields, type SettingFieldDescription } from "./settingFields.js";
-import { flagKey, getSettingDefinition, listSettingDefinitions, type AnySettingDefinition, type SettingGroup, type SettingManagedBy } from "./settingsRegistry.js";
+import { flagKey, getSettingDefinition, isGenericWriteRefused, listSettingDefinitions, type AnySettingDefinition, type SettingGroup, type SettingManagedBy } from "./settingsRegistry.js";
 
 export interface SettingsStoreDeps {
   db: Db;
@@ -223,8 +223,9 @@ export function createSettingsStore(deps: SettingsStoreDeps): PlatformSettingsSt
       exportable: def.exportable,
       version: row?.version ?? 0,
       updatedAt: row?.updatedAt ?? null,
-      ...(def.kind !== "flag" && def.managedBy ? { managedBy: def.managedBy } : {}),
-      ...(def.kind !== "flag" && def.ownerWriteOnly ? { ownerWriteOnly: true as const } : {}),
+      ...(def.managedBy ? { managedBy: def.managedBy } : {}),
+      // Increment 24 (C10): generic editors show every owner-only setting or flag read-only, with the owner link.
+      ...(isGenericWriteRefused(def) ? { ownerWriteOnly: true as const } : {}),
       ...(def.kind !== "flag" && def.writeCapability ? { writeCapability: def.writeCapability } : {}),
     };
     if (def.kind === "secret") return { ...base, configured: Boolean(row?.secretEnc) };
