@@ -794,6 +794,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
         }
         // Increment 17 (R1/R16): an administrator always uses the authenticator; e-mail codes are retired.
         const reset = role === "admin" ? await mfa.forceAuthenticatorInTx(tx, row, { reason: "role_changed", revokeSessions: false, actorUserId: principal.userId }) : null;
+        // Increment 23 (D3.6, N3): only customers choose — staff (promotion clears it above) loses any pending choice.
+        if (role !== "customer") await mfa.clearChoiceInTx(tx, row.id);
         // A privilege change invalidates every existing session of the target (re-authentication with MFA).
         const revoked = await sessions.revokeAllForUserLockedInTx(tx, row.id, "role_changed");
         await deps.audit.record(

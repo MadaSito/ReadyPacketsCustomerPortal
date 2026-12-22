@@ -47,6 +47,22 @@ export const IDENTITY_MAIL_TEMPLATES: readonly MailTemplate[] = [
     text: () => `The password for your ReadyPackets account was just changed and other sessions were signed out. If this was not you, reset your password immediately and contact support.${footer}`,
   },
   /*
+   * Increment 23 (D5.8, M2, L5): mandatory transactional security notices, sent like auth.password_changed whatever
+   * the notification preferences. `method` is a fixed label (mfaMethodLabel); no address, no code, no token link.
+   */
+  {
+    key: "auth.mfa_method_chosen",
+    vars: ["method"],
+    subject: () => "Two-step verification is set up for your ReadyPackets account",
+    text: (v) => `Two-step verification is now set up for your account: ${str(v.method)}. If this was not you, reset your password and contact support.${footer}`,
+  },
+  {
+    key: "auth.mfa_method_changed",
+    vars: ["method", "removed"],
+    subject: () => "You changed how you verify your ReadyPackets sign-in",
+    text: (v) => `You changed how you verify your sign-in. You now use ${str(v.method)}.${str(v.removed)} If this was not you, reset your password and contact support.${footer}`,
+  },
+  /*
    * Increment 17 (D6, R4): the e-mail sign-in code. Enqueued ONLY through the jobs module's dedicated guarded path
    * (assurance), never through mailer.enqueue. `code` is sensitive; the subject never carries it; no links. The
    * jobs module refuses to render this key unless vars are exactly name/code/minutes and `code` is sensitive.

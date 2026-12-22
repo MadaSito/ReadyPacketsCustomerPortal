@@ -157,6 +157,9 @@ export function createCredentialAdmin(deps: ModuleDeps) {
       return scope(actor, customerId, async (tx, target) => {
         await deps.services.identity.sessions.revokeAllForUser(target.id, { reason: "ADMIN_MFA_RESET", tx });
         await deps.services.assurance.resetSecondFactors(target.id, tx);
+        // Increment 23 (D2.3, L2, LA1): every session's pending value ends; moves adding e-mail cool for 24 h.
+        await identityMfa(deps).clearSessionPendingInTx(tx, target.id);
+        await identityMfa(deps).stampChangeCoolingInTx(tx, target.id);
         await deps.audit.record({
           category: "admin", eventName: "admin.credentials.mfa_reset", action: "update", outcome: "completed",
           actor: { role: actor.role, userId: actor.userId }, resource: { type: "user", publicId: target.publicId },
@@ -196,6 +199,9 @@ export function createCredentialAdmin(deps: ModuleDeps) {
           emailVerified: facts.emailVerified, mailReady, totpEnrolled: state.totpEnrolled, passkeyCount: state.passkeyCount,
           self: target.id === actor.userId,
           emailMethodsAllowed: facts.role !== "admin" && !external,
+          /** Increment 23 (LA2): "Waiting for the customer to choose at next sign-in" (stored method is authenticator). */
+          choicePending: facts.choicePending === true,
+          lastChange: null as null | { at: Date; source: "self_service" | "administrator" | "first_sign_in" },
         };
       });
     },

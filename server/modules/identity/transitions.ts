@@ -13,9 +13,11 @@
  * only together with an acceptable recorded proof (proofAccepted); timestamps alone never imply strength.
  */
 import type { ModuleDeps, Services } from "../../container.js";
-import type { DbOrTx } from "../../core/types.js";
+import type { DbOrTx, Tx } from "../../core/types.js";
 import { TRANSITION_STEPS, type AuthMethod, type TransitionStep, type UserRole } from "../../../shared/domain.js";
-import { effectiveMfaMethod, type MfaMethod, type MfaProof } from "../../../shared/mfaMethod.js";
+import { effectiveMfaMethod, firstChoiceOf, firstChoiceOffer, isChoosingAccount, sessionEffectiveMfaMethod, type MfaMethod, type MfaPendingKind, type MfaProof } from "../../../shared/mfaMethod.js";
+import { readSetting } from "../platform/settingsRegistry.js";
+import { MFA_CUSTOMER_METHODS } from "./settings.js";
 
 /** Increment 06 D13 port (owner assurance_engineer, `server/modules/compliance/policyEnforcement*.ts`). */
 export interface PolicyEnforcementPort {
@@ -42,10 +44,16 @@ type TransitionUser = {
   id: number; emailVerifiedAt: Date | null; mustChangePassword: boolean; role: UserRole; createdAt?: Date;
   /** Increment 17. Missing values fail safe: an unknown source counts as external, an unknown method as authenticator. */
   authSource?: AuthMethod; mfaMethod?: MfaMethod;
+  /** Increment 23 (D3.1): non-null = a local customer waiting for its first method. Missing = not choosing. */
+  mfaChoicePendingSince?: Date | null;
 };
 
 /** What the transition service reads from a session row. `mfaProof` missing = no proof (never verified). */
-export type TransitionSession = { mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; authMethod?: AuthMethod };
+export type TransitionSession = {
+  mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; authMethod?: AuthMethod;
+  /** Increment 23 (D3.1, M3): this session's pending method; only kind `first_choice` affects derivation. */
+  mfaPendingKind?: MfaPendingKind | null; mfaPendingMethod?: MfaMethod | null;
+};
 
 /** Increment 17: the effective method of a (possibly partial) users row — the ONE shared rule, fail-safe defaults. */
 export function effectiveMethodOf(user: { role: UserRole; authSource?: AuthMethod; mfaMethod?: MfaMethod }): MfaMethod {
@@ -88,6 +96,11 @@ export interface TransitionFacts {
   recoveryCodesPending?: boolean;
   /** Increment 17 (R10): the ACCEPTED proof of this session's verification (null when not verified). */
   sessionProof?: MfaProof | null;
+  /**
+   * Increment 23 (D3.3): the account is choosing, two methods are available by database facts and this LOCAL
+   * session has not chosen yet. Adds `choose_mfa_method` and suppresses every MFA step (they follow the choice).
+   */
+  mfaChoiceRequired?: boolean;
 }
 
 /**
@@ -106,7 +119,10 @@ export function deriveSteps(facts: TransitionFacts): TransitionStep[] {
   const pending = new Set<TransitionStep>();
   if (!facts.emailVerified) pending.add("verify_email");
   const authenticatorEnrolled = facts.authenticatorEnrolled ?? facts.mfaEnrolled;
-  if (facts.entraMfaSession === true) {
+  if (facts.mfaChoiceRequired === true && facts.entraMfaSession !== true) {
+    // Increment 23 (D3.3): nothing about MFA can be decided before the choice; the step replaces them.
+    pending.add("choose_mfa_method");
+  } else if (facts.entraMfaSession === true) {
     // Exactly main's rule (the e-mail factor never exists on an Entra session).
     const entraWaiver = facts.sessionMfaVerified && !facts.mustChangePassword;
     if (authenticatorEnrolled && !facts.sessionMfaVerified) pending.add("mfa_challenge");
@@ -134,16 +150,27 @@ export function deriveSteps(facts: TransitionFacts): TransitionStep[] {
  * locally; a session counts as verified only with an accepted proof (proofAccepted).
  */
 export function mfaFacts(input: {
-  user: Pick<TransitionUser, "emailVerifiedAt" | "mustChangePassword" | "role" | "authSource" | "mfaMethod">;
+  user: Pick<TransitionUser, "emailVerifiedAt" | "mustChangePassword" | "role" | "authSource" | "mfaMethod" | "mfaChoicePendingSince">;
   session: TransitionSession | undefined;
   authenticatorEnrolled: boolean;
   recoveryCodesAcknowledged: boolean;
   recoveryCodesPending?: boolean;
+  /** Increment 23 (S2): methods customers may choose. Absent ⇒ the code default {authenticator, email}. */
+  customerMethods?: readonly MfaMethod[];
 }): Omit<TransitionFacts, "policyAcceptanceRequired" | "onboardingRequired"> {
   const { user, session, authenticatorEnrolled } = input;
   const entra = session?.authMethod === "entra";
-  const effective = entra ? "authenticator" : effectiveMethodOf(user);
   const emailVerified = user.emailVerifiedAt !== null;
+  // Increment 23 (D3.3): THE session-aware rule. A choosing account's local session uses the method it chose;
+  // everything else (and every caller without a session) uses the user-level effective method.
+  const choosing = !entra && session?.authMethod === "local" && isChoosingAccount({ role: user.role, authSource: user.authSource, mfaChoicePendingSince: user.mfaChoicePendingSince });
+  const effective = entra
+    ? "authenticator"
+    : choosing
+      ? sessionEffectiveMfaMethod({ role: user.role, authSource: user.authSource ?? "entra", mfaMethod: user.mfaMethod ?? "authenticator", mfaChoicePendingSince: user.mfaChoicePendingSince }, session)
+      : effectiveMethodOf(user);
+  const mfaChoiceRequired = choosing && firstChoiceOf(session) === null
+    && firstChoiceOffer({ allowed: input.customerMethods ?? ["authenticator", "email"], emailVerified }).stepRequired;
   const verified = session !== undefined && session.mfaVerifiedAt !== null && session.mfaVerifiedAt !== undefined
     && proofAccepted(session.mfaProof, effective, session.authMethod);
   const emailFactor = effective !== "authenticator" && emailVerified;
@@ -158,6 +185,7 @@ export function mfaFacts(input: {
     authenticatorEnrolled,
     recoveryCodesPending: input.recoveryCodesPending ?? (authenticatorEnrolled && !input.recoveryCodesAcknowledged),
     sessionProof: verified ? (session?.mfaProof ?? null) : null,
+    mfaChoiceRequired,
   };
 }
 
@@ -221,6 +249,8 @@ export function createTransitionService(deps: ModuleDeps) {
       // compliance module at all (isolated unit harnesses; the real container always mounts it) skips the step.
       const policyAcceptanceRequired = await requiresPolicyAcceptance(user, tx);
       const onboardingRequired = await requiresOnboarding(user, tx);
+      // Increment 23 (S2): read only for a choosing account (one settings read; fails closed like the rest).
+      const customerMethods = user.mfaChoicePendingSince ? await readSetting(deps.settings, MFA_CUSTOMER_METHODS, tx as Tx | undefined) : undefined;
       const state = assurance as typeof assurance & { strongFactorEnrolled?: boolean; recoveryCodesPending?: boolean };
       // Increment 17: authenticator family only (assurance's own `mfaEnrolled` may count e-mail; it is not used here).
       const authenticatorEnrolled = typeof state.strongFactorEnrolled === "boolean"
@@ -234,6 +264,7 @@ export function createTransitionService(deps: ModuleDeps) {
           session,
           authenticatorEnrolled,
           recoveryCodesAcknowledged: assurance.recoveryCodesAcknowledged === true,
+          ...(customerMethods ? { customerMethods } : {}),
           ...(typeof state.recoveryCodesPending === "boolean" ? { recoveryCodesPending: state.recoveryCodesPending } : {}),
         }),
       };

@@ -174,6 +174,13 @@ describe("assurance: isolated transactional model", () => {
           return { previous, changed: previous !== method };
         },
         hasVerifiedEntraLinkInTx: async (_tx: Tx, userId: number) => entraLinked.has(userId),
+        // Increment 23 harness ports (the real ones are tested in increment23.test.ts).
+        clearSessionPendingInTx: async () => [],
+        stampChangeCoolingInTx: async (tx: Tx, userId: number) => {
+          const until = new Date(+h.clock.now() + 24 * 3_600_000);
+          await tx.update(users).set({ mfaChangeCoolingUntil: until }).where(eq(users.id, userId));
+          return until;
+        },
         async isEmailCodeSessionLive(tx: DbOrTx, input: { sessionId: string; userId: number }) {
           const facts = await mfaFacts(tx, input.userId);
           const [session] = await tx.select().from(userSessions).where(and(

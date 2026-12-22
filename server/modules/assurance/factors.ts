@@ -3,7 +3,9 @@ import { and, eq, isNull } from "drizzle-orm";
 import { Secret } from "otpauth";
 import QRCode from "qrcode";
 import type { ModuleDeps } from "../../container.js";
-import type { MfaProof } from "../../../shared/mfaMethod.js";
+import { isFirstChoiceMethod, firstChoiceOffer, type MfaMethod, type MfaProof, type StepUpFactor } from "../../../shared/mfaMethod.js";
+import { readSetting } from "../platform/settingsRegistry.js";
+import { MFA_CUSTOMER_METHODS } from "../identity/settings.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import { conflict, DomainError, forbidden, notFound } from "../../core/errors.js";
 import type { AuditEventInput, DbOrTx, SafeAttributeValue, SessionPrincipal, Tx } from "../../core/types.js";
@@ -62,6 +64,25 @@ function recoveryNeedsStrongProof(): DomainError {
     "Verify with your authenticator app or passkey to see recovery codes.");
 }
 
+/** Increment 23 (L3/L6): a first-choice re-check refused under lock; the caller's transaction rolls back. */
+class ChoiceRefusal extends Error {
+  constructor(readonly refusal: DomainError) { super(refusal.reasonCode); }
+}
+const CHOICE_REFUSALS: ReadonlySet<string> = new Set(["MFA_METHOD_NOT_OFFERED", "EMAIL_NOT_VERIFIED", "EXTERNAL_ACCOUNT_UNSUPPORTED", "EXTERNAL_SESSION"]);
+
+function choiceError(reason: "MFA_METHOD_NOT_OFFERED" | "EMAIL_NOT_VERIFIED" | "MAIL_NOT_READY" | "MFA_METHOD_ALREADY_SET" | "NOT_A_CUSTOMER" | "EXTERNAL_SESSION" | "EXTERNAL_ACCOUNT_UNSUPPORTED" | "MFA_CHANGE_NOT_STARTED"): DomainError {
+  switch (reason) {
+    case "MFA_METHOD_NOT_OFFERED": return conflict(reason, "That verification method is not offered.");
+    case "EMAIL_NOT_VERIFIED": return conflict(reason, "Verify your e-mail address before using e-mail codes.");
+    case "MAIL_NOT_READY": return new DomainError("NOT_CONFIGURED", reason, "E-mail codes are unavailable right now. Choose the authenticator app or try again later.");
+    case "MFA_METHOD_ALREADY_SET": return conflict(reason, "Your verification method is already set.");
+    case "NOT_A_CUSTOMER": return new DomainError("FORBIDDEN", reason, "Only customer accounts can choose their verification method.");
+    case "EXTERNAL_SESSION": return new DomainError("FORBIDDEN", reason, "This sign-in cannot change the verification method.");
+    case "EXTERNAL_ACCOUNT_UNSUPPORTED": return conflict(reason, "Accounts that sign in with an external identity provider use an authenticator app or passkey.");
+    default: return conflict(reason, "Choose a verification method first.");
+  }
+}
+
 export function createFactorService(deps: ModuleDeps) {
   async function record(eventName: string, tx: Tx | undefined, actor?: AuditActor, options?: EventOptions, passkeyId?: string) {
     await deps.audit.record({
@@ -86,15 +107,16 @@ export function createFactorService(deps: ModuleDeps) {
     });
   }
 
-  async function methodFacts(db: DbOrTx, userId: number): Promise<MfaMethodFacts> {
-    const facts = await identityMfa(deps).mfaMethodInTx(db, userId);
+  /** Increment 23 (D3.3): with a session id, the SESSION-effective method (a choosing session's chosen method). */
+  async function methodFacts(db: DbOrTx, userId: number, sessionId?: string): Promise<MfaMethodFacts> {
+    const facts = await identityMfa(deps).mfaMethodInTx(db, userId, sessionId ? { sessionId } : {});
     if (!facts) throw new DomainError("UNAUTHENTICATED", "SESSION_NOT_CURRENT", "Your session has ended. Sign in again.");
     return facts;
   }
 
   /** R12: authenticator, passkey and recovery-code mutations need a method that includes the authenticator family. */
-  async function requireAuthenticatorFamily(db: DbOrTx, userId: number): Promise<void> {
-    if (!allowsAuthenticator((await methodFacts(db, userId)).effective)) throw authenticatorNotAllowed();
+  async function requireAuthenticatorFamily(db: DbOrTx, userId: number, sessionId?: string): Promise<void> {
+    if (!allowsAuthenticator((await methodFacts(db, userId, sessionId)).effective)) throw authenticatorNotAllowed();
   }
 
   /** Checked before the transaction, under the user lock at the start, and again before commit. */
@@ -102,14 +124,69 @@ export function createFactorService(deps: ModuleDeps) {
     actor: SessionPrincipal, work: (tx: Tx, account: AssuranceAccount, now: Date, current: CurrentSession) => Promise<T>,
     guardLocalAdmin = false,
   ): Promise<T> {
-    await requireAuthenticatorFamily(deps.db, actor.userId);
+    await requireAuthenticatorFamily(deps.db, actor.userId, actor.sessionId);
     return actorTx(actor, async (tx, account, now, current) => {
-      await requireAuthenticatorFamily(tx, actor.userId);
+      await requireAuthenticatorFamily(tx, actor.userId, actor.sessionId);
       const result = await work(tx, account, now, current);
-      await requireAuthenticatorFamily(tx, actor.userId);
+      await requireAuthenticatorFamily(tx, actor.userId, actor.sessionId);
       return result;
     }, guardLocalAdmin);
   }
+
+  /**
+   * Increment 23 (D3.5, L6): the first-sign-in re-check under the proof's locks. `commit: false` runs BEFORE the
+   * code is evaluated; `commit: true` after it succeeded, in the same transaction. A refusal becomes ChoiceRefusal
+   * (the transaction rolls back — proof included, L3 — and choiceDenied runs).
+   */
+  async function choiceGate(tx: Tx, actor: SessionPrincipal, commit: boolean): Promise<{ method: MfaMethod; otherSessionIds: string[] } | null> {
+    try {
+      return await identityMfa(deps).firstChoiceInTx(tx, actor.userId, actor.sessionId, { commit });
+    } catch (error) {
+      if (error instanceof DomainError && CHOICE_REFUSALS.has(error.reasonCode)) throw new ChoiceRefusal(error);
+      throw error;
+    }
+  }
+
+  /** D3.5 steps 3-5 (assurance side): audit, retire other sessions' setups and codes, in-app notice. Same tx. */
+  async function choiceRecorded(tx: Tx, actor: SessionPrincipal, account: AssuranceAccount, now: Date, method: MfaMethod): Promise<void> {
+    if (account.pendingTotpSessionId && account.pendingTotpSessionId !== actor.sessionId) {
+      await tx.update(assuranceAccounts).set({ ...clearedPending, updatedAt: now }).where(eq(assuranceAccounts.id, account.id));
+    }
+    // This session's code (if any) was just redeemed; every other session's codes are retired.
+    await invalidateEmailCodes(deps, tx, { userId: actor.userId });
+    await record("auth.mfa_method.chosen", tx, actor, { action: "update", attributes: { method, source: "first_sign_in" } });
+    await deps.services.engagement.notify({
+      userId: actor.userId, kind: "security.mfa_method_chosen", title: "Two-step verification is set up",
+      body: `Two-step verification is now set up for your account: ${method === "email" ? "e-mail codes" : "an authenticator app"}. If this was not you, reset your password and contact support.`,
+      link: "/account/security", skipEmail: true,
+    }, tx);
+  }
+
+  /**
+   * L3/L6: after a refused first-choice re-check (the proof's transaction rolled back), a second transaction clears
+   * this session's pending value, retires its pending TOTP setup and e-mail codes, and audits the refusal.
+   */
+  async function choiceDenied(actor: SessionPrincipal, refusal: DomainError): Promise<never> {
+    try {
+      await deps.db.transaction(async (tx) => {
+        await assertCurrent(deps, actor, tx);
+        const now = deps.clock.now();
+        await identityMfa(deps).setSessionPendingInTx(tx, { userId: actor.userId, sessionId: actor.sessionId, pending: null });
+        const account = await lockAccount(tx, actor.userId, now);
+        if (account.pendingTotpSessionId === actor.sessionId) {
+          await tx.update(assuranceAccounts).set({ ...clearedPending, updatedAt: now }).where(eq(assuranceAccounts.id, account.id));
+        }
+        await invalidateEmailCodes(deps, tx, { userId: actor.userId, sessionIds: [actor.sessionId] });
+        await record("auth.mfa_method.choice_denied", tx, actor, { action: "update", outcome: "denied", reasonCode: refusal.reasonCode, severity: "WARN" });
+      });
+    } catch (error) {
+      deps.logger.warn("assurance.mfa_choice.deny_cleanup_failed", { reasonCode: error instanceof DomainError ? error.reasonCode : "ERROR" });
+    }
+    throw refusal;
+  }
+
+  const onChoiceRefusal = (actor: SessionPrincipal) => (error: unknown): Promise<never> =>
+    error instanceof ChoiceRefusal ? choiceDenied(actor, error.refusal) : Promise.reject(error);
 
   async function emailAudit(eventName: string, tx: Tx | undefined, actor: AuditActor, purpose: string, options: EventOptions = {}) {
     await record(eventName, tx, actor, { ...options, attributes: { purpose, factor: "email_code" } });
@@ -155,7 +232,8 @@ export function createFactorService(deps: ModuleDeps) {
   ): Promise<ProofResult> {
     const now = deps.clock.now();
     // R1/R9/D5: the live effective method decides which factors are acceptable, whatever the client sends.
-    const facts = await identityMfa(deps).mfaMethodInTx(tx, account.userId);
+    // Increment 23 (D3.3): session-aware — a choosing session is judged by the method it chose.
+    const facts = await identityMfa(deps).mfaMethodInTx(tx, account.userId, binding.sessionId ? { sessionId: binding.sessionId } : {});
     if (!facts) return false;
     if (input.method === "email_code") {
       const purpose = binding.purpose;
@@ -269,6 +347,10 @@ export function createFactorService(deps: ModuleDeps) {
     return factor.method === "email_code" ? "email" : "strong";
   }
 
+  function stepUpFactorOf(factor: SecondFactorInput): StepUpFactor {
+    return factor.method === "email_code" ? "email_code" : factor.method === "recovery_code" ? "recovery_code" : factor.method === "passkey" ? "passkey" : "totp";
+  }
+
   function factorAttributes(factor: SecondFactorInput): EventOptions | undefined {
     return factor.method === "email_code" ? { attributes: { factor: "email_code" } } : undefined;
   }
@@ -309,14 +391,62 @@ export function createFactorService(deps: ModuleDeps) {
   }
 
   return {
+    /**
+     * Increment 23 (D3.4): the first-sign-in choice. Only while the FIRST pending step is choose_mfa_method (N2).
+     * Records this session's `first_choice` value; nothing about the account changes until the first proof.
+     */
+    async chooseMfaMethod(actor: SessionPrincipal, input: { method: string }) {
+      requireTransition(actor, "choose_mfa_method");
+      await throttle(deps, actor.userId);
+      if (!isFirstChoiceMethod(input.method)) throw choiceError("MFA_METHOD_NOT_OFFERED");
+      const method = input.method;
+      // Readiness reads settings on its own connection; never inside the transaction.
+      const mailReady = method === "email" ? await emailMailReady() : true;
+      await actorTx(actor, async (tx) => {
+        const facts = await methodFacts(tx, actor.userId, actor.sessionId);
+        if (facts.role !== "customer") throw choiceError("NOT_A_CUSTOMER");
+        if (actor.authMethod !== "local") throw choiceError("EXTERNAL_SESSION");
+        if (facts.authSource !== "local" || await identityMfa(deps).hasVerifiedEntraLinkInTx(tx, actor.userId)) throw choiceError("EXTERNAL_ACCOUNT_UNSUPPORTED");
+        if (!facts.choicePending) throw choiceError("MFA_METHOD_ALREADY_SET");
+        const allowed = await readSetting(deps.settings, MFA_CUSTOMER_METHODS, tx);
+        const option = firstChoiceOffer({ allowed, emailVerified: facts.emailVerified, mailReady }).methods.find((m) => m.method === method);
+        if (!option) throw choiceError("MFA_METHOD_NOT_OFFERED");
+        if (option.unavailableReason) throw choiceError(option.unavailableReason);
+        const written = await identityMfa(deps).setSessionPendingInTx(tx, { userId: actor.userId, sessionId: actor.sessionId, pending: { kind: "first_choice", method } });
+        if (!written) throw choiceError("EXTERNAL_SESSION");
+        await record("auth.mfa_method.choice_started", tx, actor, { action: "update", attributes: { method } });
+      });
+      deps.logger.info("assurance.mfa_choice.started", { method });
+      return ok;
+    },
+    /**
+     * Increment 23 (D3.4): back to the choice before the first success. Only a remediation session holding a
+     * `first_choice` value. Retires this session's pending TOTP setup and e-mail codes.
+     */
+    async resetMfaChoice(actor: SessionPrincipal) {
+      if (actor.state !== "remediation") throw forbidden("TRANSITION_NOT_PERMITTED");
+      await throttle(deps, actor.userId);
+      await actorTx(actor, async (tx, account, now) => {
+        const facts = await methodFacts(tx, actor.userId, actor.sessionId);
+        if (!facts.choicePending) throw choiceError("MFA_METHOD_ALREADY_SET");
+        if (facts.sessionPending?.kind !== "first_choice") throw choiceError("MFA_CHANGE_NOT_STARTED");
+        await identityMfa(deps).setSessionPendingInTx(tx, { userId: actor.userId, sessionId: actor.sessionId, pending: null });
+        if (account.pendingTotpSessionId === actor.sessionId) {
+          await tx.update(assuranceAccounts).set({ ...clearedPending, updatedAt: now }).where(eq(assuranceAccounts.id, account.id));
+        }
+        await invalidateEmailCodes(deps, tx, { userId: actor.userId, sessionIds: [actor.sessionId] });
+        await record("auth.mfa_method.choice_reset", tx, actor, { action: "update", attributes: { method: facts.sessionPending.method } });
+      });
+      return ok;
+    },
     async getSecurityState(actor: SessionPrincipal) {
-      const pre = await methodFacts(deps.db, actor.userId);
+      const pre = await methodFacts(deps.db, actor.userId, actor.sessionId);
       // Readiness reads settings on its own connection; never inside the transaction.
       const mailReady = allowsEmail(pre.effective) ? await emailMailReady() : false;
       return deps.db.transaction(async (tx) => {
         // A session can be revoked between request resolution and this read.
         const current = await assertCurrent(deps, actor, tx);
-        const facts = await methodFacts(tx, actor.userId);
+        const facts = await methodFacts(tx, actor.userId, actor.sessionId);
         const emailCodeUnavailableReason = !allowsEmail(facts.effective) ? "METHOD_NOT_ALLOWED" as const
           : actor.authMethod !== "local" ? "EXTERNAL_SESSION" as const
             : !facts.emailVerified ? "EMAIL_NOT_VERIFIED" as const
@@ -328,6 +458,8 @@ export function createFactorService(deps: ModuleDeps) {
           emailCodeUnavailableReason,
           sessionProof: { mfa: current.mfaProof, stepUp: current.stepUpProof },
           recoveryCodesRemaining: await recoveryCount(tx, actor.userId),
+          /** Increment 23 (D4): this session's pending value. */
+          pending: facts.sessionPending ?? null,
         };
       });
     },
@@ -366,14 +498,14 @@ export function createFactorService(deps: ModuleDeps) {
       // R1/R9: never for administrators, external accounts or Entra/SAML sessions.
       if (actor.role === "admin" || actor.authMethod !== "local") return refuse("EMAIL_CODE_NOT_ALLOWED");
       if (purpose === "step_up" && input.password === undefined) return refuse("AUTHENTICATION_PROOF_INVALID");
-      const pre = await methodFacts(deps.db, actor.userId);
+      const pre = await methodFacts(deps.db, actor.userId, actor.sessionId);
       if (!allowsEmail(pre.effective)) return refuse("EMAIL_CODE_NOT_ALLOWED");
       if (!pre.emailVerified) return refuse("EMAIL_NOT_VERIFIED");
       // R14: a capture-only or disabled route does not count. Never falls back to QR enrolment.
       if (!await emailMailReady()) return refuse("MAIL_NOT_READY");
       let passwordFailed = false;
       const outcome = await actorTx(actor, async (tx, account, now) => {
-        const facts = await methodFacts(tx, actor.userId);
+        const facts = await methodFacts(tx, actor.userId, actor.sessionId);
         const subject = await deps.services.identity.getUser(actor.userId, { tx });
         if (!subject || !allowsEmail(facts.effective) || facts.role === "admin" || facts.authSource !== "local") {
           return { refused: "EMAIL_CODE_NOT_ALLOWED" as SendRefusal, tx };
@@ -409,13 +541,18 @@ export function createFactorService(deps: ModuleDeps) {
       try {
         const issue = await liveIssuance(deps, input.issueId, input.userId);
         if (!issue) return false;
-        const facts = await identityMfa(deps).mfaMethodInTx(deps.db, input.userId);
-        if (!facts || facts.status !== "active" || !allowsEmail(facts.effective) || !facts.emailVerified) return false;
+        // Increment 23 (D3.3, M3): the issuance's session decides — its chosen first method, or (purpose
+        // method_change) its self_change target; isEmailCodeSessionLive applies the same purpose + target rule.
+        const facts = await identityMfa(deps).mfaMethodInTx(deps.db, input.userId, { sessionId: issue.sessionId });
+        if (!facts || facts.status !== "active" || !facts.emailVerified) return false;
+        if (issue.purpose === "method_change") {
+          if (facts.sessionPending?.kind !== "self_change" || !allowsEmail(facts.sessionPending.method)) return false;
+        } else if (!allowsEmail(facts.effective)) return false;
         const subject = await deps.services.identity.getUser(input.userId);
         if (!subject?.emailVerified) return false;
         if (!digestsEqual(issue.mailboxHash, mailboxDigest(deps, input.userId, subject.email))
           || !digestsEqual(issue.mailboxHash, mailboxDigest(deps, input.userId, input.recipientAddress))) return false;
-        return await identityMfa(deps).isEmailCodeSessionLive(deps.db, { sessionId: issue.sessionId, userId: input.userId });
+        return await identityMfa(deps).isEmailCodeSessionLive(deps.db, { sessionId: issue.sessionId, userId: input.userId, purpose: issue.purpose });
       } catch {
         return false;
       }
@@ -468,6 +605,8 @@ export function createFactorService(deps: ModuleDeps) {
       const refusal: { stale: "TOTP_SETUP_EXPIRED" | "TOTP_SETUP_REPLACED" | null } = { stale: null };
       const result = await familyTx(actor, async (tx, account, now, current) => {
         authorizeTotpEnrollment(actor, now);
+        // Increment 23 (L6): the first-choice re-check runs before the code is looked at.
+        if (!isFull(actor)) await choiceGate(tx, actor, false);
         if (!isFull(actor) && account.totpSecretEnc) {
           await denied("auth.totp.enrollment_denied", actor, tx);
           return null;
@@ -497,6 +636,11 @@ export function createFactorService(deps: ModuleDeps) {
           ? { recoveryCodes: null, recoverySetId: null }
           : await replaceRecoveryCodes(deps, tx, account, now);
         await record(account.totpSecretEnc ? "auth.totp.replaced" : "auth.totp.enrolled", tx, actor, { action: "update" });
+        // Increment 23 (D3.5): the first confirmed authenticator of a choosing account records `authenticator`.
+        if (!isFull(actor)) {
+          const chosen = await choiceGate(tx, actor, true);
+          if (chosen) await choiceRecorded(tx, actor, { ...account, ...clearedPending }, now, chosen.method);
+        }
         // Lead ruling (b): confirming the new app IS proof of the new factor. A full session whose verification
         // or step-up came from an e-mail code becomes strong here, so the recovery codes it receives are shown
         // to strong proof only (R12/R18). Administration stays refused through the sticky e-mail marker (ruling c).
@@ -505,7 +649,7 @@ export function createFactorService(deps: ModuleDeps) {
           ? await proofSessions(deps).markMfaVerified(actor.sessionId, { tx, proof: "strong" })
           : upgrade ? await proofSessions(deps).markStepUp(actor.sessionId, { tx, proof: "strong" }) : undefined;
         return { data: recovery, issued };
-      });
+      }).catch(onChoiceRefusal(actor));
       // Thrown after the transaction so the refusal stays in the audit trail.
       if (refusal.stale) {
         throw conflict(refusal.stale, refusal.stale === "TOTP_SETUP_EXPIRED"
@@ -566,7 +710,9 @@ export function createFactorService(deps: ModuleDeps) {
       requireTransition(actor, "mfa_challenge");
       await throttle(deps, actor.userId);
       let limited: { limited: LimitReason; retryAfterSeconds: number } | null = null;
-      const issued = await actorTx(actor, async (tx, account) => {
+      const issued = await actorTx(actor, async (tx, account, now) => {
+        // Increment 23 (L6): the first-choice re-check runs before the code is looked at.
+        await choiceGate(tx, actor, false);
         const result = await proof(tx, account, factor, {
           sessionId: actor.sessionId, purpose: "challenge", localSession: actor.authMethod === "local",
         }, actor);
@@ -576,8 +722,11 @@ export function createFactorService(deps: ModuleDeps) {
           return null;
         }
         await record("auth.mfa.verified", tx, actor, factorAttributes(factor));
+        // Increment 23 (D3.5): the first successful challenge of a choosing account records the chosen method.
+        const chosen = await choiceGate(tx, actor, true);
+        if (chosen) await choiceRecorded(tx, actor, account, now, chosen.method);
         return proofSessions(deps).markMfaVerified(actor.sessionId, { tx, proof: proofOf(factor) });
-      }, actor.role === "admin" && factor.method === "totp");
+      }, actor.role === "admin" && factor.method === "totp").catch(onChoiceRefusal(actor));
       const delay = limited as { limited: LimitReason; retryAfterSeconds: number } | null;
       if (delay) throw rateLimited(delay.limited, delay.retryAfterSeconds);
       await signInSignal(actor, factor, issued ? "success" : "failure");
@@ -604,7 +753,8 @@ export function createFactorService(deps: ModuleDeps) {
           return null;
         }
         await record("auth.step_up.verified", tx, actor, factorAttributes(factor));
-        return proofSessions(deps).markStepUp(actor.sessionId, { tx, proof: proofOf(factor) });
+        // Increment 23 (M1): the factor family is recorded with the step-up (D5.2 reads it).
+        return proofSessions(deps).markStepUp(actor.sessionId, { tx, proof: proofOf(factor), factor: stepUpFactorOf(factor) });
       }, actor.role === "admin" && factor.method === "totp");
       const delay = limited as { limited: LimitReason; retryAfterSeconds: number } | null;
       if (delay) throw rateLimited(delay.limited, delay.retryAfterSeconds);
@@ -616,7 +766,7 @@ export function createFactorService(deps: ModuleDeps) {
       requireFresh(actor, deps.clock.now());
       return familyTx(actor, async (tx, account, now) => {
         requireFresh(actor, now);
-        const both = (await methodFacts(tx, actor.userId)).effective === "both";
+        const both = (await methodFacts(tx, actor.userId, actor.sessionId)).effective === "both";
         if (!both && (await getPasskeys(tx, actor.userId)).length < 1)
           throw conflict("LAST_STRONG_FACTOR", "Register a passkey before removing your authenticator app.");
         await tx.update(assuranceAccounts).set({
@@ -689,7 +839,7 @@ export function createFactorService(deps: ModuleDeps) {
           await record("auth.passkey.manage_denied", tx, actor, { outcome: "denied", reasonCode: "PASSKEY_NOT_FOUND", severity: "WARN" });
           return false;
         }
-        const both = (await methodFacts(tx, actor.userId)).effective === "both";
+        const both = (await methodFacts(tx, actor.userId, actor.sessionId)).effective === "both";
         if (!both && keys.length < 2 && !account.totpSecretEnc)
           throw conflict("LAST_STRONG_FACTOR", "Register another passkey or authenticator app before removing this passkey.");
         if (actor.role === "admin" && keys.length === 1 && account.totpFailures >= TOTP_FAILURE_LIMIT)
