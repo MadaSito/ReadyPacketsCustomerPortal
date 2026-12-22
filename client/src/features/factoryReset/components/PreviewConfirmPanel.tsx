@@ -280,6 +280,14 @@ export function PreviewConfirmPanel({
         title="Confirm and schedule factory reset"
         description="Complete all required acknowledgements and type this installation's canonical host name."
       >
+        {preview.mailSettingsReset ? (
+          <div className="mb-4">
+            <Callout tone="warning" title="Mail settings will be cleared">
+              {preview.mailSettingsResetNotice ??
+                "This reset also cleared the mail settings, so completion notices cannot be sent until mail is set up again."}
+            </Callout>
+          </div>
+        ) : null}
         <form className="grid gap-4" onSubmit={handleSubmit}>
           {preview.requiredAcknowledgements.length > 0 ? (
             <fieldset className="grid gap-2.5">

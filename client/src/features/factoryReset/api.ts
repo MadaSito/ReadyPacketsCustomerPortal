@@ -98,9 +98,11 @@ export type ReasonCode =
   | "HOST_RELEASE"
   | "EVIDENCE_PENDING"
   | "AUDIT_SEAL_INCOMPLETE"
+  | "SIEM_SPOOL_INCOMPLETE"
   | "EVIDENCE_NOT_INDEPENDENT"
   | "STALE_RUNNING"
-  | "STEP_FAILED";
+  | "STEP_FAILED"
+  | "RESET_BUSY";
 
 export type RequiredAcknowledgement =
   | "evidence_exported"
@@ -182,6 +184,8 @@ export type PreviewView = {
   lastVerifiedBackupAt: string | null;
   backupRecommendation: string;
   requiredAcknowledgements: RequiredAcknowledgement[];
+  mailSettingsReset?: boolean;
+  mailSettingsResetNotice?: string | null;
   confirmationHost: string;
   cancelWindowMinutes: 10;
   previewToken: string;
@@ -357,7 +361,8 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   EVIDENCE_CHANNELS_FAILED: "Evidence delivery failed. Check mail and SIEM configuration before starting.",
   EVIDENCE_PENDING: "Evidence delivery is still pending. Refresh the run status before starting.",
   EVIDENCE_NOT_INDEPENDENT: "Evidence must reach a destination or recipient other than the acting administrator.",
-  AUDIT_SEAL_INCOMPLETE: "Audit log sealing has not completed for the confirmation event yet. Try again shortly.",
+  AUDIT_SEAL_INCOMPLETE: "The audit log could not be sealed in time, so the next step did not proceed. Review the run or try again.",
+  SIEM_SPOOL_INCOMPLETE: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start.",
   WINDOW_OPEN: "The 10-minute cancel window is still open. Wait until it ends before starting.",
   WINDOW_CLOSED: "The cancel window has ended; this run can no longer be cancelled.",
   RUN_EXPIRED: "The start deadline passed before the reset started. The gate has been released.",
@@ -367,6 +372,7 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   MANIFEST_CHANGED: "The server release changed while this run was open. Review or abandon the run.",
   STALE_RUNNING: "The previous runner stopped unexpectedly. You can continue or abandon this run.",
   STEP_FAILED: "A reset stage failed. Review the error and either continue or abandon this run.",
+  RESET_BUSY: "Another change was being saved at the same moment. Try again.",
   FACTORY_RESET_IN_PROGRESS: "A factory reset is open and holds the system gate.",
 };
 
