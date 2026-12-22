@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -186,6 +186,41 @@ describe("Toasts", () => {
     await user.click(btn);
     expect(screen.getByRole("alert")).toHaveTextContent("Upload failed");
     expect(btn).toHaveFocus();
+  });
+
+  it("clears pending auto-dismiss timers on unmount", () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { unmount } = renderUi(<ToastHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Go" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("Upload failed");
+      expect(vi.getTimerCount()).toBe(1);
+
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      vi.advanceTimersByTime(10_000);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the pending auto-dismiss timer on manual dismiss", () => {
+    vi.useFakeTimers();
+    try {
+      renderUi(<ToastHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Go" }));
+      expect(vi.getTimerCount()).toBe(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+      expect(vi.getTimerCount()).toBe(0);
+      expect(screen.getByRole("alert")).toBeEmptyDOMElement();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
