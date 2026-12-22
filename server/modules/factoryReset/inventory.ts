@@ -23,7 +23,7 @@ export const removedRoles = (options: ResetOptions): readonly string[] => (optio
 const roleList = (roles: readonly string[]) => sql.join(roles.map((role) => sql`${role}`), sql`, `);
 
 /** SQL predicate on an owner column: the row belongs to a removed account. */
-function ownedByRemoved(table: string, roles: readonly string[]): SQL {
+export function ownedByRemoved(table: string, roles: readonly string[]): SQL {
   const owner = OWNER_COLUMNS[table];
   if (!owner) throw new Error(`FACTORY_RESET_OWNER_UNDECLARED:${table}`);
   const column = sql.identifier(owner.column);
@@ -76,6 +76,13 @@ const add = (map: Map<Category, number>, category: Category, n: number) => { map
  * table with an `id`, the CONFIG table counts and maxima when option iii is on, the sorted kept administrator ids,
  * the options and the manifest version.
  */
+/**
+ * Per-request counters that every call (the preview and the confirm themselves included) writes. They are counted and
+ * removed, but kept out of the fingerprint: otherwise a first confirm always refuses PREVIEW_STALE (same reasoning as
+ * the checkpoint-1 checksum exclusions, N-f).
+ */
+export const FINGERPRINT_VOLATILE: ReadonlySet<string> = new Set(["http_rate_limit_counters", "api_rate_windows"]);
+
 export async function takeInventory(db: DbOrTx, options: ResetOptions): Promise<Inventory> {
   const roles = removedRoles(options);
   const withId = await tablesWithId(db);
@@ -83,11 +90,16 @@ export async function takeInventory(db: DbOrTx, options: ResetOptions): Promise<
   const kept = new Map<Category, number>();
   const configuration = new Map<Category, number>();
   const maxima: Record<string, number> = {};
+  const volatile = new Map<Category, number>();
   for (const [table, entry] of Object.entries(TABLE_MANIFEST).sort(([a], [b]) => a.localeCompare(b))) {
     const category = categoryOf(table);
     if (!category) continue;
     const t = sql.identifier(table);
     if (entry.class === "KEEP") continue;
+    if (FINGERPRINT_VOLATILE.has(table)) {
+      add(volatile, category, await scalar(db, sql`SELECT COUNT(*) AS n FROM ${t}`));
+      continue;
+    }
     if (entry.class === "CONFIG" && !options.configuration) continue;
     if (entry.class === "BACKUP") {
       if (!options.backups) continue;
@@ -122,6 +134,10 @@ export async function takeInventory(db: DbOrTx, options: ResetOptions): Promise<
   const fingerprint = createHash("sha256").update(JSON.stringify({
     manifest: MANIFEST_VERSION, options, counts, kept: Object.fromEntries(kept), maxima, admins: admins.map((a) => a.id),
   })).digest("hex");
+  for (const [category, n] of volatile) {
+    add(removed, category, n);
+    counts[`removed_${category}`] = (counts[`removed_${category}`] ?? 0) + n;
+  }
   return {
     removed: lines(removed), kept: lines(kept), resetByConfiguration: lines(configuration), counts, administratorsKept,
     fingerprint,
@@ -179,7 +195,7 @@ export async function checkPreconditions(deps: ModuleDeps, db: DbOrTx, options: 
   if (openRun) failed.add("RESET_ALREADY_OPEN");
   const staleBackups = await scalar(db, sql`SELECT COUNT(*) AS n FROM backup_archives b WHERE ${staleBackupPredicate(now)}`);
   const liveBackups = await scalar(db, sql`SELECT COUNT(*) AS n FROM backup_archives b WHERE b.state IN ('queued', 'running')
-    AND NOT (${staleBackupPredicate(now)})`);
+    AND NOT (${staleBackupPredicate(now)})${tx ? sql` FOR SHARE` : sql``}`); // D12: a locking read at confirm
   if (liveBackups > 0) failed.add("BACKUP_RUNNING");
   const portable = await scalar(db, sql`SELECT
     (SELECT COUNT(*) FROM portable_imports WHERE state IN ('queued', 'running'))

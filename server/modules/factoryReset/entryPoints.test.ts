@@ -52,7 +52,7 @@ function liveModuleRoutes(): string[] {
 const procedures = appRouter._def.procedures as unknown as Record<string, { _def: { type: "query" | "mutation" | "subscription" } }>;
 const typeOf = (path: string) => procedures[path]?._def.type;
 /** Checkpoint 1: the runner procedures are not mounted until the reviewer's read; remove this list when they are. */
-const NOT_YET_MOUNTED = ["factoryReset.start", "factoryReset.continue", "factoryReset.abandon"];
+const NOT_YET_MOUNTED: string[] = [];
 
 const full: GateSession = { state: "full", pendingSteps: [] };
 const step = (first: TransitionStep, ...rest: TransitionStep[]): GateSession => ({ state: "remediation", pendingSteps: [first, ...rest] });

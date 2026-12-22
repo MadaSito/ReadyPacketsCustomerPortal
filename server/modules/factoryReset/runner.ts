@@ -1,0 +1,602 @@
+/**
+ * Increment 25 (D9, B5, B11): the deletion stages of a factory reset. Owner: assurance_builder.
+ *
+ * Bounded and resumable. Every unit of work runs in one transaction that first locks the run row and checks the
+ * caller's fence (state `running`, fencing token, lease owner); the counts and the stage cursor are written in that
+ * same transaction, so a crash never double-counts and a resumed run never repeats a committed unit. Objects are
+ * deleted after their owner rows commit; an object orphaned by a crash between the two is removed by
+ * `objects_sweep`, which deletes only objects no kept row references.
+ *
+ * There is no "delete everything except" logic: every statement names a table from STAGE_TABLES, and the
+ * predicate comes from the manifest class (REMOVE: all rows; REMOVE_OWNED: rows of removed accounts).
+ */
+import { and, eq, sql, type SQL } from "drizzle-orm";
+import type { ModuleDeps } from "../../container.js";
+import { DomainError } from "../../core/errors.js";
+import type { Tx } from "../../core/types.js";
+import type { LocalObjectStorage } from "../files/storage.js";
+import { tombstoneColumns } from "../identity/trash.js";
+import { users } from "../identity/schema.js";
+import { isOwnerWriteOnly, listSettingDefinitions } from "../platform/settingsRegistry.js";
+import { categoryOf, type Category } from "./categories.js";
+import { enabledSiemDestinations, noticeRecipients, ownedByRemoved, removedRoles, rows } from "./inventory.js";
+import {
+  CONFIGURATION_PREREQUISITES, NAMESPACES, OBJECT_KEY_COLUMNS, OBJECT_OWNERS, STAGE_TABLES, TABLE_MANIFEST, TABLE_STAGES,
+  type TableStage,
+} from "./manifest.js";
+import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetStage } from "./schema.js";
+import type { ResetOptions } from "./token.js";
+
+export const LEASE_MS = 60_000;
+/** One start/continue call works for at most this long (wall clock), then returns with the run still running. */
+export const STEP_BUDGET_MS = 20_000;
+/** Test seam: integration tests lower the step budget to drive a run unit by unit. Never read from configuration. */
+export const RUNNER_LIMITS: { stepBudgetMs: number } = { stepBudgetMs: STEP_BUDGET_MS };
+export const DELETE_BATCH = 500;
+export const OBJECT_BATCH = 100;
+export const ACCOUNT_BATCH = 25;
+const MYSQL_ROW_IS_REFERENCED = 1451;
+
+export type NotRemovedReason = "invalid_key" | "object_missing" | "still_referenced" | "held";
+
+/** The run's durable progress (counts_json). Counts only: no identifiers, no personal data. */
+export interface Progress {
+  /** Preview counts bound at confirm. */
+  planned: Record<string, number>;
+  /** `removed_<category>` → rows removed or erased. */
+  removed: Record<string, number>;
+  notRemoved: Partial<Record<NotRemovedReason, number>>;
+  objectsRemoved: number;
+  /** Highest id present when the stage first touched the table (verify counts rows at or below it). */
+  watermarks: Record<string, number | null>;
+  /** Tables finished in the current stage. Reset at every stage change. */
+  done: string[];
+  /** Users-id cursor for the per-account stages. */
+  cursor: number;
+  /** Object keys whose owner rows are committed as deleted and whose objects are still to delete. */
+  pendingObjects: string[];
+  sessionsRevoked: number;
+  external: { label: string; count: number | null }[];
+  sweep: Record<string, { removed: number; kept: number; refused: number }>;
+  spool: { destinationPublicId: string; state: string; spooled: number }[];
+  verify: { ok: boolean; failures: string[] } | null;
+  notices: string[];
+  /** `removed` as it was when the current stage began (stage_completed reports the difference: at most 16 counts). */
+  stageBase: Record<string, number>;
+}
+
+export function parseProgress(text: string): Progress {
+  let raw: Record<string, unknown> = {};
+  try { raw = JSON.parse(text) as Record<string, unknown>; } catch { /* empty */ }
+  const isProgress = typeof raw.planned === "object" && raw.planned !== null;
+  const base: Progress = {
+    planned: isProgress ? (raw.planned as Record<string, number>) : (raw as Record<string, number>),
+    removed: {}, notRemoved: {}, objectsRemoved: 0, watermarks: {}, done: [], cursor: 0, pendingObjects: [],
+    sessionsRevoked: 0, external: [], sweep: {}, spool: [], verify: null, notices: [], stageBase: {},
+  };
+  return isProgress ? { ...base, ...(raw as Partial<Progress>), planned: base.planned } : base;
+}
+
+export interface Fence { runId: number; runPublicId: string; token: number; owner: string; keepSessionId: string }
+
+export class LeaseLost extends DomainError {
+  constructor() { super("CONFLICT", "LEASE_LOST", "Another session took over this reset. Reload the page."); }
+}
+
+type RunRow = typeof factoryResetRuns.$inferSelect;
+
+const affected = (result: unknown): number => {
+  const header = Array.isArray(result) ? result[0] : result;
+  return header && typeof header === "object" && "affectedRows" in header ? Number((header as { affectedRows?: number }).affectedRows ?? 0) : 0;
+};
+
+function errnoOf(error: unknown): number | null {
+  for (let e: unknown = error, depth = 0; e && typeof e === "object" && depth < 4; e = (e as { cause?: unknown }).cause, depth += 1) {
+    const { errno } = e as { errno?: unknown };
+    if (typeof errno === "number") return errno;
+  }
+  return null;
+}
+
+const add = (progress: Progress, category: Category | null, n: number) => {
+  if (!category || n <= 0) return;
+  const key = `removed_${category}`;
+  progress.removed[key] = (progress.removed[key] ?? 0) + n;
+};
+
+/** Option iii never resets audit or SIEM settings, owner-managed settings, or keys this release does not define. */
+export function resettableSettingKeys(): string[] {
+  return listSettingDefinitions()
+    .filter((def) => !isOwnerWriteOnly(def) && !def.key.startsWith("audit.") && !def.key.startsWith("siem."))
+    .map((def) => def.key)
+    .sort();
+}
+
+let idTables: Promise<Set<string>> | null = null;
+async function tablesWithId(tx: Tx): Promise<Set<string>> {
+  idTables ??= rows<{ t: string }>(tx, sql`SELECT table_name AS t FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND column_name = 'id'`).then((r) => new Set(r.map((x) => x.t)));
+  return idTables;
+}
+
+export function createRunner(deps: ModuleDeps) {
+  const { db } = deps;
+  const now = () => deps.clock.now();
+
+  /** Lock the run row and check the fence. Throws LeaseLost if the caller no longer owns the run. */
+  async function lockFenced(tx: Tx, fence: Fence): Promise<RunRow> {
+    const [run] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId)).for("update");
+    if (!run || run.state !== "running" || run.activeSlot !== 1 || run.fencingToken !== fence.token || run.leaseOwner !== fence.owner) {
+      throw new LeaseLost();
+    }
+    return run;
+  }
+
+  /** Check-only fence for other modules' entry points (FOR SHARE, no write). */
+  async function checkFence(tx: Tx, fence: Fence): Promise<void> {
+    const [run] = await tx.select({
+      state: factoryResetRuns.state, token: factoryResetRuns.fencingToken, owner: factoryResetRuns.leaseOwner,
+    }).from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId)).for("share");
+    if (!run || run.state !== "running" || run.token !== fence.token || run.owner !== fence.owner) throw new LeaseLost();
+  }
+
+  /** One fenced unit: lock, act, write progress and extend the lease, all in one transaction. */
+  async function unit<T>(fence: Fence, work: (tx: Tx, run: RunRow, progress: Progress) => Promise<T>): Promise<T> {
+    return db.transaction(async (tx) => {
+      const run = await lockFenced(tx, fence);
+      const progress = parseProgress(run.countsJson);
+      const result = await work(tx, run, progress);
+      const t = now();
+      await tx.update(factoryResetRuns).set({
+        countsJson: JSON.stringify(progress), notRemovedJson: JSON.stringify(progress.notRemoved),
+        leaseExpiresAt: new Date(t.getTime() + LEASE_MS), version: run.version + 1, updatedAt: t,
+      }).where(eq(factoryResetRuns.id, run.id));
+      return result;
+    });
+  }
+
+  const optionsOf = (run: RunRow): ResetOptions => {
+    try { return JSON.parse(run.optionsJson) as ResetOptions; } catch { return { staff: false, backups: false, configuration: false }; }
+  };
+
+  /* ------------------------------------------------------------------------------------------------ objects */
+
+  /** Delete objects whose owner rows are committed as gone. Idempotent: a missing object is already gone. */
+  async function drainPendingObjects(fence: Fence): Promise<void> {
+    const [run] = await db.select({ countsJson: factoryResetRuns.countsJson }).from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId));
+    const pending = run ? parseProgress(run.countsJson).pendingObjects : [];
+    if (pending.length === 0) return;
+    let removed = 0;
+    const failed: string[] = [];
+    for (const key of pending) {
+      try { await deps.storage.delete(key); removed += 1; } catch { failed.push(key); }
+    }
+    await unit(fence, async (_tx, _run, progress) => {
+      progress.pendingObjects = progress.pendingObjects.filter((k) => !pending.includes(k) || failed.includes(k));
+      progress.objectsRemoved += removed;
+    });
+    if (failed.length > 0) throw new DomainError("UNAVAILABLE", "OBJECT_DELETE_FAILED", "Some files could not be deleted; continue to retry.");
+  }
+
+  /** Classify the keys of rows about to be deleted: valid and present keys become pending deletions. */
+  async function collectKeys(progress: Progress, keys: (string | null)[]): Promise<void> {
+    for (const key of keys) {
+      if (key === null || key === "") continue;
+      try {
+        const stat = await deps.storage.stat(key);
+        if (stat === null) progress.notRemoved.object_missing = (progress.notRemoved.object_missing ?? 0) + 1;
+        else progress.pendingObjects.push(key);
+      } catch (error) {
+        const reason = error instanceof DomainError && error.reasonCode === "INVALID_OBJECT_KEY" ? "invalid_key" : "object_missing";
+        progress.notRemoved[reason] = (progress.notRemoved[reason] ?? 0) + 1;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------------------------- table stages */
+
+  /** `configuration`: option iii also removes kept administrators' policy rows (they reference policy versions). */
+  function predicateFor(table: string, options: ResetOptions, configuration = false): SQL {
+    const entry = TABLE_MANIFEST[table];
+    if (!entry) throw new Error(`FACTORY_RESET_TABLE_UNDECLARED:${table}`);
+    if (table === "platform_settings") {
+      const keys = resettableSettingKeys();
+      return keys.length === 0 ? sql`FALSE` : sql`setting_key IN (${sql.join(keys.map((k) => sql`${k}`), sql`, `)})`;
+    }
+    if (configuration && CONFIGURATION_PREREQUISITES.includes(table)) return sql`TRUE`;
+    switch (entry.class) {
+      case "REMOVE": case "CONFIG": return sql`TRUE`;
+      case "REMOVE_OWNED": return ownedByRemoved(table, removedRoles(options));
+      default: throw new Error(`FACTORY_RESET_TABLE_NOT_DELETABLE:${table}`);
+    }
+  }
+
+  /** One batch of one table. Returns true when the table is finished. */
+  async function tableBatch(fence: Fence, table: string, configuration = false): Promise<boolean> {
+    return unit(fence, async (tx, run, progress) => {
+      const options = optionsOf(run);
+      if (!(table in progress.watermarks)) {
+        const withId = (await tablesWithId(tx)).has(table);
+        progress.watermarks[table] = withId
+          ? Number((await rows<{ n: unknown }>(tx, sql`SELECT COALESCE(MAX(id), 0) AS n FROM ${sql.identifier(table)}`))[0]?.n ?? 0)
+          : null;
+      }
+      const where = predicateFor(table, options, configuration);
+      const keyColumns = OBJECT_KEY_COLUMNS[table];
+      let n: number;
+      if (keyColumns) {
+        const cols = sql.join(keyColumns.map((c) => sql.identifier(c)), sql`, `);
+        const batch = await rows<Record<string, unknown>>(tx, sql`SELECT id, ${cols} FROM ${sql.identifier(table)}
+          WHERE ${where} ORDER BY id LIMIT ${OBJECT_BATCH} FOR UPDATE`);
+        await collectKeys(progress, batch.flatMap((r) => keyColumns.map((c) => (typeof r[c] === "string" ? r[c] : null))));
+        n = batch.length === 0 ? 0 : affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)}
+          WHERE id IN (${sql.join(batch.map((r) => sql`${Number(r.id)}`), sql`, `)})`));
+        add(progress, categoryOf(table), n);
+        if (batch.length < OBJECT_BATCH) progress.done.push(table);
+        return batch.length < OBJECT_BATCH;
+      }
+      n = affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${where} LIMIT ${DELETE_BATCH}`));
+      add(progress, categoryOf(table), n);
+      if (n < DELETE_BATCH) progress.done.push(table);
+      return n < DELETE_BATCH;
+    });
+  }
+
+  /* -------------------------------------------------------------------------------------- special stages */
+
+  async function revokeSessionsBatch(fence: Fence): Promise<boolean> {
+    return unit(fence, async (tx, _run, progress) => {
+      const live = await rows<{ userId: number }>(tx, sql`SELECT DISTINCT user_id AS userId FROM user_sessions
+        WHERE revoked_at IS NULL AND public_id <> ${fence.keepSessionId} ORDER BY user_id LIMIT ${ACCOUNT_BATCH}`);
+      for (const { userId } of live) {
+        progress.sessionsRevoked += await deps.services.identity.sessions.revokeAllForUser(Number(userId), {
+          exceptSessionId: fence.keepSessionId, reason: "factory_reset", tx,
+        });
+      }
+      return live.length < ACCOUNT_BATCH;
+    });
+  }
+
+  async function externalReport(fence: Fence): Promise<boolean> {
+    return unit(fence, async (tx, _run, progress) => {
+      const count = async (q: SQL) => Number((await rows<{ n: unknown }>(tx, q))[0]?.n ?? 0);
+      progress.external = [
+        { label: "Copies of files in connected storage (SharePoint, Google Drive and others) stay there; only the portal's records of them are removed.",
+          count: await count(sql`SELECT (SELECT COUNT(*) FROM storage_file_copies) + (SELECT COUNT(*) FROM storage_managed_file_copies)
+            + (SELECT COUNT(*) FROM sharepoint_order_sync) AS n`) },
+        { label: "Off-site backup copies stay in your storage account.", count: await count(sql`SELECT COUNT(*) AS n FROM backup_remote_copies`) },
+        { label: "Payments, invoices and receipts held by your payment provider are not changed.", count: null },
+        { label: "Events already sent to your SIEM or syslog server stay there.", count: null },
+      ];
+      return true;
+    });
+  }
+
+  async function customerIdsBatch(fence: Fence): Promise<boolean> {
+    const finishedCustomers = await unit(fence, async (tx, _run, progress) => {
+      if (progress.done.includes("customer_refs")) return true;
+      const batch = await rows<{ id: number }>(tx, sql`SELECT id FROM users WHERE role = 'customer' AND id > ${progress.cursor}
+        ORDER BY id LIMIT ${ACCOUNT_BATCH}`);
+      for (const { id } of batch) {
+        const erased = await deps.services.identity.eraseCustomerRefsInTx(tx, Number(id));
+        add(progress, "customer_ids_erased", erased.reservations + erased.current);
+        progress.cursor = Number(id);
+      }
+      if (batch.length < ACCOUNT_BATCH) { progress.done.push("customer_refs"); progress.cursor = 0; return true; }
+      return false;
+    });
+    if (!finishedCustomers) return false;
+    return tableBatch(fence, "customer_ref_history");
+  }
+
+  /** One removed account per transaction: its owned rows child-first, then the account row. */
+  async function accountsBatch(fence: Fence): Promise<boolean> {
+    const ownedTables = STAGE_TABLES.accounts.filter((t) => t !== "users");
+    for (let i = 0; i < ACCOUNT_BATCH; i += 1) {
+      const more = await unit(fence, async (tx, run, progress) => {
+        const roles = removedRoles(optionsOf(run));
+        const [account] = await tx.select().from(users).where(and(
+          sql`${users.id} > ${progress.cursor}`, sql`${users.role} IN (${sql.join(roles.map((r) => sql`${r}`), sql`, `)})`,
+        )).orderBy(users.id).limit(1).for("update");
+        if (!account) { progress.cursor = 0; return false; }
+        if (account.id === run.actorUserId || account.role === "admin") throw new Error("FACTORY_RESET_ADMIN_IN_REMOVED_SET");
+        for (const table of ownedTables) {
+          const owner = ownerPredicate(table, account.id, account.publicId);
+          const n = affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${owner}`));
+          add(progress, categoryOf(table), n);
+        }
+        const t = now();
+        const tombstone = {
+          ...tombstoneColumns(deps.crypto, account.publicId, t),
+          statusReasonCode: "FACTORY_RESET", purgeStartedAt: t, trashedAt: null, trashedByUserId: null, trashBatchId: null,
+          mfaEmailCapableSince: null, mfaChoicePendingSince: null, mfaChangeCoolingUntil: null, mfaMethod: "authenticator" as const,
+          version: account.version + 1,
+        };
+        if (account.role === "customer") {
+          await tx.update(users).set(tombstone).where(eq(users.id, account.id));
+          if (account.purgedAt === null) add(progress, "customers", 1);
+        } else {
+          try {
+            await tx.transaction(async (savepoint) => { await savepoint.delete(users).where(eq(users.id, account.id)); });
+            add(progress, "staff", 1);
+          } catch (error) {
+            if (errnoOf(error) !== MYSQL_ROW_IS_REFERENCED) throw error;
+            // B1 / D5.9: a kept row references this account (no action edge): erase it in place instead.
+            await tx.update(users).set(tombstone).where(eq(users.id, account.id));
+            add(progress, "staff_erased_in_place", 1);
+          }
+        }
+        progress.cursor = account.id;
+        return true;
+      });
+      if (!more) return true;
+    }
+    return false;
+  }
+
+  function ownerPredicate(table: string, userId: number, userPublicId: string): SQL {
+    switch (table) {
+      case "api_keys": return sql`created_by_user_id = ${userId}`;
+      case "platform_consent_records": return sql`user_public_id = ${userPublicId}`;
+      case "policy_accepted_copies": return sql`acceptance_id IN (SELECT p.id FROM policy_acceptances p WHERE p.user_id = ${userId})`;
+      default: return sql`user_id = ${userId}`;
+    }
+  }
+
+  async function backupsBatch(fence: Fence, run: RunRow): Promise<boolean> {
+    if (!optionsOf(run).backups) return true;
+    const result = await deps.services.backup.factoryReset.deleteLocalArchives({
+      runPublicId: fence.runPublicId, stage: "backups", assertFence: (tx) => checkFence(tx, fence),
+    });
+    await unit(fence, async (_tx, _run, progress) => { add(progress, "backups", result.removed); });
+    return result.done;
+  }
+
+  async function configurationBatch(fence: Fence, run: RunRow): Promise<boolean> {
+    if (!optionsOf(run).configuration) return true;
+    const progress = parseProgress(run.countsJson);
+    const next = [...CONFIGURATION_PREREQUISITES, ...STAGE_TABLES.configuration].find((t) => !progress.done.includes(t));
+    if (next) { await tableBatch(fence, next, true); return false; }
+    return reseed(fence);
+  }
+
+  /** Shipped defaults that the release seeds in code (not migrations), re-seeded by the same code. */
+  async function reseed(fence: Fence): Promise<boolean> {
+    await deps.services.cart.ensureDefaultUpsellOffers();
+    await unit(fence, async (_tx, _run, progress) => {
+      progress.notices = [...new Set([...progress.notices,
+        "Configuration was reset. Set up mail delivery again before you rely on security e-mails."])];
+    });
+    return true;
+  }
+
+  /** Objects left by a crash between an owner row and its object, and objects with no owner row. */
+  async function sweepBatch(fence: Fence, run: RunRow): Promise<boolean> {
+    const local = deps.storage as Partial<LocalObjectStorage>;
+    if (!local.sweepNamespace) return true; // non-local storage adapters (tests' memory store): nothing to sweep
+    const options = optionsOf(run);
+    const progress = parseProgress(run.countsJson);
+    for (const owner of OBJECT_OWNERS) {
+      if (owner.fate === "kept" || (owner.fate === "configuration" && !options.configuration)) {
+        for (const table of owner.ownerTables) if (!KEPT_KEY_QUERIES[table]) throw new Error(`OBJECT_OWNER_UNDECLARED:${table}`);
+      }
+    }
+    for (const name of NAMESPACES) {
+      if (name === "backups" || progress.done.includes(`sweep:${name}`)) continue;
+      const result = await local.sweepNamespace(name, (key) => isKeptKey(key, options), { limit: 500 });
+      await unit(fence, async (_tx, _run, p) => {
+        const s = p.sweep[name] ?? { removed: 0, kept: 0, refused: 0 };
+        p.sweep[name] = { removed: s.removed + result.removed, kept: result.kept, refused: result.refused };
+        p.objectsRemoved += result.removed;
+        if (!result.more) p.done.push(`sweep:${name}`);
+      });
+      return false;
+    }
+    return true;
+  }
+
+  const KEPT_KEY_QUERIES: Readonly<Record<string, (key: string) => SQL>> = {
+    audit_exports: (key) => sql`SELECT 1 AS n FROM audit_exports WHERE object_key = ${key} LIMIT 1`,
+    knowledge_article_attachments: (key) => sql`SELECT 1 AS n FROM knowledge_article_attachments WHERE storage_key = ${key} LIMIT 1`,
+    platform_presentation_images: (key) => sql`SELECT 1 AS n FROM platform_presentation_images WHERE storage_key = ${key} LIMIT 1`,
+  };
+
+  async function isKeptKey(key: string, options: ResetOptions): Promise<boolean> {
+    const tables = OBJECT_OWNERS.filter((o) => o.fate === "kept" || (o.fate === "configuration" && !options.configuration))
+      .flatMap((o) => o.ownerTables);
+    for (const table of new Set(tables)) {
+      if ((await rows(db, KEPT_KEY_QUERIES[table]!(key))).length > 0) return true;
+    }
+    return false;
+  }
+
+  /* ---------------------------------------------------------------------------------------------- verify */
+
+  async function verify(fence: Fence, run: RunRow): Promise<boolean> {
+    const options = optionsOf(run);
+    const progress = parseProgress(run.countsJson);
+    const failures: string[] = [];
+    for (const stage of TABLE_STAGES) {
+      if (stage === "backups" || (stage === "configuration" && !options.configuration)) continue;
+      for (const table of STAGE_TABLES[stage]) {
+        if (table === "users") continue;
+        if (table === "http_rate_limit_counters") continue; // written by every request, including this one
+        const mark = progress.watermarks[table];
+        const where = predicateFor(table, options, stage === "configuration");
+        const bounded = mark === undefined || mark === null ? where : sql`(${where}) AND id <= ${mark}`;
+        if ((await rows(db, sql`SELECT 1 AS n FROM ${sql.identifier(table)} WHERE ${bounded} LIMIT 1`)).length > 0) failures.push(table);
+      }
+    }
+    const roles = removedRoles(options);
+    const liveRemoved = await rows(db, sql`SELECT 1 AS n FROM users WHERE role IN (${sql.join(roles.map((r) => sql`${r}`), sql`, `)})
+      AND COALESCE(status_reason_code, '') <> 'FACTORY_RESET' LIMIT 1`);
+    if (liveRemoved.length > 0) failures.push("users");
+    const chain = await deps.services.auditCenter.verifyChain().catch(() => null);
+    if (!chain?.ok) failures.push("AUDIT_CHAIN");
+    const health = await deps.services.assurance.breakGlassHealth();
+    if (health.localMfaAdministrators < 1) failures.push("LOCKOUT_RISK");
+    await unit(fence, async (_tx, _run, p) => { p.verify = { ok: failures.length === 0, failures }; });
+    if (failures.length > 0) {
+      throw new DomainError("CONFLICT", failures.includes("LOCKOUT_RISK") ? "LOCKOUT_RISK" : "VERIFY_FAILED",
+        "The reset could not confirm that everything was removed. Continue to retry; nothing kept was changed.");
+    }
+    return true;
+  }
+
+  /* ---------------------------------------------------------------------------------------------- stages */
+
+  async function stageBatch(fence: Fence, run: RunRow, stage: FactoryResetStage): Promise<boolean> {
+    switch (stage) {
+      case "revoke_sessions": return revokeSessionsBatch(fence);
+      case "external_records_report": return externalReport(fence);
+      case "customer_ids": return customerIdsBatch(fence);
+      case "accounts": return accountsBatch(fence);
+      case "backups": return backupsBatch(fence, run);
+      case "configuration": return configurationBatch(fence, run);
+      case "objects_sweep": return sweepBatch(fence, run);
+      case "verify": return verify(fence, run);
+      case "report": return true;
+      default: {
+        const tables = STAGE_TABLES[stage as TableStage];
+        const progress = parseProgress(run.countsJson);
+        const next = tables.find((t) => !progress.done.includes(t));
+        if (!next) return true;
+        await tableBatch(fence, next);
+        return false;
+      }
+    }
+  }
+
+  /** Seal the chain so far and push it to every SIEM spool before the next stage deletes anything (D9.4). */
+  async function spoolPoint(fence: Fence): Promise<void> {
+    const sealed = await deps.services.auditCenter.sealPending().catch(() => null);
+    if (!sealed) return;
+    if ((await enabledSiemDestinations(db)).length === 0) return;
+    const result = await deps.services.siem.spoolNow({ upToSeq: sealed.headSeq }).catch(() => null);
+    if (!result) return;
+    await unit(fence, async (_tx, _run, progress) => {
+      progress.spool = result.destinations.map((d) => ({ destinationPublicId: d.publicId, state: d.state, spooled: d.spooled }));
+    });
+  }
+
+  /** Close the stage under the fence: audit it, move to the next one (or finish the run). */
+  async function completeStage(fence: Fence, stage: FactoryResetStage): Promise<"next" | "completed"> {
+    const index = FACTORY_RESET_STAGES.indexOf(stage);
+    const nextStage = FACTORY_RESET_STAGES[index + 1] ?? null;
+    if (stage === "jobs_and_mail") await queueFinishedNotices(fence);
+    const outcome = await db.transaction(async (tx) => {
+      const run = await lockFenced(tx, fence);
+      if (run.stage !== stage) return "next" as const; // already closed by this fence (retried call)
+      const progress = parseProgress(run.countsJson);
+      const counts = { ...progress.removed, ...notRemovedCounts(progress) };
+      const event = { actor: { userId: run.actorUserId, role: "admin" as const }, resource: { type: "factory_reset_run", publicId: run.publicId },
+        correlationId: run.correlationId ?? undefined };
+      await deps.audit.record({
+        category: "system", eventName: "platform.factory_reset.stage_completed", action: "transition", outcome: "completed",
+        ...event, attributes: { stage }, safeCounts: stageDelta(progress),
+      }, tx);
+      progress.done = [];
+      progress.cursor = 0;
+      progress.stageBase = { ...progress.removed };
+      const t = now();
+      const base = { countsJson: JSON.stringify(progress), notRemovedJson: JSON.stringify(progress.notRemoved), version: run.version + 1, updatedAt: t };
+      if (nextStage === null) {
+        await tx.update(factoryResetRuns).set({
+          ...base, state: "completed", activeSlot: null, finishedAt: t, leaseExpiresAt: null, lastReasonCode: null,
+        }).where(eq(factoryResetRuns.id, run.id));
+        await deps.audit.record({
+          category: "system", eventName: "platform.factory_reset.completed", action: "transition", outcome: "completed",
+          severity: "WARN", ...event, attributes: optionAttributes(optionsOf(run)), safeCounts: counts,
+        }, tx);
+        return "completed" as const;
+      }
+      await tx.update(factoryResetRuns).set({
+        ...base, stage: nextStage, stageIndex: index + 1, lastReasonCode: null, leaseExpiresAt: new Date(t.getTime() + LEASE_MS),
+      }).where(eq(factoryResetRuns.id, run.id));
+      return "next" as const;
+    });
+    if (outcome === "completed") await deps.services.auditCenter.sealPending().catch(() => null);
+    else await spoolPoint(fence);
+    return outcome;
+  }
+
+  async function queueFinishedNotices(fence: Fence): Promise<void> {
+    const recipients = await noticeRecipients(db);
+    await unit(fence, async (tx, run) => {
+      for (const r of recipients) {
+        await deps.mailer.enqueue({
+          template: FINISHED_TEMPLATE, to: { userId: r.id }, vars: { host: hostOf(deps.config.canonicalOrigin) },
+          idempotencyKey: `factory-reset:${run.publicId}:finished:${r.publicId}`,
+        }, tx);
+      }
+    });
+  }
+
+  /**
+   * One bounded step: units until the budget is spent or the run completes. Returns the outcome; an error inside a
+   * unit leaves the committed units in place and the run `running` (paused once the lease lapses).
+   */
+  async function step(fence: Fence, budgetMs = RUNNER_LIMITS.stepBudgetMs): Promise<"running" | "completed"> {
+    const started = Date.now();
+    for (;;) {
+      await drainPendingObjects(fence);
+      const [run] = await db.select().from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId)).limit(1);
+      if (!run || run.state !== "running" || run.fencingToken !== fence.token || run.leaseOwner !== fence.owner) throw new LeaseLost();
+      const stage = run.stage ?? FACTORY_RESET_STAGES[0];
+      const finished = await stageBatch(fence, run, stage);
+      if (finished) {
+        await drainPendingObjects(fence);
+        if ((await completeStage(fence, stage)) === "completed") return "completed";
+      }
+      if (Date.now() - started >= budgetMs) return "running";
+    }
+  }
+
+  return { step, checkFence, lockFenced };
+}
+
+const optionAttributes = (options: ResetOptions) => ({
+  option_staff: options.staff, option_backups: options.backups, option_configuration: options.configuration,
+});
+
+/** Objects not removed, reported under the file-objects category (closed list of reasons in the run view). */
+function notRemovedCounts(progress: Progress): Record<string, number> {
+  const n = Object.values(progress.notRemoved).reduce((a, b) => a + (b ?? 0), 0);
+  return n > 0 ? { not_removed_file_objects: n } : {};
+}
+
+function stageDelta(progress: Progress): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, n] of Object.entries(progress.removed)) {
+    const d = n - (progress.stageBase[key] ?? 0);
+    if (d > 0) out[key] = d;
+  }
+  return out;
+}
+
+export const FINISHED_TEMPLATE = "factory_reset.finished";
+/** A4: written by the host release command for every administrator. */
+export const ABANDONED_TEMPLATE = "factory_reset.abandoned";
+
+export function registerFactoryResetMail(deps: ModuleDeps): void {
+  deps.mailer.registerTemplate({
+    key: FINISHED_TEMPLATE,
+    vars: ["host"],
+    subject: (v) => `Factory reset finished on ${String(v.host)}`,
+    text: (v) => `The factory reset of the portal at ${String(v.host)} has finished. Customer data was removed. `
+      + "Administrator accounts were kept. Sign in to read the report and to turn off maintenance when you are ready.\n",
+  });
+  deps.mailer.registerTemplate({
+    key: ABANDONED_TEMPLATE,
+    vars: ["host", "stage"],
+    subject: (v) => `Factory reset abandoned on ${String(v.host)}`,
+    text: (v) => `The factory reset of the portal at ${String(v.host)} was abandoned at the stage "${String(v.stage)}". `
+      + "Part of the data may already be removed. Maintenance is still on. Sign in to read the partial report.\n",
+  });
+}
+
+function hostOf(origin: string): string {
+  try { return new URL(origin).host.toLowerCase(); } catch { return origin; }
+}
+
+export type FactoryResetRunner = ReturnType<typeof createRunner>;

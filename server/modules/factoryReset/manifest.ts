@@ -282,12 +282,118 @@ export const OBJECT_OWNERS: readonly ObjectOwnerEntry[] = Object.freeze([
   { caller: "backup/index.ts", namespace: "backups", ownerTables: ["backup_archives"], fate: "option_backups" },
 ]);
 
+/** Stages that delete or reset rows, in run order (a subset of `FACTORY_RESET_STAGES` in schema.ts). */
+export const TABLE_STAGES = [
+  "orders", "files", "messages", "billing_and_policies", "commerce_and_community", "portable_and_trash",
+  "customer_ids", "accounts", "jobs_and_mail", "backups", "configuration",
+] as const;
+export type TableStage = (typeof TABLE_STAGES)[number];
+
+/**
+ * Checkpoint 2 (D9): the tables each stage acts on, child-first. `manifest.test.ts` checks that every non-KEEP table
+ * (except the ERASE table, which `customer_ids` erases in place) appears exactly once, and that for every live
+ * foreign key between two listed tables the child comes first. The only edges from a later stage to an earlier one
+ * are kept rows (configuration, backups) referencing `users`, all declared in KEPT_ROW_REFERENCES: that is why an
+ * account they reference is erased in place, never deleted. `backups` deletes objects only; its rows are kept.
+ */
+export const STAGE_TABLES: Readonly<Record<TableStage, readonly string[]>> = Object.freeze({
+  orders: [
+    "order_acknowledgements", "order_admin_tasks", "order_completion_jobs", "order_customer_grants", "order_grants",
+    "order_import_provenance", "order_line_items", "order_lock_history", "order_name_history", "order_notes",
+    "order_phase_locks", "order_policy_acceptances", "order_question_answers", "order_reassignments",
+    "order_references", "order_stage_progress", "order_stage_runs", "order_status_history", "order_task_notes",
+    "order_task_waivers", "orders", "sharepoint_order_sync", "storage_google_drive_folders",
+    "storage_managed_order_roots", "storage_order_folder_runs", "storage_order_folder_sets", "order_questions",
+  ],
+  files: [
+    "file_access_log", "file_archive_tickets", "file_archives", "file_download_tickets", "file_playback_grants",
+    "order_file_customer_removals", "order_file_customer_versions", "order_files", "storage_copy_attempts",
+    "storage_file_copies", "storage_managed_file_copies",
+  ],
+  messages: [
+    "engagement_import_provenance", "engagement_notifications", "engagement_order_message_attachments",
+    "engagement_order_message_reads", "engagement_order_messages", "engagement_search_tokens",
+    "engagement_support_ticket_history", "engagement_support_ticket_messages", "engagement_support_tickets",
+  ],
+  billing_and_policies: [
+    "compliance_invoice_lines", "compliance_provider_events", "compliance_receipt_refund_notes",
+    "customer_billing_profiles", "payment_refunds", "payment_webhook_events", "payment_webhook_rejections",
+    "policy_notice_recipients", "compliance_invoice_refunds", "compliance_payment_receipts", "payment_attempts",
+    "policy_notices", "compliance_invoice_payments", "compliance_invoices",
+  ],
+  commerce_and_community: [
+    "cart_items", "cart_upsell_acceptances", "cart_upsell_cart_states", "community_moderation_log", "community_posts",
+    "community_reactions", "community_reports", "community_subscriptions", "community_topics",
+    "intake_submission_revisions", "knowledge_article_feedback", "knowledge_article_view_dedup",
+    "knowledge_attachment_tickets", "knowledge_search_logs", "onboarding_progress", "promo_check_attempts",
+    "promo_redemptions", "referral_email_invites", "referral_reward_ledger", "report_runs", "carts",
+    "intake_submissions", "referrals", "referral_codes",
+  ],
+  portable_and_trash: [
+    "portable_exports", "portable_import_objects", "portable_import_records", "portable_import_steps",
+    "portable_imports", "portable_mappings", "portable_package_reservations", "trash_cleanup_sweeps",
+    "trash_idempotency_keys", "trash_purge_run_targets", "trash_retention_deferrals", "trash_purge_runs",
+  ],
+  customer_ids: [
+    "customer_ref_history",
+  ],
+  accounts: [
+    "api_keys", "assurance_accounts", "assurance_challenges", "assurance_email_codes", "assurance_passkeys",
+    "assurance_recovery_codes", "community_profiles", "engagement_notification_preferences",
+    "identity_sign_in_events", "identity_tokens", "platform_consent_records", "policy_accepted_copies",
+    "policy_declines", "policy_enforcement_actions", "sso_identities", "user_sessions", "policy_acceptances", "users",
+  ],
+  jobs_and_mail: [
+    "api_idempotency", "api_rate_windows", "api_request_log", "api_signature_nonces", "automation_run_steps",
+    "automation_runs", "http_rate_limit_counters", "integration_production_dispatches", "integration_provider_checks",
+    "integration_webhook_deliveries", "integration_webhook_delivery_attempts", "integration_webhook_events",
+    "job_attempts", "mail_attempts", "mail_audit_verification", "mail_manual_resends", "mail_transport_attempts",
+    "sso_auth_requests", "storage_oauth_attempts", "job_runs", "mail_outbox",
+  ],
+  backups: [
+    "backup_archives",
+  ],
+  configuration: [
+    "api_settings", "automation_secrets", "automation_versions", "automations", "cart_upsell_offers",
+    "catalog_groups", "catalog_product_versions", "catalog_products", "community_categories",
+    "identity_session_restrictions", "intake_questionnaire_versions", "integration_webhook_inbound_endpoints",
+    "integration_webhook_subscriptions", "knowledge_article_attachments", "knowledge_article_relations",
+    "knowledge_article_tags", "knowledge_article_versions", "mail_template_versions", "onboarding_wizard_draft",
+    "onboarding_wizard_versions", "order_status_catalog", "order_workflow_drafts", "order_workflow_imports",
+    "order_workflow_version_layouts", "order_workflow_versions", "order_workflows", "platform_presentation_images",
+    "platform_settings", "policy_enforcement_preferences", "policy_notice_preferences", "policy_versions",
+    "promo_codes", "report_definitions", "sharepoint_sync_config", "sso_configuration", "sso_role_mappings",
+    "sso_saml_certificates", "storage_assignments", "storage_connections", "storage_order_folder_templates",
+    "trash_retention_state", "intake_questionnaires", "knowledge_articles", "mail_templates", "onboarding_wizard",
+    "policy_documents", "promo_batches", "knowledge_categories",
+  ],
+});
+
+/** Every table the run acts on, in delete order. */
+export const DELETE_ORDER: readonly string[] = Object.freeze(TABLE_STAGES.flatMap((stage) => STAGE_TABLES[stage]));
+
+/** Plain object-key columns of owner rows: the run deletes these objects before their rows (D9, B5). */
+export const OBJECT_KEY_COLUMNS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  order_files: ["storage_key"],
+  portable_exports: ["storage_key"],
+  portable_import_objects: ["escrow_key", "prepared_key"],
+  portable_imports: ["storage_key"],
+  knowledge_article_attachments: ["storage_key"],
+  platform_presentation_images: ["storage_key"],
+});
+
+/** Policy rows of kept administrators: removed first under option iii, because they reference policy versions. */
+export const CONFIGURATION_PREREQUISITES: readonly string[] = Object.freeze([
+  "policy_accepted_copies", "policy_declines", "policy_enforcement_actions", "policy_acceptances",
+]);
+
 function canonical(): string {
   const tables = Object.keys(TABLE_MANIFEST)
     .sort()
     .map((name) => `${name}=${TABLE_MANIFEST[name]!.class}`);
   const owners = OBJECT_OWNERS.map((o) => `${o.caller}|${o.namespace}|${[...o.ownerTables].sort().join(",")}|${o.fate}`).sort();
-  return ["rp.factory_reset.manifest/1", ...tables, "--", ...owners].join("\n");
+  const stages = TABLE_STAGES.map((stage) => `${stage}:${STAGE_TABLES[stage].join(",")}`);
+  return ["rp.factory_reset.manifest/2", ...tables, "--", ...owners, "--", ...stages].join("\n");
 }
 
 /**

@@ -21,6 +21,16 @@ export interface LocalObjectStorage extends ObjectStorage {
   newUploadKey(): string;
   checkRoot(): Promise<void>;
   sweepStaging(before: Date, signal?: AbortSignal): Promise<number>;
+  /**
+   * Increment 25 (factory reset, objects_sweep): unlink unreferenced objects of one namespace. Only well-formed leaves
+   * that are regular, single-link, owner-only files are touched; anything else is refused and counted, never
+   * followed. `isReferenced` is asked for every candidate key; a key it reports (or that is busy) is kept.
+   */
+  sweepNamespace(
+    name: "files" | "staging" | "exports" | "quarantine",
+    isReferenced: (key: string) => Promise<boolean>,
+    options?: { signal?: AbortSignal; limit?: number },
+  ): Promise<{ removed: number; kept: number; refused: number; more: boolean }>;
   inspect<T>(key: string, inspect: (read: (offset: number, length: number) => Promise<Buffer>, size: number) => Promise<T>): Promise<T>;
   withConversionDirectory<T>(work: (path: string) => Promise<T>): Promise<T>;
 }
@@ -328,6 +338,41 @@ export function createObjectStorage({ config, logger }: { config: Pick<AppConfig
           await from.close();
         }
       });
+    },
+    async sweepNamespace(name, isReferenced, options = {}) {
+      const directory = await namespace(name);
+      const limit = options.limit ?? 1000;
+      let removed = 0;
+      let kept = 0;
+      let refused = 0;
+      let more = false;
+      try {
+        for await (const entry of await opendir(fdPath(directory))) {
+          options.signal?.throwIfAborted();
+          if (removed >= limit) { more = true; break; }
+          const leaf = entry.name;
+          const key = `${name}/${leaf}`;
+          const wellFormed = keyPattern.test(key) || (name === "staging" && uploadOwnedLeaf.test(leaf));
+          if (!entry.isFile() || !wellFormed) { refused++; continue; }
+          if (busyKeys.has(key) || await isReferenced(key)) { kept++; continue; }
+          const path = fdPath(directory, leaf);
+          try {
+            const file = await openRegular(path);
+            try {
+              await unlink(path);
+              removed++;
+            } finally {
+              await file.close();
+            }
+          } catch (error) {
+            if (!isErrno(error, "ENOENT")) { refused++; logger.warn("Refused unsafe storage sweep entry"); }
+          }
+        }
+        if (removed) await directory.sync();
+        return { removed, kept, refused, more };
+      } finally {
+        await directory.close();
+      }
     },
     async sweepStaging(before, signal) {
       const directory = await namespace("staging");

@@ -35,8 +35,8 @@ export function rowHoldsGate(row: { state: FactoryResetRunState; activeSlot: num
 }
 
 /** The held run, or null. Pass `tx` to read inside a transaction (no lock; callers that need one lock the row). */
-export async function heldRun(db: DbOrTx, now: Date): Promise<HeldRun | null> {
-  const rows = await db
+export async function heldRun(db: DbOrTx, now: Date, lock?: "share"): Promise<HeldRun | null> {
+  const query = db
     .select({
       publicId: factoryResetRuns.publicId,
       state: factoryResetRuns.state,
@@ -51,6 +51,8 @@ export async function heldRun(db: DbOrTx, now: Date): Promise<HeldRun | null> {
       ),
     )
     .limit(1);
+  // D12: a locking read sees the latest committed run even inside a REPEATABLE READ snapshot.
+  const rows = lock === "share" ? await query.for("share") : await query;
   return rows[0] ?? null;
 }
 

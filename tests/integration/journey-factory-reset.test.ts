@@ -709,6 +709,7 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
       expect(sentTo).toContain(NEW_ADMIN); // still notified
       const confirmed = (await sys.audit({ eventName: "platform.factory_reset.confirmed" })).filter((e) => e.resourcePublicId === run.runId);
       expect(confirmed[0]?.reasonCode).toBe("ONLY_RECENT_CHANNELS");
+      expect((confirmed[0]?.attributes as Record<string, unknown>)?.evidence_independent).toBe(false);
       await freshStepUp();
       Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: run.runId }));
       // (2) A SIEM destination added just now, with no other channel: the same warning.

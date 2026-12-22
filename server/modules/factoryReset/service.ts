@@ -14,6 +14,7 @@ import {
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
+import { LEASE_MS, LeaseLost, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -210,7 +211,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
     const mailOutcomes = Object.entries(evidence.mail);
     const t = now();
     const held = rowHoldsGate(run, t);
-    const state: FactoryResetRunState = run.state === "scheduled" && !held ? "expired" : run.state;
+    const state: FactoryResetRunState = run.state === "scheduled" && !held ? "expired"
+      : run.state === "running" && !(run.leaseExpiresAt !== null && run.leaseExpiresAt.getTime() > t.getTime()) ? "paused" : run.state;
     const evidenceState = run.evidenceState;
     const plainStatus = state === "scheduled"
       ? (evidenceState === "pending" ? plain.scheduledPending : plain.scheduled)
@@ -218,12 +220,16 @@ export function createFactoryResetService(deps: ModuleDeps) {
         : state === "expired" ? plain.expired
           : state === "failed" && run.startedAt === null ? `${plain.failedBeforeStart} ${REASON_TEXT[run.lastReasonCode ?? ""] ?? ""}`.trim()
             : REASON_TEXT[run.lastReasonCode ?? ""] ?? "";
-    const counts = parseJson<Record<string, number>>(run.countsJson, {});
-    const removed: CountLine[] = Object.entries(counts).filter(([key]) => key.startsWith("removed_"))
+    const progress = parseProgress(run.countsJson);
+    // Nothing is reported removed before the run starts: the preview counts are the plan, not the outcome (D9.7).
+    const removed: CountLine[] = Object.entries(progress.removed).filter(([key]) => key.startsWith("removed_"))
       .map(([key, count]) => {
         const category = key.slice("removed_".length) as Category;
         return { category, label: CATEGORY_LABELS[category], count };
       });
+    const started = run.startedAt !== null;
+    const notRemoved = (Object.entries(progress.notRemoved) as [NotRemovedReason, number][]).filter(([, n]) => n > 0)
+      .map(([reason, count]) => ({ category: "file_objects" as Category, label: CATEGORY_LABELS.file_objects, count, reason }));
     // L-H: the same rule as cancel(): a scheduled, unstarted run may be cancelled while its evidence is pending
     // (a stalled evidence step) or inside the waiting period.
     const inWindow = state === "scheduled" && run.startedAt === null
@@ -248,7 +254,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
         expiresAt: run.leaseExpiresAt?.toISOString() ?? null,
       },
       removed,
-      notRemoved: [] as (CountLine & { reason: "invalid_key" | "object_missing" | "still_referenced" | "held" })[],
+      notRemoved: notRemoved as (CountLine & { reason: NotRemovedReason })[],
       evidence: {
         state: evidenceState as FactoryResetEvidenceState,
         mail: {
@@ -259,13 +265,22 @@ export function createFactoryResetService(deps: ModuleDeps) {
         },
         siem: (evidence.siem ?? []).map((d) => ({ destinationName: names.get(d.publicId) ?? "Removed destination", status: d.status })),
       },
-      spool: [] as { destinationName: string; state: "spooled" | "spool_full" | "disabled" | "failing" }[],
+      spool: progress.spool.map((d) => ({
+        destinationName: names.get(d.destinationPublicId) ?? "Removed destination",
+        state: d.state as "spooled" | "spool_full" | "disabled" | "failing",
+      })),
       lastReasonCode: run.lastReasonCode,
       plainStatus,
-      can: { cancel: inWindow, start: false, continue: false, abandon: false },
+      can: {
+        cancel: inWindow,
+        start: state === "scheduled" && run.startedAt === null && (evidenceState === "sent" || evidenceState === "none_acknowledged")
+          && t.getTime() >= run.windowEndsAt.getTime() && t.getTime() < run.startDeadline.getTime(),
+        continue: started && (state === "paused" || state === "failed" || (state === "running" && run.leaseSessionId === principal.sessionId)),
+        abandon: started && (state === "paused" || state === "failed"),
+      },
       abandonedBy: run.abandonedBy,
-      external: [] as { label: string; count: number | null }[],
-      notices: [] as string[],
+      external: progress.external,
+      notices: progress.notices,
     };
   }
 
@@ -499,6 +514,64 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   /* ---------------------------------------------------------------------------------------------- procedures */
 
+  /* ------------------------------------------------------------------------------------------- runner (D9) */
+
+  const runner = createRunner(deps);
+
+  async function highRiskRate(principal: SessionPrincipal, action: string): Promise<void> {
+    const rate = await deps.rateLimiter.consume("auth_high_risk", `factory-reset:${action}:${principal.userId}`);
+    if (!rate.allowed) {
+      throw new DomainError("RATE_LIMITED", "RATE_LIMITED", "Too many requests. Please wait a moment and try again.", { retryAfterSeconds: rate.retryAfterSeconds });
+    }
+  }
+
+  /** D2: re-checked at start and at every step. The run's own gate is not a refusal here. */
+  async function recheckPreconditions(tx: Tx, run: RunRow): Promise<void> {
+    const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
+    const facts = await checkPreconditions(deps, tx, options, now(), false, tx);
+    if (facts.failed.size > 0) {
+      const code = PRECONDITIONS.find(([c]) => facts.failed.has(c))![0];
+      throw new DomainError("CONFLICT", code, PRECONDITIONS.find(([c]) => c === code)![1], { failed: [...facts.failed] });
+    }
+  }
+
+  /** D9.4: take or renew the lease with a new fencing token; every earlier holder's next unit fails LEASE_LOST. */
+  async function takeLease(tx: Tx, run: RunRow, principal: SessionPrincipal, extra: Partial<RunRow>): Promise<Fence> {
+    const t = now();
+    const owner = ulid(t.getTime());
+    const token = run.fencingToken + 1;
+    await tx.update(factoryResetRuns).set({
+      ...extra, countsJson: run.countsJson, leaseOwner: owner, leaseSessionId: principal.sessionId, leaseUserId: principal.userId,
+      fencingToken: token, leaseExpiresAt: new Date(t.getTime() + LEASE_MS), version: run.version + 1, updatedAt: t,
+    }).where(and(eq(factoryResetRuns.id, run.id), eq(factoryResetRuns.version, run.version)));
+    return { runId: run.id, runPublicId: run.publicId, token, owner, keepSessionId: principal.sessionId };
+  }
+
+  /** One bounded step. A step error leaves the run `failed` (continuable); a lost lease changes nothing. */
+  async function runStep(fence: Fence): Promise<void> {
+    try {
+      await runner.step(fence);
+    } catch (error) {
+      if (error instanceof LeaseLost) throw error;
+      const reasonCode = (error instanceof DomainError ? error.reasonCode : "STEP_FAILED").slice(0, 40);
+      deps.logger.warn("factory reset step failed", { runPublicId: fence.runPublicId, reasonCode });
+      await db.transaction(async (tx) => {
+        const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.id, fence.runId)).for("update");
+        if (!locked || locked.state !== "running" || locked.fencingToken !== fence.token) return;
+        const t = now();
+        await tx.update(factoryResetRuns).set({
+          state: "failed", lastReasonCode: reasonCode, leaseExpiresAt: null, version: locked.version + 1, updatedAt: t,
+        }).where(eq(factoryResetRuns.id, locked.id));
+        await audit({
+          category: "system", eventName: "platform.factory_reset.stage_failed", action: "transition", outcome: "failed", severity: "ERROR",
+          reasonCode, actor: { role: "system" }, resource: { type: "factory_reset_run", publicId: locked.publicId },
+          correlationId: locked.correlationId ?? undefined, attributes: { stage: locked.stage ?? "revoke_sessions", reason_code: reasonCode },
+          safeCounts: parseProgress(locked.countsJson).removed,
+        }, tx);
+      });
+    }
+  }
+
   /** Read-only (lead's M-B ruling): queries never write. An overdue run reads as expired through `rowHoldsGate`. */
   async function readinessChecks(options: ResetOptions) {
     const open = await openRunRow(db);
@@ -680,7 +753,10 @@ export function createFactoryResetService(deps: ModuleDeps) {
             resource: { type: "factory_reset_run", publicId }, correlationId,
             // L-I (b): a run without an independent channel says so, with the reason (independent=false).
             ...(independence === "independent" ? {} : { reasonCode: INDEPENDENCE_REASON[independence] }),
-            attributes: { ...optionAttributes(payload.options), ...(independence === "independent" ? {} : { reason_code: INDEPENDENCE_REASON[independence] }) },
+            attributes: {
+              ...optionAttributes(payload.options), evidence_independent: independence === "independent",
+              ...(independence === "independent" ? {} : { reason_code: INDEPENDENCE_REASON[independence] }),
+            },
             ...(staleReconciled > 0 ? { safeCounts: { stale_backups_reconciled: staleReconciled } } : {}),
           }, tx);
           const [event] = await rows<{ eventId: string }>(tx, sql`SELECT event_id AS eventId FROM audit_events
@@ -734,6 +810,116 @@ export function createFactoryResetService(deps: ModuleDeps) {
           .where(and(eq(factoryResetRuns.id, run.id), eq(factoryResetRuns.version, run.version + 1)));
       }
       return view(await runByPublicId(runId), principal);
+    },
+
+    /**
+     * D9.4: start the run (step-up after confirm, waiting period over, before the deadline), then one bounded step.
+     * N-m: a pending evidence step is resumed here first, through the same single-flight claim.
+     */
+    async start(principalIn: SessionPrincipal | null, runId: string) {
+      const principal = requireAdmin(principalIn);
+      await highRiskRate(principal, "start");
+      const before = await runByPublicId(runId);
+      if (before.state === "scheduled" && before.evidenceState === "pending") await runEvidence(runId);
+      const fence = await db.transaction(async (tx) => {
+        const stepUpAt = await strongActor(tx, principal);
+        await expireOverdue(tx);
+        const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, runId)).for("update");
+        if (!locked) throw refuse("NOT_FOUND", "RUN_NOT_FOUND");
+        requireStepUp(stepUpAt, locked.confirmedAt);
+        if (locked.state === "expired") throw refuse("CONFLICT", "RUN_EXPIRED");
+        if (locked.state !== "scheduled" || locked.startedAt !== null) throw refuse("CONFLICT", "INVALID_STATE");
+        if (locked.evidenceState === "pending") throw refuse("CONFLICT", "EVIDENCE_PENDING");
+        if (locked.evidenceState !== "sent" && locked.evidenceState !== "none_acknowledged") throw refuse("CONFLICT", "INVALID_STATE");
+        const t = now();
+        if (t.getTime() < locked.windowEndsAt.getTime()) throw refuse("CONFLICT", "WINDOW_OPEN");
+        if (t.getTime() >= locked.startDeadline.getTime()) throw refuse("CONFLICT", "RUN_EXPIRED");
+        if (locked.manifestVersion !== MANIFEST_VERSION) throw refuse("CONFLICT", "MANIFEST_CHANGED");
+        await recheckPreconditions(tx, locked);
+        const next = await takeLease(tx, { ...locked, countsJson: JSON.stringify(parseProgress(locked.countsJson)) }, principal, {
+          state: "running", startedAt: t, stage: "revoke_sessions", stageIndex: 0,
+        });
+        await audit({
+          category: "admin", eventName: "platform.factory_reset.started", action: "transition", outcome: "completed",
+          severity: "WARN", actor: { userId: principal.userId, role: principal.role },
+          resource: { type: "factory_reset_run", publicId: locked.publicId }, correlationId: locked.correlationId ?? undefined,
+          attributes: optionAttributes(parseJson(locked.optionsJson, { staff: false, backups: false, configuration: false })),
+        }, tx);
+        return next;
+      });
+      await runStep(fence);
+      return view(await runByPublicId(runId), principal);
+    },
+
+    /**
+     * D9.4 / D1.4: continue a running, paused or failed run. Taking a lapsed lease, another session's lapsed lease,
+     * or resuming a failed run needs a fresh step-up; the live holder renewing its own lease does not.
+     */
+    async continue(principalIn: SessionPrincipal | null, runId: string) {
+      const principal = requireAdmin(principalIn);
+      await highRiskRate(principal, "continue");
+      const fence = await db.transaction(async (tx) => {
+        const stepUpAt = await strongActor(tx, principal);
+        const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, runId)).for("update");
+        if (!locked) throw refuse("NOT_FOUND", "RUN_NOT_FOUND");
+        if (locked.startedAt === null || (locked.state !== "running" && locked.state !== "failed")) throw refuse("CONFLICT", "INVALID_STATE");
+        const t = now();
+        const live = locked.state === "running" && locked.leaseExpiresAt !== null && locked.leaseExpiresAt.getTime() > t.getTime();
+        const mine = locked.leaseSessionId === principal.sessionId;
+        if (live && !mine) throw refuse("CONFLICT", "LEASE_HELD");
+        if (!live) requireStepUp(stepUpAt, null);
+        if (locked.manifestVersion !== MANIFEST_VERSION) throw refuse("CONFLICT", "MANIFEST_CHANGED");
+        await recheckPreconditions(tx, locked);
+        const next = await takeLease(tx, locked, principal, { state: "running", lastReasonCode: null });
+        if (!live) {
+          await audit({
+            category: "admin", eventName: "platform.factory_reset.continued", action: "transition", outcome: "completed",
+            severity: "WARN", actor: { userId: principal.userId, role: principal.role },
+            resource: { type: "factory_reset_run", publicId: locked.publicId }, correlationId: locked.correlationId ?? undefined,
+            attributes: {
+              stage: locked.stage ?? "revoke_sessions",
+              ...optionAttributes(parseJson(locked.optionsJson, { staff: false, backups: false, configuration: false })),
+            },
+          }, tx);
+        }
+        return next;
+      });
+      await runStep(fence);
+      return view(await runByPublicId(runId), principal);
+    },
+
+    /** D9.6: abandon a paused or failed run. Releases the gate; maintenance stays on; the partial report is kept. */
+    async abandon(principalIn: SessionPrincipal | null, input: { runId: string; confirmationHost: string }) {
+      const principal = requireAdmin(principalIn);
+      await highRiskRate(principal, "abandon");
+      if (input.confirmationHost.trim().toLowerCase() !== hostOf(deps.config.canonicalOrigin)) {
+        throw refuse("VALIDATION", "CONFIRMATION_MISMATCH");
+      }
+      await db.transaction(async (tx) => {
+        const stepUpAt = await strongActor(tx, principal);
+        requireStepUp(stepUpAt, null);
+        const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, input.runId)).for("update");
+        if (!locked) throw refuse("NOT_FOUND", "RUN_NOT_FOUND");
+        const t = now();
+        const live = locked.leaseExpiresAt !== null && locked.leaseExpiresAt.getTime() > t.getTime();
+        const paused = locked.state === "running" && !live;
+        if (locked.startedAt === null || !(paused || locked.state === "failed")) {
+          throw refuse("CONFLICT", locked.state === "running" ? "LEASE_HELD" : "INVALID_STATE");
+        }
+        await tx.update(factoryResetRuns).set({
+          state: "abandoned", abandonedBy: "administrator", activeSlot: null, finishedAt: t, leaseExpiresAt: null,
+          leaseOwner: null, fencingToken: locked.fencingToken + 1, version: locked.version + 1, updatedAt: t,
+        }).where(eq(factoryResetRuns.id, locked.id));
+        await audit({
+          category: "admin", eventName: "platform.factory_reset.abandoned", action: "transition", outcome: "completed",
+          severity: "WARN", ...(locked.lastReasonCode ? { reasonCode: locked.lastReasonCode } : {}),
+          actor: { userId: principal.userId, role: principal.role },
+          resource: { type: "factory_reset_run", publicId: locked.publicId }, correlationId: locked.correlationId ?? undefined,
+          attributes: { stage: locked.stage ?? "revoke_sessions", ...(locked.lastReasonCode ? { reason_code: locked.lastReasonCode } : {}) },
+          safeCounts: parseProgress(locked.countsJson).removed,
+        }, tx);
+      });
+      return view(await runByPublicId(input.runId), principal);
     },
 
     /** Exposed for tests and the later runner: resume a pending evidence step. */

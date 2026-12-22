@@ -1,12 +1,13 @@
 /**
  * Increment 25: factory reset module. Owner: assurance_builder. Contract: docs/engineering/INCREMENT_25_CONTRACT.md.
  *
- * Checkpoint-1 scope: the central gate port, and readiness, current, report, preview, confirm, cancel window and
- * the evidence step. No deletion stage exists until the reviewer has read checkpoint 1.
+ * The central gate port; readiness, current, report, preview, confirm, cancel window and the evidence step
+ * (checkpoint 1); start, continue, abandon and the deletion stages (checkpoint 2, runner.ts).
  */
 import type { ModuleDeps } from "../../container.js";
 import type { DbOrTx, ModuleLifecycle } from "../../core/types.js";
 import { heldRun, type HeldRun } from "./gate.js";
+import { registerFactoryResetMail } from "./runner.js";
 import { createFactoryResetService, type FactoryResetService } from "./service.js";
 
 export interface FactoryResetGate {
@@ -30,5 +31,6 @@ export function createFactoryResetModule(deps: ModuleDeps): FactoryResetModule {
       return (await heldRun(db ?? deps.db, deps.clock.now())) !== null;
     },
   };
+  registerFactoryResetMail(deps);
   return { gate, service: createFactoryResetService(deps) };
 }

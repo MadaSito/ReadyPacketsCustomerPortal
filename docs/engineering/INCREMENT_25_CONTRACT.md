@@ -344,6 +344,10 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
    run view. Every delete transaction first locks the run row `FOR SHARE` and compares `(state, fencing_token,
    lease_owner)`. A stale holder is refused with `LEASE_LOST`. A closed browser leaves the run `paused` after the
    lease lapses.
+   Checkpoint 2: the delete transactions lock the run row `FOR UPDATE`, which is stricter than `FOR SHARE`. The
+   compare covers `(state, fencing_token, lease_owner)`, and the lease is renewed in the same transaction as the
+   work. The per-table stage lists (`STAGE_TABLES`) and the child-first `DELETE_ORDER` live in `manifest.ts`, and
+   `manifest.test.ts` checks them against the live foreign keys.
 5. SQL rules (L2, lead): DELETE only, in bounded batches. No TRUNCATE. No `ALTER TABLE … AUTO_INCREMENT`. No
    `SET FOREIGN_KEY_CHECKS=0`. The delete order is computed child-first from `information_schema.key_column_usage`
    of the migrated schema at build time and frozen in the manifest; a test fails if the frozen order differs from
@@ -407,6 +411,14 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
 2. `confirm` reads `backup_archives` rows in state `running` under `FOR SHARE` in the run-creating transaction and
    refuses with `BACKUP_RUNNING`.
 3. An interleaving test covers both orders.
+4. Checkpoint 2 (lead, 12:12): there is no pre-reset backup and no exemption flag. `runBackupDirect` keeps the
+   early gate check and re-reads the gate with a locking read (`FOR SHARE`) inside its `running`-row transaction, so
+   a backup and a `confirm` cannot both pass. The runner's only way into backups is the named, single-purpose
+   `backup.factoryReset.deleteLocalArchives({ runPublicId, stage: "backups", assertFence, limit })`. It works only
+   for a run that is `running` at stage `backups` (locking read) with a live fence, refuses `BACKUP_HELD` on any
+   active hold, and deletes in three phases (`FACTORY_RESET_PURGE_PENDING`, unlink, clear `storage_key` with
+   `FACTORY_RESET_PURGED`). A partial failure reports `BACKUP_DELETE_PARTIAL`. `confirm`'s live-backup count is a
+   `FOR SHARE` read in the run-creating transaction.
 
 ### D13 — External systems
 
@@ -1076,6 +1088,65 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     - `sessions.create` and `openOpsSession` are the only two `user_sessions` insert sites in `server/`; every other
       path (MFA steps, rotation) updates an existing session. Sessions already live when the gate is taken can only
       read (writers are refused by the gate); `start` will end them (above).
+18. Recent channels (reviewer L-L and N-q, lead 12:35), recorded:
+    - A SIEM destination that was created, enabled or updated (`siem.destination.updated`) within 24 hours counts
+      as a recent channel.
+    - An administrator who was reactivated, un-disabled (`status_changed_at`) or verified within 24 hours counts as
+      a recent channel. Each case has a test.
+    - Restore from trash: `identity/trash.ts` restores customers only (`restoreCustomerInTx`). There is no
+      administrator restore path today, so no case is needed. If one is added, it must set `status_changed_at`.
+    - `confirm` records `evidence_independent: true | false` on `platform.factory_reset.confirmed`.
+      observability_builder agreed to forward this boolean. It is added to the forwarded list after his Inc 24 pass.
+
+### B12 — Checkpoint 2 build notes (engineer, for the reviewer's read)
+
+1. Mounted: `factoryReset.start`, `continue` and `abandon` (`auth_high_risk`). `entryPoints.test.ts` lists nothing
+   as not yet mounted.
+2. N-m closed: `start` first resumes a pending evidence step (`claimEvidence`) and refuses `EVIDENCE_PENDING` while
+   it is still pending. A crashed evidence step is now resumed in production by the next `start`.
+3. `start` requires:
+   - a step-up taken after `confirmedAt`;
+   - the waiting period over (`WINDOW_OPEN`);
+   - the start deadline not passed (`RUN_EXPIRED`);
+   - the same manifest version (`MANIFEST_CHANGED`);
+   - the D2 preconditions again, except "a reset is already open".
+4. Leases on `continue`: a live lease held by another session is refused `LEASE_HELD`. When the lease is not live
+   (paused or failed), a fresh step-up is needed and the run is taken over with a new owner and `fencing_token + 1`
+   (`.continued` audit). A stale fence is refused `LEASE_LOST`.
+5. A step error sets the run `failed` with `STEP_FAILED` and audits `.stage_failed`. Committed units stay committed.
+   `continue` resumes from the stored progress.
+6. `revoke_sessions` ends every session except the actor's current one, including other administrators' sessions.
+   They sign in again, which is allowed while the gate is held (A1). This is stricter than N-p's
+   "non-administrator"; reviewer, please confirm.
+7. Accounts:
+   - Customers become `FACTORY_RESET` tombstones.
+   - Staff (option i) are deleted. Where a kept row still references them (errno 1451), they are erased in place
+     instead (`staff_erased_in_place`).
+   - Administrators, their factors and their policy acceptances are kept.
+8. Objects are deleted only after the owning rows are committed as gone (`pendingObjects`). `objects_sweep` removes
+   only regular files with well-formed keys that no kept row references. An object owner without a kept-key query
+   fails closed (`OBJECT_OWNER_UNDECLARED`).
+9. `verify`:
+   - no row at or below a stage's watermark remains;
+   - removed users carry `FACTORY_RESET`;
+   - `verifyChain` passes;
+   - at least one break-glass administrator remains (otherwise `LOCKOUT_RISK`).
+10. Defect found and fixed in checkpoint 1's fingerprint. Each request writes `http_rate_limit_counters` (and the API
+    writes `api_rate_windows`), so the first `confirm` by an administrator always refused `PREVIEW_STALE`. These two
+    tables are still counted and removed, but they are no longer in the fingerprint (`FINGERPRINT_VOLATILE`). The
+    checkpoint-1 journey had hidden this, because its earlier refused confirms had already created the counter row.
+11. Test seam: `RUNNER_LIMITS.stepBudgetMs` (default 20 s) lets the integration test drive a run unit by unit. It is
+    never read from configuration.
+12. A4 host command: `scripts/ops/factory-reset-release.ts` with `scripts/ops/lib/factoryResetRelease.ts`.
+    - It needs a private terminal (exit 64 otherwise) and takes no arguments.
+    - It shows the open run, then asks for the host and the word `ABANDON` (exit 64 on a mismatch).
+    - Only a started run can be released (`HOST_RELEASE_INELIGIBLE`).
+    - It writes the FATAL `.abandoned` event (`actor_type: host-operator`, `HOST_RELEASE`) and the
+      `factory_reset.abandoned` mails in one transaction.
+    - It does not change maintenance.
+    - Adding it to `scripts/build-server.mjs` (one line) is proposed to that file's owner and not done here.
+13. Proposed to their owners and not done here: A3 (`create-admin` refuses while a run is open) and A4
+    (`deploy/upgrade.sh` refuses while a run is open).
 
 ## Appendix — table classification (r2 content of the manifest)
 

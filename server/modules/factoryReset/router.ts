@@ -1,7 +1,6 @@
 /**
- * Increment 25 (Frozen API): the `factoryReset` router. Checkpoint 1 mounts readiness, current, report, preview,
- * confirm and cancel. `start`, `continue` and `abandon` are added with the runner after the reviewer's checkpoint-1
- * read; until then no procedure can delete anything.
+ * Increment 25 (Frozen API): the `factoryReset` router. Checkpoint 2 mounts `start`, `continue` and `abandon`
+ * (the deletion stages, runner.ts) after the reviewer's read of checkpoint 1.
  */
 import { z } from "zod";
 import { ULID_PATTERN } from "../../core/ids.js";
@@ -27,4 +26,11 @@ export const factoryResetRouter = router({
     }),
   })).mutation(({ ctx, input }) => ctx.services.factoryReset.service.confirm(ctx.session, input)),
   cancel: reset.input(runInput).mutation(({ ctx, input }) => ctx.services.factoryReset.service.cancel(ctx.session, input.runId)),
+  start: reset.meta({ rateLimit: "auth_high_risk" }).input(runInput)
+    .mutation(({ ctx, input }) => ctx.services.factoryReset.service.start(ctx.session, input.runId)),
+  continue: reset.meta({ rateLimit: "auth_high_risk" }).input(runInput)
+    .mutation(({ ctx, input }) => ctx.services.factoryReset.service.continue(ctx.session, input.runId)),
+  abandon: reset.meta({ rateLimit: "auth_high_risk" }).input(z.strictObject({
+    runId: z.string().regex(ULID_PATTERN), confirmationHost: z.string().min(1).max(255),
+  })).mutation(({ ctx, input }) => ctx.services.factoryReset.service.abandon(ctx.session, input)),
 });

@@ -11,8 +11,11 @@ import { migrate } from "drizzle-orm/mysql2/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import {
+  DELETE_ORDER,
   KEPT_ROW_REFERENCES,
   MANIFEST_VERSION,
+  STAGE_TABLES,
+  TABLE_STAGES,
   NAMESPACES,
   OBJECT_OWNERS,
   TABLE_CLASSES,
@@ -103,6 +106,32 @@ describe("factory reset manifest (live schema)", () => {
     expect(live).toEqual(declared);
     // A cascade from a removed table into a kept row would delete kept data silently.
     expect(live.filter((e) => e.endsWith("(cascade)"))).toEqual([]);
+  });
+
+  it("lists every table the run acts on exactly once, child-first against the live foreign keys (D9.5)", async () => {
+    const acted = Object.entries(TABLE_MANIFEST).filter(([, e]) => e.class !== "KEEP" && e.class !== "ERASE").map(([t]) => t).sort();
+    expect([...DELETE_ORDER].sort()).toEqual(acted);
+    expect(new Set(DELETE_ORDER).size).toBe(DELETE_ORDER.length);
+    const [rows] = await migrated.pool.query(
+      `SELECT TABLE_NAME AS t, REFERENCED_TABLE_NAME AS rt FROM information_schema.KEY_COLUMN_USAGE
+        WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL`,
+      [migrated.name],
+    );
+    const position = new Map(DELETE_ORDER.map((t, i) => [t, i]));
+    const stageOf = new Map(TABLE_STAGES.flatMap((s, i) => STAGE_TABLES[s].map((t) => [t, i] as const)));
+    const violations: string[] = [];
+    for (const { t, rt } of rows as { t: string; rt: string }[]) {
+      if (t === rt) { violations.push(`${t} references itself`); continue; }
+      const child = position.get(t);
+      const parent = position.get(rt);
+      if (child === undefined || parent === undefined) continue;
+      if (child < parent) continue;
+      // Kept rows (configuration, backups) that reference accounts: declared, and the account is erased in place.
+      const declared = KEPT_ROW_REFERENCES.some((r) => r.table === t && r.references === rt);
+      if (rt === "users" && declared && stageOf.get(t)! > stageOf.get(rt)!) continue;
+      violations.push(`${t} -> ${rt}`);
+    }
+    expect(violations).toEqual([]);
   });
 
   it("keeps customer IDs reachable: customer_ref_reservations -> users forces erase-in-place (M-A)", () => {
