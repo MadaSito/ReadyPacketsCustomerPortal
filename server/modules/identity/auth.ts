@@ -491,7 +491,7 @@ export function createAuthService(i: AuthInternals) {
         // Authoritative maintenance check after the users row lock (package E lock order).
         if (locked.role === "customer") await gates.assertCustomerAccess(tx);
         const created = await sessions.create(tx, locked, { authMethod: "local", userAgent: meta.userAgent });
-        const steps = await transitions.derive(locked, { mfaVerifiedAt: null }, tx);
+        const steps = await transitions.derive(locked, { mfaVerifiedAt: null, authMethod: "local" }, tx);
         await deps.audit.record(
           {
             category: "security",

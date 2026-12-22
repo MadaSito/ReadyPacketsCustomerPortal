@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "ef6bd24c-8729-42b6-a902-c68865ae3e79",
+  "id": "506fcbc0-cf4d-47aa-93d6-4a85ecbf94c6",
   "prevId": "f93743a5-0401-4729-8545-65dbf3bd42ae",
   "tables": {
     "customer_ref_history": {
@@ -2023,6 +2023,20 @@
         "mfa_self_change_times": {
           "name": "mfa_self_change_times",
           "type": "json",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "mfa_method_changed_at": {
+          "name": "mfa_method_changed_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "mfa_method_change_source": {
+          "name": "mfa_method_change_source",
+          "type": "enum('self_service','administrator','first_sign_in')",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

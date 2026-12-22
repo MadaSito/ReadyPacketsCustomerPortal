@@ -8,6 +8,7 @@ import { invalidateEmailCodes } from "./emailCodes.js";
 import type { AdminCredentialInput, AdminMfaTarget, AdminSetMfaMethodInput } from "./input.js";
 import { assertCurrent, requireFresh, strongVerificationRequired, throttle, type CurrentSession } from "./policy.js";
 import { allowsEmail, identityMfa } from "./ports.js";
+import { lastMethodChangeInTx, writeStoredMethodInTx } from "./methodChange.js";
 import { getPasskeys, getState, lockAccount } from "./store.js";
 
 type IdentityUser = NonNullable<Awaited<ReturnType<ModuleDeps["services"]["identity"]["getUserByPublicId"]>>>;
@@ -201,7 +202,7 @@ export function createCredentialAdmin(deps: ModuleDeps) {
           emailMethodsAllowed: facts.role !== "admin" && !external,
           /** Increment 23 (LA2): "Waiting for the customer to choose at next sign-in" (stored method is authenticator). */
           choicePending: facts.choicePending === true,
-          lastChange: null as null | { at: Date; source: "self_service" | "administrator" | "first_sign_in" },
+          lastChange: await lastMethodChangeInTx(tx, target.id),
         };
       });
     },
@@ -231,7 +232,7 @@ export function createCredentialAdmin(deps: ModuleDeps) {
         const sessionsRevoked = await identity.sessions.revokeAllForUser(target.id, { reason: "ADMIN_MFA_METHOD_CHANGE", tx });
         const factorsRemoved = method === "email";
         if (factorsRemoved) await deps.services.assurance.resetSecondFactors(target.id, tx);
-        await ports.setMfaMethodInTx(tx, target.id, method, { actorUserId: actor.userId });
+        await writeStoredMethodInTx(deps, tx, target.id, method, "administrator", { actorUserId: actor.userId });
         await invalidateEmailCodes(deps, tx, { userId: target.id });
         await deps.audit.record({
           category: "admin", eventName: "admin.user.mfa_method_changed", action: "update", outcome: "completed",

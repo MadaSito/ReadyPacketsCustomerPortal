@@ -16,6 +16,7 @@ import {
   retireIssuance, sendLimit, verifyEmailCode,
 } from "./emailCodes.js";
 import type { reissueFactor, SecondFactorInput, SendEmailCodeInput } from "./input.js";
+import { recordMethodChangeInTx } from "./methodChange.js";
 import * as passkeys from "./passkeys.js";
 import { assertCurrent, badProof, isFull, requireFresh, requireFull, requireTransition, throttle, type CurrentSession } from "./policy.js";
 import { allowsAuthenticator, allowsEmail, identityMfa, proofSessions, type MfaMethodFacts } from "./ports.js";
@@ -154,6 +155,7 @@ export function createFactorService(deps: ModuleDeps) {
     }
     // This session's code (if any) was just redeemed; every other session's codes are retired.
     await invalidateEmailCodes(deps, tx, { userId: actor.userId });
+    await recordMethodChangeInTx(tx, actor.userId, "first_sign_in", now);
     await record("auth.mfa_method.chosen", tx, actor, { action: "update", attributes: { method, source: "first_sign_in" } });
     await deps.services.engagement.notify({
       userId: actor.userId, kind: "security.mfa_method_chosen", title: "Two-step verification is set up",
