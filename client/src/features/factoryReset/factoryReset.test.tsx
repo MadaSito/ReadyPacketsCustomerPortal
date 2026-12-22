@@ -1,0 +1,392 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createTRPCClient, httpBatchLink } from "@trpc/client";
+import type { ReactElement } from "react";
+import superjson from "superjson";
+import { describe, expect, it, vi } from "vitest";
+import { Route } from "wouter";
+import type { AppRouter } from "@server/trpc/root";
+import { MaintenanceBanner } from "@/app/shell/common";
+import type { AuthApi } from "@/lib/authApi";
+import { TRPCProvider } from "@/lib/trpc";
+import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
+import MaintenancePage from "@/features/jobs/pages/MaintenancePage";
+import type { PreviewView, Readiness, RunView } from "./api";
+import FactoryResetPage from "./pages/FactoryResetPage";
+import FactoryResetReportPage from "./pages/FactoryResetReportPage";
+
+class FakeTrpcError extends Error {
+  constructor(
+    public readonly httpStatus: number,
+    public readonly safe: {
+      domainCode: string;
+      reasonCode: string;
+      safeMessage: string;
+      requestId: string;
+    },
+  ) {
+    super(safe.safeMessage);
+  }
+}
+
+function renderConsole(
+  page: ReactElement,
+  records: Record<string, (input: unknown) => unknown>,
+  path = "/admin/factory-reset",
+  api?: AuthApi,
+) {
+  const queryClient = createTestQueryClient();
+  const client = createTRPCClient<AppRouter>({
+    links: [
+      httpBatchLink({
+        url: "https://portal.example.test/rpc",
+        transformer: superjson,
+        fetch: async (request, init) => {
+          const url = new URL(String(request));
+          const data = JSON.parse((typeof init?.body === "string" ? init.body : url.searchParams.get("input")) || "{}") as
+            Record<string, Parameters<typeof superjson.deserialize>[0]>;
+          const paths = url.pathname.slice("/rpc/".length).split(",");
+          let status = 200;
+          const result = paths.map((p, index) => {
+            const respond = records[p];
+            if (!respond) throw new Error(`Unexpected test request: ${p}`);
+            const input = data[index] === undefined ? undefined : superjson.deserialize(data[index]!);
+            try {
+              return { result: { data: superjson.serialize(respond(input)) } };
+            } catch (err) {
+              if (err instanceof FakeTrpcError) {
+                status = err.httpStatus;
+                return {
+                  error: superjson.serialize({
+                    message: err.safe.safeMessage,
+                    code: -32000,
+                    data: { code: "BAD_REQUEST", httpStatus: err.httpStatus, path: p, safe: err.safe },
+                  }),
+                };
+              }
+              throw err;
+            }
+          });
+          return Response.json(result, { status });
+        },
+      }),
+    ],
+  });
+  return renderUi(page, {
+    queryClient,
+    path,
+    api,
+    wrapper: (ui) => (
+      <TRPCProvider trpcClient={client} queryClient={queryClient}>
+        {ui}
+      </TRPCProvider>
+    ),
+  });
+}
+
+const readyFixture: Readiness = {
+  checks: [
+    { code: "LOCAL_SESSION_REQUIRED", ok: true, plainReason: "Signed in with local administrator password and authenticator." },
+    { code: "MAINTENANCE_REQUIRED", ok: true, plainReason: "Worker maintenance is on and queue is drained." },
+    { code: "CUSTOMER_MAINTENANCE_REQUIRED", ok: true, plainReason: "Customer maintenance notice is active." },
+    { code: "LEGAL_HOLD_PRESENT", ok: true, plainReason: "No active legal or retention holds block reset." },
+  ],
+  canPreview: true,
+  openRun: null,
+};
+
+const blockedReadinessFixture: Readiness = {
+  checks: [
+    { code: "MAINTENANCE_REQUIRED", ok: false, plainReason: "Turn on worker maintenance and drain running jobs first." },
+    { code: "LEGAL_HOLD_PRESENT", ok: false, plainReason: "Resolve 2 active legal holds before factory reset." },
+  ],
+  canPreview: false,
+  openRun: null,
+};
+
+const futureIso = (minutesFromNow: number) => new Date(Date.now() + minutesFromNow * 60_000).toISOString();
+
+const previewFixture: PreviewView = {
+  options: { staff: true, backups: false, configuration: true },
+  removed: [
+    { category: "customers", label: "Customers", count: 42 },
+    { category: "staff_erased_in_place", label: "Staff erased in place", count: 2 },
+    { category: "orders", label: "Orders", count: 120 },
+  ],
+  kept: [
+    { category: "other_rows", label: "Audit log events", count: 980 },
+  ],
+  resetByConfiguration: [
+    { category: "configuration", label: "Storefront and workflow settings", count: 14 },
+  ],
+  stays: [
+    "Audit log history and tamper-evident chain",
+    "Administrator accounts and local MFA factors",
+  ],
+  external: [
+    { label: "Stripe payment records", count: 18 },
+    { label: "External SIEM archives", count: null },
+  ],
+  administratorsKept: { total: 3, disabled: 1, trashed: 0, losingAccess: 1 },
+  evidence: {
+    mailRecipients: 2,
+    otherRecipients: 1,
+    siemDestinations: 1,
+    offBoxEvidence: true,
+    recentChannelChanges: 1,
+  },
+  lastVerifiedBackupAt: "2026-12-22T09:00:00.000Z",
+  backupRecommendation: "Take and verify a fresh backup before scheduling a factory reset.",
+  requiredAcknowledgements: ["evidence_exported", "evidence_channels_changed"],
+  confirmationHost: "portal.example.test",
+  cancelWindowMinutes: 10,
+  previewToken: "tok_preview_r21_001",
+  expiresAt: futureIso(15),
+};
+
+const scheduledRunFixture: RunView = {
+  runId: "run_01J_scheduled",
+  state: "scheduled",
+  stage: null,
+  stageIndex: 0,
+  stageCount: 16,
+  options: { staff: true, backups: false, configuration: true },
+  confirmedAt: new Date().toISOString(),
+  windowEndsAt: futureIso(10),
+  startDeadline: futureIso(70),
+  startedAt: null,
+  finishedAt: null,
+  actingAdministrator: { publicId: "adm_01", isYou: true },
+  lease: { held: false, byYou: false, expiresAt: null },
+  removed: [],
+  notRemoved: [],
+  evidence: {
+    state: "sent",
+    mail: { recipients: 2, sent: 2, failed: 0, otherThanActor: 1 },
+    siem: [{ destinationName: "Primary SIEM", status: "delivered" }],
+  },
+  spool: [{ destinationName: "Primary SIEM", state: "spooled" }],
+  lastReasonCode: null,
+  plainStatus: "Factory reset is scheduled. The 10-minute cancel window is open.",
+  can: { cancel: true, start: false, continue: false, abandon: false },
+  abandonedBy: null,
+  external: [{ label: "Stripe payment records", count: 18 }],
+  notices: ["No data is deleted until the cancel window ends and you start the reset."],
+};
+
+const pausedRunFixture: RunView = {
+  ...scheduledRunFixture,
+  runId: "run_01J_paused",
+  state: "paused",
+  stage: "orders",
+  stageIndex: 3,
+  stageCount: 16,
+  startedAt: "2026-12-22T10:15:00.000Z",
+  lease: { held: true, byYou: true, expiresAt: futureIso(2) },
+  plainStatus: "Paused after stage 3. Continue to process the next stage or abandon.",
+  can: { cancel: false, start: false, continue: true, abandon: true },
+};
+
+const abandonedReportFixture: RunView = {
+  ...pausedRunFixture,
+  runId: "run_01J_abandoned",
+  state: "abandoned",
+  finishedAt: "2026-12-22T10:22:00.000Z",
+  lease: { held: false, byYou: false, expiresAt: null },
+  removed: [
+    { category: "customers", label: "Customers", count: 42 },
+    { category: "orders", label: "Orders", count: 120 },
+  ],
+  notRemoved: [
+    { category: "file_objects", label: "Storage objects", count: 3, reason: "still_referenced" },
+    { category: "invoices", label: "Invoices", count: 1, reason: "held" },
+  ],
+  plainStatus: "A reset was abandoned at stage 3. Maintenance remains on.",
+  can: { cancel: false, start: false, continue: false, abandon: false },
+  abandonedBy: "host_operator",
+};
+
+describe("Factory reset screens (Increment 25)", () => {
+  it("blocks preview when readiness checks fail and defaults all optional scopes to off", async () => {
+    const { container } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => blockedReadinessFixture,
+    });
+
+    expect(await screen.findByText("Turn on worker maintenance and drain running jobs first.")).toBeInTheDocument();
+    expect(screen.getByText("Resolve 2 active legal holds before factory reset.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Preview factory reset" })).toBeDisabled();
+
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes).toHaveLength(3);
+    for (const box of checkboxes) {
+      expect(box).not.toBeChecked();
+    }
+
+    await expectNoAxeViolations(container);
+  });
+
+  it("runs preview with B1.5 honest wording, requires acknowledgements and typed host, and schedules via step-up", async () => {
+    const user = userEvent.setup();
+    const previewSpy = vi.fn((_input?: unknown) => previewFixture);
+    const confirmSpy = vi.fn((_input?: unknown) => scheduledRunFixture);
+    let currentReadiness: Readiness = readyFixture;
+
+    const { container } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => currentReadiness,
+      "factoryReset.preview": previewSpy,
+      "factoryReset.confirm": (input) => {
+        currentReadiness = { ...readyFixture, canPreview: false, openRun: scheduledRunFixture };
+        return confirmSpy(input);
+      },
+    });
+
+    await screen.findByText("Signed in with local administrator password and authenticator.");
+    await user.click(screen.getByRole("checkbox", { name: /Remove staff accounts/i }));
+    await user.click(screen.getByRole("checkbox", { name: /Reset configuration to shipped defaults/i }));
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+
+    expect(await screen.findByText(/Customers: erased\. An empty placeholder row with no personal data remains so that old customer IDs are never reissued\./)).toBeInTheDocument();
+    expect(screen.getByText(/Staff erased in place: erased\. An empty placeholder row with no personal data remains/)).toBeInTheDocument();
+    expect(screen.getByText(/Session restrictions return to the shipped default \(off\)/i)).toBeInTheDocument();
+    expect(previewSpy).toHaveBeenCalledWith({ options: { staff: true, backups: false, configuration: true } });
+
+    const scheduleButton = screen.getByRole("button", { name: "Schedule factory reset" });
+    expect(scheduleButton).toBeDisabled();
+
+    // Check required acknowledgements (including evidence_channels_changed).
+    await user.click(screen.getByRole("checkbox", { name: /I have exported any issued invoices/i }));
+    await user.click(screen.getByRole("checkbox", { name: /I have reviewed recent changes to mail or SIEM destinations/i }));
+    expect(scheduleButton).toBeDisabled();
+
+    // Type canonical host (case-insensitive).
+    await user.type(screen.getByLabelText(/Type the canonical host name/i), "PORTAL.EXAMPLE.TEST");
+    expect(scheduleButton).toBeEnabled();
+
+    await expectNoAxeViolations(container);
+
+    await user.click(scheduleButton);
+
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledWith({
+        previewToken: "tok_preview_r21_001",
+        confirmationHost: "PORTAL.EXAMPLE.TEST",
+        acknowledgements: {
+          evidence_exported: true,
+          evidence_channels_changed: true,
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Factory reset is scheduled/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel reset" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Start reset" })).toBeDisabled();
+  });
+
+  it("handles PREVIEW_STALE cleanly on confirm and offers a refresh button", async () => {
+    const user = userEvent.setup();
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.preview": () => previewFixture,
+      "factoryReset.confirm": () => {
+        throw new FakeTrpcError(409, {
+          domainCode: "PREVIEW_STALE",
+          reasonCode: "PREVIEW_STALE",
+          safeMessage: "The data changed since you looked. Review the new preview.",
+          requestId: "req_stale",
+        });
+      },
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+    await screen.findByLabelText(/Type the canonical host name/i);
+
+    await user.click(screen.getByRole("checkbox", { name: /I have exported any issued invoices/i }));
+    await user.click(screen.getByRole("checkbox", { name: /I have reviewed recent changes to mail or SIEM destinations/i }));
+    await user.type(screen.getByLabelText(/Type the canonical host name/i), "portal.example.test");
+    await user.click(screen.getByRole("button", { name: "Schedule factory reset" }));
+
+    expect(await screen.findByText("The data changed since you looked. Review the new preview.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Refresh preview" }).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("renders paused stage progress, lease status, continue, and typed-host abandon controls", async () => {
+    const user = userEvent.setup();
+    const continueSpy = vi.fn(() => pausedRunFixture);
+    const abandonSpy = vi.fn(() => abandonedReportFixture);
+
+    const { container } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, canPreview: false, openRun: pausedRunFixture }),
+      "factoryReset.continue": continueSpy,
+      "factoryReset.abandon": abandonSpy,
+    });
+
+    expect(await screen.findByRole("progressbar", { name: "Factory reset progress" })).toHaveAttribute("aria-valuenow", "3");
+    expect(screen.getByText(/Held by you/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Continue reset" }));
+    await waitFor(() => expect(continueSpy).toHaveBeenCalledWith({ runId: "run_01J_paused" }));
+
+    await user.click(screen.getByRole("button", { name: "Abandon reset" }));
+    await user.type(screen.getByLabelText(/Type this installation's canonical host name to abandon/i), "portal.example.test");
+    await user.click(screen.getByRole("button", { name: "Confirm abandon" }));
+
+    await waitFor(() =>
+      expect(abandonSpy).toHaveBeenCalledWith({ runId: "run_01J_paused", confirmationHost: "portal.example.test" }),
+    );
+    await expectNoAxeViolations(container);
+  });
+
+  it("renders the final report page with honest wording, notRemoved reasons, and host_operator attribution", async () => {
+    const { container } = renderConsole(
+      <Route path="/admin/factory-reset/report/:runId" component={FactoryResetReportPage} />,
+      {
+        "factoryReset.report": () => abandonedReportFixture,
+      },
+      "/admin/factory-reset/report/run_01J_abandoned",
+    );
+
+    expect(await screen.findByText(/Customers: erased\. An empty placeholder row with no personal data remains/)).toBeInTheDocument();
+    expect(screen.getByText(/Still referenced by a kept record/)).toBeInTheDocument();
+    expect(screen.getByText(/Under legal or retention hold/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Host operator/).length).toBeGreaterThanOrEqual(1);
+
+    await expectNoAxeViolations(container);
+  });
+
+  it("shows the factory reset gate lock on MaintenancePage and MaintenanceBanner (D10.5)", async () => {
+    renderConsole(<MaintenancePage />, {
+      "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => ({ total: 0, byType: [], jobs: [], truncated: false, batchMax: 100 }),
+      "jobs.admin.customerMaintenance": () => ({
+        enabled: true,
+        message: "Maintenance",
+        startsAt: null,
+        endsAt: null,
+        active: true,
+        phase: "active",
+        version: 1,
+      }),
+      "jobs.admin.maintenance": () => ({
+        active: true,
+        running: 0,
+        unresolved: 0,
+        state: "queue_drained",
+        factoryReset: { state: "running", stage: "orders", stageIndex: 3, stageCount: 16 },
+      }),
+    }, "/admin/maintenance");
+
+    expect(await screen.findByText("Factory reset holds the system gate")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "End maintenance" })).toBeDisabled();
+
+    const api = fakeAuthApi({
+      maintenanceBanner: async () => ({
+        active: true,
+        message: "Maintenance is active.",
+        factoryReset: { state: "running", stage: "orders", stageIndex: 3, stageCount: 16 },
+      }),
+    });
+    renderUi(<MaintenanceBanner />, { api });
+    expect(await screen.findByText(/Factory reset is in progress \(stage 3 of 16\)/)).toBeInTheDocument();
+  });
+});

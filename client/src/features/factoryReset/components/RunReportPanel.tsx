@@ -1,0 +1,235 @@
+/**
+ * Factory reset final report view (B1.5, D10, D11).
+ * Shows outcome, honest removed/erased counts, notRemoved reasons, evidence and spool status, and external systems.
+ */
+import { Link } from "wouter";
+import { Badge, Button, Callout, Card, formatDateTime, KeyValueList } from "@/ui";
+import {
+  honestCategoryNote,
+  NOT_REMOVED_REASON_LABELS,
+  RUN_STATE_META,
+  type RunView,
+} from "../api";
+
+interface RunReportPanelProps {
+  run: RunView;
+  onStartAnother?: () => void;
+}
+
+const SPOOL_TONES: Record<
+  RunView["spool"][number]["state"],
+  "success" | "warning" | "neutral" | "danger"
+> = {
+  spooled: "success",
+  spool_full: "warning",
+  disabled: "neutral",
+  failing: "danger",
+};
+
+export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
+  const stateMeta = RUN_STATE_META[run.state];
+
+  return (
+    <div className="grid min-w-0 gap-4">
+      <Callout
+        tone={run.state === "completed" ? "success" : run.state === "abandoned" ? "danger" : "info"}
+        title={`Factory reset ${stateMeta.label.toLowerCase()}`}
+      >
+        <p>{run.plainStatus}</p>
+        {run.state === "abandoned" ? (
+          <p className="mt-1 text-xs">
+            Stopped at stage {run.stageIndex} of {run.stageCount}. Abandoned by:{" "}
+            {run.abandonedBy === "host_operator" ? "Host operator" : "Administrator"}.
+          </p>
+        ) : null}
+      </Callout>
+
+      <Card
+        title="Reset report summary"
+        description={`Run ${run.runId}`}
+        actions={<Badge tone={stateMeta.tone}>{stateMeta.label}</Badge>}
+      >
+        <KeyValueList
+          columns={2}
+          items={[
+            { label: "Confirmed at", value: formatDateTime(run.confirmedAt) },
+            { label: "Started at", value: run.startedAt ? formatDateTime(run.startedAt) : "Not started" },
+            { label: "Finished at", value: run.finishedAt ? formatDateTime(run.finishedAt) : "Not finished" },
+            {
+              label: "Acting administrator",
+              value: run.actingAdministrator.isYou
+                ? `${run.actingAdministrator.publicId} (you)`
+                : run.actingAdministrator.publicId,
+            },
+            {
+              label: "Options selected",
+              value: [
+                run.options.staff ? "Remove staff" : null,
+                run.options.backups ? "Delete local backups" : null,
+                run.options.configuration ? "Reset configuration" : null,
+              ]
+                .filter(Boolean)
+                .join(", ") || "Core operational data only",
+            },
+            ...(run.abandonedBy
+              ? [
+                  {
+                    label: "Abandoned by",
+                    value: run.abandonedBy === "host_operator" ? "Host operator" : "Administrator",
+                  },
+                ]
+              : []),
+          ]}
+        />
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {onStartAnother ? (
+            <Button variant="secondary" onClick={onStartAnother}>
+              Return to readiness checks
+            </Button>
+          ) : (
+            <Button asChild variant="secondary">
+              <Link href="/admin/factory-reset">Back to factory reset</Link>
+            </Button>
+          )}
+          <Button asChild variant="ghost">
+            <Link href="/admin/maintenance">Maintenance settings</Link>
+          </Button>
+        </div>
+      </Card>
+
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Card title="Removed or erased">
+          {run.removed.length > 0 ? (
+            <ul className="grid gap-2">
+              {run.removed.map((line) => {
+                const honestNote = honestCategoryNote(line.category);
+                return (
+                  <li
+                    key={line.category}
+                    className="rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-sm font-medium text-text-primary">{line.label}</span>
+                      <span className="text-sm font-semibold tabular-nums text-text-primary">
+                        {line.count.toLocaleString()}
+                      </span>
+                    </div>
+                    {honestNote ? (
+                      <p className="mt-1 text-xs text-text-secondary">{honestNote}</p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-sm text-text-secondary">No data was removed in this run.</p>
+          )}
+        </Card>
+
+        <Card title="Not removed" description="Items kept or skipped safely with their reason.">
+          {run.notRemoved.length > 0 ? (
+            <ul className="grid gap-2">
+              {run.notRemoved.map((line) => (
+                <li
+                  key={`${line.category}-${line.reason}`}
+                  className="rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-medium text-text-primary">{line.label}</span>
+                    <span className="text-sm font-semibold tabular-nums text-text-primary">
+                      {line.count.toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-text-secondary">
+                    Reason: {NOT_REMOVED_REASON_LABELS[line.reason]}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-text-secondary">No skipped or held items recorded.</p>
+          )}
+        </Card>
+      </div>
+
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Card title="Evidence delivery">
+          <KeyValueList
+            columns={2}
+            items={[
+              { label: "Status", value: run.evidence.state },
+              { label: "Mail recipients", value: <span className="tabular-nums">{run.evidence.mail.recipients}</span> },
+              { label: "Mail sent / failed", value: <span className="tabular-nums">{run.evidence.mail.sent} / {run.evidence.mail.failed}</span> },
+              { label: "Recipients other than actor", value: <span className="tabular-nums">{run.evidence.mail.otherThanActor}</span> },
+            ]}
+          />
+          {run.evidence.siem.length > 0 ? (
+            <ul className="mt-3 grid gap-2">
+              {run.evidence.siem.map((dest) => (
+                <li
+                  key={dest.destinationName}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2 text-sm"
+                >
+                  <span>{dest.destinationName}</span>
+                  <Badge tone={dest.status === "delivered" ? "success" : dest.status === "failed" ? "danger" : "neutral"}>
+                    {dest.status}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </Card>
+
+        <Card title="Audit SIEM spool">
+          {run.spool.length > 0 ? (
+            <ul className="grid gap-2">
+              {run.spool.map((item) => (
+                <li
+                  key={item.destinationName}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2 text-sm"
+                >
+                  <span>{item.destinationName}</span>
+                  <Badge tone={SPOOL_TONES[item.state]}>{item.state}</Badge>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-text-secondary">No SIEM spool destinations configured.</p>
+          )}
+        </Card>
+      </div>
+
+      {run.external.length > 0 ? (
+        <Card title="External systems not deleted by ReadyPackets">
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {run.external.map((entry) => (
+              <li
+                key={entry.label}
+                className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2"
+              >
+                <span className="text-sm text-text-primary">{entry.label}</span>
+                <span className="text-sm font-semibold tabular-nums text-text-secondary">
+                  {entry.count === null ? "Configured" : `${entry.count.toLocaleString()} local`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+
+      {run.notices.length > 0 ? (
+        <Card title="Notices">
+          <ul className="grid gap-1.5 text-sm text-text-secondary">
+            {run.notices.map((notice) => (
+              <li key={notice} className="flex items-start gap-2">
+                <span aria-hidden="true">-</span>
+                <span>{notice}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+    </div>
+  );
+}

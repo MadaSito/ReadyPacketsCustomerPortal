@@ -1,0 +1,314 @@
+/**
+ * Factory reset preview and confirmation screen (B1.5, D4, D7, D7.3).
+ * Displays server counts, honest placeholder wording, kept/external lists,
+ * required acknowledgements (including evidence_channels_changed), and typed canonical host confirmation.
+ */
+import { useEffect, useRef, useState } from "react";
+import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueList } from "@/ui";
+import {
+  ACKNOWLEDGEMENT_COPY,
+  formatRemaining,
+  honestCategoryNote,
+  type ConfirmInput,
+  type PreviewView,
+  type RequiredAcknowledgement,
+} from "../api";
+
+interface PreviewConfirmPanelProps {
+  preview: PreviewView;
+  confirmPending: boolean;
+  confirmError: string | null;
+  previewStale: boolean;
+  onConfirm: (input: ConfirmInput) => void;
+  onRefreshPreview: () => void;
+  onBack: () => void;
+}
+
+export function PreviewConfirmPanel({
+  preview,
+  confirmPending,
+  confirmError,
+  previewStale,
+  onConfirm,
+  onRefreshPreview,
+  onBack,
+}: PreviewConfirmPanelProps) {
+  const [checkedAcks, setCheckedAcks] = useState<Partial<Record<RequiredAcknowledgement, boolean>>>({});
+  const [typedHost, setTypedHost] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const errorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (confirmError) {
+      errorRef.current?.focus();
+    }
+  }, [confirmError]);
+
+  const allAcksChecked = preview.requiredAcknowledgements.every((ack) => Boolean(checkedAcks[ack]));
+  const hostMatches =
+    typedHost.trim().length > 0 &&
+    typedHost.trim().toLowerCase() === preview.confirmationHost.trim().toLowerCase();
+  const expired = new Date(preview.expiresAt).getTime() <= nowMs;
+  const canSubmit = allAcksChecked && hostMatches && !expired && !previewStale && !confirmPending;
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canSubmit) return;
+    const acknowledgements: ConfirmInput["acknowledgements"] = {};
+    for (const ack of preview.requiredAcknowledgements) {
+      if (checkedAcks[ack]) acknowledgements[ack] = true;
+    }
+    onConfirm({
+      previewToken: preview.previewToken,
+      confirmationHost: typedHost.trim(),
+      acknowledgements,
+    });
+  };
+
+  return (
+    <div className="grid min-w-0 gap-4">
+      <Callout tone="danger" title="Destructive action: review every count before scheduling">
+        Scheduling a factory reset opens a {preview.cancelWindowMinutes}-minute cancel window before any data is deleted, locks the system gate, and requires fresh administrator verification.
+        Preview expires in <span className="font-semibold tabular-nums">{formatRemaining(preview.expiresAt, nowMs)}</span> ({formatDateTime(preview.expiresAt)}).
+      </Callout>
+
+      {confirmError ? (
+        <div ref={errorRef} tabIndex={-1} className="outline-none">
+          <Callout tone="danger" title="Could not schedule factory reset" live="assertive">
+            <p>{confirmError}</p>
+            {previewStale ? (
+              <div className="mt-3">
+                <Button variant="secondary" size="sm" onClick={onRefreshPreview}>
+                  Refresh preview
+                </Button>
+              </div>
+            ) : null}
+          </Callout>
+        </div>
+      ) : null}
+
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Card title="Will be removed or erased" description="Counts computed by the server for this preview.">
+          <ul className="grid gap-2">
+            {preview.removed.map((line) => {
+              const honestNote = honestCategoryNote(line.category);
+              return (
+                <li
+                  key={line.category}
+                  className="rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-medium text-text-primary">{line.label}</span>
+                    <span className="text-sm font-semibold tabular-nums text-text-primary">
+                      {line.count.toLocaleString()}
+                    </span>
+                  </div>
+                  {honestNote ? (
+                    <p className="mt-1 text-xs text-text-secondary">{honestNote}</p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+
+        <Card title="Will be kept" description="Audit records, administrators, and core operational controls stay intact.">
+          {preview.kept.length > 0 ? (
+            <ul className="grid gap-2">
+              {preview.kept.map((line) => (
+                <li
+                  key={line.category}
+                  className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                >
+                  <span className="text-sm font-medium text-text-primary">{line.label}</span>
+                  <span className="text-sm font-semibold tabular-nums text-text-primary">
+                    {line.count.toLocaleString()}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {preview.stays.length > 0 ? (
+            <div className="mt-3">
+              <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted">Always preserved</p>
+              <ul className="grid gap-1 text-sm text-text-secondary">
+                {preview.stays.map((item) => (
+                  <li key={item} className="flex items-start gap-2">
+                    <span aria-hidden="true">-</span>
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </Card>
+      </div>
+
+      {preview.options.configuration ? (
+        <Card
+          title="Configuration reset to shipped defaults"
+          description="Session restrictions return to the shipped default (off). Mail, SIEM, and administrator sign-in settings remain configured."
+        >
+          {preview.resetByConfiguration.length > 0 ? (
+            <ul className="grid gap-2 sm:grid-cols-2">
+              {preview.resetByConfiguration.map((line) => (
+                <li
+                  key={line.category}
+                  className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2"
+                >
+                  <span className="text-sm text-text-primary">{line.label}</span>
+                  <span className="text-sm font-semibold tabular-nums text-text-primary">
+                    {line.count.toLocaleString()}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-text-secondary">
+              Storefront, branding, catalog, and workflow settings will return to shipped defaults, and session restrictions return to the shipped default (off).
+            </p>
+          )}
+        </Card>
+      ) : null}
+
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Card title="Administrators kept">
+          <KeyValueList
+            columns={2}
+            items={[
+              { label: "Total administrators kept", value: <span className="tabular-nums">{preview.administratorsKept.total}</span> },
+              { label: "Disabled administrators", value: <span className="tabular-nums">{preview.administratorsKept.disabled}</span> },
+              { label: "Trashed administrators", value: <span className="tabular-nums">{preview.administratorsKept.trashed}</span> },
+              { label: "Losing sign-in access", value: <span className="tabular-nums">{preview.administratorsKept.losingAccess}</span> },
+            ]}
+          />
+          {preview.administratorsKept.losingAccess > 0 ? (
+            <div className="mt-3">
+              <Callout tone="warning" title="Administrators losing access">
+                {preview.administratorsKept.losingAccess} administrator account
+                {preview.administratorsKept.losingAccess === 1 ? "" : "s"} will lose current sign-in access after this reset (for example if disabled or relying on reset SSO configuration).
+              </Callout>
+            </div>
+          ) : null}
+        </Card>
+
+        <Card title="Evidence channels and backups">
+          <KeyValueList
+            columns={2}
+            items={[
+              { label: "Mail recipients", value: <span className="tabular-nums">{preview.evidence.mailRecipients}</span> },
+              { label: "Other administrators notified", value: <span className="tabular-nums">{preview.evidence.otherRecipients}</span> },
+              { label: "Enabled SIEM destinations", value: <span className="tabular-nums">{preview.evidence.siemDestinations}</span> },
+              {
+                label: "Off-box evidence",
+                value: (
+                  <Badge tone={preview.evidence.offBoxEvidence ? "success" : "warning"}>
+                    {preview.evidence.offBoxEvidence ? "Configured" : "None configured"}
+                  </Badge>
+                ),
+              },
+              {
+                label: "Recent channel changes",
+                value: <span className="tabular-nums">{preview.evidence.recentChannelChanges}</span>,
+              },
+              {
+                label: "Last verified backup",
+                value: preview.lastVerifiedBackupAt ? formatDateTime(preview.lastVerifiedBackupAt) : "None recorded",
+              },
+            ]}
+          />
+          <p className="mt-3 text-xs text-text-secondary">{preview.backupRecommendation}</p>
+        </Card>
+      </div>
+
+      {preview.external.length > 0 ? (
+        <Card
+          title="External systems not deleted by ReadyPackets"
+          description="Only local reference rows are removed here. Review and clean up external systems separately if required."
+        >
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {preview.external.map((entry) => (
+              <li
+                key={entry.label}
+                className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2"
+              >
+                <span className="text-sm text-text-primary">{entry.label}</span>
+                <span className="text-sm font-semibold tabular-nums text-text-secondary">
+                  {entry.count === null ? "Configured" : `${entry.count.toLocaleString()} local`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+
+      <Card
+        title="Confirm and schedule factory reset"
+        description="Complete all required acknowledgements and type this installation's canonical host name."
+      >
+        <form className="grid gap-4" onSubmit={handleSubmit}>
+          {preview.requiredAcknowledgements.length > 0 ? (
+            <fieldset className="grid gap-2.5">
+              <legend className="mb-1 text-sm font-medium text-text-primary">Required acknowledgements</legend>
+              {preview.requiredAcknowledgements.map((ack) => (
+                <label
+                  key={ack}
+                  className="flex cursor-pointer items-start gap-3 rounded-lg border border-border-subtle p-3"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-brand-primary"
+                    checked={Boolean(checkedAcks[ack])}
+                    onChange={(event) =>
+                      setCheckedAcks((prev) => ({ ...prev, [ack]: event.target.checked }))
+                    }
+                  />
+                  <span className="text-sm text-text-primary">{ACKNOWLEDGEMENT_COPY[ack]}</span>
+                </label>
+              ))}
+            </fieldset>
+          ) : null}
+
+          <Field
+            label={`Type the canonical host name (${preview.confirmationHost}) to confirm`}
+            id="factory-reset-confirm-host"
+            hint="Comparison is case-insensitive. Fresh administrator verification is requested when you schedule."
+          >
+            <Input
+              id="factory-reset-confirm-host"
+              value={typedHost}
+              onChange={(event) => setTypedHost(event.target.value)}
+              placeholder={preview.confirmationHost}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+
+          {expired ? (
+            <Callout tone="warning" title="Preview expired">
+              This preview has expired. Generate a fresh preview before scheduling.
+            </Callout>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="danger" disabled={!canSubmit} loading={confirmPending}>
+              Schedule factory reset
+            </Button>
+            <Button type="button" variant="secondary" onClick={onRefreshPreview} disabled={confirmPending}>
+              Refresh preview
+            </Button>
+            <Button type="button" variant="ghost" onClick={onBack} disabled={confirmPending}>
+              Back to options
+            </Button>
+          </div>
+        </form>
+      </Card>
+    </div>
+  );
+}

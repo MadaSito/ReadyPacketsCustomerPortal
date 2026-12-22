@@ -1,0 +1,321 @@
+/**
+ * Active factory reset run view: scheduled cancel window + start deadline,
+ * stage-by-stage progress, lease status, and continue/cancel/start/abandon controls (D5, D6, D9.5, D10).
+ */
+import { useEffect, useRef, useState } from "react";
+import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueList } from "@/ui";
+import {
+  formatRemaining,
+  RUN_STATE_META,
+  STAGE_LABELS,
+  type RunView,
+} from "../api";
+
+interface RunActivePanelProps {
+  run: RunView;
+  actionPending: "cancel" | "start" | "continue" | "abandon" | null;
+  actionError: string | null;
+  onCancel: () => void;
+  onStart: () => void;
+  onContinue: () => void;
+  onAbandon: (confirmationHost: string) => void;
+  onRefresh: () => void;
+  refreshing: boolean;
+}
+
+const EVIDENCE_STATE_META: Record<
+  RunView["evidence"]["state"],
+  { label: string; tone: "info" | "success" | "warning" | "danger" }
+> = {
+  pending: { label: "Delivery pending", tone: "info" },
+  sent: { label: "Delivered", tone: "success" },
+  none_acknowledged: { label: "None configured (acknowledged)", tone: "warning" },
+  failed: { label: "Delivery failed", tone: "danger" },
+};
+
+export function RunActivePanel({
+  run,
+  actionPending,
+  actionError,
+  onCancel,
+  onStart,
+  onContinue,
+  onAbandon,
+  onRefresh,
+  refreshing,
+}: RunActivePanelProps) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showAbandonForm, setShowAbandonForm] = useState(false);
+  const [abandonHost, setAbandonHost] = useState("");
+  const errorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (actionError) {
+      errorRef.current?.focus();
+    }
+  }, [actionError]);
+
+  const stateMeta = RUN_STATE_META[run.state];
+  const evidenceMeta = EVIDENCE_STATE_META[run.evidence.state];
+  const windowOpen = new Date(run.windowEndsAt).getTime() > nowMs;
+  const startExpired = new Date(run.startDeadline).getTime() <= nowMs;
+  const progressPct =
+    run.stageCount > 0 ? Math.min(100, Math.round((run.stageIndex / run.stageCount) * 100)) : 0;
+
+  return (
+    <div className="grid min-w-0 gap-4">
+      <Callout tone={run.state === "failed" ? "danger" : "warning"} title={`Factory reset ${stateMeta.label.toLowerCase()}`}>
+        <p>{run.plainStatus}</p>
+      </Callout>
+
+      {actionError ? (
+        <div ref={errorRef} tabIndex={-1} className="outline-none">
+          <Callout tone="danger" title="Action could not be completed" live="assertive">
+            {actionError}
+          </Callout>
+        </div>
+      ) : null}
+
+      <Card
+        title="Run status"
+        description={`Run ${run.runId}`}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={stateMeta.tone}>{stateMeta.label}</Badge>
+            <Button variant="ghost" size="sm" onClick={onRefresh} loading={refreshing}>
+              Refresh
+            </Button>
+          </div>
+        }
+      >
+        {run.state === "scheduled" ? (
+          <div className="grid gap-4">
+            <KeyValueList
+              columns={2}
+              items={[
+                { label: "Confirmed at", value: formatDateTime(run.confirmedAt) },
+                {
+                  label: "Cancel window ends",
+                  value: (
+                    <span className="tabular-nums">
+                      {formatDateTime(run.windowEndsAt)} ({windowOpen ? `${formatRemaining(run.windowEndsAt, nowMs)} left` : "ended"})
+                    </span>
+                  ),
+                },
+                {
+                  label: "Start deadline",
+                  value: (
+                    <span className="tabular-nums">
+                      {formatDateTime(run.startDeadline)} ({startExpired ? "expired" : `${formatRemaining(run.startDeadline, nowMs)} left`})
+                    </span>
+                  ),
+                },
+                {
+                  label: "Acting administrator",
+                  value: run.actingAdministrator.isYou
+                    ? `${run.actingAdministrator.publicId} (you)`
+                    : run.actingAdministrator.publicId,
+                },
+              ]}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                disabled={!run.can.cancel || actionPending !== null}
+                loading={actionPending === "cancel"}
+                onClick={onCancel}
+              >
+                Cancel reset
+              </Button>
+              <Button
+                variant="danger"
+                disabled={!run.can.start || actionPending !== null}
+                loading={actionPending === "start"}
+                onClick={onStart}
+              >
+                Start reset
+              </Button>
+            </div>
+
+            {windowOpen ? (
+              <p className="text-xs text-text-secondary">
+                No data is deleted during the cancel window. Start becomes available once the cancel window ends and evidence delivery completes.
+              </p>
+            ) : null}
+          </div>
+        ) : (
+          <div className="grid gap-4">
+            <div>
+              <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                <span className="font-medium text-text-primary">
+                  {run.stage ? STAGE_LABELS[run.stage] : "Preparing next stage"}
+                </span>
+                <span className="tabular-nums text-text-secondary">
+                  Stage {run.stageIndex} of {run.stageCount} ({progressPct}%)
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label="Factory reset progress"
+                aria-valuemin={0}
+                aria-valuemax={run.stageCount}
+                aria-valuenow={run.stageIndex}
+                className="h-2.5 w-full overflow-hidden rounded-full bg-surface-subtle"
+              >
+                <div
+                  className="h-full rounded-full bg-brand-primary transition-all"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+
+            <KeyValueList
+              columns={2}
+              items={[
+                { label: "Started at", value: run.startedAt ? formatDateTime(run.startedAt) : "Not started" },
+                {
+                  label: "Active lease",
+                  value: run.lease.held
+                    ? run.lease.byYou
+                      ? `Held by you${run.lease.expiresAt ? ` (${formatRemaining(run.lease.expiresAt, nowMs)} left)` : ""}`
+                      : `Held by another administrator${run.lease.expiresAt ? ` (${formatRemaining(run.lease.expiresAt, nowMs)} left)` : ""}`
+                    : "Not held",
+                },
+                {
+                  label: "Last status code",
+                  value: run.lastReasonCode ?? "None",
+                },
+                {
+                  label: "Acting administrator",
+                  value: run.actingAdministrator.isYou
+                    ? `${run.actingAdministrator.publicId} (you)`
+                    : run.actingAdministrator.publicId,
+                },
+              ]}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              {run.can.continue ? (
+                <Button
+                  variant="primary"
+                  disabled={actionPending !== null}
+                  loading={actionPending === "continue"}
+                  onClick={onContinue}
+                >
+                  Continue reset
+                </Button>
+              ) : null}
+
+              {run.can.abandon ? (
+                <Button
+                  variant="danger"
+                  disabled={actionPending !== null}
+                  onClick={() => setShowAbandonForm((prev) => !prev)}
+                >
+                  {showAbandonForm ? "Hide abandon form" : "Abandon reset"}
+                </Button>
+              ) : null}
+            </div>
+
+            {showAbandonForm && run.can.abandon ? (
+              <form
+                className="grid gap-3 rounded-lg border border-border-subtle bg-surface-subtle/40 p-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!abandonHost.trim()) return;
+                  onAbandon(abandonHost.trim());
+                }}
+              >
+                <p className="text-sm text-text-primary">
+                  Abandoning stops the reset at stage {run.stageIndex}, writes the partial report, releases the reset gate, and leaves maintenance mode enabled so you can inspect or restore from backup.
+                </p>
+                <Field
+                  label="Type this installation's canonical host name to abandon"
+                  id="factory-reset-abandon-host"
+                >
+                  <Input
+                    id="factory-reset-abandon-host"
+                    value={abandonHost}
+                    onChange={(event) => setAbandonHost(event.target.value)}
+                    placeholder="portal.example.com"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </Field>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="submit"
+                    variant="danger"
+                    disabled={!abandonHost.trim() || actionPending !== null}
+                    loading={actionPending === "abandon"}
+                  >
+                    Confirm abandon
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setShowAbandonForm(false);
+                      setAbandonHost("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : null}
+          </div>
+        )}
+      </Card>
+
+      <Card
+        title="Evidence delivery"
+        actions={<Badge tone={evidenceMeta.tone}>{evidenceMeta.label}</Badge>}
+      >
+        <KeyValueList
+          columns={2}
+          items={[
+            { label: "Mail recipients", value: <span className="tabular-nums">{run.evidence.mail.recipients}</span> },
+            { label: "Mail sent / failed", value: <span className="tabular-nums">{run.evidence.mail.sent} / {run.evidence.mail.failed}</span> },
+            { label: "Recipients other than actor", value: <span className="tabular-nums">{run.evidence.mail.otherThanActor}</span> },
+            { label: "SIEM destinations", value: <span className="tabular-nums">{run.evidence.siem.length}</span> },
+          ]}
+        />
+        {run.evidence.siem.length > 0 ? (
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+            {run.evidence.siem.map((dest) => (
+              <li
+                key={dest.destinationName}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2 text-sm"
+              >
+                <span>{dest.destinationName}</span>
+                <Badge tone={dest.status === "delivered" ? "success" : dest.status === "failed" ? "danger" : "neutral"}>
+                  {dest.status}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </Card>
+
+      {run.notices.length > 0 ? (
+        <Card title="Notices">
+          <ul className="grid gap-1.5 text-sm text-text-secondary">
+            {run.notices.map((notice) => (
+              <li key={notice} className="flex items-start gap-2">
+                <span aria-hidden="true">-</span>
+                <span>{notice}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
