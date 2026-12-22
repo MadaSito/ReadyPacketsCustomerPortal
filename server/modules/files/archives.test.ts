@@ -21,6 +21,7 @@ import { portableExports } from "../portable/schema.js";
 import { archiveDownloadName, archiveEntryNames, isSafeEntryName, sanitiseSegment } from "./archiveNames.js";
 import { ARCHIVE_BUILD_JOB, ARCHIVE_LIMITS, createFileArchivesModule, type DeliverableFile, type FileArchivesModule } from "./archives.js";
 import { fileArchiveTickets, fileArchives } from "./archivesSchema.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 let db: TestDb;
 let h: TestHarness;
@@ -410,7 +411,7 @@ describe("build with real Identity sessions", () => {
   }
 
   beforeAll(async () => {
-    rdb = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, orders, auditExports, portableExports, fileArchives, fileArchiveTickets } });
+    rdb = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, orders, auditExports, portableExports, fileArchives, fileArchiveTickets } });
   });
   afterAll(() => rdb?.cleanup());
 

@@ -24,6 +24,7 @@ import { createAssuranceModule } from "./index.js";
 import { lastMethodChangeInTx } from "./methodChange.js";
 import * as assuranceSchema from "./schema.js";
 import { totp } from "./store.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const caller = createCallerFactory(appRouter);
 const DAY = 24 * 3_600_000;
@@ -31,7 +32,7 @@ const DAY = 24 * 3_600_000;
 describe("increment 23: first-sign-in method choice (real identity + assurance)", () => {
   let db: TestDb;
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, customerRefReservations, customerRefHistory, ...assuranceSchema } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, customerRefReservations, customerRefHistory, ...assuranceSchema } });
   });
   afterAll(() => db?.cleanup());
 
