@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { MeResult } from "@/lib/authApi";
-import { clearRecoveryBatch } from "@/lib/recoveryBatch";
+import { clearRecoveryBatch, stageRecoveryBatch } from "@/lib/recoveryBatch";
 import { expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import { pageA11y } from "@/test/a11y";
 import { MfaEnrolmentPanel } from "./components/MfaEnrolmentPanel";
@@ -357,6 +357,154 @@ describe("MFA", () => {
     });
     third.unmount();
     expect(beginTotpEnrollment).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers cleanly when identity.me fails after acknowledging recovery codes during enrolment", async () => {
+    clearRecoveryBatch();
+    let step: MeResult["nextStep"] = "enroll_mfa";
+    let failMeOnce = false;
+    const beginTotpEnrollment = vi.fn(async () => ({ secret: "JBSWY3DPEHPK3PXP", otpauthUri: "otpauth://totp/x", qrDataUrl: "data:image/png;base64,iVBORw0KGgo=" }));
+    const acknowledgeRecoveryCodes = vi.fn(async () => {
+      step = null;
+      failMeOnce = true;
+      return { ok: true as const };
+    });
+    const me = vi.fn(async () => {
+      if (failMeOnce) {
+        failMeOnce = false;
+        throw new Error("Temporary network error");
+      }
+      return remediationMe(step);
+    });
+    const api = fakeAuthApi({
+      me,
+      beginTotpEnrollment,
+      confirmTotpEnrollment: async () => {
+        step = "acknowledge_recovery_codes";
+        return { recoveryCodes: ["AAAAA-BBBBB", "CCCCC-DDDDD"], recoverySetId: "set-1" };
+      },
+      acknowledgeRecoveryCodes,
+    });
+    const view = renderUi(<MfaEnrolPage />, { path: "/mfa/enrol", api });
+    await screen.findByAltText(/qr code/i);
+    type(/6-digit code/i, "123456");
+    fireEvent.click(screen.getByRole("button", { name: /verify and continue/i }));
+    await screen.findByText("AAAAA-BBBBB");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    const retryButton = await screen.findByRole("button", { name: /^retry$/i });
+    const message = screen.getByText(/saved as acknowledged/i);
+    expect(message.closest('[role="alert"]')).toBeInTheDocument();
+    await waitFor(() => expect(message.closest("[tabindex]") ?? message).toHaveFocus());
+    expect(screen.queryByText("AAAAA-BBBBB")).not.toBeInTheDocument();
+    expect(screen.queryByAltText(/qr code/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /get new recovery codes/i })).not.toBeInTheDocument();
+    expect(view.location.history?.at(-1)).toBe("/mfa/enrol");
+    expect(beginTotpEnrollment).toHaveBeenCalledTimes(1);
+    expect(acknowledgeRecoveryCodes).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(view.location.history?.at(-1)).toBe("/"));
+    expect(acknowledgeRecoveryCodes).toHaveBeenCalledTimes(1);
+    expect(beginTotpEnrollment).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries session refresh after recovery-code acknowledgment and follows a subsequent step (complete_onboarding)", async () => {
+    clearRecoveryBatch();
+    stageRecoveryBatch({ recoveryCodes: ["EEEEE-FFFFF", "GGGGG-HHHHH"], recoverySetId: "set-2" });
+    let step: MeResult["nextStep"] = "acknowledge_recovery_codes";
+    let failMeOnce = false;
+    const acknowledgeRecoveryCodes = vi.fn(async () => {
+      step = "complete_onboarding";
+      failMeOnce = true;
+      return { ok: true as const };
+    });
+    const me = vi.fn(async () => {
+      if (failMeOnce) {
+        failMeOnce = false;
+        throw new Error("Service unavailable");
+      }
+      return remediationMe(step);
+    });
+    const api = fakeAuthApi({ me, acknowledgeRecoveryCodes, assuranceState: async () => assurance });
+    const view = renderUi(<RecoveryCodesPage />, { path: "/mfa/recovery-codes", api });
+    await screen.findByText("EEEEE-FFFFF");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    const retryButton = await screen.findByRole("button", { name: /^retry$/i });
+    const message = screen.getByText(/saved as acknowledged/i);
+    expect(message.closest('[role="alert"]')).toBeInTheDocument();
+    await waitFor(() => expect(message.closest("[tabindex]") ?? message).toHaveFocus());
+    expect(screen.queryByText("EEEEE-FFFFF")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /get new recovery codes/i })).not.toBeInTheDocument();
+    expect(view.location.history?.at(-1)).toBe("/mfa/recovery-codes");
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(view.location.history?.at(-1)).toBe("/welcome"));
+    expect(acknowledgeRecoveryCodes).toHaveBeenCalledTimes(1);
+  });
+
+  it("redirects to /sign-in when identity.me returns UNAUTHENTICATED after acknowledgment", async () => {
+    clearRecoveryBatch();
+    stageRecoveryBatch({ recoveryCodes: ["IIIII-JJJJJ"], recoverySetId: "set-3" });
+    let expired = false;
+    const api = fakeAuthApi({
+      me: async () => {
+        if (expired) {
+          throw { data: { code: "UNAUTHORIZED", httpStatus: 401, safe: { domainCode: "UNAUTHENTICATED", safeMessage: "Session expired." } } };
+        }
+        return remediationMe("acknowledge_recovery_codes");
+      },
+      acknowledgeRecoveryCodes: async () => {
+        expired = true;
+        return { ok: true as const };
+      },
+    });
+    const view = renderUi(<RecoveryCodesPage />, { path: "/mfa/recovery-codes", api });
+    await screen.findByText("IIIII-JJJJJ");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    await waitFor(() => expect(view.location.history?.at(-1)).toBe("/sign-in"));
+    expect(screen.queryByRole("button", { name: /^retry$/i })).not.toBeInTheDocument();
+  });
+
+  it("shows Retry on MfaChallengePage when identity.me fails after verification, without re-submitting the factor", async () => {
+    let step: MeResult["nextStep"] = "mfa_challenge";
+    let failMeOnce = false;
+    const challenge = vi.fn(async () => {
+      step = null;
+      failMeOnce = true;
+      return { ok: true as const };
+    });
+    const api = fakeAuthApi({
+      me: async () => {
+        if (failMeOnce) {
+          failMeOnce = false;
+          throw new Error("Gateway timeout");
+        }
+        return remediationMe(step);
+      },
+      assuranceState: async () => ({ ...assurance, factors: [{ kind: "totp", label: "Authenticator" }] }),
+      challenge,
+    });
+    const view = renderUi(<MfaChallengePage />, { path: "/mfa/challenge", api });
+    await screen.findByLabelText(/6-digit code/i);
+    type(/6-digit code/i, "123456");
+    fireEvent.click(screen.getByRole("button", { name: /^verify$/i }));
+
+    const retryButton = await screen.findByRole("button", { name: /^retry$/i });
+    const message = screen.getByText(/verification succeeded/i);
+    expect(message.closest('[role="alert"]')).toBeInTheDocument();
+    await waitFor(() => expect(message.closest("[tabindex]") ?? message).toHaveFocus());
+    expect(view.location.history?.at(-1)).toBe("/mfa/challenge");
+    expect(challenge).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(view.location.history?.at(-1)).toBe("/"));
+    expect(challenge).toHaveBeenCalledTimes(1);
   });
 
   it("recovery-codes page without a staged batch asks to verify for a reissue", async () => {
