@@ -85,6 +85,7 @@ export function SignInVerificationCard({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [failure, setFailure] = useState<unknown>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -148,6 +149,7 @@ export function SignInVerificationCard({
   const handleCancel = async () => {
     if (!actions) return;
     setError(null);
+    setCodeError(null);
     setFailure(null);
     setBusy(true);
     try {
@@ -167,14 +169,15 @@ export function SignInVerificationCard({
     event.preventDefault();
     if (!actions || step.kind === "idle") return;
     setError(null);
+    setCodeError(null);
     setFailure(null);
     const cleaned = step.kind === "email" ? normalizeEmailCode(code) : code.replace(/\s+/g, "");
     if (step.kind === "email" && !/^\d{6}$/.test(cleaned)) {
-      setError("Enter the 6-digit code sent to your e-mail.");
+      setCodeError("Enter the 6-digit code sent to your e-mail.");
       return;
     }
     if (step.kind === "totp" && !/^\d{6,8}$/.test(cleaned)) {
-      setError("Enter the 6-digit code from your authenticator app.");
+      setCodeError("Enter the 6-digit code from your authenticator app.");
       return;
     }
 
@@ -206,9 +209,9 @@ export function SignInVerificationCard({
       setFailure(err);
       const reason = safeError(err)?.reasonCode;
       if (step.kind === "email" && !reason && retryDelaySeconds(err) === null) {
-        setError(EMAIL_CODE_UNIFORM_ERROR);
+        setCodeError(EMAIL_CODE_UNIFORM_ERROR);
       } else {
-        setError(
+        setCodeError(
           selfChangeRefusalMessage(
             reason,
             errorMessage(
@@ -382,10 +385,13 @@ export function SignInVerificationCard({
                 </CodeBlock>
               </div>
             </div>
-            <Field label="6-digit authenticator code" required>
+            <Field label="6-digit authenticator code" required error={codeError ?? undefined}>
               <Input
                 value={code}
-                onChange={(event) => setCode(event.target.value)}
+                onChange={(event) => {
+                  setCode(event.target.value);
+                  if (codeError) setCodeError(null);
+                }}
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 maxLength={8}
@@ -426,12 +432,16 @@ export function SignInVerificationCard({
             </p>
             <EmailCodePanel
               code={code}
-              onCodeChange={setCode}
+              onCodeChange={(value) => {
+                setCode(value);
+                if (codeError) setCodeError(null);
+              }}
               onSendCode={actions!.sendMethodChangeCode}
               onSendError={(err) => {
                 setFailure(err);
                 setError(errorMessage(err, "We could not send a code right now. Try again."));
               }}
+              error={codeError}
               required
             />
             <div className="flex flex-wrap gap-2">

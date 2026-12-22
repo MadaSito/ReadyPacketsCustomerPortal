@@ -164,7 +164,9 @@ export function CredentialAdmin({
                   Last changed <DateTime value={mfaInfo.lastChange.at} format="datetime" /> by{" "}
                   {adminLastChangeSourceLabel(mfaInfo.lastChange.source)}.
                 </p>
-              ) : null}
+              ) : (
+                <p className="text-sm text-muted">No change recorded since this feature was installed</p>
+              )}
               {mfaInfo.role === "admin" ? (
                 <p className="text-sm text-muted">Administrators always use an authenticator app or passkey.</p>
               ) : mfaInfo.external ? (

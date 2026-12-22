@@ -35,6 +35,8 @@ export interface EmailCodePanelProps {
   /** Optional hint shown above the Send code button (e.g. step-up password reminder). */
   preSendHint?: string;
   required?: boolean;
+  /** Optional field-level error tied to the 6-digit code input via aria-describedby. */
+  error?: string | null;
 }
 
 function formatCountdown(seconds: number): string {
@@ -54,6 +56,7 @@ export function EmailCodePanel({
   unavailableReason = null,
   preSendHint,
   required,
+  error,
 }: EmailCodePanelProps) {
   const [hasSent, setHasSent] = useState(false);
   const [sending, setSending] = useState(false);
@@ -172,6 +175,7 @@ export function EmailCodePanel({
         label="6-digit code"
         hint="Enter the 6-digit code from your e-mail. Codes expire after 10 minutes."
         required={required}
+        error={error ?? undefined}
       >
         <Input
           ref={inputRef}

@@ -355,7 +355,12 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
       await user.click(screen.getByRole("button", { name: "Send code" }));
       expect(sendMethodChangeCode).toHaveBeenCalledTimes(1);
 
-      await user.type(screen.getByLabelText(/6-digit code/i), "123456");
+      await user.click(screen.getByRole("button", { name: "Verify and switch" }));
+      const codeInput = screen.getByLabelText(/6-digit code/i);
+      expect(codeInput).toHaveAttribute("aria-invalid", "true");
+      expect(codeInput).toHaveAccessibleDescription(/Enter the 6-digit code sent to your e-mail\./i);
+
+      await user.type(codeInput, "123456");
       await user.click(screen.getByRole("button", { name: "Verify and switch" }));
 
       expect(commitChange).toHaveBeenCalledWith("123456");
@@ -532,6 +537,32 @@ describe("Increment 17 — VerificationMethodDialog & CredentialsTab", () => {
       expect(screen.getByText("Waiting for the customer to choose at next sign-in")).toBeInTheDocument();
       expect(screen.getByText(/Last changed/i)).toBeInTheDocument();
       expect(screen.getByText(/by Customer\./i)).toBeInTheDocument();
+      await expectNoAxeViolations(container);
+    });
+
+    it("shows plain fallback copy on admin CredentialsTab when lastChange is null (LA2)", async () => {
+      const actions: CredentialsActions = {
+        setCredential: vi.fn(),
+        resetMfa: vi.fn(),
+        setMfaMethod: vi.fn().mockResolvedValue({ ok: true }),
+      };
+      const { container } = renderUi(
+        <CredentialAdmin
+          customerId="c-existing"
+          stepUp={noopStepUp}
+          actions={actions}
+          email={{ state: "ready" }}
+          mfaInfo={{
+            ...baseInfo,
+            choicePending: false,
+            lastChange: null,
+          }}
+        />,
+      );
+      expect(
+        screen.getByText("No change recorded since this feature was installed"),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/Waiting for the customer to choose/i)).not.toBeInTheDocument();
       await expectNoAxeViolations(container);
     });
   });
