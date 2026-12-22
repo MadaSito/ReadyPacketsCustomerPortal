@@ -90,15 +90,19 @@ const isRoutineScheduledAttempt = (row: Pick<ScheduleAttempt, "scheduleName" | "
 export function jobAudit(
   deps: QueueDeps, tx: Tx, job: Pick<JobRow, "publicId" | "correlationId"> & Partial<ScheduleAttempt>,
   eventName: string, outcome: AuditOutcome, reasonCode?: string, system = false, counts?: Record<string, number>,
+  /** Increment 22: extra safe attributes (e.g. batch_id, job_type) merged after the schedule attributes. */
+  extraAttributes?: Record<string, string | boolean | null>,
 ): Promise<void> {
+  const scheduleAttributes = job.scheduleName ? {
+    job_type: job.type ?? null, schedule_key: job.scheduleName,
+    schedule_slot: job.scheduleSlot?.toISOString() ?? null, attempt: job.attempt ?? null,
+  } : undefined;
+  const attributes = scheduleAttributes || extraAttributes ? { ...scheduleAttributes, ...extraAttributes } : undefined;
   return deps.audit.record({
     category: "job", eventName, outcome, reasonCode, action: "transition",
     resource: { type: "job", publicId: job.publicId }, jobId: job.publicId, correlationId: job.correlationId,
     safeCounts: counts,
-    ...(job.scheduleName ? { attributes: {
-      job_type: job.type ?? null, schedule_key: job.scheduleName,
-      schedule_slot: job.scheduleSlot?.toISOString() ?? null, attempt: job.attempt ?? null,
-    } } : {}),
+    ...(attributes ? { attributes } : {}),
     ...(system ? { actor: { role: "system" } } : {}),
   }, tx);
 }

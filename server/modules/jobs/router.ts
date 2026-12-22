@@ -38,13 +38,19 @@ export const jobsRouter = router({
     }),
   }),
   admin: router({
-    list: read.input(z.strictObject({ ...page, type: z.string().max(100).regex(JOB_TYPE).optional(), state: z.enum(JOB_STATES).optional() }))
+    list: read.input(z.strictObject({ ...page, type: z.string().max(100).regex(JOB_TYPE).optional(), state: z.enum(JOB_STATES).optional(), unreconciledOnly: z.boolean().optional() }))
       .query(({ ctx, input }) => ctx.services.jobAdmin.list(ctx.session, input)),
     detail: read.input(idInput).query(({ ctx, input }) => ctx.services.jobAdmin.detail(ctx.session, input.publicId)),
     cancel: manage.input(idInput).mutation(({ ctx, input }) => ctx.services.jobAdmin.cancel(ctx.session, input.publicId)),
     retry: manage.input(idInput).mutation(({ ctx, input }) => ctx.services.jobAdmin.retry(ctx.session, input.publicId)),
     acknowledgeUnknown: maintenanceManage.input(z.strictObject({ publicId, confirmation: z.literal("RECONCILED") })).mutation(({ ctx, input }) =>
       ctx.services.jobAdmin.acknowledgeUnknown(ctx.session, input.publicId)),
+    // Increment 22. Count, uniqueness and the external-effect attestation are checked in the service (stable codes).
+    reconcileMany: maintenanceManage.input(z.strictObject({
+      publicIds: z.array(z.string().max(26)).max(1000), confirmation: z.literal("RECONCILED"), externalSystemsChecked: z.boolean(),
+    })).mutation(({ ctx, input }) => ctx.services.jobAdmin.reconcileMany(ctx.session, input)),
+    awaitingReconciliation: read.input(z.strictObject({ type: z.string().max(100).regex(JOB_TYPE).optional() }).optional())
+      .query(({ ctx, input }) => ctx.services.jobAdmin.awaitingReconciliation(ctx.session, input ?? {})),
     schedules: read.query(({ ctx }) => ctx.services.jobAdmin.schedules(ctx.session)),
     scheduleAttention: read.query(({ ctx }) => ctx.services.jobAdmin.scheduleAttention(ctx.session)),
     listMail: read.input(z.strictObject({ ...page, state: z.enum(MAIL_STATES).optional() }))
