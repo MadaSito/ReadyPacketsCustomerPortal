@@ -202,7 +202,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
   const requirements = createRequirementsService({ ...deps, policy, workflows, actorCheck, gates });
   const access = createAccessService({ ...deps, policy, actorCheck });
   let paymentProvider: OrderPaymentSummaryProvider | null = null;
-  const stageRuntime = createStageRuntime({ db: deps.db, clock: deps.clock, services: deps.services, workflows });
+  const stageRuntime = createStageRuntime({ db: deps.db, clock: deps.clock, services: deps.services, workflows, crypto: deps.crypto, audit: deps.audit });
   const orders = createOrderService({ ...deps, policy, catalog, workflows, requirements, access, gates, stageRuntime, paymentSummary: () => paymentProvider });
   const stages = createStagesService({
     db: deps.db,

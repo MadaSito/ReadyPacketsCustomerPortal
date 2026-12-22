@@ -14,8 +14,8 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { computeProgress, type WorkflowStage } from "../../../shared/workflowStages.js";
 import { fallbackStatusCatalogLookup, type StatusCatalogLookup } from "../../../shared/orderStatusCatalog.js";
 import type { Services } from "../../container.js";
-import type { Clock, Db, DbOrTx, Tx } from "../../core/types.js";
-import { hasUnansweredStageQuestions } from "./questions.js";
+import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Tx } from "../../core/types.js";
+import { applyPhaseTemplatesInTx, hasUnansweredStageQuestions } from "./questions.js";
 import { orders, orderStageProgress, type OrderAttention } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { customerChoicesFrom, stageHasCustomerWork, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
@@ -27,6 +27,8 @@ export interface StageRuntimeDeps {
   clock: Clock;
   services: Services;
   workflows: Pick<WorkflowService, "byVersionId">;
+  crypto?: FieldCrypto;
+  audit?: AuditEmitter;
 }
 
 export type StageProgressRow = typeof orderStageProgress.$inferSelect;
@@ -188,7 +190,29 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
             if (row) await markAccepted(tx, row, "status");
           }
         }
-        if (toIndex >= 0) await openStage(tx, input.orderId, input.bound.versionId, model.stages[toIndex]!, rows);
+        if (toIndex >= 0) {
+          await openStage(tx, input.orderId, input.bound.versionId, model.stages[toIndex]!, rows);
+          if (deps.crypto && deps.audit) {
+            const [orderRow] = await tx
+              .select({ publicId: orders.publicId, lockState: orders.lockState })
+              .from(orders)
+              .where(eq(orders.id, input.orderId))
+              .limit(1);
+            if (orderRow) {
+              await applyPhaseTemplatesInTx(
+                tx,
+                { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+                {
+                  orderId: input.orderId,
+                  orderPublicId: orderRow.publicId,
+                  bound: input.bound,
+                  statusKey: input.toStatus,
+                  lockState: orderRow.lockState,
+                },
+              );
+            }
+          }
+        }
       }
       return { ...(await recalcInTx(tx, input.orderId)), passedWithoutSubmission };
     },

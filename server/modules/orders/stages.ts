@@ -20,7 +20,7 @@ import type { ActorCheck } from "./actor.js";
 import type { OrderGatePhase, OrderGatesService, PhasePolicyInfo } from "./gates.js";
 import type { OrderService } from "./orderService.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
-import { assertStageQuestionsAnswered } from "./questions.js";
+import { applyPhaseTemplatesInTx, assertStageQuestionsAnswered } from "./questions.js";
 import type { ResolvedQuestionStage } from "./questionsAccess.js";
 import type { RequirementsService } from "./requirements.js";
 import { sha256Hex } from "./requirements.js";
@@ -405,7 +405,7 @@ type CustomerUploadDenial = "not_owner" | "order_locked" | "stage_not_open" | "s
  */
 function customerUploadDenial(input: {
   derived: boolean;
-  owner: boolean;
+  canWriteFile: boolean;
   orderLockedNow: boolean;
   canceled: boolean;
   isCurrent: boolean;
@@ -413,7 +413,7 @@ function customerUploadDenial(input: {
   phaseLocked: boolean;
   actionAllowed: boolean;
 }): CustomerUploadDenial | null {
-  if (!input.owner) return "not_owner";
+  if (!input.canWriteFile) return "not_owner";
   if (input.orderLockedNow) return "order_locked";
   if (input.canceled || !input.isCurrent) return "stage_not_open";
   if (!workingStates.has(input.state)) return "stage_not_open";
@@ -483,7 +483,7 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
           !staff &&
           customerUploadDenial({
             derived: projection.model.derived,
-            owner,
+            canWriteFile: view.accessRole === "owner" || view.accessRole === "contributor",
             orderLockedNow,
             canceled: projection.canceled,
             isCurrent: current,
@@ -873,7 +873,23 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
           ));
         }
         if (moved) version = moved.version;
-        else version = await bumpVersion(tx, view.id, view.version);
+        else {
+          version = await bumpVersion(tx, view.id, view.version);
+          if (reopenForChanges) {
+            await applyPhaseTemplatesInTx(
+              tx,
+              { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+              {
+                orderId: view.id,
+                orderPublicId: view.publicId,
+                bound,
+                statusKey: view.statusKey,
+                lockState: view.lockState,
+                stageKey: stage.key,
+              },
+            );
+          }
+        }
         const recalc = await runtime.recalcInTx(tx, view.id);
         await record(tx, principal, "order.stage.reviewed", view.publicId, { stage_key: stage.key, outcome: input.outcome, note: Boolean(notePublicId), moved_to: moved ? target! : "none", moved_by: moved ? moveBy : "none", move_refused: moveRefused ?? "none", reopened_for_changes: reopenForChanges, reopen_needed: !accepted && projection.lockedKeys.has(stage.key), customer_decides: plan?.kind === "customer_decides" || (moveRefused !== null && moveBy === "system"), progress_percent: recalc.progressPercent });
         return { version, moved, reopenedForChanges: reopenForChanges, reopenNeeded: !accepted && projection.lockedKeys.has(stage.key) };
@@ -946,6 +962,18 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
           version = moved.version;
         } else {
           version = await bumpVersion(tx, view.id, view.version);
+          await applyPhaseTemplatesInTx(
+            tx,
+            { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+            {
+              orderId: view.id,
+              orderPublicId: view.publicId,
+              bound,
+              statusKey: view.statusKey,
+              lockState: view.lockState,
+              stageKey: stage.key,
+            },
+          );
         }
         // A reopen fences pending completion runs and clears the explicit completion.
         const [order] = await tx.select({ completionRevision: orders.completionRevision }).from(orders).where(eq(orders.id, view.id)).limit(1);
@@ -970,7 +998,6 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
       const projection = await project(tx, view, bound);
       const staff = input.actor === null || isStaffSide(view);
       const current = projection.currentIndex >= 0 ? projection.model.stages[projection.currentIndex]! : null;
-      const owner = view.accessRole === "owner";
       const orderLockedNow = view.lockState !== "none";
       if (projection.model.derived) {
         if (!input.stageKey) return null;
@@ -978,7 +1005,7 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
         if (!staff) {
           const denial = customerUploadDenial({
             derived: true,
-            owner,
+            canWriteFile: view.accessRole === "owner" || view.accessRole === "contributor",
             orderLockedNow,
             canceled: projection.canceled,
             isCurrent: true,
@@ -1006,7 +1033,7 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
         const allowed = input.intent === "legacy" ? stage.actions.uploadDocuments : intentAction[input.intent](stage, input.slotKey);
         const denial = customerUploadDenial({
           derived: false,
-          owner,
+          canWriteFile: view.accessRole === "owner" || view.accessRole === "contributor",
           orderLockedNow,
           canceled: projection.canceled,
           isCurrent: index === projection.currentIndex,

@@ -249,6 +249,58 @@ export function createWorkflowService(deps: WorkflowDeps) {
 
   const staleDraft = () => conflict("STALE_VERSION", "This draft was changed by someone else. Reload and try again.");
 
+  /**
+   * Increment 26 (L-26a, N-26g, L-26g, L-26h): single parse + strip path shared by `saveDraft` and `createDraft`
+   * (`copyDraftId`). Strips default `true` values for `createDocuments` / `createAudio` and removes empty
+   * `questions: []` arrays so stored definitions never carry redundant defaults or produce a v5 file that fails import.
+   */
+  function normalizeDraftDefinition(raw: unknown): WorkflowDraftDefinition {
+    const parsed = draftDefinitionSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw validation("INVALID_WORKFLOW_DRAFT", "The draft could not be saved: it is too large or has unsupported values.");
+    }
+    if (!parsed.data.stages) return parsed.data;
+    return {
+      ...parsed.data,
+      stages: parsed.data.stages.map((stage) => {
+        if (!stage || typeof stage !== "object" || Array.isArray(stage)) return stage;
+        const rec = { ...(stage as Record<string, unknown>) };
+        if (Object.hasOwn(rec, "questions") && Array.isArray(rec.questions) && rec.questions.length === 0) {
+          delete rec.questions;
+        }
+        if (rec.folders && typeof rec.folders === "object" && !Array.isArray(rec.folders)) {
+          const folders = { ...(rec.folders as Record<string, unknown>) };
+          if (folders.createDocuments === true) delete folders.createDocuments;
+          if (folders.createAudio === true) delete folders.createAudio;
+          rec.folders = folders;
+        }
+        return rec;
+      }),
+    };
+  }
+
+  /** Increment 26 (N-26l): counts acceptance gates present in `prev` and absent from `next`, by gate `key`. */
+  function countRemovedAcceptanceGates(prev: unknown, next: unknown): number {
+    const keySet = (def: unknown): Set<string> => {
+      const out = new Set<string>();
+      const list = (def as { acceptanceGates?: unknown } | null)?.acceptanceGates;
+      if (!Array.isArray(list)) return out;
+      for (const item of list) {
+        if (item && typeof item === "object" && !Array.isArray(item) && typeof (item as { key?: unknown }).key === "string") {
+          out.add((item as { key: string }).key);
+        }
+      }
+      return out;
+    };
+    const prevKeys = keySet(prev);
+    const nextKeys = keySet(next);
+    let removed = 0;
+    for (const key of prevKeys) {
+      if (!nextKeys.has(key)) removed += 1;
+    }
+    return removed;
+  }
+
   return {
     byVersionId,
     currentDefault,
@@ -315,14 +367,14 @@ export function createWorkflowService(deps: WorkflowDeps) {
         let sourceDraftPublicId: string | undefined;
         if (input.from === "copy") {
           if (input.copyVersionId && input.copyDraftId) {
-            throw validation("COPY_SOURCE_AMBIGUOUS", "Choose either a published version or an open draft to copy, not both.");
+            throw validation("COPY_SOURCE_CONFLICT", "Choose either a published version or an open draft to copy, not both.");
           }
           if (!input.copyVersionId && !input.copyDraftId) {
             throw validation("COPY_VERSION_REQUIRED", "Choose the published version or open draft to copy.");
           }
           if (input.copyDraftId) {
             if (input.workflowId) {
-              throw validation("COPY_DRAFT_NEW_WORKFLOW_ONLY", "Cloning an open draft always creates a new workflow.");
+              throw validation("COPY_DRAFT_WITH_WORKFLOW", "Cloning an open draft always creates a new workflow.");
             }
             const [sourceDraft] = await tx
               .select({ publicId: orderWorkflowDrafts.publicId, definition: orderWorkflowDrafts.definition, layout: orderWorkflowDrafts.layout })
@@ -330,7 +382,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
               .where(eq(orderWorkflowDrafts.publicId, input.copyDraftId))
               .limit(1);
             if (!sourceDraft) throw notFound("WORKFLOW_DRAFT_NOT_FOUND");
-            definition = structuredClone(sourceDraft.definition);
+            definition = normalizeDraftDefinition(sourceDraft.definition);
             layout = sourceDraft.layout ? structuredClone(sourceDraft.layout) : null;
             sourceDraftPublicId = sourceDraft.publicId;
           } else {
@@ -347,7 +399,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
           }
         } else {
           if (input.copyVersionId || input.copyDraftId) {
-            throw validation("COPY_SOURCE_AMBIGUOUS", "Only copy drafts may specify a source version or draft.");
+            throw validation("COPY_SOURCE_CONFLICT", "Only copy drafts may specify a source version or draft.");
           }
           if (input.from === "phases") definition = toDraft(STANDARD_V3_DEFINITION);
           else definition = input.from === "standard" ? toDraft(DEFAULT_WORKFLOW) : structuredClone(BLANK_DRAFT);
@@ -620,24 +672,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
 
     /** Saves work in progress (may be invalid); returns the current issues so the client can show them. */
     async saveDraft(principal: SessionPrincipal, input: { draftId: string; expectedVersion: number; name: string; definition: unknown; layout?: unknown }) {
-      const parsed = draftDefinitionSchema.safeParse(input.definition);
-      if (!parsed.success) throw validation("INVALID_WORKFLOW_DRAFT", "The draft could not be saved: it is too large or has unsupported values.");
-      // Increment 26 (L-26a / N-26g): strip default `true` values for `createDocuments` / `createAudio` on draft save so
-      // stored definitions carry the keys only when `false`, whatever the client sends.
-      const definition: WorkflowDraftDefinition = parsed.data.stages
-        ? {
-            ...parsed.data,
-            stages: parsed.data.stages.map((stage) => {
-              if (!stage || typeof stage !== "object" || Array.isArray(stage)) return stage;
-              const rec = stage as Record<string, unknown>;
-              if (!rec.folders || typeof rec.folders !== "object" || Array.isArray(rec.folders)) return stage;
-              const folders = { ...(rec.folders as Record<string, unknown>) };
-              if (folders.createDocuments === true) delete folders.createDocuments;
-              if (folders.createAudio === true) delete folders.createAudio;
-              return { ...rec, folders };
-            }),
-          }
-        : parsed.data;
+      const definition = normalizeDraftDefinition(input.definition);
       let layout: WorkflowLayout | null | undefined;
       if (input.layout !== undefined) {
         const parsedLayout = layoutSchema.nullable().safeParse(input.layout);
@@ -649,11 +684,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
         const row = await loadDraftRow(tx, input.draftId, true);
         if (row.version !== input.expectedVersion) throw staleDraft();
         if (definition.stages?.length) await deps.checkStageTargets?.(parsedStages(definition.stages), tx);
-        const prevGates = Array.isArray((row.definition as { acceptanceGates?: unknown[] } | null)?.acceptanceGates)
-          ? (row.definition as { acceptanceGates: unknown[] }).acceptanceGates.length
-          : 0;
-        const nextGates = definition.acceptanceGates?.length ?? 0;
-        const acceptanceGatesRemoved = Math.max(0, prevGates - nextGates);
+        const acceptanceGatesRemoved = countRemovedAcceptanceGates(row.definition, definition);
         await tx
           .update(orderWorkflowDrafts)
           .set({

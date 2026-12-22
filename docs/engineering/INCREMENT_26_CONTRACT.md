@@ -2,8 +2,8 @@
 
 - **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`)
 - **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
-- **Status:** Revision 2.3 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26g`, `N-26a`–`N-26n`).
-- **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`). Migration number is **not assigned yet** (`0021` and `0022` are reserved by increments 24 and 25; number assigned only after increments 24 and 25 merge).
+- **Status:** Revision 2.3 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26h`, `N-26a`–`N-26q`).
+- **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`), carried under **provisional number `0021_increment_26.sql`** on this branch to keep `check-migration-bundle.mjs` contiguity green. Renamed and re-indexed to the next free slot when `main` merges in before leaving draft (`0021` is reserved by increment 24 on `main`).
 
 ---
 

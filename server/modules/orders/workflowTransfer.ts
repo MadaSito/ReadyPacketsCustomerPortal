@@ -421,7 +421,21 @@ export function toDraftDefinition(definition: PackageDefinition, resolution: Gat
     if (resolved && "removeGates" in resolved) return [];
     return [{ ...gateRest, policyPublicId: resolved ? resolved.localPolicyPublicId : PLACEHOLDER_POLICY_ID }];
   });
-  const stages = rest.stages?.map((stage) => stagePolicyToLocal(portableStage(stage), resolution));
+  const stages = rest.stages?.map((stage) => {
+    const local = stagePolicyToLocal(portableStage(stage), resolution);
+    if (!local || typeof local !== "object" || Array.isArray(local)) return local;
+    const rec = { ...(local as Record<string, unknown>) };
+    if (Object.hasOwn(rec, "questions") && Array.isArray(rec.questions) && rec.questions.length === 0) {
+      delete rec.questions;
+    }
+    if (rec.folders && typeof rec.folders === "object" && !Array.isArray(rec.folders)) {
+      const folders = { ...(rec.folders as Record<string, unknown>) };
+      if (folders.createDocuments === true) delete folders.createDocuments;
+      if (folders.createAudio === true) delete folders.createAudio;
+      rec.folders = folders;
+    }
+    return rec;
+  });
   return { ...rest, ...(stages ? { stages } : {}), ...(gates.length ? { acceptanceGates: gates } : {}) };
 }
 

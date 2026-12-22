@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { MAX_STAGE_TEMPLATE_QUESTIONS, STAGE_QUESTION_PROMPT_MAX } from "../../../shared/workflowStages.js";
+import { MAX_STAGE_TEMPLATE_QUESTIONS, STAGE_QUESTION_PROMPT_MAX, stageQuestionTemplateSchema } from "../../../shared/workflowStages.js";
 import { createTestDeps } from "../../../tests/helpers/fakes.js";
 import { createTestDb } from "../../../tests/helpers/testDb.js";
+import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
 import type { SessionPrincipal } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createOrdersModule } from "./index.js";
+import { normalizeQuestionText } from "./questions.js";
 import { ordersRouter } from "./router.js";
-import { orderGrants, orderPhaseLocks, orders, orderStageProgress, orderWorkflows, orderWorkflowVersions } from "./schema.js";
+import { orderGrants, orderPhaseLocks, orders, orderStageProgress, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
 import { validateDraft } from "./workflowDesign.js";
@@ -129,7 +131,7 @@ describe("increment 26 (S2 / W3): drafts.create with copyDraftId", () => {
         }),
       ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "COPY_VERSION_REQUIRED" } });
 
-      // Both copyVersionId and copyDraftId refused with COPY_SOURCE_AMBIGUOUS.
+      // Both copyVersionId and copyDraftId refused with COPY_SOURCE_CONFLICT.
       await expect(
         call(admin.principal).admin.workflows.drafts.create({
           from: "copy",
@@ -138,7 +140,7 @@ describe("increment 26 (S2 / W3): drafts.create with copyDraftId", () => {
           workflowKey: "ambiguous_wf",
           name: "Ambiguous",
         }),
-      ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "COPY_SOURCE_AMBIGUOUS" } });
+      ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "COPY_SOURCE_CONFLICT" } });
 
       // Unknown copyDraftId refused with WORKFLOW_DRAFT_NOT_FOUND.
       await expect(
@@ -189,9 +191,8 @@ describe("increment 26 (S3 / W4): phase question validation and transfer v6", ()
     const actionOff = validateDraft(stageWithQuestions([{ key: "q_1", prompt: "Need info", required: true }], false));
     expect(actionOff.some((i) => i.code === "STAGE_QUESTIONS_ACTION_OFF")).toBe(true);
 
-    // HTML markup, bidi override, control char, and >2000 chars all rejected.
+    // Bidi override, control char, >2000 chars, and whitespace-only all rejected; shared with normalizeQuestionText (N-26o).
     for (const badPrompt of [
-      "<script>alert(1)</script>",
       "Safe text \u202e reversed",
       "Control \u0007 bell",
       "a".repeat(STAGE_QUESTION_PROMPT_MAX + 1),
@@ -199,7 +200,16 @@ describe("increment 26 (S3 / W4): phase question validation and transfer v6", ()
     ]) {
       const res = validateDraft(stageWithQuestions([{ key: "q_bad", prompt: badPrompt, required: false }]));
       expect(res.some((i) => i.severity === "error"), badPrompt.slice(0, 30)).toBe(true);
+      expect(() => normalizeQuestionText(badPrompt, "prompt")).toThrow(DomainError);
     }
+
+    // N-26n: required defaults to false.
+    const parsedTemplate = stageQuestionTemplateSchema.parse({ key: "q_default", prompt: "Optional by default" });
+    expect(parsedTemplate.required).toBe(false);
+
+    // L-26g: empty questions: [] is normalized to absent on schema parse.
+    const parsedEmpty = workflowDefinitionSchema.parse(stageWithQuestions([]));
+    expect(parsedEmpty.stages?.[0]?.questions).toBeUndefined();
 
     // Legacy definition without questions or folder switches parses and re-serializes byte-identically.
     const parsedLegacy = workflowDefinitionSchema.parse(STANDARD_V3_DEFINITION);
@@ -208,11 +218,12 @@ describe("increment 26 (S3 / W4): phase question validation and transfer v6", ()
     expect("createAudio" in (parsedLegacy.stages?.[0]?.folders ?? {})).toBe(false);
   });
 
-  it("bumps workflow transfer format conditionally to v6 and rejects v6 fields in older version stamps", () => {
+  it("bumps workflow transfer format conditionally to v6 and rejects v6 fields in older version stamps (N-26q)", () => {
     expect(TRANSFER_FORMAT_VERSION_CLEANUP).toBe(6);
     expect(TRANSFER_READABLE_VERSIONS).toContain(6);
 
     expect(transferFormatVersionFor([{ stages: [{}] }])).toBe(3);
+    expect(transferFormatVersionFor([{ stages: [{ questions: [] }] }])).toBe(3);
     expect(transferFormatVersionFor([{ stages: [{ decisionMessage: "Choose." }] }])).toBe(TRANSFER_FORMAT_VERSION_DECISION);
     expect(transferFormatVersionFor([{ stages: [{ questions: [{ key: "q_1", prompt: "Why?", required: true }] }] }])).toBe(6);
     expect(transferFormatVersionFor([{ stages: [{ folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false } }] }])).toBe(6);
@@ -236,7 +247,7 @@ describe("increment 26 (S3 / W4): phase question validation and transfer v6", ()
     expect(parsedV6.digestMatches).toBe(true);
     expect(parsedV6.pkg.formatVersion).toBe(6);
 
-    // Hand-edited v5 package carrying v6 `questions` is rejected with PACKAGE_INVALID.
+    // Hand-edited v5 package carrying v6 `questions` is rejected with VALIDATION:PACKAGE_INVALID and exact issuePaths.
     const forgedV5 = JSON.stringify({
       format: TRANSFER_FORMAT,
       formatVersion: 5,
@@ -246,7 +257,16 @@ describe("increment 26 (S3 / W4): phase question validation and transfer v6", ()
       references,
       integrity: { algorithm: "sha256", digest },
     });
-    expect(() => parsePackage(forgedV5)).toThrow();
+    let caught: unknown;
+    try {
+      parsePackage(forgedV5);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(DomainError);
+    expect((caught as DomainError).code).toBe("VALIDATION");
+    expect((caught as DomainError).reasonCode).toBe("PACKAGE_INVALID");
+    expect((caught as DomainError).details?.issuePaths).toEqual(["workflows.0.definition.stages.0.questions"]);
   });
 });
 
@@ -418,8 +438,108 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
       const currentLegacyKey = legacyWs.currentStageKey!;
       await assertParity(legacyOrderId, customer.principal, currentLegacyKey, true);
       await assertParity(legacyOrderId, staff.principal, currentLegacyKey, false);
+
+      // N-26p regression: contributor grantee is permitted to upload on both format 3 and derived format 1/2
+      // (identical to main's policy.ts:210-215), while viewer grantee is refused.
+      await t.db.insert(orderGrants).values({
+        publicId: ulid(Date.now()),
+        orderId: legacyInserted!.id,
+        inviteeEmailIndex: "grantee-legacy-idx",
+        inviteeEmailEnc: "grantee-legacy-enc",
+        granteeUserId: grantee.id,
+        role: "contributor",
+        status: "active",
+        grantedByUserId: customer.id,
+      });
+      await assertParity(legacyOrderId, grantee.principal, currentLegacyKey, true);
+      await t.db
+        .update(orderGrants)
+        .set({ role: "viewer" })
+        .where(eq(orderGrants.orderId, legacyInserted!.id));
+      await assertParity(legacyOrderId, grantee.principal, currentLegacyKey, false);
+
       await t.db.update(orders).set({ lockState: "legal_hold" }).where(eq(orders.id, legacyInserted!.id));
       await assertParity(legacyOrderId, customer.principal, currentLegacyKey, false);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("L-26g, L-26h, N-26l, N-26m: normalizes empty questions & defaults on save/clone/export/import, counts removed gates by key, and aligns reason codes", async () => {
+    const { t, h, mod, call, admin } = await setupOrders();
+    try {
+      // N-26m: aligned reason codes.
+      await expect(
+        call(admin.principal).admin.workflows.drafts.create({
+          from: "standard",
+          workflowKey: "bad_non_copy",
+          name: "Bad Non Copy",
+          copyDraftId: ulid(Date.now()),
+        }),
+      ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "COPY_SOURCE_CONFLICT" } });
+
+      // Create a phases draft, inject createDocuments: true + questions: [] directly into stored DB JSON (L-26h).
+      const src = await call(admin.principal).admin.workflows.drafts.create({
+        from: "phases",
+        workflowKey: "dirty_src",
+        name: "Dirty Src",
+      });
+      const loaded = await mod.workflows.getDraft(src.publicId);
+      const dirtyDef = structuredClone(loaded.definition) as Record<string, unknown>;
+      const dirtyStages = (dirtyDef.stages as Record<string, unknown>[]).map((s, idx) =>
+        idx === 0
+          ? {
+              ...s,
+              questions: [],
+              folders: { ...(s.folders as Record<string, unknown>), createDocuments: true, createAudio: true },
+            }
+          : s,
+      );
+      dirtyDef.stages = dirtyStages;
+      dirtyDef.acceptanceGates = [
+        { key: "gate_a", point: "order_start", policyPublicId: ulid(Date.now()), signatureMode: "checkbox", askAgainOnNewVersion: false },
+        { key: "gate_b", point: "order_start", policyPublicId: ulid(Date.now()), signatureMode: "checkbox", askAgainOnNewVersion: false },
+      ];
+      await t.db
+        .update(orderWorkflowDrafts)
+        .set({ definition: dirtyDef as typeof loaded.definition })
+        .where(eq(orderWorkflowDrafts.publicId, src.publicId));
+
+      // L-26h: cloning via copyDraftId parses and strips createDocuments: true, createAudio: true, and questions: [].
+      const cloned = await call(admin.principal).admin.workflows.drafts.create({
+        from: "copy",
+        copyDraftId: src.publicId,
+        workflowKey: "clean_clone",
+        name: "Clean Clone",
+      });
+      const clonedLoaded = await mod.workflows.getDraft(cloned.publicId);
+      const clonedStage0 = (clonedLoaded.definition.stages?.[0] ?? {}) as Record<string, unknown>;
+      expect("questions" in clonedStage0).toBe(false);
+      expect("createDocuments" in ((clonedStage0.folders ?? {}) as Record<string, unknown>)).toBe(false);
+      expect("createAudio" in ((clonedStage0.folders ?? {}) as Record<string, unknown>)).toBe(false);
+
+      // L-26g: export + re-import round-trip of the dirty stored draft never produces a v5 file with `questions: []`.
+      const exported = await mod.workflowTransfer.exportPackage(admin.principal, { selection: { workflowKeys: ["dirty_src"] } });
+      const parsedExport = parsePackage(exported.packageText);
+      expect(parsedExport.digestMatches).toBe(true);
+      const exportedStage0 = ((parsedExport.pkg.workflows[0]?.definition.stages?.[0] ?? {}) as Record<string, unknown>);
+      expect("questions" in exportedStage0).toBe(false);
+
+      // N-26l: remove two gates and add two different gates in one save -> acceptance_gates_removed = 2.
+      const beforeAuditLen = h.audit.events.length;
+      const nextDef = structuredClone(clonedLoaded.definition) as Record<string, unknown>;
+      nextDef.acceptanceGates = [
+        { key: "gate_c", point: "order_start", policyPublicId: ulid(Date.now()), signatureMode: "checkbox", askAgainOnNewVersion: false },
+        { key: "gate_d", point: "order_start", policyPublicId: ulid(Date.now()), signatureMode: "checkbox", askAgainOnNewVersion: false },
+      ];
+      await call(admin.principal).admin.workflows.drafts.save({
+        draftId: cloned.publicId,
+        expectedVersion: 1,
+        name: "Clean Clone",
+        definition: nextDef,
+      });
+      const saveAudit = h.audit.events.slice(beforeAuditLen).find((e) => e.eventName === "workflow.draft.changed" && e.action === "update");
+      expect(saveAudit?.safeCounts?.acceptance_gates_removed).toBe(2);
     } finally {
       await t.cleanup();
     }

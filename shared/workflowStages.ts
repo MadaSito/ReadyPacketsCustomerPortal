@@ -179,37 +179,46 @@ export const stageQuestionKeySchema = z
 const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/u;
 
 /**
- * Normalizes and validates a phase question prompt: NFC, plain text 1..2000 chars, no markup,
- * no disallowed control characters, and no bidirectional override/isolate controls.
+ * Shared plain-text normalization for order questions and phase question templates (N-26a, N-26o):
+ * NFC normalization, CRLF/CR → LF, trim, length `1..max`, rejects disallowed control characters
+ * (`Cc` outside `\n`/`\t`) and bidirectional override/isolate controls. Rendered as plain text everywhere.
  */
-export function normalizeStageQuestionPrompt(text: string): string | null {
+export function normalizePlainQuestionText(text: string, max: number): string | null {
   const cleaned = text.normalize("NFC").replace(/\r\n?/gu, "\n").trim();
   if (
     cleaned.length < 1 ||
-    cleaned.length > STAGE_QUESTION_PROMPT_MAX ||
+    cleaned.length > max ||
     /\p{Cc}/u.test(cleaned.replace(/[\n\t]/gu, "")) ||
-    BIDI_CONTROLS.test(cleaned) ||
-    /<\s*[a-z!/?]/i.test(cleaned)
+    BIDI_CONTROLS.test(cleaned)
   ) {
     return null;
   }
   return cleaned;
 }
 
+/**
+ * Normalizes and validates a phase question prompt: NFC, plain text 1..2000 chars, no markup,
+ * no disallowed control characters, and no bidirectional override/isolate controls.
+ */
+export function normalizeStageQuestionPrompt(text: string): string | null {
+  return normalizePlainQuestionText(text, STAGE_QUESTION_PROMPT_MAX);
+}
+
 export const stageQuestionTemplateSchema = z.strictObject({
   key: stageQuestionKeySchema,
   prompt: z
     .string()
-    .transform((value) => value.normalize("NFC").replace(/\r\n?/gu, "\n").trim())
-    .pipe(
-      z
-        .string()
-        .min(1, "Enter a question prompt.")
-        .max(STAGE_QUESTION_PROMPT_MAX, `Keep the question prompt at ${STAGE_QUESTION_PROMPT_MAX.toLocaleString("en-US")} characters or fewer.`)
-        .refine((value) => !/\p{Cc}/u.test(value.replace(/[\n\t]/gu, "")), "Use plain text without control characters.")
-        .refine((value) => !BIDI_CONTROLS.test(value), "Use plain text without bidirectional control characters.")
-        .refine((value) => !/<\s*[a-z!/?]/i.test(value), "Use plain text without markup."),
-    ),
+    .transform((value, ctx) => {
+      const normalized = normalizeStageQuestionPrompt(value);
+      if (normalized === null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Enter a plain-text question prompt (${STAGE_QUESTION_PROMPT_MAX.toLocaleString("en-US")} characters or fewer, without markup or control characters).`,
+        });
+        return z.NEVER;
+      }
+      return normalized;
+    }),
   required: z.boolean().default(false),
 });
 export type StageQuestionTemplate = z.output<typeof stageQuestionTemplateSchema>;
@@ -233,10 +242,16 @@ export const workflowStageSchema = z.strictObject({
    */
   decisionMessage: stagePlainText(STAGE_DECISION_MESSAGE_MAX).optional(),
   /**
-   * Increment 26 (W4): workflow-defined phase questions applied idempotently when the phase opens.
-   * Omitted when unused so existing definitions re-serialize byte-identically.
+   * Increment 26 (W4, L-26g): workflow-defined phase questions applied idempotently when the phase opens.
+   * Omitted when absent or empty so existing definitions re-serialize byte-identically and never produce
+   * a v5 file carrying `questions: []`.
    */
-  questions: z.array(stageQuestionTemplateSchema).max(MAX_STAGE_TEMPLATE_QUESTIONS).optional(),
+  questions: z
+    .preprocess(
+      (value) => (Array.isArray(value) && value.length === 0 ? undefined : value),
+      z.array(stageQuestionTemplateSchema).max(MAX_STAGE_TEMPLATE_QUESTIONS).optional(),
+    )
+    .optional(),
   progression: z.enum(STAGE_PROGRESSIONS).default("next"),
   adminTasks: z.array(z.enum(STAGE_ADMIN_TASKS)).max(STAGE_ADMIN_TASKS.length).default([]),
   /** Empty or absent = nothing runs (D5 default). */

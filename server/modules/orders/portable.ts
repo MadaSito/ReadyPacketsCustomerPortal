@@ -13,6 +13,7 @@ import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import { assertCurrency } from "./catalog.js";
 import { identityPort, namePartsInTx, orderOwnerRefInTx, refHistoryIdAtInTx } from "./ports.js";
+import { applyPhaseTemplatesInTx } from "./questions.js";
 import { allocateStemReference, buildReferenceStem, isReferenceReserved, normalizeReference, noteStemReferenceUsed, reserveReference, stemOfReference } from "./references.js";
 import {
   orderImportProvenance,
@@ -640,6 +641,19 @@ export function createPortableHooks(deps: PortableDeps) {
         },
         tx,
       );
+      if (!tombstone && !input.trash) {
+        await applyPhaseTemplatesInTx(
+          tx,
+          { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+          {
+            orderId,
+            orderPublicId: publicId,
+            bound: workflow,
+            statusKey,
+            lockState,
+          },
+        );
+      }
       return { id: orderId, publicId, reference, created: true, receipts };
     },
   };
