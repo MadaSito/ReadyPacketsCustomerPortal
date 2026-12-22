@@ -325,9 +325,16 @@ export function createApp(services: Services, options: AppOptions = {}): Express
   // Increment 25 (D10.2): factory-reset gate for every non-tRPC entry point, before the isolated routers. Requests
   // the gate always admits (static GETs, probes, read-only routes) never read the run table; any other request
   // reads it and is refused while a run holds the gate, or when the state cannot be read (fail closed).
-  app.use(async function factoryResetHttpGate(req, _res, next) {
+  app.use(async function factoryResetHttpGate(req, res, next) {
     if (pathIn(TRPC_PATH, req.path) || decideHttp(req.method, req.path)) return next();
-    await refuseWhileFactoryResetHeld();
+    try {
+      await refuseWhileFactoryResetHeld();
+    } catch (error) {
+      // Webhook senders and API clients retry on Retry-After (D10.2); errors.ts sets it only for RATE_LIMITED.
+      const seconds = error instanceof DomainError ? error.details?.retryAfterSeconds : undefined;
+      if (typeof seconds === "number" && Number.isFinite(seconds)) res.setHeader("Retry-After", String(Math.max(1, Math.ceil(seconds))));
+      throw error;
+    }
     next();
   });
 

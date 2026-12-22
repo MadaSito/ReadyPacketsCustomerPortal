@@ -78,8 +78,10 @@ import {
 import { BACKUP_JOB_REMOTE_COPY, BACKUP_JOB_REMOTE_SWEEP } from "./offsite.js";
 // Side-effect import ensures backup setting definitions are registered in the platform settings registry.
 import "./settings.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const TEST_SCHEMA = {
+  factoryResetRuns, // Increment 25 D10.4: runBackupDirect reads the reset gate
   users,
   userSessions,
   identityTokens,

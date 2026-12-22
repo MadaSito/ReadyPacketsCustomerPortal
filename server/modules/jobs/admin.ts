@@ -21,6 +21,7 @@ import { brandingSample, type MailBrandingSample } from "./mailBrandingSamples.j
 import { readMailPreview, storeMailPreview } from "./mailPreviewStore.js";
 import { readPolicyNoticeMailStates } from "./policyNoticeJobs.js";
 import { engineFor, ensureMaintenanceGate, gateDraining, jobAudit, MAINTENANCE_ID } from "./queue.js";
+import { assertFactoryResetNotHeld } from "../factoryReset/gate.js";
 import { FACTORY_RESET_STAGES } from "../factoryReset/schema.js";
 import { type JOB_STATES, jobAttempts, jobMaintenance, jobRuns, type MAIL_STATES, mailAttempts, mailManualResends, mailOutbox, mailTransportAttempts } from "./schema.js";
 
@@ -279,7 +280,11 @@ export function createJobsAdmin(deps: ModuleDeps) {
     },
     async setCustomerMaintenance(principal: SessionPrincipal | null, input: Parameters<typeof customerMaintenance.write>[1]) {
       await authorize(principal, "maintenance.manage");
-      return withCurrentAdminActor(principal, "maintenance.manage", (tx) => customerMaintenance.write(principal!, input, tx));
+      return withCurrentAdminActor(principal, "maintenance.manage", async (tx) => {
+        // Increment 25 (D10.4): customer maintenance cannot be turned off while a factory reset holds the gate.
+        if (!input.enabled) await assertFactoryResetNotHeld(tx, deps.clock.now());
+        return customerMaintenance.write(principal!, input, tx);
+      });
     },
     /** Increment 25 (D2): drain and customer-maintenance facts for the factory reset, locked FOR SHARE when `tx` is given. */
     async factoryResetDrainFacts(tx?: Tx) {
@@ -302,6 +307,8 @@ export function createJobsAdmin(deps: ModuleDeps) {
         const current = await gateDraining(tx, "update");
         if (current !== input.expectedActive) throw conflict("MAINTENANCE_CHANGED", "The maintenance state changed. Refresh and try again.");
         if (current === input.active) return { active: current };
+        // Increment 25 (D10.4): worker maintenance cannot be turned off while a factory reset holds the gate.
+        if (!input.active) await assertFactoryResetNotHeld(tx, deps.clock.now());
         if (!input.active) {
           const counts = await drainCounts(tx);
           if (counts.running || counts.unresolved) {

@@ -3,6 +3,7 @@
  * Every method re-checks the capability server-side (defence in depth behind the router guards) and every
  * mutation is audited inside its transaction (audit failure ⇒ no write).
  */
+import { assertFactoryResetNotHeld } from "../factoryReset/gate.js";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
@@ -739,6 +740,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       await require(principal, "staff.manage", "identity.admin.staff.create");
       return deps.db.transaction(async (tx) => {
         await authorizeInTx(tx, principal, "staff.manage");
+        // Increment 25 (D10.4): no administrator creation while a factory reset holds the gate.
+        if (input.role === "admin") await assertFactoryResetNotHeld(tx, deps.clock.now());
         const created = await auth.insertUser(tx, { email: input.email, ...(input.nameParts ? { nameParts: input.nameParts } : { name: input.name }), role: input.role, status: "pending_activation", origin: "admin" });
         const row = (await repo.byId(created.id, { tx, forUpdate: true }))!;
         const invitation = await sendInvitation(tx, row);
@@ -754,6 +757,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       await require(principal, "staff.manage", "identity.admin.staff.changeRole");
       const outcome = await deps.db.transaction(async (tx) => {
         await deps.services.assurance.lockLocalAdministratorPolicy(tx);
+        // Increment 25 (D10.4): no role change while a factory reset holds the gate.
+        await assertFactoryResetNotHeld(tx, deps.clock.now());
         const row = await loadTarget(tx, principal, "staff.manage", publicId, ["customer", "staff", "admin"]);
         if (row.id === principal.userId) throw conflict("SELF_ROLE_CHANGE", "You cannot change your own role.");
         if (row.version !== expectedVersion) throw conflict("STALE_VERSION", "This account was changed by someone else. Reload and try again.");

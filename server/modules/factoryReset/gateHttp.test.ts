@@ -61,8 +61,19 @@ describe("factory reset gate in the HTTP stack", () => {
     expect(JSON.stringify(post.body)).toContain("FACTORY_RESET_IN_PROGRESS");
     expect((await t.authed(t.http.get("/api/identity/sso/start"))).status).toBe(503);
     expect((await t.http.get("/api/v1/orders").set("Host", HOST)).status).toBe(503);
-    expect((await t.http.post("/api/payments/webhooks/stripe").set("Host", HOST).set("Content-Type", "application/json").send("{}")).status).toBe(503);
+    const webhook = await t.http.post("/api/payments/webhooks/stripe").set("Host", HOST).set("Content-Type", "application/json").send("{}");
+    expect(webhook.status).toBe(503);
     expect(t.effect).not.toHaveBeenCalled();
+    // D10.2 / lead's ruling 4(3): the non-tRPC refusals carry Retry-After for webhook senders and API clients.
+    expect(webhook.headers["retry-after"]).toBe("600");
+    expect(post.headers["retry-after"]).toBe("600");
+  });
+
+  it("sends Retry-After on the fail-closed refusal too", async () => {
+    const t = harness(async () => { throw new Error("synthetic read failure"); });
+    const res = await t.http.post("/api/payments/webhooks/stripe").set("Host", HOST).set("Content-Type", "application/json").send("{}");
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBe("30");
   });
 
   it("admits a read-only route while held", async () => {

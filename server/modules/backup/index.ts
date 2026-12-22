@@ -2,6 +2,7 @@
  * Backup & disaster-recovery module — public service surface and factory.
  * Owner: recovery_ops_engineer.
  */
+import { assertFactoryResetNotHeld } from "../factoryReset/gate.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -562,6 +563,8 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     } = {},
   ): Promise<BackupArchiveSummary> {
     const now = deps.clock.now();
+    // Increment 25 (D10.4, D12): no backup starts while a factory reset holds the gate.
+    await assertFactoryResetNotHeld(deps.db, now);
     const trigger = runOpts.trigger ?? "manual";
     const correlationId = runOpts.correlationId ?? getRequestContext()?.correlationId ?? ulid(now.getTime());
     const archivePublicId = runOpts.backupPublicId ?? ulid(now.getTime());

@@ -138,6 +138,14 @@ describe("factory reset manifest (static rules)", () => {
     const counts: Record<string, number> = {};
     for (const entry of Object.values(TABLE_MANIFEST)) counts[entry.class] = (counts[entry.class] ?? 0) + 1;
     expect(counts).toEqual({ REMOVE: 119, REMOVE_OWNED: 18, ERASE: 1, KEEP: 37, CONFIG: 48, BACKUP: 1 });
+    expect(Object.keys(TABLE_MANIFEST)).toHaveLength(224);
+    expect(TABLE_MANIFEST.factory_reset_runs?.class).toBe("KEEP");
+    // The test, not the prose, is the source of the number: the contract's appendix line must state these counts.
+    const contract = readFileSync(path.join(repoRoot, "docs/engineering/INCREMENT_25_CONTRACT.md"), "utf8");
+    const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+    const line = `REMOVE ${counts.REMOVE}, REMOVE_OWNED ${counts.REMOVE_OWNED}, ERASE ${counts.ERASE}, KEEP ${counts.KEEP}, `
+      + `CONFIG ${counts.CONFIG}, BACKUP ${counts.BACKUP} (${total} tables with \`factory_reset_runs\``;
+    expect(contract).toContain(line);
   });
 
   it("declares object owners that exist and agree with their table classes", () => {

@@ -4,10 +4,17 @@
  * SYNTHETIC data only (example.test).
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { MANIFEST_VERSION } from "../../server/modules/factoryReset/manifest.js";
+import { EVIDENCE_LEASE_MS } from "../../server/modules/factoryReset/service.js";
 import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
+import { createAuditEmitter } from "../../server/modules/audit/emitter.js";
+import { createLogger } from "../../server/observability/logger.js";
+import { createFieldCrypto } from "../../server/security/fieldCrypto.js";
+import type { SessionPrincipal } from "../../server/core/types.js";
 import {
-  HOST, bootstrapAdmin, Browser, createSystem, nextTotpStep, registerCustomer, stepUp, totpCode, type ReadyAdmin, type System,
+  HOST, bootstrapAdmin, Browser, createSystem, enrolTotp, linkToken, nextTotpStep, registerCustomer, stepUp, STRONG_PASSWORD, totpCode,
+  type ReadyAdmin, type ReadyCustomer, type System,
 } from "./harness.js";
 
 let sys: System;
@@ -52,14 +59,124 @@ async function held(): Promise<boolean> {
   return sys.container.services.factoryReset.gate.isHeld();
 }
 
+const STAFF_EMAIL = "apollo.staff@example.test";
+const CUSTOMER_EMAIL = "hera.example@example.test";
+let customer: ReadyCustomer;
+let staff: Browser;
+
+/** Every mounted factoryReset.* procedure with a well-formed input (L-G / lead's ruling 1). */
+const RUN_ID = "01JZZZZZZZZZZZZZZZZZZZZZZV";
+const PROCEDURES: [string, "query" | "mutation", unknown][] = [
+  ["factoryReset.readiness", "query", undefined],
+  ["factoryReset.current", "query", undefined],
+  ["factoryReset.report", "query", { runId: RUN_ID }],
+  ["factoryReset.preview", "mutation", { options: NO_OPTIONS }],
+  ["factoryReset.confirm", "mutation", { previewToken: "x.y", confirmationHost: HOST, acknowledgements: {} }],
+  ["factoryReset.cancel", "mutation", { runId: RUN_ID }],
+];
+
+async function call(browser: Browser, [path, kind, input]: [string, "query" | "mutation", unknown]) {
+  return kind === "query" ? browser.query(path, input) : browser.mutate(path, input);
+}
+
+/** A principal for the administrator's newest live session, for direct calls into module services (D10.4). */
+async function adminPrincipal(): Promise<SessionPrincipal> {
+  const [rows] = await sys.t.pool.query(
+    `SELECT s.public_id AS sessionId, u.id AS userId FROM user_sessions s JOIN users u ON u.id = s.user_id
+      WHERE u.public_id = ? AND s.auth_method = 'local' AND s.revoked_at IS NULL ORDER BY s.id DESC LIMIT 1`, [admin.publicId]);
+  const row = (rows as { sessionId: string; userId: number }[])[0]!;
+  // The real, live principal of the administrator's browser session (identity's server-side re-hydration).
+  return sys.container.services.identity.sessions.principalForJob(row.sessionId, row.userId);
+}
+
+async function userSessionCount(email: string): Promise<number> {
+  const [rows] = await sys.t.pool.query("SELECT COUNT(*) AS n FROM user_sessions WHERE user_id = ?", [await userIdByEmail(email)]);
+  return Number((rows as { n: number }[])[0]!.n);
+}
+
+const userIds = new Map<string, number>();
+async function userIdByEmail(email: string): Promise<number> {
+  return userIds.get(email)!;
+}
+
+/** B5.3 / lead's M-B ruling: CHECKSUM of every table except the named append-only or per-request tables. */
+const CHECKSUM_EXCLUDED = Object.freeze([
+  "audit_events", "audit_chain", "audit_chain_head", // append-only audit of every request (N-f)
+  "http_rate_limit_counters", // every request counts (N-f)
+  "user_sessions", // last-seen and idle updates (N-f)
+]);
+async function checksums(): Promise<Map<string, string>> {
+  const [tables] = await sys.t.pool.query(
+    "SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME", [sys.t.name]);
+  const names = (tables as { t: string }[]).map((r) => r.t).filter((t) => !CHECKSUM_EXCLUDED.includes(t));
+  const [rows] = await sys.t.pool.query(`CHECKSUM TABLE ${names.map((n) => `\`${n}\``).join(", ")} EXTENDED`);
+  return new Map((rows as { Table: string; Checksum: string | null }[]).map((r) => [r.Table, String(r.Checksum)]));
+}
+
 beforeAll(async () => {
   sys = await createSystem();
   admin = await bootstrapAdmin(sys, "zeus.greene@example.test");
-  await registerCustomer(sys, "hera.example@example.test", "Hera Example");
-}, 120_000);
+  customer = await registerCustomer(sys, CUSTOMER_EMAIL, "Hera Example");
+  // A real staff account: invited after step-up, activated by mail, signed in with TOTP.
+  await freshStepUp();
+  Browser.ok(await admin.browser.mutate("identity.admin.staff.create", { email: STAFF_EMAIL, name: "Apollo Staff", role: "staff" }));
+  const [invite] = await sys.inbox(STAFF_EMAIL);
+  staff = sys.browser();
+  Browser.ok(await staff.mutate("identity.activateAccount", { token: linkToken(invite!.text), password: STRONG_PASSWORD }));
+  Browser.ok(await staff.mutate("identity.signIn", { email: STAFF_EMAIL, password: STRONG_PASSWORD }));
+  await enrolTotp(sys, staff);
+  const [ids] = await sys.t.pool.query("SELECT id, role FROM users");
+  for (const email of [CUSTOMER_EMAIL, STAFF_EMAIL]) {
+    const role = email === STAFF_EMAIL ? "staff" : "customer";
+    userIds.set(email, (ids as { id: number; role: string }[]).find((r) => r.role === role)!.id);
+  }
+}, 180_000);
 afterAll(async () => sys?.close());
 
 describe("factory reset, checkpoint 1 (no deletion stage)", () => {
+  it("L-G / ruling 1: every factoryReset.* procedure refuses signed-in staff and customers, signed-out callers and API tokens", async () => {
+    expect(Browser.ok(await staff.query<{ state: string }>("identity.me")).state).toBe("full");
+    expect(Browser.ok(await customer.browser.query<{ state: string }>("identity.me")).state).toBe("full");
+    const anonymous = sys.browser();
+    for (const procedure of PROCEDURES) {
+      for (const [who, browser] of [["staff", staff], ["customer", customer.browser]] as const) {
+        const result = await call(browser, procedure);
+        expect(result.error?.safe.domainCode, `${who} ${procedure[0]}`).toBe("FORBIDDEN");
+      }
+      const signedOut = await call(anonymous, procedure);
+      expect(signedOut.error?.safe.domainCode, `anonymous ${procedure[0]}`).toMatch(/^(UNAUTHENTICATED|FORBIDDEN)$/u);
+    }
+    // An API key is a bearer for /api/v1 only; tRPC never accepts it as a session.
+    for (const [path] of PROCEDURES) {
+      const res = await sys.http.get(`/trpc/${path}`).set("Host", HOST).set("Authorization", "Bearer rpk_live_syntheticsyntheticsynthetic");
+      expect(res.status, path).not.toBe(200);
+    }
+    expect(await sys.audit({ eventName: "platform.factory_reset.previewed" })).toHaveLength(0);
+  });
+
+  it("refuses the reset to an administrator whose session is not local (SSO), while its reads stay available", async () => {
+    const sso = sys.browser();
+    Browser.ok(await sso.mutate("identity.signIn", { email: admin.email, password: admin.password }));
+    nextTotpStep(sys.clock);
+    Browser.ok(await sso.mutate("assurance.challenge", { method: "totp", code: totpCode(admin.secret, sys.clock) }));
+    // Mark this newest session as an SSO (SAML) session; the strong-actor check reads the session's auth method.
+    await sys.t.pool.query(`UPDATE user_sessions SET auth_method = 'saml' WHERE id = (SELECT id FROM (SELECT MAX(s.id) AS id FROM user_sessions s
+      JOIN users u ON u.id = s.user_id WHERE u.public_id = ?) x)`, [admin.publicId]);
+    Browser.ok(await sso.query("factoryReset.readiness"));
+    Browser.ok(await sso.query("factoryReset.current"));
+    // Even after a step-up attempt, the reset itself needs a local session (D7 strong actor).
+    await stepUp(sys, sso, admin.password, admin.secret);
+    expect((await sso.mutate("factoryReset.preview", { options: NO_OPTIONS })).error?.safe.reasonCode).toBe("LOCAL_SESSION_REQUIRED");
+    for (const procedure of PROCEDURES.filter(([, kind, input]) => kind === "mutation" || input !== undefined)) {
+      const result = await call(sso, procedure);
+      expect(result.error, procedure[0]).toBeTruthy();
+      // confirm checks the preview token's signature (a pure HMAC, no read or write) before the actor; a forged token stops there.
+      const expected = procedure[0] === "factoryReset.confirm" ? /^(LOCAL_SESSION_REQUIRED|PREVIEW_STALE)$/u : /^LOCAL_SESSION_REQUIRED$/u;
+      expect(result.error?.safe.reasonCode, procedure[0]).toMatch(expected);
+    }
+    expect(await sys.audit({ eventName: "platform.factory_reset.confirmed" })).toHaveLength(0);
+  });
+
   it("readiness lists the D2 checks and refuses the preview until maintenance is on", async () => {
     const readiness = Browser.ok(await admin.browser.query<{ checks: { code: string; ok: boolean }[]; canPreview: boolean }>("factoryReset.readiness"));
     expect(readiness.canPreview).toBe(false);
@@ -106,12 +223,13 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
 
   it("refuses a stale preview when the data changed (fingerprint)", async () => {
     const p = await preview();
-    await sys.t.pool.query("UPDATE users SET role = 'staff' WHERE role = 'customer'");
+    const heraId = await userIdByEmail(CUSTOMER_EMAIL);
+    await sys.t.pool.query("UPDATE users SET role = 'staff' WHERE id = ?", [heraId]);
     try {
       await freshStepUp();
       expect((await confirm(p)).error?.safe.reasonCode).toBe("PREVIEW_STALE");
     } finally {
-      await sys.t.pool.query("UPDATE users SET role = 'customer' WHERE role = 'staff'");
+      await sys.t.pool.query("UPDATE users SET role = 'customer' WHERE id = ?", [heraId]);
     }
     expect(await held()).toBe(false);
   });
@@ -133,6 +251,47 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     const blocked = await admin.browser.mutate("identity.admin.customers.create", { email: "new.one@example.test", name: "New One" });
     expect(blocked.error?.safe.reasonCode).toBe("FACTORY_RESET_IN_PROGRESS");
     Browser.ok(await admin.browser.query("identity.me"));
+    // Queries are strictly read-only (lead's M-B ruling, B5.3): no table changes except the named exclusions.
+    const before = await checksums();
+    Browser.ok(await admin.browser.query("factoryReset.current"));
+    Browser.ok(await admin.browser.query("factoryReset.readiness"));
+    Browser.ok(await admin.browser.query("factoryReset.report", { runId: run.runId }));
+    const after = await checksums();
+    expect([...after].filter(([table, sum]) => before.get(table) !== sum).map(([table]) => table)).toEqual([]);
+    expect(CHECKSUM_EXCLUDED).toHaveLength(5);
+    // D10.3: no session for a non-administrator while the gate is held; staff are refused at sign-in.
+    const staffSessions = await userSessionCount(STAFF_EMAIL);
+    const staffAgain = await sys.browser().mutate("identity.signIn", { email: STAFF_EMAIL, password: STRONG_PASSWORD });
+    expect(staffAgain.error?.safe.reasonCode).toBe("FACTORY_RESET_IN_PROGRESS");
+    expect(await userSessionCount(STAFF_EMAIL)).toBe(staffSessions);
+    // A customer is refused by D10.3 itself, even with customer maintenance lifted underneath the gate.
+    await sys.t.pool.query("UPDATE customer_maintenance SET enabled = 0");
+    try {
+      const customerSessions = await userSessionCount(CUSTOMER_EMAIL);
+      const customerAgain = await sys.browser().mutate("identity.signIn", { email: CUSTOMER_EMAIL, password: STRONG_PASSWORD });
+      expect(customerAgain.error?.safe.reasonCode).toBe("FACTORY_RESET_IN_PROGRESS");
+      expect(await userSessionCount(CUSTOMER_EMAIL)).toBe(customerSessions);
+    } finally {
+      await sys.t.pool.query("UPDATE customer_maintenance SET enabled = 1");
+    }
+    // D10.4 defence in depth: the module services refuse on their own, behind the central gate.
+    const principal = await adminPrincipal();
+    const { jobAdmin, identity, backup, trash } = sys.container.services;
+    const inProgress = { reasonCode: "FACTORY_RESET_IN_PROGRESS" };
+    await expect(jobAdmin.setMaintenance(principal, { active: false, expectedActive: true })).rejects.toMatchObject(inProgress);
+    const cm = await jobAdmin.customerMaintenance(principal);
+    await expect(jobAdmin.setCustomerMaintenance(principal, { enabled: false, message: "", startsAt: null, endsAt: null, expectedVersion: cm.version }))
+      .rejects.toMatchObject(inProgress);
+    await expect(identity.admin.createStaff(principal, { email: "new.admin@example.test", name: "New Admin", role: "admin" }))
+      .rejects.toMatchObject(inProgress);
+    const [heraRow] = await sys.t.pool.query("SELECT public_id AS p, version AS v FROM users WHERE id = ?", [await userIdByEmail(CUSTOMER_EMAIL)]);
+    const hera = (heraRow as { p: string; v: number }[])[0]!;
+    await expect(identity.admin.changeRole(principal, hera.p, "staff", hera.v)).rejects.toMatchObject(inProgress);
+    await expect(backup.runBackupDirect()).rejects.toMatchObject(inProgress);
+    const trashService = trash as unknown as { purge(p: SessionPrincipal, input: unknown): Promise<unknown> };
+    await expect(trashService.purge(principal, {
+      items: [{ kind: "customer", publicId: hera.p, batchId: RUN_ID }], confirmation: "DELETE", idempotencyKey: "01JZZZZZZZZZZZZZZZZZZZZZZT",
+    })).rejects.toMatchObject(inProgress);
     const banner = Browser.ok(await admin.browser.query<{ factoryReset: unknown }>("jobs.maintenanceBanner"));
     expect(banner.factoryReset).toEqual({ state: "scheduled", stage: null, stageIndex: 0, stageCount: expect.any(Number) });
     // Readiness still answers while the run is open (K3), and probes are unaffected.
@@ -222,6 +381,55 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     route.mockRestore(); send.mockRestore();
   });
 
+  it("M-B, crash then resume: the evidence step is single-flight; after a runner dies and its claim lapses, the resume continues without re-sending", async () => {
+    const jobs = sys.container.services.jobAdmin;
+    const audit = sys.container.services.auditCenter;
+    const route = vi.spyOn(jobs, "hasSecurityMailRoute").mockResolvedValue(true);
+    const checkpoint = vi.spyOn(audit, "createSystemCheckpoint");
+    const sentTo: number[] = [];
+    let release: () => void = () => {};
+    const hung = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const send = vi.spyOn(jobs, "sendSecurityNoticeNow").mockImplementation(async ({ userId }) => {
+      sentTo.push(userId);
+      calls += 1;
+      if (calls === 2) await hung; // the first runner stalls on its second recipient
+      return "accepted";
+    });
+    const p = await preview();
+    expect(p.evidence.otherRecipients).toBe(1);
+    await freshStepUp();
+    const confirming = confirm(p);
+    for (let i = 0; i < 200 && calls < 2; i += 1) await new Promise((r) => setTimeout(r, 25));
+    expect(calls).toBe(2);
+    // A second screen polls while the first runner is still sending: it must not run the step.
+    const polled = Browser.ok(await admin.browser.query<Run>("factoryReset.current"));
+    expect(polled.evidence.state).toBe("pending");
+    expect(calls).toBe(2);
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    // The claim lapses (the first runner is stuck); a resume continues with the recipient not yet recorded only.
+    sys.clock.advance(EVIDENCE_LEASE_MS + 1_000);
+    await sys.container.services.factoryReset.service.resumeEvidence(polled.runId);
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(sentTo).toHaveLength(3);
+    expect(sentTo[2]).toBe(sentTo[1]); // at least once: the stalled send is repeated, the recorded one is not
+    const [row] = await sys.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, polled.runId));
+    expect(row!.evidenceState).toBe("sent");
+    // The stalled runner wakes up, finds it lost the claim and writes nothing.
+    release();
+    const late = await confirming;
+    expect(late.error).toBeUndefined();
+    const [after] = await sys.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, polled.runId));
+    expect(after!.version).toBe(row!.version);
+    expect(sentTo).toHaveLength(3);
+    const sentEvents = (await sys.audit({ eventName: "platform.factory_reset.evidence_sent" }))
+      .filter((e) => e.resourcePublicId === polled.runId);
+    expect(sentEvents).toHaveLength(1);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: polled.runId }));
+    route.mockRestore(); send.mockRestore(); checkpoint.mockRestore();
+  });
+
   it("refuses cancel once the waiting period has ended (WINDOW_CLOSED); the run still holds the gate until its start deadline", async () => {
     const p = await preview();
     await freshStepUp();
@@ -236,8 +444,102 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     expect(await held()).toBe(false);
   });
 
-  it("is refused to staff and customers and to a session that is not local", async () => {
-    const anonymous = sys.browser();
-    expect((await anonymous.query("factoryReset.readiness")).error).toBeTruthy();
+  it("N concurrent current calls plus one confirm give one checkpoint and one mail per recipient (M-B)", async () => {
+    await signInAgain();
+    expect(await held()).toBe(false);
+    const jobs = sys.container.services.jobAdmin;
+    const route = vi.spyOn(jobs, "hasSecurityMailRoute").mockResolvedValue(true);
+    const checkpoint = vi.spyOn(sys.container.services.auditCenter, "createSystemCheckpoint");
+    const transmit = vi.spyOn(sys.container.services.siem, "transmitNow");
+    const sentTo: number[] = [];
+    const send = vi.spyOn(jobs, "sendSecurityNoticeNow").mockImplementation(async ({ userId }) => { sentTo.push(userId); return "accepted"; });
+    const p = await preview();
+    await freshStepUp();
+    const [confirmed, ...polls] = await Promise.all([
+      confirm(p), ...Array.from({ length: 6 }, () => admin.browser.query<Run | null>("factoryReset.current")),
+    ]);
+    const run = Browser.ok(confirmed);
+    for (const poll of polls) expect(poll.error).toBeUndefined();
+    expect(run.evidence.state).toBe("sent");
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(transmit).toHaveBeenCalledTimes(0); // no SIEM destination in the harness: one per destination = none
+    expect(sentTo.length).toBe(new Set(sentTo).size);
+    expect(sentTo).toHaveLength(run.evidence.mail.sent);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: run.runId }));
+    route.mockRestore(); send.mockRestore(); checkpoint.mockRestore(); transmit.mockRestore();
+  });
+
+  it("a channel change in the last 24 hours requires the evidence_channels_changed acknowledgement", async () => {
+    await signInAgain();
+    expect(await held()).toBe(false);
+    const emitter = createAuditEmitter({ config: sys.config, db: sys.t.db, clock: sys.clock, logger: createLogger(sys.config), crypto: createFieldCrypto(sys.config) });
+    await sys.t.db.transaction((tx) => emitter.record({
+      category: "admin", eventName: "platform.setting.changed", action: "update", outcome: "completed",
+      resource: { type: "platform_setting" }, attributes: { setting_key: "integrations.smtp.config" },
+    }, tx));
+    const p = await preview();
+    expect(p.requiredAcknowledgements).toContain("evidence_channels_changed");
+    await freshStepUp();
+    const withoutAck = await confirm(p, { acknowledgements: Object.fromEntries(p.requiredAcknowledgements
+      .filter((a) => a !== "evidence_channels_changed").map((a) => [a, true])) });
+    expect(withoutAck.error?.safe.reasonCode).toBe("ACKNOWLEDGEMENT_REQUIRED");
+    // Older than 24 hours no longer counts.
+    sys.clock.advance(25 * 3_600_000);
+    await signInAgain();
+    expect((await preview()).requiredAcknowledgements).not.toContain("evidence_channels_changed");
+  });
+
+  it("a stale running backup is reported and marked unknown at confirm; a live one refuses the preview", async () => {
+    await signInAgain();
+    expect(await held()).toBe(false);
+    const t = sys.clock.now();
+    const insert = (publicId: string, updatedAt: Date) => sys.t.pool.query(
+      `INSERT INTO backup_archives (public_id, state, installation_id, release_ref, created_at, updated_at)
+       VALUES (?, 'running', 'synthetic', 'synthetic', ?, ?)`, [publicId, updatedAt, updatedAt]);
+    await insert("01JZZZZZZZZZZZZZZZZZZZZZZS", new Date(t.getTime() - 7 * 3_600_000));
+    const readiness = Browser.ok(await admin.browser.query<{ checks: { code: string; ok: boolean; plainReason: string }[] }>("factoryReset.readiness"));
+    const check = readiness.checks.find((c) => c.code === "BACKUP_RUNNING")!;
+    expect(check.ok).toBe(true);
+    expect(check.plainReason).toContain("1 backup record(s) look abandoned");
+    const p = await preview();
+    await freshStepUp();
+    const run = Browser.ok(await confirm(p));
+    const [stale] = await sys.t.pool.query("SELECT state, reason_code AS reason FROM backup_archives WHERE public_id = '01JZZZZZZZZZZZZZZZZZZZZZZS'");
+    expect((stale as { state: string; reason: string }[])[0]).toEqual({ state: "unknown", reason: "STALE_RUNNING" });
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: run.runId }));
+    await insert("01JZZZZZZZZZZZZZZZZZZZZZZR", sys.clock.now());
+    try {
+      await freshStepUp();
+      expect((await admin.browser.mutate("factoryReset.preview", { options: NO_OPTIONS })).error?.safe.reasonCode).toBe("BACKUP_RUNNING");
+    } finally {
+      await sys.t.pool.query("DELETE FROM backup_archives WHERE public_id = '01JZZZZZZZZZZZZZZZZZZZZZZR'");
+    }
+  });
+
+  it("an event that cannot be sealed within the bound fails the run AUDIT_SEAL_INCOMPLETE before any notice", async () => {
+    await signInAgain();
+    expect(await held()).toBe(false);
+    const center = sys.container.services.auditCenter;
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+    const read = vi.spyOn(center, "readSealedEventsByIds").mockImplementation(async (ids: readonly string[]) =>
+      ({ events: [], unsealedEventIds: [...ids] }) as unknown as Awaited<ReturnType<typeof center.readSealedEventsByIds>>);
+    const seal = vi.spyOn(center, "sealPending").mockImplementation(async () => { offset += 10_000; return undefined as never; });
+    const send = vi.spyOn(sys.container.services.jobAdmin, "sendSecurityNoticeNow");
+    try {
+      const p = await preview();
+      await freshStepUp();
+      const run = Browser.ok(await confirm(p));
+      expect(run.state).toBe("failed");
+      expect(run.lastReasonCode).toBe("AUDIT_SEAL_INCOMPLETE");
+      expect(seal.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(send).not.toHaveBeenCalled();
+      expect(await held()).toBe(false);
+    } finally {
+      clockSpy.mockRestore(); read.mockRestore(); seal.mockRestore(); send.mockRestore();
+    }
   });
 });

@@ -22,6 +22,7 @@ import { customerRefErasureToken } from "./users.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
 import { createPasswordHasher } from "./password/hasher.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, users, userSessions } from "./schema.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 /** D1: tests written with one display name use the same lazy split as legacy accounts. */
 const partsOf = (name: string) => deriveNameParts(name);
@@ -113,7 +114,7 @@ describe("identity module (MySQL)", () => {
   const userRow = async (id: number) => (await db.db.select().from(users).where(eq(users.id, id)).limit(1))[0]!;
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoIdentities } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoIdentities } });
   });
   afterAll(async () => db?.cleanup());
   beforeEach(() => build());

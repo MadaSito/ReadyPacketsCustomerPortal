@@ -27,6 +27,8 @@ export const SEAL_BOUND_MS = 30_000;
 export const MAIL_PER_RECIPIENT_MS = 10_000;
 export const MAIL_TOTAL_MS = 60_000;
 export const SIEM_TIMEOUT_MS = 10_000;
+/** M-B: one evidence runner at a time. Covers the seal bound, the mail budget and the SIEM timeout, plus margin. */
+export const EVIDENCE_LEASE_MS = SEAL_BOUND_MS + MAIL_TOTAL_MS + SIEM_TIMEOUT_MS + 60_000;
 const MIN = 60_000;
 
 type RunRow = typeof factoryResetRuns.$inferSelect;
@@ -43,7 +45,32 @@ interface Evidence {
   confirmedSeq: number | null;
   requiredAcknowledgements: Acknowledgement[];
   notices: { cancelled?: Record<string, MailOutcome> };
+  /** M-B: the evidence runner's claim. A runner holds the step only while `until` (epoch ms) is in the future. */
+  lease?: { id: string; until: number } | null;
 }
+
+/** M-B: the runner's view of its claim. Every write is a compare-and-set on `version`. */
+interface EvidenceClaim { readonly runId: number; version: number }
+
+/** Thrown inside the evidence step when the run changed under the runner (another runner, cancel, expiry). */
+class EvidenceClaimLost extends Error {}
+
+/** The unique index named by a MySQL duplicate-entry error (errno 1062), on the error or its cause; else null. */
+export function duplicateKey(error: unknown): string | null {
+  for (let e: unknown = error, depth = 0; e && typeof e === "object" && depth < 4; e = (e as { cause?: unknown }).cause, depth += 1) {
+    const { code, errno, sqlMessage } = e as { code?: unknown; errno?: unknown; sqlMessage?: unknown };
+    if ((code === "ER_DUP_ENTRY" || errno === 1062) && typeof sqlMessage === "string") {
+      const match = /for key '(?:[^'.]+\.)?([^'.]+)'$/u.exec(sqlMessage);
+      return match?.[1] ?? null;
+    }
+  }
+  return null;
+}
+
+const affectedRows = (result: unknown): number => {
+  const header = Array.isArray(result) ? result[0] : result;
+  return header && typeof header === "object" && "affectedRows" in header ? Number((header as { affectedRows?: number }).affectedRows ?? 0) : 0;
+};
 
 const plain = {
   scheduled: "The reset is confirmed. Nothing has been deleted. You can cancel it during the waiting period.",
@@ -152,14 +179,6 @@ export function createFactoryResetService(deps: ModuleDeps) {
     }
   }
 
-  async function expireOverdueNow(): Promise<void> {
-    const t = now();
-    const [overdue] = await db.select({ id: factoryResetRuns.id }).from(factoryResetRuns).where(and(
-      eq(factoryResetRuns.activeSlot, 1), eq(factoryResetRuns.state, "scheduled"), lte(factoryResetRuns.startDeadline, t),
-    )).limit(1);
-    if (overdue) await db.transaction(expireOverdue);
-  }
-
   /* ------------------------------------------------------------------------------------------------ views */
 
   async function view(run: RunRow, principal: SessionPrincipal) {
@@ -234,15 +253,49 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   /* ------------------------------------------------------------------------------------- evidence (D8.3, B2–B4) */
 
-  async function saveEvidence(runId: number, evidence: Evidence): Promise<void> {
-    await db.update(factoryResetRuns).set({ evidenceJson: JSON.stringify(evidence), updatedAt: now() })
-      .where(and(eq(factoryResetRuns.id, runId), eq(factoryResetRuns.evidenceState, "pending")));
+  /**
+   * M-B: claim the evidence step under the row lock. Returns null when the step is not pending, the run no longer
+   * holds the gate, or another runner holds a live claim.
+   */
+  async function claimEvidence(runPublicId: string): Promise<{ run: RunRow; evidence: Evidence | null; claim: EvidenceClaim } | null> {
+    return db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, runPublicId)).for("update");
+      if (!locked || locked.state !== "scheduled" || locked.evidenceState !== "pending") return null;
+      const t = now();
+      if (!rowHoldsGate(locked, t)) return null; // overdue: the lazy expiry records it
+      const evidence = parseJson<Evidence | null>(locked.evidenceJson, null);
+      if (!evidence) return { run: locked, evidence: null, claim: { runId: locked.id, version: locked.version } };
+      if (evidence.lease && evidence.lease.until > t.getTime()) return null;
+      evidence.lease = { id: ulid(), until: t.getTime() + EVIDENCE_LEASE_MS };
+      const version = locked.version + 1;
+      await tx.update(factoryResetRuns).set({ evidenceJson: JSON.stringify(evidence), version, updatedAt: t })
+        .where(eq(factoryResetRuns.id, locked.id));
+      return { run: { ...locked, version }, evidence, claim: { runId: locked.id, version } };
+    });
   }
 
-  async function failBeforeStart(run: RunRow, reasonCode: string): Promise<void> {
+  /** M-B: compare-and-set on the claim's version; a runner whose claim was taken, cancelled or expired stops. */
+  async function saveEvidence(claim: EvidenceClaim, evidence: Evidence): Promise<void> {
+    const next = claim.version + 1;
+    const result = await db.update(factoryResetRuns).set({ evidenceJson: JSON.stringify(evidence), version: next, updatedAt: now() })
+      .where(and(eq(factoryResetRuns.id, claim.runId), eq(factoryResetRuns.state, "scheduled"),
+        eq(factoryResetRuns.evidenceState, "pending"), eq(factoryResetRuns.version, claim.version)));
+    if (affectedRows(result) !== 1) throw new EvidenceClaimLost();
+    claim.version = next;
+  }
+
+  /** N-k: before each send, the run must still be this runner's, scheduled and pending. */
+  async function assertClaim(claim: EvidenceClaim): Promise<void> {
+    const [row] = await db.select({ state: factoryResetRuns.state, evidenceState: factoryResetRuns.evidenceState, version: factoryResetRuns.version })
+      .from(factoryResetRuns).where(eq(factoryResetRuns.id, claim.runId)).limit(1);
+    if (!row || row.state !== "scheduled" || row.evidenceState !== "pending" || row.version !== claim.version) throw new EvidenceClaimLost();
+  }
+
+  async function failBeforeStart(run: RunRow, reasonCode: string, claim?: EvidenceClaim): Promise<void> {
     await db.transaction(async (tx) => {
       const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.id, run.id)).for("update");
       if (!locked || locked.state !== "scheduled" || locked.evidenceState !== "pending") return;
+      if (claim && locked.version !== claim.version) return; // M-B: another runner owns the step now
       const t = now();
       await tx.update(factoryResetRuns).set({
         state: "failed", activeSlot: null, evidenceState: "failed", finishedAt: t, lastReasonCode: reasonCode,
@@ -288,7 +341,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
   const escapeHtml = (text: string) => text.replace(/[&<>"']/gu, (c) => `&#${c.charCodeAt(0)};`);
 
   async function sendNotices(recipients: { id: number; publicId: string }[], kind: "confirmed" | "cancelled",
-    done: Record<string, MailOutcome>, record: (results: Record<string, MailOutcome>) => Promise<void>): Promise<Record<string, MailOutcome>> {
+    done: Record<string, MailOutcome>, record: (results: Record<string, MailOutcome>) => Promise<void>,
+    beforeSend: () => Promise<void> = async () => {}): Promise<Record<string, MailOutcome>> {
     const results = { ...done };
     const message = noticeText(kind);
     const html = `<p>${escapeHtml(message.text).replace(/\n\n/gu, "</p><p>").replace(/\n/gu, "<br>")}</p>`;
@@ -297,6 +351,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
       if (results[recipient.publicId] !== undefined) continue; // B2.3: resume without re-sending
       const remaining = MAIL_TOTAL_MS - (Date.now() - started);
       if (remaining <= 0) { results[recipient.publicId] = "unknown"; continue; }
+      await beforeSend();
       results[recipient.publicId] = await deps.services.jobAdmin.sendSecurityNoticeNow({
         userId: recipient.id, subject: message.subject, text: message.text, html,
         timeoutMs: Math.min(MAIL_PER_RECIPIENT_MS, remaining),
@@ -311,23 +366,31 @@ export function createFactoryResetService(deps: ModuleDeps) {
    * recorded. Delivery is at least once (a crash between a send and its record can send one notice twice).
    */
   async function runEvidence(runPublicId: string): Promise<void> {
-    const run = await runByPublicId(runPublicId);
-    if (run.state !== "scheduled" || run.evidenceState !== "pending") return;
-    if (!rowHoldsGate(run, now())) return; // overdue: the lazy expiry records it
-    const evidence = parseJson<Evidence | null>(run.evidenceJson, null);
-    if (!evidence || !run.confirmedEventId) { await failBeforeStart(run, "AUDIT_SEAL_INCOMPLETE"); return; }
+    try {
+      await runEvidenceClaimed(runPublicId);
+    } catch (error) {
+      if (error instanceof EvidenceClaimLost) return; // M-B: the run changed under this runner; the owner finishes it
+      throw error;
+    }
+  }
+
+  async function runEvidenceClaimed(runPublicId: string): Promise<void> {
+    const claimed = await claimEvidence(runPublicId);
+    if (!claimed) return;
+    const { run, evidence, claim } = claimed;
+    if (!evidence || !run.confirmedEventId) { await failBeforeStart(run, "AUDIT_SEAL_INCOMPLETE", claim); return; }
     // B3: seal, then checkpoint.
     if (evidence.confirmedSeq === null) {
       const sealed = await sealConfirmedEvent(run.confirmedEventId).catch(() => null);
-      if (!sealed) { await failBeforeStart(run, "AUDIT_SEAL_INCOMPLETE"); return; }
+      if (!sealed) { await failBeforeStart(run, "AUDIT_SEAL_INCOMPLETE", claim); return; }
       evidence.confirmedSeq = sealed.seq;
-      await saveEvidence(run.id, evidence);
+      await saveEvidence(claim, evidence);
     }
     if (evidence.checkpoint === null) {
       const checkpoint = await deps.services.auditCenter.createSystemCheckpoint("factory_reset").catch(() => null);
-      if (!checkpoint) { await failBeforeStart(run, "AUDIT_SEAL_INCOMPLETE"); return; }
+      if (!checkpoint) { await failBeforeStart(run, "AUDIT_SEAL_INCOMPLETE", claim); return; }
       evidence.checkpoint = { publicId: checkpoint.publicId, seq: checkpoint.seq };
-      await saveEvidence(run.id, evidence);
+      await saveEvidence(claim, evidence);
     }
     // Direct mail to every administrator with a verified address.
     const recipients = await noticeRecipients(db);
@@ -335,16 +398,17 @@ export function createFactoryResetService(deps: ModuleDeps) {
     if (evidence.mailRoute) {
       evidence.mail = await sendNotices(recipients, "confirmed", evidence.mail, async (mail) => {
         evidence.mail = mail;
-        await saveEvidence(run.id, evidence);
-      });
+        await saveEvidence(claim, evidence);
+      }, () => assertClaim(claim));
     }
     // SIEM: one transmission per enabled destination.
     const destinations = await enabledSiemDestinations(db);
     if (evidence.siem === null) {
+      await assertClaim(claim);
       evidence.siem = destinations.length === 0 ? [] : await deps.services.siem.transmitNow({
         eventIds: [run.confirmedEventId], timeoutMs: SIEM_TIMEOUT_MS,
       }).catch(() => destinations.map((d) => ({ publicId: d.publicId, status: "failed" as const, reasonCode: "TRANSMIT_FAILED" })));
-      await saveEvidence(run.id, evidence);
+      await saveEvidence(claim, evidence);
     }
     // B4: independence.
     const siemDelivered = evidence.siem.filter((d) => d.status === "delivered").length;
@@ -373,17 +437,18 @@ export function createFactoryResetService(deps: ModuleDeps) {
         severity: "WARN", reasonCode: outcome, actor: { role: "system" }, resource: { type: "factory_reset_run", publicId: run.publicId },
         correlationId: run.correlationId ?? undefined, safeCounts,
       });
-      await failBeforeStart(run, outcome);
+      await failBeforeStart(run, outcome, claim);
       return;
     }
     await db.transaction(async (tx) => {
       const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.id, run.id)).for("update");
       if (!locked || locked.state !== "scheduled" || locked.evidenceState !== "pending") return;
+      if (locked.version !== claim.version) return; // M-B: another runner owns the step now
       const t = now();
       if (!rowHoldsGate(locked, t)) return;
       // B2.6 / B10.1: the window is measured from the evidence.
       await tx.update(factoryResetRuns).set({
-        evidenceState: outcome, evidenceCompletedAt: t, evidenceJson: JSON.stringify(evidence),
+        evidenceState: outcome, evidenceCompletedAt: t, evidenceJson: JSON.stringify({ ...evidence, lease: null }),
         windowEndsAt: new Date(t.getTime() + CANCEL_WINDOW_MINUTES * MIN),
         startDeadline: new Date(t.getTime() + (CANCEL_WINDOW_MINUTES + START_WINDOW_MINUTES) * MIN),
         version: locked.version + 1, updatedAt: t,
@@ -399,8 +464,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   /* ---------------------------------------------------------------------------------------------- procedures */
 
+  /** Read-only (lead's M-B ruling): queries never write. An overdue run reads as expired through `rowHoldsGate`. */
   async function readinessChecks(options: ResetOptions) {
-    await expireOverdueNow();
     const open = await openRunRow(db);
     const facts = await checkPreconditions(deps, db, options, now(), open !== null && rowHoldsGate(open, now()));
     return { facts, open };
@@ -423,15 +488,14 @@ export function createFactoryResetService(deps: ModuleDeps) {
       };
     },
 
-    /** Read-only: any full administrator. Records an overdue expiry and resumes a pending evidence step (B2.3). */
+    /**
+     * Strictly read-only (lead's M-B ruling): never seals, sends, transmits or writes. A pending evidence step is
+     * resumed by `confirm`'s runner or by `start` (through the single-flight claim); an overdue run reads as expired
+     * and the expiry is recorded by the next mutation.
+     */
     async current(principalIn: SessionPrincipal | null) {
       const principal = requireAdmin(principalIn);
-      await expireOverdueNow();
-      let open = await openRunRow(db);
-      if (open && open.state === "scheduled" && open.evidenceState === "pending") {
-        await runEvidence(open.publicId);
-        open = await openRunRow(db);
-      }
+      const open = await openRunRow(db);
       return open ? view(open, principal) : null;
     },
 
@@ -575,10 +639,10 @@ export function createFactoryResetService(deps: ModuleDeps) {
         });
       } catch (error) {
         // Single use: a second confirm with the same token hits the unique index; one open run: the active slot.
-        if (error instanceof Error && /ER_DUP_ENTRY|Duplicate entry/u.test(`${error.message} ${String((error as { cause?: unknown }).cause ?? "")}`)) {
-          throw /active_slot/u.test(`${error.message} ${String((error as { cause?: unknown }).cause ?? "")}`)
-            ? refuse("CONFLICT", "RESET_ALREADY_OPEN") : refuse("CONFLICT", "PREVIEW_STALE");
-        }
+        // N-i: mapped by the driver's error code and the index name, never by message wording alone.
+        const key = duplicateKey(error);
+        if (key === "factory_reset_runs_active_slot_uq") throw refuse("CONFLICT", "RESET_ALREADY_OPEN");
+        if (key === "factory_reset_runs_token_uq") throw refuse("CONFLICT", "PREVIEW_STALE");
         throw error;
       }
       await runEvidence(publicId);

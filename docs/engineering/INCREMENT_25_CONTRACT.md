@@ -964,8 +964,11 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
    report. The operator sees the reset state through the `factoryReset` field of `jobs.maintenanceBanner` and
    `jobs.admin.workerMaintenance` (D10.5 shape). If the run table cannot be read, that field reads
    `{ state: "unknown", … }`, and the HTTP gate refuses writers (fails closed).
-4. `Retry-After` is not emitted on `MAINTENANCE` refusals, because the integrator-owned `server/http/errors.ts` sets it
-   only for `RATE_LIMITED`. No change was made there.
+4. `Retry-After`. On tRPC, `MAINTENANCE` refusals carry no `Retry-After`: the integrator-owned `server/http/errors.ts`
+   sets it only for `RATE_LIMITED`, and it is unchanged (the lead accepted this). On the non-tRPC paths the gate answers
+   itself (webhooks, public API, other writers), the gate sets `Retry-After` on its own 503: 600 s while a run holds the
+   gate (`FACTORY_RESET_IN_PROGRESS`), 30 s when the run table cannot be read (fail closed). `gateHttp.test.ts` covers
+   both. This answers N-l.
 5. Checkpoint 1 mounts `factoryReset.readiness`, `current`, `report`, `preview`, `confirm` and `cancel`. `start`,
    `continue` and `abandon` are not mounted until the reviewer has read checkpoint 1. `entryPoints.test.ts` names them
    in `NOT_YET_MOUNTED` and fails once they are mounted.
@@ -980,6 +983,53 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
    - `assurance`: `strongActor.assertInTx` (D7).
    - `shared/capabilities.ts`: `platform.factory_reset`, for administrators only.
    - The evidence step uses observability's `auditCenter.createSystemCheckpoint("factory_reset")`.
+
+8. M-B (the reviewer's read of checkpoint 1). The evidence step is single-flight.
+   - A runner first claims the step under the row lock. The claim is a lease in `evidence_json`, lasting
+     `EVIDENCE_LEASE_MS` (seal bound + mail budget + SIEM timeout + 60 s), and it bumps `version`.
+   - A live lease means a second caller (`confirm`'s runner or a later `start`) returns without running.
+   - Every evidence write is a compare-and-set on `version`. The runner also re-checks the claim before each mail send
+     and before the SIEM transmission. A runner whose claim was taken, cancelled or expired stops and writes nothing.
+     This covers N-k as well: after a cancel, no further "confirmed" notice is sent.
+   - Delivery stays at least once. A send that stalls past its lease can be repeated by the next runner. A recipient
+     already recorded is never sent to again.
+   - `factoryReset.current`, `readiness` and `report` are strictly read-only (lead's ruling on M-B). A query never
+     sends mail, transmits to a SIEM, seals or writes; it does not record expiry either. This replaces the B2.3 text
+     that let `current` resume. Expiry is recorded by `preview`, `confirm` and `cancel`; an interrupted evidence step
+     is resumed by `confirm`'s runner after its lease lapses and, at checkpoint 2, by `start`.
+   - Tests (journey): a stalled runner, then a resume after the lease lapses, skips the recorded recipient and makes
+     no second checkpoint (crash then resume); six concurrent `current` calls plus one `confirm` give one checkpoint,
+     one send per recipient and one transmission per destination (the harness has none); `CHECKSUM TABLE` over every
+     table except `audit_events`, `audit_chain`, `audit_chain_head`, `http_rate_limit_counters` and `user_sessions`
+     is unchanged across `current`, `readiness` and `report` while a run is open.
+9. N-i: duplicate-entry errors are mapped by MySQL errno 1062 / `ER_DUP_ENTRY` and the index name
+   (`factory_reset_runs_active_slot_uq`, `factory_reset_runs_token_uq`). Any other error is rethrown.
+10. N-j: the public `jobs.maintenanceBanner` exposes only `{ state, stage, stageIndex, stageCount }` under
+    `factoryReset`. It carries no run id and no counts.
+11. L-G, built before `start` is mounted:
+    - D10.3: `identity/sessions.ts` (`create` and `openOpsSession`) refuses to issue a session to a non-administrator
+      while the gate is held (`FACTORY_RESET_IN_PROGRESS`, fail closed). Tests: a staff sign-in and a customer
+      sign-in with correct credentials (customer maintenance lifted underneath) are refused, and no `user_sessions`
+      row is written.
+    - D10.4: in-module refusals behind the central gate, each calling `assertFactoryResetNotHeld`:
+      `jobs.admin.setMaintenance` (off), `setCustomerMaintenance` (off), `identity.admin.createStaff` (role admin),
+      `identity.admin.changeRole`, the trash purge (both run inserts and `purge`), and `backup.runBackupDirect`.
+      Tested through direct service calls with the administrator's real principal. The runner's own pre-reset
+      backup (D12) will need a named exemption at checkpoint 2.
+12. Ruling 1 tests: every mounted `factoryReset.*` procedure refuses a real signed-in staff session and a real
+    customer session (`FORBIDDEN`), a signed-out caller, and a bearer API key on `/trpc` (API keys reach `/api/v1`
+    only). An administrator session that is not local (SSO, `auth_method = 'saml'`) may read readiness and current,
+    and every other procedure refuses it with `LOCAL_SESSION_REQUIRED`; `confirm` with a forged token stops at the
+    token signature check first (`PREVIEW_STALE`, no read or write).
+13. Other tests added: a channel change in the last 24 hours requires `evidence_channels_changed`; a running backup
+    row older than the stale bound is reported as abandoned and set to `unknown` (`STALE_RUNNING`) at confirm, while
+    a live one refuses the preview with `BACKUP_RUNNING`; an event that stays unsealed past the seal bound fails the
+    run `AUDIT_SEAL_INCOMPLETE` before any notice and releases the gate.
+14. Migration number. Increment 24 merges first and keeps `0021`. This branch's migration becomes `0022` (file,
+    journal and snapshot) in the merge commit that brings Increment 24 in, followed by the migration check. Nothing
+    outside the migration files depends on the number.
+15. The table count is asserted by `manifest.test.ts`, which also checks that the appendix line below states the
+    computed counts and that `factory_reset_runs` is `KEEP`.
 
 ## Appendix — table classification (r2 content of the manifest)
 

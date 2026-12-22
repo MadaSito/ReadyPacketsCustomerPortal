@@ -23,6 +23,7 @@ import type { SsoConfigInput } from "./service.js";
 import { inflateRawSync } from "node:zlib";
 import { spUrls } from "./saml.js";
 import { buildSignedResponse, TEST_IDP } from "./samlTesting.js";
+import { factoryResetRuns } from "../../factoryReset/schema.js";
 
 const PW = "copper lantern drifts beyond quiet harbor";
 const TENANT = "11111111-2222-4333-8444-555555555555";
@@ -134,7 +135,7 @@ describe("Entra ID single sign-on (MySQL, fake IdP)", () => {
     db.db.select().from(userSessions).where(and(eq(userSessions.userId, userId), eq(userSessions.authMethod, "entra"), isNull(userSessions.revokedAt)));
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoConfiguration, ssoIdentities, ssoAuthRequests, ssoSamlCertificates, ssoRoleMappings } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoConfiguration, ssoIdentities, ssoAuthRequests, ssoSamlCertificates, ssoRoleMappings } });
   });
   afterAll(async () => db?.cleanup());
   beforeEach(async () => build());

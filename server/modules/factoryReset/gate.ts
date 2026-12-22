@@ -9,6 +9,7 @@
  * Fail closed: a read error is reported to the caller, which must refuse.
  */
 import { and, eq, gt, ne, or } from "drizzle-orm";
+import { DomainError } from "../../core/errors.js";
 import type { DbOrTx } from "../../core/types.js";
 import { factoryResetRuns, type FactoryResetRunState, type FactoryResetStage } from "./schema.js";
 
@@ -55,4 +56,18 @@ export async function heldRun(db: DbOrTx, now: Date): Promise<HeldRun | null> {
 
 export async function isHeld(db: DbOrTx, now: Date): Promise<boolean> {
   return (await heldRun(db, now)) !== null;
+}
+
+/** The refusal every in-module hook raises while a run holds the gate (D10.4). */
+export function factoryResetInProgress(): DomainError {
+  return new DomainError("MAINTENANCE", "FACTORY_RESET_IN_PROGRESS",
+    "A factory reset is in progress. The portal is unavailable until it finishes.", { retryAfterSeconds: 600 });
+}
+
+/**
+ * D10.3 / D10.4 defence in depth: refuse inside the caller's transaction while a run holds the gate. A read error
+ * propagates, so the caller refuses (fail closed).
+ */
+export async function assertFactoryResetNotHeld(db: DbOrTx, now: Date): Promise<void> {
+  if (await isHeld(db, now)) throw factoryResetInProgress();
 }

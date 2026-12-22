@@ -8,6 +8,7 @@
  *    e-mail verification
  *  - every resolve re-checks revocation, expiry, account status and re-derives pendingSteps
  */
+import { assertFactoryResetNotHeld } from "../factoryReset/gate.js";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray, or, type SQL } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden, notFound } from "../../core/errors.js";
@@ -390,6 +391,8 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
           throw new DomainError("FORBIDDEN", "OPS_SESSION_FORBIDDEN", "Ops sessions are only available for demo accounts.");
         }
         const now = deps.clock.now();
+        // Increment 25 (D10.3): no session for a non-administrator while a factory reset holds the gate.
+        if (user.role !== "admin") await assertFactoryResetNotHeld(tx, now);
         const csrfSecret = randomToken(32);
         const publicId = ulid(now.getTime());
         await tx.insert(userSessions).values({
@@ -447,6 +450,8 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       options: { authMethod: AuthMethod; userAgent?: string; mfaVerifiedAt?: Date | null },
     ): Promise<{ sessionId: string; issued: IssuedSession }> {
       const now = deps.clock.now();
+      // Increment 25 (D10.3): no session for a non-administrator while a factory reset holds the gate.
+      if (user.role !== "admin") await assertFactoryResetNotHeld(tx, now);
       const restrictions = await centre.policy.load(tx);
       const facts = centre.policy.requestFacts();
       const refusal = admission(restrictions, user.role, facts.ip, facts.country, centre.policy.breakGlass());

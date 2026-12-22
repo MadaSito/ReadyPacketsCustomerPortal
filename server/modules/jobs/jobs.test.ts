@@ -35,10 +35,11 @@ import {
 import { jobsRouter } from "./router.js";
 import { customerMaintenance, jobAttempts, jobMaintenance, jobRuns, mailAttempts, mailAuditVerification, mailManualResends, mailOutbox, mailTransportAttempts } from "./schema.js";
 import { startWorker } from "./worker.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 let t: TestDb;
 beforeAll(async () => {
-  t = await createTestDb({ schema: { jobRuns, jobAttempts, jobMaintenance, customerMaintenance, mailOutbox, mailAttempts, mailTransportAttempts, mailManualResends, mailAuditVerification, auditEvents, users, orders, orderReferences } });
+  t = await createTestDb({ schema: { factoryResetRuns, jobRuns, jobAttempts, jobMaintenance, customerMaintenance, mailOutbox, mailAttempts, mailTransportAttempts, mailManualResends, mailAuditVerification, auditEvents, users, orders, orderReferences } });
 });
 afterAll(async () => t?.cleanup());
 beforeEach(async () => {

@@ -30,6 +30,7 @@ import {
   userSessions,
 } from "./schema.js";
 import { unfencedPurgeRunForTests, type TrashActor } from "../trash/ports.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const PW = "copper lantern drifts beyond quiet harbor";
 
@@ -123,7 +124,7 @@ describe("identity trash (MySQL)", () => {
   }
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoIdentities, ssoAuthRequests } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoIdentities, ssoAuthRequests } });
   });
   afterAll(async () => db?.cleanup());
   beforeEach(() => build());

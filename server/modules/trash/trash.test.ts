@@ -81,8 +81,10 @@ import {
   TRASH_RETENTION_DEFAULT_DAYS,
   TRASH_RETENTION_ORDER_DAYS,
 } from "./settings.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const schema = {
+  factoryResetRuns, // Increment 25 D10.4: the purge reads the reset gate
   users,
   customerRefReservations,
   customerRefHistory,
