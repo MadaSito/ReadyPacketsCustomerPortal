@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23" | "24";
 }
 
 /**
@@ -109,6 +109,7 @@ export const SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set(
   "one_time_code",
   "passcode",
   "mfa_code",
+  "operation_id",
 ]);
 
 const INCIDENT_BASE_FORWARDED_ATTRIBUTES = [
@@ -2563,6 +2564,215 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: ["code", "email_code", "address_ref", "account_ref"],
     forwardable: true,
     increment: "23",
+  },
+  /* ------------------------------------------------------------------ Increment 24: Portable selection/export & platform configuration transfer v2 */
+  {
+    eventName: "portable.authorization.denied",
+    category: "security",
+    defaultSeverity: "WARN",
+    resourceType: "portable_transfer",
+    description:
+      "Portable export/import request denied by capability, full-session, or step-up authorization check (envelope reason_code only).",
+    forwardedAttributes: ["reason_code"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["address_ref", "account_ref"],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.selection.searched",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_export",
+    description:
+      "Administrator searched customer or order pickers for a portable export selection (closed target, query_kind, sorted filter_keys and result count only; never query text, e-mails, names or id lists).",
+    forwardedAttributes: ["target", "query_kind", "filter_keys"],
+    forwardedSafeCounts: ["results"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.selection.previewed",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_export",
+    description:
+      "Administrator previewed a portable export selection and pre-flight limit check (selection_kind, within_limits, optional exceeded_limit and aggregate counts only; never id lists or file names).",
+    forwardedAttributes: ["selection_kind", "within_limits", "exceeded_limit"],
+    forwardedSafeCounts: ["customers", "orders", "group_added_orders", "files", "file_bytes"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.export.requested",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_export",
+    description:
+      "Administrator initiated a portable export (selection_kind and root counts only; correlated by transfer public id on envelope).",
+    forwardedAttributes: ["selection_kind"],
+    forwardedSafeCounts: ["roots_customers", "roots_orders"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.export.refused",
+    category: "portable_transfer",
+    defaultSeverity: "WARN",
+    resourceType: "portable_export",
+    description:
+      "Portable export refused before package preparation due to selection validation or pre-flight limit breach (reason_code and optional exceeded_limit only; never missing id values or file names).",
+    forwardedAttributes: ["reason_code", "exceeded_limit"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.export.prepared",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_export",
+    description:
+      "Portable export package ciphertext prepared or failed (envelope package_id, reason_code and safe counts only; never customer records or file names).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: ["objects"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.export.published",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_export",
+    description:
+      "Portable export published for private download or refused by fenced publication job (envelope package_id, reason_code and safe counts only).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: ["objects"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.export.download",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_export",
+    description:
+      "Administrator downloaded or was refused download of a portable export package (envelope correlation_id, package_id and reason_code only).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.export.expired",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_export",
+    description:
+      "Portable export package expired and was deleted by retention housekeeping (envelope correlation_id and package_id only).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.import.transition",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_import",
+    description:
+      "Portable import state/phase transition recorded (phase and envelope correlation_id/package_id/reason_code only; local operation_id withheld).",
+    forwardedAttributes: ["phase"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["operation_id"],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.import.record",
+    category: "portable_transfer",
+    defaultSeverity: "INFO",
+    resourceType: "portable_import",
+    description:
+      "Portable import applied a single record disposition during background import (disposition and record_type only; never record contents).",
+    forwardedAttributes: ["disposition", "record_type"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "portable.import.verification_refused",
+    category: "portable_transfer",
+    defaultSeverity: "WARN",
+    resourceType: "portable_import",
+    description:
+      "Portable import package verification refused (envelope correlation_id, package_id and reason_code only).",
+    forwardedAttributes: [],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "platform.config.exported",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "platform_config",
+    description:
+      "Administrator exported platform configuration document (format_version, sorted closed categories and setting/skipped/reenter counts only; never setting values or secrets).",
+    forwardedAttributes: ["format_version", "categories"],
+    forwardedSafeCounts: ["settings", "skipped", "reenter"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "platform.config.import.previewed",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "platform_config",
+    description:
+      "Administrator previewed a platform configuration import (format_version, sorted closed categories, optional v1 integrity and change counts only; never setting values).",
+    forwardedAttributes: ["format_version", "categories", "integrity"],
+    forwardedSafeCounts: ["add", "modify", "unchanged", "rejected", "skipped", "access_critical"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "platform.config.imported",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "platform_config",
+    description:
+      "Administrator applied a platform configuration import (format_version, sorted closed categories, access_critical_confirmed, optional v1 integrity and applied counts only; never setting values or secrets).",
+    forwardedAttributes: ["format_version", "categories", "access_critical_confirmed", "integrity"],
+    forwardedSafeCounts: ["settings", "access_critical"],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
+  },
+  {
+    eventName: "platform.config.import.refused",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "platform_config",
+    description:
+      "Platform configuration import preview or apply refused (closed envelope reason_code only; never passphrases or document contents).",
+    forwardedAttributes: ["reason_code"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: [],
+    forwardable: true,
+    increment: "24",
   },
   {
     eventName: "siem.cursor.*",
