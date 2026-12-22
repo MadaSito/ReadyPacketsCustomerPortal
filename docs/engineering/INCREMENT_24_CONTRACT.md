@@ -1,7 +1,8 @@
 # Increment 24 contract — portable transfer selection, workflow export and configuration export
 
-Status: revision 2. It writes in the lead's rulings on r1 (Q1–Q8 and the additional rulings) and freezes the API
-(section "Frozen API"). The server is in build on this branch.
+Status: revision 3. r2 wrote in the lead's rulings on r1 (Q1–Q8 and the additional rulings) and froze the API.
+r3 writes in the lead's ruling on the reviewer's design read of r2 (M1–M3, L1–L7, N1–N4; section "Changes in r3").
+Parts A and B are in build on this branch. Part C (configuration) is on hold until the reviewer has re-read r3.
 
 Branch `feat/increment-24-portable-selection-config`, cut from `main` `565be7d2` (increments 22 and 23 merged).
 Server and contract: identity_builder. SIEM catalogue names: coordinated with observability_builder, who owns
@@ -147,16 +148,47 @@ never settings.
 | R3 | The access-critical confirmation is separate and exact. Import apply stays atomic. |
 | R4 | The portable and configuration audit events go into the SIEM catalogue in this increment. observability_builder owns `catalogue.ts` and commits the entries on this branch. |
 
+## Changes in r3
+
+| # | Change | Where |
+| --- | --- | --- |
+| L4 | "Select all matching" is bound by a server token over the matched ids, not by a count alone. | A3, Frozen API |
+| L5 | One matcher, run inside the snapshot, serves the pickers' count, the preview and the export. | A1, A3 |
+| L6 | A mixed selection is a union in the collectors (customers' orders OR the selected orders' groups). | A2 |
+| L7 | Pickers also need `customers.read_all` / `orders.read_all`. Their audit is written durably; if it cannot be written, the read fails. | A1, D1 |
+| N1 | Workflow import preview stays `form_submission` (D4 text corrected). | D4 |
+| N2 | `query_kind` is decided by the shape of the text only. | A1 |
+| N4 | Migration 0021 appends the enum value; downgrade note. | F1 |
+| M1 | Connection settings are imported through owner import hooks. The generic settings write path has the same gap on `main`; it is fixed here too (C10). | C1, C10 |
+| M2 | Categories, labels, `accessCritical` and exportability come only from the destination registry. | C5 |
+| M3 | Mail delivery joins the access-critical set; the confirmation names the consequence and the number of e-mail-code accounts. | C7 |
+| L1 | `importPreview` needs fresh step-up. `categories` is a plain admin read. | D1 |
+| L2 | `config.importPreview` and `config.importApply` go through the unbatched client link; the size test measures the whole request. | C4 |
+| L3 | Strict v2 outer schema, `cipher` in the AAD, passphrase counting rule stated. | C3 |
+
 ## A — Selection
 
 A1. Picker reads (`portable.admin.selection.customers`, `.orders`):
-- They need an admin role, a full session and `portable.export`, but no step-up, because they are reads.
+- They need an admin role, a full session and `portable.export`, but no step-up, because they are reads. The
+  customer picker also needs `customers.read_all` and the order picker `orders.read_all` (L7). A missing
+  capability is refused and audited as `portable.authorization.denied`.
 - They reuse the Identity customer search and the Orders admin list, through ports, with the same matching rules:
   - Customers are matched by exact e-mail, by customer ID prefix (including an exact retired ID) or by name prefix.
   - Orders are filtered by customer, status, created-from/to and reference prefix.
   - Only live records are listed. Trashed records travel only in an all-records export, as today.
 - Each call writes `portable.selection.searched`. It records `query_kind` and `filter_keys` only, and never the
-  text.
+  text. The event is written durably before the rows are returned; if it cannot be written, the read fails and
+  returns nothing (L7).
+- `query_kind` is decided by the shape of the text only (N2), after NFC and trimming: it contains `@` → `email`;
+  it is 1–32 characters of `[A-Za-z0-9-]` with at least one digit → `reference`; any other text → `name`; no text →
+  `none`. Which branch matched is not recorded.
+- One matcher (L5): `identity.portableCustomers` and `orders.portableSelection` each expose a page read and an
+  in-transaction match that use the same predicates. The match reads through the caller's transaction (the
+  export's repeatable-read snapshot), never through a second connection. The name post-filter is applied while
+  scanning, so a picker page can be short but is never wrong, and `nextCursor` continues the scan. The customer
+  scan reads at most 20,000 candidate rows (order filters are exact SQL predicates and need no budget); a customer
+  filter that needs more refuses with `PORTABLE_SELECTION_TOO_BROAD` ("Narrow the
+  search"), so a count is never silently wrong.
 
 A2. What travels:
 - A selected **customer** brings their customer profile (with its billing profile and MFA method preference) and
@@ -165,16 +197,25 @@ A2. What travels:
   submissions, invoices, payments and refunds (`portable/docs/RECORDS.md`).
 - A selected **order** brings its whole order group (the first order of the project and every order added to it),
   the records under those orders, and the profile of the owning customer.
+- A mixed selection is the union of both (L6): an order that is both a selected customer's and in a selected
+  order's group travels once.
 - The confirm step and `selection.preview` show these totals, computed by the server.
 
-A3. "Select all matching" sends `{ filter, expectedCount }`. `selection.preview` returns the count. `startExport`
-re-runs the filter in its repeatable-read snapshot and refuses with `PORTABLE_SELECTION_CHANGED` if the count
-differs. The client never builds an id list from a filter.
+A3. "Select all matching" sends `{ filter, expectedCount, token }` (L4). `selection.preview` with `countOnly`
+returns the count and, when the count is 1..500, a `token`: an HMAC-SHA-256 under the server's blind-index key,
+domain `portable.selection.token.v1`, over the canonical JSON of `{actor, kind, filter, ids}` (actor = the
+administrator's public id, ids = the matched public ids, sorted). It is 64 hex characters, opaque to the client and
+never logged. `startExport` re-runs the filter in its repeatable-read snapshot and refuses with
+`PORTABLE_SELECTION_CHANGED` if the count differs or the recomputed token does not match (constant-time compare).
+So a different set of the same size, or a token from another administrator, is refused. The client never builds
+an id list from a filter.
 
 A4. Limits:
 - At most 500 roots per kind, after de-duplication. That covers ids plus filter matches.
-- A filter that matches more than 500 can be previewed, with `capped: true`, but cannot be exported:
-  `PORTABLE_SELECTION_TOO_LARGE`, limit `roots_customers` or `roots_orders`.
+- A filter that matches more than 500 can be previewed, with `capped: true` and `token: null`, but cannot be
+  exported: `PORTABLE_SELECTION_TOO_LARGE`, limit `roots_customers` or `roots_orders`.
+- A refused export writes `portable.export.refused` with the reason code and, for a limit, `exceeded_limit`. No
+  ledger row is written.
 - Pre-flight checks, applied both in `selection.preview` and again at the start of `startExport`, before any
   ciphertext is written:
   - customers and orders each at most 10,000 (records per type);
@@ -205,60 +246,98 @@ B3. The Workflows tab on the transfer screen calls these same procedures.
 
 ## C — Platform configuration export and import
 
+Part C is on hold. It is built only after the reviewer has re-read this revision.
+
 C1. Categories:
 - Every registry group that has at least one transferable setting, plus `connections`.
 - A setting declared with `transfer: "connection"` belongs to `connections` whatever its group:
-  `integrations.smtp.config`, `integrations.graph.config` and `backup.offsite.policy`.
+  `integrations.smtp.config`, `integrations.graph.config`, `integrations.stripe.config` and
+  `backup.offsite.policy`.
 - `connections` is `defaultSelected: false` at export and at import. Every other category is `defaultSelected:
   true`.
+- A connection setting is imported only through its owner's import hook (C10), never by a plain store write.
 
 C2. Always skipped:
 - Settings declared `transfer: "environment"`: `backup.recovery.sandbox_root` and
   `integrations.analytics.posthog_allowed_origins`. They are listed in `skipped` with reason `ENVIRONMENT`.
-- Owner-managed settings: reason `OWNER_MANAGED`.
+- Owner-managed settings (`ownerWriteOnly`): reason `OWNER_MANAGED`.
 - Other non-exportable settings: reason `NOT_EXPORTABLE`.
 - Secrets: listed in `reenter` by label, never by value, with reason `SECRET` in `skipped`.
+- Bookkeeping fields inside a connection value are never exported: `passwordLast4` (SMTP) and any other
+  `*Last4` field are removed at export and ignored at import (the hook keeps the destination's own value, or clears
+  it with the secret).
 - The document never holds an installation id, origin or host path. A registry test asserts that every setting
-  whose schema or description mentions an origin, host path or installation id is `environment` or `connection`
-  (C9).
+  whose schema or description mentions an origin, host path or installation id is `environment` or `connection`.
 
-C3. Format v2 (`readypackets.platform-config`, `formatVersion: 2`) is one JSON object with these fields:
+C3. Format v2 (`readypackets.platform-config`, `formatVersion: 2`) is one JSON object, parsed with a strict schema
+(L3): unknown fields refuse with `DOCUMENT_MALFORMED`.
 - `format`, `formatVersion`, `exportedAt` (ISO).
-- `kdf: {name: "scrypt", N: 32768, r: 8, p: 1, salt}`: a 16-byte salt, base64url.
-- `cipher: "aes-256-gcm"`, `iv` (12 bytes, base64url), `ciphertext` (base64url), `tag` (16 bytes, base64url).
+- `kdf: {name: "scrypt", N: 32768, r: 8, p: 1, salt}`: a 16-byte salt, base64url without padding (exactly 22
+  characters).
+- `cipher: "aes-256-gcm"`, `iv` (12 bytes, exactly 16 characters), `ciphertext` (base64url), `tag` (16 bytes,
+  exactly 22 characters).
 
-The AAD is the canonical JSON of `{format, formatVersion, exportedAt, kdf}`. The plaintext is the canonical JSON
-of `{ source: {releaseRef}, categories: string[], settings: [{key, value}], skipped: [{key, label, reason}],
-reenter: [{key, label}] }`. A wrong passphrase and any changed byte both give `INTEGRITY_MISMATCH`.
+The AAD is the canonical JSON of `{format, formatVersion, exportedAt, kdf, cipher}` (L3: `cipher` is bound). The
+plaintext is the canonical JSON of `{ source: {releaseRef}, settings: [{key, value}] }`. The file carries keys and
+values and nothing else (M2); categories, labels, skipped and reenter lists are computed by the destination. A
+wrong passphrase and any changed byte both give `INTEGRITY_MISMATCH`.
+
+Passphrase rule (L3): the passphrase is normalised to NFC, then its length is counted in UTF-16 code units
+(JavaScript `length`), and it must be 16..512. The same count applies at export and import. v1 used the same
+rule without NFC, so a v1 file made with a passphrase whose NFC form differs, or longer than 512, cannot be
+imported; the message says to export again.
+
+Error mapping: oversize → `DOCUMENT_TOO_LARGE`; not JSON, wrong shape, wrong field lengths → `DOCUMENT_MALFORMED`;
+other `format` or `formatVersion` → `CONFIG_FORMAT_UNSUPPORTED`; GCM failure → `INTEGRITY_MISMATCH`; a decrypted
+plaintext that fails its schema → `DOCUMENT_MALFORMED`.
 
 Nothing is stored on the server. The document is returned in the response, and on the administrator's disk it is
 protected only by its encryption.
 
-C4. Size: the plaintext is at most `CONFIG_V2_MAX_PLAINTEXT_BYTES` = 176 KiB, and the document at most
-`CONFIG_V2_MAX_DOCUMENT_BYTES` = 240 KiB. An apply request carries the document as a JSON string next to the
-passphrase, a digest and two short arrays. That stays under the 256 KiB standard body. A larger export refuses
-with `DOCUMENT_TOO_LARGE`: "The selected categories are too large for one file. Export fewer categories."
+C4. Size (L2):
+- The plaintext is at most `CONFIG_V2_MAX_PLAINTEXT_BYTES` = 176 KiB, and the document at most
+  `CONFIG_V2_MAX_DOCUMENT_BYTES` = 240 KiB. A larger export refuses with `DOCUMENT_TOO_LARGE`: "The selected
+  categories are too large for one file. Export fewer categories."
+- The server checks the document's byte length before `JSON.parse`.
+- The client sends `config.importPreview` and `config.importApply` through the unbatched link (added to the
+  client's non-batch list), so one request carries one document and the standard 256 KiB body cap holds.
+- The size test fills every exportable setting with maximum-plausible values, then measures the whole request
+  body as sent: the superjson envelope with the document, a 512-character passphrase (multi-byte characters), the
+  digest, all categories and 20 confirm keys. It must stay under 256 KiB. If it cannot, build stops and reports.
 
-C5. Preview:
-- Decrypts, validates the structure, then checks every value against the registry schema and the same
-  cross-record validators as the settings write path (`afterLock` hooks, dry run).
+C5. Preview (M2):
+- Decrypts, validates the structure, then classifies every key against the destination registry only: category,
+  label, `accessCritical`, exportability and classification come from the registry, never from the file.
+- A key the registry does not know is listed in `skipped` with reason `UNKNOWN_SETTING` and is never applied.
+- Known keys are checked against the registry schema and the same cross-record validators as the settings write
+  path (`afterLock` hooks, dry run). Connection settings are checked by their owner hook's preview (C10).
 - Every change has `from` and `to` summaries rendered by the server: the canonical JSON of the stored and
   incoming values, cut to 2,048 characters, with `truncated`.
-- A setting that is unknown, not exportable, owner-managed, secret, environment-bound or invalid goes to
+- A known setting that is not exportable, owner-managed, secret, environment-bound, duplicated or invalid goes to
   `rejected` with a reason.
 - The digest binds the plaintext digest and the current setting versions.
+- A crafted-file test sends a file that claims other categories, labels or flags and proves the preview ignores
+  them.
 
 C6. v1 documents:
 - Accepted only with `integrity.alg = "hmac-sha256"` and `secrets: null`. They are verified with the passphrase as
   today.
-- Categories are derived from the registry per key.
+- Categories and everything else are derived from the destination registry per key, as for v2.
 - Otherwise the import refuses with `CONFIG_FORMAT_UNSUPPORTED`: "This file was made by an older version or
   includes secrets. Upgrade the source portal and export again."
 
-C7. Access-critical settings:
-- Declared `accessCritical: true`: `identity.session.idle_minutes` and `identity.session.absolute_hours`.
-- The preview lists the access-critical changes in the selected categories.
-- `importApply.confirmAccessCritical` must equal that set exactly. Otherwise the apply refuses with
+C7. Access-critical settings (M3):
+- The set: `identity.session.idle_minutes`, `identity.session.absolute_hours`, `feature.integrations.smtp`,
+  `feature.integrations.graph`, `integrations.smtp.config` and `integrations.graph.config`. Losing mail delivery
+  cuts off e-mail-code sign-in and password reset by e-mail, so the mail flags and the mail connections are
+  access-critical. The methods customers may use (`identity.mfa.*`) are owner-managed and never imported.
+- The preview lists the access-critical changes in the selected categories, each with a server-written
+  `consequence`. For the mail entries it reads, for example: "Mail delivery will be off until SMTP is verified
+  again. 12 accounts sign in with an e-mail code and cannot sign in until then; no one can reset a password by
+  e-mail." The number is the count of active accounts whose effective method is e-mail code, read in the
+  preview.
+- `importApply.confirmAccessCritical` must equal that set exactly: set equality after de-duplication, over the
+  `add` and `modify` changes in the selected categories. Otherwise the apply refuses with
   `CONFIG_ACCESS_CRITICAL_UNCONFIRMED` and changes nothing.
 
 C8. Apply:
@@ -266,6 +345,7 @@ C8. Apply:
 - Applies only the changes in the selected `categories`. Rejections in unselected categories do not block;
   rejections in selected categories do (`IMPORT_HAS_REJECTIONS`).
 - Checks every `writeCapability` with its own step-up, as v1 does.
+- Writes connection settings through their owner hooks (C10) in the same transaction.
 - Is atomic.
 
 C9. The Configuration tab shows `notCarried`, a server-provided list of what the file does NOT carry:
@@ -274,15 +354,64 @@ C9. The Configuration tab shows `notCarried`, a server-provided list of what the
 - policy texts, automations, intake forms;
 - secrets, which are re-entered on the destination.
 
+C10. Owner import hooks for connection settings (M1):
+- Each connection setting has an owner hook with `preview(tx, incoming)` and `apply(tx, incoming, actor)`.
+- The hook runs the owner's own checks: the egress pre-check for the SMTP endpoint (host, port, TLS),
+  the owner's field validation, and completeness against the flag.
+- When the endpoint or identity part changes and a secret is configured, the hook, in the same transaction:
+  clears the bound secret, clears the verified state, turns the feature flag off, lists the secret in `reenter`,
+  and records the owner's audit event (`integration.smtp.updated`, `integration.graph.updated`,
+  `integration.stripe.diagnostic_updated`, or `backup.offsite_policy.updated`).
+  - SMTP: host, port, TLS mode or username. Bound secret `integrations.smtp.password`; flag
+    `feature.integrations.smtp`.
+  - Graph: tenant id or client id. Bound secret `integrations.graph.client_secret`; flag
+    `feature.integrations.graph`.
+  - Stripe (inert diagnostic receiver): publishable key. Bound secrets `integrations.stripe.secret_key` and
+    `integrations.stripe.webhook_secret`; flag `feature.integrations.stripe`.
+  - `backup.offsite.policy`: destination ids that do not exist on the destination are rejected
+    (`INVALID_VALUE`); nothing is cleared.
+- The preview says so in plain words, for example "SMTP password must be re-entered; mail will be off until
+  verified again."
+
+Same gap on `main` today (answer to the lead's M1 question). Yes. `platform.admin.settings.update` and
+`.setSecret` refuse only settings marked `ownerWriteOnly` (`platform/settingsRegistry.ts` `assertGenericWriteAllowed`).
+The connection settings `integrations.smtp.config`, `integrations.graph.config` and `integrations.stripe.config`,
+and their secrets `integrations.smtp.password`, `integrations.graph.client_secret`,
+`integrations.stripe.secret_key` and `integrations.stripe.webhook_secret`, carry `managedBy` but not
+`ownerWriteOnly` and declare no `writeCapability`. So an administrator with fresh step-up and
+`platform.settings.manage` can write them through the generic path and skip the owner's checks
+(`integrations/smtp.ts` `updateConfig`): the save-time egress pre-check, the field checks, the completeness check
+when the flag is on, clearing the verified state on an endpoint change, the `passwordLast4` bookkeeping (it can
+be set to any value), and the owner's audit event. The settings screen sends these keys to their owner pages
+(`client/src/features/platform/model.ts`), so the gap is reachable by a direct API call, not from the UI, and only
+by an administrator. The send path still runs its own egress check. Impact: a stale "verified" state, a forged
+last-4 hint, a missing owner audit event and a skipped completeness check. It is not a privilege escalation.
+
+Fix in this increment, on the settings path too:
+- The seven keys above are refused on `settings.update` and `settings.setSecret` with `SETTING_OWNER_MANAGED` and
+  the owner page's `href` (a new registry flag `ownerHook: true`, checked in `assertGenericWriteAllowed`). The
+  owner pages already write through `integrations.admin.{smtp,graph,stripe}.update` and are unchanged.
+- Configuration v1 import goes through the same hooks.
+- Tests: the generic update and setSecret refuse each key; the owner page still saves; an import that changes the
+  SMTP host clears the password, the verified state and the flag in one transaction and records the event.
+- Out of reach of this fix: payment provider settings (`payments.*`) declare `writeCapability: payments.manage`;
+  they are not connection settings in this file and are not exportable. I list them for the reviewer to confirm.
+- Owner hooks keep the owner's current rule for the owner page itself: the SMTP page keeps the password when the
+  endpoint changes and clears only the verified state. The stricter rule (clear the secret) applies to import,
+  where the file's endpoint was not typed by this administrator.
+
 ## D — Controls
 
 D1. Permissions:
 - Every procedure here needs the admin role and a full session.
 - Capabilities: `portable.export` / `portable.import`; `workflows.export` / `workflows.import`;
   `platform.settings.manage` plus each affected `writeCapability`.
+- The customer picker also needs `customers.read_all`; the order picker also needs `orders.read_all` (L7).
 - Fresh step-up on every export and import mutation, re-checked in the transaction. Reads (pickers, preview of a
-  selection, config categories, config import preview) need no step-up. The config import preview keeps v1's
-  behaviour: it needs `platform.settings.manage`, which is a step-up capability for writes only.
+  selection, config categories) need no step-up.
+- `config.importPreview` needs fresh step-up (L1): it decrypts a file and shows stored values, so it runs on the
+  `manage` procedure, which carries step-up. `config.categories` is a plain admin read on `adminProcedure` (not
+  `manage`) and needs no step-up.
 
 D2. Audit: every event carries `request_id` and a correlation id. Values, query text, id lists, passphrases and
 file names are never recorded. Names agreed with observability_builder are in the Frozen API.
@@ -294,7 +423,8 @@ D4. Rate limits:
 - Picker reads: `api`.
 - `selection.preview`: `expensive`.
 - `config.categories`: `api`.
-- Every export and import mutation: `expensive`.
+- Every export and import mutation: `expensive`, except the workflow import preview, which keeps its existing
+  `form_submission` limit (N1). It parses a document but writes nothing and runs no KDF.
 - The config KDF queue stays single-slot.
 
 D5. Maintenance: export and import mutations refuse while jobs drain. Reads stay available.
@@ -352,16 +482,20 @@ orders: query { filter?: OrderFilter; cursor?: string /* ≤40 */; limit?: 1..50
                 statusKey: string; statusLabel: string; createdAt: string; inGroup: boolean }[];
        nextCursor: string | null }
 
-type SelectionPart<F> = { ids: ULID[] /* 1..500, distinct */ } | { filter: F; expectedCount: number /* 1..500 */ };
+type SelectionPart<F> = { ids: ULID[] /* 1..500, distinct */ } | { filter: F; expectedCount: number /* 1..500 */; token: string /* 64 hex, from preview */ };
 type RecordsSelection = { kind: "records"; customers?: SelectionPart<CustomerFilter>; orders?: SelectionPart<OrderFilter> }; // at least one part
 
 preview: mutation { selection: RecordsSelection | { kind: "records"; countOnly: { customers?: CustomerFilter; orders?: OrderFilter } } }
-  -> { matches: { customers: { count: number; capped: boolean } | null; orders: { count: number; capped: boolean } | null };
+  -> { matches: { customers: { count: number; capped: boolean; token: string | null } | null;
+                  orders: { count: number; capped: boolean; token: string | null } | null };
        totals: { customers: number; orders: number; groupAddedOrders: number; fileVersions: number; fileBytes: number } | null;
        exceeded: { limit: "roots_customers" | "roots_orders" | "records_per_type" | "objects" | "object_bytes" | "total_bytes"; max: number }[] }
 ```
 
-`countOnly` returns `matches` with `totals: null`. It powers "Select all N matching". Count scans stop at 501.
+`countOnly` returns `matches` with `totals: null`. It powers "Select all N matching". Count scans stop at 501;
+`token` is `null` when the count is 0 or capped. A selection preview returns `matches: {customers: null, orders:
+null}`. Errors: `PORTABLE_SELECTION_TOO_BROAD` (`VALIDATION`) when a scan would read more than 20,000 candidate rows,
+`INVALID_CURSOR` (`VALIDATION`) on a cursor the server did not issue.
 
 ### Portable export (`portable.admin.startExport`, extended)
 
@@ -371,8 +505,8 @@ startExport: mutation { selection: { kind: "all" } | { kind: "customers" | "orde
   -> unchanged (export view; `selection` is "all" | "customers" | "orders" | "records")
 ```
 
-Errors (new): `PORTABLE_SELECTION_CHANGED` (409), and `PORTABLE_SELECTION_TOO_LARGE` (422,
-`details: {limit, max}`). Errors (unchanged): `PORTABLE_SELECTION_INVALID`, `PORTABLE_SELECTION_NOT_FOUND` (it
+Errors (new): `PORTABLE_SELECTION_CHANGED` (409; count or token differs), `PORTABLE_SELECTION_TOO_LARGE` (422,
+`details: {limit, max}`), and `PORTABLE_SELECTION_TOO_BROAD` (`VALIDATION`). Errors (unchanged): `PORTABLE_SELECTION_INVALID`, `PORTABLE_SELECTION_NOT_FOUND` (it
 never names the id), `PORTABLE_PASSPHRASE_LENGTH`, `STEP_UP_REQUIRED`, `MAINTENANCE`.
 
 ### Workflow export (`orders.admin.workflows.transfer.export`, unchanged input and output)
@@ -398,9 +532,11 @@ importPreview: mutation { document: string /* ≤240 KiB */; passphrase: string 
   -> { digest: string; formatVersion: 1 | 2; exportedAt: string; sourceRelease: string;
        categories: { key: ConfigCategory; label: string; defaultSelected: boolean; changes: number }[];
        changes: { key: string; label: string; category: ConfigCategory; change: "add" | "modify" | "unchanged";
-                  from: string | null; to: string; truncated: boolean; accessCritical: boolean }[];
-       rejected: { key: string; reason: "UNKNOWN_SETTING" | "NOT_EXPORTABLE" | "INVALID_VALUE" | "DUPLICATE" | "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" }[];
-       skipped: { key: string; label: string; reason: "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" | "NOT_EXPORTABLE" }[];
+                  from: string | null; to: string; truncated: boolean; accessCritical: boolean;
+                  consequence: string | null /* server text for access-critical and connection changes */ }[];
+       rejected: { key: string; reason: "NOT_EXPORTABLE" | "INVALID_VALUE" | "DUPLICATE" | "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" }[];
+       skipped: { key: string; label: string | null; reason: "ENVIRONMENT" | "SECRET" | "OWNER_MANAGED" | "NOT_EXPORTABLE" | "UNKNOWN_SETTING" }[];
+       accessCritical: { emailCodeAccounts: number };
        reenter: { key: string; label: string }[];
        counts: { add: number; modify: number; unchanged: number; rejected: number } }
 
@@ -446,7 +582,10 @@ here before the client uses it.
 ## F — Migration, versions, tests, out of scope
 
 F1. Migration `migrations/0021_increment_24.sql`: one additive `ALTER TABLE portable_exports MODIFY selection
-ENUM('all','customers','orders','records') NOT NULL`. Nothing else.
+ENUM('all','customers','orders','records') NOT NULL`, with the new value appended last (N4). Nothing else.
+Downgrade: an older release cannot read a row with `selection = 'records'`, and narrowing the enum fails while
+such a row exists. `docs/operations/UPGRADE.md` says so: delete or let expire those export rows before a
+downgrade.
 
 F2. Versions:
 - Portable package format 3 / contract 3.0: unchanged. No golden fixture or schema regeneration; the CI drift
@@ -462,7 +601,11 @@ F3. Tests:
 - Mixed export:
   - ids are re-checked in the snapshot, and a missing or unreadable id refuses without naming it;
   - group expansion and customer-brings-orders;
-  - filter count mismatch refused;
+  - filter count mismatch refused, and a same-size different set refused by the token (L4);
+  - a token from another administrator refused;
+  - picker and matcher return the same set (L5); a mixed selection is a union (L6);
+  - pickers refused without `customers.read_all` / `orders.read_all`, and fail closed when the audit cannot be
+    written (L7);
   - 500 cap after de-duplication;
   - each pre-flight limit refused before ciphertext is written.
 - Workflow export:
@@ -479,7 +622,12 @@ F3. Tests:
   - validator parity with the settings write path;
   - access-critical confirmation must be exact;
   - apply is atomic;
-  - the maximum-plausible size test (Q6).
+  - the maximum-plausible size test, measured on the whole request body (Q6, L2);
+  - strict outer schema and `cipher` in the AAD (L3);
+  - a crafted file's categories, labels and flags are ignored; unknown keys are skipped (M2);
+  - the mail access-critical entries and the e-mail-code account count (M3);
+  - owner import hooks clear the secret, the verified state and the flag on an endpoint change (M1);
+  - the generic `settings.update` / `setSecret` refuse the seven connection keys (C10).
 - Registry test for environment and connection classification.
 - Client: keyboard, labels, live region, 320 px layout, and no client-built id lists.
 
