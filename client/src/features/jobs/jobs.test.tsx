@@ -256,6 +256,7 @@ describe("Jobs administration pages", () => {
     });
     renderConsole(<MaintenancePage />, {
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.maintenance": () => active
         ? { active, running: 0, unresolved: 1, state: "unproved" }
         : { active, running: 0, unresolved: 0, state: "open" },
@@ -284,6 +285,7 @@ describe("Jobs administration pages", () => {
     const end = vi.fn(() => ({ ended: 3 }));
     renderConsole(<MaintenancePage />, {
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.maintenance": () => workerOpen,
       "jobs.admin.customerMaintenance": () => settings,
       "jobs.admin.setCustomerMaintenance": save,
@@ -331,6 +333,7 @@ describe("Jobs administration pages", () => {
     </main>, {
       "jobs.maintenance.customerAccess": () => ({ active: true, message: "Planned maintenance", expectedEnd: date.toISOString() }),
       "jobs.admin.scheduleAttention": () => ({ items: [] }),
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.maintenance": () => workerOpen,
       "jobs.admin.customerMaintenance": () => ({ ...customerOff, enabled: true, active: true, phase: "active" }),
     }, "/admin/maintenance");
@@ -435,6 +438,7 @@ describe("Jobs administration pages", () => {
         ],
       }),
       "jobs.admin.maintenance": () => workerOpen,
+      "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
       "jobs.admin.customerMaintenance": () => customerOff,
     });
     await screen.findByRole("heading", { name: SCHEDULE_ATTENTION_TITLE });
@@ -621,42 +625,56 @@ describe("Jobs administration pages", () => {
       expect(screen.queryByRole("button", { name: /Record reconciliation for/ })).not.toBeInTheDocument();
     });
 
-    it("C3 & C4: external-effect batch requires the checked tick, shows guidance per type, and renders mixed/failed outcomes honestly while leaving failed rows selected", async () => {
+    it("C3, C4 & L3: external-effect batch requires the checked tick, refetches before reporting unconfirmed items, and keeps only still-awaiting rows selected", async () => {
       const user = userEvent.setup();
-      const reconcileMany = vi.fn(() => ({
-        batchId: "01JD0000000000000000000098",
-        items: [
-          { publicId: idA, outcome: "reconciled", jobType: "storage.copy_file", reconciledAt: date },
-          { publicId: idB, outcome: "skipped_already_reconciled", jobType: "jobs.mail.deliver", reconciledAt: date },
-          { publicId: idC, outcome: "failed", jobType: "integrations.webhooks.deliver", reconciledAt: null },
-          { publicId: idD, outcome: "not_found", jobType: null, reconciledAt: null },
-        ],
-        counts: { requested: 4, reconciled: 1, skipped_already_reconciled: 1, skipped_not_unknown: 0, not_found: 1, failed: 1 },
-      }));
+      let afterReconcile = false;
+      const reconcileMany = vi.fn(() => {
+        afterReconcile = true;
+        return {
+          batchId: "01JD0000000000000000000098",
+          items: [
+            { publicId: idA, outcome: "reconciled", jobType: "storage.copy_file", reconciledAt: date },
+            { publicId: idB, outcome: "skipped_already_reconciled", jobType: "jobs.mail.deliver", reconciledAt: date },
+            { publicId: idC, outcome: "failed", jobType: "integrations.webhooks.deliver", reconciledAt: null },
+            { publicId: idD, outcome: "failed", jobType: "storage.copy_file", reconciledAt: null },
+          ],
+          counts: { requested: 4, reconciled: 1, skipped_already_reconciled: 1, skipped_not_unknown: 0, not_found: 0, failed: 2 },
+        };
+      });
 
       renderConsole(<JobsPage />, {
         "jobs.admin.scheduleAttention": () => ({ items: [] }),
-        "jobs.admin.awaitingReconciliation": () => ({
-          total: 4,
-          byType: [
-            { type: "integrations.webhooks.deliver", count: 1, externalEffect: true },
-            { type: "jobs.mail.deliver", count: 1, externalEffect: true },
-            { type: "storage.copy_file", count: 2, externalEffect: true },
-          ],
-          jobs: [
-            { publicId: idA, type: "storage.copy_file" },
-            { publicId: idB, type: "jobs.mail.deliver" },
-            { publicId: idC, type: "integrations.webhooks.deliver" },
-            { publicId: idD, type: "storage.copy_file" },
-          ],
-          truncated: false,
-          batchMax: 100,
-        }),
+        "jobs.admin.awaitingReconciliation": () => (afterReconcile
+          ? {
+              // Refetched server state: idD is still awaiting, while idC actually committed before timing out.
+              total: 1,
+              byType: [{ type: "storage.copy_file", count: 1, externalEffect: true }],
+              jobs: [{ publicId: idD, type: "storage.copy_file" }],
+              truncated: false,
+              batchMax: 100,
+            }
+          : {
+              total: 4,
+              byType: [
+                { type: "integrations.webhooks.deliver", count: 1, externalEffect: true },
+                { type: "jobs.mail.deliver", count: 1, externalEffect: true },
+                { type: "storage.copy_file", count: 2, externalEffect: true },
+              ],
+              jobs: [
+                { publicId: idA, type: "storage.copy_file" },
+                { publicId: idB, type: "jobs.mail.deliver" },
+                { publicId: idC, type: "integrations.webhooks.deliver" },
+                { publicId: idD, type: "storage.copy_file" },
+              ],
+              truncated: false,
+              batchMax: 100,
+            }),
         "jobs.admin.list": () => ({
           items: [
-            { publicId: idA, type: "storage.copy_file", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
-            { publicId: idB, type: "jobs.mail.deliver", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
-            { publicId: idC, type: "integrations.webhooks.deliver", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idA, type: "storage.copy_file", state: "unknown", reconciledAt: afterReconcile ? date : null, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idB, type: "jobs.mail.deliver", state: "unknown", reconciledAt: date, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idC, type: "integrations.webhooks.deliver", state: "unknown", reconciledAt: afterReconcile ? date : null, attempt: 1, maxAttempts: 1, updatedAt: date },
+            { publicId: idD, type: "storage.copy_file", state: "unknown", reconciledAt: null, attempt: 1, maxAttempts: 1, updatedAt: date },
           ],
           nextCursor: null,
         }),
@@ -682,7 +700,11 @@ describe("Jobs administration pages", () => {
 
       await user.click(submitBtn);
 
-      expect(await screen.findByText("Bulk reconciliation completed with failures")).toBeInTheDocument();
+      expect(
+        await screen.findByText(
+          "Not confirmed for 2 jobs. The list has been refreshed - any still marked 'Awaiting reconciliation' can be selected and tried again.",
+        ),
+      ).toBeInTheDocument();
       expect(reconcileMany).toHaveBeenCalledWith({
         publicIds: [idA, idB, idC, idD],
         confirmation: "RECONCILED",
@@ -692,8 +714,7 @@ describe("Jobs administration pages", () => {
       expect(screen.getByText(idB)).toBeInTheDocument();
       expect(screen.getByText(idC)).toBeInTheDocument();
       expect(screen.getByText(idD)).toBeInTheDocument();
-      expect(screen.getByText(/still awaiting reconciliation \(left selected for retry\)/i)).toBeInTheDocument();
-      // Failed row stays selected for retry.
+      // Only idD (still awaiting per refetched server state) stays selected; idC (which committed) is cleared.
       expect(screen.getByRole("button", { name: "Record reconciliation for 1 selected" })).toBeInTheDocument();
     });
 
@@ -739,23 +760,34 @@ describe("Jobs administration pages", () => {
       expect(listCalls).toBeGreaterThan(callsBefore);
     });
 
-    it("C5: MaintenancePage links to the filtered Jobs list when unresolved > 0 and omits it when 0", async () => {
+    it("C5 / L1: MaintenancePage links using awaitingReconciliation total (not status.unresolved) and omits when 0", async () => {
       const view = renderConsole(<MaintenancePage />, {
         "jobs.admin.scheduleAttention": () => ({ items: [] }),
-        "jobs.admin.maintenance": () => ({ active: true, running: 0, unresolved: 3, state: "unproved" }),
+        "jobs.admin.maintenance": () => ({ active: true, running: 0, unresolved: 5, state: "unproved" }),
+        "jobs.admin.awaitingReconciliation": () => ({
+          total: 2,
+          byType: [{ type: "audit.chain.seal", count: 2, externalEffect: false }],
+          jobs: [
+            { publicId: idA, type: "audit.chain.seal" },
+            { publicId: idB, type: "audit.chain.seal" },
+          ],
+          truncated: false,
+          batchMax: 100,
+        }),
         "jobs.admin.customerMaintenance": () => customerOff,
       });
-      const link = await screen.findByRole("link", { name: "Review 3 jobs awaiting reconciliation" });
+      const link = await screen.findByRole("link", { name: "Review 2 jobs awaiting reconciliation" });
       expect(link).toHaveAttribute("href", "/admin/jobs?awaitingReconciliation=1");
       await expectNoAxeViolations();
       view.unmount();
 
       renderConsole(<MaintenancePage />, {
         "jobs.admin.scheduleAttention": () => ({ items: [] }),
-        "jobs.admin.maintenance": () => workerOpen,
+        "jobs.admin.maintenance": () => ({ active: true, running: 0, unresolved: 2, state: "unproved" }),
+        "jobs.admin.awaitingReconciliation": () => emptyAwaiting,
         "jobs.admin.customerMaintenance": () => customerOff,
       });
-      await screen.findByRole("button", { name: "Start maintenance" });
+      await screen.findByRole("button", { name: "End maintenance" });
       expect(screen.queryByRole("link", { name: /awaiting reconciliation/i })).not.toBeInTheDocument();
     });
   });

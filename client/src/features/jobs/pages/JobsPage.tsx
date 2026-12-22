@@ -155,12 +155,24 @@ export default function JobsPage() {
         { reason: "Recording job reconciliation requires fresh verification." },
       );
       setDialogOpen(false);
-      setBatchResult(response);
       if (response.counts.failed > 0) {
+        const [refreshedList, refreshedAwaiting] = await Promise.all([
+          result.refetch(),
+          awaitingQuery.refetch(),
+        ]);
+        const stillAwaitingIds = new Set<string>();
+        for (const job of refreshedAwaiting.data?.jobs ?? []) {
+          stillAwaitingIds.add(job.publicId);
+        }
+        for (const row of refreshedList.data?.pages.flatMap((page) => page.items) ?? []) {
+          if (isAwaitingReconciliation(row)) {
+            stillAwaitingIds.add(row.publicId);
+          }
+        }
         const failedIds = new Set<string>();
         const failedTypes = new Map<string, string>();
         for (const item of response.items) {
-          if (item.outcome === "failed") {
+          if (item.outcome === "failed" && stillAwaitingIds.has(item.publicId)) {
             failedIds.add(item.publicId);
             const knownType = item.jobType ?? selectedTypes.get(item.publicId);
             if (knownType) failedTypes.set(item.publicId, knownType);
@@ -169,7 +181,9 @@ export default function JobsPage() {
         setSelectedIds(failedIds);
         setSelectedTypes(failedTypes);
         setCapNotice(null);
+        setBatchResult(response);
       } else {
+        setBatchResult(response);
         clearSelection();
       }
       void qc.invalidateQueries(trpc.jobs.admin.pathFilter());

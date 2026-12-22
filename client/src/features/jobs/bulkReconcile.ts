@@ -133,6 +133,6 @@ export function formatReconcileOutcome(outcome: ReconcileItemOutcome): string {
     case "not_found":
       return "Not found";
     case "failed":
-      return "Failed — still awaiting reconciliation (left selected for retry)";
+      return "Not confirmed — check refreshed status";
   }
 }

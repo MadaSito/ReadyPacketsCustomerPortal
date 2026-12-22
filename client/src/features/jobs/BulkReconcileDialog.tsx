@@ -167,7 +167,7 @@ export function BulkReconcileResultCallout({
         : "success";
   const title =
     counts.failed > 0
-      ? "Bulk reconciliation completed with failures"
+      ? "Bulk reconciliation completed with unconfirmed items"
       : notRecorded.length > 0
         ? "Bulk reconciliation completed with skipped items"
         : "Reconciliation recorded";
@@ -175,12 +175,17 @@ export function BulkReconcileResultCallout({
   return (
     <Callout tone={tone} title={title} live={counts.failed > 0 ? "assertive" : "polite"}>
       <div className="flex flex-col gap-3">
+        {counts.failed > 0 ? (
+          <p className="font-medium text-ink">
+            {`Not confirmed for ${counts.failed} ${counts.failed === 1 ? "job" : "jobs"}. The list has been refreshed - any still marked 'Awaiting reconciliation' can be selected and tried again.`}
+          </p>
+        ) : null}
         <p>
           Recorded: <strong className="tabular-nums">{counts.reconciled}</strong>
           {" · "}Skipped (already reconciled): <strong className="tabular-nums">{counts.skipped_already_reconciled}</strong>
           {" · "}Skipped (not unknown): <strong className="tabular-nums">{counts.skipped_not_unknown}</strong>
           {" · "}Not found: <strong className="tabular-nums">{counts.not_found}</strong>
-          {" · "}Failed: <strong className="tabular-nums">{counts.failed}</strong>
+          {" · "}Not confirmed: <strong className="tabular-nums">{counts.failed}</strong>
         </p>
         {notRecorded.length > 0 ? (
           <div className="flex flex-col gap-1.5">

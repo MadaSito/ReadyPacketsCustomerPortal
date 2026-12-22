@@ -14,11 +14,13 @@ export default function MaintenancePage() {
   const qc = useQueryClient();
   const stepUp = useStepUp();
   const query = useQuery(trpc.jobs.admin.maintenance.queryOptions(undefined, { refetchInterval: 5_000 }));
+  const awaitingQuery = useQuery(trpc.jobs.admin.awaitingReconciliation.queryOptions(undefined, { refetchInterval: 5_000 }));
   const setMaintenance = useMutation(trpc.jobs.admin.setMaintenance.mutationOptions());
   const [expectedActive, setExpectedActive] = useState<boolean | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const status = query.data;
+  const awaitingTotal = awaitingQuery.data?.total ?? 0;
   const blocked = Boolean(status?.active && (status.running || status.unresolved));
   const confirm = async () => {
     if (expectedActive === null) return;
@@ -55,15 +57,22 @@ export default function MaintenancePage() {
           <Button variant={status.active ? "secondary" : "danger"} disabled={blocked} onClick={() => setExpectedActive(status.active)}>
             {status.active ? "End maintenance" : "Start maintenance"}
           </Button>
-          {status.unresolved > 0 ? (
+          {awaitingTotal > 0 ? (
             <Button asChild variant="secondary">
               <Link href="/admin/jobs?awaitingReconciliation=1">
-                {`Review ${status.unresolved} ${status.unresolved === 1 ? "job" : "jobs"} awaiting reconciliation`}
+                {`Review ${awaitingTotal} ${awaitingTotal === 1 ? "job" : "jobs"} awaiting reconciliation`}
               </Link>
             </Button>
           ) : null}
           <Button asChild variant="ghost"><Link href="/admin/jobs">Inspect jobs</Link></Button>
         </div>
+        {awaitingQuery.isError ? (
+          <div className="mt-3">
+            <Callout tone="warning" title="Could not check jobs awaiting reconciliation" live="polite">
+              {errorMessage(awaitingQuery.error, "Unable to load the count of jobs awaiting reconciliation.")}
+            </Callout>
+          </div>
+        ) : null}
       </Card>
       {blocked ? <Callout title="Maintenance remains on" tone="warning">
         Wait for running jobs and resolve uncertain outcomes before reopening. If an interrupted job has a retry waiting, cancel the retry and reconcile its earlier attempt.
