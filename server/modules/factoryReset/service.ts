@@ -11,7 +11,7 @@ import { CATEGORY_LABELS, type Category } from "./categories.js";
 import { rowHoldsGate } from "./gate.js";
 import {
   PRECONDITIONS, checkPreconditions, enabledSiemDestinations, lastVerifiedBackupAt, noticeRecipients,
-  reconcileStaleBackups, recentChannelChanges, rows, siemDestinationNames, takeInventory, type CountLine,
+  reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
@@ -45,6 +45,11 @@ interface Evidence {
   confirmedSeq: number | null;
   requiredAcknowledgements: Acknowledgement[];
   notices: { cancelled?: Record<string, MailOutcome> };
+  /**
+   * L-I (b): channels changed in the 24 hours before confirm (administrator public ids, destination public ids).
+   * They are notified but do not count toward independence. Absent on runs confirmed before checkpoint 1c.
+   */
+  recent?: { users: string[]; destinations: string[] };
   /** M-B: the evidence runner's claim. A runner holds the step only while `until` (epoch ms) is in the future. */
   lease?: { id: string; until: number } | null;
 }
@@ -54,6 +59,22 @@ interface EvidenceClaim { readonly runId: number; version: number }
 
 /** Thrown inside the evidence step when the run changed under the runner (another runner, cancel, expiry). */
 class EvidenceClaimLost extends Error {}
+
+/** L-I (b): whether the run will have a channel outside this server that the actor did not set up in the last 24 hours. */
+export type Independence = "independent" | "no_channel" | "only_recent_channels";
+export const INDEPENDENCE_REASON = Object.freeze({
+  no_channel: "NO_INDEPENDENT_EVIDENCE", only_recent_channels: "ONLY_RECENT_CHANNELS",
+} as const);
+
+export function independenceOf(
+  actorPublicId: string, recipients: readonly { publicId: string }[], destinations: readonly { publicId: string }[],
+  mailRoute: boolean, recent: { users: ReadonlySet<string>; destinations: ReadonlySet<string> },
+): Independence {
+  const others = mailRoute ? recipients.filter((r) => r.publicId !== actorPublicId) : [];
+  const anyChannel = destinations.length > 0 || others.length > 0;
+  const independent = destinations.some((d) => !recent.destinations.has(d.publicId)) || others.some((r) => !recent.users.has(r.publicId));
+  return independent ? "independent" : anyChannel ? "only_recent_channels" : "no_channel";
+}
 
 /** The unique index named by a MySQL duplicate-entry error (errno 1062), on the error or its cause; else null. */
 export function duplicateKey(error: unknown): string | null {
@@ -203,7 +224,10 @@ export function createFactoryResetService(deps: ModuleDeps) {
         const category = key.slice("removed_".length) as Category;
         return { category, label: CATEGORY_LABELS[category], count };
       });
-    const inWindow = state === "scheduled" && evidenceState !== "pending" && t.getTime() < run.windowEndsAt.getTime();
+    // L-H: the same rule as cancel(): a scheduled, unstarted run may be cancelled while its evidence is pending
+    // (a stalled evidence step) or inside the waiting period.
+    const inWindow = state === "scheduled" && run.startedAt === null
+      && (evidenceState === "pending" || t.getTime() < run.windowEndsAt.getTime());
     const actor = await rows<{ publicId: string }>(db, sql`SELECT public_id AS publicId FROM users WHERE id = ${run.actorUserId}`);
     return {
       runId: run.publicId,
@@ -291,7 +315,9 @@ export function createFactoryResetService(deps: ModuleDeps) {
     if (!row || row.state !== "scheduled" || row.evidenceState !== "pending" || row.version !== claim.version) throw new EvidenceClaimLost();
   }
 
-  async function failBeforeStart(run: RunRow, reasonCode: string, claim?: EvidenceClaim): Promise<void> {
+  async function failBeforeStart(
+    run: RunRow, reasonCode: string, claim?: EvidenceClaim, evidenceFailure?: Record<string, number>,
+  ): Promise<void> {
     await db.transaction(async (tx) => {
       const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.id, run.id)).for("update");
       if (!locked || locked.state !== "scheduled" || locked.evidenceState !== "pending") return;
@@ -301,6 +327,14 @@ export function createFactoryResetService(deps: ModuleDeps) {
         state: "failed", activeSlot: null, evidenceState: "failed", finishedAt: t, lastReasonCode: reasonCode,
         version: locked.version + 1, updatedAt: t,
       }).where(eq(factoryResetRuns.id, run.id));
+      if (evidenceFailure) {
+        // L-J: recorded only when this runner makes the transition, in the same transaction.
+        await audit({
+          category: "system", eventName: "platform.factory_reset.evidence_sent", action: "notify", outcome: "failed",
+          severity: "WARN", reasonCode, actor: { role: "system" }, resource: { type: "factory_reset_run", publicId: run.publicId },
+          correlationId: run.correlationId ?? undefined, safeCounts: evidenceFailure,
+        }, tx);
+      }
       await audit({
         category: "admin", eventName: "platform.factory_reset.refused", action: "transition", outcome: "failed",
         severity: "WARN", reasonCode, actor: { role: "system" }, resource: { type: "factory_reset_run", publicId: run.publicId },
@@ -411,11 +445,17 @@ export function createFactoryResetService(deps: ModuleDeps) {
       await saveEvidence(claim, evidence);
     }
     // B4: independence.
+    // L-I (b): channels changed in the 24 hours before confirm are notified but never count toward independence.
+    const recentUsers = new Set(evidence.recent?.users ?? []);
+    const recentDestinations = new Set(evidence.recent?.destinations ?? []);
     const siemDelivered = evidence.siem.filter((d) => d.status === "delivered").length;
-    const otherMail = Object.entries(evidence.mail).filter(([id, o]) => o === "accepted" && id !== evidence.actorPublicId).length;
-    const othersWithAddress = recipients.filter((r) => r.publicId !== evidence.actorPublicId).length;
-    const independent = siemDelivered > 0 || otherMail > 0;
-    const noChannel = destinations.length === 0 && (othersWithAddress === 0 || !evidence.mailRoute);
+    const independentSiem = evidence.siem.filter((d) => d.status === "delivered" && !recentDestinations.has(d.publicId)).length;
+    const otherMail = Object.entries(evidence.mail)
+      .filter(([id, o]) => o === "accepted" && id !== evidence.actorPublicId && !recentUsers.has(id)).length;
+    const othersWithAddress = recipients.filter((r) => r.publicId !== evidence.actorPublicId && !recentUsers.has(r.publicId)).length;
+    const independent = independentSiem > 0 || otherMail > 0;
+    const noChannel = destinations.filter((d) => !recentDestinations.has(d.publicId)).length === 0
+      && (othersWithAddress === 0 || !evidence.mailRoute);
     let outcome: "sent" | "none_acknowledged" | "EVIDENCE_CHANNELS_FAILED" | "EVIDENCE_NOT_INDEPENDENT";
     if (independent) outcome = "sent";
     else if (noChannel && evidence.requiredAcknowledgements.includes("no_off_box_evidence")) outcome = "none_acknowledged";
@@ -432,12 +472,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
       siem_skipped: evidence.siem.filter((d) => d.status === "skipped").length,
     };
     if (outcome !== "sent" && outcome !== "none_acknowledged") {
-      await audit({
-        category: "system", eventName: "platform.factory_reset.evidence_sent", action: "notify", outcome: "failed",
-        severity: "WARN", reasonCode: outcome, actor: { role: "system" }, resource: { type: "factory_reset_run", publicId: run.publicId },
-        correlationId: run.correlationId ?? undefined, safeCounts,
-      });
-      await failBeforeStart(run, outcome, claim);
+      await failBeforeStart(run, outcome, claim, safeCounts);
       return;
     }
     await db.transaction(async (tx) => {
@@ -457,7 +492,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
         category: "system", eventName: "platform.factory_reset.evidence_sent", action: "notify", outcome: "completed",
         reasonCode: outcome === "sent" ? "EVIDENCE_SENT" : "NO_OFF_BOX_EVIDENCE_ACKNOWLEDGED", actor: { role: "system" },
         resource: { type: "factory_reset_run", publicId: run.publicId }, correlationId: run.correlationId ?? undefined,
-        safeCounts, ...(siemDelivered > 0 ? { attributes: { evidence_channel: "siem" } } : otherMail > 0 ? { attributes: { evidence_channel: "mail" } } : {}),
+        safeCounts, ...(independentSiem > 0 ? { attributes: { evidence_channel: "siem" } } : otherMail > 0 ? { attributes: { evidence_channel: "mail" } } : {}),
       }, tx);
     });
   }
@@ -526,7 +561,9 @@ export function createFactoryResetService(deps: ModuleDeps) {
         const destinations = await enabledSiemDestinations(tx);
         const mailRoute = await deps.services.jobAdmin.hasSecurityMailRoute();
         const otherRecipients = mailRoute ? recipients.filter((r) => r.id !== principal.userId).length : 0;
-        const offBoxEvidence = destinations.length > 0 || otherRecipients > 0;
+        const recent = await recentChannels(tx, t);
+        const independence = independenceOf(principal.userPublicId, recipients, destinations, mailRoute, recent);
+        const offBoxEvidence = independence === "independent";
         const changes = await recentChannelChanges(tx, t);
         const evidenceRecords = (inventory.counts.removed_invoices ?? 0) + (inventory.counts.removed_receipts ?? 0)
           + (inventory.counts.removed_policy_acceptances ?? 0);
@@ -564,6 +601,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
           evidence: {
             mailRecipients: mailRoute ? recipients.length : 0, otherRecipients, siemDestinations: destinations.length,
             offBoxEvidence, recentChannelChanges: changes,
+            // L-I (b): why no independent evidence will exist, when it will not ("no_channel" or "only_recent_channels").
+            independence,
           },
           lastVerifiedBackupAt: lastVerified?.toISOString() ?? null,
           backupRecommendation: "Take and verify a backup before you confirm. A reset cannot be undone.",
@@ -611,9 +650,18 @@ export function createFactoryResetService(deps: ModuleDeps) {
           const inventory = await takeInventory(tx, payload.options);
           if (inventory.fingerprint !== payload.fingerprint) throw refuse("CONFLICT", "PREVIEW_STALE");
           const actor = await rows<{ publicId: string }>(tx, sql`SELECT public_id AS publicId FROM users WHERE id = ${principal.userId}`);
+          const actorPublicId = actor[0]?.publicId ?? principal.userPublicId;
+          // L-I (b): independence is decided again here; a channel lost or changed since the preview makes it stale.
+          const recent = await recentChannels(tx, t);
+          const independence = independenceOf(actorPublicId, await noticeRecipients(tx), await enabledSiemDestinations(tx),
+            await deps.services.jobAdmin.hasSecurityMailRoute(), recent);
+          if (independence !== "independent" && !payload.requiredAcknowledgements.includes("no_off_box_evidence")) {
+            throw refuse("CONFLICT", "PREVIEW_STALE");
+          }
           const evidence: Evidence = {
-            actorPublicId: actor[0]?.publicId ?? principal.userPublicId, mailRoute: false, mail: {}, siem: null, checkpoint: null,
+            actorPublicId, mailRoute: false, mail: {}, siem: null, checkpoint: null,
             confirmedSeq: null, requiredAcknowledgements: payload.requiredAcknowledgements, notices: {},
+            recent: { users: [...recent.users], destinations: [...recent.destinations] },
           };
           await tx.insert(factoryResetRuns).values({
             publicId, state: "scheduled", stage: null, stageIndex: 0, optionsJson: JSON.stringify(payload.options),
@@ -629,7 +677,10 @@ export function createFactoryResetService(deps: ModuleDeps) {
           await audit({
             category: "admin", eventName: "platform.factory_reset.confirmed", action: "transition", outcome: "completed",
             severity: "WARN", actor: { userId: principal.userId, role: principal.role },
-            resource: { type: "factory_reset_run", publicId }, correlationId, attributes: optionAttributes(payload.options),
+            resource: { type: "factory_reset_run", publicId }, correlationId,
+            // L-I (b): a run without an independent channel says so, with the reason (independent=false).
+            ...(independence === "independent" ? {} : { reasonCode: INDEPENDENCE_REASON[independence] }),
+            attributes: { ...optionAttributes(payload.options), ...(independence === "independent" ? {} : { reason_code: INDEPENDENCE_REASON[independence] }) },
             ...(staleReconciled > 0 ? { safeCounts: { stale_backups_reconciled: staleReconciled } } : {}),
           }, tx);
           const [event] = await rows<{ eventId: string }>(tx, sql`SELECT event_id AS eventId FROM audit_events
@@ -678,8 +729,9 @@ export function createFactoryResetService(deps: ModuleDeps) {
       if (evidence && await deps.services.jobAdmin.hasSecurityMailRoute()) {
         const cancelled = await sendNotices(await noticeRecipients(db), "cancelled", {}, async () => undefined);
         evidence.notices = { cancelled };
-        await db.update(factoryResetRuns).set({ evidenceJson: JSON.stringify(evidence), updatedAt: now() })
-          .where(eq(factoryResetRuns.id, run.id));
+        // N-o: compare-and-set on the version the cancel wrote.
+        await db.update(factoryResetRuns).set({ evidenceJson: JSON.stringify(evidence), version: run.version + 2, updatedAt: now() })
+          .where(and(eq(factoryResetRuns.id, run.id), eq(factoryResetRuns.version, run.version + 1)));
       }
       return view(await runByPublicId(runId), principal);
     },

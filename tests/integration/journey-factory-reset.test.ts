@@ -21,8 +21,8 @@ let sys: System;
 let admin: ReadyAdmin;
 
 type Preview = { previewToken: string; requiredAcknowledgements: string[]; removed: { category: string; count: number }[];
-  evidence: { offBoxEvidence: boolean; otherRecipients: number; siemDestinations: number }; confirmationHost: string };
-type Run = { runId: string; state: string; evidence: { state: string; mail: { sent: number; otherThanActor: number } };
+  evidence: { offBoxEvidence: boolean; otherRecipients: number; siemDestinations: number; independence?: string }; confirmationHost: string };
+type Run = { runId: string; state: string; evidence: { state: string; mail: { sent: number; otherThanActor: number }; siem: { destinationName: string; status: string }[] };
   can: { cancel: boolean }; confirmedAt: string; windowEndsAt: string; startDeadline: string; lastReasonCode: string | null };
 
 const NO_OPTIONS = { staff: false, backups: false, configuration: false };
@@ -263,6 +263,11 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     const staffSessions = await userSessionCount(STAFF_EMAIL);
     const staffAgain = await sys.browser().mutate("identity.signIn", { email: STAFF_EMAIL, password: STRONG_PASSWORD });
     expect(staffAgain.error?.safe.reasonCode).toBe("FACTORY_RESET_IN_PROGRESS");
+    // L-K: the refusal is recorded (sign-in log and audit), like the other sign-in gates.
+    const refused = (await sys.audit({ eventName: "auth.login.refused" })).filter((e) => e.reasonCode === "FACTORY_RESET_IN_PROGRESS");
+    expect(refused).toHaveLength(1);
+    const [logRows] = await sys.t.pool.query("SELECT COUNT(*) AS n FROM identity_sign_in_events WHERE reason_code = 'FACTORY_RESET_IN_PROGRESS'");
+    expect(Number((logRows as { n: number }[])[0]!.n)).toBe(1);
     expect(await userSessionCount(STAFF_EMAIL)).toBe(staffSessions);
     // A customer is refused by D10.3 itself, even with customer maintenance lifted underneath the gate.
     await sys.t.pool.query("UPDATE customer_maintenance SET enabled = 0");
@@ -430,6 +435,77 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     route.mockRestore(); send.mockRestore(); checkpoint.mockRestore();
   });
 
+  it("L-H / L-J: a stalled pending run shows cancel and cancels; the woken runner sends and records nothing", async () => {
+    const jobs = sys.container.services.jobAdmin;
+    const route = vi.spyOn(jobs, "hasSecurityMailRoute").mockResolvedValue(true);
+    let release: () => void = () => {};
+    const hung = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const send = vi.spyOn(jobs, "sendSecurityNoticeNow").mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) await hung; // the runner stalls on its first recipient
+      return "accepted";
+    });
+    try {
+      const p = await preview();
+      await freshStepUp();
+      const confirming = confirm(p);
+      for (let i = 0; i < 200 && calls < 1; i += 1) await new Promise((r) => setTimeout(r, 25));
+      expect(calls).toBe(1);
+      const stalled = Browser.ok(await admin.browser.query<Run>("factoryReset.current"));
+      expect(stalled.evidence.state).toBe("pending");
+      expect(stalled.can.cancel).toBe(true);
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: stalled.runId }));
+      expect(await held()).toBe(false);
+      const afterCancel = calls; // the stalled send plus the cancel's own notices (D4.3)
+      release();
+      expect((await confirming).error).toBeUndefined();
+      expect(calls).toBe(afterCancel);
+      const [row] = await sys.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, stalled.runId));
+      expect(row!.state).toBe("cancelled");
+      const failedEvidence = (await sys.audit({ eventName: "platform.factory_reset.evidence_sent" }))
+        .filter((e) => e.resourcePublicId === stalled.runId);
+      expect(failedEvidence).toHaveLength(0);
+    } finally {
+      release(); route.mockRestore(); send.mockRestore();
+    }
+  });
+
+  it("L-J takeover: only the runner that holds the claim records the failed evidence event", async () => {
+    const jobs = sys.container.services.jobAdmin;
+    const route = vi.spyOn(jobs, "hasSecurityMailRoute").mockResolvedValue(true);
+    let release: () => void = () => {};
+    const hung = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const send = vi.spyOn(jobs, "sendSecurityNoticeNow").mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) await hung; // runner A stalls on its first send
+      return "rejected"; // every delivery fails: the evidence step fails
+    });
+    try {
+      const p = await preview();
+      await freshStepUp();
+      const confirming = confirm(p);
+      for (let i = 0; i < 200 && calls < 1; i += 1) await new Promise((r) => setTimeout(r, 25));
+      const stalled = Browser.ok(await admin.browser.query<Run>("factoryReset.current"));
+      sys.clock.advance(EVIDENCE_LEASE_MS + 1_000);
+      await sys.container.services.factoryReset.service.resumeEvidence(stalled.runId); // runner B takes over and fails the run
+      const [row] = await sys.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, stalled.runId));
+      expect(row!.state).toBe("failed");
+      release();
+      expect((await confirming).error).toBeUndefined(); // runner A wakes, finds the claim lost, records nothing
+      const failed = (await sys.audit({ eventName: "platform.factory_reset.evidence_sent" }))
+        .filter((e) => e.resourcePublicId === stalled.runId);
+      expect(failed).toHaveLength(1);
+      expect(failed[0]!.outcome).toBe("failed");
+      const [after] = await sys.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, stalled.runId));
+      expect(after!.version).toBe(row!.version);
+    } finally {
+      release(); route.mockRestore(); send.mockRestore();
+    }
+  });
+
   it("refuses cancel once the waiting period has ended (WINDOW_CLOSED); the run still holds the gate until its start deadline", async () => {
     const p = await preview();
     await freshStepUp();
@@ -470,6 +546,52 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     route.mockRestore(); send.mockRestore(); checkpoint.mockRestore(); transmit.mockRestore();
   });
 
+  it("lead's ruling on M-B: two SIEM destinations under concurrent current + confirm get exactly one transmit attempt each", async () => {
+    await signInAgain();
+    expect(await held()).toBe(false);
+    const ok = "01JZZZZZZZZZZZZZZZZZZZZZZA";
+    const bad = "01JZZZZZZZZZZZZZZZZZZZZZZB";
+    for (const [publicId, name] of [[ok, "Synthetic SIEM A"], [bad, "Synthetic SIEM B"]]) {
+      await sys.t.pool.query(
+        "INSERT INTO siem_destinations (public_id, name, format, host, categories_json, enabled, created_at) VALUES (?, ?, 'json', 'siem.example.test', '[]', 1, ?)",
+        [publicId, name, new Date(sys.clock.now().getTime() - 48 * 3_600_000)]);
+    }
+    const jobs = sys.container.services.jobAdmin;
+    const route = vi.spyOn(jobs, "hasSecurityMailRoute").mockResolvedValue(true);
+    const send = vi.spyOn(jobs, "sendSecurityNoticeNow").mockResolvedValue("accepted");
+    const attempts: string[] = [];
+    // The SIEM port: one transmission per enabled destination; A delivers, B fails.
+    const transmit = vi.spyOn(sys.container.services.siem, "transmitNow").mockImplementation(async () => {
+      const [enabled] = await sys.t.pool.query("SELECT public_id AS p FROM siem_destinations WHERE enabled = 1 ORDER BY id");
+      return (enabled as { p: string }[]).map(({ p }) => {
+        attempts.push(p);
+        return p === ok ? { publicId: p, status: "delivered" as const } : { publicId: p, status: "failed" as const, reasonCode: "CONNECT_FAILED" };
+      }) as unknown as Awaited<ReturnType<typeof sys.container.services.siem.transmitNow>>;
+    });
+    try {
+      const p = await preview();
+      expect(p.evidence.siemDestinations).toBe(2);
+      await freshStepUp();
+      const [confirmed, ...polls] = await Promise.all([
+        confirm(p), ...Array.from({ length: 6 }, () => admin.browser.query<Run | null>("factoryReset.current")),
+      ]);
+      for (const poll of polls) expect(poll.error).toBeUndefined();
+      const run = Browser.ok(confirmed);
+      expect(transmit).toHaveBeenCalledTimes(1);
+      expect([...attempts].sort()).toEqual([ok, bad].sort());
+      const [row] = await sys.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, run.runId));
+      const stored = JSON.parse(row!.evidenceJson) as { siem: { publicId: string; status: string }[] };
+      expect(stored.siem.map((d) => [d.publicId, d.status]).sort()).toEqual([[ok, "delivered"], [bad, "failed"]].sort());
+      expect(run.evidence.siem.map((d) => [d.destinationName, d.status]).sort())
+        .toEqual([["Synthetic SIEM A", "delivered"], ["Synthetic SIEM B", "failed"]]);
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: run.runId }));
+    } finally {
+      route.mockRestore(); send.mockRestore(); transmit.mockRestore();
+      await sys.t.pool.query("DELETE FROM siem_destinations WHERE public_id IN (?, ?)", [ok, bad]);
+    }
+  });
+
   it("a channel change in the last 24 hours requires the evidence_channels_changed acknowledgement", async () => {
     await signInAgain();
     expect(await held()).toBe(false);
@@ -488,6 +610,15 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     sys.clock.advance(25 * 3_600_000);
     await signInAgain();
     expect((await preview()).requiredAcknowledgements).not.toContain("evidence_channels_changed");
+    // L-I: a SIEM destination added (or re-enabled) is a channel change as well.
+    for (const eventName of ["siem.destination.created", "siem.destination.enabled"]) {
+      await sys.t.db.transaction((tx) => emitter.record({
+        category: "admin", eventName, action: "update", outcome: "completed", resource: { type: "siem_destination" },
+      }, tx));
+      expect((await preview()).requiredAcknowledgements, eventName).toContain("evidence_channels_changed");
+      sys.clock.advance(25 * 3_600_000);
+      await signInAgain();
+    }
   });
 
   it("a stale running backup is reported and marked unknown at confirm; a live one refuses the preview", async () => {
@@ -540,6 +671,69 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
       expect(await held()).toBe(false);
     } finally {
       clockSpy.mockRestore(); read.mockRestore(); seal.mockRestore(); send.mockRestore();
+    }
+  });
+
+  it("L-I (b): a channel changed in the last 24 hours is notified but is not independent evidence", async () => {
+    await signInAgain();
+    expect(await held()).toBe(false);
+    const emitter = createAuditEmitter({ config: sys.config, db: sys.t.db, clock: sys.clock, logger: createLogger(sys.config), crypto: createFieldCrypto(sys.config) });
+    const OLD_ADMIN = "01JZZZZZZZZZZZZZZZZZZZZZZW"; // the second administrator from the L-E test, older than 24 hours
+    const NEW_ADMIN = "01JZZZZZZZZZZZZZZZZZZZZZZX";
+    const NEW_DEST = "01JZZZZZZZZZZZZZZZZZZZZZZC";
+    const jobs = sys.container.services.jobAdmin;
+    const route = vi.spyOn(jobs, "hasSecurityMailRoute").mockResolvedValue(true);
+    const sentTo: string[] = [];
+    const send = vi.spyOn(jobs, "sendSecurityNoticeNow").mockImplementation(async ({ userId }) => {
+      const [r] = await sys.t.pool.query("SELECT public_id AS p FROM users WHERE id = ?", [userId]);
+      sentTo.push((r as { p: string }[])[0]!.p);
+      return "accepted";
+    });
+    await sys.t.pool.query("UPDATE users SET status = 'deactivated' WHERE public_id = ?", [OLD_ADMIN]);
+    try {
+      // (1) An administrator promoted just now: a channel change, notified, but not independent.
+      await sys.t.pool.query(`INSERT INTO users (public_id, role, status, email_enc, email_index, email_verified_at, name_enc,
+        must_change_password, auth_source, origin, mfa_method, version, created_at, updated_at)
+        SELECT ?, 'admin', 'active', email_enc, REPEAT('c', 64), NOW(3), name_enc, 0, 'local', origin,
+        mfa_method, 0, NOW(3), NOW(3) FROM users WHERE public_id = ?`, [NEW_ADMIN, admin.publicId]);
+      await sys.t.db.transaction((tx) => emitter.record({
+        category: "admin", eventName: "admin.staff.role_changed", action: "update", outcome: "completed",
+        resource: { type: "user", publicId: NEW_ADMIN }, attributes: { from_role: "staff", to_role: "admin", mfa_method_reset: false },
+      }, tx));
+      const p = await preview();
+      expect(p.evidence).toMatchObject({ otherRecipients: 1, independence: "only_recent_channels", offBoxEvidence: false });
+      expect(p.requiredAcknowledgements).toEqual(expect.arrayContaining(["no_off_box_evidence", "evidence_channels_changed"]));
+      await freshStepUp();
+      const run = Browser.ok(await confirm(p));
+      expect(run.evidence.state).toBe("none_acknowledged");
+      expect(sentTo).toContain(NEW_ADMIN); // still notified
+      const confirmed = (await sys.audit({ eventName: "platform.factory_reset.confirmed" })).filter((e) => e.resourcePublicId === run.runId);
+      expect(confirmed[0]?.reasonCode).toBe("ONLY_RECENT_CHANNELS");
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: run.runId }));
+      // (2) A SIEM destination added just now, with no other channel: the same warning.
+      await sys.t.pool.query("UPDATE users SET status = 'deactivated' WHERE public_id = ?", [NEW_ADMIN]);
+      await sys.t.pool.query(
+        "INSERT INTO siem_destinations (public_id, name, format, host, categories_json, enabled, created_at) VALUES (?, 'Synthetic SIEM C', 'json', 'siem.example.test', '[]', 1, ?)",
+        [NEW_DEST, sys.clock.now()]);
+      await sys.t.db.transaction((tx) => emitter.record({
+        category: "admin", eventName: "siem.destination.created", action: "create", outcome: "completed",
+        resource: { type: "siem_destination", publicId: NEW_DEST },
+      }, tx));
+      const p2 = await preview();
+      expect(p2.evidence).toMatchObject({ siemDestinations: 1, independence: "only_recent_channels" });
+      expect(p2.requiredAcknowledgements).toContain("no_off_box_evidence");
+      // (3) Older than 24 hours, the same destination is independent.
+      sys.clock.advance(25 * 3_600_000);
+      await signInAgain();
+      const p3 = await preview();
+      expect(p3.evidence).toMatchObject({ independence: "independent", offBoxEvidence: true });
+      expect(p3.requiredAcknowledgements).not.toContain("no_off_box_evidence");
+    } finally {
+      route.mockRestore(); send.mockRestore();
+      await sys.t.pool.query("DELETE FROM siem_destinations WHERE public_id = ?", [NEW_DEST]);
+      await sys.t.pool.query("UPDATE users SET status = 'deactivated' WHERE public_id = ?", [NEW_ADMIN]);
+      await sys.t.pool.query("UPDATE users SET status = 'active' WHERE public_id = ?", [OLD_ADMIN]);
     }
   });
 });

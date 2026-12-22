@@ -1030,6 +1030,52 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     outside the migration files depends on the number.
 15. The table count is asserted by `manifest.test.ts`, which also checks that the appendix line below states the
     computed counts and that `factory_reset_runs` is `KEEP`.
+16. Reviewer's read of f89a35d2, fixed in checkpoint 1c:
+    - L-H: `can.cancel` follows `cancel()`: a scheduled, unstarted run is cancellable while its evidence is pending
+      or inside the waiting period. Test: a stalled pending run shows cancel and cancels; the woken runner sends
+      nothing more.
+    - L-I (lead's ruling): (a) channel changes now also include `siem.destination.created`, `siem.destination.enabled`,
+      an administrator created (`admin.staff.created`, `identity.account.provisioned`, `identity.sso.provisioned`
+      with role `admin`) and a promotion (`admin.staff.role_changed` to `admin`). Accounts have no e-mail change path
+      today; the address is set at creation, so creation covers it. (b) A channel changed in the 24 hours before the
+      preview or confirm is notified but does not count toward independence (`recentChannels` in `inventory.ts`,
+      from the kept audit trail and the rows' creation time). Without an older channel the preview reports
+      `evidence.independence` = `only_recent_channels` (or `no_channel`) and requires `no_off_box_evidence`.
+      `confirm` decides it again (a lost channel is `PREVIEW_STALE`) and stores the recent set in the run. The
+      `confirmed` event then carries `reasonCode` and `reason_code` = `ONLY_RECENT_CHANNELS` or
+      `NO_INDEPENDENT_EVIDENCE` (independent = false), and the evidence outcome is `none_acknowledged`. A sole
+      administrator with no SIEM still resets through the acknowledgement. Tests: the channel-change journey
+      (created and enabled) and "L-I (b)" (a promoted administrator, a new destination, and the same destination
+      25 hours later).
+    - L-J: the failed `evidence_sent` event is recorded inside `failBeforeStart`'s transaction, only by the runner
+      whose claim version still matches. Tests: a cancelled run's woken runner records nothing; on a takeover
+      (runner A stalls, its lease lapses, runner B fails the run) exactly one failed event exists and A writes
+      nothing.
+    - Lead's ruling on M-B: two enabled destinations (one delivering, one failing) under six concurrent `current`
+      calls plus `confirm` get one `transmitNow` call with one attempt per destination. Per-destination results are
+      stored in the run row and shown in the run view.
+    - L-K: a sign-in refused by D10.3 is recorded: local sign-in through `noteRefusal` (sign-in log and
+      `auth.login.refused` with `FACTORY_RESET_IN_PROGRESS`); Entra maps it to `SSO_MAINTENANCE` with the detail
+      `FACTORY_RESET_IN_PROGRESS`, which the existing completion path records. Tests: journey (local) and
+      `sso.test.ts` (Entra). As with the other gates, the refusal comes after the password check, bounded by the
+      per-account throttle (`user_login`, applied before the password check, as for every refusal). The
+      audit row names the account by public id only and holds no secret.
+    - N-o: the cancel notices write is a compare-and-set on the version the cancel wrote.
+17. Notes recorded:
+    - N-m: until `start` is mounted, a crashed evidence step has no resumer in production; the run stays cancellable
+      (L-H) and stops holding the gate at its start deadline (L-D). `start` will resume through `claimEvidence`.
+      "Resumed by confirm's runner" means within the same request only.
+    - N-n: `confirm` runs the evidence step inside the request (seal up to 30 s, mail up to 60 s, SIEM up to 10 s,
+      plus the checkpoint). A reverse proxy may time out first; the work continues on the server and the run screen
+      recovers from `current`.
+    - N-p: the D10.3 check is a plain read inside the session transaction, so a session transaction racing the
+      confirm commit can still issue one session. The HTTP and tRPC gate refuses that session's next writer request,
+      and checkpoint 2's `start` ends every non-administrator session before the first deletion stage.
+    - The gate read is a plain (non-locking) read everywhere, so the D10.4 checks after other locks (for example
+      `changeRole` after `lockLocalAdministratorPolicy`) cannot deadlock with the run row lock.
+    - `sessions.create` and `openOpsSession` are the only two `user_sessions` insert sites in `server/`; every other
+      path (MFA steps, rotation) updates an existing session. Sessions already live when the gate is taken can only
+      read (writers are refused by the gate); `start` will end them (above).
 
 ## Appendix — table classification (r2 content of the manifest)
 

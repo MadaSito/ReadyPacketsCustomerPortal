@@ -307,6 +307,29 @@ describe("Entra ID single sign-on (MySQL, fake IdP)", () => {
       expect(done.purpose).toBe("sign_in");
     });
 
+    it("Increment 25 (D10.3, L-K): refuses a staff Entra sign-in while a factory reset holds the gate, recorded as SSO_MAINTENANCE", async () => {
+      await configure();
+      const staff = await makeUser({ role: "staff", mfa: true });
+      const sid = oid();
+      await bind(staff.publicId, sid);
+      const t = new Date();
+      await db.db.insert(factoryResetRuns).values({
+        publicId: "01JZZZZZZZZZZZZZZZZZZZZZZQ", state: "running", activeSlot: 1, optionsJson: "{}", fingerprint: "0".repeat(64),
+        previewTokenHash: "0".repeat(64), actorUserId: staff.id, actorSessionId: "01JZZZZZZZZZZZZZZZZZZZZZZP", acknowledgementsJson: "{}",
+        confirmedAt: t, windowEndsAt: t, startDeadline: t, countsJson: "{}", notRemovedJson: "[]", evidenceState: "sent", evidenceJson: "{}",
+        manifestVersion: "0".repeat(32),
+      });
+      try {
+        const before = await db.db.select().from(userSessions).where(eq(userSessions.userId, staff.id));
+        await rejects((await signIn({ oid: sid })).finish(), "SSO_MAINTENANCE");
+        expect(await db.db.select().from(userSessions).where(eq(userSessions.userId, staff.id))).toHaveLength(before.length);
+        const [logged] = await db.pool.query("SELECT COUNT(*) AS n FROM identity_sign_in_events WHERE reason_code = 'FACTORY_RESET_IN_PROGRESS'");
+        expect(Number((logged as { n: number }[])[0]!.n)).toBe(1);
+      } finally {
+        await db.db.delete(factoryResetRuns);
+      }
+    });
+
     it("refuses unlinked identities, deactivated accounts and pending local remediation", async () => {
       await configure();
       await rejects((await signIn({ oid: oid() })).finish(), "SSO_NOT_LINKED");

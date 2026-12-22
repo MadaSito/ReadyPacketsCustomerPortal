@@ -138,7 +138,8 @@ export function createAuthService(i: AuthInternals) {
   async function noteRefusal(error: unknown, user: Pick<UserRow, "id" | "role" | "publicId">, authMethod: "local" | "entra"): Promise<void> {
     if (!(error instanceof DomainError)) return;
     const code = error.reasonCode === "SESSION_RESTRICTED" ? String((error.details as { restriction?: string } | undefined)?.restriction ?? "SESSION_RESTRICTED") : error.reasonCode;
-    if (error.reasonCode !== "SESSION_RESTRICTED" && error.reasonCode !== "CUSTOMER_MAINTENANCE") return;
+    // Increment 25 (L-K): a sign-in refused by the factory-reset gate (D10.3) is recorded like the other gates.
+    if (error.reasonCode !== "SESSION_RESTRICTED" && error.reasonCode !== "CUSTOMER_MAINTENANCE" && error.reasonCode !== "FACTORY_RESET_IN_PROGRESS") return;
     await signInLog.note({ kind: "refused", reasonCode: code, userId: user.id, role: user.role, authMethod });
     const event: AuditEventInput = {
       category: "security", eventName: "auth.login.refused", action: "login", outcome: "denied", severity: "WARN",
