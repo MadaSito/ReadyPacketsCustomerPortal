@@ -179,7 +179,7 @@ export function createOpsAlertsModule(deps: ModuleDeps) {
     id: "ops_alerts_attention",
     keys: [ATTENTION_ALERT_HOURS.key, ATTENTION_ALERTS_ENABLED.key],
     watch: [ATTENTION_ALERT_HOURS.key, ATTENTION_ALERTS_ENABLED.key],
-    capability: "ops.alerts.manage",
+    capability: "platform.settings.manage and ops.alerts.manage",
     hasCapability: (role) => role === "admin" && roleHasCapability(role, "ops.alerts.manage") && roleHasCapability(role, "platform.settings.manage"),
     async preview(_tx, _actor, incoming) {
       const hours = incoming.get(ATTENTION_ALERT_HOURS.key);

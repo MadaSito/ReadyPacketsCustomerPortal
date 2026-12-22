@@ -23,6 +23,8 @@ export type ConfigHookRejectReason = "INVALID_VALUE" | "INCOMPLETE_CONNECTION";
 export interface ConfigHookContext {
   /** Live, active accounts that sign in with an e-mail code only (read in the preview snapshot; not in the digest). */
   emailCodeAccounts: number;
+  /** What `prepare` returned for this import (undefined when the hook has no `prepare`). */
+  prepared: unknown;
 }
 
 export interface ConfigHookPreview {
@@ -44,12 +46,27 @@ export interface ConfigImportHook {
   capability: string;
   /** Role pre-check for the preview. The apply re-checks in the transaction with fresh step-up. */
   hasCapability(role: UserRole): boolean;
+  /**
+   * Optional slow checks (DNS resolution, egress allowlist and preset reads) run once per preview or apply BEFORE any
+   * transaction opens, so a slow resolver never holds settings rows locked (N13). Must not write. The result is passed
+   * to `preview` and `apply`, which re-check it against the values they write.
+   */
+  prepare?(actor: SessionPrincipal, incoming: ConfigHookIncoming): Promise<unknown>;
   preview(tx: Tx, actor: SessionPrincipal, incoming: ConfigHookIncoming, context: ConfigHookContext): Promise<ConfigHookPreview>;
   /** Re-checks the capability in `tx` first, re-validates, then writes. Throws to refuse the whole import. */
-  apply(tx: Tx, actor: SessionPrincipal, incoming: ConfigHookIncoming): Promise<void>;
+  apply(tx: Tx, actor: SessionPrincipal, incoming: ConfigHookIncoming, prepared: unknown): Promise<void>;
 }
 
 const hooks = new Map<string, ConfigImportHook>();
+
+/**
+ * Empties the registry. `createPlatformModule` calls it first, so every container starts with only the hooks its
+ * own modules register and a hook bound to an earlier container's dependencies cannot survive (test isolation;
+ * production builds one container).
+ */
+export function clearConfigImportHooks(): void {
+  hooks.clear();
+}
 
 export function registerConfigImportHook(hook: ConfigImportHook): void {
   for (const other of hooks.values()) {

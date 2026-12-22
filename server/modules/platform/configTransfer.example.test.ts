@@ -3,6 +3,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import superjson from "superjson";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { ROLE_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
@@ -80,6 +81,8 @@ let transfer: ConfigTransfer;
 let actor: SessionPrincipal;
 let cleared: string[];
 let egressBlocked: Set<string>;
+/** Each egress check records whether the SMTP config row was free to lock from another connection (N13). */
+let egressProbe: { lockFree: boolean }[] | null = null;
 
 beforeAll(async () => {
   t = await createTestDb({ schema: { platformSettings } });
@@ -383,6 +386,15 @@ describe("connection owner hooks (C10.2, C10.3; M4, L8, L10)", () => {
     const checks = { clearVerification: async (key: string) => void cleared.push(key) } as unknown as ProviderChecksStore;
     const egress = {
       assertAllowed: async (target: { host: string }) => {
+        if (egressProbe) {
+          const lockFree = await t.db
+            .transaction(async (tx) => {
+              await tx.select().from(platformSettings).where(eq(platformSettings.settingKey, INTEGRATIONS_SMTP_CONFIG.key)).for("update", { noWait: true });
+              return true;
+            })
+            .catch(() => false);
+          egressProbe.push({ lockFree });
+        }
         if (egressBlocked.has(target.host)) throw forbidden("EGRESS_DESTINATION_DENIED");
         return {};
       },
@@ -411,6 +423,34 @@ describe("connection owner hooks (C10.2, C10.3; M4, L8, L10)", () => {
     expect(await store.storedValue(SMTP_FLAG)).toBe(false);
     expect(cleared).toEqual(["smtp"]);
     expect(h.audit.named("integration.smtp.updated")).toEqual([expect.objectContaining({ attributes: expect.objectContaining({ enabled: false, password_updated: true }) })]);
+  });
+
+  it("a host that differs only in letter case is the same endpoint: the password, last4 and flag stay (N12)", async () => {
+    await store.update(INTEGRATIONS_SMTP_CONFIG.key, { ...SMTP, host: "SMTP.Example.TEST" });
+    const { document } = await exportAll(["connections"]);
+    await store.update(INTEGRATIONS_SMTP_CONFIG.key, { ...SMTP, passwordLast4: "ab12" });
+    await store.updateSecret(INTEGRATIONS_SMTP_PASSWORD.key, SMTP_PASSWORD);
+    const preview = await transfer.preview(document, PASS, actor);
+    expect(preview.changes.find((c) => c.key === INTEGRATIONS_SMTP_CONFIG.key)?.consequence).toBe("Changes the sender details used for SMTP mail.");
+    await applyWith(document, preview.digest, ["connections"], [INTEGRATIONS_SMTP_CONFIG.key]);
+    expect(await readSetting(store, INTEGRATIONS_SMTP_CONFIG)).toMatchObject({ host: "SMTP.Example.TEST", passwordLast4: "ab12" });
+    expect((await store.describeOne(INTEGRATIONS_SMTP_PASSWORD.key)).configured).toBe(true);
+    expect(cleared).toEqual([]);
+  });
+
+  it("the egress check (DNS) runs before the apply transaction, never while settings rows are locked (N13)", async () => {
+    await store.update(INTEGRATIONS_SMTP_CONFIG.key, SMTP);
+    const { document } = await exportAll(["connections"]);
+    await store.update(INTEGRATIONS_SMTP_CONFIG.key, { ...SMTP, host: "smtp-old.example.test" });
+    const preview = await transfer.preview(document, PASS, actor);
+    egressProbe = [];
+    try {
+      await applyWith(document, preview.digest, ["connections"], [INTEGRATIONS_SMTP_CONFIG.key]);
+      expect(egressProbe).toEqual([{ lockFree: true }]);
+    } finally {
+      egressProbe = null;
+    }
+    expect(await readSetting(store, INTEGRATIONS_SMTP_CONFIG)).toMatchObject({ host: "smtp.example.test" });
   });
 
   it("a flag turned on by the file stays off when the same apply clears the password", async () => {

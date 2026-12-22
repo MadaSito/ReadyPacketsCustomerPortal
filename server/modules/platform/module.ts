@@ -17,6 +17,7 @@ import { createPlatformTrashParticipant } from "./trash.js";
 import { computeSchemaStatus, schemaContractError } from "./schemaContract.js";
 import { PRESENTATION_SLIDES, slidesSchema } from "./settings.js";
 import { assertGenericWriteAllowed, getSettingDefinition } from "./settingsRegistry.js";
+import { clearConfigImportHooks } from "./configImportHooks.js";
 import { isPlatformSettingsStore, type PlatformSettingsStore, type SettingView } from "./settingsStore.js";
 
 export const DEFAULT_HEALTH_TIMEOUT_MS = 2_000;
@@ -101,6 +102,8 @@ function sanitizeComponent(component: ModuleHealth, fallbackName: string, now: D
 
 export function createPlatformModule(deps: ModuleDeps): PlatformModuleImpl {
   const { db, clock, logger, config, audit, storage } = deps;
+  // Platform is created first in every container: start the configuration import hooks registry empty (review d).
+  clearConfigImportHooks();
   const log = logger.child({ component: "platform" });
   const migrationsDir = config.migrationsDir ?? "migrations";
   const preview = config.deploymentProfile === "preview";

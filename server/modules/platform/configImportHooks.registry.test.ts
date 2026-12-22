@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { testConfig } from "../../config/env.js";
 import { createContainer } from "../../container.js";
-import { configImportHookFor, listConfigImportHooks } from "./configImportHooks.js";
+import { configImportHookFor, listConfigImportHooks, registerConfigImportHook } from "./configImportHooks.js";
 import { categoryOf, skipReasonOf } from "./configTransferPolicy.js";
 import { getSettingDefinition, listSettingDefinitions } from "./settingsRegistry.js";
 
@@ -51,5 +51,28 @@ describe("configuration import hooks registry", () => {
       .filter((def) => serverBound.test(`${def.label} ${def.description}`))
       .map((def) => def.key);
     expect(travelling).toEqual([]);
+  });
+
+  it("the ops alerts hook names both capabilities it requires (review b)", () => {
+    const hook = listConfigImportHooks().find((h) => h.id === "ops_alerts_attention")!;
+    expect(hook.capability).toBe("platform.settings.manage and ops.alerts.manage");
+  });
+
+  it("a new container starts from an empty registry, so no hook from an earlier container survives (review d)", () => {
+    registerConfigImportHook({
+      id: "leftover",
+      keys: ["synthetic.leftover.key"],
+      watch: [],
+      capability: "none",
+      hasCapability: () => false,
+      preview: async () => ({ rejected: [], consequences: {}, reenter: [] }),
+      apply: async () => undefined,
+    });
+    expect(configImportHookFor("synthetic.leftover.key")?.id).toBe("leftover");
+    const before = configImportHookFor(listConfigImportHooks()[0]!.keys[0]!);
+    createContainer(testConfig({ databaseUrl: t.url }), { db: t.db });
+    expect(configImportHookFor("synthetic.leftover.key")).toBeUndefined();
+    expect(listConfigImportHooks().map((h) => h.id)).toEqual(["backup_offsite", "files_rules", "graph", "ops_alerts_attention", "smtp", "stripe"]);
+    expect(configImportHookFor(before!.keys[0]!)).not.toBe(before);
   });
 });

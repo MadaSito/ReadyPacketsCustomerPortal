@@ -282,6 +282,8 @@ interface HookGroup {
   hook: ConfigImportHook;
   category: ConfigCategory;
   incoming: Map<string, unknown>;
+  /** Result of `hook.prepare`, computed before any transaction (N13). */
+  prepared: unknown;
 }
 
 interface Plan {
@@ -545,7 +547,7 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
       });
       if (same) continue;
       if (hook) {
-        const group = groups.get(hook.id) ?? { hook, category, incoming: new Map<string, unknown>() };
+        const group = groups.get(hook.id) ?? { hook, category, incoming: new Map<string, unknown>(), prepared: undefined as unknown };
         group.incoming.set(def.key, parsed.data);
         groups.set(hook.id, group);
       } else {
@@ -557,11 +559,13 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
     const hookGroups = [...groups.values()].sort((a, b) => (a.hook.id < b.hook.id ? -1 : 1));
     const hookReenter = new Set<string>();
     const consequences = new Map<string, string>();
+    // N13: DNS and egress checks run here, outside every transaction; the hooks re-check the result by value.
+    for (const group of hookGroups) group.prepared = group.hook.prepare ? await group.hook.prepare(actor, group.incoming) : undefined;
     const emailCodeAccounts = await db.transaction(async (tx: Tx) => {
       const count = deps.emailCodeAccounts ? await deps.emailCodeAccounts(tx) : 0;
       for (const group of hookGroups) {
         for (const key of group.hook.watch) versions[key] ??= (await settings.describeOne(key)).version;
-        const result = await group.hook.preview(tx, actor, group.incoming, { emailCodeAccounts: count });
+        const result = await group.hook.preview(tx, actor, group.incoming, { emailCodeAccounts: count, prepared: group.prepared });
         for (const item of result.rejected) reject(item.key, item.reason, group.category);
         for (const [key, text] of Object.entries(result.consequences)) consequences.set(key, text);
         for (const key of result.reenter) hookReenter.add(key);
@@ -693,7 +697,7 @@ export function createConfigTransfer(deps: ConfigTransferDeps) {
           assertGenericWriteAllowed(item.key);
           await settings.update(item.key, item.value, { expectedVersion: item.version, tx, ...(check ? { afterLock: (t: Tx) => check(item.key, item.value, t) } : {}) });
         }
-        for (const group of hookGroups) await group.hook.apply(tx, actor, group.incoming);
+        for (const group of hookGroups) await group.hook.apply(tx, actor, group.incoming, group.prepared);
         await audit.record(
           {
             category: "admin",

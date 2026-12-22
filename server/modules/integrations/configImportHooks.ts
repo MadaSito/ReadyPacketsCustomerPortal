@@ -73,35 +73,63 @@ function rejectKey(incoming: ConfigHookIncoming, configKey: string, flag: string
 
 /* ------------------------------------------------------------------------------------------------ SMTP */
 
+interface SmtpPrepared {
+  /** The endpoint the egress verdict is for (null when the file carries no SMTP config). */
+  endpoint: string | null;
+  allowed: boolean;
+}
+
+const endpointKey = (cfg: SmtpConfigSetting): string => JSON.stringify([cfg.host.toLowerCase(), cfg.port, cfg.tlsMode]);
+
 function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigImportHook {
-  async function validateFields(cfg: SmtpConfigSetting): Promise<boolean> {
+  function validateFieldsSync(cfg: SmtpConfigSetting): boolean {
+    if (cfg.host !== "" && !hasNoHeaderInjection(cfg.host)) return false;
+    if (cfg.username !== "" && !hasNoHeaderInjection(cfg.username)) return false;
+    if (cfg.fromAddress !== "" && !safeEmailAddressSchema.safeParse(cfg.fromAddress).success) return false;
+    if (cfg.replyToAddress !== "" && !safeEmailAddressSchema.safeParse(cfg.replyToAddress).success) return false;
+    // Same pre-check as the owner page (precheckSmtpPortAndTls); the schema already refuses port 25 and plaintext.
+    return cfg.tlsMode === "starttls" || cfg.tlsMode === "implicit";
+  }
+
+  /**
+   * N13: the egress check (DNS resolution, bounded by the egress DNS timeout) runs in `prepare`, before any
+   * transaction, as the owner page does. Inside the transaction the verdict is re-checked by value: it must be for
+   * exactly the endpoint being written.
+   */
+  async function prepare(_actor: SessionPrincipal, incoming: ConfigHookIncoming): Promise<SmtpPrepared> {
+    const fileCfg = incoming.get(INTEGRATIONS_SMTP_CONFIG.key) as SmtpConfigSetting | undefined;
+    if (!fileCfg) return { endpoint: null, allowed: true };
+    const endpoint = endpointKey(fileCfg);
+    if (fileCfg.host === "" || !validateFieldsSync(fileCfg)) return { endpoint, allowed: true };
     try {
-      if (cfg.host !== "" && !hasNoHeaderInjection(cfg.host)) return false;
-      if (cfg.username !== "" && !hasNoHeaderInjection(cfg.username)) return false;
-      if (cfg.fromAddress !== "" && !safeEmailAddressSchema.safeParse(cfg.fromAddress).success) return false;
-      if (cfg.replyToAddress !== "" && !safeEmailAddressSchema.safeParse(cfg.replyToAddress).success) return false;
-      // Same pre-check as the owner page (precheckSmtpPortAndTls); the schema already refuses port 25 and plaintext.
-      if (cfg.tlsMode !== "starttls" && cfg.tlsMode !== "implicit") return false;
-      if (cfg.host !== "") {
-        await egress.assertAllowed({ host: cfg.host, port: cfg.port, protocol: cfg.tlsMode === "implicit" ? "smtps:" : "smtp:" }, "smtp");
-      }
-      return true;
+      await egress.assertAllowed({ host: fileCfg.host, port: fileCfg.port, protocol: fileCfg.tlsMode === "implicit" ? "smtps:" : "smtp:" }, "smtp");
+      return { endpoint, allowed: true };
     } catch (error) {
-      if (error instanceof DomainError && error.code !== "AUDIT_UNAVAILABLE") return false;
+      if (error instanceof DomainError && error.code !== "AUDIT_UNAVAILABLE") return { endpoint, allowed: false };
       throw error;
     }
   }
 
-  async function plan(tx: Tx, incoming: ConfigHookIncoming): Promise<Plan<SmtpConfigSetting>> {
+  function validateFields(cfg: SmtpConfigSetting, prepared: unknown): boolean {
+    if (!validateFieldsSync(cfg)) return false;
+    const p = prepared as SmtpPrepared | undefined;
+    if (!p || p.endpoint !== endpointKey(cfg)) {
+      throw new DomainError("CONFLICT", "PREVIEW_STALE", "Settings changed since the preview. Preview the import again.");
+    }
+    return p.allowed;
+  }
+
+  async function plan(tx: Tx, incoming: ConfigHookIncoming, prepared: unknown): Promise<Plan<SmtpConfigSetting>> {
     const prev = await readSetting(deps.settings, INTEGRATIONS_SMTP_CONFIG, tx);
     const hasPassword = await isSecretConfigured(deps.settings, INTEGRATIONS_SMTP_PASSWORD, tx);
     const flagPrev = await readIntegrationFlag(deps.settings, INTEGRATIONS_SMTP_FLAG, tx);
     const fileCfg = incoming.get(INTEGRATIONS_SMTP_CONFIG.key) as SmtpConfigSetting | undefined;
     const rejected: ConfigHookPreview["rejected"] = [];
     let next = fileCfg ?? prev;
-    if (fileCfg && !(await validateFields(fileCfg))) rejected.push({ key: INTEGRATIONS_SMTP_CONFIG.key, reason: "INVALID_VALUE" });
+    if (fileCfg && !validateFields(fileCfg, prepared)) rejected.push({ key: INTEGRATIONS_SMTP_CONFIG.key, reason: "INVALID_VALUE" });
+    // N12: host names are case-insensitive, so a case-only difference keeps the password.
     const endpointChanged =
-      prev.host !== next.host || prev.port !== next.port || prev.tlsMode !== next.tlsMode || prev.username !== next.username;
+      prev.host.toLowerCase() !== next.host.toLowerCase() || prev.port !== next.port || prev.tlsMode !== next.tlsMode || prev.username !== next.username;
     const clearing = endpointChanged && hasPassword;
     if (clearing) next = { ...next, passwordLast4: null };
     const fileFlag = incoming.get(SMTP_FLAG) as boolean | undefined;
@@ -121,8 +149,9 @@ function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigIm
     watch: [INTEGRATIONS_SMTP_CONFIG.key, INTEGRATIONS_SMTP_PASSWORD.key, SMTP_FLAG, MAIL_SENDER_KEY],
     capability: MAIL_ADMIN_CAPABILITIES.join(" or "),
     hasCapability: mailCapable,
+    prepare,
     async preview(tx, _actor, incoming, context) {
-      const p = await plan(tx, incoming);
+      const p = await plan(tx, incoming, context.prepared);
       const consequences: Record<string, string> = {};
       const off = emailCodeSentence(context.emailCodeAccounts);
       if (incoming.has(INTEGRATIONS_SMTP_CONFIG.key)) {
@@ -137,9 +166,9 @@ function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigIm
       }
       return { rejected: p.rejected, consequences, reenter: p.clearing ? [INTEGRATIONS_SMTP_PASSWORD.key] : [] };
     },
-    async apply(tx, actor, incoming) {
+    async apply(tx, actor, incoming, prepared) {
       await assertAdminStepUpAnyInTx(deps, actor, tx, MAIL_ADMIN_CAPABILITIES);
-      const p = await plan(tx, incoming);
+      const p = await plan(tx, incoming, prepared);
       if (p.rejected.length > 0) throw validation("IMPORT_HAS_REJECTIONS", "The SMTP settings in this file cannot be imported. Nothing was changed.");
       await writeSetting(deps.settings, INTEGRATIONS_SMTP_CONFIG, p.next, tx);
       if (p.clearing) await deps.settings.setSecret(INTEGRATIONS_SMTP_PASSWORD.key, null, tx);
@@ -171,13 +200,18 @@ function createSmtpHook({ deps, checks, egress }: IntegrationHookDeps): ConfigIm
 
 /* ----------------------------------------------------------------------------------------------- Graph */
 
+interface GraphPrepared {
+  preset: boolean;
+}
+
 function createGraphHook({ deps, checks, egress, graphTokenCache }: IntegrationHookDeps): ConfigImportHook {
-  async function presetEnabled(): Promise<boolean> {
+  /** N13: the egress preset read runs before any transaction (it reads the allowlist on its own connection). */
+  async function prepare(): Promise<GraphPrepared> {
     const presets = await egress.listPresets();
-    return Boolean(presets.find((p) => p.key === "microsoft_graph")?.enabled);
+    return { preset: Boolean(presets.find((p) => p.key === "microsoft_graph")?.enabled) };
   }
 
-  async function plan(tx: Tx, incoming: ConfigHookIncoming): Promise<Plan<GraphConfigSetting> & { credentialsChanged: boolean; preset: boolean }> {
+  async function plan(tx: Tx, incoming: ConfigHookIncoming, prepared: unknown): Promise<Plan<GraphConfigSetting> & { credentialsChanged: boolean; preset: boolean }> {
     const prev = await readSetting(deps.settings, INTEGRATIONS_GRAPH_CONFIG, tx);
     const hasSecret = await isSecretConfigured(deps.settings, INTEGRATIONS_GRAPH_CLIENT_SECRET, tx);
     const flagPrev = await readIntegrationFlag(deps.settings, INTEGRATIONS_GRAPH_FLAG, tx);
@@ -201,7 +235,7 @@ function createGraphHook({ deps, checks, egress, graphTokenCache }: IntegrationH
     if (fileCfg && mailbox !== "" && from !== "" && !mailboxMatches) rejected.push({ key: INTEGRATIONS_GRAPH_CONFIG.key, reason: "INVALID_VALUE" });
     const fileFlag = incoming.get(GRAPH_FLAG) as boolean | undefined;
     const flagNext = clearing ? false : (fileFlag ?? flagPrev);
-    const preset = await presetEnabled();
+    const preset = (prepared as GraphPrepared | undefined)?.preset === true;
     if (flagNext && rejected.length === 0 && !(isCompleteGraphCredentials(next, hasSecret) && mailboxMatches && preset)) {
       rejected.push({ key: rejectKey(incoming, INTEGRATIONS_GRAPH_CONFIG.key, GRAPH_FLAG), reason: "INCOMPLETE_CONNECTION" });
     }
@@ -214,8 +248,9 @@ function createGraphHook({ deps, checks, egress, graphTokenCache }: IntegrationH
     watch: [INTEGRATIONS_GRAPH_CONFIG.key, INTEGRATIONS_GRAPH_CLIENT_SECRET.key, GRAPH_FLAG, INTEGRATIONS_SMTP_CONFIG.key, MAIL_SENDER_KEY],
     capability: MAIL_ADMIN_CAPABILITIES.join(" or "),
     hasCapability: mailCapable,
+    prepare,
     async preview(tx, _actor, incoming, context) {
-      const p = await plan(tx, incoming);
+      const p = await plan(tx, incoming, context.prepared);
       const consequences: Record<string, string> = {};
       const off = emailCodeSentence(context.emailCodeAccounts);
       if (incoming.has(INTEGRATIONS_GRAPH_CONFIG.key)) {
@@ -230,9 +265,9 @@ function createGraphHook({ deps, checks, egress, graphTokenCache }: IntegrationH
       }
       return { rejected: p.rejected, consequences, reenter: p.clearing ? [INTEGRATIONS_GRAPH_CLIENT_SECRET.key] : [] };
     },
-    async apply(tx, actor, incoming) {
+    async apply(tx, actor, incoming, prepared) {
       await assertAdminStepUpAnyInTx(deps, actor, tx, MAIL_ADMIN_CAPABILITIES);
-      const p = await plan(tx, incoming);
+      const p = await plan(tx, incoming, prepared);
       if (p.rejected.length > 0) throw validation("IMPORT_HAS_REJECTIONS", "The Microsoft Graph settings in this file cannot be imported. Nothing was changed.");
       await writeSetting(deps.settings, INTEGRATIONS_GRAPH_CONFIG, p.next, tx);
       if (p.clearing) await deps.settings.setSecret(INTEGRATIONS_GRAPH_CLIENT_SECRET.key, null, tx);

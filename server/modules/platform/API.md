@@ -337,17 +337,23 @@ time. No user agent and no IP in clear.
   capability, step-up and audit event. Hooks: `smtp`, `graph`, `stripe` (integrations), `backup_offsite` (backup),
   `files_rules` (files) and `ops_alerts_attention` (opsAlerts). Connection flags are re-derived by the hook: an SMTP
   endpoint change clears the password and verification and leaves mail off; Stripe always imports off.
+- A hook's optional `prepare` runs before any transaction: the SMTP egress check (one DNS lookup, bounded by the
+  egress DNS timeout, 5 s by default) and the Graph preset read. Inside the transaction the hook re-checks that the
+  verdict is for exactly the endpoint it writes, so no DNS work happens while settings rows are locked.
+- SMTP host names compare case-insensitively: a case-only difference keeps the password and verification.
 - `SettingsStore.lockVersionsInTx(keys, tx)` locks the rows in key order so a stale preview fails with
   `VERSION_MISMATCH` and the whole import rolls back, audit row included.
 
 Differences from `docs/engineering/INCREMENT_24_CONTRACT.md`:
 
 1. Connection flags and connection secrets are in the connections category, not in their feature's category.
-2. The opsAlerts hook requires both `platform.settings.manage` (step-up) and `ops.alerts.manage`; the owner page
-   requires only the first.
+2. The opsAlerts hook requires both `platform.settings.manage` (step-up) and `ops.alerts.manage` (its skipped
+   `capability` text names both); the owner page requires only the first. Open follow-up (outside increment 24):
+   `updateReminderConfig` should also require `ops.alerts.manage`, as C10.2 names it.
 3. Local bookkeeping also covers `credentialVersion` (Graph) and `lastPolicyUnmetSignaled` (backup), which keep their
    local values.
-4. Hooks live in a process-wide registry filled when each module is created; `configImportHooks.registry.test.ts`
-   checks that every `ownerHook` key has exactly one hook.
+4. Hooks live in a process-wide registry filled when each module is created. `createPlatformModule` empties it
+   first, so each container holds only its own modules' hooks. `configImportHooks.registry.test.ts` checks that
+   every `ownerHook` key has exactly one hook.
 5. The pre-existing generic flag `feature.backup.offhost.enabled` is still generically writable; the backup hook
    recomputes it from the backups storage assignment on import.
