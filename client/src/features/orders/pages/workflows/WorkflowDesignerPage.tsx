@@ -50,7 +50,7 @@ import {
   newTransition,
   nodeId,
   positionOf,
-  removeState,
+  removeStateWithResolution,
   removeTransition,
   setPosition,
   stateLabel,
@@ -63,10 +63,12 @@ import {
   type DraftTransition,
   type DraftView,
   type Layout,
+  type StatusRemovalResolution,
   type WizardStepId,
   type WorkflowIssue,
 } from "./model";
 import { PublishDraftDialog, publishBlockers, type PublishResult } from "./PublishDraftDialog";
+import { RemoveStatusDialog } from "./RemoveStatusDialog";
 import { AcceptanceGatesEditor, PhasesEditor, RulesReviewSummary, StateRulesFields, StorageFolderEditor } from "./rulesFields";
 
 export default function WorkflowDesignerPage() {
@@ -115,9 +117,14 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   const [problem, setProblem] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
   const [findingsOpen, setFindingsOpen] = useState(false);
+  const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
   const published = useRef<PublishResult | null>(null);
   const publishButton = useRef<HTMLButtonElement>(null);
   const publishReasonId = useId();
+
+  const confirmRemoveStatus = (index: number, resolution: StatusRemovalResolution) => {
+    edit((current) => ({ ...current, ...removeStateWithResolution(current.definition, current.layout, index, resolution) }));
+  };
 
   const edit = (next: (current: Editable) => Editable) => {
     edits.current += 1;
@@ -325,7 +332,7 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
           value={tab}
           onValueChange={setTab}
           items={[
-            { value: "phases", label: "Phases", content: <PhasesView definition={work.definition} issues={issues} disabled={busy} setDefinition={setDefinition} /> },
+            { value: "phases", label: "Phases", content: <PhasesView definition={work.definition} issues={issues} disabled={busy} setDefinition={setDefinition} onRequestRemoveStatus={setPendingRemovalIndex} /> },
             {
               value: "wizard",
               label: "Statuses wizard",
@@ -354,14 +361,24 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
                     publishable={publishable && !dirty}
                     dirty={dirty}
                     onJump={jump}
+                    onRequestRemoveStatus={setPendingRemovalIndex}
                   />
                 </Wizard>
               ),
             },
-            { value: "canvas", label: "Canvas", content: <CanvasView work={work} issues={issues} edit={edit} setDefinition={setDefinition} /> },
+            { value: "canvas", label: "Canvas", content: <CanvasView work={work} issues={issues} edit={edit} setDefinition={setDefinition} onRequestRemoveStatus={setPendingRemovalIndex} /> },
           ]}
         />
       </div>
+      <RemoveStatusDialog
+        open={pendingRemovalIndex !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemovalIndex(null);
+        }}
+        definition={work.definition}
+        index={pendingRemovalIndex}
+        onConfirm={confirmRemoveStatus}
+      />
     </>
   );
 }
@@ -401,8 +418,14 @@ export function addCatalogStatuses(definition: DraftDefinition, catalog: readonl
 }
 
 /** Increment 07 (D1): the phase editor (package A) over `definition.stages`; the server validates on save. */
-function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[]; disabled: boolean; setDefinition: (definition: DraftDefinition) => void }) {
-  const { definition, issues, disabled, setDefinition } = props;
+function PhasesView(props: {
+  definition: DraftDefinition;
+  issues: WorkflowIssue[];
+  disabled: boolean;
+  setDefinition: (definition: DraftDefinition) => void;
+  onRequestRemoveStatus: (index: number) => void;
+}) {
+  const { definition, issues, disabled, setDefinition, onRequestRemoveStatus } = props;
   const trpc = useTRPC();
   const catalog = useQuery(trpc.orders.statusCatalog.list.queryOptions({ includeRetired: true }, { retry: false, staleTime: 60_000 }));
   const stages = (definition.stages ?? []) as WorkflowStage[];
@@ -454,6 +477,11 @@ function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[
         </div>
       </Card>
     );
+  const stagedKeys = new Set(stages.flatMap((stage) => stage.statusKeys));
+  const unusedStates = definition.states
+    .map((state, index) => ({ state, index }))
+    .filter(({ state }) => state.key.trim() && !stagedKeys.has(state.key));
+
   return (
     <div className="flex flex-col gap-3">
       <div aria-live="polite">
@@ -471,6 +499,32 @@ function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[
         defaultView="canvas"
         headingLevel={2}
       />
+      {unusedStates.length > 0 ? (
+        <Card title="Statuses not used in any phase" headingLevel={2}>
+          <p className="text-body">
+            These statuses are still in this workflow draft, even though no phase uses them. You can remove them from the workflow in one step.
+          </p>
+          <ul className="mt-3 divide-y divide-line">
+            {unusedStates.map(({ state, index }) => (
+              <li key={`${state.key}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <OrderStatusBadge label={state.label.trim() || state.key} tone={state.tone} />
+                  <span className="font-mono text-xs text-muted">{state.key}</span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={disabled}
+                  onClick={() => onRequestRemoveStatus(index)}
+                >
+                  <Trash2 aria-hidden="true" className="size-4" />
+                  Remove from workflow
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
     </div>
   );
 }
@@ -488,6 +542,7 @@ interface StepBodyProps {
   publishable: boolean;
   dirty: boolean;
   onJump?: (issue: WorkflowIssue) => void;
+  onRequestRemoveStatus: (index: number) => void;
 }
 
 function StepBody(props: StepBodyProps) {
@@ -531,7 +586,7 @@ function StepBody(props: StepBodyProps) {
                   <div className="mt-3 flex flex-wrap gap-2">
                     <IconButton label={`Move ${state.label || `status ${index + 1}`} up`} icon={<ArrowUp aria-hidden="true" />} size="sm" variant="ghost" disabled={index === 0} onClick={() => setDefinition(moveState(definition, index, -1))} />
                     <IconButton label={`Move ${state.label || `status ${index + 1}`} down`} icon={<ArrowDown aria-hidden="true" />} size="sm" variant="ghost" disabled={index === definition.states.length - 1} onClick={() => setDefinition(moveState(definition, index, 1))} />
-                    <Button size="sm" variant="ghost" aria-label={`Remove ${state.label || `status ${index + 1}`}`} onClick={() => edit((current) => ({ ...current, ...removeState(current.definition, current.layout, index) }))}>
+                    <Button size="sm" variant="ghost" aria-label={`Remove ${state.label || `status ${index + 1}`}`} onClick={() => props.onRequestRemoveStatus(index)}>
                       <Trash2 aria-hidden="true" className="size-4" />
                       Remove
                     </Button>
@@ -707,7 +762,19 @@ export function toCanvas(definition: { states: readonly DraftState[]; transition
   return { nodes, edges };
 }
 
-function CanvasView({ work, issues, edit, setDefinition }: { work: Editable; issues: WorkflowIssue[]; edit: StepBodyProps["edit"]; setDefinition: (definition: DraftDefinition) => void }) {
+function CanvasView({
+  work,
+  issues,
+  edit,
+  setDefinition,
+  onRequestRemoveStatus,
+}: {
+  work: Editable;
+  issues: WorkflowIssue[];
+  edit: StepBodyProps["edit"];
+  setDefinition: (definition: DraftDefinition) => void;
+  onRequestRemoveStatus: (index: number) => void;
+}) {
   const { definition, layout } = work;
   const [selected, setSelected] = useState<FlowSelection>(null);
   const [connect, setConnect] = useState({ from: "", to: "" });
@@ -722,8 +789,11 @@ function CanvasView({ work, issues, edit, setDefinition }: { work: Editable; iss
   };
   const remove = (selection: NonNullable<FlowSelection>) => {
     const index = indexOfId(selection.id);
-    if (selection.type === "node") edit((current) => ({ ...current, ...removeState(current.definition, current.layout, index) }));
-    else setDefinition(removeTransition(definition, index));
+    if (selection.type === "node") {
+      onRequestRemoveStatus(index);
+      return;
+    }
+    setDefinition(removeTransition(definition, index));
     setSelected(null);
   };
 

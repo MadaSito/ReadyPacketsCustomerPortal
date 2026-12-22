@@ -130,7 +130,7 @@ export function AcknowledgementSection({ value, onChange, errors, disabled, prog
                 hint={`Optional, plain text, up to ${STAGE_ACK_MESSAGE_MAX.toLocaleString("en-US")} characters. When blank, the portal uses its standard lock warning.${source === "both" ? " The customer ticks it separately from the policy." : ""}`}
                 error={errors.message}
               >
-                <Textarea rows={3} maxLength={STAGE_ACK_MESSAGE_MAX} value={message} disabled={disabled} onChange={(event) => update({ message: event.currentTarget.value })} />
+                <Textarea rows={6} className="min-h-36 resize-y" maxLength={STAGE_ACK_MESSAGE_MAX} value={message} disabled={disabled} onChange={(event) => update({ message: event.currentTarget.value })} />
               </Field>
               <p className="text-xs text-muted" data-rp-ack-counter="">
                 {message.length.toLocaleString("en-US")} of {STAGE_ACK_MESSAGE_MAX.toLocaleString("en-US")} characters
