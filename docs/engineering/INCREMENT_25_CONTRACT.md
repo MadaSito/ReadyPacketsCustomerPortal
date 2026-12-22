@@ -1,364 +1,815 @@
-# Increment 25 contract — factory reset (DESIGN, revision 1)
+# Increment 25 contract — factory reset (DESIGN, revision 2)
 
-Status: design only. No product code until the security design review is done and the lead rules.
-Branch `feat/increment-25-factory-reset`, cut from `main` `565be7d2`. Server and contract: assurance_builder.
-Client: client_builder (after the ruling). SIEM catalogue names: to be agreed with observability_builder.
+Status: revision 2, design only. No product code until mfa_security_reviewer says the design is ready to build and
+the lead confirms. r2 writes in the lead's rulings (two messages, 10:18 and 10:19) and the reviewer's r1 findings
+M1–M5, L1–L5 and N1–N7, and adds a frozen API (section "Frozen API").
+
+Branch `feat/increment-25-factory-reset`, cut from `main` `565be7d2`. Owners:
+- Server, contract, central gate, files sweep and owner manifest, strong-actor port, backup interleaving, and the
+  jobs, identity and trash hooks: assurance_builder. The identity-side diff goes to identity_builder for a read.
+- SIEM `spoolNow` / `transmitNow` port, on-demand sealing use, catalogue entries and projection: observability_builder.
+- Screen: client_builder, after the API is frozen and the lead gives the word.
 
 Owner's need, summarised: an administrator can return the portal to an empty state. Every customer and everything
 customers created goes. Administrators stay so the portal stays usable. This is the most destructive operation
 in the product. Every shortcut is treated as a defect.
 
-All names, hosts and identifiers in this file are synthetic (for example `portal.example.test`, "Zeus Greene").
+All names, hosts and identifiers in this file are synthetic (for example `portal.example.test`).
 
-## Where the code contradicts the brief (read first)
+## r2 change log
 
-| # | Brief / ruling | What the code does today | Proposal |
+| Item | Source | Where |
+| --- | --- | --- |
+| Request-driven runner, no worker exemption, cannot be cancelled once deleting | K1/Q1, N2 | D9 |
+| Fixed 10-minute cancel window before any delete; start deadline | N5 (adopted) | D4, D9.2 |
+| Direct mail and direct SIEM transmit before any delete; stop if every channel fails; no-off-box acknowledgement | M5, Q4 changed | D8.3 |
+| Spool for stage and finish events; mails queued after the outbox stage | K2, Q4 | D8.4 |
+| One central gate refusing every writer except the runner; maintenance cannot be turned off; entry-point manifest test | M1, K3 | D10 |
+| Objects deleted by owner rows; `sweepNamespace` with an owner manifest test | M2 | D11 |
+| Actor must be a local session of a local strong administrator; break-glass rule; lock-out count | M3, L5 | D1, D7.3 |
+| Security incidents, alerts and abuse protection kept | M4 | D6, appendix |
+| Backup and reset serialise through `backup_archives` | L1, K7 | D12 |
+| DELETE only; no TRUNCATE, no AUTO_INCREMENT change, no foreign-key-check disabling; id-not-reused test | L2, lead | D9.5 |
+| Preview token: domain-separated HMAC, constant-time compare, single use | L3, lead | D3 |
+| Webhooks answered with retryable 503, nothing recorded | L4 | D10 |
+| Only holds on removed data block; audit holds do not | N4, K5 | D2 |
+| Evidence-exported acknowledgement when invoices, receipts or acceptances exist | N6 | D3, D4 |
+| Backup deletion is its own entry point; retention untouched | N7 | D7.2 |
+| Preview says what stays (audit with pseudonymous references, incidents, erased tokens, counters) | N1 | D3 |
+| Second-administrator approval deferred | Q2 | Out of scope |
+| Every administrator-role account kept, disabled or trashed included; count shown | Q6 | D6 |
+| SIEM destinations, audit retention settings and the egress allowlist never reset | K8 widened | D6, D7.3 |
+| Classification manifest of all 223 tables and 5 namespaces; test fails on unclassified | lead | D5, appendix |
+| Last verified backup time on the preview, recommended not required | lead | D3 |
+| After-reset checks: consistency, chain, new customer and order, upgrade | lead | D14 |
+| SIEM attribute `run_public_id` withheld (in `SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS`); correlation uses the resource ref | observability_builder | D8.2 |
+
+## Where the code contradicts the brief (r1, kept for the record)
+
+| # | Brief / ruling | What the code does today | Ruled |
 | --- | --- | --- | --- |
-| K1 | Ruling 9: "staged, idempotent and resumable **by the worker**", with ruling 2 "maintenance active" | While worker maintenance is on, the queue claims nothing and schedules nothing: `claim()` and `scheduleTick()` both return early on `gateDraining(tx)` (`server/modules/jobs/queue.ts`). A reset job would never run. | D9.1: a dedicated reset runner driven by the acting administrator's requests (bounded steps, durable run row, lease). No exception to the maintenance gate. Alternative B (one gate-exempt job type) is listed for the reviewer. |
-| K2 | Ruling 8: reset events "queued to SIEM destinations before deletion starts" | During maintenance the audit sealer (`audit.chain.seal`, a scheduled job, `server/modules/audit/index.ts`) does not run, and SIEM delivery returns early when draining (`runDeliveryCycle`, `server/modules/siem/index.ts`). Nothing reaches SIEM until maintenance ends. | D8.3: the runner seals its own start event on demand and asks SIEM to **spool** (project into `siem_outbox`) without transmitting. Transmission happens when maintenance ends. The screen says so. Needs a small SIEM port (observability_builder). |
-| K3 | Ruling 2: "maintenance active and queue drained" is enough | `queue_drained` describes the queue only, "not proof that unregistered web writers … have stopped" (`server/modules/jobs/API.md`). Worker maintenance does not block customer or staff sign-in or web writes. Customer-access maintenance (Increment 04) blocks customers only; staff are never blocked. | D2: require both worker maintenance **and** customer-access maintenance, and add a reset lock that refuses new non-administrator sessions and every non-reset write path that the runner deletes from (D9.4). |
-| K4 | Ruling 5: remove "customer-ID history" | Permanent deletion keeps a keyed erasure token per customer ID in `customer_ref_reservations` so an ID is never reissued (`eraseCustomerRefsInTx`, `server/modules/identity/API.md`; trash invariant 8, `server/modules/trash/API.md`). Order folders in external storage are named from the order reference and customer ID (`server/modules/storage/rootLayout.ts`). | D5.3: remove the history rows and all readable IDs, but keep the keyed `erased:` reservation tokens, `order_reference_counters` and `compliance_sequences`. Otherwise a new customer can be given an old customer's ID or order number, and the folders the reset could not delete (ruling 10) would then match the new customer. |
-| K5 | Ruling 5: remove "payment and invoice records held locally" and "policy acceptance records and stamped copies" | Permanent deletion today deliberately **keeps** issued invoices, receipts and refund notes ("Deleted order" / "Deleted account" labels, `server/modules/compliance/complianceTrashIncrement09.test.ts`) and keeps policy acceptances (onboarding note in trash invariant 2). | Follow the ruling (remove them) but make it visible: the preview names these as accounting and consent evidence, shows counts, and recommends exporting them first. Open question Q3: keep issued invoices by default instead? |
-| K6 | Ruling 7(ii): "only if the process can do so safely — if only root can, give the root command" | Backups are not root-only. Archives are objects in the same private storage root (`newKey("backups")`, `server/modules/backup/index.ts`; `ObjectStorage`, `server/core/types.ts`). The backup unit runs as the same `readypackets` user (`deploy/systemd/readypackets-backup@.service`). The web process already deletes archives through retention (two-phase `RETENTION_PURGE_PENDING`, `server/modules/backup/retention.ts`). | D7.2: the process deletes backups itself through the existing two-phase path. No root command is needed. Held archives are never deleted (refuse, D2). |
-| K7 | Ruling 2 preconditions | The scheduled backup (`readypackets-backup.timer`, daily 03:30 UTC) calls `runBackupDirect` from `scripts/ops/backup/run-backup.ts`, which does not check maintenance (pre-upgrade backups must run under maintenance). It could capture a half-reset database. | D9.5: `runBackupDirect` refuses with `FACTORY_RESET_IN_PROGRESS` while a reset run is open. |
-| K8 | Ruling 7(iii) "reset integrations" | SIEM destinations live in `siem_destinations` with their credentials. Resetting them would drop the spooled reset events before delivery. | D7.3: SIEM destinations and the SIEM spool are always kept, even with the configuration option. |
+| K1 | "resumable by the worker" with maintenance on | `claim()` and `scheduleTick()` return early on `gateDraining(tx)` (`server/modules/jobs/queue.ts`). | Request-driven runner (D9). |
+| K2 | events "queued to SIEM before deletion" | The sealer `audit.chain.seal` is a scheduled job; `runDeliveryCycle` returns early when draining (`server/modules/siem/index.ts`). | Direct transmit of the confirmed event (D8.3) plus spool (D8.4). |
+| K3 | "maintenance and drained" is enough | `queue_drained` is "not proof that unregistered web writers … have stopped" (`server/modules/jobs/API.md`). | Customer maintenance plus a central gate (D10). |
+| K4 | remove customer-ID history | `eraseCustomerRefsInTx` keeps keyed `erased:` tokens so IDs are never reissued; external folders are named from order and customer references (`server/modules/storage/rootLayout.ts`). | Keep tokens and counters (D5.5). |
+| K5 | remove invoices and acceptances | Permanent deletion keeps them today (`server/modules/compliance/complianceTrashIncrement09.test.ts`). | Remove, with warning and acknowledgement (D3, D4). |
+| K6 | backups maybe root-only | Archives live in the private store (`newKey("backups")`); the backup unit runs as `readypackets`. | The portal deletes them (D7.2). |
+| K7 | backup during reset | `runBackupDirect` does not check maintenance. | Refuses under the gate (D12). |
+| K8 | reset integrations | SIEM destinations hold the reset's evidence path. | Never reset (D6). |
 
 ## Step 1 — facts from `main` `565be7d2`
 
-### a. Stores holding customer or order data
+Unchanged from r1 except where marked. Paths are on `main`.
 
-Source: `CREATE TABLE` statements in `migrations/*.sql` (223 tables) and the module schemas. The trash participant
-manifest `EXPECTED_CONTAINER_PARTICIPANTS` (`server/modules/trash/service.ts`) lists the 21 modules that hold
-per-customer or per-order rows: identity, assurance, orders, files, platform, jobs, portable, compliance,
-billingProfile, cart, sharepoint, integrations, payments, engagement, community, knowledge, publicApi, automations,
-referrals, promotions, onboarding.
+### a. Stores
 
-| Category | Tables (prefix families) |
-| --- | --- |
-| Accounts and sessions | `users`, `user_sessions`, `identity_tokens`, `identity_sign_in_events`, `identity_session_restrictions`, `sso_identities`, `sso_auth_requests`, `assurance_accounts`, `assurance_challenges`, `assurance_email_codes`, `assurance_passkeys`, `assurance_recovery_codes`, `customer_billing_profiles`, `customer_maintenance` (settings, not personal) |
-| Customer IDs | `customer_ref_history`, `customer_ref_reservations` |
-| Orders and phases | `orders`, `order_acknowledgements`, `order_admin_tasks`, `order_completion_jobs`, `order_customer_grants`, `order_grants`, `order_import_provenance`, `order_line_items`, `order_lock_history`, `order_name_history`, `order_notes`, `order_phase_locks`, `order_policy_acceptances`, `order_question_answers`, `order_questions`, `order_reassignments`, `order_references`, `order_stage_progress`, `order_stage_runs`, `order_status_history`, `order_task_notes`, `order_task_waivers` |
-| Order counters and workflows (configuration) | `order_reference_counters`, `order_status_catalog`, `order_workflows`, `order_workflow_versions`, `order_workflow_version_layouts`, `order_workflow_drafts`, `order_workflow_imports` |
-| Files | `order_files`, `order_file_versions`, `order_file_customer_removals`, `file_access_log`, `file_archive_tickets`, `file_archives`, `file_download_tickets`, `file_playback_grants` |
-| Messages, notifications, support | `engagement_order_messages`, `engagement_order_message_attachments`, `engagement_order_message_reads`, `engagement_notifications`, `engagement_notification_preferences`, `engagement_support_tickets`, `engagement_support_ticket_messages`, `engagement_support_ticket_history`, `engagement_import_provenance` |
-| Payments | `payment_attempts`, `payment_refunds`, `payment_webhook_events`, `payment_webhook_rejections` |
-| Invoices and receipts | `compliance_invoices`, `compliance_invoice_lines`, `compliance_invoice_payments`, `compliance_invoice_refunds`, `compliance_payment_receipts`, `compliance_receipt_refund_notes`, `compliance_provider_events`, `compliance_sequences` (counter) |
-| Policies | `policy_acceptances`, `policy_accepted_copies` (stamped copies), `policy_declines`, `policy_enforcement_actions`, `policy_enforcement_preferences`, `policy_notice_preferences`, `policy_notice_recipients`, `policy_notices`; configuration: `policy_documents`, `policy_versions` |
-| Jobs and mail | `job_runs`, `job_attempts`, `job_maintenance` (gate), `mail_outbox`, `mail_attempts`, `mail_transport_attempts`, `mail_manual_resends`, `mail_audit_verification`; configuration: `mail_templates`, `mail_template_versions` |
-| Trash | `trash_purge_runs`, `trash_purge_run_targets`, `trash_idempotency_keys`, `trash_cleanup_sweeps`, `trash_retention_deferrals`, `trash_retention_state` |
-| Portable bundles | `portable_exports`, `portable_imports`, `portable_import_objects`, `portable_import_records`, `portable_import_steps`, `portable_mappings`, `portable_package_reservations` |
-| Commerce and engagement extras | `carts`, `cart_*`, `catalog_*` (configuration), `community_*`, `knowledge_*` (articles are configuration; `knowledge_search_logs` is usage data), `intake_*`, `promo_*`, `referral*`, `report_*`, `automation*`, `onboarding_*` (wizard versions are configuration, `onboarding_progress` is per customer), `platform_consent_records` |
-| External-storage records | `storage_connections`, `storage_assignments`, `storage_managed_order_roots`, `storage_managed_file_copies`, `storage_file_copies`, `storage_copy_attempts`, `storage_order_folder_runs`, `storage_order_folder_sets`, `storage_order_folder_templates`, `storage_google_drive_folders`, `storage_oauth_attempts`, `sharepoint_order_sync`, `sharepoint_sync_config` |
-| Public API | `api_keys`, `api_idempotency`, `api_rate_windows`, `api_request_log`, `api_signature_nonces`, `api_settings` |
-| Security and rate limits | `security_incident*`, `security_correlation_state`, `operational_alerts`, `http_rate_limit_counters` |
+223 tables (`CREATE TABLE` in `migrations/*.sql`; no `DROP TABLE`). Every one is classified in the appendix.
+172 foreign keys; 111 reference `users` (97 `ON DELETE no action`, 8 `cascade`, 6 `set null`). Kept configuration
+rows can reference staff accounts (for example knowledge article authors, mail template editors, policy version
+publishers, all `no action`), which matters for option i (D5.9).
 
-Foreign keys: 172 `REFERENCES` clauses. 111 point at `users`: 97 `ON DELETE no action`, 8 `cascade`, 6
-`set null`. Deletion must run child-first in a fixed order; a single `DELETE FROM users` would fail.
+One private storage root `config.storageDir` (`/var/lib/readypackets/storage` on native,
+`deploy/systemd/readypackets-runtime.conf`). Five namespaces (`ObjectStorage.newKey`, `server/core/types.ts`). The
+store validates keys with a module-private `parseKey` (`server/modules/files/storage.ts`), opens relative to the
+root with `O_NOFOLLOW`, and refuses anything not a regular, process-owned, 0600, single-link file. Its only
+directory walk today is `sweepStaging` (staging namespace, upload-owned leaves).
 
-File storage: one private root `config.storageDir`, `/var/lib/readypackets/storage` on native
-(`deploy/systemd/readypackets-runtime.conf` `ReadWritePaths`). Opaque keys in five namespaces: `files`, `staging`,
-`exports`, `backups`, `quarantine` (`ObjectStorage.newKey`, `server/core/types.ts`). The implementation
-(`server/modules/files/storage.ts`) validates every key against a fixed pattern (`parseKey`), opens directories
-relative to the root handle with `O_NOFOLLOW`, and refuses files that are not regular, owned by the process user,
-mode 0600 and single-linked. Branding images (`platform_presentation_images`) are in the same store.
+`newKey` callers and owners (reviewer M2, verified):
 
-Derived data: `engagement_search_tokens` (keyed blind-index search tokens over messages);
-`knowledge_search_logs`; blind indexes on rows such as the e-mail index on `users` (removed with the row).
-Pseudonyms in audit and SIEM are computed with `rp_pseudonym_key` (`readypackets-runtime.conf`); no pseudonym
-map table was found.
+| Namespace | Caller | Owner rows | Reset class |
+| --- | --- | --- | --- |
+| `files` | `files/index.ts` (uploads, versions) | `order_files`, `order_file_customer_versions` | removed |
+| `files` | `knowledge/service.ts` | `knowledge_article_attachments` | configuration |
+| `files` | `platform/presentation.ts` | `platform_presentation_images` | configuration |
+| `files` | `portable/importService.ts` (adopted file versions) | `order_files` after adoption | removed |
+| `staging` | `files/index.ts`, `portable/importService.ts` | upload sessions, import objects | removed |
+| `exports` | `files/archives.ts` | `file_archives` | removed |
+| `exports` | `portable/exportService.ts` | `portable_exports` | removed |
+| `exports` | `audit/exports.ts` | `audit_exports` | **kept** |
+| `quarantine` | `portable/importService.ts` | `portable_import_objects` | removed |
+| `backups` | `backup/index.ts` | `backup_archives` | option ii |
+
+Derived data: `engagement_search_tokens`, `knowledge_search_logs`, `knowledge_article_view_dedup`, row blind indexes.
+No pseudonym map table (pseudonyms are keyed HMAC under `rp_pseudonym_key`).
 
 ### b. Backups
 
-- Native: archives are `.rpbk` objects in the private storage root under the `backups` namespace, with rows in
-  `backup_archives`, `backup_verifications`, `backup_restore_drills`, `backup_legal_holds`, `backup_remote_copies`.
-  The backup unit `deploy/systemd/readypackets-backup@.service` runs as `User=readypackets`, the same user as the
-  portal and worker, with its own database credential and backup key. Timer `readypackets-backup.timer`: daily
-  03:30 UTC.
-- The web process can list, create, verify, download and prune archives (`server/modules/backup/API.md`).
-  Retention deletes in two phases and never deletes a held archive or the last-known-good verified archive
-  (`server/modules/backup/retention.ts`). So the portal can delete local backups itself. Root is not required.
-- Restore is operator command line only (`scripts/ops/restore/restore-isolated.ts`); sandbox root setting
-  `backup.recovery.sandbox_root` (default `/var/lib/readypackets-recovery`, `server/modules/backup/settings.ts`).
-  Restore sandboxes outside the storage root are not reachable by the portal process (`ProtectSystem=strict`).
-- Off-site copies (`server/modules/backup/offsite.ts`) are never deleted by local retention.
-- Docker: confirmed no backups. "Backups … **none** — the image has no database client and no backup key"
-  (`deploy/docker/README.md`, comparison table). Operator copies of the Docker volumes are outside the portal.
+Native: `.rpbk` objects in the `backups` namespace with rows in `backup_*`. The unit
+`deploy/systemd/readypackets-backup@.service` runs as `readypackets` with its own database account; per
+`deploy/mysql/accounts.sql` that account has SELECT on the schema and UPDATE only on `backup_archives` (reviewer L1).
+Timer: daily 03:30 UTC. The portal already deletes archives through two-phase retention
+(`server/modules/backup/retention.ts`), which never deletes a held or the last-known-good archive. Off-site copies
+(`server/modules/backup/offsite.ts`) are never deleted locally. Restore is command line only. Docker: no backups
+(`deploy/docker/README.md`).
 
-### c. Audit log, hash chain, SIEM
+### c. Audit and SIEM
 
-- `server/modules/audit/chain.ts`: events are inserted unsealed; the sealer (job `audit.chain.seal`, every 10 s)
-  appends them to `audit_chain` with consecutive `seq` and an HMAC link over the previous hash. Verification detects
-  modified rows, deleted rows without a keyed retention tombstone, sequence gaps, reordering and tail truncation
-  (head row plus Ed25519-signed checkpoints).
-- Deleting or truncating `audit_events` or `audit_chain` outside retention makes verification fail (`missing`,
-  seq gap, head mismatch). The only sanctioned removal is retention (`server/modules/audit/retention.ts`):
-  policy bounds 30..3650 days, sealed rows only, legal-hold and open-case events kept, a keyed tombstone per
-  removed event, a checkpoint per run.
-- `audit_events` has no foreign key to `users`, so deleting users does not break audit rows; they keep the numeric
-  actor id.
-- SIEM: job `siem.deliver` (every 10 s) reads sealed events in `seq` order through `readEventsAfter`, projects them
-  through the catalogue allowlist into `siem_outbox`, and transmits (`server/modules/siem/API.md`). During
-  maintenance neither sealing nor delivery runs (K1, K2).
-- Limit (stated in chain.ts): anyone holding the chain key can rewrite history; the independent SIEM copy and
-  exported checkpoints are the mitigation.
+HMAC chain, sealer takes `audit_chain_head` `FOR UPDATE` (`server/modules/audit/chain.ts`), signed checkpoints,
+keyed retention tombstones (`server/modules/audit/retention.ts`, 30..3650 days). Any other deletion breaks
+verification. `audit_events` has no foreign key to `users`; it keeps numeric actor ids, pseudonyms and public ids.
+SIEM reads sealed events only; neither sealing nor delivery runs while draining.
 
 ### d. Building blocks
 
-| Need | Existing block | Path |
-| --- | --- | --- |
-| Strong administrator | `requireStrongActor`: refuses e-mail proof for sign-in or step-up and any account ever e-mail-capable | `server/modules/assurance/admin.ts` |
-| Fresh step-up | `hasFreshStepUp`, `STEP_UP_MAX_AGE_MS` = 10 min; in-transaction `sessions.assertCurrent` | `server/trpc/trpc.ts`, `server/modules/portable/transferPolicy.ts` (`assertCurrentTransferActor`) |
-| Local administrator policy lock | `assurance.lockLocalAdministratorPolicy(tx)` | `server/modules/assurance/admin.ts` |
-| Maintenance and drain | `isDraining(tx)`, `workerMaintenance()` states `open`/`unproved`/`draining`/`queue_drained` | `server/modules/jobs/admin.ts` |
-| Customer access maintenance | `maintenance.customerAccess(tx)`, `identity.sessions.endAllCustomers` | `server/modules/jobs/API.md` (Increment 04) |
-| Unknown outcomes | `job_runs.state = 'unknown' AND reconciled_at IS NULL` counted as `unresolved`; `reconcileMany` | `server/modules/jobs/admin.ts` |
-| Mail unknown | `mail_outbox.state in ('held','unknown')` | `server/modules/jobs/admin.ts` (`health`) |
-| Permanent deletion per customer and order | Trash coordinator with participant registry, fenced runs, per-target checkpoints | `server/modules/trash/service.ts`, `ports.ts`, `API.md` |
-| Customer ID erasure | `eraseCustomerRefsInTx` | `server/modules/identity/API.md` |
-| Legal holds | orders `lock_state = 'legal_hold'`; `audit_legal_holds`; `backup_legal_holds` | `server/modules/trash/service.ts`, migrations |
-| Backup deletion | two-phase retention purge | `server/modules/backup/retention.ts` |
-| Confined file deletion | `ObjectStorage.delete(key)` with `parseKey` | `server/modules/files/storage.ts` |
-| Typed confirmation | trash (customer ID), audit retention (`REMOVE`), reconcile (`RECONCILED`) | as listed |
-| Canonical host | `config.canonicalOrigin` (`RP_CANONICAL_ORIGIN`) | `server/config/env.ts` |
+`requireStrongActor` (`server/modules/assurance/admin.ts`, local to the service, needs a port, L5); break-glass
+rule `wouldLoseLastLocalAdministrator`, `assertLocalAdministratorRemains`, `breakGlassHealth`
+(`server/modules/assurance/breakGlass.ts`); `hasFreshStepUp` (`server/trpc/trpc.ts`); `workerMaintenance()` and
+unresolved unknown outcomes (`server/modules/jobs/admin.ts`); customer access maintenance (`server/modules/jobs/API.md`);
+trash coordinator lease and fencing pattern (`server/modules/trash/service.ts`); `eraseCustomerRefsInTx`
+(`server/modules/identity/API.md`); legal holds (orders `lock_state = 'legal_hold'`, `backup_legal_holds`,
+`audit_legal_holds`); backup two-phase deletion; `config.canonicalOrigin` (`server/config/env.ts`); the isolated
+routers for the public API and webhooks (`server/http/isolatedRoutes.ts`) and the module raw routes
+(`server/http/moduleRoutes.ts`).
 
-Why the trash coordinator is not reused as-is: it refuses while draining or under customer maintenance
-(`isMaintenanceBlockingCleanup`), it tombstones `users` rather than deleting them, it keeps invoices and policy
-acceptances, and its files and sharepoint participants call external providers to delete copies
-(`EXTERNAL_COPIES_UNREACHABLE`, invariant 5). Ruling 10 forbids external calls. The reset reuses its
-**participant idea and lock order**, not its run.
+### e. External systems
 
-### e. External systems the portal cannot or must not clean
-
-- SharePoint and other storage connections: folders and copies recorded in `sharepoint_order_sync`,
-  `storage_managed_order_roots`, `storage_managed_file_copies`, `storage_file_copies`, `storage_google_drive_folders`.
-- Payment providers (Stripe, Square): payments, refunds and customers at the provider; local mirrors in
-  `payment_*` and `compliance_provider_events`.
-- Mail already sent: in recipients' mailboxes and the provider's logs.
-- SIEM copies: everything already transmitted.
-- Off-server backup copies: `backup_remote_copies` destinations.
-- Not found: any portal-held copy of mail bodies beyond the encrypted outbox (expires within 72 h, `jobs/API.md`).
+SharePoint and other storage connections; payment providers; mail already sent; SIEM copies; off-server backups.
+Not touched by the reset (D13).
 
 ## Design
 
-### D1 — Who (ruling 1, accepted)
+### D1 — Who
 
-1. New capability `platform.factory_reset`, granted to `admin` only in `shared/capabilities.ts`, never to staff,
-   never in any public-API scope, never accepted from a portable import (the importer has no path to it).
-2. The router procedure requires a full session (no pending steps), live role `admin` re-read inside the
-   transaction, `requireStrongActor`, and a step-up taken **after** the preview was issued and no older than
-   2 minutes at confirmation (tighter than the general 10 minutes).
-3. API-token sessions are refused before any other check (`FACTORY_RESET_INTERACTIVE_ONLY`).
+1. Capability `platform.factory_reset`, `admin` only (`shared/capabilities.ts`); never staff; never in a public-API
+   scope; no import path.
+2. Every factory-reset procedure, including reads that reveal run state, requires:
+   - a full interactive session, no pending steps, re-read inside the transaction (`sessions.assertCurrent`);
+   - live role `admin`;
+   - a **local** session (password plus portal factor), not an SSO session (M3/L5);
+   - the account is a local administrator per the break-glass rule;
+   - the strong-actor rule through a new exported port `assurance.strongActor.assertInTx(tx, principal)` wrapping
+     `requireStrongActor` (no e-mail proof, never e-mail-capable).
+3. API-token principals are refused first (`INTERACTIVE_ONLY`). Read-only `readiness` and `current` are also
+   available to any full administrator so the readiness screen can show "reset in progress" (K3); they return no
+   counts of personal data.
+4. Step-up freshness (`stepUpAt`, at most 2 minutes old at the call):
+   - `confirm`: step-up taken after the preview was issued;
+   - `start`: step-up taken after `confirmedAt`;
+   - `continue`: a fresh step-up when the lease has lapsed or the caller is not the lease holder; otherwise the
+     step-up that started or last took over the run;
+   - `cancel`, `abandon`: a fresh step-up.
 
-### D2 — Preconditions (ruling 2, extended by K3)
+### D2 — Preconditions
 
-Checked at preview, at confirmation (inside the confirming transaction, rows locked `FOR SHARE`) and at each runner
-step. No bypass flags. Each failure returns one plain reason:
+Checked at preview, at confirm (inside the run-creating transaction, singleton rows locked `FOR SHARE`), at start,
+and at every step. No bypass flags.
 
-| Code | Plain reason |
+| Reason code | Plain reason |
 | --- | --- |
 | `MAINTENANCE_REQUIRED` | Turn on maintenance and wait until the queue is drained. |
 | `QUEUE_NOT_DRAINED` | Jobs are still running. Wait until the queue shows "Queue drained". |
 | `UNKNOWN_OUTCOMES` | Some jobs or messages have an unknown outcome. Reconcile them first. |
 | `CUSTOMER_MAINTENANCE_REQUIRED` | Turn on customer access maintenance so customers cannot sign in. |
-| `LEGAL_HOLD_PRESENT` | An order, backup or audit record is under legal hold. Release it first or do not reset. |
-| `RESET_ALREADY_RUNNING` | Another reset is in progress. |
+| `LEGAL_HOLD_PRESENT` | An order is under legal hold, or a backup is held and you chose to delete backups. Release the hold through its own screen first. |
+| `RESET_ALREADY_OPEN` | Another reset is scheduled or in progress. |
 | `BACKUP_RUNNING` | A backup is being written. Wait for it to finish. |
 | `PORTABLE_TRANSFER_OPEN` | A portable import or export is not finished. |
 | `TRASH_PURGE_OPEN` | A permanent deletion is still running. |
 
-Legal holds: the reset refuses rather than skipping held items. Skipping would leave a partial reset with
-customer data that the screen calls "removed".
+Holds: only holds on data the reset removes block it — order legal holds always, backup holds when option ii is
+chosen. Audit legal holds do not block because the audit log is kept (N4). The reset is never a way round a hold.
 
-### D3 — Preview (ruling 3, accepted)
+### D3 — Preview
 
-`platform.factoryReset.preview({ options })` returns server-computed fields only:
-`removed[]` and `kept[]` (category key, plain label, count), `external[]` (fixed list from Step 1e with local counts,
-for example "SharePoint order folders recorded: 12"), `evidenceWarnings[]` (invoices, receipts, policy acceptances),
-`options` echoed, `confirmationHost` (the host of `config.canonicalOrigin`), `previewToken`, `expiresAt`.
-No names, e-mail addresses or customer IDs are returned, only counts.
+`factoryReset.preview` (a mutation: it issues a token, is rate limited and audited). Server fields only, counts only:
 
-Token: `previewToken = base64url(payload) + "." + HMAC(rp_token_hash_key, payload)` via the existing keyed-hash
-service. `payload = { v, actorUserId, sessionId, options, fingerprint, issuedAt, expiresAt }`, lifetime 10 minutes.
-`fingerprint` = SHA-256 over the per-category counts plus the maximum row id of each removed table, the
-configuration version counters (when option iii is on) and the list of administrator ids kept. A preview is stale
-when the token is expired, issued to another session, or the fingerprint recomputed at confirmation differs.
+- `removed[]`, `kept[]`, `resetByConfiguration[]`: `{ category, label, count }` (categories in D8.2).
+- `stays[]` (N1), fixed plain lines: the audit log with its pseudonymous references and public ids; security
+  incidents, alerts and abuse-protection records; retired customer IDs as keyed tokens; order and invoice number
+  counters ("customer IDs and order numbers are never reissued, because folders in connected storage are not
+  deleted").
+- `external[]`: the fixed list from D13 with local counts.
+- `administratorsKept`: `{ total, disabled, trashed, losingAccess }`. `losingAccess` counts kept administrators
+  who could not sign in after the configuration option (SSO-only accounts when SSO is reset); 0 when the option
+  is off.
+- `evidence`: `{ mailRecipients, siemDestinations, offBoxEvidence: boolean }`.
+- `lastVerifiedBackupAt` (ISO or null) and a fixed recommendation line; not required.
+- `requiredAcknowledgements[]`: `evidence_exported` when issued invoices, receipts or policy acceptance records
+  exist (N6); `no_off_box_evidence` when no mail route and no enabled SIEM destination exist (M5).
+- `confirmationHost`: host of `config.canonicalOrigin`.
+- `cancelWindowMinutes`: 10.
+- `previewToken`, `expiresAt` (10 minutes).
 
-### D4 — Confirmation (ruling 4, accepted)
+Token (L3): `payload = { v: 1, actorUserId, sessionId, options, requiredAcknowledgements, counts, fingerprint,
+issuedAt, expiresAt, nonce }`; `token = base64url(payload) + "." + base64url(HMAC-SHA-256(K, "rp.factory_reset.preview/1|" + base64url(payload)))`
+with `K` the token-hash key through the existing keyed-hash service. Verified with a constant-time compare.
+`fingerprint` = SHA-256 over the per-category counts, the maximum `id` of each removed or erased table that has an
+auto-increment `id` (count only for the others), the configuration row versions when option iii is on, and the
+sorted ids of kept administrators. Single use: `SHA-256(token)` is stored in the run row under a unique index.
 
-`platform.factoryReset.confirm({ previewToken, confirmationHost })`: high-risk rate category, step-up per D1.2,
-`confirmationHost` compared case-insensitively with the canonical host, token verified and fingerprint recomputed
-inside the transaction that creates the run row. Stale → `FACTORY_RESET_PREVIEW_STALE` ("The data changed since you
-looked. Review the new preview."). One active run is enforced by a unique slot column (pattern from
-`trash_cleanup_sweeps.active_slot`).
+### D4 — Confirm, cancel window, start
 
-### D5 — Always removed (ruling 5, with K4 and K5)
+1. `factoryReset.confirm({ previewToken, confirmationHost, acknowledgements })`: high-risk rate category; D1
+   checks; host compared case-insensitively; token verified; every `requiredAcknowledgements` entry must be `true`;
+   fingerprint recomputed inside the transaction that inserts the run row. Stale →
+   `PREVIEW_STALE` ("The data changed since you looked. Review the new preview.").
+2. Confirm deletes nothing. It creates the run in state `scheduled`, takes the central gate (D10), writes
+   `platform.factory_reset.confirmed`, then performs the evidence step (D8.3).
+3. Cancel window: fixed 10 minutes from `confirmedAt` (not a setting). Any local strong administrator may
+   `cancel` (fresh step-up): state `cancelled`, gate released, `platform.factory_reset.cancelled` audited, direct
+   notices sent as in D8.3.
+4. After the window, the acting administrator or another local strong administrator presses `start` (fresh
+   step-up). Start deadline: 60 minutes after the window ends. If not started by then the next read or call moves
+   the run to `expired`, releases the gate and audits `platform.factory_reset.expired`. No background timer is
+   needed; the readiness screen calls `current`.
+5. From the first delete the run can only be continued or abandoned (D9.6), never cancelled (N2).
 
-1. Every non-administrator account (customers, and staff only with option i) and everything tied to it: sessions,
-   tokens, sign-in events, SSO identities, assurance factors, billing profiles, consent records, notification
-   preferences, onboarding progress, API keys.
-2. Every order and everything hanging off it (all `order_*` rows above except counters, status catalogue and
-   workflows), files and versions, file tickets and logs, messages, attachments, reads, support tickets,
-   notifications, search tokens, carts, intake answers, promotions and referral usage, community and knowledge
-   usage logs, report snapshots, automation run history.
-3. Order file objects and every other object in the `files` (except branding images unless option iii),
-   `staging`, `exports` and `quarantine` namespaces.
-4. Payment and invoice records held locally, policy acceptances, declines, notices and stamped copies.
-5. Customer-ID history rows and the readable current IDs. Kept: the keyed `erased:` reservation tokens,
-   `order_reference_counters`, `compliance_sequences` (K4). No number or ID is ever reissued.
-6. Portable bundles (rows and `exports` objects), trash tables, job history (`job_runs`, `job_attempts` in terminal
-   states), mail outbox and attempts.
-7. Local records of external copies (`sharepoint_order_sync`, `storage_managed_*`, `storage_file_copies`, folder
-   runs). Before removal the runner writes their counts per provider into the final report (counts only).
-8. `security_incident*`, `operational_alerts` and `http_rate_limit_counters` rows that reference removed users.
+### D5 — Classification manifest
 
-Not removed by default: audit tables (D8), backups (option ii), configuration (option iii).
+1. One manifest in code, `server/modules/factoryReset/manifest.ts`, assigns every table one class:
+   `REMOVE` (all rows), `REMOVE_OWNED` (rows of removed accounts; administrators' rows kept), `ERASE` (rows kept,
+   values replaced by keyed tokens), `KEEP`, `CONFIG` (reset to shipped defaults only with option iii), `BACKUP`
+   (option ii). The appendix is the r2 content of that manifest.
+2. Every storage namespace is classified with its owners (table in Step 1a).
+3. Test `manifest.test.ts`: reads the live schema of a migrated test database (`information_schema.tables`) and
+   fails when a table is unclassified or classified but absent. A second test fails when a `newKey` caller has no
+   declared owner (D11). No "delete everything except" logic anywhere.
+4. Always removed: every non-administrator account (customers; staff only with option i) and every row classified
+   `REMOVE` or `REMOVE_OWNED`, and their objects.
+5. Customer IDs (K4): `customer_ref_history` rows removed; `customer_ref_reservations` rewritten to keyed `erased:`
+   tokens with `eraseCustomerRefsInTx`; `order_reference_counters` and `compliance_sequences` kept.
+6. Derived counters on kept rows are recomputed in `verify` (for example `community_categories.topic_count`,
+   `promo_codes.redemption_count` when option iii is off).
+7. Administrators' own rows in `REMOVE` tables (for example their notifications) are removed with the table.
+8. Rows the reset itself writes after a stage (its queued mails) are written after that stage completes.
+9. Removed accounts: deleted. A removed staff account still referenced by a kept row (only possible under option i
+   without option iii, for example a knowledge article author) is erased in place with the existing identity
+   tombstone routine (`purged_at`, keyed e-mail placeholder, name erased, factors and sessions removed) and counted
+   as `staff_erased_in_place`. Authorship is never rewritten.
 
-### D6 — Always kept (ruling 6, extended)
+### D6 — Always kept
 
-Administrator accounts (every `role = 'admin'` row, whatever its status) with their credentials, factors, passkeys,
-recovery codes, sessions of the acting administrator, and their own security history; key material (outside the
-database); the release; the migration ledger; the maintenance gate rows; the audit tables; SIEM destinations,
-cursor and spool (K8); the reset run table; the counters in D5.5; `platform_reencrypt_checkpoints`.
+Every administrator-role account, disabled or trashed included (Q6), with credentials, factors, passkeys and recovery
+codes and their own sign-in history; the acting administrator's current session (all other sessions are revoked,
+administrators included); key material; the release; the migration ledger; maintenance gate rows; the audit tables
+and audit retention settings; security incidents, correlation state, operational alerts and abuse protection
+(M4); SIEM destinations, cursor and spool and the egress allowlist (K8 widened); the run table; the counters in
+D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii states.
 
-Administrators' own rows in removed categories (for example an administrator's notifications) are removed with the
-category. Every session except the acting administrator's current session is revoked, administrators included.
+### D7 — Options (booleans, off by default, each in the token)
 
-### D7 — Options (ruling 7)
+1. `staff`: also remove staff accounts (D5.9).
+2. `backups` (native only; hidden on Docker): delete the local archives through a new backup-module entry point
+   `backup.factoryReset.deleteLocalArchives(run)` (N7). It deletes the object, then clears `storage_key` with the
+   same two-phase intent as retention, including the last-known-good archive, and refuses if any archive is held.
+   `runRetention` is not changed. Off-site copies and their records stay and are listed.
+3. `configuration`: reset `CONFIG` rows to shipped defaults (delete the rows; registry defaults apply; seeded
+   defaults are re-seeded by the same code the installer uses). Never reset: SIEM destinations, the egress allowlist,
+   audit retention policies, `platform_settings` keys owned by audit or SIEM, and keys marked `ownerWriteOnly`.
+   Lock-out (M3): the actor is a local strong administrator (D1.2), so at least one administrator always keeps
+   access; the runner also asserts `breakGlassHealth.localMfaAdministrators >= 1` after the configuration stage;
+   the preview shows `administratorsKept.losingAccess`. Session restrictions return to their shipped default
+   (disabled); the preview says "session restrictions return to the shipped default (off)", not "unlocked".
 
-Each is off by default, named on the preview with its own counts, and part of the token payload.
+### D8 — Audit and evidence
 
-1. Option i — also remove staff accounts. Same treatment as customers. Orders assigned to removed staff are
-   already removed.
-2. Option ii — also delete backups stored on this server (K6). Uses the existing two-phase retention deletion,
-   including the last-known-good archive (the only intentional exception to retention's rule, stated on screen).
-   Refused if any archive is held (D2). Off-site copies are not touched and are listed. Native only; on Docker the
-   option is not shown ("This installation keeps no backups").
-3. Option iii — also reset configuration to shipped defaults: platform settings, workflows and status catalogue,
-   catalogue, policy documents and versions, mail templates, branding and images, knowledge articles, onboarding
-   wizard versions, storage connections and integrations, public-API settings. Never reset: SIEM destinations,
-   settings marked `ownerWriteOnly`, and any setting whose default would lock out the remaining administrators. The
-   lock-out rule: after the reset every kept administrator must be able to sign in with local authentication and
-   their own strong factor. Concretely the local administrator policy (`assurance_local_admin_policy`) is set to
-   allow local sign-in, SSO enforcement is turned off, and session restrictions (IP allowlists) are cleared. The
-   preview lists these three effects.
+1. The audit log is always kept. There is no option to clear it (Q5, N1).
+2. Catalogue (observability_builder owns the entries). Resource `{ type: "factory_reset_run", publicId }`;
+   external correlation uses the envelope's keyed resource reference and `correlation_id`. `run_public_id` is not an
+   attribute (it is in `SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS`, `server/modules/siem/catalogue.ts`).
+   - category `admin`: `platform.factory_reset.previewed`, `.confirmed`, `.refused`, `.cancelled`, `.started`,
+     `.continued`, `.abandoned`;
+   - category `system`: `platform.factory_reset.stage_completed`, `.stage_failed`, `.expired`, `.completed`,
+     `.evidence_sent`.
+   - Forwarded attributes: `stage` (closed list, D9.3), `reason_code` (closed list, Frozen API), `option_staff`,
+     `option_backups`, `option_configuration` (booleans), `evidence_channel` (`mail` | `siem`).
+   - Forwarded safe counts: `removed_<category>` and `not_removed_<category>` for the closed category list in the
+     Frozen API (every key at most 40 characters), plus `mail_sent`, `mail_failed`, `siem_delivered`,
+     `siem_failed`, `siem_skipped`.
+   - Nothing personal is recorded, so nothing is withheld except the local run id.
+3. Evidence before any delete (M5, lead's changed Q4). In `confirm`, after the run row commits:
+   1. Seal on demand with the same sealer (`ctx.chain.sealPending()`, which takes `audit_chain_head` `FOR UPDATE`, so
+      a sealer resuming after maintenance cannot fork the chain) and write a signed checkpoint.
+   2. Send the "reset confirmed" security mail directly to every administrator with a verified address through the
+      mail transport, synchronously, at most 10 seconds per recipient and 60 seconds in total. Normal egress rules
+      apply; nothing is loosened.
+   3. Call `siem.transmitNow({ eventIds: [confirmedEventId], timeoutMs: 10000 })`. It transmits once per enabled
+      destination through the normal egress and TLS path and returns
+      `{ publicId, status: "delivered" | "failed" | "skipped", reasonCode? }[]`. `skipped` means the destination's
+      category or severity filter does not take the event; it is not a failure.
+   4. Record per-recipient and per-destination results in the run row (no addresses; recipient public ids and
+      destination names) and write `platform.factory_reset.evidence_sent` with counts.
+   5. If at least one channel is configured and every configured channel failed, the run moves to `failed` with
+      `EVIDENCE_CHANNELS_FAILED` before any delete; the gate is released; the administrator may try again with a new
+      preview. If no mail route and no enabled destination exist, the preview required `no_off_box_evidence`.
+   The same direct notices are sent on `cancel`.
+4. Spool for later events (K2): before each stage and at finish the runner seals on demand and calls
+   `siem.spoolNow({ upToSeq })`. It projects sealed events up to `upToSeq` into `siem_outbox` for every destination,
+   ignoring the drain gate, under the per-destination lease, never transmitting. It returns every destination,
+   disabled ones included: `{ destinations: { publicId, spooled, state: "spooled" | "spool_full" | "disabled" | "failing" }[], cursorSeq }`,
+   where `cursorSeq` is the highest sealed sequence actually projected (at most `upToSeq`). Transmission happens when
+   maintenance ends. Spool failure after the evidence step does not stop the run; it is reported.
+5. Queued security mails (Q4): "stage failed" and "reset finished" mails are written to the outbox only once the
+   `jobs_and_mail` stage has completed, so that stage never removes them; a stage failure before then is recorded in
+   the run row and its mail is queued at that point. They go out when maintenance ends. If option iii removed
+   the mail settings, the report says "Security e-mails are held until mail is configured again."
 
-### D8 — Audit (ruling 8)
+### D9 — Runner
 
-1. The audit log is always kept. Recommendation: **do not offer** an option to clear it. Reasons: (a) the reset is
-   the single action an attacker with a stolen administrator session most wants to hide, and clearing evidence in
-   the same action defeats ruling 8's own goal; (b) audit retention already removes old events lawfully, with
-   tombstones and checkpoints, within the 30..3650-day policy; (c) SIEM copies would remain anyway, so the local
-   clear gives no real privacy gain; (d) a "new chain beginning with the old final hash" is still a local record
-   that the chain-key holder can rewrite, so it adds no evidence beyond the checkpoint that retention already
-   writes. The reviewer is asked to judge.
-2. Events, one request id across the whole run (`run_public_id` attribute), counts only, no personal data:
-   `platform.factory_reset.previewed`, `platform.factory_reset.confirmed`, `platform.factory_reset.refused`,
-   `platform.factory_reset.stage_completed`, `platform.factory_reset.stage_failed`,
-   `platform.factory_reset.completed`. Names to be agreed with observability_builder before build.
-3. Ordering: the `confirmed` event is written in the confirming transaction. Before the first deletion the runner
-   (a) seals pending audit events on demand (`sealPending`), (b) writes a signed checkpoint, (c) calls a new SIEM
-   port `spoolNow()` that projects sealed events into `siem_outbox` for every enabled destination without
-   transmitting and without the drain check (K2). If an enabled destination cannot spool (spool full, destination
-   failing) the run stops before deleting with `SIEM_SPOOL_UNAVAILABLE`. Transmission happens when maintenance
-   ends; the screen says "Your SIEM receives these events when maintenance is turned off."
+1. Table `factory_reset_runs` (additive migration). Columns:
+   - `id`, `public_id`, `state`, `stage`, `stage_index`, `options_json`, `fingerprint`;
+   - `preview_token_hash` (unique), `actor_user_id`;
+   - `confirmed_at`, `window_ends_at`, `start_deadline`, `started_at`, `finished_at`;
+   - `lease_owner`, `lease_session_id`, `fencing_token`, `lease_expires_at`;
+   - `counts_json`, `not_removed_json`, `evidence_json`, `last_reason_code`;
+   - `active_slot` (unique, non-null while scheduled, running, paused or failed-after-start; null otherwise), `version`.
+   Run rows are never deleted.
+2. States: `scheduled` → `cancelled` | `expired` | `running`; `running` ⇄ `paused` (lease lapsed); `running` →
+   `failed` (a step error, continuable) → `running`; `running` → `completed`; `paused` | `failed` → `abandoned`.
+   `failed` before `started_at` (evidence failure) is terminal.
+3. Stages, fixed order (closed list):
+   1. `revoke_sessions`
+   2. `external_records_report`
+   3. `orders`
+   4. `files`
+   5. `messages`
+   6. `billing_and_policies`
+   7. `commerce_and_community`
+   8. `portable_and_trash`
+   9. `customer_ids` (before accounts: erasure reads the user rows)
+   10. `accounts`
+   11. `jobs_and_mail`
+   12. `backups` (option ii)
+   13. `configuration` (option iii)
+   14. `objects_sweep`
+   15. `verify`
+   16. `report`
 
-### D9 — Execution (ruling 9, changed by K1)
+   Each stage is idempotent: it deletes by "what is still there for its manifest entries", never by a list captured
+   earlier.
+4. Each `start` or `continue` call: D1 checks; precondition re-check; takes or renews the lease with a token CAS
+   (lease 60 s); performs one bounded step (at most 500 rows per table, 200 objects, or 20 s); commits; returns the
+   run view. Every delete transaction first locks the run row `FOR SHARE` and compares `(state, fencing_token,
+   lease_owner)`. A stale holder is refused with `LEASE_LOST`. A closed browser leaves the run `paused` after the
+   lease lapses.
+5. SQL rules (L2, lead): DELETE only, in bounded batches. No TRUNCATE. No `ALTER TABLE … AUTO_INCREMENT`. No
+   `SET FOREIGN_KEY_CHECKS=0`. The delete order is computed child-first from `information_schema.key_column_usage`
+   of the migrated schema at build time and frozen in the manifest; a test fails if the frozen order differs from
+   the live foreign-key graph.
+6. `abandon({ runId, confirmationHost })`: from `paused` or `failed` after start only. It releases the gate, keeps
+   the honest partial report, audits `platform.factory_reset.abandoned`, and leaves maintenance on. The readiness
+   screen then shows "A reset was abandoned at stage N."
+7. Crash: any stage may stop between commits. Nothing is reported removed until its stage commits.
+8. `verify` recounts every manifest entry; non-zero counts are listed in `not_removed` with a reason
+   (`invalid_key`, `object_missing`, `still_referenced`, `held`). It also runs the after-reset checks in D14.1 and
+   asserts the break-glass rule.
 
-1. Runner: `platform_factory_reset_runs` row (state, stage, per-stage counts, lease owner, fencing token,
-   `lease_expires_at`, options, fingerprint, actor). The acting administrator's screen calls
-   `platform.factoryReset.continue({ runId })`; each call takes the lease, performs one bounded step (at most 500
-   rows per table or 200 objects), commits, and returns progress. A closed browser leaves the run `paused`; any
-   strong administrator can continue it after the lease expires (step-up required). Alternative B for the reviewer:
-   one job type exempt from the drain gate. Not recommended: it weakens the guarantee that maintenance means no
-   background work.
-2. Stages, fixed order, each idempotent (deletes by "what is left", never by a list captured earlier):
-   `revoke_sessions` → `siem_spool` → `external_records_report` → `orders_and_children` → `files_objects` →
-   `messages_and_notifications` → `billing_and_policies` → `accounts` → `portable_trash_jobs_mail` →
-   `backups` (option ii) → `configuration` (option iii) → `verify` → `report`.
-3. Rows are removed child-first in a fixed order derived from the foreign-key graph, with a test that fails if a new
-   table referencing `users` or `orders` is not placed in it (same role as the trash manifest test).
-4. Reset lock: while a run is open, identity refuses new sessions for every non-administrator
-   (`FACTORY_RESET_IN_PROGRESS`), and the write paths of the removed modules refuse. Payment webhooks for removed
-   orders are answered as today for unknown orders (recorded rejections).
-5. `runBackupDirect` refuses while a run is open (K7).
-6. Objects: deleted only through `ObjectStorage.delete(key)`, whose key pattern and root-relative, no-follow open
-   already confine it. Keys come from the database rows and are re-validated by `parseKey`; a key that fails is
-   counted as `not_removed.invalid_key`, never resolved as a path. An orphan sweep of the four namespaces uses the
-   storage module's own directory walk (no paths from data).
-7. Crash: any stage may stop between commits. The screen reads the run row and shows the current stage, counts so
-   far and a Continue button. Nothing is reported removed until its stage commits.
-8. `verify` recounts every category; any non-zero count is listed as "not removed" with a reason. The final report
-   (screen and an e-mail to administrators, counts only) lists removed, kept, not removed, external.
+### D10 — Central gate (M1, K3)
 
-### D10 — External systems (ruling 10, accepted)
+1. Held from `confirm` until `completed`, `cancelled`, `expired`, `abandoned`, or `failed` before start. The gate
+   is the run row's `active_slot`, read through one function `factoryReset.gate.isHeld(tx?)`.
+2. One Express middleware, placed right after request context and host validation and before the isolated routers
+   (`server/http/app.ts`), refuses while the gate is held:
+   - every request under `/api/v1` (public API), `/api/webhooks/inbound`, `/api/payments/webhooks`,
+     `/api/payments/return`, the signed webhook path and the SAML ACS path, with `503`, `Retry-After: 600`,
+     reason `FACTORY_RESET_IN_PROGRESS`; nothing is recorded by the modules (L4);
+   - every non-GET/HEAD request to module raw routes (`/api/<module>/…`);
+   - every tRPC mutation except an explicit allowlist: `factoryReset.*`, password sign-in, the MFA challenge, step-up,
+     and sign-out.
+3. Identity (hook, read by identity_builder) refuses to issue a session to any non-administrator while the gate is
+   held, inside the session-issuing transaction. Administrators may sign in, and only `factoryReset.*` mutations
+   work for them.
+4. Defence in depth inside the modules:
+   - `jobs.admin.setMaintenance` and `setCustomerMaintenance` refuse to turn maintenance off;
+   - identity refuses role changes and administrator creation;
+   - trash refuses purges;
+   - `runBackupDirect` refuses (D12). All with `FACTORY_RESET_IN_PROGRESS`.
+5. The readiness and maintenance screens show the gate: `jobs.admin.workerMaintenance` and
+   `jobs.maintenanceBanner` gain `factoryReset: { state, stage, stageIndex, stageCount } | null`.
+6. Manifest test (M1 part 3): enumerates every Express route registered in `createApp` (isolated routers, module
+   raw routes, the SAML ACS, health, static) and every tRPC procedure in `appRouter`. It fails when a mutating entry
+   point is neither refused by the gate nor in the allowlist. A second test drives one representative request per
+   entry point with the gate held and expects the refusal.
 
-No provider calls at any stage. The preview and the report show a fixed block: "Not changed by this reset:
-SharePoint and other connected storage folders; records at your payment provider; e-mail already sent; copies held
-by your SIEM; backup copies stored off this server." with the local counts from D5.7.
+### D11 — Objects (M2)
 
-### D11 — Abuse limits (ruling 11)
+1. Objects are deleted through their owner rows, child-first, with `storage.delete(key)`. `delete` validates the key
+   itself; `INVALID_OBJECT_KEY` is caught and counted as `not_removed.invalid_key`. No path from data is resolved.
+2. New files-module method `sweepNamespace(name, isReferenced, { signal, limit })` (assurance_builder builds it in
+   `server/modules/files/storage.ts`). It walks one namespace with the same root-relative, no-follow directory handles
+   as `sweepStaging`, never follows a link, deletes only regular, process-owned 0600 single-link files whose key is
+   not referenced, and returns counts.
+3. `isReferenced` is the union of keys that every kept-data owner declares through an owner registry:
+   - knowledge attachments, branding images and audit exports;
+   - backup archives when option ii is off;
+   - anything added later.
+4. Manifest test (M2 part 3): fails when a `newKey` caller in `server/` has no declared owner. At run time,
+   `objects_sweep` refuses (`OBJECT_OWNER_UNDECLARED`) and deletes nothing if any expected owner is not registered.
+5. Namespaces swept: `files`, `staging`, `exports`, `quarantine`; `backups` only with option ii (by owner rows
+   only, not by sweep).
 
-1. Rate limits: preview 10 per hour per administrator; confirm 3 per day per installation.
-2. One reset at a time (D4 unique slot).
-3. Security e-mail to every administrator at confirmation and at completion (and on `stage_failed`). Because the
-   queue is drained, these are queued into the mail outbox and sent when maintenance ends; the screen says so.
-   Open question Q4: send the confirmation mail directly, bypassing the queue.
-4. Second-administrator approval: offer as an optional setting `platform.factory_reset.require_second_admin`, off
-   by default, refused to enable when fewer than two strong administrators exist. When on, confirmation creates a
-   pending run that a different strong administrator approves with step-up within 30 minutes. Recommendation:
-   defer to a later increment (Q2).
+### D12 — Backup interleaving (L1, K7)
 
-### D12 — Native and Docker
+1. `runBackupDirect` (and the queued backup job) first inserts its `running` row in `backup_archives` (a table its
+   database account may write), then checks `factoryReset.gate.isHeld()`; if held, it marks the row `failed` with
+   `FACTORY_RESET_IN_PROGRESS`, logs "A factory reset is in progress; backup skipped.", and exits non-zero.
+2. `confirm` reads `backup_archives` rows in state `running` under `FOR SHARE` in the run-creating transaction and
+   refuses with `BACKUP_RUNNING`.
+3. An interleaving test covers both orders.
+
+### D13 — External systems
+
+No provider calls at any stage. The preview and report show: "Not changed by this reset: SharePoint and other
+connected storage folders; records at your payment provider; e-mail already sent; copies held by your SIEM; backup
+copies stored off this server." with the local counts taken in `external_records_report` before those records are
+removed.
+
+### D14 — After-reset checks, native and Docker
+
+1. In `verify` and in tests:
+   - database consistency: every foreign key holds (a query per frozen edge);
+   - `verifyChain` reports no break;
+   - a new customer can register and create an order, and gets a new customer ID and the next order number;
+   - a user created after the reset has an id greater than the old maximum (L2).
+   The upgrade path (`deploy/upgrade.sh`) runs in CI against a reset database: a new CI step, or a test that runs
+   the migration suite and the release upgrade checks on it.
+2. Native and Docker differences:
 
 | Aspect | Native | Docker |
 | --- | --- | --- |
-| Backups option | shown | not shown, no backups |
-| Storage root | `/var/lib/readypackets/storage` | storage volume (same code path) |
-| Backup timer exclusion (D9.5) | needed | not applicable |
-| Off-server copies | possible | operator volume copies, listed as external |
-| Maintenance and drain | same | same |
+| Option `backups` | shown | hidden ("This installation keeps no backups") |
+| Backup exclusion D12 | needed | not applicable |
+| Storage root | `/var/lib/readypackets/storage` | storage volume, same code |
+| Off-server copies | listed | operator volume copies, listed as external |
+| Maintenance, gate, runner | same | same |
 
-### D13 — Migration, SIEM, tests, scope
+### D15 — Rate limits
 
-Migration (additive, one): `platform_factory_reset_runs` (D9.1) and one setting row only if Q2 is accepted. No
-column changes on existing tables.
+Preview: 10 per hour per administrator. Confirm: 3 per day per installation. Cancel, start, continue and abandon:
+the high-risk category. One open run at a time (`active_slot`).
 
-SIEM catalogue: the six events in D8.2, category `admin` (confirmed, refused) and `system` (stage, completed),
-forwarded attributes `run_public_id`, `stage`, `options`, forwarded safe counts per category; nothing withheld
-because nothing personal is recorded. Owner: observability_builder.
+## Frozen API
 
-Tests to add (server unless marked):
-1. Staff, customer and API-token principals are refused (`FORBIDDEN`) and nothing is written.
-2. An administrator whose method is e-mail, or who was ever e-mail-capable, is refused (`STRONG_VERIFICATION_REQUIRED`).
-3. Step-up older than the preview, or older than 2 minutes, is refused.
-4. Wrong host phrase is refused.
-5. Stale preview: data changed, options changed, token expired, other session — each refused.
-6. Each precondition in D2 refuses with its code.
-7. Mid-run crash: kill after each stage commit and mid-stage; continue completes; counts add up; no double counting.
-8. Lease takeover by a second administrator after expiry; a stale holder's write is fenced out.
-9. Path confinement: rows with keys containing `..`, absolute paths, symlinks in the store → not followed, counted
-   as not removed; nothing outside the root changes.
-10. Administrators survive with credentials and factors and can sign in afterwards; the acting session survives;
-    all others are revoked.
-11. Counters kept: a customer created after the reset gets a new customer ID and order numbers continue.
-12. Audit chain verifies after the reset; the reset events are in the chain and in `siem_outbox` before the first
-    delete.
-13. Option ii deletes local archives and never off-site copies; refused under a backup hold.
-14. Option iii: an administrator who had SSO enforced can still sign in locally afterwards.
-15. Upgrade afterwards: run the migration suite and the release upgrade path on a reset database.
-16. FK-order manifest test (D9.3).
-17. Client (client_builder): screen renders only server fields; axe-clean; states paused, failed, completed.
+Router `factoryReset` (new module `server/modules/factoryReset/`), mounted in `server/trpc/root.ts`. Inputs are
+`z.strictObject`. Errors are `DomainError` with the reason codes below. Times are UTC ISO strings.
 
-Out of scope: any change to external systems; restoring a reset; clearing the audit log (unless the reviewer and
-lead decide otherwise); Docker backups; per-customer selective reset; second-administrator approval (if Q2 defers it).
+```ts
+type ResetOptions = { staff: boolean; backups: boolean; configuration: boolean };
 
-## Open questions for the lead
+type Category =
+  | "customers" | "staff" | "staff_erased_in_place" | "sessions" | "account_factors" | "api_keys"
+  | "orders" | "order_records" | "order_files" | "file_objects" | "messages" | "notifications"
+  | "support_tickets" | "payments" | "invoices" | "receipts" | "policy_acceptances" | "policy_copies"
+  | "customer_ids_erased" | "carts" | "intake_submissions" | "community_content" | "referrals_promotions"
+  | "portable_bundles" | "trash_records" | "job_history" | "mail_history" | "external_copy_records"
+  | "integration_history" | "reports" | "backups" | "configuration" | "other_rows";
 
-- Q1. Execution model: request-driven runner (recommended) or a drain-exempt job type?
-- Q2. Second-administrator approval: build now as an optional setting, or defer?
-- Q3. Issued invoices and receipts: remove as ruled (with warnings), or keep by default with an option to remove?
-- Q4. Security e-mails during maintenance: queue them (sent after maintenance ends) or send directly?
-- Q5. Audit clear option: confirm it is not offered.
-- Q6. Disabled or trashed administrator accounts: keep (recommended) or remove?
-- Q7. Changes needed in other owners' modules: jobs (backup exclusion and reset lock reads), identity (session
-  refusal during a run), SIEM (`spoolNow` port), trash (reset lock). Who builds each?
+type Stage =
+  | "revoke_sessions" | "external_records_report" | "orders" | "files" | "messages" | "billing_and_policies"
+  | "commerce_and_community" | "portable_and_trash" | "customer_ids" | "accounts" | "jobs_and_mail"
+  | "backups" | "configuration" | "objects_sweep" | "verify" | "report";
+
+type ReasonCode =
+  | "INTERACTIVE_ONLY" | "FORBIDDEN" | "LOCAL_SESSION_REQUIRED" | "STRONG_VERIFICATION_REQUIRED"
+  | "STEP_UP_REQUIRED" | "CONFIRMATION_MISMATCH" | "PREVIEW_STALE" | "ACKNOWLEDGEMENT_REQUIRED"
+  | "MAINTENANCE_REQUIRED" | "QUEUE_NOT_DRAINED" | "UNKNOWN_OUTCOMES" | "CUSTOMER_MAINTENANCE_REQUIRED"
+  | "LEGAL_HOLD_PRESENT" | "RESET_ALREADY_OPEN" | "BACKUP_RUNNING" | "PORTABLE_TRANSFER_OPEN"
+  | "TRASH_PURGE_OPEN" | "EVIDENCE_CHANNELS_FAILED" | "WINDOW_OPEN" | "WINDOW_CLOSED" | "RUN_EXPIRED"
+  | "RUN_NOT_FOUND" | "INVALID_STATE" | "LEASE_HELD" | "LEASE_LOST" | "LOCKOUT_RISK"
+  | "OBJECT_OWNER_UNDECLARED" | "RATE_LIMITED" | "FACTORY_RESET_IN_PROGRESS";
+
+type CountLine = { category: Category; label: string; count: number };
+
+type Readiness = {
+  checks: { code: ReasonCode; ok: boolean; plainReason: string }[]; // the D2 list, in order
+  canPreview: boolean;
+  openRun: RunView | null;
+};
+
+type PreviewView = {
+  options: ResetOptions;
+  removed: CountLine[]; kept: CountLine[]; resetByConfiguration: CountLine[];
+  stays: string[]; external: { label: string; count: number | null }[];
+  administratorsKept: { total: number; disabled: number; trashed: number; losingAccess: number };
+  evidence: { mailRecipients: number; siemDestinations: number; offBoxEvidence: boolean };
+  lastVerifiedBackupAt: string | null; backupRecommendation: string;
+  requiredAcknowledgements: ("evidence_exported" | "no_off_box_evidence")[];
+  confirmationHost: string; cancelWindowMinutes: 10;
+  previewToken: string; expiresAt: string;
+};
+
+type RunState = "scheduled" | "cancelled" | "expired" | "running" | "paused" | "failed" | "completed" | "abandoned";
+
+type RunView = {
+  runId: string; state: RunState; stage: Stage | null; stageIndex: number; stageCount: number;
+  options: ResetOptions;
+  confirmedAt: string; windowEndsAt: string; startDeadline: string;
+  startedAt: string | null; finishedAt: string | null;
+  actingAdministrator: { publicId: string; isYou: boolean };
+  lease: { held: boolean; byYou: boolean; expiresAt: string | null };
+  removed: CountLine[]; notRemoved: (CountLine & { reason: "invalid_key" | "object_missing" | "still_referenced" | "held" })[];
+  evidence: {
+    mail: { recipients: number; sent: number; failed: number };
+    siem: { destinationName: string; status: "delivered" | "failed" | "skipped" }[];
+  };
+  spool: { destinationName: string; state: "spooled" | "spool_full" | "disabled" | "failing" }[];
+  lastReasonCode: ReasonCode | null; plainStatus: string;
+  can: { cancel: boolean; start: boolean; continue: boolean; abandon: boolean };
+  external: { label: string; count: number | null }[];
+  notices: string[]; // for example "Security e-mails are held until mail is configured again."
+};
+```
+
+| Procedure | Kind | Input | Output | Checks |
+| --- | --- | --- | --- | --- |
+| `factoryReset.readiness` | query | none | `Readiness` | full admin |
+| `factoryReset.current` | query | none | `RunView \| null` | full admin; also moves an overdue `scheduled` run to `expired` |
+| `factoryReset.preview` | mutation | `{ options: ResetOptions }` | `PreviewView` | D1.2, preconditions |
+| `factoryReset.confirm` | mutation | `{ previewToken: string; confirmationHost: string; acknowledgements: { evidence_exported?: true; no_off_box_evidence?: true } }` | `RunView` | D1.2, step-up after preview, D4.1 |
+| `factoryReset.cancel` | mutation | `{ runId: string }` | `RunView` | D1.2, fresh step-up, state `scheduled` |
+| `factoryReset.start` | mutation | `{ runId: string }` | `RunView` | D1.2, step-up after confirm, window ended, before deadline |
+| `factoryReset.continue` | mutation | `{ runId: string }` | `RunView` | D1.2, D1.4, lease |
+| `factoryReset.abandon` | mutation | `{ runId: string; confirmationHost: string }` | `RunView` | D1.2, fresh step-up, state `paused` or `failed` after start |
+| `factoryReset.report` | query | `{ runId: string }` | `RunView` | D1.2 |
+
+Ports (server-internal):
+- `assurance.strongActor.assertInTx(tx, principal)`.
+- `factoryReset.gate.isHeld(tx?)`.
+- `backup.factoryReset.deleteLocalArchives(run)`.
+- `files` `sweepNamespace(...)`.
+- `siem.spoolNow({ upToSeq, signal? })` and `siem.transmitNow({ eventIds, timeoutMs })` (observability_builder).
+
+Migration: one additive file creating `factory_reset_runs`. No changes to existing tables.
+
+## Tests
+
+Server unless marked.
+1. Staff, customer and API-token principals are refused for every procedure, and nothing is written.
+2. An administrator with e-mail method, ever e-mail-capable, or an SSO session is refused.
+3. Step-up ordering for confirm, start, continue-after-lapse and continue-by-another-administrator.
+4. Wrong host phrase; missing acknowledgement; token tampering; constant-time compare used; token reuse refused.
+5. Stale preview: data changed, options changed, expired, other session.
+6. Each precondition refuses with its code. An order hold blocks; a backup hold blocks only with option ii; an audit
+   hold does not block.
+7. Cancel window: start refused before 10 minutes; cancel works inside it; expiry after the deadline releases the
+   gate.
+8. Evidence: mail and SIEM direct results recorded. If every configured channel fails, the run stops before any
+   delete. With no channels the acknowledgement is required.
+9. Gate: entry-point manifest test, plus one refused request per entry point. Maintenance cannot be turned off.
+   Non-administrator sign-in is refused. Webhooks get 503 and write nothing.
+10. Mid-run crash: kill after each stage commit and mid-stage; continue completes; counts add up; no double counting.
+11. Lease takeover after expiry; a stale holder is fenced out.
+12. Path confinement: rows with `..`, absolute or malformed keys, and symlinked or hard-linked files are not
+    followed; they are counted as `invalid_key` or skipped; nothing outside the root changes.
+13. Objects owned by kept rows (knowledge, branding, audit exports) survive. The undeclared-owner test.
+14. Administrators survive, disabled and trashed ones included, and can sign in afterwards. The acting session
+    survives; all others are revoked.
+15. Counters and erased tokens: a new customer gets a new ID; order and invoice numbers continue; the new user's id
+    is greater than the old maximum.
+16. Audit chain verifies after the reset. The confirmed event is sealed and transmitted before the first delete;
+    later events are spooled.
+17. Option `backups` deletes local archives (including last-known-good) and never off-site copies or records;
+    `runRetention` behaviour is unchanged (existing tests).
+18. Option `configuration`: lock-out count; an administrator who had SSO enforced can still sign in locally;
+    `losingAccess` counted; SIEM, egress and audit retention settings survive.
+19. Option `staff` without `configuration`: a staff author of a kept article is erased in place, not deleted.
+20. Backup interleaving in both orders.
+21. Classification manifest test, frozen foreign-key order test.
+22. Upgrade afterwards (CI step or equivalent test).
+23. Client (client_builder): renders server fields only; axe-clean; every `RunState`.
+
+## Out of scope
+
+- Second-administrator approval (Q2, deferred).
+- Restarting customer-ID or order numbering (the lead will ask the owner).
+- Any change to external systems.
+- Restoring a reset.
+- Clearing the audit log.
+- Docker backups.
+- Selective or per-customer reset.
+
+## Open questions
+
+- R2-Q1: Start deadline of 60 minutes after the window. Acceptable?
+- R2-Q2: Allowlisted tRPC mutations while the gate is held: sign-in, MFA, step-up, sign-out and `factoryReset.*`
+  only. Should password change or the administrator's own factor changes also be allowed (proposed: no)?
+
+## Appendix — table classification (r2 content of the manifest)
+
+REMOVE 123, REMOVE_OWNED 14, ERASE 1, KEEP 36, CONFIG 48, BACKUP 1 (223 tables).
+
+| Table | Class | Note |
+| --- | --- | --- |
+| `api_idempotency` | REMOVE | replay records |
+| `api_keys` | REMOVE_OWNED | keys of removed accounts; administrators' keys kept but cannot reach the reset |
+| `api_rate_windows` | REMOVE | counters |
+| `api_request_log` | REMOVE | request log of the public API |
+| `api_settings` | CONFIG | public API settings |
+| `api_signature_nonces` | REMOVE | replay nonces |
+| `assurance_accounts` | REMOVE_OWNED | factor state of removed accounts |
+| `assurance_challenges` | REMOVE_OWNED | open challenges |
+| `assurance_email_codes` | REMOVE_OWNED | e-mail codes |
+| `assurance_local_admin_policy` | KEEP | lock-only singleton |
+| `assurance_passkeys` | REMOVE_OWNED | passkeys |
+| `assurance_recovery_codes` | REMOVE_OWNED | recovery codes |
+| `audit_case_events` | KEEP | audit |
+| `audit_case_notes` | KEEP | audit |
+| `audit_cases` | KEEP | audit |
+| `audit_chain` | KEEP | audit chain |
+| `audit_chain_head` | KEEP | audit chain |
+| `audit_checkpoints` | KEEP | audit chain |
+| `audit_events` | KEEP | audit |
+| `audit_exports` | KEEP | audit (rows and their exports/ objects) |
+| `audit_legal_holds` | KEEP | audit; holds here do not block (N4) |
+| `audit_retention_policies` | KEEP | governs the audit trail (K8) |
+| `audit_retention_runs` | KEEP | audit |
+| `audit_saved_queries` | KEEP | audit |
+| `audit_tombstones` | KEEP | audit |
+| `automation_run_steps` | REMOVE | run history |
+| `automation_runs` | REMOVE | run history |
+| `automation_secrets` | CONFIG | automation configuration |
+| `automation_versions` | CONFIG | automation configuration |
+| `automations` | CONFIG | automation configuration |
+| `backup_archives` | BACKUP | option ii deletes the objects and clears storage_key; rows kept |
+| `backup_legal_holds` | KEEP | a held archive refuses option ii |
+| `backup_remote_copies` | KEEP | records of off-server copies (not touched) |
+| `backup_restore_drills` | KEEP | operational history |
+| `backup_verifications` | KEEP | operational history |
+| `cart_items` | REMOVE | customer carts |
+| `cart_upsell_acceptances` | REMOVE | customer choices |
+| `cart_upsell_cart_states` | REMOVE | customer choices |
+| `cart_upsell_offers` | CONFIG | offer configuration |
+| `carts` | REMOVE | customer carts |
+| `catalog_groups` | CONFIG | catalogue |
+| `catalog_product_versions` | CONFIG | catalogue |
+| `catalog_products` | CONFIG | catalogue |
+| `community_categories` | CONFIG | community structure |
+| `community_moderation_log` | REMOVE | refers to removed posts |
+| `community_posts` | REMOVE | user content |
+| `community_profiles` | REMOVE_OWNED | profiles of removed accounts |
+| `community_reactions` | REMOVE | user content |
+| `community_reports` | REMOVE | user content |
+| `community_subscriptions` | REMOVE | user preferences |
+| `community_topics` | REMOVE | user content |
+| `compliance_invoice_lines` | REMOVE | invoice records (N6 acknowledgement) |
+| `compliance_invoice_payments` | REMOVE | invoice records |
+| `compliance_invoice_refunds` | REMOVE | invoice records |
+| `compliance_invoices` | REMOVE | invoice records |
+| `compliance_payment_receipts` | REMOVE | receipts |
+| `compliance_provider_events` | REMOVE | local mirror of provider events |
+| `compliance_receipt_refund_notes` | REMOVE | refund notes |
+| `compliance_sequences` | KEEP | invoice numbering never reissued (K4) |
+| `customer_billing_profiles` | REMOVE | customer data |
+| `customer_maintenance` | KEEP | maintenance gate |
+| `customer_ref_history` | REMOVE | customer-ID history rows |
+| `customer_ref_reservations` | ERASE | rewritten to keyed erased: tokens, rows kept (K4) |
+| `engagement_import_provenance` | REMOVE | import provenance |
+| `engagement_notification_preferences` | REMOVE_OWNED | preferences |
+| `engagement_notifications` | REMOVE | notifications (all accounts) |
+| `engagement_order_message_attachments` | REMOVE | messages |
+| `engagement_order_message_reads` | REMOVE | messages |
+| `engagement_order_messages` | REMOVE | messages |
+| `engagement_search_tokens` | REMOVE | derived search index |
+| `engagement_support_ticket_history` | REMOVE | support tickets |
+| `engagement_support_ticket_messages` | REMOVE | support tickets |
+| `engagement_support_tickets` | REMOVE | support tickets |
+| `file_access_log` | REMOVE | file history |
+| `file_archive_tickets` | REMOVE | download tickets |
+| `file_archives` | REMOVE | archives and their exports/ objects |
+| `file_download_tickets` | REMOVE | download tickets |
+| `file_playback_grants` | REMOVE | playback grants |
+| `http_rate_limit_counters` | REMOVE | counters |
+| `identity_session_restrictions` | CONFIG | session policy (ships disabled) |
+| `identity_sign_in_events` | REMOVE_OWNED | sign-in history of removed accounts; administrators' kept |
+| `identity_tokens` | REMOVE_OWNED | tokens |
+| `intake_questionnaire_versions` | CONFIG | intake forms |
+| `intake_questionnaires` | CONFIG | intake forms |
+| `intake_submission_revisions` | REMOVE | customer answers |
+| `intake_submissions` | REMOVE | customer answers |
+| `integration_egress_allowlist` | KEEP | governs SIEM egress (K8) |
+| `integration_production_dispatches` | REMOVE | outbound history |
+| `integration_provider_checks` | REMOVE | health history |
+| `integration_webhook_deliveries` | REMOVE | outbound webhook history |
+| `integration_webhook_delivery_attempts` | REMOVE | outbound webhook history |
+| `integration_webhook_events` | REMOVE | outbound webhook events |
+| `integration_webhook_inbound_endpoints` | CONFIG | integration configuration |
+| `integration_webhook_subscriptions` | CONFIG | integration configuration |
+| `job_attempts` | REMOVE | job history |
+| `job_maintenance` | KEEP | maintenance gate |
+| `job_runs` | REMOVE | job history; the reset's own mails are queued after this stage |
+| `knowledge_article_attachments` | CONFIG | articles (rows and files/ objects) |
+| `knowledge_article_feedback` | REMOVE | reader feedback |
+| `knowledge_article_relations` | CONFIG | articles |
+| `knowledge_article_tags` | CONFIG | articles |
+| `knowledge_article_versions` | CONFIG | articles |
+| `knowledge_article_view_dedup` | REMOVE | usage data |
+| `knowledge_articles` | CONFIG | articles |
+| `knowledge_attachment_tickets` | REMOVE | download tickets |
+| `knowledge_categories` | CONFIG | articles |
+| `knowledge_search_logs` | REMOVE | usage data |
+| `mail_attempts` | REMOVE | mail history |
+| `mail_audit_verification` | REMOVE | address verification codes |
+| `mail_manual_resends` | REMOVE | mail history |
+| `mail_outbox` | REMOVE | mail history; reset mails written after this stage |
+| `mail_template_versions` | CONFIG | templates |
+| `mail_templates` | CONFIG | templates |
+| `mail_transport_attempts` | REMOVE | mail history |
+| `onboarding_progress` | REMOVE | customer progress |
+| `onboarding_wizard` | CONFIG | wizard |
+| `onboarding_wizard_draft` | CONFIG | wizard |
+| `onboarding_wizard_versions` | CONFIG | wizard |
+| `operational_alerts` | KEEP | security trail (M4) |
+| `order_acknowledgements` | REMOVE | order data |
+| `order_admin_tasks` | REMOVE | order data |
+| `order_completion_jobs` | REMOVE | order data |
+| `order_customer_grants` | REMOVE | order data |
+| `order_file_customer_removals` | REMOVE | order data |
+| `order_file_customer_versions` | REMOVE | order data |
+| `order_files` | REMOVE | order data and files/ objects |
+| `order_grants` | REMOVE | order data |
+| `order_import_provenance` | REMOVE | order data |
+| `order_line_items` | REMOVE | order data |
+| `order_lock_history` | REMOVE | order data |
+| `order_name_history` | REMOVE | order data |
+| `order_notes` | REMOVE | order data |
+| `order_phase_locks` | REMOVE | order data |
+| `order_policy_acceptances` | REMOVE | order data |
+| `order_question_answers` | REMOVE | order data |
+| `order_questions` | REMOVE | order data |
+| `order_reassignments` | REMOVE | order data |
+| `order_reference_counters` | KEEP | order numbering never reissued (K4) |
+| `order_references` | REMOVE | order data |
+| `order_stage_progress` | REMOVE | order data |
+| `order_stage_runs` | REMOVE | order data |
+| `order_status_catalog` | CONFIG | workflow configuration |
+| `order_status_history` | REMOVE | order data |
+| `order_task_notes` | REMOVE | order data |
+| `order_task_waivers` | REMOVE | order data |
+| `order_workflow_drafts` | CONFIG | workflow configuration |
+| `order_workflow_imports` | CONFIG | workflow configuration |
+| `order_workflow_version_layouts` | CONFIG | workflow configuration |
+| `order_workflow_versions` | CONFIG | workflow configuration |
+| `order_workflows` | CONFIG | workflow configuration |
+| `orders` | REMOVE | orders |
+| `payment_attempts` | REMOVE | payments |
+| `payment_refunds` | REMOVE | payments |
+| `payment_webhook_events` | REMOVE | payments |
+| `payment_webhook_rejections` | REMOVE | payments |
+| `platform_consent_records` | REMOVE_OWNED | consent of removed accounts |
+| `platform_presentation_images` | CONFIG | branding (rows and files/ objects) |
+| `platform_reencrypt_checkpoints` | KEEP | key-rotation state |
+| `platform_settings` | CONFIG | settings; audit, SIEM and ownerWriteOnly keys never reset |
+| `policy_acceptances` | REMOVE | consent evidence (N6 acknowledgement) |
+| `policy_accepted_copies` | REMOVE | stamped copies |
+| `policy_declines` | REMOVE | consent evidence |
+| `policy_documents` | CONFIG | policy texts |
+| `policy_enforcement_actions` | REMOVE | per-customer enforcement |
+| `policy_enforcement_preferences` | CONFIG | per-document settings |
+| `policy_notice_preferences` | CONFIG | per-document settings |
+| `policy_notice_recipients` | REMOVE | notice delivery |
+| `policy_notices` | REMOVE | notice delivery |
+| `policy_versions` | CONFIG | policy texts |
+| `portable_exports` | REMOVE | bundles and exports/ objects |
+| `portable_import_objects` | REMOVE | imports and staging/quarantine objects |
+| `portable_import_records` | REMOVE | imports |
+| `portable_import_steps` | REMOVE | imports |
+| `portable_imports` | REMOVE | imports |
+| `portable_mappings` | REMOVE | imports |
+| `portable_package_reservations` | REMOVE | imports |
+| `promo_batches` | CONFIG | promotions |
+| `promo_check_attempts` | REMOVE | usage |
+| `promo_codes` | CONFIG | promotions (redemption counts reset to 0 with the codes kept) |
+| `promo_redemptions` | REMOVE | usage |
+| `protection_blocks` | KEEP | abuse protection is not reset by a reset |
+| `protection_events` | KEEP | security trail |
+| `protection_policies` | KEEP | security control |
+| `protection_signin_bans` | KEEP | abuse protection |
+| `protection_signin_strikes` | KEEP | abuse protection |
+| `referral_codes` | REMOVE | customer codes |
+| `referral_email_invites` | REMOVE | customer invites |
+| `referral_reward_ledger` | REMOVE | customer rewards |
+| `referrals` | REMOVE | customer referrals |
+| `report_definitions` | CONFIG | reports |
+| `report_runs` | REMOVE | report results |
+| `security_correlation_state` | KEEP | security trail (M4) |
+| `security_incident_events` | KEEP | security trail (M4) |
+| `security_incident_timeline` | KEEP | security trail (M4) |
+| `security_incidents` | KEEP | security trail (M4) |
+| `sharepoint_order_sync` | REMOVE | local records of external folders (counted first) |
+| `sharepoint_sync_config` | CONFIG | integration configuration |
+| `siem_destinations` | KEEP | K8 |
+| `siem_outbox` | KEEP | K8 spool |
+| `sso_auth_requests` | REMOVE | transient |
+| `sso_configuration` | CONFIG | SSO (lock-out count shown, M3) |
+| `sso_identities` | REMOVE_OWNED | links of removed accounts |
+| `sso_role_mappings` | CONFIG | SSO |
+| `sso_saml_certificates` | CONFIG | SSO |
+| `storage_assignments` | CONFIG | storage configuration |
+| `storage_connections` | CONFIG | storage configuration; backup destinations among them stay listed |
+| `storage_copy_attempts` | REMOVE | local records of external copies |
+| `storage_file_copies` | REMOVE | local records of external copies |
+| `storage_google_drive_folders` | REMOVE | local records of external folders |
+| `storage_managed_file_copies` | REMOVE | local records of external copies |
+| `storage_managed_order_roots` | REMOVE | local records of external folders |
+| `storage_oauth_attempts` | REMOVE | transient |
+| `storage_order_folder_runs` | REMOVE | folder history |
+| `storage_order_folder_sets` | REMOVE | per-order folder plans |
+| `storage_order_folder_templates` | CONFIG | folder templates |
+| `trash_cleanup_sweeps` | REMOVE | trash history |
+| `trash_idempotency_keys` | REMOVE | trash history |
+| `trash_purge_run_targets` | REMOVE | trash history |
+| `trash_purge_runs` | REMOVE | trash history |
+| `trash_retention_deferrals` | REMOVE | trash history |
+| `trash_retention_state` | CONFIG | retention settings |
+| `user_sessions` | REMOVE_OWNED | sessions of removed accounts; all others revoked except the actor's |
+| `users` | REMOVE_OWNED | non-administrator rows deleted (or erased in place, D5.9) |
