@@ -137,7 +137,10 @@ describe("jobs.admin.reconcileMany", () => {
     const missing = "01JD0000000000000000000099";
     const publicIds = [a, b, done, queued, missing];
     const enqueue = vi.spyOn(f.jobs, "enqueue");
-    const first = await f.admin.reconcileMany(f.operator, { publicIds, externalSystemsChecked: true, ...word });
+    const batchRequest = newRequestContext("http");
+    const first = await runWithRequestContext(batchRequest, () =>
+      f.admin.reconcileMany(f.operator, { publicIds, externalSystemsChecked: true, ...word }),
+    );
     expect(first.items.map((item) => [item.publicId, item.outcome])).toEqual([
       [a, "reconciled"], [b, "reconciled"], [done, "skipped_already_reconciled"], [queued, "skipped_not_unknown"], [missing, "not_found"],
     ]);
@@ -145,7 +148,9 @@ describe("jobs.admin.reconcileMany", () => {
     expect(await gateCount()).toBe(0);
     const [queuedRow] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, queued));
     expect(queuedRow).toMatchObject({ state: "queued", reconciledAt: null });
-    expect((await t.db.select().from(jobRuns).where(inArray(jobRuns.publicId, [a, b]))).every((row) => row.payloadEnc === null)).toBe(true);
+    const reconciledRows = await t.db.select().from(jobRuns).where(inArray(jobRuns.publicId, [a, b]));
+    expect(reconciledRows.every((row) => row.payloadEnc === null)).toBe(true);
+    const jobCorrelationById = new Map(reconciledRows.map((row) => [row.publicId, row.correlationId]));
 
     const perJob = (await events("job.unknown.acknowledged")).filter((event) => event.attributes.batch_id === first.batchId);
     expect(perJob.map((event) => event.jobId).sort()).toEqual([a, b].sort());
@@ -158,6 +163,16 @@ describe("jobs.admin.reconcileMany", () => {
       attributes: { batch_id: first.batchId, external_systems_checked: true },
       safeCounts: { requested: 5, reconciled: 2, skipped_already_reconciled: 1, skipped_not_unknown: 1, not_found: 1, failed: 0, external_effect: 1, housekeeping: 1 },
     });
+    expect(batchRequest.requestId).toBeTruthy();
+    expect(batchRequest.traceId).toBeTruthy();
+    expect(summary!.requestId).toBe(batchRequest.requestId);
+    expect(summary!.correlationId).toBeNull();
+    expect(summary!.traceId).toBe(batchRequest.traceId);
+    expect(perJob.every((event) => event.requestId === batchRequest.requestId)).toBe(true);
+    expect(perJob.every((event) => event.traceId === batchRequest.traceId)).toBe(true);
+    for (const event of perJob) {
+      expect(event.correlationId).toBe(jobCorrelationById.get(event.jobId!));
+    }
 
     const auditBefore = (await t.db.select().from(auditEvents)).length;
     const second = await f.admin.reconcileMany(f.operator, { publicIds, externalSystemsChecked: true, ...word });
