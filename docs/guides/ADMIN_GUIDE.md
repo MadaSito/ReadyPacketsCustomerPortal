@@ -2690,9 +2690,12 @@ A factory reset ends by queueing a "finished" notice for every administrator. No
 - The "reset configuration" option also clears the mail settings (SMTP, Microsoft Graph, sender and routing). After
   such a reset, completion notices cannot be sent until mail is set up again. The preview says so before you confirm.
 - A backup that starts while a reset is being confirmed is refused and its record is marked failed in the same step,
-  so it never blocks a later reset as "running". A backup record left "running" by a crash is treated as abandoned once
-  its job is no longer running (or after 6 hours if it had no job). The readiness check says so, and confirm marks it
-  unknown.
+  so it never blocks a later confirm as "running".
+- If confirm is blocked by "A backup is being written" and no backup is really running (for example a record left
+  "running" by a crash, or by a refused backup from before this release), the block clears itself; you do not need
+  the host script. A record whose backup job has stopped, or whose job lease has lapsed, stops counting at once. A
+  record with no job (a backup started directly) stops counting 6 hours after it was last updated. The readiness
+  check names such records as abandoned, and confirm marks them as unknown.
 
 ## Installing as an app (PWA)
 
