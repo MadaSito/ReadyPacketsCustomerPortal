@@ -168,6 +168,8 @@ limitation: no substring search on encrypted names.
 | `auth.invitation` | `link` (sensitive), `name` | `/activate?token=…` | 72 h |
 | `auth.admin_set_password` | `link` (sensitive) | `/reset-password?token=…` | 24 h |
 | `auth.password_changed` | — | — | notice |
+| `auth.mfa_method_chosen` | `method` (fixed label) | — | notice, sent regardless of preferences (increment 23) |
+| `auth.mfa_method_changed` | `method`, `removed` (fixed labels) | — | notice, sent regardless of preferences (increment 23) |
 
 Tokens: 256-bit random, stored only as `crypto.hashToken`, single-use, newest-only per (user,purpose).
 `previewLink` (relative app path, e.g. `/activate?token=…`) exists ONLY when `deploymentProfile === "preview"`, and only for:
@@ -657,4 +659,45 @@ external (Entra) accounts.
 ### No e-mail-address change
 
 There is no way to change a sign-in e-mail address. Any future one must require a fresh step-up, notify the OLD
-address, and retire every outstanding e-mail code of the account in the same transaction.
+address, and retire every outstanding e-mail code of the account in the same transaction. Increment 23: it must also call
+`mfa.stampChangeCoolingInTx(tx, userId)` in that transaction (no move that adds e-mail codes for 24 hours).
+
+## Increment 23 — customers choose and change their verification method
+
+Contract: `docs/engineering/INCREMENT_23_CONTRACT.md` (r4 "Frozen API" is authoritative for field names).
+
+### Settings (owner-write-only, not exportable; administrators with a fresh strong step-up)
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `identity.mfa.default_method.customer` | `authenticator` \| `email` \| `both` \| `choose` | `authenticator` |
+| `identity.mfa.customer_methods` | non-empty subset of `authenticator`/`email`/`both`; must contain `authenticator` (`AUTHENTICATOR_ALWAYS_ALLOWED`) | `["authenticator","email"]` |
+| `identity.mfa.customer_self_change` | boolean | `false` |
+
+`mfaDefault.get` → `{ method, defaultMethod, customerMethods, customerSelfChange, notices, customersWaitingToChoose }`
+(`method` stays an `MfaMethod`: `authenticator` when the default is `choose`). `mfaDefault.set({ method?,
+customerMethods?, customerSelfChange? })` → the same view plus `changed`. Audited `admin.settings.mfa_default_changed`,
+`admin.settings.mfa_customer_methods_changed`, `admin.settings.mfa_self_change_changed` (setting key and values only).
+
+### Ports (other modules)
+
+| Port | Notes |
+| --- | --- |
+| `users.mfaMethodInTx(db, userId, { sessionId? })` | Adds `choicePending`, `changeCoolingUntil`, `sessionPending`; with a session id, `effective` is the session-effective method (a first choice counts for that session only). |
+| `users.setSessionPendingInTx(tx, { userId, sessionId, pending })` / `clearSessionPendingInTx(tx, userId)` | This session's pending `{ kind, method }` (both-or-neither, CHECK `user_sessions_mfa_pending_ck`) / every session's. |
+| `users.firstChoiceInTx(tx, userId, sessionId, { commit })` | `null` when not choosing; re-checks the choice under the users lock; on commit stores the method, clears the flag and every pending value, and queues `auth.mfa_method_chosen`. |
+| `users.queueMethodNoticeInTx(tx, userId, { kind, method, factorsRemoved })` | The mandatory notice mail in the caller's transaction. |
+| `mfa.stampChangeCoolingInTx(tx, userId)` (also on `users`) | Sets `users.mfa_change_cooling_until` to max(current, now + 24 h); returns it. Called by `resetPassword` (both token kinds), `changePassword`, `setPassword` when replacing a password, and `assurance.admin.resetMfa`. Not by `insertUser` or `activateAccount`. Every future e-mail address change must call it. |
+| `mfa.clearChoiceInTx(tx, userId)` | Role change away from customer and Entra linking: the pending flag and every session's pending value end. `forceAuthenticatorInTx` (promotion, Entra, host recovery) does the same. |
+
+### Rules
+
+- One session-aware rule (`shared/mfaMethod.ts` `sessionEffectiveMfaMethod`) for step derivation, proof acceptance,
+  e-mail-code issuance and the delivery guard. Without a pending choice (every row after the 0020 upgrade) the
+  behaviour is exactly increment 17's.
+- `choose_mfa_method` is a transition step after `verify_email`, present only for a choosing local customer session
+  when the allowed list and a verified address give two methods (database facts only); it replaces the MFA steps.
+- A new local customer from registration, an administrator or an import is marked choosing when the default is
+  `choose` (`initialChoicePending`); the stored value stays `authenticator` until the first success.
+- `identity.me.mfa` adds `choice`, `pending`, `selfChange` (see the contract). Never the address in clear, a code or
+  the marker.

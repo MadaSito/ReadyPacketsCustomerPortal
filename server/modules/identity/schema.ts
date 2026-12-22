@@ -6,9 +6,10 @@
  * without telling /root. Authentication material (password hashes, MFA secrets, recovery codes,
  * sessions) is never part of portable business data.
  */
-import { boolean, char, index, int, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { sql } from "drizzle-orm";
+import { boolean, char, check, index, int, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import { USER_ROLES } from "../../../shared/domain.js";
-import { MFA_METHODS, MFA_PROOFS } from "../../../shared/mfaMethod.js";
+import { MFA_METHODS, MFA_PENDING_KINDS, MFA_PROOFS, STEP_UP_FACTORS } from "../../../shared/mfaMethod.js";
 import { AUTH_METHODS } from "../../../shared/domain.js";
 import { createdAtColumn, idColumn, publicIdColumn, refColumn, updatedAtColumn, utcDateTime, versionColumn } from "../../db/columns.js";
 
@@ -77,6 +78,19 @@ export const users = mysqlTable(
      * MFA reset or host recovery. Blocks promotion to administrator. Internal: never exported, never displayed.
      */
     mfaEmailCapableSince: utcDateTime("mfa_email_capable_since"),
+    /**
+     * Increment 23 (D3.1): NULL = the account has its method (every account before 23). Set = a local customer
+     * created while the default was "choose" who has not completed a first challenge yet; the stored method stays
+     * `authenticator` meanwhile. Cleared when the first proof records the method, or by an administrator's change,
+     * a role change, Entra linking or host recovery.
+     */
+    mfaChoicePendingSince: utcDateTime("mfa_choice_pending_since"),
+    /**
+     * Increment 23 (D5.7, L2, LA1): until this instant no self-service move that ADDS e-mail is allowed. Stamped to
+     * max(current, now + 24 h) by a password reset (both link kinds), a password change, an administrator MFA reset
+     * and (rule for future code) an e-mail address change. Never by the first password at registration/activation.
+     */
+    mfaChangeCoolingUntil: utcDateTime("mfa_change_cooling_until"),
     version: versionColumn(),
     createdAt: createdAtColumn(),
     updatedAt: updatedAtColumn(),
@@ -115,6 +129,14 @@ export const userSessions = mysqlTable(
     /** Increment 17 (R10): the proof behind mfaVerifiedAt / stepUpAt. NULL = no proof (timestamps never imply strength). */
     mfaProof: mysqlEnum("mfa_proof", MFA_PROOFS),
     stepUpProof: mysqlEnum("step_up_proof", MFA_PROOFS),
+    /** Increment 23 (review M1): the factor family behind stepUpAt; written and cleared with step_up_proof. */
+    stepUpFactor: mysqlEnum("step_up_factor", STEP_UP_FACTORS),
+    /**
+     * Increment 23 (D3.1, review M3): the method THIS session is establishing and what for. Both NULL or both set
+     * (CHECK). `first_choice` = the first-sign-in choice; `self_change` = a Security-page change target.
+     */
+    mfaPendingKind: mysqlEnum("mfa_pending_kind", MFA_PENDING_KINDS),
+    mfaPendingMethod: mysqlEnum("mfa_pending_method", MFA_METHODS),
     rotatedAt: utcDateTime("rotated_at"),
     revokedAt: utcDateTime("revoked_at"),
     revokeReason: varchar("revoke_reason", { length: 40 }),
@@ -130,6 +152,7 @@ export const userSessions = mysqlTable(
     uniqueIndex("user_sessions_token_hash_uq").on(table.tokenHash),
     index("user_sessions_user_idx").on(table.userId, table.revokedAt),
     index("user_sessions_live_idx").on(table.revokedAt, table.lastSeenAt),
+    check("user_sessions_mfa_pending_ck", sql`(\`mfa_pending_kind\` IS NULL) = (\`mfa_pending_method\` IS NULL)`),
   ],
 );
 export type UserSessionRow = typeof userSessions.$inferSelect;

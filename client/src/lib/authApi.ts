@@ -12,7 +12,13 @@ import type { CustomerNavKey } from "@shared/customerNav";
 import type { TransitionStep, UserRole } from "@shared/domain";
 import type { BillingDetailsInput } from "@shared/billingDetails";
 import type { MfaMethod, MfaProof } from "@shared/mfaMethod";
-import type { EmailCodeUnavailableReason } from "./mfaMethod";
+import type {
+  EmailCodeUnavailableReason,
+  MfaChoiceMethod,
+  MfaChoiceOffer,
+  MfaPendingState,
+  MfaSelfChangeState,
+} from "./mfaMethod";
 import { useTRPCClient } from "./trpc";
 
 export interface MeUser {
@@ -36,7 +42,7 @@ export interface MeResult {
   nextStep: TransitionStep | null;
   /** Increment 12 (D2): the welcome wizard hosts enroll_mfa / acknowledge_recovery_codes on /welcome. */
   welcomeHostsMfa?: boolean;
-  /** Increment 17: per-user MFA verification method and session proof. */
+  /** Increment 17 + 23: per-user MFA verification method, choice, pending, self-change, and session proof. */
   mfa?: {
     storedMethod: MfaMethod;
     effectiveMethod: MfaMethod;
@@ -47,6 +53,9 @@ export interface MeResult {
     authenticatorEnrolled: boolean;
     sessionProof: MfaProof | null;
     adminRule: boolean;
+    choice?: MfaChoiceOffer | null;
+    pending?: MfaPendingState | null;
+    selfChange?: MfaSelfChangeState;
   };
   /** Server session policy for this session (identity_engineer). Optional until the server ships it. */
   session?: { idleTimeoutSeconds: number; absoluteExpiresAt: string };
@@ -75,6 +84,9 @@ export interface AssuranceState {
     mfa: MfaProof | null;
     stepUp: MfaProof | null;
   };
+  /** Increment 23: session pending choice/self-change and self-service options. */
+  pending?: MfaPendingState | null;
+  selfChange?: MfaSelfChangeState;
 }
 export interface SendEmailCodeResult {
   sent: true;
@@ -132,12 +144,14 @@ export interface AuthApi {
   activateAccount(input: { token: string; password: string }): Promise<unknown>;
   changePassword(input: { currentPassword: string; newPassword: string }): Promise<{ nextStep: TransitionStep | null }>;
   assuranceState(): Promise<AssuranceState>;
+  chooseMfaMethod(input: { method: MfaChoiceMethod }): Promise<{ nextStep?: TransitionStep | null } | unknown>;
+  resetMfaChoice(): Promise<{ nextStep?: TransitionStep | null } | unknown>;
   beginTotpEnrollment(): Promise<{ secret: string; otpauthUri: string; qrDataUrl: string }>;
   confirmTotpEnrollment(input: { code: string }): Promise<{ recoveryCodes: string[] | null; recoverySetId: string | null }>;
   acknowledgeRecoveryCodes(input: { recoverySetId: string }): Promise<{ ok: true }>;
   recoverUnacknowledgedCodes(input: { factor: SecondFactorInput }): Promise<{ recoveryCodes: string[]; recoverySetId: string }>;
   beginPasskeyAuthentication(input: { purpose: "challenge" | "step_up" | "recovery_reissue" }): Promise<PasskeyChallenge>;
-  sendEmailCode(input: { purpose: "challenge" | "step_up"; password?: string }): Promise<SendEmailCodeResult>;
+  sendEmailCode(input: { purpose: "challenge" | "step_up" | "method_change"; password?: string }): Promise<SendEmailCodeResult>;
   challenge(input: SecondFactorInput): Promise<{ ok: true }>;
   stepUp(input: { password: string; factor: SecondFactorInput }): Promise<{ ok: true }>;
 }
@@ -165,6 +179,8 @@ export function createAuthApi(client: unknown): AuthApi {
     activateAccount: (i) => m("identity", "activateAccount", i),
     changePassword: (i) => m("identity", "changePassword", i),
     assuranceState: () => q("assurance", "getState"),
+    chooseMfaMethod: (i) => m("assurance", "chooseMfaMethod", i),
+    resetMfaChoice: () => m("assurance", "resetMfaChoice"),
     beginTotpEnrollment: () => m("assurance", "beginTotpEnrollment"),
     confirmTotpEnrollment: (i) => m("assurance", "confirmTotpEnrollment", i),
     acknowledgeRecoveryCodes: (i) => m("assurance", "acknowledgeRecoveryCodes", i),

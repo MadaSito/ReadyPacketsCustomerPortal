@@ -18,7 +18,7 @@ import {
 import { emailSchema, newCustomerRefSchema, nameInputOf, nameInputShape, namePartsShape, refineNameInput, type NameParts } from "./normalize.js";
 import { billingDetailsSchema } from "../../../shared/billingDetails.js";
 import { AUTH_METHODS } from "../../../shared/domain.js";
-import { MFA_METHODS } from "../../../shared/mfaMethod.js";
+import { MFA_DEFAULT_CHOICES, MFA_METHODS } from "../../../shared/mfaMethod.js";
 import {
   COUNTRY_RULE_MODES, ENTRA_MFA_MODES, RESTRICTION_SCOPES, SIGN_IN_EVENT_KINDS, SSO_JIT_MODES, SSO_MAPPED_ROLES, SSO_PROTOCOLS, USER_STATUSES,
 } from "./schema.js";
@@ -278,8 +278,17 @@ export const identityRouter = router({
       get: adminProcedure.query(({ ctx }) => ctx.services.identity.mfa.getDefault(ctx.session)),
       set: adminProcedure
         .use(requireCapability("platform.settings.manage"))
-        .input(z.strictObject({ method: z.enum(MFA_METHODS) }))
-        .mutation(({ ctx, input }) => ctx.services.identity.mfa.setDefault(ctx.session, input.method)),
+        // Increment 23 (D2): any of S1 (now also "choose"), S2, S3; at least one. The service validates again.
+        .input(z.strictObject({
+          method: z.enum(MFA_DEFAULT_CHOICES).optional(),
+          customerMethods: z.array(z.enum(MFA_METHODS)).min(1).max(3).optional(),
+          customerSelfChange: z.boolean().optional(),
+        }).refine((v) => v.method !== undefined || v.customerMethods !== undefined || v.customerSelfChange !== undefined, { message: "Change at least one setting." }))
+        .mutation(({ ctx, input }) => ctx.services.identity.mfa.setDefault(ctx.session, {
+          ...(input.method !== undefined ? { method: input.method } : {}),
+          ...(input.customerMethods !== undefined ? { customerMethods: input.customerMethods } : {}),
+          ...(input.customerSelfChange !== undefined ? { customerSelfChange: input.customerSelfChange } : {}),
+        })),
     }),
     restrictions: router({
       get: adminProcedure.use(requireCapability("sessions.policy.manage")).query(({ ctx }) => ctx.services.identity.centre.getRestrictions(ctx.session)),

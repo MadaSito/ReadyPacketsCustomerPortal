@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import {
+  adminLastChangeSourceLabel,
   adminMfaRefusalMessage,
   MFA_METHOD_DESCRIPTIONS,
   mfaMethodLabel,
@@ -9,7 +10,7 @@ import {
 } from "@/lib/mfaMethod";
 import { errorMessage, safeError, useTRPC, useTRPCClient } from "@/lib/trpc";
 import {
-  Badge, Button, Callout, Card, CodeBlock, ConfirmDialog, Dialog, Field, Input, Select, Skeleton,
+  Badge, Button, Callout, Card, CodeBlock, ConfirmDialog, DateTime, Dialog, Field, Input, Select, Skeleton,
   StepUpCancelledError, useStepUp,
 } from "@/ui";
 import type { StepUpApi } from "@/ui";
@@ -153,6 +154,19 @@ export function CredentialAdmin({
           ) : mfaInfo ? (
             <div className="flex flex-col gap-3">
               <p className="text-sm text-body">{MFA_METHOD_DESCRIPTIONS[mfaInfo.effectiveMethod]}</p>
+              {mfaInfo.choicePending ? (
+                <p className="text-sm font-medium text-ink">
+                  Waiting for the customer to choose at next sign-in
+                </p>
+              ) : null}
+              {mfaInfo.lastChange ? (
+                <p className="text-sm text-muted">
+                  Last changed <DateTime value={mfaInfo.lastChange.at} format="datetime" /> by{" "}
+                  {adminLastChangeSourceLabel(mfaInfo.lastChange.source)}.
+                </p>
+              ) : (
+                <p className="text-sm text-muted">No change recorded since this feature was installed</p>
+              )}
               {mfaInfo.role === "admin" ? (
                 <p className="text-sm text-muted">Administrators always use an authenticator app or passkey.</p>
               ) : mfaInfo.external ? (

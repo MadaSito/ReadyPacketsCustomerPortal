@@ -174,6 +174,13 @@ describe("assurance: isolated transactional model", () => {
           return { previous, changed: previous !== method };
         },
         hasVerifiedEntraLinkInTx: async (_tx: Tx, userId: number) => entraLinked.has(userId),
+        // Increment 23 harness ports (the real ones are tested in increment23.test.ts).
+        clearSessionPendingInTx: async () => [],
+        stampChangeCoolingInTx: async (tx: Tx, userId: number) => {
+          const until = new Date(+h.clock.now() + 24 * 3_600_000);
+          await tx.update(users).set({ mfaChangeCoolingUntil: until }).where(eq(users.id, userId));
+          return until;
+        },
         async isEmailCodeSessionLive(tx: DbOrTx, input: { sessionId: string; userId: number }) {
           const facts = await mfaFacts(tx, input.userId);
           const [session] = await tx.select().from(userSessions).where(and(
@@ -656,7 +663,7 @@ describe("assurance: isolated transactional model", () => {
     await expect(caller(full).stepUp({ password, factor })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     await expect(caller(full).stepUp({ password, factor })).resolves.toEqual({ ok: true });
     expect(markMfaVerified).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "strong" });
-    expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "strong" });
+    expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "strong", factor: "recovery_code" });
     expect(issue).toHaveBeenCalledTimes(3);
   });
 
@@ -1016,7 +1023,7 @@ describe("assurance: isolated transactional model", () => {
       vi.mocked(h.services.identity.verifyPassword).mockResolvedValueOnce(false);
       await expect(caller(account).stepUp({ password, factor: { method: "email_code", code } })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
       await expect(caller(account).stepUp({ password, factor: { method: "email_code", code } })).resolves.toEqual({ ok: true });
-      expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "email" });
+      expect(markStepUp).toHaveBeenCalledWith(account.sessionId, { tx: expect.anything(), proof: "email", factor: "email_code" });
       expectNoCodeLeak(code);
     });
 

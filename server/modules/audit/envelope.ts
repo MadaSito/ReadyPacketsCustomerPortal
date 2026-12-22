@@ -411,6 +411,18 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt", "superseded_count", "streak_length",
   // Increment 21: order start format, phase completion/acceptance rules, workflow restore, customer file version, accepted policy copy view, stamped copy toggle.
   "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "existing_workflow", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
+  // Increment 23: customer MFA method self-choice and admin customer-method policy settings (closed enums & booleans only; never codes or addresses).
+  "source", "from_methods", "to_methods", "from_enabled", "to_enabled",
+]);
+
+const MFA_METHOD_SET_VOCAB: ReadonlySet<string> = new Set([
+  "authenticator",
+  "email",
+  "both",
+  "authenticator,email",
+  "authenticator,both",
+  "email,both",
+  "authenticator,email,both",
 ]);
 
 /**
@@ -456,6 +468,9 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   completes_on: new Set(["manual", "payment", "customer"]),
   acceptance: new Set(["automatic", "team"]),
   viewer_role: new Set(["customer", "staff"]),
+  source: new Set(["first_sign_in", "self_service", "administrator"]),
+  from_methods: MFA_METHOD_SET_VOCAB,
+  to_methods: MFA_METHOD_SET_VOCAB,
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {

@@ -301,7 +301,7 @@ export interface SsoInternals {
   /** Admin-service in-tx actor guard (locks actor + target in id order, re-validates the session). */
   authorizeInTx: (tx: Tx, principal: SessionPrincipal, capability: "identity.sso.manage", targetPublicId?: string) => Promise<UserRow | null>;
   /** Increment 17 (R9): Entra linking forces the authenticator method. Optional so isolated harnesses compile. */
-  mfa?: Pick<MfaMethodService, "forceAuthenticatorInTx">;
+  mfa?: Pick<MfaMethodService, "forceAuthenticatorInTx" | "clearChoiceInTx">;
 }
 
 export function createSsoService(i: SsoInternals) {
@@ -1255,6 +1255,8 @@ export function createSsoService(i: SsoInternals) {
       // `authenticator`, e-mail codes retired and, when the stored value changed, every earlier session ended (R10).
       // Runs before this sign-in's session is created, under the users row lock taken above. Marker never cleared.
       if (user.mfaMethod !== "authenticator") await i.mfa?.forceAuthenticatorInTx(tx, user, { reason: "sso_linked", revokeSessions: true });
+      // Increment 23 (D3.6, N3): an external account never chooses; a pending choice and every session's pending value end.
+      else await i.mfa?.clearChoiceInTx(tx, user.id);
       await tx.update(ssoIdentities).set({ verifiedAt: t }).where(eq(ssoIdentities.id, link.id));
       await deps.audit.record(
         { category: "security", eventName: "identity.sso.binding_verified", action: "verify", outcome: "completed", actor: { userId: user.id, role: user.role }, resource: { type: "user", publicId: user.publicId }, provider: "entra" },
@@ -1353,6 +1355,8 @@ export function createSsoService(i: SsoInternals) {
     // Increment 17 (R9/R10): linking forces `authenticator`; when the stored value changes, e-mail codes are retired and
     // every session of the user (this one too) ends — the next sign-in uses the authenticator. Marker never cleared.
     const reset = user.mfaMethod !== "authenticator" && i.mfa ? await i.mfa.forceAuthenticatorInTx(tx, user, { reason: "sso_linked", revokeSessions: true }) : null;
+    // Increment 23 (D3.6, N3): same for a self-service link when the stored value was already authenticator.
+    if (!reset) await i.mfa?.clearChoiceInTx(tx, user.id);
     await deps.audit.record(
       { category: "security", eventName: "identity.sso.linked", action: "create", outcome: "completed", actor: { userId: user.id, role: user.role }, resource: { type: "user", publicId: user.publicId }, provider: "entra", attributes: { by: "self", confirmed_binding: !!own, mfa_method_reset: reset?.changed === true } },
       tx,

@@ -3,7 +3,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { forwardRef, useEffect, useRef, useState, type InputHTMLAttributes, type RefObject } from "react";
 import { Link, useSearch } from "wouter";
 import { PASSWORD_POLICY, countCodePoints } from "@shared/domain";
-import { Callout, useFieldControl } from "@/ui";
+import { Button, Callout, useFieldControl } from "@/ui";
 import { cn } from "@/ui/cn";
 
 export const PasswordInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, "type">>(function PasswordInput({ className, ...rest }, ref) {
@@ -109,6 +109,33 @@ export function useFocusOnError(error: string | null, attempt = 0) {
     if (error) ref.current?.focus();
   }, [error, attempt]);
   return ref;
+}
+
+/**
+ * Shown after a server-side auth step succeeded (e.g. recovery codes acknowledged, MFA verified, password saved)
+ * when the follow-up `identity.me` session refresh failed. Retrying repeats only the session refresh, never the
+ * already-completed mutation. Announced via role="alert" and focus moves to the error on each failure.
+ */
+export function SessionRefreshRetry({
+  message,
+  attempt,
+  retrying,
+  onRetry,
+}: {
+  message: string;
+  attempt: number;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const focusRef = useFocusOnError(message, attempt);
+  return (
+    <div className="flex flex-col gap-4">
+      <FormError message={message} focusRef={focusRef} />
+      <Button type="button" size="lg" block loading={retrying} disabled={retrying} onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
 }
 
 function readToken(search: string): string | null {

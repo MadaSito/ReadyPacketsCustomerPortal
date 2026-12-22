@@ -4,7 +4,7 @@ import { Fingerprint, KeyRound, Smartphone } from "lucide-react";
 import { Suspense, useState, type FormEvent, type ReactNode } from "react";
 import type { UserRole } from "@shared/domain";
 import { SECURITY_CARDS } from "@/app/registry";
-import { MFA_METHOD_DESCRIPTIONS, mfaMethodLabel, type MfaMethod, type MfaProof } from "@/lib/mfaMethod";
+import type { MfaMethod } from "@/lib/mfaMethod";
 import { clearRecoveryBatch, stageRecoveryBatch } from "@/lib/recoveryBatch";
 import type { SecurityCard } from "@/lib/routes";
 import { RUNTIME } from "@/lib/runtime";
@@ -15,12 +15,10 @@ import {
   ErrorState, Field, Input, PageHeader, Skeleton, Spinner, StepUpCancelledError, useStepUp,
 } from "@/ui";
 import type { StepUpApi } from "@/ui";
+import { SignInVerificationCard, type SelfChangeActions } from "../components/SignInVerificationCard";
 
 type AssuranceClient = ReturnType<typeof useTRPCClient>["assurance"];
-export type SecurityState = Awaited<ReturnType<AssuranceClient["getState"]["query"]>> & {
-  method?: MfaMethod;
-  sessionProof?: { mfa: MfaProof | null; stepUp: MfaProof | null };
-};
+export type SecurityState = Awaited<ReturnType<AssuranceClient["getState"]["query"]>>;
 export type Passkeys = Awaited<ReturnType<AssuranceClient["listPasskeys"]["query"]>>;
 type Setup = Awaited<ReturnType<AssuranceClient["beginTotpEnrollment"]["mutate"]>>;
 type PasskeySetup = Awaited<ReturnType<AssuranceClient["beginPasskeyRegistration"]["mutate"]>>;
@@ -37,6 +35,7 @@ export interface SecurityActions {
   finishPasskey: (input: Parameters<AssuranceClient["finishPasskeyRegistration"]["mutate"]>[0]) => Promise<unknown>;
   renamePasskey: (publicId: string, name: string) => Promise<unknown>;
   removePasskey: (publicId: string) => Promise<unknown>;
+  selfChange?: SelfChangeActions;
 }
 
 type ActiveDialog = { kind: "totp"; setup: Setup } | { kind: "passkey"; setup: PasskeySetup }
@@ -66,14 +65,15 @@ export function SecurityCardSlot({ viewerRole, position, cards = SECURITY_CARDS 
 
 export default function SecurityPage() {
   const trpc = useTRPC();
-  const api = useTRPCClient().assurance;
+  const trpcClient = useTRPCClient();
+  const api = trpcClient.assurance;
   const stepUp = useStepUp();
   const refreshSession = useRefreshSession();
   const { me, view } = useSession();
   const role = view.status === "full" ? me?.user.role : undefined;
   const state = useQuery(trpc.assurance.getState.queryOptions());
   const passkeys = useQuery(trpc.assurance.listPasskeys.queryOptions());
-  const refresh = () => { void state.refetch(); void passkeys.refetch(); };
+  const refresh = () => { void state.refetch(); void passkeys.refetch(); void refreshSession(); };
   if (state.isPending || passkeys.isPending) {
     return <>{heading}<div role="status" className="flex flex-col gap-3"><span className="sr-only">Loading account security</span><Skeleton lines={4} /></div></>;
   }
@@ -88,6 +88,14 @@ export default function SecurityPage() {
     beginPasskey: () => api.beginPasskeyRegistration.mutate(), finishPasskey: (input) => api.finishPasskeyRegistration.mutate(input),
     renamePasskey: (publicId, name) => api.renamePasskey.mutate({ publicId, name }),
     removePasskey: (publicId) => api.removePasskey.mutate({ publicId }),
+    selfChange: {
+      beginChange: (method) => api.beginMfaMethodChange.mutate({ method }),
+      cancelChange: () => api.cancelMfaMethodChange.mutate(),
+      commitChange: (code) => api.commitMfaMethodChange.mutate(code !== undefined ? { code } : {}),
+      sendMethodChangeCode: () => api.sendEmailCode.mutate({ purpose: "method_change" }),
+      beginTotp: () => api.beginTotpEnrollment.mutate(),
+      confirmTotp: (code) => api.confirmTotpEnrollment.mutate({ code }),
+    },
   };
   return <SecuritySettings state={state.data} passkeys={passkeys.data} actions={actions} stepUp={stepUp} refresh={refresh}
     onUnacknowledgedExit={() => { void refreshSession(); }}
@@ -201,23 +209,19 @@ export function SecuritySettings({
         {error && !dialog && !confirm ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
         {status ? <Callout tone="success" live="polite">{status}</Callout> : null}
         {beforeTwoFactor}
-        <Card
-          as="section"
-          title="Verification method"
-          description="Set by your administrator."
-          actions={<Badge tone="neutral">{mfaMethodLabel(effectiveMethod)}</Badge>}
-        >
-          <p className="text-sm text-body">{MFA_METHOD_DESCRIPTIONS[effectiveMethod]}</p>
-          {isEmailOnly ? (
-            <p className="mt-2 text-sm text-muted">
-              Your account signs in with e-mail codes, so authenticator apps and passkeys are not enabled.
-            </p>
-          ) : isBoth ? (
-            <p className="mt-2 text-sm text-muted">
-              You can add or remove an authenticator app or passkey at any time. E-mail codes still work even if you remove them.
-            </p>
-          ) : null}
-        </Card>
+        <SignInVerificationCard
+          effectiveMethod={effectiveMethod}
+          selfChange={state.selfChange}
+          pending={state.pending}
+          actions={actions.selfChange}
+          stepUp={stepUp}
+          onChanged={(_message, recovery) => {
+            if (recovery) {
+              showRecovery(recovery);
+            }
+            refresh();
+          }}
+        />
         {!isEmailOnly ? (
           <>
             <Card as="section" title="Authenticator app" description="Use six-digit, time-based codes from your authenticator app."

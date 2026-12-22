@@ -68,6 +68,10 @@ export function createCredentialService(i: AuthInternals) {
           .set({ passwordHash, passwordChangedAt: deps.clock.now(), mustChangePassword: opts.mustChange, version: user.version + 1 })
           .where(eq(users.id, user.id));
         if (opts.revokeSessions) await sessions.revokeAllForUser(user.id, { ...opts.revokeSessions, tx });
+        // Increment 23 (LA1, review F5): REPLACING a password starts the cooling window; a first password does not.
+        // "Replacing" is decided on the hash read before this write (a legacy row can hold a hash with a NULL
+        // password_changed_at), never on the timestamp.
+        if (user.passwordHash !== null) await i.mfa.stampChangeCoolingInTx(tx, user.id);
         await i.mfa.invalidateAllEmailCodesInTx(tx, user.id); // Increment 17 (review L2): new password ⇒ no live e-mail codes
         await tokens.retireAll(tx, user.id, ["password_reset", "admin_set_password"], "password_set");
         await deps.audit.record(

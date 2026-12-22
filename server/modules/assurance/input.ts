@@ -53,7 +53,7 @@ export const adminCredentialInput = z.discriminatedUnion("mode", [
   z.strictObject({ customerId: publicId, mode: z.literal("enter_temporary"), password: passwordInput }),
 ]);
 export const sendEmailCodeInput = z.strictObject({
-  purpose: z.enum(["challenge", "step_up"]),
+  purpose: z.enum(["challenge", "step_up", "method_change"]),
   password: passwordInput.optional(),
 });
 export type SendEmailCodeInput = z.infer<typeof sendEmailCodeInput>;

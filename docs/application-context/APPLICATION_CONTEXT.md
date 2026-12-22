@@ -577,6 +577,19 @@ Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMEN
 - **Unchanged:** `deploy/upgrade.sh` and its gate, the single action, and nothing is re-run, retried or resent.
 - **Database driver:** `mysql2` is pinned to exactly `3.25.0` in `package.json` (PR #76, advisory GHSA-f763-mv98-7rv9). `3.26.0` and later need an opt-in to retrieve the server's RSA public key without TLS, which breaks non-TLS connections such as the test database; see STATUS L-D2 before changing it. Installer-made installations connect with `tls=required` and accounts `REQUIRE SSL`.
 
+## Increment 23: customers choose and change their own sign-in verification method
+
+<!-- delivery_builder; facts from the code on feat/increment-23-mfa-self-choice, at b7f9e28e, see STATUS.md (increment 23). -->
+
+Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_23_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). Migration `0020_increment_23` (additive): 21 migrations (`0000`–`0020`). PR #75.
+
+- **Settings (`server/modules/identity/settings.ts`, `mfaMethod.ts`):** S1 `identity.mfa.default_method.customer` gains `choose`; S2 `identity.mfa.customer_methods` (must contain `authenticator`, else `AUTHENTICATOR_ALWAYS_ALLOWED`); S3 `identity.mfa.customer_self_change` (default `false`). Owner-write-only, strong step-up, not exportable. `identity.admin.mfaDefault.get/set` returns `notices` (`CHOICE_SINGLE_METHOD`, `EMAIL_MAIL_NOT_READY`, `SELF_CHANGE_NOTHING_TO_SWITCH`) and `customersWaitingToChoose` (a count).
+- **First sign-in:** `TransitionStep` `choose_mfa_method` (after `verify_email`, client route `/mfa/choose`). While `users.mfa_choice_pending_since` is set the stored method stays `authenticator`; the session's `first_choice` pending value decides the session-effective method (`sessionEffectiveMethod` in `shared/mfaMethod.ts`). The choice is recorded only in the transaction of the first successful proof (`commitChosenMethodInTx`). `both` is never offered at this step.
+- **Self-service (`server/modules/assurance/factors.ts`, `methodChange.ts`):** `beginMfaMethodChange`, `cancelMfaMethodChange`, `commitMfaMethodChange`, `sendEmailCode({ purpose: "method_change" })`; step-up factor family from `user_sessions.step_up_factor`; proof of the new factor before commit; `applyMethodChangeInTx` is the one write shared with the administrator path; other sessions revoked, current one rotated with unchanged sign-in time and absolute expiry. At most 3 commits per rolling 24 h (`assurance_accounts.mfa_self_change_times`); cooling `users.mfa_change_cooling_until`, stamped by `identity.mfa.stampChangeCoolingInTx` on password reset/change, administrator password replacement and **Reset MFA**. Any future e-mail address change path must call it.
+- **Administrator data:** `assurance.admin.getMfaMethod` gains `choicePending` and `lastChange` (`assurance_accounts.mfa_method_changed_at`, `mfa_method_change_source`; NULL for accounts not changed since `0020`).
+- **Mail and audit:** mandatory templates `auth.mfa_method_chosen` and `auth.mfa_method_changed` (no code, no token link), in-app kinds `security.mfa_method_chosen` and `security.mfa_method_changed`. Audit events `auth.mfa_method.*` (choice and self-change) and `admin.settings.mfa_customer_methods_changed`, `admin.settings.mfa_self_change_changed`, all in the SIEM catalogue.
+- **Unchanged:** staff and administrators are administrator-set; administrators never use e-mail codes; the 17-R20 marker still blocks promotion; the administrator's change still revokes every session.
+
 ## Deployment profiles
 
 | Profile | Purpose | Session transport | Routing |

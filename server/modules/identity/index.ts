@@ -7,7 +7,7 @@ import type { ModuleDeps } from "../../container.js";
 import { notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, ModuleHealth, ModuleLifecycle, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
 import type { AuthMethod, TransitionStep, UserRole } from "../../../shared/domain.js";
-import type { MfaMethod, MfaProof } from "../../../shared/mfaMethod.js";
+import type { MfaDefaultChoice, MfaMethod, MfaPendingKind, MfaProof, StepUpFactor } from "../../../shared/mfaMethod.js";
 import { createAdminService, type AdminService, type CustomerListItem, type Page } from "./admin.js";
 import { createBreakGlassService } from "./breakGlass.js";
 import { createSsoService, type SsoService } from "./sso/service.js";
@@ -25,7 +25,7 @@ import { createSignInSignals, type SignInSignals } from "./signals.js";
 import { createTokenService } from "./tokens.js";
 import { createTransitionService } from "./transitions.js";
 import { createOrderRefService, type OrderOwnerRef } from "./orderRef.js";
-import { createMfaMethodService, type MeMfa, type MfaMethodState } from "./mfaMethod.js";
+import { createMfaMethodService, type MeMfa, type MfaMethodState, type MfaSettingsInput, type MfaSettingsView } from "./mfaMethod.js";
 import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
 import { isTrashedUserInTx, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
@@ -126,7 +126,9 @@ export interface IdentityModule extends ModuleLifecycle {
       principal: SessionPrincipal,
       tx: Tx,
       opts?: { lock?: "update" | "share" },
-    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; stepUpProof?: MfaProof | null }>;
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; stepUpProof?: MfaProof | null; stepUpFactor?: StepUpFactor | null }>;
+    /** Increment 23 (D5.6, L4): the kept session after a self-service method change (commit transaction only). */
+    keepAfterMethodChange(sessionId: string, opts: { tx: Tx; proof: MfaProof }): Promise<IssuedSession>;
     getState(sessionId: string, opts?: { tx?: DbOrTx }): Promise<SessionState | null>;
     /** Server-side only (background jobs; never tRPC/HTTP). Full principal of a live session, or throws. See API.md. */
     principalForJob(sessionId: string, expectedUserId: number, opts?: { tx?: Tx }): Promise<SessionPrincipal>;
@@ -139,7 +141,7 @@ export interface IdentityModule extends ModuleLifecycle {
   };
   transitions: {
     /** Increment 17: `mfaProof` missing ⇒ the session counts as not verified (timestamps never imply strength). */
-    derive(userId: number, session?: { mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; authMethod?: AuthMethod; tx?: DbOrTx }): Promise<TransitionStep[]>;
+    derive(userId: number, session?: { mfaVerifiedAt: Date | null; mfaProof?: MfaProof | null; authMethod?: AuthMethod; mfaPendingKind?: MfaPendingKind | null; mfaPendingMethod?: MfaMethod | null; tx?: DbOrTx }): Promise<TransitionStep[]>;
     /**
      * Increment 12 (D2): gate for remediation-session procedures (welcome wizard runner). Re-checks the live session
      * and re-derives the pending steps inside `tx` (users row FOR SHARE, or FOR UPDATE with `lock: "update"`, then
@@ -209,16 +211,22 @@ export interface IdentityModule extends ModuleLifecycle {
     /** D2.5 for mutation consumers: locks owners FOR SHARE in ascending id order; returns ids that are trashed, tombstoned or unknown. */
     lockGoneInTx(tx: Tx, userIds: readonly number[]): Promise<number[]>;
     /** Increment 17 port (assurance): stored + effective method and facts of a live account; no lock. null when gone. See API.md. */
-    mfaMethodInTx(tx: DbOrTx, userId: number): Promise<MfaMethodState | null>;
+    mfaMethodInTx(tx: DbOrTx, userId: number, opts?: { sessionId?: string }): Promise<MfaMethodState | null>;
+    /** Increment 23 ports (assurance, transaction only). See API.md "Increment 23". */
+    setSessionPendingInTx(tx: Tx, input: { userId: number; sessionId: string; pending: { kind: MfaPendingKind; method: MfaMethod } | null }): Promise<boolean>;
+    clearSessionPendingInTx(tx: Tx, userId: number, opts?: { kind?: MfaPendingKind; exceptSessionId?: string }): Promise<string[]>;
+    firstChoiceInTx(tx: Tx, userId: number, sessionId: string, opts: { commit: boolean }): Promise<{ method: MfaMethod; otherSessionIds: string[] } | null>;
+    queueMethodNoticeInTx(tx: Tx, userId: number, input: { method: MfaMethod; factorsRemoved: boolean }): Promise<void>;
+    stampChangeCoolingInTx(tx: Tx, userId: number): Promise<Date>;
     /**
      * Increment 17 port (assurance, transaction only): stores the method, users row FOR UPDATE, stamps the e-mail marker
      * (never clears it). Refuses email/both for administrators and external accounts. No revoke/invalidate/audit here.
      */
     setMfaMethodInTx(tx: Tx, userId: number, method: MfaMethod, opts?: { actorUserId?: number }): Promise<{ previous: MfaMethod; changed: boolean }>;
     /** Increment 17 port (assurance): may this session receive / redeem an e-mail code right now? See API.md. */
-    isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number }): Promise<boolean>;
+    isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number; purpose?: string }): Promise<boolean>;
     /** Increment 17 port (assurance, review L1): true when the account has a VERIFIED Entra link. Read in the caller's tx. */
-    hasVerifiedEntraLinkInTx(tx: Tx, userId: number): Promise<boolean>;
+    hasVerifiedEntraLinkInTx(tx: DbOrTx, userId: number): Promise<boolean>;
   };
   searchCustomers(
     principal: SessionPrincipal,
@@ -230,8 +238,14 @@ export interface IdentityModule extends ModuleLifecycle {
   /** Increment 17: identity.me `mfa` block + the new-customer default (administrator card). */
   mfa: {
     overview(principal: SessionPrincipal): Promise<MeMfa>;
-    getDefault(principal: SessionPrincipal): Promise<{ method: MfaMethod }>;
-    setDefault(principal: SessionPrincipal, method: MfaMethod): Promise<{ method: MfaMethod; changed: boolean }>;
+    /** Increment 23 (D2, LA3): S1/S2/S3 + notices + customersWaitingToChoose (`method` = defaultMethod, back-compat). */
+    getDefault(principal: SessionPrincipal): Promise<MfaSettingsView>;
+    setDefault(principal: SessionPrincipal, input: MfaDefaultChoice | MfaSettingsInput): Promise<MfaSettingsView & { changed: boolean }>;
+    /**
+     * Increment 23 (LA1): starts the 24-hour cooling window for moves that add e-mail. ANY future e-mail address
+     * change path MUST call this in its transaction (no such path exists today).
+     */
+    stampChangeCoolingInTx(tx: Tx, userId: number): Promise<Date>;
   };
   admin: AdminService;
   sso: SsoService;
@@ -313,6 +327,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       rotate: sessions.rotate,
       revoke: sessions.revoke,
       revokeAllForUser: sessions.revokeAllForUser,
+      keepAfterMethodChange: sessions.keepAfterMethodChange,
       assertCurrent: sessions.assertCurrent,
       principalForJob: sessions.principalForJob,
       getState: sessions.getState,
@@ -324,7 +339,10 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       async derive(userId, session) {
         const row = await repo.byId(userId, session?.tx ? { tx: session.tx } : {});
         if (!row) return [];
-        return transitions.derive(row, session ? { mfaVerifiedAt: session.mfaVerifiedAt, mfaProof: session.mfaProof ?? null, ...(session.authMethod ? { authMethod: session.authMethod } : {}) } : undefined, session?.tx);
+        return transitions.derive(row, session ? {
+          mfaVerifiedAt: session.mfaVerifiedAt, mfaProof: session.mfaProof ?? null, ...(session.authMethod ? { authMethod: session.authMethod } : {}),
+          mfaPendingKind: session.mfaPendingKind ?? null, mfaPendingMethod: session.mfaPendingMethod ?? null,
+        } : undefined, session?.tx);
       },
       assertCurrentStepInTx: (principal, allowed, tx, opts) => sessions.assertCurrentStepInTx(principal, allowed, tx, opts),
       welcomeHostsMfa: (user, pendingSteps, tx) => transitions.welcomeHostsMfa(user, pendingSteps, tx),
@@ -343,6 +361,11 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       lockGoneInTx: (tx, userIds) => lockGoneUsersInTx(tx, userIds),
       mfaMethodInTx: mfa.mfaMethodInTx,
       setMfaMethodInTx: mfa.setMfaMethodInTx,
+      setSessionPendingInTx: mfa.setSessionPendingInTx,
+      clearSessionPendingInTx: mfa.clearSessionPendingInTx,
+      firstChoiceInTx: mfa.firstChoiceInTx,
+      queueMethodNoticeInTx: mfa.queueMethodNoticeInTx,
+      stampChangeCoolingInTx: mfa.stampChangeCoolingInTx,
       isEmailCodeSessionLive: sessions.isEmailCodeSessionLive,
       hasVerifiedEntraLinkInTx: (tx, userId) => mfa.hasVerifiedEntraLinkInTx(tx, userId),
     },
@@ -396,6 +419,7 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       overview: (principal) => mfa.overview(principal),
       getDefault: (principal) => mfa.getDefault(principal),
       setDefault: (principal, method) => mfa.setDefault(principal, method, (tx, actor, capability) => admin.authorizeInTx(tx, actor, capability)),
+      stampChangeCoolingInTx: mfa.stampChangeCoolingInTx,
     },
     admin,
     sso,

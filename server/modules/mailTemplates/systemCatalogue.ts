@@ -186,6 +186,30 @@ const KNOWN_SYSTEM_SEEDS: Readonly<Record<string, CatalogueSeed>> = {
     htmlTemplate:
       "<p>The password for your ReadyPackets account was just changed and other sessions were signed out.</p><p><strong>If this was not you, reset your password immediately and contact support.</strong></p>",
   },
+  "auth.mfa_method_chosen": {
+    name: "Two-step verification set up",
+    description: "Security notice sent when a customer's first sign-in records the verification method they chose.",
+    category: "auth",
+    requiredVars: ["method"],
+    sampleValues: { method: "an authenticator app" },
+    subjectTemplate: "Two-step verification is set up for your ReadyPackets account",
+    textTemplate:
+      "Two-step verification is now set up for your account: {{method}}. If this was not you, reset your password and contact support.\n\nIf you did not expect this message, you can ignore it. ReadyPackets will never ask for your password by e-mail.",
+    htmlTemplate:
+      "<p>Two-step verification is now set up for your account: {{method}}.</p><p><strong>If this was not you, reset your password and contact support.</strong></p>",
+  },
+  "auth.mfa_method_changed": {
+    name: "Verification method changed",
+    description: "Security notice sent when a customer changes how they verify their sign-in.",
+    category: "auth",
+    requiredVars: ["method", "removed"],
+    sampleValues: { method: "e-mail codes", removed: " Your authenticator app, passkeys and recovery codes were removed." },
+    subjectTemplate: "You changed how you verify your ReadyPackets sign-in",
+    textTemplate:
+      "You changed how you verify your sign-in. You now use {{method}}.{{removed}} If this was not you, reset your password and contact support.\n\nIf you did not expect this message, you can ignore it. ReadyPackets will never ask for your password by e-mail.",
+    htmlTemplate:
+      "<p>You changed how you verify your sign-in. You now use {{method}}.{{removed}}</p><p><strong>If this was not you, reset your password and contact support.</strong></p>",
+  },
   "orders.confirmed": {
     name: "Order confirmation",
     description: "Confirms that a new order has been placed and provides a portal link.",

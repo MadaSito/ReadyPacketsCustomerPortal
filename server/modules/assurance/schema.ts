@@ -20,6 +20,12 @@ export const assuranceAccounts = mysqlTable("assurance_accounts", {
   emailCodeLockedUntil: utcDateTime("email_code_locked_until"),
   emailCodeSendTimes: json("email_code_send_times").$type<number[]>(),
   emailCodeFailureTimes: json("email_code_failure_times").$type<number[]>(),
+  /** Increment 23 (D5.7): epoch-ms of committed self-service method changes in the rolling 24 h window. */
+  mfaSelfChangeTimes: json("mfa_self_change_times").$type<number[]>(),
+  /** Increment 23 (LA2): last stored-method change and who made it; NULL = none recorded since 0020. Written only by
+   * `recordMethodChangeInTx` in the same transaction as the method write. */
+  mfaMethodChangedAt: utcDateTime("mfa_method_changed_at"),
+  mfaMethodChangeSource: mysqlEnum("mfa_method_change_source", ["self_service", "administrator", "first_sign_in"]),
   pendingTotpSecretEnc: text("pending_totp_secret_enc"),
   pendingTotpSessionId: char("pending_totp_session_id", { length: 26 }),
   pendingTotpExpiresAt: utcDateTime("pending_totp_expires_at"),
@@ -32,7 +38,8 @@ export const assuranceAccounts = mysqlTable("assurance_accounts", {
   index("ix_assurance_pending_totp_expiry").on(t.pendingTotpExpiresAt),
 ]);
 
-export const EMAIL_CODE_PURPOSES = ["challenge", "step_up"] as const;
+/** Increment 23 (review M3): `method_change` proves the mailbox for a self-service change and nothing else. */
+export const EMAIL_CODE_PURPOSES = ["challenge", "step_up", "method_change"] as const;
 export type EmailCodePurpose = (typeof EMAIL_CODE_PURPOSES)[number];
 
 /** Only the purpose-bound digest is stored here. Recoverable data lives solely in the guarded mail outbox. */

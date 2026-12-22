@@ -5,10 +5,10 @@
  */
 import { describe, expect, it } from "vitest";
 import { TRANSITION_STEPS, type AuthMethod, type TransitionStep, type UserRole } from "../../../shared/domain.js";
-import { MFA_METHODS, effectiveMfaMethod, type MfaMethod, type MfaProof } from "../../../shared/mfaMethod.js";
+import { MFA_METHODS, effectiveMfaMethod, firstChoiceOffer, type MfaMethod, type MfaProof } from "../../../shared/mfaMethod.js";
 import { deriveSteps, effectiveMethodOf, mfaFacts, proofAccepted } from "./transitions.js";
 import { acceptedProofs, combineProof } from "./sessions.js";
-import { initialMfaMethod } from "./mfaMethod.js";
+import { initialChoicePending, initialMfaMethod, mfaSettingsNotices } from "./mfaMethod.js";
 import { IDENTITY_MAIL_TEMPLATES } from "./mail.js";
 import { EMAIL_CODE_MAIL_TEMPLATE } from "../../../shared/emailCodeMail.js";
 
@@ -201,5 +201,61 @@ describe("increment 17: e-mail code template", () => {
     expect(text).toContain("If you did not try to sign in, change your password.");
     expect(text).toContain("ReadyPackets staff will never ask for this code.");
     expect(text).not.toMatch(/https?:\/\//);
+  });
+});
+
+describe("increment 23: first-sign-in choice (pure rules)", () => {
+  const choosingUser: { role: "customer"; authSource: "local"; mfaMethod: "authenticator"; emailVerifiedAt: Date | null; mustChangePassword: boolean; mfaChoicePendingSince: Date | null } = { role: "customer", authSource: "local", mfaMethod: "authenticator", emailVerifiedAt: T, mustChangePassword: false, mfaChoicePendingSince: T };
+  const facts = (over: { session?: Parameters<typeof mfaFacts>[0]["session"]; user?: Partial<typeof choosingUser>; methods?: MfaMethod[] } = {}) => mfaFacts({
+    user: { ...choosingUser, ...over.user },
+    session: over.session ?? { mfaVerifiedAt: null, mfaProof: null, authMethod: "local" },
+    authenticatorEnrolled: false,
+    recoveryCodesAcknowledged: false,
+    customerMethods: over.methods ?? ["authenticator", "email"],
+  });
+
+  it("initialChoicePending: only new customers from default origins with S1 = choose and no explicit method", () => {
+    expect(initialChoicePending({ role: "customer", origin: "register", defaultMethod: "choose" })).toBe(true);
+    expect(initialChoicePending({ role: "customer", origin: "admin", defaultMethod: "choose" })).toBe(true);
+    expect(initialChoicePending({ role: "customer", origin: "register", defaultMethod: "email" })).toBe(false);
+    expect(initialChoicePending({ role: "customer", origin: "register", defaultMethod: "choose", explicit: "both" })).toBe(false);
+    expect(initialChoicePending({ role: "staff", origin: "admin", defaultMethod: "choose" })).toBe(false);
+    expect(initialChoicePending({ role: "customer", origin: "test", defaultMethod: "choose" })).toBe(false);
+  });
+
+  it("firstChoiceOffer: the step needs two methods from database facts; mail readiness only marks availability", () => {
+    expect(firstChoiceOffer({ allowed: ["authenticator", "email"], emailVerified: true })).toEqual({
+      methods: [{ method: "authenticator", available: true, unavailableReason: null }, { method: "email", available: true, unavailableReason: null }], stepRequired: true,
+    });
+    expect(firstChoiceOffer({ allowed: ["authenticator", "email"], emailVerified: true, mailReady: false }).methods[1]).toEqual({ method: "email", available: false, unavailableReason: "MAIL_NOT_READY" });
+    expect(firstChoiceOffer({ allowed: ["authenticator", "email"], emailVerified: true, mailReady: false }).stepRequired).toBe(true);
+    expect(firstChoiceOffer({ allowed: ["authenticator", "email"], emailVerified: false }).stepRequired).toBe(false);
+    expect(firstChoiceOffer({ allowed: ["authenticator"], emailVerified: true })).toEqual({ methods: [{ method: "authenticator", available: true, unavailableReason: null }], stepRequired: false });
+    // L1: "both" is never a first choice.
+    expect(firstChoiceOffer({ allowed: ["authenticator", "email", "both"], emailVerified: true }).methods.map((m) => m.method)).toEqual(["authenticator", "email"]);
+  });
+
+  it("deriveSteps: choose_mfa_method replaces the MFA steps until this session holds a first choice", () => {
+    expect(deriveSteps(facts())).toEqual(["choose_mfa_method"]);
+    expect(deriveSteps(facts({ methods: ["authenticator"] }))).toEqual(["enroll_mfa"]);
+    expect(deriveSteps(facts({ user: { emailVerifiedAt: null } }))[0]).toBe("verify_email");
+    expect(deriveSteps(facts({ session: { mfaVerifiedAt: null, mfaProof: null, authMethod: "local", mfaPendingKind: "first_choice", mfaPendingMethod: "authenticator" } }))).toEqual(["enroll_mfa"]);
+    const email = facts({ session: { mfaVerifiedAt: null, mfaProof: null, authMethod: "local", mfaPendingKind: "first_choice", mfaPendingMethod: "email" } });
+    expect(email.effectiveMethod).toBe("email");
+    expect(deriveSteps(email)).toEqual(["mfa_challenge"]);
+    // A self_change value never changes derivation; an Entra session never chooses.
+    expect(deriveSteps(facts({ session: { mfaVerifiedAt: null, mfaProof: null, authMethod: "local", mfaPendingKind: "self_change", mfaPendingMethod: "email" } }))).toEqual(["choose_mfa_method"]);
+    expect(deriveSteps(facts({ session: { mfaVerifiedAt: null, mfaProof: null, authMethod: "entra" } }))).not.toContain("choose_mfa_method");
+    // Not choosing (NULL marker, as after the 0020 upgrade) → exactly today's steps.
+    expect(deriveSteps(facts({ user: { mfaChoicePendingSince: null } }))).toEqual(["enroll_mfa"]);
+  });
+
+  it("mfaSettingsNotices (LA3)", () => {
+    const n = (i: Partial<Parameters<typeof mfaSettingsNotices>[0]>) => mfaSettingsNotices({ defaultMethod: "authenticator", customerMethods: ["authenticator", "email"], customerSelfChange: false, mailReady: true, ...i }).map((x) => x.code);
+    expect(n({})).toEqual([]);
+    expect(n({ defaultMethod: "choose", customerMethods: ["authenticator"] })).toEqual(["CHOICE_SINGLE_METHOD"]);
+    expect(n({ mailReady: false })).toEqual(["EMAIL_MAIL_NOT_READY"]);
+    expect(n({ customerMethods: ["authenticator"], mailReady: false })).toEqual([]);
+    expect(n({ customerSelfChange: true, customerMethods: ["authenticator"] })).toEqual(["SELF_CHANGE_NOTHING_TO_SWITCH"]);
   });
 });

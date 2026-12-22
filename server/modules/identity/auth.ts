@@ -17,8 +17,8 @@ import { checkPassword, PASSWORD_MESSAGES } from "./password/policy.js";
 import { users, type UserRow } from "./schema.js";
 import type { IssuedSession, SessionService } from "./sessions.js";
 import { MFA_DEFAULT_METHOD_CUSTOMER, REGISTRATION_ENABLED, RESEND_MIN_INTERVAL_MS } from "./settings.js";
-import type { MfaMethod } from "../../../shared/mfaMethod.js";
-import { emailCapable, initialMfaMethod, type MfaMethodService } from "./mfaMethod.js";
+import type { MfaDefaultChoice, MfaMethod } from "../../../shared/mfaMethod.js";
+import { emailCapable, initialChoicePending, initialMfaMethod, type MfaMethodService } from "./mfaMethod.js";
 import type { TokenService } from "./tokens.js";
 import type { TransitionService } from "./transitions.js";
 import type { Gates } from "./gates.js";
@@ -227,8 +227,10 @@ export function createAuthService(i: AuthInternals) {
     // Increment 17 (R2/R9/R14): the single place a stored method is chosen for a new account. The default setting
     // is read only for a new local customer, through this transaction; every other account is `authenticator`.
     const takesDefault = input.role === "customer" && (input.origin === "register" || input.origin === "admin" || input.origin === "import");
-    const defaultMethod: MfaMethod = takesDefault && input.mfaMethod === undefined ? await readSetting(deps.settings, MFA_DEFAULT_METHOD_CUSTOMER, tx) : "authenticator";
+    const defaultMethod: MfaDefaultChoice = takesDefault && input.mfaMethod === undefined ? await readSetting(deps.settings, MFA_DEFAULT_METHOD_CUSTOMER, tx) : "authenticator";
     const mfaMethod = initialMfaMethod({ role: input.role, origin: input.origin, defaultMethod, explicit: input.mfaMethod });
+    // Increment 23 (D3.6): "choose" marks a new local customer as waiting for its first method (stored stays authenticator).
+    const choicePending = initialChoicePending({ role: input.role, origin: input.origin, defaultMethod, explicit: input.mfaMethod });
     let id: number;
     try {
       const [inserted] = await tx
@@ -245,6 +247,7 @@ export function createAuthService(i: AuthInternals) {
           origin: input.origin,
           mfaMethod,
           mfaEmailCapableSince: emailCapable(mfaMethod) ? now : null,
+          mfaChoicePendingSince: choicePending ? now : null,
           statusChangedAt: now,
           ...(input.createdAt ? { createdAt: input.createdAt } : {}),
         })
@@ -488,7 +491,7 @@ export function createAuthService(i: AuthInternals) {
         // Authoritative maintenance check after the users row lock (package E lock order).
         if (locked.role === "customer") await gates.assertCustomerAccess(tx);
         const created = await sessions.create(tx, locked, { authMethod: "local", userAgent: meta.userAgent });
-        const steps = await transitions.derive(locked, { mfaVerifiedAt: null }, tx);
+        const steps = await transitions.derive(locked, { mfaVerifiedAt: null, authMethod: "local" }, tx);
         await deps.audit.record(
           {
             category: "security",
@@ -660,6 +663,8 @@ export function createAuthService(i: AuthInternals) {
           .set({ passwordHash, passwordChangedAt: deps.clock.now(), mustChangePassword: false, version: consumed.user.version + 1 })
           .where(eq(users.id, consumed.user.id));
         const revoked = await sessions.revokeAllForUser(consumed.user.id, { reason: "password_reset", tx });
+        // Increment 23 (LA1, D5.7): every reset (password_reset and admin_set_password links) starts the cooling window.
+        await i.mfa.stampChangeCoolingInTx(tx, consumed.user.id);
         // Increment 17 (review L2): a new password retires every outstanding e-mail code (this session's step-up too).
         await i.mfa.invalidateAllEmailCodesInTx(tx, consumed.user.id);
         await tokens.retireAll(tx, consumed.user.id, ["password_reset", "admin_set_password"], "password_set");
@@ -752,6 +757,8 @@ export function createAuthService(i: AuthInternals) {
           .set({ passwordHash: await hasher.hash(input.newPassword), passwordChangedAt: deps.clock.now(), mustChangePassword: false, version: user.version + 1 })
           .where(eq(users.id, user.id));
         const revoked = await sessions.revokeAllForUser(user.id, { exceptSessionId: principal.sessionId, reason: "password_changed", tx });
+        // Increment 23 (LA1, D5.7): a password change starts the cooling window.
+        await i.mfa.stampChangeCoolingInTx(tx, user.id);
         // Increment 17 (review L2): a new password retires every outstanding e-mail code (this session's step-up too).
         await i.mfa.invalidateAllEmailCodesInTx(tx, user.id);
         await tokens.retireAll(tx, user.id, ["password_reset", "admin_set_password"], "password_set");

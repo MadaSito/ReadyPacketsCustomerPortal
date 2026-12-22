@@ -16,7 +16,7 @@ import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, SessionCredentials, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
 import { deriveSessionCsrfToken } from "../../security/csrf.js";
 import type { AuthMethod, TransitionStep, UserRole } from "../../../shared/domain.js";
-import type { MfaProof } from "../../../shared/mfaMethod.js";
+import { STEP_UP_FACTORS, sessionEffectiveMfaMethod, type MfaMethod, type MfaPendingKind, type MfaProof, type StepUpFactor } from "../../../shared/mfaMethod.js";
 import { readSetting } from "../platform/settingsRegistry.js";
 import { deviceSummary } from "./normalize.js";
 import { liveUserPredicate } from "./live.js";
@@ -47,6 +47,11 @@ export interface SessionState {
   stepUpProof: MfaProof | null;
   absoluteExpiresAt: Date;
   authMethod: AuthMethod;
+  /** Increment 23 (M3): this session's pending method (both null or both set). */
+  mfaPendingKind: MfaPendingKind | null;
+  mfaPendingMethod: MfaMethod | null;
+  /** Increment 23 (M1): the factor family of the accepted step-up (null when no accepted step-up). */
+  stepUpFactor: StepUpFactor | null;
 }
 
 /**
@@ -55,11 +60,23 @@ export interface SessionState {
  * is worthless once the account is an administrator, external, or set to `authenticator`, and on any non-local
  * session; a NULL proof never counts. Every reader that hands timestamps to other modules goes through this.
  */
+/**
+ * Increment 23 (review F2): the step-up factor as read back. It counts only when it agrees with the accepted
+ * step-up proof (`email_code` ⇔ `email`; `totp`/`passkey`/`recovery_code` ⇔ `strong`). On any disagreement, for
+ * example a row written by an older build that updated `step_up_proof` but left a stale factor, it is NULL
+ * (fails closed: the self-change step-up check then refuses).
+ */
+export function acceptedStepUpFactor(factor: StepUpFactor | null | undefined, proof: MfaProof | null | undefined): StepUpFactor | null {
+  if (!factor || !proof || !(STEP_UP_FACTORS as readonly string[]).includes(factor)) return null;
+  return (factor === "email_code") === (proof === "email") ? factor : null;
+}
+
 export function acceptedProofs(
-  session: Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt" | "authMethod"> & Partial<Pick<UserSessionRow, "mfaProof" | "stepUpProof">>,
-  user: Pick<UserRow, "role"> & Partial<Pick<UserRow, "authSource" | "mfaMethod">>,
+  session: Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt" | "authMethod"> & Partial<Pick<UserSessionRow, "mfaProof" | "stepUpProof" | "mfaPendingKind" | "mfaPendingMethod">>,
+  user: Pick<UserRow, "role"> & Partial<Pick<UserRow, "authSource" | "mfaMethod" | "mfaChoicePendingSince">>,
 ): { mfaVerifiedAt: Date | null; stepUpAt: Date | null; mfaProof: MfaProof | null; stepUpProof: MfaProof | null } {
-  const effective = session.authMethod === "local" ? effectiveMethodOf(user) : "authenticator";
+  // Increment 23 (D3.3): session-aware — a choosing account's session is judged by the method it chose.
+  const effective = session.authMethod === "local" ? sessionMethodOf(user, session) : "authenticator";
   const mfaOk = session.mfaVerifiedAt !== null && proofAccepted(session.mfaProof, effective, session.authMethod);
   const stepOk = mfaOk && session.stepUpAt !== null && proofAccepted(session.stepUpProof, effective, session.authMethod);
   return {
@@ -68,6 +85,18 @@ export function acceptedProofs(
     mfaProof: mfaOk ? (session.mfaProof ?? null) : null,
     stepUpProof: stepOk ? (session.stepUpProof ?? null) : null,
   };
+}
+
+/** Increment 23 (D3.3): the session-aware effective method of a (possibly partial) row pair; fail-safe defaults. */
+export function sessionMethodOf(
+  user: Pick<UserRow, "role"> & Partial<Pick<UserRow, "authSource" | "mfaMethod" | "mfaChoicePendingSince">>,
+  session: Partial<Pick<UserSessionRow, "authMethod" | "mfaPendingKind" | "mfaPendingMethod">> | null | undefined,
+): MfaMethod {
+  if (!session) return effectiveMethodOf(user);
+  return sessionEffectiveMfaMethod(
+    { role: user.role, authSource: user.authSource ?? "entra", mfaMethod: user.mfaMethod ?? "authenticator", mfaChoicePendingSince: user.mfaChoicePendingSince ?? null },
+    session,
+  );
 }
 
 /** Increment 17 (R6/R10): a later e-mail proof never re-labels a strong session; a strong proof upgrades it. */
@@ -266,7 +295,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
    *  - `step_up`: as `mfa`, plus stepUpAt = now and step_up_proof = proof (a strong step-up therefore also upgrades
    *    mfa_proof; an e-mail step-up never downgrades a strong mfa_proof).
    */
-  async function rotateWith(sessionId: string, mark: { kind: "mfa" | "step_up"; proof: MfaProof } | null, tx?: Tx): Promise<IssuedSession> {
+  async function rotateWith(sessionId: string, mark: { kind: "mfa" | "step_up"; proof: MfaProof; factor?: StepUpFactor | undefined } | null, tx?: Tx): Promise<IssuedSession> {
     const run = async (t: Tx) => {
       const row = await sessionRow(t, sessionId, true);
       const now = deps.clock.now();
@@ -275,11 +304,12 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         // R9: e-mail proof is never recorded on an Entra session (assurance refuses earlier; fail closed here too).
         throw new DomainError("FORBIDDEN", "FACTOR_NOT_ALLOWED", "This verification method is not available for this sign-in.");
       }
-      const patch: Partial<Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt" | "mfaProof" | "stepUpProof">> = mark
+      // Increment 23 (M1): a step-up also records its factor family (NULL when the caller did not say).
+      const patch: Partial<Pick<UserSessionRow, "mfaVerifiedAt" | "stepUpAt" | "mfaProof" | "stepUpProof" | "stepUpFactor">> = mark
         ? {
             mfaVerifiedAt: now,
             mfaProof: combineProof(row.mfaVerifiedAt !== null ? row.mfaProof : null, mark.proof),
-            ...(mark.kind === "step_up" ? { stepUpAt: now, stepUpProof: mark.proof } : {}),
+            ...(mark.kind === "step_up" ? { stepUpAt: now, stepUpProof: mark.proof, stepUpFactor: stepUpFactorOf(mark) } : {}),
           }
         : {};
       const token = randomToken(32);
@@ -297,6 +327,12 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       return issued(row.publicId, token, csrfSecret, row.absoluteExpiresAt);
     };
     return tx ? run(tx) : deps.db.transaction(run);
+  }
+
+  /** Increment 23 (M1): the family must agree with the proof (an e-mail code is never `strong`); else NULL. */
+  function stepUpFactorOf(mark: { proof: MfaProof; factor?: StepUpFactor | undefined }): StepUpFactor | null {
+    if (mark.factor === undefined || !(STEP_UP_FACTORS as readonly string[]).includes(mark.factor)) return null;
+    return (mark.factor === "email_code") === (mark.proof === "email") ? mark.factor : null;
   }
 
   /** Ops sessions exist only outside production, and only for accounts provisioned by the demo seeder. */
@@ -469,7 +505,30 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
     rotate: (sessionId: string, opts: { tx?: Tx } = {}) => rotateWith(sessionId, null, opts.tx),
     /** Increment 17 (R10): `proof` is what the session just proved (`strong` = app/passkey/recovery/Entra MFA). */
     markMfaVerified: (sessionId: string, opts: { tx?: Tx; proof: MfaProof }) => rotateWith(sessionId, { kind: "mfa", proof: proofOf(opts) }, opts.tx),
-    markStepUp: (sessionId: string, opts: { tx?: Tx; proof: MfaProof }) => rotateWith(sessionId, { kind: "step_up", proof: proofOf(opts) }, opts.tx),
+    /** Increment 23 (M1): `factor` = the family that proved it (totp | passkey | recovery_code | email_code). */
+    markStepUp: (sessionId: string, opts: { tx?: Tx; proof: MfaProof; factor?: StepUpFactor }) => rotateWith(sessionId, { kind: "step_up", proof: proofOf(opts), factor: opts.factor }, opts.tx),
+
+    /**
+     * Increment 23 (D5.6, L4): the session KEPT after a self-service method change, inside the commit transaction.
+     * Rotates the token and CSRF secret (anti-fixation), sets `mfa_proof` to the proof just made for the new factor
+     * (replacing, not combining: the old method's proof no longer describes this account), clears the step-up proof,
+     * time and factor and the pending value. The sign-in time and absolute expiry are never touched.
+     */
+    async keepAfterMethodChange(sessionId: string, opts: { tx: Tx; proof: MfaProof }): Promise<IssuedSession> {
+      const proof = proofOf(opts);
+      const row = await sessionRow(opts.tx, sessionId, true);
+      const now = deps.clock.now();
+      if (!row || row.revokedAt !== null || row.absoluteExpiresAt.getTime() <= now.getTime() || row.authMethod !== "local") throw sessionNotCurrent();
+      const token = randomToken(32);
+      const csrfSecret = randomToken(32);
+      await opts.tx.update(userSessions).set({
+        mfaVerifiedAt: now, mfaProof: proof, stepUpAt: null, stepUpProof: null, stepUpFactor: null,
+        mfaPendingKind: null, mfaPendingMethod: null,
+        tokenHash: deps.crypto.hashToken(token), csrfSecretEnc: deps.crypto.encrypt(csrfSecret, csrfAad(row.publicId)),
+        rotatedAt: now, lastSeenAt: now,
+      }).where(eq(userSessions.id, row.id));
+      return issued(row.publicId, token, csrfSecret, row.absoluteExpiresAt);
+    },
 
     /** Ends one session. Without `tx` it opens its own transaction (sign-out, resolver expiry) so R3 invalidation runs. */
     async revoke(sessionId: string, reason: string, opts: { tx?: Tx } = {}): Promise<void> {
@@ -526,7 +585,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
      * session (not an ops session), and the live account is active, local, verified-address, with an effective method
      * that allows e-mail. Plain read; callers re-check under their own locks. Never throws for unknown input.
      */
-    async isEmailCodeSessionLive(dbOrTx: DbOrTx, input: { sessionId: string; userId: number }): Promise<boolean> {
+    async isEmailCodeSessionLive(dbOrTx: DbOrTx, input: { sessionId: string; userId: number; purpose?: string }): Promise<boolean> {
       if (typeof input.sessionId !== "string" || input.sessionId.length === 0 || input.sessionId.length > 64) return false;
       if (!Number.isSafeInteger(input.userId)) return false;
       const [joined] = await dbOrTx
@@ -540,7 +599,12 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       if (session.deviceSummary === OPS_SESSION_MARKER) return false;
       if (session.authMethod !== "local" || user.authSource !== "local" || user.status !== "active") return false;
       if (user.emailVerifiedAt === null) return false;
-      if (effectiveMethodOf(user) === "authenticator") return false;
+      if (input.purpose === "method_change") {
+        // Increment 23 (M3): a method-change code proves the TARGET — only a customer's session with a self_change
+        // pending value whose target is e-mail-capable may receive one.
+        if (user.role !== "customer" || session.mfaPendingKind !== "self_change") return false;
+        if (session.mfaPendingMethod !== "email" && session.mfaPendingMethod !== "both") return false;
+      } else if (sessionMethodOf(user, session) === "authenticator") return false;
       // Review L1: a verified Entra link makes the account external — no e-mail codes.
       const [link] = await dbOrTx
         .select({ id: ssoIdentities.id })
@@ -571,6 +635,9 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         ...acceptedProofs(joined.session, joined.user),
         absoluteExpiresAt: joined.session.absoluteExpiresAt,
         authMethod: joined.session.authMethod,
+        mfaPendingKind: joined.session.mfaPendingKind ?? null,
+        mfaPendingMethod: joined.session.mfaPendingMethod ?? null,
+        stepUpFactor: acceptedProofs(joined.session, joined.user).stepUpAt ? (joined.session.stepUpFactor ?? null) : null,
       };
     },
 
@@ -582,7 +649,7 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
       principal: SessionPrincipal,
       tx: Tx,
       opts: { lock?: "update" | "share" } = {},
-    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof: MfaProof | null; stepUpProof: MfaProof | null }> {
+    ): Promise<{ pendingSteps: TransitionStep[]; role: UserRole; stepUpAt: Date | null; mfaVerifiedAt: Date | null; mfaProof: MfaProof | null; stepUpProof: MfaProof | null; stepUpFactor: StepUpFactor | null }> {
       const lock = opts.lock ?? "update";
       const [user] = await tx.select().from(users).where(eq(users.id, principal.userId)).limit(1).for(lock);
       const row = await sessionRow(tx, principal.sessionId, lock === "share" ? "share" : true);
@@ -603,7 +670,11 @@ export function createSessionService(deps: ModuleDeps, transitions: TransitionSe
         pendingSteps = pendingSteps.filter((step) => !OPS_WAIVABLE_STEPS.has(step));
       }
       const proofs = acceptedProofs(row, user);
-      return { pendingSteps, role: user.role, stepUpAt: proofs.stepUpAt, mfaVerifiedAt: proofs.mfaVerifiedAt, mfaProof: proofs.mfaProof, stepUpProof: proofs.stepUpProof };
+      return {
+        pendingSteps, role: user.role, stepUpAt: proofs.stepUpAt, mfaVerifiedAt: proofs.mfaVerifiedAt, mfaProof: proofs.mfaProof, stepUpProof: proofs.stepUpProof,
+        // Increment 23 (M1): the step-up's factor family, only while the step-up itself is accepted.
+        stepUpFactor: proofs.stepUpAt ? acceptedStepUpFactor(row.stepUpFactor, proofs.stepUpProof) : null,
+      };
     },
 
     /**

@@ -16,6 +16,7 @@ export type SessionView =
 /** Canonical screen per transition step (first entry) plus other screens that may legitimately host it. */
 export const STEP_PATHS: Record<TransitionStep, readonly string[]> = {
   verify_email: ["/verify-email"],
+  choose_mfa_method: ["/mfa/choose"],
   mfa_challenge: ["/mfa"],
   enroll_mfa: ["/mfa/enrol"],
   // Enrolment shows the freshly issued codes inline; /mfa/recovery-codes handles reissue after a lost response.

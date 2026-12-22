@@ -30,6 +30,22 @@ export const assuranceRouter = router({
   recoverUnacknowledgedCodes: proofProcedure.input(z.strictObject({ factor: reissueFactor }))
     .mutation(({ ctx, input }) => ctx.services.assurance.recoverUnacknowledgedCodes(ctx.session, input.factor)),
   regenerateRecoveryCodes: highRisk.mutation(({ ctx }) => ctx.services.assurance.regenerateRecoveryCodes(ctx.session)),
+  /** Increment 23 (D3.4): first-sign-in choice (first pending step choose_mfa_method) and going back to it. */
+  chooseMfaMethod: proofProcedure.input(z.strictObject({ method: z.enum(["authenticator", "email"]) }))
+    .mutation(({ ctx, input }) => ctx.services.assurance.chooseMfaMethod(ctx.session, input)),
+  resetMfaChoice: proofProcedure.mutation(({ ctx }) => ctx.services.assurance.resetMfaChoice(ctx.session)),
+  /** Increment 23 (D5): self-service change on the Security page (full session; per-account auth_high_risk). */
+  beginMfaMethodChange: highRisk.input(z.strictObject({ method: z.enum(["authenticator", "email", "both"]) })).mutation(async ({ ctx, input }) => {
+    const result = await ctx.services.assurance.beginMfaMethodChange(ctx.session, input);
+    if (result.issued) ctx.transport.issue(result.issued);
+    return result.data;
+  }),
+  cancelMfaMethodChange: highRisk.mutation(({ ctx }) => ctx.services.assurance.cancelMfaMethodChange(ctx.session)),
+  commitMfaMethodChange: highRisk.input(z.strictObject({ code: totpCode.optional() })).mutation(async ({ ctx, input }) => {
+    const result = await ctx.services.assurance.commitMfaMethodChange(ctx.session, input);
+    ctx.transport.issue(result.issued);
+    return result.data;
+  }),
   /** Increment 17: explicit "Send code" only; never on page load. */
   sendEmailCode: proofProcedure.input(sendEmailCodeInput)
     .mutation(({ ctx, input }) => ctx.services.assurance.sendEmailCode(ctx.session, input)),

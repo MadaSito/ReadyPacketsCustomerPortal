@@ -194,6 +194,48 @@ describe("migrations", () => {
     }
   }, 120_000);
 
+  it("0020 (increment 23) upgrades a populated 0019 database: every new column is NULL and behaviour is unchanged", async () => {
+    const upgraded = await createTestDb({ schema: {} });
+    const previousFolder = mkdtempSync(path.join(tmpdir(), "rp-migrations-0019-"));
+    try {
+      const priorJournal = { ...journal, entries: journal.entries.filter(({ idx }) => idx <= 19) };
+      expect(priorJournal.entries.at(-1)?.tag).toBe("0019_increment_21_copy_sequence");
+      mkdirSync(path.join(previousFolder, "meta"));
+      writeFileSync(path.join(previousFolder, "meta", "_journal.json"), JSON.stringify(priorJournal));
+      for (const { tag } of priorJournal.entries) copyFileSync(path.join(migrationsFolder, `${tag}.sql`), path.join(previousFolder, `${tag}.sql`));
+      const connection = await upgraded.pool.getConnection();
+      try {
+        const db = drizzle(connection);
+        await migrate(db, { migrationsFolder: previousFolder });
+        await connection.query(`
+          INSERT INTO users (id, public_id, status, email_enc, email_index, name_enc, mfa_method)
+          VALUES (201, '01FFFFFFFFFFFFFFFFFFFFFFFF', 'active', 'synthetic', REPEAT('b', 64), 'synthetic', 'email')
+        `);
+        await connection.query(`
+          INSERT INTO user_sessions (id, public_id, user_id, token_hash, csrf_secret_enc, authenticated_at, last_seen_at, absolute_expires_at, step_up_proof)
+          VALUES (202, '01GGGGGGGGGGGGGGGGGGGGGGGG', 201, REPEAT('c', 64), 'synthetic', NOW(3), NOW(3), NOW(3) + INTERVAL 1 DAY, 'email')
+        `);
+        await connection.query(`INSERT INTO assurance_accounts (id, public_id, user_id) VALUES (203, '01HHHHHHHHHHHHHHHHHHHHHHHH', 201)`);
+        await migrate(db, { migrationsFolder });
+        const [userRows] = await connection.query("SELECT `mfa_method` AS m, `mfa_choice_pending_since` AS p, `mfa_change_cooling_until` AS c FROM `users` WHERE `id` = 201");
+        expect(userRows).toEqual([{ m: "email", p: null, c: null }]);
+        const [sessionRows] = await connection.query("SELECT `step_up_proof` AS s, `step_up_factor` AS f, `mfa_pending_kind` AS k, `mfa_pending_method` AS pm FROM `user_sessions` WHERE `id` = 202");
+        expect(sessionRows).toEqual([{ s: "email", f: null, k: null, pm: null }]);
+        const [accountRows] = await connection.query("SELECT `mfa_self_change_times` AS t, `mfa_method_changed_at` AS a, `mfa_method_change_source` AS src FROM `assurance_accounts` WHERE `id` = 203");
+        // LA2: no change recorded since this upgrade → lastChange is null for every existing account.
+        expect(accountRows).toEqual([{ t: null, a: null, src: null }]);
+        // The pending pair is all-or-nothing (CHECK user_sessions_mfa_pending_ck).
+        await expect(connection.query("UPDATE `user_sessions` SET `mfa_pending_kind` = 'first_choice' WHERE `id` = 202")).rejects.toThrow();
+        await connection.query("UPDATE `user_sessions` SET `mfa_pending_kind` = 'self_change', `mfa_pending_method` = 'both' WHERE `id` = 202");
+      } finally {
+        connection.release();
+      }
+    } finally {
+      rmSync(previousFolder, { recursive: true, force: true });
+      await upgraded.cleanup();
+    }
+  }, 120_000);
+
   it("0001 and every later migration upgrade a baseline database that already holds orders and catalog rows", async () => {
     const upgraded = await createTestDb({ schema: {} });
     try {

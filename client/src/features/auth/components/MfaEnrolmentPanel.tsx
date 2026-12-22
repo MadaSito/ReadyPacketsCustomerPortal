@@ -11,7 +11,7 @@ import { clearRecoveryBatch, stageRecoveryBatch, useRecoveryBatch } from "@/lib/
 import { useSession } from "@/lib/session";
 import { errorMessage, safeError } from "@/lib/trpc";
 import { Button, CopyButton, ErrorState, Field, Input, Skeleton } from "@/ui";
-import { FormError, useFocusOnError } from "./bits";
+import { FormError, SessionRefreshRetry, useFocusOnError } from "./bits";
 import { RecoveryCodesPanel } from "./RecoveryCodesPanel";
 
 export function groupKey(secret: string): string {
@@ -50,7 +50,29 @@ export function MfaEnrolmentPanel({ onComplete, showHeading = false }: MfaEnrolm
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [completedStep, setCompletedStep] = useState<"acknowledged" | "enrolled" | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshAttempt, setRefreshAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const errorRef = useFocusOnError(error);
+
+  const finishStep = useCallback(async (kind: "acknowledged" | "enrolled") => {
+    setCompletedStep(kind);
+    setRetrying(true);
+    try {
+      await onComplete();
+    } catch (err) {
+      if (!mounted.current) return;
+      const lead =
+        kind === "acknowledged"
+          ? "Your recovery codes are saved as acknowledged, but we couldn't continue right now."
+          : "Your authenticator app is connected, but we couldn't continue right now.";
+      setRefreshError(`${lead} ${errorMessage(err, "Try again.")}`);
+      setRefreshAttempt((n) => n + 1);
+    } finally {
+      if (mounted.current) setRetrying(false);
+    }
+  }, [onComplete]);
 
   const start = useCallback(() => {
     setBeginError(null);
@@ -72,10 +94,10 @@ export function MfaEnrolmentPanel({ onComplete, showHeading = false }: MfaEnrolm
     };
   }, []);
   useEffect(() => {
-    if (started.current || batch || enrolPending !== true) return;
+    if (started.current || batch || completedStep !== null || enrolPending !== true) return;
     started.current = true;
     start();
-  }, [batch, enrolPending, start]);
+  }, [batch, completedStep, enrolPending, start]);
 
   const confirm = async (event: FormEvent) => {
     event.preventDefault();
@@ -94,7 +116,7 @@ export function MfaEnrolmentPanel({ onComplete, showHeading = false }: MfaEnrolm
         // Stage first: a session refresh may redirect to /mfa/recovery-codes, which shows the same batch.
         stageRecoveryBatch({ recoveryCodes: result.recoveryCodes, recoverySetId: result.recoverySetId });
       } else {
-        await onComplete();
+        await finishStep("enrolled");
       }
     } catch (err) {
       const reason = safeError(err)?.reasonCode;
@@ -119,6 +141,31 @@ export function MfaEnrolmentPanel({ onComplete, showHeading = false }: MfaEnrolm
     }
   };
 
+  if (completedStep !== null) {
+    return (
+      <div className="flex flex-col gap-5">
+        {showHeading ? (
+          <PanelHeading
+            title={completedStep === "acknowledged" ? MFA_CODES_TITLE : MFA_ENROL_TITLE}
+            description={completedStep === "acknowledged" ? MFA_CODES_DESCRIPTION : MFA_ENROL_DESCRIPTION}
+          />
+        ) : null}
+        {refreshError ? (
+          <SessionRefreshRetry
+            message={refreshError}
+            attempt={refreshAttempt}
+            retrying={retrying}
+            onRetry={() => void finishStep(completedStep)}
+          />
+        ) : (
+          <div role="status" aria-label="Continuing">
+            <Skeleton lines={2} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (batch) {
     return (
       <div className="flex flex-col gap-5">
@@ -128,7 +175,7 @@ export function MfaEnrolmentPanel({ onComplete, showHeading = false }: MfaEnrolm
           onAcknowledge={async (recoverySetId) => {
             await api.acknowledgeRecoveryCodes({ recoverySetId });
             clearRecoveryBatch();
-            await onComplete();
+            await finishStep("acknowledged");
           }}
         />
       </div>

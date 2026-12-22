@@ -2202,12 +2202,103 @@ The server refuses a change to **E-mail code** or **Authenticator app or e-mail 
 **An account that has ever been set to e-mail codes (E-mail code, or Authenticator app or e-mail code) can never be made an administrator, even if no code was ever used**, and even after it is moved back to an authenticator app. Promotion is also refused for an account without an authenticator app or passkey.
 To give that person administrator rights, create a new account for them.
 
-### Default for new customers
+### Default for new customers and customer self-service
 
-**Settings** → **Sign-in verification** (`/admin/settings/sign-in-verification`) → **Default for new customers** → **Save default**.
-Administrators only, with a fresh step-up; audited as `admin.settings.mfa_default_changed`. The default is
-**Authenticator app (QR code)**. It applies only to customers created after you save it; existing accounts keep their
-method. New staff and administrators are not affected.
+<!-- delivery_builder (increment 23): labels from client/src/features/platform/pages/SignInVerificationPage.tsx, client/src/lib/mfaMethod.ts, client/src/features/assurance/components/SignInVerificationCard.tsx, client/src/features/auth/pages/MfaChoicePage.tsx and CredentialsTab.tsx; rules from server/modules/identity/mfaMethod.ts, server/modules/assurance/factors.ts and methodChange.ts on feat/increment-23-mfa-self-choice, and docs/engineering/INCREMENT_23_CONTRACT.md. -->
+
+**Settings** → **Sign-in verification** (`/admin/settings/sign-in-verification`). Administrators only. Saving needs a
+fresh strong step-up (authenticator app or passkey). Each changed setting writes its own audit event. These settings are not in
+the generic settings editor and are not included in configuration export or import.
+
+From increment 23 the page has three settings and one **Save settings** button:
+
+| Setting (label on the page) | Choices | Default |
+| --- | --- | --- |
+| **Default for new customers** | **Authenticator app (QR code)**, **E-mail code**, **Authenticator app or e-mail code**, **Let the customer choose at first sign-in** | **Authenticator app (QR code)** |
+| **Methods customers may choose** | **Authenticator app (QR code)** (always on, cannot be cleared), **E-mail code**, **Authenticator app or e-mail code** | Authenticator app and E-mail code |
+| **Customers can change their own method** | on or off | off |
+
+- **Upgrading changes nothing.** The defaults keep the behaviour from before increment 23: new customers get the
+  authenticator app and nobody can change their own method. To use the new options on an existing installation, choose
+  **Let the customer choose at first sign-in** and/or turn on **Customers can change their own method**, then
+  **Save settings**.
+- **Default for new customers** applies only to customer accounts created after you save, whether they register, are
+  invited or are imported without a method. Existing accounts keep their method. Staff and administrators are not
+  affected; they are always set by an administrator.
+- **Methods customers may choose** limits both the first-sign-in choice and later changes. It never changes an
+  account's current method. An account already on a method outside the list keeps it until an administrator changes it.
+- The page shows **Customers waiting to choose at first sign-in** (a count only) and warns when a combination does
+  nothing useful:
+  - "Customers will not be asked to choose, because only the authenticator app can be chosen at first sign-in."
+  - "E-mail codes are offered, but outgoing mail is not ready. Customers cannot use e-mail codes until mail delivery
+    works."
+  - "Customers can change their method, but only one method is allowed, so there is nothing to switch to."
+- Audit events: `admin.settings.mfa_default_changed`, `admin.settings.mfa_customer_methods_changed`,
+  `admin.settings.mfa_self_change_changed`. They contain no names or addresses.
+
+#### What customers see at first sign-in
+
+When **Let the customer choose at first sign-in** is saved, a new local customer who has verified their e-mail
+address sees **Choose how to verify your sign-in** (`/mfa/choose`). The options are **Authenticator app** and
+**E-mail code**, under the note "E-mail codes are the weaker option, because anyone who can read your inbox can read
+the code." **Authenticator app or e-mail code** is never offered at this step; a customer can add it later on their
+Security page if it is allowed.
+
+- The choice is recorded only when the customer completes it: an authenticator app is confirmed with its first code,
+  or the first e-mail code is accepted. Until then, **Choose a different method** goes back to the choice. A setup
+  that is abandoned records nothing, and the customer is asked again at the next sign-in.
+- If outgoing mail is not ready, **E-mail code** is shown as not available and the customer can still pick the app.
+- If only the authenticator app can be chosen, there is no choice step and the customer sets up an app as before.
+- When the method is recorded, the customer gets the security e-mail "Two-step verification is set up for your
+  ReadyPackets account" and an in-app notification. Audit: `auth.mfa_method.choice_started`,
+  `auth.mfa_method.choice_reset`, `auth.mfa_method.chosen`, `auth.mfa_method.choice_denied`.
+
+#### What customers can change themselves
+
+When **Customers can change their own method** is on, a local customer's **Security** page (`/account/security`)
+shows **Sign-in verification** with **Switch to a different method**. Only methods in **Methods customers may choose**
+are offered. Single sign-on accounts, staff and administrators cannot change their own method. Customers also cannot
+switch while they are still waiting to make their first choice, or while signed in through single sign-on.
+
+1. The customer picks a method and presses **Switch to …**, then confirms it's them with their **current** method:
+   - moving to **E-mail code**, or from the authenticator app to **Authenticator app or e-mail code**, needs the
+     authenticator app or a passkey; a recovery code is not accepted;
+   - moving to the authenticator app also accepts a recovery code, or an e-mail code if the account has no app or
+     passkey.
+2. The customer proves the new method before it takes effect: a code from a newly set-up authenticator app, or an
+   e-mail code sent to their verified address (**Verify and switch**). The only case with no new proof is moving from
+   **Authenticator app or e-mail code** to the app, when an app or passkey is already set up.
+3. Moving to **E-mail code** removes the authenticator app, passkeys and recovery codes. The page says so first and
+   offers **Keep your app and add e-mail codes** when that method is allowed.
+4. When the change completes, the customer's other sessions are signed out. The current session stays signed in.
+
+Limits:
+
+- **Waiting period:** for 24 hours after a password reset or change, or after an administrator **Reset MFA**, a
+  customer cannot switch to a method that adds e-mail codes (**E-mail code** or **Authenticator app or e-mail
+  code**). Switching to the authenticator app is never held back. The page shows "Temporarily paused after a recent
+  security change." and the time from which the switch is possible.
+- **At most three completed changes in any 24 hours** per account. After that the page shows "You have reached the
+  limit on verification changes for now." with the time of the next possible change.
+- Requests are also rate-limited.
+
+Every completed change sends the mandatory security e-mail "You changed how you verify your ReadyPackets sign-in" and
+an in-app notification, whatever the customer's notification preferences. Neither contains a code or a sign-in link.
+Audit: `auth.mfa_method.self_change_started`, `auth.mfa_method.self_changed` (with whether factors were removed and how
+many sessions were signed out), `auth.mfa_method.self_change_denied`, `auth.mfa_method.self_change_cancelled`.
+
+#### On the customer's Credentials tab
+
+The customer's detail page → **Credentials** tab → **Verification method** also shows:
+
+- **Waiting for the customer to choose at next sign-in** for an account that has not chosen yet;
+- **Last changed** with the date and who made the change (**Customer**, **Administrator** or **Customer (first
+  sign-in)**), or "No change recorded since this feature was installed" for accounts not changed since the upgrade. The
+  audit log holds earlier changes.
+
+Your **Change** still works at any time and takes precedence. It ends a pending first choice or a customer's change in
+progress and signs the customer out of every session, as before. **Reset MFA** keeps the method and starts the 24-hour
+waiting period described above.
 
 ### When mail is down
 

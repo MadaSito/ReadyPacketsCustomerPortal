@@ -8,6 +8,7 @@ import {
   adminMfaRefusalMessage,
   MFA_METHOD_DESCRIPTIONS,
   MFA_METHOD_LABELS,
+  type AdminMfaLastChange,
   type MfaMethod,
 } from "@/lib/mfaMethod";
 import { errorMessage, safeError } from "@/lib/trpc";
@@ -24,6 +25,8 @@ export interface AdminMfaMethodInfo {
   passkeyCount: number;
   self: boolean;
   emailMethodsAllowed: boolean;
+  choicePending?: boolean;
+  lastChange?: AdminMfaLastChange | null;
 }
 
 export interface VerificationMethodDialogProps {
