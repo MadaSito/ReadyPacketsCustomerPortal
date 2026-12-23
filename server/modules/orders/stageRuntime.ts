@@ -16,7 +16,7 @@ import { fallbackStatusCatalogLookup, type StatusCatalogLookup } from "../../../
 import type { Services } from "../../container.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Tx } from "../../core/types.js";
 import { applyPhaseTemplatesInTx, hasUnansweredStageQuestions } from "./questions.js";
-import { orders, orderStageProgress, type OrderAttention } from "./schema.js";
+import { orders, orderStageProgress, orderStatusCatalog, type OrderAttention } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { customerChoicesFrom, stageHasCustomerWork, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
@@ -52,6 +52,32 @@ export async function lookupStatusInTx(db: DbOrTx, services: Services, bound: Bo
   if (port && typeof port.getManyInTx === "function") {
     const found = (await port.getManyInTx([statusKey], db)).get(statusKey);
     if (found) return found;
+  }
+  const state = findState(bound.definition, statusKey);
+  return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
+}
+
+/**
+ * Pure read-only status-catalogue lookup inside an existing transaction: queries `order_status_catalog`
+ * without triggering default-row seeding (safe during order creation and portable import), falling back to
+ * `fallbackStatusCatalogLookup` when no catalogue row exists yet.
+ */
+export async function readStatusLookupInTx(db: DbOrTx, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
+  const [row] = await db
+    .select({
+      key: orderStatusCatalog.key,
+      staffLabel: orderStatusCatalog.staffLabel,
+      customerLabel: orderStatusCatalog.customerLabel,
+      tone: orderStatusCatalog.tone,
+      category: orderStatusCatalog.category,
+      attention: orderStatusCatalog.attention,
+      retired: orderStatusCatalog.retired,
+    })
+    .from(orderStatusCatalog)
+    .where(eq(orderStatusCatalog.key, statusKey))
+    .limit(1);
+  if (row) {
+    return { ...row, color: null };
   }
   const state = findState(bound.definition, statusKey);
   return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
