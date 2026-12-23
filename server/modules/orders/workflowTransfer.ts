@@ -503,7 +503,11 @@ export function workflowFindings(workflow: PackageWorkflow, knownRefs: ReadonlyS
   stageAckFindings(workflow.definition, knownRefs, resolution, findings);
   const draft = toDraftDefinition(workflow.definition, resolution);
   const issues: WorkflowIssue[] = validateDraft(draft);
-  for (const issue of issues) findings.push({ severity: issue.severity, code: issue.code, path: issue.path ? `definition.${issue.path}` : "definition", message: issue.message });
+  for (const issue of issues) {
+    const path = issue.path ? `definition.${issue.path}` : "definition";
+    if (issue.code === "TEXT_MARKUP" && findings.some((f) => f.code === "TEXT_MARKUP" && f.path === path)) continue;
+    findings.push({ severity: issue.severity, code: issue.code, path, message: issue.message });
+  }
   if (!hasErrors(issues)) {
     const strict = workflowDefinitionSchema.safeParse(toPublishable(draft));
     if (!strict.success)

@@ -47,6 +47,10 @@ export type StageRunState = (typeof STAGE_RUN_STATES)[number];
 export const STAGE_UPLOAD_INTENTS = ["document", "recording", "prerecorded_audio", "document_edit", "legacy"] as const;
 export type StageUploadIntent = (typeof STAGE_UPLOAD_INTENTS)[number];
 
+/** Shared markup rejection rule matching workflowTransfer.ts (`TEXT_MARKUP`) so every published workflow round-trips cleanly. */
+export const WORKFLOW_MARKUP_RE = /<\s*[a-z!/?]/i;
+export const WORKFLOW_MARKUP_MESSAGE = "Use plain text without markup (for example no < or HTML tags).";
+
 export const stageKeySchema = z
   .string()
   .min(2)
@@ -65,7 +69,17 @@ export function stagePlainText(max: number, min = 1) {
     .string()
     // eslint-disable-next-line no-control-regex -- stripping control characters is the point
     .transform((value) => value.normalize("NFC").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim())
-    .pipe(z.string().min(min).max(max).refine((value) => !/<\s*[a-z!/?]/i.test(value), "Use plain text without markup."));
+    .pipe(
+      z
+        .string()
+        .min(min)
+        .max(max)
+        .superRefine((value, ctx) => {
+          if (WORKFLOW_MARKUP_RE.test(value)) {
+            ctx.addIssue({ code: "custom", message: WORKFLOW_MARKUP_MESSAGE, params: { code: "TEXT_MARKUP" } });
+          }
+        }),
+    );
 }
 
 const nullableInt = (min: number, max: number) => z.number().int().min(min).max(max).nullable().optional();
@@ -208,7 +222,7 @@ export function normalizePlainQuestionText(text: string, max: number): string | 
  */
 export function normalizeStageQuestionPrompt(text: string): string | null {
   const cleaned = normalizePlainQuestionText(text, STAGE_QUESTION_PROMPT_MAX);
-  if (cleaned === null || BIDI_OVERRIDES.test(cleaned)) return null;
+  if (cleaned === null || BIDI_OVERRIDES.test(cleaned) || WORKFLOW_MARKUP_RE.test(cleaned)) return null;
   return cleaned;
 }
 
@@ -249,6 +263,14 @@ export const stageQuestionTemplateSchema = z.strictObject({
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Remove bidirectional override or isolate control characters (U+202A–U+202E, U+2066–U+2069) from the question prompt.",
+        });
+        return z.NEVER;
+      }
+      if (WORKFLOW_MARKUP_RE.test(cleaned)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: WORKFLOW_MARKUP_MESSAGE,
+          params: { code: "TEXT_MARKUP" },
         });
         return z.NEVER;
       }

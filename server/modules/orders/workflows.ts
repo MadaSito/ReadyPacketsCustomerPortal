@@ -8,7 +8,8 @@ import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { ulid } from "../../core/ids.js";
 import type { ActorCheck } from "./actor.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
-import { orders, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
+import { orders, orderStatusCatalog, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
+import type { OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { compileRuntimeDefinition, STANDARD_V3_DEFINITION, STANDARD_V3_WORKFLOW_KEY, STANDARD_V3_WORKFLOW_NAME } from "./stageModel.js";
 import { stageAckHasPolicy, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
@@ -180,8 +181,16 @@ export function createWorkflowService(deps: WorkflowDeps) {
     throw validation("WORKFLOW_RULES_DISABLED", "Phases and status requirements are switched off. Turn on “Workflow phases and requirements” in Settings first, or remove them from this workflow.");
   }
 
-  function assertPublishable(draft: WorkflowDraftDefinition): WorkflowIssue[] {
-    const issues = validateDraft(draft);
+  async function loadStatusCategories(db: DbOrTx): Promise<ReadonlyMap<string, OrderStatusCategory>> {
+    const rows = await db
+      .select({ key: orderStatusCatalog.key, category: orderStatusCatalog.category })
+      .from(orderStatusCatalog);
+    return new Map(rows.map((r) => [r.key, r.category]));
+  }
+
+  async function assertPublishable(draft: WorkflowDraftDefinition, db: DbOrTx): Promise<WorkflowIssue[]> {
+    const statusCategories = await loadStatusCategories(db);
+    const issues = validateDraft(draft, { statusCategories });
     if (!hasErrors(issues)) return issues;
     const errors = issues.filter((issue) => issue.severity === "error").slice(0, 50);
     throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
@@ -201,9 +210,14 @@ export function createWorkflowService(deps: WorkflowDeps) {
     return { layout: parsed?.success ? parsed.data : null, changeNote: row?.changeNote ?? null };
   }
 
-  function draftView(row: typeof orderWorkflowDrafts.$inferSelect, workflowPublicId: string | null, baseVersionNumber: number | null) {
+  function draftView(
+    row: typeof orderWorkflowDrafts.$inferSelect,
+    workflowPublicId: string | null,
+    baseVersionNumber: number | null,
+    statusCategories?: ReadonlyMap<string, OrderStatusCategory>,
+  ) {
     const definition = draftDefinitionSchema.parse(row.definition);
-    const issues = validateDraft(definition);
+    const issues = validateDraft(definition, statusCategories ? { statusCategories } : undefined);
     return {
       publicId: row.publicId,
       workflowPublicId,
@@ -312,9 +326,10 @@ export function createWorkflowService(deps: WorkflowDeps) {
         .leftJoin(orderWorkflows, eq(orderWorkflows.id, orderWorkflowDrafts.workflowId))
         .orderBy(desc(orderWorkflowDrafts.updatedAt), desc(orderWorkflowDrafts.id))
         .limit(50);
+      const statusCategories = await loadStatusCategories(deps.db);
       return rows.map(({ draft, workflowPublicId }) => {
         const definition = draftDefinitionSchema.parse(draft.definition);
-        const issues = validateDraft(definition);
+        const issues = validateDraft(definition, { statusCategories });
         return {
           publicId: draft.publicId,
           workflowPublicId,
@@ -332,7 +347,8 @@ export function createWorkflowService(deps: WorkflowDeps) {
     async getDraft(draftPublicId: string) {
       const row = await loadDraftRow(deps.db, draftPublicId, false);
       const context = await draftContext(deps.db, row);
-      const view = { ...draftView(row, context.workflowPublicId, context.baseVersionNumber), restoredFromVersionNumber: context.restoredFromVersionNumber };
+      const statusCategories = await loadStatusCategories(deps.db);
+      const view = { ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories), restoredFromVersionNumber: context.restoredFromVersionNumber };
       const policyIssues = await stagePolicyIssues(deps, parsedStages(view.definition.stages), deps.db);
       if (policyIssues.length === 0) return view;
       return { ...view, issues: [...view.issues, ...policyIssues], publishable: false };
@@ -699,7 +715,8 @@ export function createWorkflowService(deps: WorkflowDeps) {
           },
           tx,
         );
-        const issues = validateDraft(definition);
+        const statusCategories = await loadStatusCategories(tx);
+        const issues = validateDraft(definition, { statusCategories });
         return { rowVersion: row.version + 1, issues, publishable: !hasErrors(issues) };
       });
     },
@@ -736,7 +753,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
         const row = await loadDraftRow(tx, input.draftId, true);
         if (row.version !== input.expectedVersion) throw staleDraft();
         const draft = draftDefinitionSchema.parse(row.definition);
-        const issues = assertPublishable(draft);
+        const issues = await assertPublishable(draft, tx);
         const definition = toPublishable(draft);
         await assertRulesAllowed(definition, tx);
         if (definition.stages?.length) {
@@ -930,11 +947,12 @@ export function createWorkflowService(deps: WorkflowDeps) {
       };
     },
 
-    /** Pure validation for a draft body that has not been saved yet (wizard "Check" button). */
-    validate(definition: unknown): { issues: WorkflowIssue[]; publishable: boolean } {
+    /** Validation for a draft body that has not been saved yet (wizard "Check" button). */
+    async validate(definition: unknown): Promise<{ issues: WorkflowIssue[]; publishable: boolean }> {
       const parsed = draftDefinitionSchema.safeParse(definition);
       if (!parsed.success) return { issues: [{ severity: "error", code: "DRAFT_SHAPE", path: "", message: "The workflow is too large or has unsupported values." }], publishable: false };
-      const issues = validateDraft(parsed.data);
+      const statusCategories = await loadStatusCategories(deps.db);
+      const issues = validateDraft(parsed.data, { statusCategories });
       return { issues, publishable: !hasErrors(issues) };
     },
 
@@ -972,7 +990,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
       // Not mounted on the API since increment 03 (the designer replaced it); kept for internal callers with the
       // same gates as publishDraft: admin + workflows.manage, fresh persisted step-up, and designer validation.
       const definition = parseDefinition(input.definition);
-      assertPublishable(toDraft(definition));
+      await assertPublishable(toDraft(definition), deps.db);
       await assertRulesAllowed(definition);
       return deps.db.transaction(async (tx) => {
         await assertDesigner(principal, tx, true);
@@ -1007,7 +1025,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
       // Not mounted on the API since increment 03 (the designer replaced it); kept for internal callers with the
       // same gates as publishDraft: admin + workflows.manage, fresh persisted step-up, and designer validation.
       const definition = parseDefinition(input.definition);
-      assertPublishable(toDraft(definition));
+      await assertPublishable(toDraft(definition), deps.db);
       await assertRulesAllowed(definition);
       return deps.db.transaction(async (tx) => {
         await assertDesigner(principal, tx, true);

@@ -506,4 +506,28 @@ describe("increment 26 (S1): per-phase Document and Audio folder creation switch
     expect(routeBPlan.managed).toEqual([{ connectionPublicId: "conn-B", paths: [[]], skippedInvalid: 0 }]);
     expect(routeBPlan.managed[0]!.paths.map((p) => [...anchor, ...p])).toEqual([anchor]);
   });
+
+  it("D3: workflowFolderSummaryOf honours createFolders identically to resolveOrderFolderPlan", () => {
+    const def = format3({}, [
+      { ...stage("both_on", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" } },
+      { ...stage("docs_off", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false } },
+      { ...stage("audio_off", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createAudio: false } },
+      { ...stage("both_off", ["done"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false, createAudio: false } },
+    ]);
+    const source = folderPlanSourceOf(def);
+    const summary = workflowFolderSummaryOf({ publicId: "wf-1", name: "Four Phases" }, source);
+    expect(summary.phases).toEqual([
+      { key: "both_on", label: "Stage both_on", documents: "both_on/Docs", audio: "both_on/Audio" },
+      { key: "docs_off", label: "Stage docs_off", documents: "", audio: "docs_off/Audio" },
+      { key: "audio_off", label: "Stage audio_off", documents: "audio_off/Docs", audio: "" },
+      { key: "both_off", label: "Stage both_off", documents: "", audio: "" },
+    ]);
+    // Verify exact parity with resolveOrderFolderPlan: every non-empty summary folder appears in plan.orderFiles and no switched-off folder does.
+    const plan = resolveOrderFolderPlan(source, baseValues);
+    const expectedFromSummary = summary.phases.flatMap((phase) => [
+      ...(phase.documents ? [[...anchor, ...phase.documents.split("/")]] : []),
+      ...(phase.audio ? [[...anchor, ...phase.audio.split("/")]] : []),
+    ]);
+    expect(plan.orderFiles).toEqual(expectedFromSummary);
+  });
 });

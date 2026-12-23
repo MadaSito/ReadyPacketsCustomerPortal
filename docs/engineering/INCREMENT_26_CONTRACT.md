@@ -279,6 +279,7 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 | `N-26x` | **Accepted as is** | Documented as accepted as is in the contract. |
 | `N-26y` | **Accepted** | `canceled: boolean` is required on `ApplyPhaseTemplatesInput` and `InsertOrderRowInput`; every call site (`orderService`, `portable`, `stageRuntime`, `stages.review`, `stages.reopen`) passes the same `isCanceledStatus` classification that blocks uploads (`stages.ts:209`), so a non-terminal status classified as `canceled` in the status catalogue receives no templates. |
 | `N-26z` | **Accepted as recorded** | Known limit of the `L-26k` static scan test: it catches literal `.insert(orders)`, aliased imports of `orders`, and raw SQL `INSERT`/`REPLACE INTO orders` across `server/` and `scripts/`, but cannot statically detect dynamic table references, runtime-constructed SQL strings, or stored procedures; code review remains the secondary guard. |
+| `L-A2` | **Follow-up after Inc 26** | Pre-existing on `main`: `workflowTransferService.ts` emits a 64-hex `digest` attribute on `workflow.transfer.imported` / `workflow.transfer.exported`, which `server/modules/audit/envelope.ts` drops because only `*_sha256` and `*_hash` keys are exempted from the high-entropy secret filter. Tracked as a separate small PR after Increment 26 merges (with its own security reviewer read and SIEM projection test); not changed in PR #80. |
 
 ---
 

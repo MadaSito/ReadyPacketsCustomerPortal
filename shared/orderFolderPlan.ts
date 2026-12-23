@@ -615,15 +615,17 @@ export interface WorkflowFolderSummary {
    * and falls back to customers/<customer ID>/orders/<order reference>; such a workflow has two trees. Hint only.
    */
   orderNameAnchorFallback: boolean;
-  /** Phase Document / Audio folders with {phase_key} replaced; other tokens as written. Formats 1/2: the label. */
+  /** Phase Document / Audio folders with {phase_key} replaced; other tokens as written. Formats 1/2: the label. Empty string when switched off (`createFolders[kind] === false`). */
   phases: { key: string; label: string; documents: string; audio: string }[];
 }
 
-/** Pure D6 summary of one definition's plan source. */
+/** Pure D6 summary of one definition's plan source. Honours `phase.createFolders` (S1) identically to `resolveOrderFolderPlan`. */
 export function workflowFolderSummaryOf(workflow: { publicId: string; name: string }, source: OrderFolderPlanSource): WorkflowFolderSummary {
   const base = orderFolderBaseOf(source.template);
-  const expand = (phase: OrderFolderPlanPhase, kind: OrderFolderKind) =>
-    phase.literal ? phase.label : phase.folders[kind].replaceAll("{phase_key}", phase.key);
+  const expand = (phase: OrderFolderPlanPhase, kind: OrderFolderKind) => {
+    if (phase.createFolders?.[kind] === false) return "";
+    return phase.literal ? phase.label : phase.folders[kind].replaceAll("{phase_key}", phase.key);
+  };
   return {
     workflowPublicId: workflow.publicId,
     name: workflow.name,

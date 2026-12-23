@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { MAX_STAGE_TEMPLATE_QUESTIONS, STAGE_QUESTION_PROMPT_MAX, stageQuestionTemplateSchema } from "../../../shared/workflowStages.js";
+import {
+  MAX_STAGE_TEMPLATE_QUESTIONS,
+  normalizeStageQuestionPrompt,
+  STAGE_QUESTION_PROMPT_MAX,
+  stageQuestionTemplateSchema,
+} from "../../../shared/workflowStages.js";
 import { createTestDeps } from "../../../tests/helpers/fakes.js";
 import { createTestDb } from "../../../tests/helpers/testDb.js";
 import { DomainError } from "../../core/errors.js";
@@ -11,10 +16,10 @@ import { createCallerFactory } from "../../trpc/trpc.js";
 import { createOrdersModule } from "./index.js";
 import { normalizeQuestionText } from "./questions.js";
 import { ordersRouter } from "./router.js";
-import { orderGrants, orderPhaseLocks, orders, orderStageProgress, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
+import { orderGrants, orderPhaseLocks, orders, orderStageProgress, orderStatusCatalog, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "./testSupport.js";
-import { validateDraft } from "./workflowDesign.js";
+import { toDraft, validateDraft } from "./workflowDesign.js";
 import {
   packageDigest,
   parsePackage,
@@ -23,8 +28,9 @@ import {
   TRANSFER_FORMAT_VERSION_DECISION,
   TRANSFER_READABLE_VERSIONS,
   transferFormatVersionFor,
+  workflowFindings,
 } from "./workflowTransfer.js";
-import { workflowDefinitionSchema } from "./workflowTypes.js";
+import { DEFAULT_WORKFLOW, workflowDefinitionSchema } from "./workflowTypes.js";
 
 async function setupOrders() {
   const t = await createTestDb({ schema: ordersTestSchema });
@@ -542,6 +548,387 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
       });
       const saveAudit = h.audit.events.slice(beforeAuditLen).find((e) => e.eventName === "workflow.draft.changed" && e.action === "update");
       expect(saveAudit?.safeCounts?.acceptance_gates_removed).toBe(2);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("D1: blocks validateDraft and publishDraft when the starting status is in the cancelled or done category (built-in or custom catalogue)", async () => {
+    const { t, mod, call, admin } = await setupOrders();
+    try {
+      const created = await call(admin.principal).admin.workflows.drafts.create({
+        from: "phases",
+        workflowKey: "d1_cancel_start",
+        name: "D1 Cancel Start",
+      });
+      const loaded = await mod.workflows.getDraft(created.publicId);
+      const cancelDef = structuredClone(loaded.definition);
+      const cancelState = cancelDef.states.find((s) => s.key.includes("cancel"));
+      const oldInitial = cancelDef.states.find((s) => s.kind === "initial");
+      expect(cancelState).toBeDefined();
+      expect(oldInitial).toBeDefined();
+      // Promote cancelled status to initial and demote old initial to active.
+      oldInitial!.kind = "active";
+      cancelState!.kind = "initial";
+      cancelDef.transitions.push({
+        from: cancelState!.key,
+        to: oldInitial!.key,
+        allowedBy: ["staff"],
+        notifyCustomer: false,
+        requiresNote: false,
+      });
+
+      const cancelIssues = validateDraft(cancelDef);
+      expect(cancelIssues.some((i) => i.severity === "error" && i.code === "INITIAL_CANCELED")).toBe(true);
+
+      await call(admin.principal).admin.workflows.drafts.save({
+        draftId: created.publicId,
+        expectedVersion: 1,
+        name: "D1 Cancel Start",
+        definition: cancelDef,
+      });
+      await expect(
+        call(admin.principal).admin.workflows.drafts.publish({
+          draftId: created.publicId,
+          expectedVersion: 2,
+          makeDefault: false,
+        }),
+      ).rejects.toMatchObject({ cause: { code: "VALIDATION" } });
+
+      // Built-in `done` category status (`completed`) as start status -> INITIAL_TERMINAL.
+      const doneDef = structuredClone(loaded.definition);
+      const doneState = doneDef.states.find((s) => s.key === "completed");
+      const doneOldInit = doneDef.states.find((s) => s.kind === "initial");
+      expect(doneState).toBeDefined();
+      doneOldInit!.kind = "active";
+      doneState!.kind = "initial";
+      doneDef.transitions.push({
+        from: doneState!.key,
+        to: doneOldInit!.key,
+        allowedBy: ["staff"],
+        notifyCustomer: false,
+        requiresNote: false,
+      });
+      const doneIssues = validateDraft(doneDef);
+      expect(doneIssues.some((i) => i.severity === "error" && i.code === "INITIAL_TERMINAL")).toBe(true);
+
+      // Custom admin-created catalogue status with `category: "done"` -> refused via live catalogue lookup in validate & publishDraft.
+      await t.db.insert(orderStatusCatalog).values({
+        key: "archived_final",
+        staffLabel: "Archived Final",
+        customerLabel: "Archived",
+        category: "done",
+        tone: "success",
+        attention: "none",
+        isSystem: false,
+        sortOrder: 99,
+      });
+      const customDoneDef = structuredClone(loaded.definition);
+      const customInit = customDoneDef.states.find((s) => s.kind === "initial")!;
+      const oldInitKey = customInit.key;
+      customInit.key = "archived_final";
+      customInit.label = "Archived Final";
+      customInit.customerLabel = "Archived";
+      for (const tr of customDoneDef.transitions) {
+        if (tr.from === oldInitKey) tr.from = "archived_final";
+        if (tr.to === oldInitKey) tr.to = "archived_final";
+      }
+      for (const st of customDoneDef.stages ?? []) {
+        st.statusKeys = st.statusKeys.map((k) => (k === oldInitKey ? "archived_final" : k));
+      }
+      const validatedCustom = await mod.workflows.validate(customDoneDef);
+      expect(validatedCustom.publishable).toBe(false);
+      expect(validatedCustom.issues.some((i) => i.severity === "error" && i.code === "INITIAL_TERMINAL")).toBe(true);
+
+      await call(admin.principal).admin.workflows.drafts.save({
+        draftId: created.publicId,
+        expectedVersion: 2,
+        name: "D1 Custom Done Start",
+        definition: customDoneDef,
+      });
+      await expect(
+        call(admin.principal).admin.workflows.drafts.publish({
+          draftId: created.publicId,
+          expectedVersion: 3,
+          makeDefault: false,
+        }),
+      ).rejects.toMatchObject({ cause: { code: "VALIDATION" } });
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("R2 read-path guarantee: stored published version with legacy markup label and cancelled start status still loads, drives an order, and exports; editing into a draft refuses it", async () => {
+    const { t, mod, call, admin, customer } = await setupOrders();
+    try {
+      const wfPublicId = ulid(Date.now());
+      const [wf] = await t.db
+        .insert(orderWorkflows)
+        .values({
+          publicId: wfPublicId,
+          workflowKey: "legacy_pre_rule",
+          name: "Legacy Pre Rule",
+          isDefault: false,
+        })
+        .$returningId();
+      const legacyDef = {
+        states: [
+          { key: "canceled", label: "Legacy <b>Start</b>", customerLabel: "Started", kind: "initial" as const, tone: "neutral" as const },
+          { key: "completed", label: "Done", customerLabel: "Done", kind: "terminal" as const, tone: "success" as const },
+        ],
+        transitions: [{ from: "canceled", to: "completed", allowedBy: ["staff" as const], notifyCustomer: false, requiresNote: false }],
+      };
+      const verPublicId = ulid(Date.now());
+      const [ver] = await t.db
+        .insert(orderWorkflowVersions)
+        .values({
+          publicId: verPublicId,
+          workflowId: wf!.id,
+          versionNumber: 1,
+          createdByUserId: admin.id,
+          definition: legacyDef,
+        })
+        .$returningId();
+      await t.db.update(orderWorkflows).set({ currentVersionId: ver!.id }).where(eq(orderWorkflows.id, wf!.id));
+
+      // 1. Read paths succeed without throwing.
+      const listed = await mod.workflows.list();
+      expect(listed.some((w) => w.publicId === wfPublicId)).toBe(true);
+      const versions = await mod.workflows.listVersions(wfPublicId);
+      expect(versions.versions).toHaveLength(1);
+      const fetchedVer = await mod.workflows.getVersion(verPublicId);
+      expect(fetchedVer.definition.states[0]?.label).toBe("Legacy <b>Start</b>");
+
+      // 2. Order bound to the stored version still loads and drives workspace cleanly.
+      const orderPublicId = ulid(Date.now());
+      await t.db.insert(orders).values({
+        publicId: orderPublicId,
+        reference: orderPublicId,
+        projectName: "Legacy Order",
+        ownerUserId: customer.id,
+        workflowVersionId: ver!.id,
+        statusKey: "canceled",
+        subtotalMinor: 100,
+        totalMinor: 100,
+        currency: "USD",
+      });
+      const ws = await call(customer.principal).stages.workspace({ orderId: orderPublicId });
+      expect(ws.stages.length).toBeGreaterThan(0);
+
+      // 3. Exporting the existing stored version still succeeds.
+      const exported = await mod.workflowTransfer.exportPackage(admin.principal, {
+        selection: { workflowKeys: ["legacy_pre_rule"] },
+      });
+      expect(parsePackage(exported.packageText).digestMatches).toBe(true);
+
+      // 4. Editing it into a new draft is where the refusal appears, naming both fields.
+      const editDraft = await call(admin.principal).admin.workflows.drafts.create({
+        from: "copy",
+        copyVersionId: verPublicId,
+        workflowId: wfPublicId,
+      });
+      const draftView = await mod.workflows.getDraft(editDraft.publicId);
+      expect(draftView.publishable).toBe(false);
+      expect(draftView.issues.some((i) => i.code === "INITIAL_CANCELED" && i.path === "states.0")).toBe(true);
+      expect(draftView.issues.some((i) => i.code === "TEXT_MARKUP" && i.path === "states.0.label")).toBe(true);
+      await expect(
+        call(admin.principal).admin.workflows.drafts.publish({
+          draftId: editDraft.publicId,
+          expectedVersion: 1,
+          makeDefault: false,
+        }),
+      ).rejects.toMatchObject({ cause: { code: "VALIDATION" } });
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it("D2 business text, seeded/default workflows, and workflowTransfer deduplication non-merging", () => {
+    // Ordinary business text must pass everywhere.
+    const ordinaryStrings = ["Terms & Conditions", "Q&A", "Review < 5 business days", "3 > 2", "R&D"];
+    for (const s of ordinaryStrings) {
+      expect(normalizeStageQuestionPrompt(s), `prompt rejected ordinary text: ${s}`).toBe(s);
+      expect(stageQuestionTemplateSchema.safeParse({ key: "q_ok", prompt: s, required: false }).success).toBe(true);
+    }
+
+    // Every seeded/default workflow definition passes the tightened validator and schema.
+    for (const seeded of [DEFAULT_WORKFLOW, STANDARD_V3_DEFINITION]) {
+      const parsed = workflowDefinitionSchema.parse(seeded);
+      const issues = validateDraft(toDraft(parsed)).filter((i) => i.severity === "error");
+      expect(issues).toEqual([]);
+    }
+
+    // workflowTransfer deduplication never merges findings with different paths or different codes, and preserves refusal.
+    const findings = workflowFindings(
+      {
+        key: "dedup_check",
+        name: "Dedup Check",
+        description: null,
+        definition: {
+          states: [
+            { key: "draft", label: "Bad <b>label</b>", customerLabel: "Bad <i>customer</i>", kind: "initial", tone: "neutral" },
+            { key: "done", label: "Done", customerLabel: "Done", kind: "terminal", tone: "success" },
+          ],
+          transitions: [{ from: "draft", to: "done", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        },
+        layout: null,
+      },
+      new Set(),
+      null,
+      true,
+    );
+    const markupPaths = findings.filter((f) => f.code === "TEXT_MARKUP").map((f) => f.path);
+    expect(markupPaths).toEqual(["definition.states.0.label", "definition.states.0.customerLabel"]);
+  });
+
+  it("D2: rejects markup in phase question prompts and other free-text workflow fields, and guarantees designer-publish -> export -> re-import round-trip", async () => {
+    const { t, mod, call, admin } = await setupOrders();
+    try {
+      // Direct schema + normalizer rejection of markup in phase question prompts.
+      expect(normalizeStageQuestionPrompt("Include <b>case</b> number?")).toBeNull();
+      const parsedPrompt = stageQuestionTemplateSchema.safeParse({ key: "q_markup", prompt: "Is <script>x</script> ok?", required: false });
+      expect(parsedPrompt.success).toBe(false);
+      // Plain text with math comparison or non-tag `<` followed by space + digit remains allowed (matches workflowTransfer.ts regex).
+      expect(normalizeStageQuestionPrompt("Is amount < 500?")).toBe("Is amount < 500?");
+
+      const created = await call(admin.principal).admin.workflows.drafts.create({
+        from: "phases",
+        workflowKey: "d2_markup_check",
+        name: "D2 Markup Check",
+      });
+      const loaded = await mod.workflows.getDraft(created.publicId);
+
+      // Router rejects markup in workflow name on save & create.
+      await expect(
+        call(admin.principal).admin.workflows.drafts.create({
+          from: "phases",
+          workflowKey: "d2_bad_name",
+          name: "Bad <b>Name</b>",
+        }),
+      ).rejects.toThrow();
+
+      // Draft validation rejects markup in question prompt, state label, state customerLabel, transition actionLabel, and stage labels.
+      const cases: Array<{ label: string; mutate: (def: typeof loaded.definition) => void; expectPath: string }> = [
+        {
+          label: "stage question prompt",
+          mutate: (def) => {
+            def.stages![0]!.questions = [{ key: "q_1", prompt: "Enter <b>details</b>", required: false }];
+          },
+          expectPath: "stages.0.questions.0.prompt",
+        },
+        {
+          label: "state label",
+          mutate: (def) => {
+            def.states[0]!.label = "Draft <i>label</i>";
+          },
+          expectPath: "states.0.label",
+        },
+        {
+          label: "state customerLabel",
+          mutate: (def) => {
+            def.states[0]!.customerLabel = "Customer <em>view</em>";
+          },
+          expectPath: "states.0.customerLabel",
+        },
+        {
+          label: "transition actionLabel",
+          mutate: (def) => {
+            def.transitions[0]!.actionLabel = "Go <span>now</span>";
+          },
+          expectPath: "transitions.0.actionLabel",
+        },
+        {
+          label: "stage staffLabel",
+          mutate: (def) => {
+            def.stages![0]!.staffLabel = "Phase <script>1</script>";
+          },
+          expectPath: "stages.0.staffLabel",
+        },
+        {
+          label: "stage customerLabel",
+          mutate: (def) => {
+            def.stages![0]!.customerLabel = "Step <img>";
+          },
+          expectPath: "stages.0.customerLabel",
+        },
+      ];
+      for (const c of cases) {
+        const copy = structuredClone(loaded.definition);
+        c.mutate(copy);
+        const issues = validateDraft(copy);
+        expect(
+          issues.some((i) => i.severity === "error" && i.code === "TEXT_MARKUP" && i.path === c.expectPath),
+          `expected TEXT_MARKUP at ${c.expectPath} for ${c.label}, got ${JSON.stringify(issues)}`,
+        ).toBe(true);
+      }
+
+      // Round-trip property test: a matrix of definitions accepted & published by the designer must export and re-import cleanly with valid: true.
+      const roundTripPayloads = [
+        {
+          key: "rt_plain_questions",
+          name: "Round Trip Plain Questions",
+          prompts: ["What is the court case number?", "Is balance < 500 or > 1000?", "Notes (A & B) — plain text only"],
+          createDocuments: false,
+          createAudio: true,
+        },
+        {
+          key: "rt_unicode_questions",
+          name: "Round Trip Unicode Café",
+          prompts: ["Confirmar número de expediente (sí / no)", "Provide secondary contact — if applicable"],
+          createDocuments: true,
+          createAudio: false,
+        },
+      ];
+      for (const variant of roundTripPayloads) {
+        const d = await call(admin.principal).admin.workflows.drafts.create({
+          from: "phases",
+          workflowKey: variant.key,
+          name: variant.name,
+        });
+        const g = await mod.workflows.getDraft(d.publicId);
+        const def = structuredClone(g.definition);
+        def.stages![0]!.actions = { ...def.stages![0]!.actions, answerQuestions: true };
+        def.stages![0]!.questions = variant.prompts.map((prompt, idx) => ({
+          key: `rt_q_${idx + 1}`,
+          prompt,
+          required: idx === 0,
+        }));
+        def.stages![0]!.folders = {
+          documents: "{phase_key}/Documents",
+          audio: "{phase_key}/Audio",
+          ...(variant.createDocuments ? {} : { createDocuments: false }),
+          ...(variant.createAudio ? {} : { createAudio: false }),
+        };
+        expect(validateDraft(def).filter((i) => i.severity === "error")).toEqual([]);
+        await call(admin.principal).admin.workflows.drafts.save({
+          draftId: d.publicId,
+          expectedVersion: 1,
+          name: variant.name,
+          definition: def,
+        });
+        await call(admin.principal).admin.workflows.drafts.publish({
+          draftId: d.publicId,
+          expectedVersion: 2,
+          makeDefault: false,
+        });
+        const exported = await mod.workflowTransfer.exportPackage(admin.principal, {
+          selection: { workflowKeys: [variant.key] },
+        });
+        const parsed = parsePackage(exported.packageText);
+        expect(parsed.digestMatches).toBe(true);
+        const preview = await mod.workflowTransfer.preview(admin.principal, { packageText: exported.packageText });
+        expect(preview.blocking).toEqual([]);
+        const row = preview.workflows.find((w) => w.key === variant.key);
+        expect(row?.valid, `re-import preview failed for ${variant.key}: ${JSON.stringify(row?.findings)}`).toBe(true);
+        expect(row?.findings.filter((f) => f.severity === "error")).toEqual([]);
+        const applied = await mod.workflowTransfer.applyImport(admin.principal, {
+          packageText: exported.packageText,
+          idempotencyKey: ulid(Date.now()),
+          policyMappings: [],
+          decisions: [{ key: variant.key, action: "create", targetKey: `${variant.key}_reimported` }],
+        });
+        expect(applied.results[0]?.action).toBe("create");
+      }
     } finally {
       await t.cleanup();
     }
