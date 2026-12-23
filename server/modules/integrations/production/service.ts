@@ -230,6 +230,7 @@ export interface ProductionOrderPreview {
     alreadyDelivered: boolean;
     activeState: ProductionDispatchState | null;
     validationErrors: ProductionValidationIssue[];
+    warnings: ProductionValidationIssue[];
     disabledReasons: ProductionDisabledReason[];
     payload: P201Payload | null;
   };
@@ -262,6 +263,8 @@ export interface ProductionDispatchItem {
   lastReasonCode: string | null;
   /** Controlled server-classified code ONLY — never reflects raw operator prose. */
   resendReason: string | null;
+  /** Present when a manual P201 dispatch ran on a format-3 workflow without a submit-and-lock intake phase. */
+  intakeGate?: "no_intake_phase" | null;
   /** Public ULID of the failed/dead/stopped dispatch this attempt retried, or `null`. */
   retryOf: string | null;
   /** Public ULID of the already-delivered dispatch this attempt re-delivered, or `null`. */
@@ -809,6 +812,7 @@ export function createProductionWebhookService(
     isFormat3: boolean;
     paymentConfirmed: boolean;
     intakeLocked: boolean;
+    intakeGate: "ok" | "no_intake_phase" | "not_locked";
     intakeStageKey: string | null;
     workflowVersionId: number | null;
   }> {
@@ -818,6 +822,7 @@ export function createProductionWebhookService(
         isFormat3: false,
         paymentConfirmed: true,
         intakeLocked: true,
+        intakeGate: "ok",
         intakeStageKey: null,
         workflowVersionId: null,
       };
@@ -828,6 +833,7 @@ export function createProductionWebhookService(
         isFormat3: false,
         paymentConfirmed: true,
         intakeLocked: true,
+        intakeGate: "ok",
         intakeStageKey: null,
         workflowVersionId: ctx.workflowVersionId,
       };
@@ -837,29 +843,36 @@ export function createProductionWebhookService(
     const currentIdx = ctx.currentStageKey
       ? ctx.stages.findIndex((s) => s.key === ctx.currentStageKey)
       : -1;
+    const paymentStateOk =
+      ctx.paymentState === "paid" || ctx.paymentState === "not_required";
+    const pastPaymentPhase = payIdx >= 0 && currentIdx >= 0 && currentIdx > payIdx;
     const paymentConfirmed =
       options?.bypassPaymentStageCheck === true ||
-      payIdx < 0 ||
-      (currentIdx >= 0 && currentIdx > payIdx);
+      (payIdx >= 0 ? pastPaymentPhase || paymentStateOk : paymentStateOk);
 
     const intakeStage =
       ctx.stages.find((s) => s.key === "phase_1_intake") ??
       ctx.stages.find((s) => s.progression === "submit_lock") ??
       null;
     let intakeLocked = true;
-    if (intakeStage && intakeStage.statusKeys[0] && orders.isStatusPhaseLocked) {
+    let intakeGate: "ok" | "no_intake_phase" | "not_locked" = "ok";
+    if (!intakeStage) {
+      intakeGate = "no_intake_phase";
+    } else if (intakeStage.statusKeys[0] && orders.isStatusPhaseLocked) {
       intakeLocked = await orders.isStatusPhaseLocked(
         ctx.orderId,
         ctx.workflowVersionId,
         intakeStage.statusKeys[0],
         tx,
       );
+      intakeGate = intakeLocked ? "ok" : "not_locked";
     }
 
     return {
       isFormat3: true,
       paymentConfirmed,
       intakeLocked,
+      intakeGate,
       intakeStageKey: intakeStage?.key ?? null,
       workflowVersionId: ctx.workflowVersionId,
     };
@@ -1567,6 +1580,7 @@ export function createProductionWebhookService(
       triggerSource?: StageWebhookTriggerSource | "manual";
       stageKey?: string | null;
       correlationIdOverride?: string;
+      intakeGate?: "no_intake_phase" | null;
     },
   ): Promise<ProductionDispatchItem> {
     if (await isOrderTrashedInTx(tx, params.orderId)) {
@@ -1665,6 +1679,9 @@ export function createProductionWebhookService(
     if (typeof params.destinationChanged === "boolean") {
       reqAttrs.destination_changed = params.destinationChanged;
     }
+    if (params.intakeGate === "no_intake_phase") {
+      reqAttrs.intake_gate = "no_intake_phase";
+    }
 
     const auditEventName =
       dispatchKind === "redeliver"
@@ -1700,7 +1717,11 @@ export function createProductionWebhookService(
     if (!inserted) {
       throw new DomainError("UNAVAILABLE", "DISPATCH_INSERT_FAILED", "Failed to load queued production dispatch.");
     }
-    return toDispatchItem(inserted);
+    const item = toDispatchItem(inserted);
+    if (params.intakeGate === "no_intake_phase") {
+      item.intakeGate = "no_intake_phase";
+    }
+    return item;
   }
 
   async function failTerminalBeforeSendInTx(
@@ -2837,6 +2858,7 @@ export function createProductionWebhookService(
     bundleScopeManifest: string | null;
     releaseStatus: string | null;
     phase1ArtifactsConfirmed: boolean;
+    intakeGate?: "no_intake_phase" | null;
   }
 
   async function preparePhasePayloadInTx(
@@ -3021,6 +3043,7 @@ export function createProductionWebhookService(
       };
     }
 
+    let p201IntakeGate: "no_intake_phase" | null = null;
     if (phase === "P201") {
       const stagePre = await evaluateFormat3StagePreconditionsInTx(tx, orderPublicId);
       if (stagePre.isFormat3 && !stagePre.intakeLocked) {
@@ -3037,6 +3060,9 @@ export function createProductionWebhookService(
             "Phase 1 (Intake) must be submitted and locked before Phase II (P201) can start.",
           ),
         };
+      }
+      if (stagePre.isFormat3 && stagePre.intakeGate === "no_intake_phase") {
+        p201IntakeGate = "no_intake_phase";
       }
     }
 
@@ -3177,6 +3203,7 @@ export function createProductionWebhookService(
         bundleScopeManifest: deliveredP101.bundleScopeManifest ?? null,
         releaseStatus: null,
         phase1ArtifactsConfirmed: phase === "P201" ? params.phase1ArtifactsConfirmed : false,
+        intakeGate: phase === "P201" ? p201IntakeGate : null,
       },
     };
   }
@@ -4201,6 +4228,28 @@ export function createProductionWebhookService(
           message: prep.error.message,
         };
       }
+      if (
+        input.phase === "P201" &&
+        input.triggerSource === "lifecycle_phase1_locked" &&
+        prep.prepared.intakeGate === "no_intake_phase"
+      ) {
+        await recordRefusedAuditInTx(tx, {
+          phase: "P201",
+          orderPublicId: orderRef.publicId,
+          reasonCode: "PHASE1_INTAKE_STAGE_MISSING",
+          extraAttrs: {
+            trigger_source: input.triggerSource,
+            stage_key: input.stageKey,
+            intake_gate: "no_intake_phase",
+          },
+        });
+        return {
+          outcome: "refused_precondition",
+          dispatchPublicId: null,
+          reasonCode: "PHASE1_INTAKE_STAGE_MISSING",
+          message: "Automatic Phase II (P201) skipped because this workflow has no submit-and-lock intake phase.",
+        };
+      }
 
       const item = await enqueueDispatchInTx(tx, {
         principal: input.actor,
@@ -4224,6 +4273,7 @@ export function createProductionWebhookService(
         triggerSource: input.triggerSource,
         stageKey: input.stageKey,
         correlationIdOverride: input.correlationId,
+        intakeGate: prep.prepared.intakeGate ?? null,
       });
 
       return {
@@ -4396,11 +4446,18 @@ export function createProductionWebhookService(
         }
 
         const p201Errors: ProductionValidationIssue[] = [...baseOrderErrors];
+        const p201Warnings: ProductionValidationIssue[] = [];
         const stagePre = await evaluateFormat3StagePreconditionsInTx(tx, access.publicId);
         if (stagePre.isFormat3 && !stagePre.intakeLocked) {
           p201Errors.push({
             code: "PHASE1_INTAKE_NOT_LOCKED",
             message: "Phase 1 (Intake) must be submitted and locked before Phase II (P201) can start.",
+          });
+        } else if (stagePre.isFormat3 && stagePre.intakeGate === "no_intake_phase") {
+          p201Warnings.push({
+            code: "NO_INTAKE_PHASE",
+            message:
+              "This workflow has no submit-and-lock intake phase, so the Phase 1 intake lock could not be checked.",
           });
         }
         let previewP201Payload: P201Payload | null = null;
@@ -4551,6 +4608,7 @@ export function createProductionWebhookService(
             alreadyDelivered: Boolean(deliveredP201),
             activeState: latestP201 ? (latestP201.state as ProductionDispatchState) : null,
             validationErrors: p201Errors,
+            warnings: p201Warnings,
             disabledReasons: p201DisabledReasons,
             payload: previewP201Payload,
           },
@@ -4931,6 +4989,7 @@ export function createProductionWebhookService(
             isResend: false,
             resendReasonCode: null,
             phase1ArtifactsConfirmed: true,
+            intakeGate: stagePre.isFormat3 && stagePre.intakeGate === "no_intake_phase" ? "no_intake_phase" : null,
           });
           return { ok: true, item };
         },

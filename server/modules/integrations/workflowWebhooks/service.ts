@@ -258,7 +258,29 @@ export function createWorkflowWebhooksService(
         if (!autoCfg.p201OnPhase1Locked) {
           return;
         }
-        if (autoCfg.intakeStageKey && submittedStageKey !== autoCfg.intakeStageKey) {
+        if (!autoCfg.intakeStageKey) {
+          await deps.audit.record(
+            {
+              category: "integration",
+              eventName: "integration.production.auto_queue.skipped",
+              action: "skip",
+              outcome: "refused",
+              severity: "WARN",
+              reasonCode: "PHASE1_INTAKE_STAGE_MISSING",
+              provider: "production_webhook",
+              orderPublicId,
+              attributes: {
+                phase: "P201",
+                stage_key: submittedStageKey,
+                trigger_source: "lifecycle_phase1_locked",
+                intake_gate: "no_intake_phase",
+              },
+            },
+            tx,
+          );
+          return;
+        }
+        if (submittedStageKey !== autoCfg.intakeStageKey) {
           return;
         }
         await production.enqueueWorkflowDispatch(

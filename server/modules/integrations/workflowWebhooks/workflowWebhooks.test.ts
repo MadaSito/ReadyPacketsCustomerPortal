@@ -112,6 +112,14 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
     workflowKey: string;
     currentStageKey: string;
     intakeLocked: boolean;
+    paymentState?: "unpaid" | "pending_async" | "paid" | "not_required" | "partially_refunded" | "refunded";
+    stages?: Array<{
+      key: string;
+      label: string;
+      statusKeys: string[];
+      completesOn?: string;
+      progression: string;
+    }>;
   }
 
   const mockOrders = new Map<string, MockOrderRecord>();
@@ -299,8 +307,9 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
             orderId: entry.access.id,
             orderPublicId: entry.access.publicId,
             workflowVersionId: entry.access.workflowVersionId,
-            currentStageKey: entry.currentStageKey,
-            stages: [
+            paymentState: entry.paymentState ?? "unpaid",
+            currentStageKey: entry.currentStageKey || null,
+            stages: entry.stages ?? [
               {
                 key: "awaiting_payment",
                 label: "Payment",
@@ -1179,5 +1188,330 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
     expect(runbook.requiredApplicationPermission).toBe("Sites.Selected");
     expect(runbook.discouragedBroadPermissions).toContain("Sites.ReadWrite.All");
     expect(runbook.powershellExample).toContain("New-MgSitePermission");
+  });
+
+  it("L-P2: enforces P101 payment gate across payment-phase, invoice-arrangement, and no-payment-phase workflows", async () => {
+    const admin = makeStepUpAdmin(h);
+    await configureWebhooksAndProduction(admin);
+    let nextId = 800;
+
+    const addOrder = (opts: {
+      publicId: string;
+      reference: string;
+      currentStageKey: string;
+      paymentState: MockOrderRecord["paymentState"];
+      stages?: MockOrderRecord["stages"];
+    }) => {
+      const id = nextId++;
+      mockOrders.set(opts.publicId, {
+        access: {
+          id,
+          publicId: opts.publicId,
+          reference: opts.reference,
+          statusKey: "intake_open",
+          lockState: "unlocked",
+          ownerUserId: 3,
+          workflowVersionId: 1,
+          canView: true,
+          canMutate: true,
+          canManage: true,
+          access: "staff",
+        } as unknown as OrderAccessView,
+        scope: {
+          orderId: id,
+          orderPublicId: opts.publicId,
+          reference: opts.reference,
+          statusKey: "intake_open",
+          lockState: "unlocked",
+          ownerUserId: 3,
+          packetCode: "EXEC",
+          tierCode: "PRO",
+          bundleScopeManifest: "CORE",
+        } as unknown as OrderProductionScope,
+        workflowKey: "default_packet_v3",
+        currentStageKey: opts.currentStageKey,
+        intakeLocked: false,
+        paymentState: opts.paymentState,
+        stages: opts.stages,
+      });
+    };
+
+    const noPaymentStages: NonNullable<MockOrderRecord["stages"]> = [
+      {
+        key: "fulfillment",
+        label: "Fulfillment",
+        statusKeys: ["intake_open"],
+        completesOn: "status",
+        progression: "staff_only",
+      },
+    ];
+
+    // 1) Mandatory regression: standard workflow, order advanced past payment by staff while unpaid (invoice arrangement) -> P101 STILL ALLOWED
+    const invoiceOrderId = "01JLP2INVOICE0000000000001";
+    addOrder({
+      publicId: invoiceOrderId,
+      reference: "RP-LP2-INV-1",
+      currentStageKey: "phase_1_intake",
+      paymentState: "unpaid",
+    });
+    const invoicePreview = await mod.production.previewOrder(admin, { orderPublicId: invoiceOrderId });
+    expect(invoicePreview.p101.eligible).toBe(true);
+    const invoiceDispatch = await mod.production.requestP101(admin, { orderPublicId: invoiceOrderId });
+    expect(invoiceDispatch.state).toBe("queued");
+
+    // 2) Standard workflow, on payment phase (or stage index -1) with paid / not_required -> P101 allowed
+    const paidUnmappedId = "01JLP2PAIDUNMAP00000000002";
+    addOrder({
+      publicId: paidUnmappedId,
+      reference: "RP-LP2-PAID-2",
+      currentStageKey: "",
+      paymentState: "paid",
+    });
+    expect((await mod.production.requestP101(admin, { orderPublicId: paidUnmappedId })).state).toBe("queued");
+
+    const notReqId = "01JLP2NOTREQ00000000000003";
+    addOrder({
+      publicId: notReqId,
+      reference: "RP-LP2-NREQ-3",
+      currentStageKey: "awaiting_payment",
+      paymentState: "not_required",
+    });
+    expect((await mod.production.requestP101(admin, { orderPublicId: notReqId })).state).toBe("queued");
+
+    // 3) Standard workflow, on payment phase with unpaid / pending_async / partially_refunded / refunded -> refused PAYMENT_NOT_CONFIRMED
+    for (const [idx, state] of (["unpaid", "pending_async", "partially_refunded", "refunded"] as const).entries()) {
+      const id = `01JLP2REFUSED000000000001${idx}`;
+      addOrder({
+        publicId: id,
+        reference: `RP-LP2-REF-${idx}`,
+        currentStageKey: "awaiting_payment",
+        paymentState: state,
+      });
+      await expect(mod.production.requestP101(admin, { orderPublicId: id })).rejects.toMatchObject({
+        reasonCode: "PAYMENT_NOT_CONFIRMED",
+      });
+    }
+
+    // 4) Workflow with NO payment phase -> fail-closed unless paymentState is paid or not_required
+    for (const [idx, state] of (["unpaid", "pending_async", "partially_refunded", "refunded"] as const).entries()) {
+      const id = `01JLP2NOPAYRF000000000002${idx}`;
+      addOrder({
+        publicId: id,
+        reference: `RP-LP2-NP-REF-${idx}`,
+        currentStageKey: "fulfillment",
+        paymentState: state,
+        stages: noPaymentStages,
+      });
+      await expect(mod.production.requestP101(admin, { orderPublicId: id })).rejects.toMatchObject({
+        reasonCode: "PAYMENT_NOT_CONFIRMED",
+      });
+    }
+
+    const noPayPaidId = "01JLP2NOPAYOK0000000000004";
+    addOrder({
+      publicId: noPayPaidId,
+      reference: "RP-LP2-NP-OK-4",
+      currentStageKey: "fulfillment",
+      paymentState: "paid",
+      stages: noPaymentStages,
+    });
+    expect((await mod.production.requestP101(admin, { orderPublicId: noPayPaidId })).state).toBe("queued");
+
+    const noPayNotReqId = "01JLP2NOPAYNR0000000000005";
+    addOrder({
+      publicId: noPayNotReqId,
+      reference: "RP-LP2-NP-NR-5",
+      currentStageKey: "fulfillment",
+      paymentState: "not_required",
+      stages: noPaymentStages,
+    });
+    expect((await mod.production.requestP101(admin, { orderPublicId: noPayNotReqId })).state).toBe("queued");
+  });
+
+  it("L-P1: skips and audits automatic P201 when no intake phase exists, allows manual P201 with warning and intake_gate, and keeps PHASE1_INTAKE_NOT_LOCKED when intake exists", async () => {
+    const admin = makeStepUpAdmin(h);
+    await configureWebhooksAndProduction(admin);
+    await mod.production.setWorkflowAutoQueue(admin, {
+      workflowKey: "default_packet_v3",
+      p101OnPaymentConfirmed: false,
+      p201OnPhase1Locked: true,
+    });
+
+    const noIntakeStages: NonNullable<MockOrderRecord["stages"]> = [
+      {
+        key: "payment",
+        label: "Payment",
+        statusKeys: ["awaiting_payment"],
+        completesOn: "payment",
+        progression: "automatic",
+      },
+      {
+        key: "fulfillment",
+        label: "Fulfillment",
+        statusKeys: ["intake_open"],
+        completesOn: "status",
+        progression: "staff_only",
+      },
+    ];
+
+    const noIntakeOrderId = "01JLP1NOINTAKE000000000001";
+    mockOrders.set(noIntakeOrderId, {
+      access: {
+        id: 910,
+        publicId: noIntakeOrderId,
+        reference: "RP-LP1-NOINT-1",
+        statusKey: "intake_open",
+        lockState: "unlocked",
+        ownerUserId: 3,
+        workflowVersionId: 1,
+        canView: true,
+        canMutate: true,
+        canManage: true,
+        access: "staff",
+      } as unknown as OrderAccessView,
+      scope: {
+        orderId: 910,
+        orderPublicId: noIntakeOrderId,
+        reference: "RP-LP1-NOINT-1",
+        statusKey: "intake_open",
+        lockState: "unlocked",
+        ownerUserId: 3,
+        packetCode: "EXEC",
+        tierCode: "PRO",
+        bundleScopeManifest: "CORE",
+      } as unknown as OrderProductionScope,
+      workflowKey: "default_packet_v3",
+      currentStageKey: "fulfillment",
+      intakeLocked: false,
+      paymentState: "paid",
+      stages: noIntakeStages,
+    });
+
+    // Deliver P101 first so the P101 hard gate is satisfied
+    const p101Item = await mod.production.requestP101(admin, { orderPublicId: noIntakeOrderId });
+    const prodHandler = h.jobs.handlers.get(PRODUCTION_DELIVERY_JOB)!;
+    const p101Job = h.jobs.enqueued.find(
+      (j) =>
+        j.type === PRODUCTION_DELIVERY_JOB &&
+        (j.payload as { dispatchId: string }).dispatchId === p101Item.publicId,
+    )!;
+    await prodHandler({
+      jobId: p101Job.jobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      attempt: 1,
+      fencingToken: 1,
+      correlationId: p101Item.correlationId,
+      payload: p101Job.payload as never,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+
+    // 1) Automatic P201 on order.stage.submitted is skipped with ONE audit entry carrying PHASE1_INTAKE_STAGE_MISSING
+    const lifecycleTap = registeredTaps.find((t) => t.listens("order.stage.submitted"))!;
+    const auditCountBefore = h.audit.events.length;
+    await tdb.db.transaction((tx) =>
+      lifecycleTap.onRecorded(
+        {
+          eventId: "01JLP1SKIP0000000000000001",
+          eventName: "order.stage.submitted",
+          category: "business",
+          action: "submit",
+          outcome: "completed",
+          reasonCode: "STAGE_SUBMITTED",
+          occurredAt: h.clock.now().toISOString(),
+          actor: { role: "customer", userId: 3 },
+          resource: { type: "order", publicId: noIntakeOrderId },
+          correlationId: "corr-lp1-skip",
+          jobId: null,
+          attributes: { stage_key: "fulfillment" },
+          safeCounts: {},
+        },
+        tx,
+      ),
+    );
+    const afterSkipHistory = (await mod.production.orderHistory(admin, { orderPublicId: noIntakeOrderId })).items;
+    expect(afterSkipHistory.filter((i) => i.phase === "P201")).toHaveLength(0);
+    const skipEvents = h.audit.events
+      .slice(auditCountBefore)
+      .filter((e) => e.eventName === "integration.production.auto_queue.skipped");
+    expect(skipEvents).toHaveLength(1);
+    expect(skipEvents[0]).toMatchObject({
+      outcome: "refused",
+      reasonCode: "PHASE1_INTAKE_STAGE_MISSING",
+      orderPublicId: noIntakeOrderId,
+      attributes: expect.objectContaining({
+        phase: "P201",
+        stage_key: "fulfillment",
+        intake_gate: "no_intake_phase",
+      }),
+    });
+
+    // 2) Manual P201 preview shows non-blocking warning and eligible: true
+    const preview = await mod.production.previewOrder(admin, { orderPublicId: noIntakeOrderId });
+    expect(preview.p201.eligible).toBe(true);
+    expect(preview.p201.validationErrors).toEqual([]);
+    expect(preview.p201.warnings).toEqual([
+      expect.objectContaining({
+        code: "NO_INTAKE_PHASE",
+        message: expect.stringMatching(/no submit-and-lock intake phase/i),
+      }),
+    ]);
+
+    // Existing hard gate (artifacts confirmation) still enforced
+    await expect(
+      mod.production.requestP201(admin, { orderPublicId: noIntakeOrderId, phase1ArtifactsConfirmed: false }),
+    ).rejects.toMatchObject({ reasonCode: "PHASE1_ARTIFACTS_CONFIRMATION_REQUIRED" });
+
+    // Manual P201 succeeds and carries intake_gate: "no_intake_phase" on both request item and audit record
+    const auditBeforeManual = h.audit.events.length;
+    const p201Manual = await mod.production.requestP201(admin, {
+      orderPublicId: noIntakeOrderId,
+      phase1ArtifactsConfirmed: true,
+    });
+    expect(p201Manual.state).toBe("queued");
+    expect(p201Manual.intakeGate).toBe("no_intake_phase");
+    const manualAudit = h.audit.events
+      .slice(auditBeforeManual)
+      .find((e) => e.eventName === "integration.production.dispatch.requested" && e.attributes?.phase === "P201");
+    expect(manualAudit?.attributes).toMatchObject({
+      phase: "P201",
+      intake_gate: "no_intake_phase",
+    });
+
+    // 3) When an intake phase DOES exist and is unlocked, PHASE1_INTAKE_NOT_LOCKED is unchanged
+    const unlockedIntakeOrderId = "01JLP1UNLOCKED000000000002";
+    mockOrders.set(unlockedIntakeOrderId, {
+      access: {
+        id: 911,
+        publicId: unlockedIntakeOrderId,
+        reference: "RP-LP1-UNLK-2",
+        statusKey: "intake_open",
+        lockState: "unlocked",
+        ownerUserId: 3,
+        workflowVersionId: 1,
+        canView: true,
+        canMutate: true,
+        canManage: true,
+        access: "staff",
+      } as unknown as OrderAccessView,
+      scope: {
+        orderId: 911,
+        orderPublicId: unlockedIntakeOrderId,
+        reference: "RP-LP1-UNLK-2",
+        statusKey: "intake_open",
+        lockState: "unlocked",
+        ownerUserId: 3,
+        packetCode: "EXEC",
+        tierCode: "PRO",
+        bundleScopeManifest: "CORE",
+      } as unknown as OrderProductionScope,
+      workflowKey: "default_packet_v3",
+      currentStageKey: "phase_1_intake",
+      intakeLocked: false,
+      paymentState: "paid",
+    });
+    await expect(
+      mod.production.requestP201(admin, { orderPublicId: unlockedIntakeOrderId, phase1ArtifactsConfirmed: true }),
+    ).rejects.toMatchObject({ reasonCode: "PHASE1_INTAKE_NOT_LOCKED" });
   });
 });
