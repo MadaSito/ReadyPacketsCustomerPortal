@@ -558,10 +558,9 @@ describe("Factory reset screens (Increment 25)", () => {
     await screen.findByRole("button", { name: "Preview factory reset" });
     expect(
       screen.getByText(
-        "Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
+        "Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/native deployments only/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(keptText)).toBeInTheDocument();
     await expectNoAxeViolations(container);
@@ -594,7 +593,7 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(nativeCheckbox).not.toBeChecked();
     expect(
       screen.getByText(
-        "Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
+        "Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
       ),
     ).toBeInTheDocument();
     await expectNoAxeViolations(nativeRender.container);
