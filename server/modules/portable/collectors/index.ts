@@ -6,6 +6,7 @@ import type { PortableOrder } from "../../orders/index.js";
 import type { PortableStoredFile } from "../../files/index.js";
 import type { UserRole } from "../../../../shared/domain.js";
 import { CustodyError } from "../custody.js";
+import type { SelectionService } from "../selection.js";
 import { PACKAGE_LIMITS, TRANSFER_MAX_OBJECTS, TRANSFER_MAX_RECORDS, type ExportSelection } from "../transferPolicy.js";
 
 const ORDERS_PAGE = 100;
@@ -41,7 +42,11 @@ function portableTrash(trash: SourceTrash | null | undefined) {
 /** Placeholder address a tombstone carries in a package; never a real mailbox (RFC 2606 `.invalid`). */
 export const tombstoneEmail = (publicId: string) => `deleted-${publicId.toLowerCase()}@tombstone.invalid`;
 
-interface WriteInput { exportId: string; workspace: string; path: string; passphrase: string; now: Date }
+interface WriteInput {
+  exportId: string; workspace: string; path: string; passphrase: string; now: Date;
+  /** Increment 24: resolves and measures a records selection inside this snapshot. */
+  selection?: Pick<SelectionService, "resolveInTx" | "preflightInTx" | "tooLarge">;
+}
 
 export async function collectAndWriteExport(
   deps: ModuleDeps, principal: SessionPrincipal, selection: ExportSelection, input: WriteInput,
@@ -69,6 +74,7 @@ export async function collectAndWriteExport(
     const exportedCustomerIds = new Set<string>();
     let rootCustomerIds: number[] | undefined;
     let rootOrderIds: number[] | undefined;
+    let rootCount = selection.kind === "customers" || selection.kind === "orders" ? selection.ids.length : 0;
     if (selection.kind === "customers") {
       rootCustomerIds = [];
       for (const publicId of selection.ids) {
@@ -83,6 +89,16 @@ export async function collectAndWriteExport(
         const order = await deps.services.orders.assertCanReadOrder(principal, publicId, { tx });
         rootOrderIds.push(order.id);
       }
+    } else if (selection.kind === "records") {
+      // Increment 24: resolved (filters re-run, tokens checked) and measured in THIS snapshot before any write.
+      if (!input.selection) throw new CustodyError();
+      const resolved = await input.selection.resolveInTx(tx, principal, selection);
+      const plan = await input.selection.preflightInTx(tx, principal, resolved);
+      if (plan.exceeded[0]) throw input.selection.tooLarge(plan.exceeded[0]);
+      rootCount = resolved.roots.customers + resolved.roots.orders;
+      if (resolved.customerIds.length) rootCustomerIds = resolved.customerIds;
+      if (resolved.orderIds.length) rootOrderIds = resolved.orderIds;
+      for (const publicId of resolved.customerPublicIds) customerPublicIds.add(publicId);
     }
     // A selected order travels with its whole order group (the project's first order and every order added to it),
     // so group links always resolve inside the package.
@@ -104,6 +120,8 @@ export async function collectAndWriteExport(
       const { items, nextAfter } = await deps.services.orders.portableOrders(tx, {
         after: cursor, limit: ORDERS_PAGE, customerIds: rootCustomerIds, includePhaseAcknowledgements: true,
         ...(groupRootIds ? { groupRootIds } : {}),
+        // Increment 24 (L6): a mixed selection brings the customers' orders OR the selected orders' groups.
+        ...(rootCustomerIds && groupRootIds ? { union: true } : {}),
         ...(all ? { includeTrashed: true } : {}),
       });
       for (const order of items) {
@@ -316,7 +334,7 @@ export async function collectAndWriteExport(
         after = page.nextCursor ?? undefined;
       } while (after !== undefined);
     }
-    return { files, orders };
+    return { files, orders, rootCount };
   // InnoDB opens the consistent read view at the first non-locking SELECT.
   // Drizzle 0.45 joins these transaction characteristics without MySQL's required comma.
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
@@ -332,7 +350,7 @@ export async function collectAndWriteExport(
       scope: {
         profile: selection.kind === "all" ? "all-core" : "complete-order-with-files",
         description: selection.kind === "all" ? "All portable customer and order records" : "Selected roots and portable dependencies",
-        selection: selection.kind === "all" ? { mode: "dynamic-all" } : { mode: "fixed", count: selection.ids.length },
+        selection: selection.kind === "all" ? { mode: "dynamic-all" } : { mode: "fixed", count: snapshot.rootCount },
       },
       exclusions: [
         { category: "provider-runtime", reason: "Provider and workflow execution state are outside business transfer." },

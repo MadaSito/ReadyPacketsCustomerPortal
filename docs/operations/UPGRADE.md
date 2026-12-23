@@ -302,6 +302,31 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 24: migration `0021`
+
+<!-- delivery_builder: facts from migrations/0021_increment_24.sql and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1 with "Deviations and clarifications") on feat/increment-24-portable-selection-config. Final head and verification: see STATUS.md (increment 24). -->
+
+Increment 24 adds one additive migration, `0021_increment_24`. It appends the value `records` to
+`portable_exports.selection` and changes nothing else. After the upgrade, 22 migrations are applied (`0000` to
+`0021`).
+
+- **Downgrade:** an older release cannot read an export row with selection `records`, and narrowing the value list
+  fails while such a row exists. Before a downgrade, delete those exports or let them expire (exports expire after
+  24 hours).
+
+What changes for administrators after the upgrade:
+
+- **Configuration files made before this release.** A version 1 file signed with its passphrase and holding no
+  secrets still imports. A version 1 file with only a checksum, or with secrets, is refused: export again from an
+  upgraded portal. New exports are always encrypted (version 2) and never carry secrets.
+- **Settings with their own page** (the SMTP, Microsoft Graph and Stripe connections with their secrets and
+  switches, the off-site backup policy, the two Files settings and the two attention-alert settings) can no longer be
+  changed through the generic settings editor, the **Features** page or the API; use their own pages.
+- **Workflow export** now asks for a fresh identity check and is refused while jobs drain for maintenance.
+- **Portable exports** need `customers.read_all` and `orders.read_all` besides `portable.export`. The built-in
+  administrator role has them.
+- `/admin/settings/transfer` now opens the **Configuration** tab of **Portable transfer**.
+
 ## Increment 23: migration `0020`
 
 <!-- delivery_builder: facts from feat/increment-23-mfa-self-choice (migrations/0020_increment_23.sql, server/modules/identity/mfaMethod.ts, settings.ts, server/modules/assurance/factors.ts, methodChange.ts, server/modules/siem/catalogue.ts, client/src/features/platform/pages/SignInVerificationPage.tsx) and docs/engineering/INCREMENT_23_CONTRACT.md. Final head and verification: see STATUS.md (increment 23). -->

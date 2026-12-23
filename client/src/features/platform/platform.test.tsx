@@ -8,7 +8,6 @@ import type { AppRouter } from "@server/trpc/root";
 import { TRPCProvider } from "@/lib/trpc";
 import type { MeResult } from "@/lib/authApi";
 import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
-import { ImportPreviewView } from "./pages/ConfigTransferPage";
 import FeaturesPage from "./pages/FeaturesPage";
 import HealthPage from "./pages/HealthPage";
 import PresentationPage from "./pages/PresentationPage";
@@ -205,6 +204,28 @@ describe("platform console", () => {
     await waitFor(() => expect(calls.find((c) => c.path === "platform.admin.features.set")?.input).toEqual({ key: "feature.siem.forwarding", enabled: true, expectedVersion: 0 }));
   });
 
+  it("features page links owner-managed connection flags to their owner page instead of toggling", async () => {
+    renderConsole(<FeaturesPage />, {
+      "platform.admin.features.list": () => [
+        view({
+          key: "feature.integrations.smtp",
+          kind: "flag",
+          group: "features",
+          label: "SMTP delivery",
+          description: "Send mail via SMTP.",
+          value: true,
+          version: 1,
+          ownerWriteOnly: true,
+          managedBy: { href: "/admin/email-delivery", label: "E-mail delivery" },
+        }),
+      ],
+    });
+    const link = await screen.findByRole("link", { name: "Open E-mail delivery to manage SMTP delivery" });
+    expect(link).toHaveAttribute("href", "/admin/email-delivery");
+    expect(screen.queryByRole("switch", { name: /SMTP delivery/ })).not.toBeInTheDocument();
+    await expectNoAxeViolations();
+  });
+
   it("features page empty state", async () => {
     renderConsole(<FeaturesPage />, { "platform.admin.features.list": () => [] });
     expect(await screen.findByText("No optional features")).toBeInTheDocument();
@@ -265,26 +286,9 @@ describe("platform console", () => {
     await waitFor(() => expect(calls.find((c) => c.path === "platform.admin.settings.update")?.input).toMatchObject({ key: "platform.presentation.slides", expectedVersion: 2 }));
   });
 
-  it("config transfer page renders and the preview warns about unauthenticated files", async () => {
+  it("config transfer page redirects /admin/settings/transfer to /admin/portable?tab=configuration", async () => {
     renderConsole(<ConfigTransferPage />, {});
-    expect(screen.getByRole("heading", { level: 1, name: "Export and import" })).toBeInTheDocument();
-    await expectNoAxeViolations();
-  });
-
-  it("import preview lists changes and rejections", async () => {
-    renderUi(
-      <ImportPreviewView
-        preview={{
-          digest: "a".repeat(64), secretsIncluded: false, integrity: "checksum-only",
-          changes: [{ key: "general.site_name", kind: "value", change: "modify" }, { key: "general.x", kind: "value", change: "unchanged" }],
-          rejected: [{ key: "general.unknown", reason: "UNKNOWN_SETTING" }],
-          counts: { add: 0, modify: 1, unchanged: 1, rejected: 1 },
-        }}
-      />,
-    );
-    expect(screen.getByText("Not authenticated")).toBeInTheDocument();
-    expect(screen.getAllByText("Not recognised by this version").length).toBeGreaterThan(0);
-    await expectNoAxeViolations();
+    expect(screen.queryByRole("heading", { level: 1, name: "Export and import" })).not.toBeInTheDocument();
   });
 
   it("system health widget: capability-gated console card with counts, setup summary for admins, errors and empty state", async () => {

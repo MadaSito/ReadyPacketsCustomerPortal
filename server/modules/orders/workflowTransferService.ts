@@ -147,11 +147,16 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
     return all.filter((policy) => GATE_AUDIENCES.has(policy.audience));
   }
 
-  /** Admin + capability re-checked in-tx from persisted state (step-up for `workflows.import`), then the setting. */
+  /** Admin + capability re-checked in-tx from persisted state (step-up for `workflows.export` and `workflows.import`), then the setting and maintenance. */
   async function guard(principal: SessionPrincipal, tx: Tx, capability: "workflows.export" | "workflows.import") {
     const current = await deps.actorCheck(principal, tx, capability);
     if (current.role !== "admin") throw new DomainError("FORBIDDEN", "ACTOR_NOT_AUTHORIZED", "You do not have permission to perform this action.");
     if (!(await deps.enabled(tx))) throw DISABLED();
+    // Increment 24 (B2): no workflow transfer while jobs drain for maintenance.
+    const jobAdmin = (deps.services as Partial<Services>).jobAdmin;
+    if (jobAdmin && (await jobAdmin.isDraining(tx))) {
+      throw new DomainError("MAINTENANCE", "WORKFLOW_TRANSFER_MAINTENANCE", "Workflow export and import are paused while the system is in maintenance.");
+    }
   }
 
   async function takenKeys(db: DbOrTx, keys: string[]) {

@@ -1,0 +1,2 @@
+-- Increment 24: a portable export may be a mixed records selection (customers and orders). Additive only: the selection enum gains 'records' at the end (instant ALTER). Downgrading to a release before increment 24 fails while any 'records' row exists.
+ALTER TABLE `portable_exports` MODIFY COLUMN `selection` enum('all','customers','orders','records') NOT NULL;

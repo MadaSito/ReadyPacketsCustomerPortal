@@ -115,8 +115,15 @@ describe("defineSetting extras", () => {
     const secret = defineSecret({ key: "test_fields.owner_secret", owner: "platform", group: "general", label: "S", description: "d", ownerWriteOnly: true, managedBy });
     expect(secret.exportable).toBe(false);
     expect(() => assertGenericWriteAllowed(secret.key)).toThrow(DomainError);
-    // Ordinary managedBy settings (mail, consent pages use the generic write) stay writable.
-    const linked = defineSetting({ ...base, key: "test_fields.linked_only", managedBy });
+    // Increment 24 (C10, L9): a managedBy setting with neither owner-only marker nor writeCapability is refused.
+    expect(() => defineSetting({ ...base, key: "test_fields.linked_bare", managedBy })).toThrow(/must declare ownerWriteOnly, ownerHook or writeCapability/);
+    expect(() => defineSetting({ ...base, key: "test_fields.hook_and_owner", managedBy, ownerHook: true, ownerWriteOnly: true })).toThrow(/exclusive/);
+    expect(() => defineSetting({ ...base, key: "test_fields.hook_no_page", ownerHook: true })).toThrow(/requires managedBy/);
+    const hooked = defineSetting({ ...base, key: "test_fields.owner_hook", managedBy, ownerHook: true });
+    expect(hooked.exportable).toBe(true);
+    expect(() => assertGenericWriteAllowed(hooked.key)).toThrow(DomainError);
+    // Ordinary managedBy settings with the owner's capability (mail, consent pages use the generic write) stay writable.
+    const linked = defineSetting({ ...base, key: "test_fields.linked_only", managedBy, writeCapability: "mail.manage" });
     expect(isOwnerWriteOnly(linked)).toBe(false);
     expect(() => assertGenericWriteAllowed(linked.key)).not.toThrow();
     expect(() => assertGenericWriteAllowed("test_fields.undeclared")).not.toThrow();

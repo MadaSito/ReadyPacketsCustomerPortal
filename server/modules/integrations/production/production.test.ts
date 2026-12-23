@@ -26,6 +26,7 @@ import type { Db, SessionPrincipal, Tx } from "../../../core/types.js";
 import type { UserView } from "../../identity/index.js";
 import type { OrderAccessView, OrderLockState, OrderProductionScope } from "../../orders/types.js";
 import { createConfigTransfer } from "../../platform/configTransfer.js";
+import { CONFIG_CATEGORIES } from "../../platform/configTransferPolicy.js";
 import { platformSettings } from "../../platform/schema.js";
 import { createSettingsStore } from "../../platform/settingsStore.js";
 import { createAuditEmitter } from "../../audit/emitter.js";
@@ -1511,17 +1512,16 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       clock: h.clock,
       audit: h.audit,
       settings: platformStore,
-      installationId: "inst_test_01",
       releaseRef: "2026.11.20",
     });
 
-    // Export WITH `includeSecrets: true` -> zero production webhook secrets may appear in counts or serialized document!
+    // Increment 24 (config v2): secrets never travel, in any category; the encrypted document holds no secret either.
     const passphrase = "correct-horse-battery-staple-export-key";
     const exported = await transfer.exportDocument(
-      { includeSecrets: true, passphrase },
+      { categories: [...CONFIG_CATEGORIES], passphrase },
       async () => {},
     );
-    expect(exported.counts.secrets).toBe(0);
+    expect(exported.counts.reenter).toBeGreaterThan(0);
     expect(exported.document).not.toContain(P101_TEST_URL);
     expect(exported.document).not.toContain(P201_TEST_URL);
     expect(exported.document).not.toContain("wh_live_super_secret_token_value");
@@ -2241,11 +2241,10 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       clock: h.clock,
       audit: h.audit,
       settings: platformStore,
-      installationId: "inst_test_part_b",
       releaseRef: "2026.11.21",
     });
     const exportedBundle = await transfer.exportDocument(
-      { includeSecrets: true, passphrase: "correct-horse-battery-staple-export-key" },
+      { categories: [...CONFIG_CATEGORIES], passphrase: "correct-horse-battery-staple-export-key" },
       async () => {},
     );
     expect(exportedBundle.document).not.toContain("p401-secret-4401");

@@ -39,12 +39,21 @@ export const SETTING_KEY_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
 export const MAX_SETTING_KEY_LENGTH = 96;
 const FLAG_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 
+/**
+ * Increment 24 (C1, C2): how a setting takes part in a configuration transfer, beyond `exportable`.
+ *  - `connection`: server-specific connection settings (and their secrets and flags). They travel only in the
+ *    configuration category `connections`, which is unticked by default, and are imported through the owner hook.
+ *  - `environment`: holds this server's origin, a host path or an installation id. Never exported or imported.
+ */
+export type SettingTransfer = "connection" | "environment";
+
 interface CommonDefinition {
   key: string;
   owner: string;
   group: SettingGroup;
   label: string;
   description: string;
+  transfer?: SettingTransfer;
 }
 
 export interface ValueSettingDefinition<T> extends CommonDefinition {
@@ -66,6 +75,13 @@ export interface ValueSettingDefinition<T> extends CommonDefinition {
    * Requires `managedBy`; implies `exportable: false`.
    */
   ownerWriteOnly?: true;
+  /**
+   * Increment 24 (C10): owner-only, but transferable. Only the owning module writes it: the generic settings
+   * write refuses it (`SETTING_OWNER_MANAGED`), and configuration import writes it only through the owner's import
+   * hook, which runs the owner's own capability and checks. Requires `managedBy`; incompatible with
+   * `ownerWriteOnly`.
+   */
+  ownerHook?: true;
 }
 
 export interface SettingFieldText {
@@ -83,12 +99,22 @@ const FIELD_PATH_PATTERN = /^$|^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/;
 
 function assertExtras(
   key: string,
-  input: { fields?: Record<string, SettingFieldText>; writeCapability?: Capability; managedBy?: SettingManagedBy; ownerWriteOnly?: true; exportable?: boolean },
+  input: { fields?: Record<string, SettingFieldText>; writeCapability?: Capability; managedBy?: SettingManagedBy; ownerWriteOnly?: true; ownerHook?: true; exportable?: boolean },
 ): void {
   if (input.ownerWriteOnly !== undefined) {
     if (input.ownerWriteOnly !== true) throw new Error(`invalid ownerWriteOnly for ${key}`);
     if (!input.managedBy) throw new Error(`ownerWriteOnly requires managedBy for ${key}`);
     if (input.exportable === true) throw new Error(`ownerWriteOnly settings cannot be exportable (${key})`);
+  }
+  if (input.ownerHook !== undefined) {
+    if (input.ownerHook !== true) throw new Error(`invalid ownerHook for ${key}`);
+    if (!input.managedBy) throw new Error(`ownerHook requires managedBy for ${key}`);
+    if (input.ownerWriteOnly) throw new Error(`ownerHook and ownerWriteOnly are exclusive (${key})`);
+  }
+  // Increment 24 (C10, L9): a setting with an owner page is either owner-only (refused by the generic write) or
+  // declares the owner's capability, which the generic write enforces. Never neither.
+  if (input.managedBy && !input.ownerWriteOnly && !input.ownerHook && !input.writeCapability) {
+    throw new Error(`managedBy setting ${key} must declare ownerWriteOnly, ownerHook or writeCapability`);
   }
   for (const [path, text] of Object.entries(input.fields ?? {})) {
     if (!FIELD_PATH_PATTERN.test(path) || path.length > 200) throw new Error(`invalid field path ${path} for ${key}`);
@@ -114,6 +140,8 @@ export interface SecretSettingDefinition extends CommonDefinition {
   managedBy?: SettingManagedBy;
   /** See `ValueSettingDefinition.ownerWriteOnly`. */
   ownerWriteOnly?: true;
+  /** See `ValueSettingDefinition.ownerHook`. */
+  ownerHook?: true;
 }
 
 export interface FeatureFlagDefinition extends CommonDefinition {
@@ -125,6 +153,10 @@ export interface FeatureFlagDefinition extends CommonDefinition {
   exportable: boolean;
   /** Exposed (on/off only) through the public `platform.bootstrap` query so the shell can hide navigation. */
   clientVisible: boolean;
+  /** Increment 24 (C10, L8): the owner page that switches this flag (with its completeness check). */
+  managedBy?: SettingManagedBy;
+  /** See `ValueSettingDefinition.ownerHook`: the generic `features.set` refuses it. Requires `managedBy`. */
+  ownerHook?: true;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -132,7 +164,8 @@ export type AnySettingDefinition = ValueSettingDefinition<any> | SecretSettingDe
 
 const registry = new Map<string, AnySettingDefinition>();
 
-function assertCommon(def: { key: string; owner: string; label: string; description: string }): void {
+function assertCommon(def: { key: string; owner: string; label: string; description: string; transfer?: string }): void {
+  if (def.transfer !== undefined && def.transfer !== "connection" && def.transfer !== "environment") throw new Error(`invalid transfer for ${def.key}`);
   if (!SETTING_KEY_PATTERN.test(def.key) || def.key.length > MAX_SETTING_KEY_LENGTH) {
     throw new Error(`invalid setting key ${def.key}`);
   }
@@ -162,6 +195,8 @@ export function defineSetting<T>(input: {
   writeCapability?: Capability;
   managedBy?: SettingManagedBy;
   ownerWriteOnly?: true;
+  ownerHook?: true;
+  transfer?: SettingTransfer;
 }): ValueSettingDefinition<T> {
   assertCommon(input);
   assertExtras(input.key, input);
@@ -183,6 +218,8 @@ export function defineSetting<T>(input: {
     ...(input.writeCapability ? { writeCapability: input.writeCapability } : {}),
     ...(input.managedBy ? { managedBy: Object.freeze({ ...input.managedBy }) } : {}),
     ...(input.ownerWriteOnly ? { ownerWriteOnly: true as const } : {}),
+    ...(input.ownerHook ? { ownerHook: true as const } : {}),
+    ...(input.transfer ? { transfer: input.transfer } : {}),
   });
 }
 
@@ -199,6 +236,8 @@ export function defineSecret(input: {
   writeCapability?: Capability;
   managedBy?: SettingManagedBy;
   ownerWriteOnly?: true;
+  ownerHook?: true;
+  transfer?: SettingTransfer;
 }): SecretSettingDefinition {
   assertCommon(input);
   assertExtras(input.key, input);
@@ -218,6 +257,8 @@ export function defineSecret(input: {
     ...(input.writeCapability ? { writeCapability: input.writeCapability } : {}),
     ...(input.managedBy ? { managedBy: Object.freeze({ ...input.managedBy }) } : {}),
     ...(input.ownerWriteOnly ? { ownerWriteOnly: true as const } : {}),
+    ...(input.ownerHook ? { ownerHook: true as const } : {}),
+    ...(input.transfer ? { transfer: input.transfer } : {}),
   });
 }
 
@@ -230,10 +271,15 @@ export function defineFeatureFlag(input: {
   group?: SettingGroup;
   /** Opt in to the public bootstrap (`features.enabled(flag)` on the client). The on/off state becomes public. */
   clientVisible?: boolean;
+  managedBy?: SettingManagedBy;
+  ownerHook?: true;
+  transfer?: "connection";
 }): FeatureFlagDefinition {
   if (!FLAG_PATTERN.test(input.flag)) throw new Error(`invalid feature flag ${input.flag}`);
   const key = `feature.${input.flag}`;
   assertCommon({ ...input, key });
+  if (input.ownerHook !== undefined && (input.ownerHook !== true || !input.managedBy)) throw new Error(`ownerHook requires managedBy for ${key}`);
+  if (input.managedBy) assertExtras(key, { managedBy: input.managedBy, ...(input.ownerHook ? { ownerHook: true as const } : {}) });
   return register<FeatureFlagDefinition>({
     kind: "flag",
     key,
@@ -247,6 +293,9 @@ export function defineFeatureFlag(input: {
     sensitivity: "internal",
     exportable: true,
     clientVisible: input.clientVisible ?? false,
+    ...(input.managedBy ? { managedBy: Object.freeze({ ...input.managedBy }) } : {}),
+    ...(input.ownerHook ? { ownerHook: true as const } : {}),
+    ...(input.transfer ? { transfer: input.transfer } : {}),
   });
 }
 
@@ -261,10 +310,22 @@ export function getSettingDefinition(key: string): AnySettingDefinition | undefi
  */
 export function assertGenericWriteAllowed(key: string): void {
   const def = registry.get(key);
-  if (def && def.kind !== "flag" && def.ownerWriteOnly) {
+  if (def && isGenericWriteRefused(def)) {
     const label = def.managedBy?.label ?? "the page that owns it";
     throw new DomainError("FORBIDDEN", "SETTING_OWNER_MANAGED", `Change this in the ${label}.`, def.managedBy ? { href: def.managedBy.href } : undefined);
   }
+}
+
+/**
+ * Increment 24 (C10, L9): owner-only settings and flags (`ownerWriteOnly`, `ownerHook`). The generic settings
+ * write, `setSecret` and `features.set` refuse them; configuration import writes `ownerHook` settings only through
+ * the owner's import hook. Every other `managedBy` setting declares a `writeCapability` that the generic write
+ * enforces (checked when the registry is built).
+ */
+export function isGenericWriteRefused(def: AnySettingDefinition | undefined): boolean {
+  if (!def) return false;
+  if (def.ownerHook) return true;
+  return def.kind !== "flag" && def.ownerWriteOnly === true;
 }
 
 export function isOwnerWriteOnly(def: AnySettingDefinition | undefined): boolean {

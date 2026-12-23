@@ -197,6 +197,17 @@ function assertImportOrderPreflight(raw: unknown): ImportOrderInput {
   return result.input;
 }
 
+/** Owner and whole-group conditions: ANDed by default, ORed for a mixed records selection (increment 24, L6). */
+function ownerAndGroup(selection: PortableSelection) {
+  const owner = selection.customerIds ? inArray(orders.ownerUserId, selection.customerIds.slice(0, 1000)) : undefined;
+  // Increment 08 (D3): whole groups — the roots themselves and every addition pointing at them.
+  const group = selection.groupRootIds
+    ? or(inArray(orders.id, selection.groupRootIds.slice(0, 1000)), inArray(orders.groupRootOrderId, selection.groupRootIds.slice(0, 1000)))
+    : undefined;
+  if (selection.union && owner && group) return [or(owner, group)];
+  return [owner, group];
+}
+
 export function createPortableHooks(deps: PortableDeps) {
   async function findImportedOrder(sourceInstallationId: string, sourceOrderPublicId: string, tx?: DbOrTx) {
     const [row] = await (tx ?? deps.db)
@@ -303,12 +314,8 @@ export function createPortableHooks(deps: PortableDeps) {
             selection.after !== undefined ? gt(orders.id, selection.after) : undefined,
             // Increment 09 (D2): trashed orders and tombstones travel only in a whole-installation export.
             selection.includeTrashed ? undefined : liveOrderPredicate(),
-            selection.customerIds ? inArray(orders.ownerUserId, selection.customerIds.slice(0, 1000)) : undefined,
             selection.orderIds ? inArray(orders.id, selection.orderIds.slice(0, 1000)) : undefined,
-            // Increment 08 (D3): whole groups — the roots themselves and every addition pointing at them.
-            selection.groupRootIds
-              ? or(inArray(orders.id, selection.groupRootIds.slice(0, 1000)), inArray(orders.groupRootOrderId, selection.groupRootIds.slice(0, 1000)))
-              : undefined,
+            ...ownerAndGroup(selection),
           ),
         )
         .orderBy(asc(orders.id))

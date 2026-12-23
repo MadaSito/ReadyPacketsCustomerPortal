@@ -15,12 +15,14 @@ export const ATTENTION_ALERT_HOURS = defineSetting({
   label: "Order attention reminder threshold (hours)", description: "How long a waiting order must remain in the same attention state.",
   schema: attentionHoursSchema, default: 48,
   managedBy: { label: "Operational alerts", href: "/admin/alerts" },
+  ownerHook: true,
 });
 export const ATTENTION_ALERTS_ENABLED = defineSetting({
   key: "orders.attention_alerts_enabled", owner: "ops_alerts", group: "orders",
   label: "Order attention reminders", description: "Creates staff alerts for overdue waiting orders. Never sends customer email.",
   schema: z.boolean(), default: false,
   managedBy: { label: "Operational alerts", href: "/admin/alerts" },
+  ownerHook: true,
 });
 
 const JOB = "ops.alerts.attention_check";

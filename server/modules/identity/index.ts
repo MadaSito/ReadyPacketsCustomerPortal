@@ -8,7 +8,7 @@ import { notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, ModuleHealth, ModuleLifecycle, SessionPrincipal, SessionResolver, Tx } from "../../core/types.js";
 import type { AuthMethod, TransitionStep, UserRole } from "../../../shared/domain.js";
 import type { MfaDefaultChoice, MfaMethod, MfaPendingKind, MfaProof, StepUpFactor } from "../../../shared/mfaMethod.js";
-import { createAdminService, type AdminService, type CustomerListItem, type Page } from "./admin.js";
+import { createAdminService, type AdminService, type CustomerListItem, type Page, type PortableCustomerFilter } from "./admin.js";
 import { createBreakGlassService } from "./breakGlass.js";
 import { createSsoService, type SsoService } from "./sso/service.js";
 import { registerSamlMetadataCheck } from "../jobs/samlMetadata.js";
@@ -16,7 +16,7 @@ import { createAuthService, PASSWORD_RESET_JOB, type PasswordResetJob, type Auth
 import { createCredentialService } from "./credentials.js";
 import { IDENTITY_MAIL_TEMPLATES } from "./mail.js";
 import { argon2ParamsFor, createPasswordHasher } from "./password/hasher.js";
-import type { UserStatus } from "./schema.js";
+import { users, type UserStatus } from "./schema.js";
 import { createGates } from "./gates.js";
 import { createSessionCentre, type SessionCentre } from "./sessionCentre.js";
 import { createSessionPolicy, createSignInLog } from "./sessionPolicy.js";
@@ -28,7 +28,8 @@ import { createOrderRefService, type OrderOwnerRef } from "./orderRef.js";
 import { createMfaMethodService, type MeMfa, type MfaMethodState, type MfaSettingsInput, type MfaSettingsView } from "./mfaMethod.js";
 import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
-import { isTrashedUserInTx, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
+import { isTrashedUserInTx, liveUserPredicate, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { createIdentityTrash, type IdentityTrash } from "./trash.js";
 import type { TrashParticipant } from "../trash/ports.js";
 
@@ -36,7 +37,7 @@ import type { TrashParticipant } from "../trash/ports.js";
 export type PublicLoadOptions = Omit<LoadOptions, "includeGone">;
 const publicLoad = (opts?: PublicLoadOptions): LoadOptions | undefined => (opts ? { ...(opts.tx ? { tx: opts.tx } : {}), ...(opts.forUpdate ? { forUpdate: true } : {}) } : undefined);
 
-export type { CustomerListItem, IssuedSession, Page, SessionListItem, SessionState, UserStatus, UserView };
+export type { CustomerListItem, IssuedSession, Page, PortableCustomerFilter, SessionListItem, SessionState, UserStatus, UserView };
 
 /** Increment 12: who asked identity to end sessions (audit attribute `source`). */
 export type SessionEndSource = "policy_enforcement" | "onboarding";
@@ -189,6 +190,14 @@ export interface IdentityModule extends ModuleLifecycle {
       trash: { trashedAt: Date; batchId: string | null; reason: string | null; purgeStartedAt: Date | null; purgedAt: Date | null } | null;
     }[]
   >;
+  /** Increment 24 (portable picker): one page of live customers; the caller authorises and audits. See API.md. */
+  portableSelectionCustomers(
+    db: DbOrTx,
+    filter: PortableCustomerFilter,
+    page: { cursor?: string; limit: number },
+  ): Promise<{ items: { publicId: string; customerRef: string | null; name: string; email: string; status: UserStatus; createdAt: Date }[]; nextCursor: string | null }>;
+  /** Increment 24 (L5): the live customers a filter matches in the caller's snapshot, at most `stopAt`. */
+  matchPortableCustomersInTx(db: DbOrTx, filter: PortableCustomerFilter, stopAt: number, rawBudget?: number): Promise<{ userId: number; publicId: string }[]>;
   /** Increment 09 (portable only): UNGATED reference read by internal id or public id. Never by e-mail. */
   portableCustomerRefInTx(
     tx: DbOrTx,
@@ -227,6 +236,11 @@ export interface IdentityModule extends ModuleLifecycle {
     isEmailCodeSessionLive(db: DbOrTx, input: { sessionId: string; userId: number; purpose?: string }): Promise<boolean>;
     /** Increment 17 port (assurance, review L1): true when the account has a VERIFIED Entra link. Read in the caller's tx. */
     hasVerifiedEntraLinkInTx(tx: DbOrTx, userId: number): Promise<boolean>;
+    /**
+     * Increment 24 port (platform configuration import, C7/M3): how many live, active accounts sign in with an
+     * e-mail code only (effective method `email`: local, non-admin). Plain read in the caller's snapshot; no lock.
+     */
+    countEmailCodeAccountsInTx(tx: DbOrTx): Promise<number>;
   };
   searchCustomers(
     principal: SessionPrincipal,
@@ -368,11 +382,19 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       stampChangeCoolingInTx: mfa.stampChangeCoolingInTx,
       isEmailCodeSessionLive: sessions.isEmailCodeSessionLive,
       hasVerifiedEntraLinkInTx: (tx, userId) => mfa.hasVerifiedEntraLinkInTx(tx, userId),
+      async countEmailCodeAccountsInTx(tx) {
+        const [row] = await tx.select({ n: sql<number>`count(*)` }).from(users).where(and(
+          eq(users.status, "active"), ne(users.role, "admin"), eq(users.authSource, "local"), eq(users.mfaMethod, "email"), liveUserPredicate(),
+        ));
+        return Number(row?.n ?? 0);
+      },
     },
     portableCustomerRefInTx: admin.portableCustomerRefInTx,
     trash,
     findUserIdByEmail: admin.findUserIdByEmail,
     portableCustomers: admin.portableCustomers,
+    portableSelectionCustomers: admin.portableSelectionCustomers,
+    matchPortableCustomersInTx: admin.matchPortableCustomersInTx,
     searchCustomers: admin.searchCustomers,
     findCustomerIds: admin.findCustomerIds,
     customerRefAt: admin.customerRefAt,

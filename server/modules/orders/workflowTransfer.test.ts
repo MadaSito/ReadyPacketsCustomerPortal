@@ -116,6 +116,9 @@ describe("workflow transfer: authorisation and switch", () => {
     // The service re-checks persisted step-up in the transaction (zero trust), not just the session snapshot.
     await expectError(transfer().preview(adminNoStepUp.principal, { packageText: "{}" }), "STEP_UP_REQUIRED:STEP_UP_REQUIRED");
     await expectError(transfer().exportPackage(staff.principal, { selection: { all: true } }), "FORBIDDEN:ACTOR_NOT_AUTHORIZED");
+    // Increment 24 (B2): export needs a fresh step-up too, at the router and again in the transaction.
+    await expect(call(adminNoStepUp).admin.workflows.transfer.export({ selection: { all: true } })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expectError(transfer().exportPackage(adminNoStepUp.principal, { selection: { all: true } }), "STEP_UP_REQUIRED:STEP_UP_REQUIRED");
     expect(await call(admin).admin.workflows.transfer.status()).toEqual({ enabled: true, canToggle: true, canExport: true, canImport: true, maxBytes: 2_097_152, maxWorkflows: 50 });
     // A body over 2 MiB is refused by the input schema before the service.
     await expect(call(admin).admin.workflows.transfer.preview({ packageText: "x".repeat(2_097_153) })).rejects.toMatchObject({ code: "BAD_REQUEST" });
@@ -137,6 +140,20 @@ describe("workflow transfer: authorisation and switch", () => {
     expect(event?.attributes).toMatchObject({ setting_key: "orders.workflow_transfer.enabled", from_value: "false", to_value: "true", via: "workflows_page" });
     expect((await transfer().status(admin.principal)).enabled).toBe(true);
     expect(await transfer().setEnabled(admin.principal, { enabled: true })).toEqual({ enabled: true, changed: false });
+  });
+
+  it("increment 24 (B2): export, preview and apply are refused while jobs drain for maintenance", async () => {
+    const services = h.services as unknown as { jobAdmin?: unknown };
+    const before = services.jobAdmin;
+    const pkg = await exportAll();
+    services.jobAdmin = { isDraining: async () => true };
+    try {
+      await expectError(transfer().exportPackage(admin.principal, { selection: { all: true } }), "MAINTENANCE:WORKFLOW_TRANSFER_MAINTENANCE");
+      await expectError(transfer().preview(admin.principal, { packageText: "{}" }), "MAINTENANCE:WORKFLOW_TRANSFER_MAINTENANCE");
+      await expectError(transfer().applyImport(admin.principal, { packageText: seal(pkg), idempotencyKey: idem(), decisions: [], policyMappings: [] }), "MAINTENANCE:WORKFLOW_TRANSFER_MAINTENANCE");
+    } finally {
+      services.jobAdmin = before;
+    }
   });
 
   it("when switched off: every step is refused and status says so", async () => {
