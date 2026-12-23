@@ -75,8 +75,8 @@ export interface ApplyPhaseTemplatesInput {
   lockState: string;
   /** Which runtime path triggered template application (recorded in audit attributes, N-26v). */
   trigger: PhaseTemplatesTrigger;
-  /** True when the status catalog classifies `statusKey` as canceled (N-26t; never inferred by key substring). */
-  canceled?: boolean;
+  /** True when the status is classified as canceled by `isCanceledStatus` (N-26t, N-26y; required at every call site). */
+  canceled: boolean;
   /** Optional explicit stage key (used by in-place phase reopen). Defaults to the stage mapped to `statusKey`. */
   stageKey?: string;
 }

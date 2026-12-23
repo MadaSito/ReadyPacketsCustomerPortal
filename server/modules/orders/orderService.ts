@@ -26,7 +26,7 @@ import { priceOrder, type OrderPricing } from "./pricing.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
 import type { RequirementsService } from "./requirements.js";
 import type { OrderGatesService } from "./gates.js";
-import type { StageRuntime } from "./stageRuntime.js";
+import { isCanceledStatus, lookupStatusInTx, type StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import { customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
@@ -401,6 +401,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     const ownerRefHistoryId = groupRoot?.referenceStem ? await addOnAnchor(tx, groupRoot) : ownerRef.refHistoryId;
     const reference = await allocateStemReference(tx, referenceStem);
     const initial = initialState(workflow.definition);
+    const initialLookup = await lookupStatusInTx(tx, deps.services, workflow, initial.key);
     const { id: orderId } = await insertOrderRowInTx(
       tx,
       { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
@@ -433,6 +434,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         },
         bound: workflow,
         trigger: "create",
+        canceled: isCanceledStatus(initial.key, initialLookup),
       },
     );
     await tx.insert(orderLineItems).values(

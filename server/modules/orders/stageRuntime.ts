@@ -46,6 +46,17 @@ export function isCanceledStatus(statusKey: string, lookup: Pick<StatusCatalogLo
   return statusKey.includes("cancel") || lookup?.category === "canceled";
 }
 
+/** D2 catalogue (recovery_ops' port on services.orders.statusCatalog), else the deterministic fallback. */
+export async function lookupStatusInTx(db: DbOrTx, services: Services, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
+  const port = (services as unknown as { orders?: { statusCatalog?: StatusLookupPort } }).orders?.statusCatalog;
+  if (port && typeof port.getManyInTx === "function") {
+    const found = (await port.getManyInTx([statusKey], db)).get(statusKey);
+    if (found) return found;
+  }
+  const state = findState(bound.definition, statusKey);
+  return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
+}
+
 /**
  * Completed stages for D3: every stage before the current one (the order moved past it), plus accepted rows up to
  * and including the current stage. After an administrator reopens an earlier phase, phases after it that were
@@ -65,13 +76,7 @@ export function completedStageKeys(model: StageModel, rows: readonly Pick<StageP
 export function createStageRuntime(deps: StageRuntimeDeps) {
   /** D2 catalogue (recovery_ops' port on services.orders.statusCatalog), else the deterministic fallback. */
   async function statusLookup(db: DbOrTx, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
-    const port = (deps.services as unknown as { orders?: { statusCatalog?: StatusLookupPort } }).orders?.statusCatalog;
-    if (port && typeof port.getManyInTx === "function") {
-      const found = (await port.getManyInTx([statusKey], db)).get(statusKey);
-      if (found) return found;
-    }
-    const state = findState(bound.definition, statusKey);
-    return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
+    return lookupStatusInTx(db, deps.services, bound, statusKey);
   }
 
   async function progressRows(db: DbOrTx, orderId: number, workflowVersionId: number, forUpdate = false): Promise<StageProgressRow[]> {
@@ -201,6 +206,7 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
               .where(eq(orders.id, input.orderId))
               .limit(1);
             if (orderRow) {
+              const lookup = await statusLookup(tx, input.bound, input.toStatus);
               await applyPhaseTemplatesInTx(
                 tx,
                 { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
@@ -211,6 +217,7 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
                   statusKey: input.toStatus,
                   lockState: orderRow.lockState,
                   trigger: "transition",
+                  canceled: isCanceledStatus(input.toStatus, lookup),
                 },
               );
             }

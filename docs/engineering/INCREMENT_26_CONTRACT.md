@@ -1,9 +1,9 @@
-# Increment 26 — Order Workflow Clean-up Contract (Revision 2.4)
+# Increment 26 — Order Workflow Clean-up Contract (Revision 2.5)
 
-- **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`, merged `cd42b6e2`)
+- **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`, merged `485a29a1`)
 - **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
-- **Status:** Revision 2.4 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26k`, `N-26a`–`N-26x`).
-- **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`), carried under **provisional number `0021_increment_26.sql`** on this branch to keep `check-migration-bundle.mjs` contiguity green. Renamed and re-indexed to the next free slot when `main` merges in before leaving draft (`0021` is reserved by increment 24 on `main`).
+- **Status:** Revision 2.5 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26k`, `N-26a`–`N-26z`).
+- **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`), numbered **`0022_increment_26.sql`** (following `0021_increment_24.sql` from `main`).
 
 ---
 
@@ -277,6 +277,8 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 | `N-26v` | **Accepted** | `order.questions.phase_applied` keeps actor role `system` and carries a `trigger` attribute (`create`, `import`, `transition`, `reopen`, `review`); correlation ID ties it to the acting user. |
 | `N-26w` | **Accepted** | One shared strip function; corrected the "without markup" message and docstring. |
 | `N-26x` | **Accepted as is** | Documented as accepted as is in the contract. |
+| `N-26y` | **Accepted** | `canceled: boolean` is required on `ApplyPhaseTemplatesInput` and `InsertOrderRowInput`; every call site (`orderService`, `portable`, `stageRuntime`, `stages.review`, `stages.reopen`) passes the same `isCanceledStatus` classification that blocks uploads (`stages.ts:209`), so a non-terminal status classified as `canceled` in the status catalogue receives no templates. |
+| `N-26z` | **Accepted as recorded** | Known limit of the `L-26k` static scan test: it catches literal `.insert(orders)`, aliased imports of `orders`, and raw SQL `INSERT`/`REPLACE INTO orders` across `server/` and `scripts/`, but cannot statically detect dynamic table references, runtime-constructed SQL strings, or stored procedures; code review remains the secondary guard. |
 
 ---
 

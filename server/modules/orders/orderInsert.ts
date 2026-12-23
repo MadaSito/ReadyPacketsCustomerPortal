@@ -15,8 +15,8 @@ export interface InsertOrderRowInput {
   trigger: "create" | "import";
   /** True for trashed or tombstone imports, where phase templates must not be applied. */
   skipTemplates?: boolean;
-  /** True when the order's status is categorized as canceled in the status catalog. */
-  canceled?: boolean;
+  /** True when the order's status is classified as canceled by `isCanceledStatus` (N-26y). */
+  canceled: boolean;
 }
 
 export async function insertOrderRowInTx(

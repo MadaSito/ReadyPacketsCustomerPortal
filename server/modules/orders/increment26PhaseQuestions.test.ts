@@ -222,13 +222,14 @@ describe("increment 26 (W4): phase question templates runtime", () => {
     }
   });
 
-  it("N-26t: applies phase templates for a non-terminal status whose key contains 'cancel' and skips terminal states", async () => {
+  it("N-26t / N-26y: applyPhaseTemplatesInTx decides by state kind + canceled flag (never key substring), and callers pass isCanceledStatus so a catalogue-canceled non-terminal status gets 0 templates", async () => {
     const t = await createTestDb({ schema: ordersTestSchema });
     try {
       const h = createTestDeps({ db: t.db });
       const mod = createOrdersModule(h.deps);
       Object.assign(h.services, { orders: mod, identity: fakeIdentity(h, t.db) });
       const admin = await insertUser(h, t.db, { role: "admin", stepUp: true });
+      const staff = await insertUser(h, t.db, { role: "staff" });
       const customer = await insertUser(h, t.db, { role: "customer" });
       const caller = createCallerFactory(ordersRouter);
       const call = (session: SessionPrincipal) =>
@@ -274,7 +275,7 @@ describe("increment 26 (W4): phase question templates runtime", () => {
       const pub = await mod.workflows.publishDraft(admin.principal, {
         draftId: draft.publicId,
         expectedVersion: 2,
-        makeDefault: false,
+        makeDefault: true,
       });
       const [wf] = await t.db.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, pub.workflowPublicId)).limit(1);
       const [ver] = await t.db.select().from(orderWorkflowVersions).where(eq(orderWorkflowVersions.workflowId, wf!.id)).limit(1);
@@ -297,25 +298,82 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         })
         .$returningId();
 
-      // Non-terminal status whose key contains "cancel" MUST receive templates.
+      // N-26t: applyPhaseTemplatesInTx itself never inspects statusKey.includes("cancel"): when canceled is false on a non-terminal status, templates apply.
       const resActive = await t.db.transaction((tx) =>
         applyPhaseTemplatesInTx(
           tx,
           { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: inserted!.id, orderPublicId, bound, statusKey: cancelReviewKey, lockState: "none", trigger: "transition" },
+          { orderId: inserted!.id, orderPublicId, bound, statusKey: cancelReviewKey, lockState: "none", trigger: "transition", canceled: false },
         ),
       );
       expect(resActive).toEqual({ applied: 1, skipped: 0 });
 
-      // Terminal canceled status MUST NOT receive templates.
+      // Terminal canceled status MUST NOT receive templates even when canceled flag is false.
       const resTerminal = await t.db.transaction((tx) =>
         applyPhaseTemplatesInTx(
           tx,
           { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: inserted!.id, orderPublicId, bound, statusKey: terminalCancelKey, lockState: "none", trigger: "transition" },
+          { orderId: inserted!.id, orderPublicId, bound, statusKey: terminalCancelKey, lockState: "none", trigger: "transition", canceled: false },
         ),
       );
       expect(resTerminal).toEqual({ applied: 0, skipped: 0 });
+
+      // N-26y: route-level check — a non-terminal status classified as canceled by isCanceledStatus / statusCatalog
+      // receives 0 templates on portable import (insertOrderRowInTx) and on status transition (stageRuntime).
+      const now = h.deps.clock.now();
+      const importedCanceledActive = await t.db.transaction((tx) =>
+        mod.importOrder(
+          {
+            importId: ulid(Date.now()),
+            sourceInstallationId: "src-inst-n26y",
+            sourceOrderPublicId: ulid(Date.now()),
+            targetOwnerUserId: customer.id,
+            projectName: "N26y Canceled Active Import",
+            statusKey: cancelReviewKey,
+            editable: true,
+            subtotalMinor: 1000,
+            totalMinor: 1000,
+            currency: "USD",
+            createdAt: now,
+            lineItems: [],
+            statusHistory: [],
+          },
+          tx,
+        ),
+      );
+      const importedCanceledQs = await t.db
+        .select()
+        .from(orderQuestions)
+        .where(eq(orderQuestions.orderId, importedCanceledActive.id));
+      expect(importedCanceledQs).toHaveLength(0);
+
+      // Same for transition into a catalogue-canceled non-terminal status: 0 templates applied.
+      const orderForTransitionPublicId = ulid(Date.now());
+      const [orderForTransition] = await t.db
+        .insert(orders)
+        .values({
+          publicId: orderForTransitionPublicId,
+          reference: orderForTransitionPublicId,
+          projectName: "N26y Canceled Transition",
+          ownerUserId: customer.id,
+          workflowVersionId: ver!.id,
+          statusKey: stage0Status,
+          lockState: "none",
+          subtotalMinor: 100,
+          totalMinor: 100,
+          currency: "USD",
+        })
+        .$returningId();
+      await call(staff.principal).transition({
+        orderId: orderForTransitionPublicId,
+        toStatus: cancelReviewKey,
+        expectedVersion: 1,
+      });
+      const transitionCanceledQs = await t.db
+        .select()
+        .from(orderQuestions)
+        .where(eq(orderQuestions.orderId, orderForTransition!.id));
+      expect(transitionCanceledQs).toHaveLength(0);
     } finally {
       await t.cleanup();
     }
@@ -483,7 +541,7 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         applyPhaseTemplatesInTx(
           tx,
           { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: orderRow!.id, orderPublicId: created.publicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
+          { orderId: orderRow!.id, orderPublicId: created.publicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen", canceled: false },
         ),
       );
       expect(reapply).toEqual({ applied: 0, skipped: 2 });
@@ -697,7 +755,7 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         applyPhaseTemplatesInTx(
           tx,
           { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-          { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
+          { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen", canceled: false },
         ),
       );
       expect(lockedPhaseRes).toEqual({ applied: 0, skipped: 0 });
@@ -718,14 +776,14 @@ describe("increment 26 (W4): phase question templates runtime", () => {
           applyPhaseTemplatesInTx(
             tx,
             { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
+            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen", canceled: false },
           ),
         ),
         t.db.transaction((tx) =>
           applyPhaseTemplatesInTx(
             tx,
             { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
-            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen" },
+            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen", canceled: false },
           ),
         ),
       ]);

@@ -14,6 +14,7 @@ import { readSetting } from "../platform/index.js";
 import { assertCurrency } from "./catalog.js";
 import { identityPort, namePartsInTx, orderOwnerRefInTx, refHistoryIdAtInTx } from "./ports.js";
 import { insertOrderRowInTx } from "./orderInsert.js";
+import { isCanceledStatus, lookupStatusInTx } from "./stageRuntime.js";
 import { allocateStemReference, buildReferenceStem, isReferenceReserved, normalizeReference, noteStemReferenceUsed, reserveReference, stemOfReference } from "./references.js";
 import {
   orderImportProvenance,
@@ -508,6 +509,7 @@ export function createPortableHooks(deps: PortableDeps) {
 
       const publicId = ulid(now.getTime());
       const lockState = input.editable ? "none" : "imported_read_only";
+      const statusLookupRow = await lookupStatusInTx(tx, deps.services, workflow, statusKey);
       const { id: orderId } = await insertOrderRowInTx(
         tx,
         { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
@@ -551,6 +553,7 @@ export function createPortableHooks(deps: PortableDeps) {
           bound: workflow,
           trigger: "import",
           skipTemplates: tombstone || Boolean(input.trash),
+          canceled: isCanceledStatus(statusKey, statusLookupRow),
         },
       );
       await reserveReference(tx, { reference, orderId, reasonCode: referenceReason, actorUserId: null, now });
