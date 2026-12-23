@@ -408,7 +408,11 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   authorisation. CI on `main` at `242fa6b5`: 18 success, 1 skipped (Dependency review), 1
   failure: "auto-install (ubuntu-26.04, no alias)", job 159037652569, a runner set-up failure, not re-run; it stopped
   at "Make the runner look like a new server" with the runner exit 75 (saved log `job-159037652569.log`, refusal line
-  419, exit line 425). Lead ruling on this failure: LEAD_RULING_PLACEHOLDER.
+  419, exit line 425). Lead ruling on this failure: accepted for this commit only: the code change is
+  the two files of PR #89, whose head passed 18 checks with 2 skipped; the failure is a runner set-up refusal before
+  any product step; one rerun of that job was authorised. The rerun (attempt 2, job 159048418181) stopped the same
+  way: "Make the runner look like a new server", the runner exit 75 (saved log `job-159048418181.log`, refusal line
+  419, exit line 425). Not rerun again. This is not a relaxation of L-CI3 for pull requests.
 - **L-CI4, proposal for the lead to rule on (not implemented):** the runner set-up refusal (runner exit 75, the
   runner's own `outbound-proxy` on port 443 of a loopback address) stopped jobs in four runs on 2026-12-23, on x64 and
   arm64. Proposal:
