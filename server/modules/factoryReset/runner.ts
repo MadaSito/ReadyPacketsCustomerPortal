@@ -718,9 +718,10 @@ export const BACKUPS_DELETED = "The backup archives the portal lists on this ser
   + "contain the erased customers and orders; deal with them separately.";
 /** N-25ad: report notice and audit reason when a run asked to delete backups on an installation that keeps none. */
 export const BACKUPS_SKIPPED_REASON = "BACKUPS_SKIPPED_DOCKER";
-export const BACKUPS_SKIPPED_DOCKER = "This installation keeps no backups, so the backups step deleted nothing. Copies you "
-  + "made outside the portal and off-server backup copies are never touched by a reset and may still contain the erased "
-  + "customers and orders; deal with them separately.";
+/** N-25ae: says plainly that nothing was deleted and any archives were kept, as BACKUPS_KEPT does. */
+export const BACKUPS_SKIPPED_DOCKER = "This installation keeps no backups, so the backups step deleted no backup archives: "
+  + "any archives on this server were kept and may still contain the erased customers and orders. Copies you made outside "
+  + "the portal and off-server backup copies are never touched by a reset; deal with them separately.";
 export function backupsNotice(deleteBackups: boolean): string {
   return deleteBackups ? BACKUPS_DELETED : BACKUPS_KEPT;
 }

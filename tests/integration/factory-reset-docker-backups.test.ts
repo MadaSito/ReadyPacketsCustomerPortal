@@ -126,6 +126,9 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     const progress = JSON.parse(row!.countsJson) as { notices: string[]; removed: Record<string, number> };
     expect(progress.notices).toContain(BACKUPS_SKIPPED_DOCKER);
     expect(progress.notices).not.toContain(BACKUPS_DELETED);
+    // N-25ae: the notice says the archives were kept, as BACKUPS_KEPT does, and never that the step "deleted nothing".
+    expect(BACKUPS_SKIPPED_DOCKER).toContain("were kept");
+    expect(BACKUPS_SKIPPED_DOCKER).not.toContain("deleted nothing");
     expect(progress.removed.backups ?? 0).toBe(0);
     const stages = await docker.audit({ eventName: "platform.factory_reset.stage_completed" });
     const backupsStage = stages.filter((e) => e.attributes.stage === "backups");
