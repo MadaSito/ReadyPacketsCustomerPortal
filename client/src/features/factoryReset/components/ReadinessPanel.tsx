@@ -96,7 +96,7 @@ export function ReadinessPanel({
                 Delete local backup archives
               </label>
               <p className="text-xs text-text-secondary">
-                Deletes backup archives stored on this host (native deployments only). Off-site copies and external storage remain untouched.
+                Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.
               </p>
             </div>
           </div>
