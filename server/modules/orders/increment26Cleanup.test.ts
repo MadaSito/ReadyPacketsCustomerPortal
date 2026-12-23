@@ -5,6 +5,7 @@ import {
   normalizeStageQuestionPrompt,
   STAGE_QUESTION_PROMPT_MAX,
   stageQuestionTemplateSchema,
+  type WorkflowStage,
 } from "../../../shared/workflowStages.js";
 import { createTestDeps } from "../../../tests/helpers/fakes.js";
 import { createTestDb } from "../../../tests/helpers/testDb.js";
@@ -614,14 +615,17 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
 
       // Custom admin-created catalogue status with `category: "done"` -> refused via live catalogue lookup in validate & publishDraft.
       await t.db.insert(orderStatusCatalog).values({
+        publicId: ulid(Date.now()),
         key: "archived_final",
         staffLabel: "Archived Final",
         customerLabel: "Archived",
         category: "done",
         tone: "success",
+        color: null,
         attention: "none",
-        isSystem: false,
-        sortOrder: 99,
+        position: 99,
+        retired: false,
+        retiredAt: null,
       });
       const customDoneDef = structuredClone(loaded.definition);
       const customInit = customDoneDef.states.find((s) => s.kind === "initial")!;
@@ -633,7 +637,7 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
         if (tr.from === oldInitKey) tr.from = "archived_final";
         if (tr.to === oldInitKey) tr.to = "archived_final";
       }
-      for (const st of customDoneDef.stages ?? []) {
+      for (const st of (customDoneDef.stages ?? []) as WorkflowStage[]) {
         st.statusKeys = st.statusKeys.map((k) => (k === oldInitKey ? "archived_final" : k));
       }
       const validatedCustom = await mod.workflows.validate(customDoneDef);
@@ -764,6 +768,7 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
         key: "dedup_check",
         name: "Dedup Check",
         description: null,
+        unpublished: false,
         definition: {
           states: [
             { key: "draft", label: "Bad <b>label</b>", customerLabel: "Bad <i>customer</i>", kind: "initial", tone: "neutral" },
@@ -812,7 +817,7 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
         {
           label: "stage question prompt",
           mutate: (def) => {
-            def.stages![0]!.questions = [{ key: "q_1", prompt: "Enter <b>details</b>", required: false }];
+            ((def.stages as WorkflowStage[])[0]!).questions = [{ key: "q_1", prompt: "Enter <b>details</b>", required: false }];
           },
           expectPath: "stages.0.questions.0.prompt",
         },
@@ -840,14 +845,14 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
         {
           label: "stage staffLabel",
           mutate: (def) => {
-            def.stages![0]!.staffLabel = "Phase <script>1</script>";
+            ((def.stages as WorkflowStage[])[0]!).staffLabel = "Phase <script>1</script>";
           },
           expectPath: "stages.0.staffLabel",
         },
         {
           label: "stage customerLabel",
           mutate: (def) => {
-            def.stages![0]!.customerLabel = "Step <img>";
+            ((def.stages as WorkflowStage[])[0]!).customerLabel = "Step <img>";
           },
           expectPath: "stages.0.customerLabel",
         },
@@ -887,13 +892,14 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
         });
         const g = await mod.workflows.getDraft(d.publicId);
         const def = structuredClone(g.definition);
-        def.stages![0]!.actions = { ...def.stages![0]!.actions, answerQuestions: true };
-        def.stages![0]!.questions = variant.prompts.map((prompt, idx) => ({
+        const stage0 = (def.stages as WorkflowStage[])[0]!;
+        stage0.actions = { ...stage0.actions, answerQuestions: true };
+        stage0.questions = variant.prompts.map((prompt, idx) => ({
           key: `rt_q_${idx + 1}`,
           prompt,
           required: idx === 0,
         }));
-        def.stages![0]!.folders = {
+        stage0.folders = {
           documents: "{phase_key}/Documents",
           audio: "{phase_key}/Audio",
           ...(variant.createDocuments ? {} : { createDocuments: false }),
@@ -925,7 +931,7 @@ describe("increment 26 (S4 / C1): single shared canUploadDocument predicate pari
           packageText: exported.packageText,
           idempotencyKey: ulid(Date.now()),
           policyMappings: [],
-          decisions: [{ key: variant.key, action: "create", targetKey: `${variant.key}_reimported` }],
+          decisions: [{ key: variant.key, action: "create" }],
         });
         expect(applied.results[0]?.action).toBe("create");
       }
