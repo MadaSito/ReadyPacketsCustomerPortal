@@ -22,6 +22,7 @@
  */
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, like, lte, or, sql, type SQL } from "drizzle-orm";
+import { stageCustomerSubmits } from "../../../../shared/workflowStages.js";
 import type { ModuleDeps } from "../../../container.js";
 import { DomainError, conflict, forbidden, notFound, validation } from "../../../core/errors.js";
 import { ulid } from "../../../core/ids.js";
@@ -381,6 +382,7 @@ export interface ProductionWebhookService {
     p101OnPaymentConfirmed: boolean;
     p201OnPhase1Locked: boolean;
     intakeStageKey: string | null;
+    firstSubmitStageKey: string | null;
   }>;
   enqueueWorkflowDispatch(
     input: EnqueueWorkflowProductionDispatchInput,
@@ -843,12 +845,14 @@ export function createProductionWebhookService(
     const currentIdx = ctx.currentStageKey
       ? ctx.stages.findIndex((s) => s.key === ctx.currentStageKey)
       : -1;
-    const paymentStateOk =
-      ctx.paymentState === "paid" || ctx.paymentState === "not_required";
     const pastPaymentPhase = payIdx >= 0 && currentIdx >= 0 && currentIdx > payIdx;
+    // L-P3: with a payment phase present, pass only if past it OR paymentState === "paid" (`not_required` does not
+    // pass early before the payment phase). L-P4: with no payment phase, refuse only `unpaid` and `pending_async`.
+    const noPaymentPhaseOk =
+      ctx.paymentState !== "unpaid" && ctx.paymentState !== "pending_async";
     const paymentConfirmed =
       options?.bypassPaymentStageCheck === true ||
-      (payIdx >= 0 ? pastPaymentPhase || paymentStateOk : paymentStateOk);
+      (payIdx >= 0 ? pastPaymentPhase || ctx.paymentState === "paid" : noPaymentPhaseOk);
 
     const intakeStage =
       ctx.stages.find((s) => s.key === "phase_1_intake") ??
@@ -4110,6 +4114,7 @@ export function createProductionWebhookService(
           p101OnPaymentConfirmed: false,
           p201OnPhase1Locked: false,
           intakeStageKey: null,
+          firstSubmitStageKey: null,
         };
       }
       const ctx = await orders.stages.contextForRun(orderPublicId, tx);
@@ -4121,6 +4126,8 @@ export function createProductionWebhookService(
         ctx.stages.find((s) => s.key === "phase_1_intake") ??
         ctx.stages.find((s) => s.progression === "submit_lock") ??
         null;
+      const firstSubmitStage =
+        ctx.stages.find((s) => stageCustomerSubmits(s)) ?? null;
 
       let matchedPublicId: string | null = null;
       let matchedEntry = Object.entries(map).find(([, v]) => v.workflowKey === bound.workflowKey);
@@ -4143,6 +4150,7 @@ export function createProductionWebhookService(
         p101OnPaymentConfirmed: matchedEntry?.[1].p101OnPaymentConfirmed ?? false,
         p201OnPhase1Locked: matchedEntry?.[1].p201OnPhase1Locked ?? false,
         intakeStageKey: intakeStage?.key ?? null,
+        firstSubmitStageKey: firstSubmitStage?.key ?? null,
       };
     },
 

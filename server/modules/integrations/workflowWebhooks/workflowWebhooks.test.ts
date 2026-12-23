@@ -1263,7 +1263,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
     const invoiceDispatch = await mod.production.requestP101(admin, { orderPublicId: invoiceOrderId });
     expect(invoiceDispatch.state).toBe("queued");
 
-    // 2) Standard workflow, on payment phase (or stage index -1) with paid / not_required -> P101 allowed
+    // 2) Standard workflow, on payment phase (or stage index -1) with paid -> P101 allowed; not_required before payment phase -> refused (L-P3)
     const paidUnmappedId = "01JLP2PAIDUNMAP00000000002";
     addOrder({
       publicId: paidUnmappedId,
@@ -1280,7 +1280,9 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       currentStageKey: "awaiting_payment",
       paymentState: "not_required",
     });
-    expect((await mod.production.requestP101(admin, { orderPublicId: notReqId })).state).toBe("queued");
+    await expect(mod.production.requestP101(admin, { orderPublicId: notReqId })).rejects.toMatchObject({
+      reasonCode: "PAYMENT_NOT_CONFIRMED",
+    });
 
     // 3) Standard workflow, on payment phase with unpaid / pending_async / partially_refunded / refunded -> refused PAYMENT_NOT_CONFIRMED
     for (const [idx, state] of (["unpaid", "pending_async", "partially_refunded", "refunded"] as const).entries()) {
@@ -1296,8 +1298,8 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       });
     }
 
-    // 4) Workflow with NO payment phase -> fail-closed unless paymentState is paid or not_required
-    for (const [idx, state] of (["unpaid", "pending_async", "partially_refunded", "refunded"] as const).entries()) {
+    // 4) Workflow with NO payment phase (L-P4): refuse ONLY unpaid and pending_async; paid, not_required, partially_refunded, refunded pass
+    for (const [idx, state] of (["unpaid", "pending_async"] as const).entries()) {
       const id = `01JLP2NOPAYRF000000000002${idx}`;
       addOrder({
         publicId: id,
@@ -1311,25 +1313,17 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       });
     }
 
-    const noPayPaidId = "01JLP2NOPAYOK0000000000004";
-    addOrder({
-      publicId: noPayPaidId,
-      reference: "RP-LP2-NP-OK-4",
-      currentStageKey: "fulfillment",
-      paymentState: "paid",
-      stages: noPaymentStages,
-    });
-    expect((await mod.production.requestP101(admin, { orderPublicId: noPayPaidId })).state).toBe("queued");
-
-    const noPayNotReqId = "01JLP2NOPAYNR0000000000005";
-    addOrder({
-      publicId: noPayNotReqId,
-      reference: "RP-LP2-NP-NR-5",
-      currentStageKey: "fulfillment",
-      paymentState: "not_required",
-      stages: noPaymentStages,
-    });
-    expect((await mod.production.requestP101(admin, { orderPublicId: noPayNotReqId })).state).toBe("queued");
+    for (const [idx, state] of (["paid", "not_required", "partially_refunded", "refunded"] as const).entries()) {
+      const id = `01JLP2NOPAYOK000000000003${idx}`;
+      addOrder({
+        publicId: id,
+        reference: `RP-LP2-NP-OK-${idx}`,
+        currentStageKey: "fulfillment",
+        paymentState: state,
+        stages: noPaymentStages,
+      });
+      expect((await mod.production.requestP101(admin, { orderPublicId: id })).state).toBe("queued");
+    }
   });
 
   it("L-P1: skips and audits automatic P201 when no intake phase exists, allows manual P201 with warning and intake_gate, and keeps PHASE1_INTAKE_NOT_LOCKED when intake exists", async () => {
@@ -1348,14 +1342,28 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
         label: "Payment",
         statusKeys: ["awaiting_payment"],
         completesOn: "payment",
-        progression: "automatic",
+        progression: "next",
       },
       {
-        key: "fulfillment",
-        label: "Fulfillment",
+        key: "customer_step_1",
+        label: "Customer step 1",
         statusKeys: ["intake_open"],
-        completesOn: "status",
-        progression: "staff_only",
+        completesOn: "customer",
+        progression: "next",
+      },
+      {
+        key: "customer_step_2",
+        label: "Customer step 2",
+        statusKeys: ["review_open"],
+        completesOn: "customer",
+        progression: "next",
+      },
+      {
+        key: "customer_step_3",
+        label: "Customer step 3",
+        statusKeys: ["final_open"],
+        completesOn: "customer",
+        progression: "next",
       },
     ];
 
@@ -1389,7 +1397,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
         otherItemCount: 0,
       },
       workflowKey: "default_packet_v3",
-      currentStageKey: "fulfillment",
+      currentStageKey: "customer_step_1",
       intakeLocked: false,
       paymentState: "paid",
       stages: noIntakeStages,
@@ -1414,29 +1422,38 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       assertStillOwned: async () => {},
     });
 
-    // 1) Automatic P201 on order.stage.submitted is skipped with ONE audit entry carrying PHASE1_INTAKE_STAGE_MISSING
+    // 1) L-P5: Automatic P201 on a 3-phase no-intake workflow with three submissions plus a re-submit of a later phase
+    // produces EXACTLY ONE skip audit entry (only on the first customer-submittable phase).
     const lifecycleTap = registeredTaps.find((t) => t.listens("order.payment_state.changed"))!;
     const auditCountBefore = h.audit.events.length;
-    await tdb.db.transaction((tx) =>
-      lifecycleTap.onRecorded(
-        {
-          eventId: "01JLP1SKIP0000000000000001",
-          eventName: "order.stage.submitted",
-          category: "business",
-          action: "submit",
-          outcome: "completed",
-          reasonCode: "STAGE_SUBMITTED",
-          occurredAt: h.clock.now().toISOString(),
-          actor: { role: "customer", userId: 3 },
-          resource: { type: "order", publicId: noIntakeOrderId },
-          correlationId: "corr-lp1-skip",
-          jobId: null,
-          attributes: { stage_key: "fulfillment" },
-          safeCounts: {},
-        },
-        tx,
-      ),
-    );
+    const submissions = [
+      { id: "01JLP1SKIP0000000000000001", stageKey: "customer_step_1" },
+      { id: "01JLP1SKIP0000000000000002", stageKey: "customer_step_2" },
+      { id: "01JLP1SKIP0000000000000003", stageKey: "customer_step_3" },
+      { id: "01JLP1SKIP0000000000000004", stageKey: "customer_step_2" },
+    ];
+    for (const sub of submissions) {
+      await tdb.db.transaction((tx) =>
+        lifecycleTap.onRecorded(
+          {
+            eventId: sub.id,
+            eventName: "order.stage.submitted",
+            category: "business",
+            action: "submit",
+            outcome: "completed",
+            reasonCode: "STAGE_SUBMITTED",
+            occurredAt: h.clock.now().toISOString(),
+            actor: { role: "customer", userId: 3 },
+            resource: { type: "order", publicId: noIntakeOrderId },
+            correlationId: "corr-lp1-skip",
+            jobId: null,
+            attributes: { stage_key: sub.stageKey },
+            safeCounts: {},
+          },
+          tx,
+        ),
+      );
+    }
     const afterSkipHistory = (await mod.production.orderHistory(admin, { orderPublicId: noIntakeOrderId })).items;
     expect(afterSkipHistory.filter((i) => i.phase === "P201")).toHaveLength(0);
     const skipEvents = h.audit.events
@@ -1449,7 +1466,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       orderPublicId: noIntakeOrderId,
       attributes: expect.objectContaining({
         phase: "P201",
-        stage_key: "fulfillment",
+        stage_key: "customer_step_1",
         intake_gate: "no_intake_phase",
       }),
     });

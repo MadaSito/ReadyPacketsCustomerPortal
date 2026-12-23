@@ -523,6 +523,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   to_methods: MFA_METHOD_SET_VOCAB,
   query_kind: new Set(["none", "email", "reference", "name"]),
   selection_kind: new Set(["all", "customers", "orders", "records"]),
+  intake_gate: new Set(["no_intake_phase"]),
   exceeded_limit: new Set([
     "roots_customers",
     "roots_orders",

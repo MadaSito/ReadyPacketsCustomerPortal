@@ -259,25 +259,28 @@ export function createWorkflowWebhooksService(
           return;
         }
         if (!autoCfg.intakeStageKey) {
-          await deps.audit.record(
-            {
-              category: "integration",
-              eventName: "integration.production.auto_queue.skipped",
-              action: "skip",
-              outcome: "refused",
-              severity: "WARN",
-              reasonCode: "PHASE1_INTAKE_STAGE_MISSING",
-              provider: "production_webhook",
-              orderPublicId,
-              attributes: {
-                phase: "P201",
-                stage_key: submittedStageKey,
-                trigger_source: "lifecycle_phase1_locked",
-                intake_gate: "no_intake_phase",
+          // L-P5: record the auto-P201 skip audit once per order — only when the first customer-submittable phase is submitted.
+          if (autoCfg.firstSubmitStageKey && submittedStageKey === autoCfg.firstSubmitStageKey) {
+            await deps.audit.record(
+              {
+                category: "integration",
+                eventName: "integration.production.auto_queue.skipped",
+                action: "skip",
+                outcome: "refused",
+                severity: "WARN",
+                reasonCode: "PHASE1_INTAKE_STAGE_MISSING",
+                provider: "production_webhook",
+                orderPublicId,
+                attributes: {
+                  phase: "P201",
+                  stage_key: submittedStageKey,
+                  trigger_source: "lifecycle_phase1_locked",
+                  intake_gate: "no_intake_phase",
+                },
               },
-            },
-            tx,
-          );
+              tx,
+            );
+          }
           return;
         }
         if (submittedStageKey !== autoCfg.intakeStageKey) {

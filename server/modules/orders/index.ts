@@ -190,7 +190,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     audit: deps.audit,
     actorCheck,
     rulesEnabled: (tx) => readSetting(deps.settings, ORDER_WORKFLOW_RULES_ENABLED, tx),
-    productionEnabled: (tx) => deps.settings.get("feature.integrations.production", (raw) => raw === true, false, tx as Tx | undefined),
+    productionEnabled: (tx) => deps.settings.isFeatureEnabled("integrations.production", tx as Tx | undefined),
     checkStageTargets: (stages, tx) => checkStageTargets(deps.services, stages, tx),
     // Called only after wiring (gates is created just below).
     phasePolicyAvailable: async (policyPublicId, db) => {
