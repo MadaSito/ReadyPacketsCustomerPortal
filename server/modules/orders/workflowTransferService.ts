@@ -227,7 +227,8 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
     const issue = validateStageKeyLineage(definition, lineage).find((candidate) => candidate.severity === "error");
     if (!issue) return null;
     const index = Number(issue.path.split(".")[1]);
-    const key = definition.stages?.[index]?.key ?? "";
+    const raw = (definition.stages?.[index] as { key?: unknown } | undefined)?.key;
+    const key = typeof raw === "string" ? raw : ""; // still blocked (fail closed) when the key cannot be read
     return {
       key,
       path: `definition.${issue.path}`,

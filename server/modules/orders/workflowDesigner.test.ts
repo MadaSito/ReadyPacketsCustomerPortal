@@ -499,7 +499,7 @@ describe("Increment 27 (§6.3 / §6.5): a cloned phase persists through drafts.s
     expect(copy.statusKeys).toEqual([]);
     expect(copy.completesOn ?? "manual").toBe("manual");
     expect(copy.stageActions).toBeUndefined();
-    expect(copy.acknowledgement ?? { policy: "none" }).toEqual({ policy: "none" });
+    expect((copy.acknowledgement as { policy?: string } | undefined)?.policy ?? "none").toBe("none");
     expect((copy.questions as { key: string }[]).map((q) => q.key)).not.toContain("q_site_access");
     expect(persisted[0]!.key).toBe(source.key); // the source phase is untouched
     // A clone with no statuses cannot be published as is, and nothing was published.

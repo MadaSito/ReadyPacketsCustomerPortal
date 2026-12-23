@@ -528,7 +528,7 @@ describe("workflow transfer: increment 27 format 7 (phase disabled switch, §9 /
     const template = out.stages[0]!;
     out.stages.push({
       ...Object.fromEntries(Object.entries(template).filter(([key]) => !["questions", "stageActions", "folders", "fileSync"].includes(key))),
-      key: "hold", label: "Hold", customerLabel: "On hold", statusKeys: ["on_hold"], completesOn: "manual",
+      key: "hold", customerLabel: "On hold", statusKeys: ["on_hold"], completesOn: "manual",
       adminTasks: gated ? ["review_submission"] : [], disabled: true,
     });
     return out;
@@ -658,14 +658,14 @@ describe("workflow transfer: increment 27 format 7 (phase disabled switch, §9 /
     expect(entry.findings.map((finding) => finding.code)).not.toContain("STAGE_KEY_RETIRED_REUSE");
 
     // Apply agrees, action by action: every blocked action is refused with the same code and key; every other one works.
-    const blocked = new Set(entry.blockedActions!.map((item) => item.action));
+    const blocked = new Set<string>(entry.blockedActions!.map((item) => item.action));
     const before = await counts();
     for (const action of ["draft", "create"] as const) {
       const request = { packageText: text, idempotencyKey: idem(), decisions: [{ key: workflowKey, action }], policyMappings: [] };
       if (blocked.has(action)) {
         const error = await expectError(transfer().applyImport(admin.principal, request), "VALIDATION:STAGE_KEY_RETIRED_REUSE");
         expect(error.details).toMatchObject({ key: workflowKey, stageKey: retiredKey, issuePaths: ["definition.stages.0.key"] });
-        expect(error.message).toBe(entry.blockedActions![0]!.message);
+        expect(error.safeMessage).toBe(entry.blockedActions![0]!.message);
         expect(await counts()).toEqual(before);
       } else {
         const created = await transfer().applyImport(admin.principal, request);
