@@ -13,6 +13,8 @@ import { createOrderService, type OrderChangeListener, type OrderService, type O
 export type { OrderChangeEvent, OrderChangeKind, OrderChangeListener, OrderSyncView } from "./orderService.js";
 import { createOrderPolicy } from "./policy.js";
 import { createPortableHooks, type ImportReceipt, type PortableHooks } from "./portable.js";
+import { createPortableSelection, type PortableSelectionPorts } from "./portableSelection.js";
+export type { PortableOrderFilter, PortableSelectionPorts } from "./portableSelection.js";
 import { createSharingService, type SharingService } from "./sharing.js";
 import { createOrderTrash, type OrderTrashService } from "./trash.js";
 export type { OrderTrashRef, OrderTrashService, TrashedOrderRow, TrashListInput } from "./trash.js";
@@ -82,6 +84,8 @@ export interface OrdersModule extends ModuleLifecycle {
 
   /* ---- portable hooks ---- */
   portableOrders(tx: DbOrTx, selection: PortableSelection): Promise<{ items: PortableOrder[]; nextAfter: number | null }>;
+  /** Increment 24 (portable selection): picker page, the one in-snapshot matcher, ids lookup and the union closure. */
+  portableSelection: PortableSelectionPorts;
   importOrder(input: ImportOrderInput, tx: Tx): Promise<ImportReceipt>;
   findImportedOrder: PortableHooks["findImportedOrder"];
   /** Increment 09 (D2, trusted, NOT gated): custody read of an order in any trash state (portable). */
@@ -246,6 +250,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
   const folderBulk = createFolderBulkPorts({ workflows });
   const sharing = createSharingService({ ...deps, policy });
   const portable = createPortableHooks({ ...deps, workflows });
+  const portableSelection = createPortableSelection({ services: deps.services, workflows });
 
   const workflowTransfer = createWorkflowTransferService({
     db: deps.db,
@@ -301,6 +306,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     listOrderPublicIdsForSync: orders.listOrderPublicIdsForSync,
     searchOrders: orders.searchOrders,
     portableOrders: portable.portableOrders,
+    portableSelection,
     importOrder: portable.importOrder,
     findImportedOrder: portable.findImportedOrder,
     portableOrderCustodyInTx: portable.orderCustodyInTx,

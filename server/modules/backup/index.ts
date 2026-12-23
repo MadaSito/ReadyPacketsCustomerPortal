@@ -19,6 +19,8 @@ import { createObjectStorage } from "../files/storage.js";
 import { users } from "../identity/schema.js";
 import { isFlagEnabled, readSetting, writeSetting } from "../platform/index.js";
 import { assertBackupActorInTx, assertBackupPrincipalPrecheck } from "./actorGuard.js";
+import { createBackupConfigImportHook } from "./configImportHook.js";
+import { registerConfigImportHook } from "../platform/configImportHooks.js";
 import { createBackupBundleStream, readAndValidateBackupBundle, sealManifest, type BundleObjectSource } from "./bundle.js";
 import { reconcileAndVerifyIsolatedRestore } from "./continuity.js";
 import { decryptBackupStream, encryptBackupStream } from "./crypto.js";
@@ -347,6 +349,8 @@ export function expectedRestoreConfirmationText(backupPublicId: string, targetDa
 }
 
 export function createBackupModule(deps: ModuleDeps, options: BackupModuleOptions = {}): BackupModule {
+  // Increment 24 (C10.2): configuration import writes the off-site policy only through this hook.
+  registerConfigImportHook(createBackupConfigImportHook(deps));
   const effectiveDatabaseUrl = () => options.databaseUrlOverride ?? deps.config.databaseUrl;
 
   async function isMaintenanceDraining(): Promise<boolean> {

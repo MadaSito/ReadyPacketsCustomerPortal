@@ -212,6 +212,8 @@ export const STEP_UP_CAPABILITIES: ReadonlySet<Capability> = new Set<Capability>
   "payments.manage",
   "orders.production.redeliver",
   "payments.refund",
+  // increment 24 (B2): workflow export now needs a fresh step-up, like import.
+  "workflows.export",
   "workflows.import",
   "promotions.manage",
   "policies.acceptances.export",

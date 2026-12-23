@@ -66,11 +66,16 @@ export function useWorkflowTransfer(workflows: readonly WorkflowListRow[], draft
     setExportError(undefined);
     setExporting(action);
     try {
-      const file = await api.orders.admin.workflows.transfer.export.mutate({ selection: action === "all" ? { all: true } : { workflowKeys } });
+      const file = await stepUp.run(
+        () => api.orders.admin.workflows.transfer.export.mutate({ selection: action === "all" ? { all: true } : { workflowKeys } }),
+        { reason: "Verify your identity before exporting workflows." },
+      );
       downloadWorkflowFile(file.fileName, file.packageText);
       toast.show({ tone: "success", title: "Workflow export downloaded" });
     } catch (error) {
-      setExportError(errorMessage(error, "The workflow export could not be downloaded. Please try again."));
+      if (!(error instanceof StepUpCancelledError)) {
+        setExportError(errorMessage(error, "The workflow export could not be downloaded. Please try again."));
+      }
     } finally {
       exportLock.current = false;
       setExporting(null);

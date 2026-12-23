@@ -6,7 +6,8 @@ Use this to copy order workflows between installations, for example from a test 
 
 - It is on by default from increment 06. The switch **Workflow export and import** is on the **Workflows** page (`/admin/workflows`), next to the export and import buttons (`orders.workflow_transfer.enabled`, env `ORDER_WORKFLOW_TRANSFER_ENABLED`). Turning it off asks you to confirm, and every change is recorded as `workflow.transfer_setting_changed`. An installation that had already turned it off stays off.
 - Only administrators can use it:
-  - exporting needs `workflows.export`;
+  - exporting needs `workflows.export` and, from increment 24, a fresh step-up (MFA); it uses the stricter rate limit
+    and is refused while jobs drain for maintenance;
   - previewing and importing need `workflows.import` and a fresh step-up (MFA).
 - Customers and staff never see it.
 

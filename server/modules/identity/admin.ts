@@ -44,6 +44,23 @@ export interface Page<T> {
 }
 
 const MAX_LIMIT = 100;
+/** Increment 24: raw rows one picker page or one selection match may read (name prefixes over-select). */
+const PICKER_RAW_BUDGET = 1000;
+export const MATCH_RAW_BUDGET = 20_000;
+
+/**
+ * Increment 24 test seam (D10): the raw-row budget a selection match actually uses. A caller may only LOWER it; a
+ * larger value is capped at MATCH_RAW_BUDGET; anything but a safe integer >= 1 (fractions, 0, negatives, NaN,
+ * infinities, none) is MATCH_RAW_BUDGET, so `.limit()` never sees a fractional value.
+ */
+export function effectiveMatchRawBudget(requested?: number): number {
+  return requested !== undefined && Number.isSafeInteger(requested) && requested >= 1 ? Math.min(requested, MATCH_RAW_BUDGET) : MATCH_RAW_BUDGET;
+}
+
+export interface PortableCustomerFilter {
+  query?: string;
+  status?: UserStatus;
+}
 
 export function encodeCursor(id: number): string {
   return Buffer.from(`c1:${id}`, "utf8").toString("base64url");
@@ -188,6 +205,54 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       .filter(({ row, item }) => keep({ id: row.id, name: () => item.name, customerRef: item.customerRef }))
       .map(({ item }) => item);
     return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!.id) : null };
+  }
+
+  /**
+   * Increment 24 (review L5): the ONE customer matcher shared by the portable picker, the selection preview and the
+   * export snapshot. Live customers only, newest first, the same search rules as `listUsers`, every read in `db`
+   * (the caller's snapshot). Counts KEPT rows (after the name post-filter) and stops at `want`; reads at most
+   * `rawBudget` raw rows so a broad name prefix cannot turn into an unbounded scan.
+   */
+  async function scanCustomers(
+    db: DbOrTx,
+    filter: PortableCustomerFilter,
+    opts: { before: number | null; want: number; rawBudget: number },
+  ): Promise<{ rows: UserRow[]; lastScannedId: number | null; exhausted: boolean; budgetHit: boolean }> {
+    const conditions: (SQL | undefined)[] = [eq(users.role, "customer"), liveUserPredicate()];
+    if (filter.status) conditions.push(eq(users.status, filter.status));
+    let keep: (row: { id: number; name: () => string; customerRef: string | null }) => boolean = () => true;
+    if (filter.query && filter.query.trim().length > 0) {
+      const search = await searchCondition(filter.query, db);
+      conditions.push(search.where);
+      keep = search.keep;
+    }
+    const rows: UserRow[] = [];
+    let before = opts.before;
+    let scanned = 0;
+    let exhausted = false;
+    while (rows.length < opts.want && scanned < opts.rawBudget) {
+      const chunk = Math.min(200, opts.rawBudget - scanned);
+      const batch = await db
+        .select()
+        .from(users)
+        .where(and(...conditions, before !== null ? lt(users.id, before) : undefined))
+        .orderBy(desc(users.id))
+        .limit(chunk);
+      let index = 0;
+      for (const row of batch) {
+        index += 1;
+        scanned += 1;
+        before = row.id;
+        const view = toView(deps.crypto, row);
+        if (keep({ id: row.id, name: () => view.name, customerRef: view.customerRef })) rows.push(row);
+        if (rows.length >= opts.want) break;
+      }
+      if (batch.length < chunk && index === batch.length) {
+        exhausted = true;
+        break;
+      }
+    }
+    return { rows, lastScannedId: before, exhausted, budgetHit: !exhausted && rows.length < opts.want };
   }
 
   /**
@@ -947,6 +1012,39 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       return row
         ? { userId: row.id, publicId: row.publicId, role: row.role, trashed: row.trashedAt !== null, trashedAt: row.trashedAt, purgeStartedAt: row.purgeStartedAt, purged: row.purgedAt !== null, purgedAt: row.purgedAt }
         : null;
+    },
+
+    /**
+     * Increment 24 picker page (portable selection). Returns only what the picker table shows; the caller authorises
+     * and audits. A page can be short when the raw-row budget is reached; `nextCursor` then continues the scan.
+     */
+    async portableSelectionCustomers(db: DbOrTx, filter: PortableCustomerFilter, page: { cursor?: string; limit: number }) {
+      const limit = Math.min(Math.max(page.limit, 1), 50);
+      const result = await scanCustomers(db, filter, { before: decodeCursor(page.cursor), want: limit + 1, rawBudget: PICKER_RAW_BUDGET });
+      const kept = result.rows.slice(0, limit);
+      const nextCursor =
+        result.rows.length > limit ? encodeCursor(kept[kept.length - 1]!.id)
+          : !result.exhausted && result.lastScannedId !== null ? encodeCursor(result.lastScannedId) : null;
+      return {
+        items: kept.map((row) => {
+          const view = toView(deps.crypto, row);
+          return { publicId: view.publicId, customerRef: view.customerRef, name: view.name, email: view.email, status: view.status, createdAt: view.createdAt };
+        }),
+        nextCursor,
+      };
+    },
+    /**
+     * Increment 24 (L5): the customers a filter matches inside the caller's snapshot, stopping at `stopAt`.
+     * Refuses PORTABLE_SELECTION_TOO_BROAD when the raw-row budget runs out first. `rawBudget` is a test seam only:
+     * production callers never pass it, and it can only lower the budget (`effectiveMatchRawBudget`, at most
+     * MATCH_RAW_BUDGET = 20,000 rows).
+     */
+    async matchPortableCustomersInTx(db: DbOrTx, filter: PortableCustomerFilter, stopAt: number, rawBudget?: number) {
+      const result = await scanCustomers(db, filter, { before: null, want: stopAt, rawBudget: effectiveMatchRawBudget(rawBudget) });
+      if (result.budgetHit) {
+        throw validation("PORTABLE_SELECTION_TOO_BROAD", "This search matches too broadly to count. Narrow the search and try again.");
+      }
+      return result.rows.map((row) => ({ userId: row.id, publicId: row.publicId }));
     },
 
     async portableCustomers(tx: DbOrTx, after: string | null, limit: number, publicIds?: readonly string[], opts: { includeTrashed?: boolean } = {}) {

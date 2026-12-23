@@ -2,7 +2,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ORDER_STATUS_COLORS } from "../../../shared/orderStatusCatalog.js";
-import { EXTERNAL_ATTRIBUTE_KEYS } from "../audit/envelope.js";
+import {
+  EXTERNAL_ATTRIBUTE_KEYS,
+  EXTERNAL_TOKEN_LIST_VOCABULARIES,
+  isValidSortedTokenList,
+} from "../audit/envelope.js";
 import {
   EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS,
   EXTERNAL_HEX_DIGEST_ATTRIBUTE_KEYS,
@@ -2588,6 +2592,179 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
       external_effect: 1,
       housekeeping: 2,
     });
+  });
+
+  it("catalogues and projects Increment 24 portable_transfer and platform.config.* events with closed token-list validation", () => {
+    const expected: Array<[string, string, string]> = [
+      ["portable.authorization.denied", "security", "WARN"],
+      ["portable.selection.searched", "portable_transfer", "INFO"],
+      ["portable.selection.previewed", "portable_transfer", "INFO"],
+      ["portable.export.requested", "portable_transfer", "INFO"],
+      ["portable.export.refused", "portable_transfer", "WARN"],
+      ["portable.export.prepared", "portable_transfer", "INFO"],
+      ["portable.export.published", "portable_transfer", "INFO"],
+      ["portable.export.download", "portable_transfer", "INFO"],
+      ["portable.export.expired", "portable_transfer", "INFO"],
+      ["portable.import.transition", "portable_transfer", "INFO"],
+      ["portable.import.record", "portable_transfer", "INFO"],
+      ["portable.import.verification_refused", "portable_transfer", "WARN"],
+      ["platform.config.exported", "admin", "INFO"],
+      ["platform.config.import.previewed", "admin", "INFO"],
+      ["platform.config.imported", "admin", "WARN"],
+      ["platform.config.import.refused", "admin", "WARN"],
+    ];
+
+    for (const [eventName, category, severity] of expected) {
+      const entry = findSiemCatalogueEntry(eventName);
+      expect(entry, `missing catalogue entry for ${eventName}`).not.toBeNull();
+      expect(entry?.category).toBe(category);
+      expect(entry?.defaultSeverity).toBe(severity);
+      expect(entry?.forwardable).toBe(true);
+      expect(entry?.increment).toBe("24");
+    }
+
+    // Token list validator checks
+    expect(isValidSortedTokenList("none", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(true);
+    expect(isValidSortedTokenList("customer,from,status", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(true);
+    expect(isValidSortedTokenList("", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(false);
+    expect(isValidSortedTokenList("status,from", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(false);
+    expect(isValidSortedTokenList("from,from", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(false);
+    expect(isValidSortedTokenList("from, status", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(false);
+    expect(isValidSortedTokenList("none,status", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(false);
+    expect(isValidSortedTokenList("query", EXTERNAL_TOKEN_LIST_VOCABULARIES.filter_keys!)).toBe(false);
+
+    expect(isValidSortedTokenList("connections,general,mail", EXTERNAL_TOKEN_LIST_VOCABULARIES.categories!)).toBe(true);
+    expect(isValidSortedTokenList("", EXTERNAL_TOKEN_LIST_VOCABULARIES.categories!)).toBe(false);
+    expect(isValidSortedTokenList("none", EXTERNAL_TOKEN_LIST_VOCABULARIES.categories!)).toBe(false);
+    expect(isValidSortedTokenList("mail,general", EXTERNAL_TOKEN_LIST_VOCABULARIES.categories!)).toBe(false);
+    expect(isValidSortedTokenList("secrets", EXTERNAL_TOKEN_LIST_VOCABULARIES.categories!)).toBe(false);
+
+    // portable.selection.searched forwards closed attrs + results count and drops query text / ids
+    const searched = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "portable_transfer",
+        event_name: "portable.selection.searched",
+        action: "search",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "portable_export",
+      }),
+      attributes: {
+        target: "orders",
+        query_kind: "reference",
+        filter_keys: "from,status,to",
+        query_text: "RP-2026-0001",
+      },
+      safe_counts: { results: 12 },
+    });
+    expect(searched.attributes).toEqual({
+      target: "orders",
+      query_kind: "reference",
+      filter_keys: "from,status,to",
+    });
+    expect(searched.safe_counts).toEqual({ results: 12 });
+    expect(searched.dropped_attributes).toBe(1);
+
+    // portable.selection.previewed forwards selection_kind, within_limits, exceeded_limit + counts
+    const previewed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "portable_transfer",
+        event_name: "portable.selection.previewed",
+        action: "preview",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "portable_export",
+      }),
+      attributes: {
+        selection_kind: "records",
+        within_limits: false,
+        exceeded_limit: "total_bytes",
+      },
+      safe_counts: {
+        customers: 4,
+        orders: 9,
+        group_added_orders: 2,
+        files: 18,
+        file_bytes: 1048576,
+      },
+    });
+    expect(previewed.attributes).toEqual({
+      selection_kind: "records",
+      within_limits: false,
+      exceeded_limit: "total_bytes",
+    });
+    expect(previewed.safe_counts).toEqual({
+      customers: 4,
+      orders: 9,
+      group_added_orders: 2,
+      files: 18,
+      file_bytes: 1048576,
+    });
+    expect(previewed.dropped_attributes).toBe(0);
+
+    // portable.import.transition forwards phase and withholds local operation_id
+    const transition = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "portable_transfer",
+        event_name: "portable.import.transition",
+        action: "transition",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "portable_import",
+      }),
+      attributes: {
+        phase: "applying",
+        operation_id: "01JOP000000000000000000001",
+      },
+    });
+    expect(transition.attributes).toEqual({ phase: "applying" });
+    expect(transition.dropped_attributes).toBe(1);
+
+    // platform.config.imported forwards v2 attrs + counts and drops invalid categories / secret values
+    const imported = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.config.imported",
+        severity_text: "WARN",
+        action: "import",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "platform_config",
+      }),
+      attributes: {
+        format_version: "2",
+        categories: "connections,general,mail,security",
+        access_critical_confirmed: true,
+        secret_value: "rpenc:v1:should-never-leave",
+      },
+      safe_counts: { settings: 24, access_critical: 2 },
+    });
+    expect(imported.attributes).toEqual({
+      format_version: "2",
+      categories: "connections,general,mail,security",
+      access_critical_confirmed: true,
+    });
+    expect(imported.safe_counts).toEqual({ settings: 24, access_critical: 2 });
+    expect(imported.dropped_attributes).toBe(1);
+
+    // Out-of-vocabulary or unsorted token lists are dropped
+    const badTokens = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.config.exported",
+        action: "export",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "platform_config",
+      }),
+      attributes: {
+        format_version: "99",
+        categories: "mail,general",
+        filter_keys: "",
+      },
+    });
+    expect(badTokens.attributes).toEqual({});
+    expect(badTokens.dropped_attributes).toBe(3);
   });
 
   it("Increment 25: factory reset catalogue, closed stage/evidence_channel enums, category counts, and run_public_id withholding", () => {

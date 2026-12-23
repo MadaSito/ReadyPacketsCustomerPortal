@@ -25,8 +25,25 @@ vi.mock("@/lib/trpc", () => {
     }),
   });
   return {
+    safeError: () => undefined,
     errorMessage: (_error: unknown, fallback: string) => fallback,
-    useTRPCClient: () => ({}),
+    useTRPCClient: () => ({
+      portable: {
+        admin: {
+          selection: {
+            customers: { query: async () => empty },
+            orders: { query: async () => empty },
+            preview: {
+              mutate: async () => ({
+                totals: { customers: 0, orders: 0, groupAddedOrders: 0, fileVersions: 0, fileBytes: 0 },
+                matches: { customers: { count: 0, capped: false }, orders: null },
+                exceeded: [],
+              }),
+            },
+          },
+        },
+      },
+    }),
     useTRPC: () => ({ portable: { admin: {
       listExports: query("exports", empty), listImports: query("imports", empty), getImport: query("detail", detail),
     } } }),
@@ -50,6 +67,7 @@ describe("portable administrative screens", () => {
     const { container } = renderUi(<NewExport />, { path: "/admin/portable/export/new" });
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Choose scope" }));
     await expectNoAxeViolations(container);
+    fireEvent.click(screen.getByRole("radio", { name: /All available business records/ }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Review and encrypt" }));
     expect(screen.getByLabelText(/^Transfer passphrase/)).toHaveProperty("type", "password");
