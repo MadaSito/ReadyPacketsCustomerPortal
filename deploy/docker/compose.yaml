@@ -51,6 +51,8 @@ x-app-environment: &app-environment
   RP_INSTALLATION_ID: ${RP_INSTALLATION_ID:?Run rp-docker.sh up --domain <host> first}
   RP_RELEASE_REF: ${RP_RELEASE_REF:-container}
   RP_SERVICE_NAME: readypackets
+  # Increment 25 (D7.2, D14): this kit keeps no backups; the factory reset refuses its backups option here.
+  RP_INSTALL_KIND: docker
   RP_MIGRATIONS_DIR: /opt/readypackets/migrations
   DATABASE_URL_FILE: /run/readypackets/secrets/database_url
   RP_DATA_KEYRING_FILE: /run/readypackets/secrets/rp_data_keyring

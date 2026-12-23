@@ -1,0 +1,85 @@
+/**
+ * Increment 25 (contract D7.2, D14; lead's ruling of 2026-12-23): a Docker installation keeps no backups, so the
+ * `backups` option is native only. Readiness names the installation kind, and the server refuses the option on
+ * Docker at preview and at confirm (`BACKUPS_NOT_AVAILABLE`), before anything is read or written.
+ * Real MySQL, real HTTP stack, fake clock. SYNTHETIC data only (example.test).
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
+import { signPreviewToken } from "../../server/modules/factoryReset/token.js";
+import { createFieldCrypto } from "../../server/security/fieldCrypto.js";
+import { HOST, bootstrapAdmin, Browser, createSystem, stepUp, type ReadyAdmin, type System } from "./harness.js";
+
+const BACKUPS = { staff: false, backups: true, configuration: false };
+const NO_OPTIONS = { staff: false, backups: false, configuration: false };
+
+let docker: System;
+let native: System;
+let dockerAdmin: ReadyAdmin;
+let nativeAdmin: ReadyAdmin;
+
+async function maintenanceOn(sys: System, admin: ReadyAdmin): Promise<void> {
+  Browser.ok(await stepUp(sys, admin.browser, admin.password, admin.secret));
+  Browser.ok(await admin.browser.mutate("jobs.admin.setMaintenance", { active: true, expectedActive: false }));
+  await sys.drainJobs();
+  const current = Browser.ok(await admin.browser.query<{ version: number }>("jobs.admin.customerMaintenance"));
+  Browser.ok(await admin.browser.mutate("jobs.admin.setCustomerMaintenance", {
+    enabled: true, message: "Planned maintenance.", startsAt: null, endsAt: null, expectedVersion: current.version,
+  }));
+}
+
+async function auditCount(sys: System, eventName: string): Promise<number> {
+  return (await sys.audit({ eventName })).length;
+}
+
+beforeAll(async () => {
+  docker = await createSystem({ installKind: "docker" });
+  native = await createSystem();
+  dockerAdmin = await bootstrapAdmin(docker, "zeus.greene@example.test");
+  nativeAdmin = await bootstrapAdmin(native, "zeus.greene@example.test");
+  await maintenanceOn(docker, dockerAdmin);
+  await maintenanceOn(native, nativeAdmin);
+}, 180_000);
+afterAll(async () => {
+  await docker?.close();
+  await native?.close();
+});
+
+describe("factory reset backups option is native only (D7.2, D14)", () => {
+  it("readiness names the installation kind", async () => {
+    expect(Browser.ok(await dockerAdmin.browser.query<{ installationKind: string }>("factoryReset.readiness")).installationKind).toBe("docker");
+    expect(Browser.ok(await nativeAdmin.browser.query<{ installationKind: string }>("factoryReset.readiness")).installationKind).toBe("native");
+  });
+
+  it("refuses a preview with the backups option on Docker, and still previews without it", async () => {
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const refused = await dockerAdmin.browser.mutate("factoryReset.preview", { options: BACKUPS });
+    expect(refused.error?.safe.reasonCode).toBe("BACKUPS_NOT_AVAILABLE");
+    expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(0);
+    Browser.ok(await dockerAdmin.browser.mutate("factoryReset.preview", { options: NO_OPTIONS }));
+    expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(1);
+  });
+
+  it("refuses confirm on Docker for a validly signed preview token that carries the backups option", async () => {
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const valid = Browser.ok(await dockerAdmin.browser.mutate<{ previewToken: string }>("factoryReset.preview", { options: NO_OPTIONS }));
+    const payload = JSON.parse(Buffer.from(valid.previewToken.split(".")[0]!, "base64url").toString()) as Record<string, unknown>;
+    // A token the server itself would accept (same key, actor, session and expiry): only the option differs.
+    const { v: _v, nonce: _nonce, ...rest } = payload;
+    const previewToken = signPreviewToken(createFieldCrypto(docker.config), {
+      ...(rest as Parameters<typeof signPreviewToken>[1]), options: BACKUPS,
+    });
+    const refused = await dockerAdmin.browser.mutate("factoryReset.confirm", {
+      previewToken, confirmationHost: HOST, acknowledgements: {},
+    });
+    expect(refused.error?.safe.reasonCode).toBe("BACKUPS_NOT_AVAILABLE");
+    expect(await docker.t.db.select().from(factoryResetRuns)).toHaveLength(0);
+    expect(await auditCount(docker, "platform.factory_reset.confirmed")).toBe(0);
+  });
+
+  it("previews the backups option on a native installation", async () => {
+    Browser.ok(await stepUp(native, nativeAdmin.browser, nativeAdmin.password, nativeAdmin.secret));
+    const p = Browser.ok(await nativeAdmin.browser.mutate<{ options: typeof BACKUPS }>("factoryReset.preview", { options: BACKUPS }));
+    expect(p.options.backups).toBe(true);
+  });
+});

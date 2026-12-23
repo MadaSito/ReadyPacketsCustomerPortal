@@ -122,6 +122,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   RUN_NOT_FOUND: "That reset was not found.",
   INVALID_STATE: "That action is not available in the reset's current state.",
   MANIFEST_CHANGED: "The portal was upgraded since this reset was confirmed. Start again with a new preview.",
+  BACKUPS_NOT_AVAILABLE: "This installation keeps no backups, so there are no local archives to delete.",
 });
 
 const refuse = (code: DomainError["code"], reason: string) => new DomainError(code, reason, REASON_TEXT[reason] ?? "The request was refused.");
@@ -581,12 +582,19 @@ export function createFactoryResetService(deps: ModuleDeps) {
     return { facts, open };
   }
 
+  /** D7.2, D14: a Docker installation keeps no backups, so option ii is refused there, at preview and at confirm. */
+  function refuseBackupsWhereNone(options: ResetOptions): void {
+    if (options.backups && deps.config.installKind === "docker") throw refuse("CONFLICT", "BACKUPS_NOT_AVAILABLE");
+  }
+
   return {
     /** Read-only: any full administrator (K3). No counts of personal data. */
     async readiness(principalIn: SessionPrincipal | null) {
       const principal = requireAdmin(principalIn);
       const { facts, open } = await readinessChecks({ staff: false, backups: false, configuration: false });
       return {
+        // D7.2, D14: the backups option is shown on native installations only; the server also refuses it on Docker.
+        installationKind: deps.config.installKind,
         checks: PRECONDITIONS.map(([code, reason]) => ({
           code, ok: !facts.failed.has(code),
           plainReason: code === "BACKUP_RUNNING" && facts.staleBackups > 0
@@ -617,6 +625,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
     async preview(principalIn: SessionPrincipal | null, options: ResetOptions) {
       const principal = requireAdmin(principalIn);
+      refuseBackupsWhereNone(options);
       const rate = await deps.rateLimiter.consume("auth_high_risk", `factory-reset:preview:${principal.userId}`);
       if (!rate.allowed) {
         throw new DomainError("RATE_LIMITED", "RATE_LIMITED", "Too many requests. Please wait a moment and try again.", { retryAfterSeconds: rate.retryAfterSeconds });
@@ -707,6 +716,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
       const t0 = now();
       if (!payload || payload.actorUserId !== principal.userId || payload.sessionId !== principal.sessionId
         || payload.expiresAt <= t0.getTime()) throw refuse("CONFLICT", "PREVIEW_STALE");
+      refuseBackupsWhereNone(payload.options);
       if (input.confirmationHost.trim().toLowerCase() !== hostOf(deps.config.canonicalOrigin)) {
         throw refuse("VALIDATION", "CONFIRMATION_MISMATCH");
       }

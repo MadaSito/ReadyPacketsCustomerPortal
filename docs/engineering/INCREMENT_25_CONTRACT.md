@@ -1301,6 +1301,16 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
       pass with it).
     - N-25u: `server/modules/factoryReset/upgradeGateSql.test.ts` fails when the SQL in `upgrade.sh` differs from
       `HELD_SQL_DB_CLOCK`, and when the three calls (before the build, after the build, `after_stop`) change.
+    - Backups option native only (D7.2, D14; lead's ruling of 2026-12-23): the server reads `RP_INSTALL_KIND`
+      (`native` | `docker`, default `native`; `deploy/docker/compose.yaml` sets `docker`). `readiness` returns
+      `installationKind`. On Docker, `preview` and `confirm` with `backups: true` refuse CONFLICT
+      `BACKUPS_NOT_AVAILABLE` ("This installation keeps no backups, so there are no local archives to delete.")
+      before any read or write; the client hides the option there. Test:
+      `tests/integration/factory-reset-docker-backups.test.ts`.
+    - Increment 26 interaction: migration `0022_increment_26` adds no table. It changes `order_questions` (new
+      `template_key` column, nullable `asked_by_user_id`, a unique index); `order_questions` is already `REMOVE`
+      ("order data") and in the order stage, so the manifest and `MANIFEST_VERSION` are unchanged and
+      `manifest.test.ts` passes after the merge.
     - Follow-up, recorded: N-25y (`rp-docker.sh` takes no deploy lock for the release command; document it as
       single-operator).
 
