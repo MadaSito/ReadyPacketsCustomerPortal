@@ -164,8 +164,9 @@ export function sanitiseAttribute(key: string, value: unknown): SafeAttributeVal
     // secret material; any other value type — including a digest of personal data (`email_hash`) — is dropped.
     return typeof value === "boolean" ? value : undefined;
   }
-  // Evidence digests: SHA-256 hex under `*_sha256` or `*_hash` keys (`content_hash`, `schema_hash`). 64 hex chars would
-  // otherwise trip the long-token scan below; anything else under such a key goes through the normal string rules.
+  // Evidence digests: SHA-256 hex under `digest`, `*_sha256` or `*_hash` keys (`content_hash`, `schema_hash`).
+  // 64 hex chars would otherwise trip the long-token scan below; `digest` accepts only 64-char lowercase hex.
+  if (key === "digest") return typeof value === "string" && SHA256_HEX.test(value) ? value : undefined;
   if (typeof value === "string" && DIGEST_KEY.test(key) && SHA256_HEX.test(value)) return value;
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -399,8 +400,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "to_state", "to_status", "event_type", "derived_invoice_status", "port", "version", "version_number",
   "revision_number", "workflow_version", "keep_last_count", "max_age_days", "tolerance_seconds", "setting_key", "flag",
   "kind", "template", "bucket", "dimension", "mode_from", "mode_to",
-  // Integrity custody: checkpoint position and head link, export digest (hashes, not secrets).
-  "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256",
+  // Integrity custody: checkpoint position and head link, export/package digest (hashes, not secrets).
+  "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256", "digest",
   // Increment 17: per-user MFA verification method & factor transitions (fixed enums and counts only; never codes).
   "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
   // Increment 18: customer file removal (fixed enums & phase key only; never file names, paths or addresses).
@@ -546,6 +547,9 @@ export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent 
       else withheld += 1;
     } else if (tokenListVocab) {
       if (typeof value === "string" && isValidSortedTokenList(value, tokenListVocab)) attributes[key] = value;
+      else withheld += 1;
+    } else if (key === "digest") {
+      if (typeof value === "string" && SHA256_HEX.test(value)) attributes[key] = value;
       else withheld += 1;
     } else if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) {
       attributes[key] = value;
