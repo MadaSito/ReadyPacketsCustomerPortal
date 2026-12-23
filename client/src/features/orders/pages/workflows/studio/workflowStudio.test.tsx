@@ -504,7 +504,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       return (
         <main>
           <h1>New workflow</h1>
-          <TemplateLibraryChooser value={source} onChange={setSource} hasPublishedWorkflows />
+          <TemplateLibraryChooser value={source} onChange={setSource} hasCopyableWorkflows />
         </main>
       );
     }

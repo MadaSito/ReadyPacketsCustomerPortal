@@ -615,7 +615,7 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         title="Reload latest server draft?"
         description="Reloading replaces your unsaved edits in this browser tab with the newest version saved on the server."
         confirmLabel="Reload latest draft"
-        tone="danger"
+        destructive
         onConfirm={() => void reloadLatestDraft()}
       />
       <RemoveStatusDialog

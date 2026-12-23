@@ -5,10 +5,9 @@
  * Zone 3: StudioValidationPanel (right collapsible panel on >= 1280px, stacked/drawer below)
  */
 import { useEffect, useMemo, useState } from "react";
+import { DEFAULT_STAGE_FILE_SYNC, DEFAULT_STAGE_FOLDERS } from "@shared/orderStageFileSync";
 import {
   cloneWorkflowStage,
-  DEFAULT_STAGE_FILE_SYNC,
-  DEFAULT_STAGE_FOLDERS,
   STUDIO_SETTING_GROUPS,
   type StudioSettingGroup,
   type WorkflowStage,

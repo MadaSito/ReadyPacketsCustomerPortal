@@ -740,7 +740,7 @@ export interface DisabledGatedStageInfo {
 export interface DefinitionAcceptanceGateRef {
   key: string;
   policyPublicId?: string;
-  point?: { stepKey?: string };
+  point?: string | { stepKey?: string } | null;
 }
 
 /**
@@ -760,7 +760,13 @@ export function findDisabledGatedStages(definition: {
     if (stage.disabled !== true) continue;
     const statusSet = new Set(stage.statusKeys);
     const matchingGateKeys = gates
-      .filter((g) => g.point?.stepKey && statusSet.has(g.point.stepKey))
+      .filter(
+        (g) =>
+          typeof g.point === "object" &&
+          g.point !== null &&
+          typeof g.point.stepKey === "string" &&
+          statusSet.has(g.point.stepKey),
+      )
       .map((g) => g.key);
 
     const reasons: string[] = [];
