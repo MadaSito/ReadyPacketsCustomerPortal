@@ -4,7 +4,7 @@
  * Zone 2: PhaseStudioEditor (center editor card with 4 primary + 3 secondary setting tabs)
  * Zone 3: StudioValidationPanel (right collapsible panel on >= 1280px, stacked/drawer below)
  */
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { DEFAULT_STAGE_FILE_SYNC, DEFAULT_STAGE_FOLDERS } from "@shared/orderStageFileSync";
 import {
   cloneWorkflowStage,
@@ -99,16 +99,16 @@ export function WorkflowStudioWorkspace({
   onJumpToNonStageIssue,
   focusRequest,
 }: WorkflowStudioWorkspaceProps) {
-  const initialDeepLink = useMemo(() => readInitialDeepLink(stages), []);
-  const [selectedIndex, setSelectedIndex] = useState(initialDeepLink.stageIndex);
-  const [activeGroup, setActiveGroup] = useState<StudioSettingGroup>(initialDeepLink.group);
+  const [selectedIndex, setSelectedIndex] = useState(() => readInitialDeepLink(stages).stageIndex);
+  const [activeGroup, setActiveGroup] = useState<StudioSettingGroup>(() => readInitialDeepLink(stages).group);
+  const [prevFocusRequest, setPrevFocusRequest] = useState(focusRequest);
   const [cloneChecklist, setCloneChecklist] = useState<{ phaseLabel: string; items: readonly string[] } | null>(null);
 
-  useEffect(() => {
-    if (!focusRequest) return;
+  if (focusRequest && focusRequest !== prevFocusRequest) {
+    setPrevFocusRequest(focusRequest);
     setSelectedIndex(focusRequest.stageIndex);
     setActiveGroup(focusRequest.group);
-  }, [focusRequest]);
+  }
 
   const safeIndex = stages.length > 0 ? Math.min(selectedIndex, stages.length - 1) : 0;
   const activeStage = stages[safeIndex];

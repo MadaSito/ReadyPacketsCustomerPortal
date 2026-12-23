@@ -289,7 +289,10 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
     if (!open && published.current) navigate(`/admin/workflows/${published.current.workflowPublicId}/versions`);
   };
 
-  const stages = (work.definition.stages ?? []) as WorkflowStage[];
+  const stages = useMemo(
+    () => (work.definition.stages ?? []) as WorkflowStage[],
+    [work.definition.stages],
+  );
 
   const displayIssues = useMemo(() => {
     const seen = new Set<string>();
