@@ -37,12 +37,31 @@ export function PhaseListRail({
 }: PhaseListRailProps) {
   const [mobileExpanded, setMobileExpanded] = useState(false);
   const [announcement, setAnnouncement] = useState("");
+  const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
+  const rowButtonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const moveUpRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const moveDownRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
   const activeStage = stages[selectedIndex];
   const activeName = activeStage?.customerLabel.trim() || activeStage?.key || `Phase ${selectedIndex + 1}`;
   const canAdd = stages.length < MAX_STAGES;
+
+  const commitRemove = (index: number, label: string) => {
+    const remaining = stages.filter((_, i) => i !== index);
+    const nextSelectedIndex =
+      index < selectedIndex
+        ? selectedIndex - 1
+        : Math.min(selectedIndex, Math.max(0, remaining.length - 1));
+    const focusKey = remaining[nextSelectedIndex]?.key;
+    setConfirmRemoveKey(null);
+    onRemove(index);
+    setAnnouncement(`Removed ${label}.`);
+    if (focusKey) {
+      window.setTimeout(() => {
+        rowButtonRefs.current.get(focusKey)?.focus();
+      }, 0);
+    }
+  };
 
   const handleMove = (index: number, delta: -1 | 1) => {
     const nextIndex = index + delta;
@@ -112,6 +131,9 @@ export function PhaseListRail({
                 )}
               >
                 <button
+                  ref={(el) => {
+                    rowButtonRefs.current.set(stage.key, el);
+                  }}
                   type="button"
                   aria-current={isSelected ? "true" : undefined}
                   onClick={() => {
@@ -200,14 +222,61 @@ export function PhaseListRail({
                     aria-label={`Remove ${label}`}
                     title="Remove phase"
                     onClick={() => {
-                      onRemove(index);
-                      setAnnouncement(`Removed ${label}.`);
+                      const statusCount = stage.statusKeys.length;
+                      const questionCount = stage.questions?.length ?? 0;
+                      if (statusCount > 0 || questionCount > 0) {
+                        setConfirmRemoveKey(stage.key);
+                      } else {
+                        commitRemove(index, label);
+                      }
                     }}
                     className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[var(--radius-control)] border border-line bg-surface text-danger hover:bg-surface-soft disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Trash2 aria-hidden="true" className="size-4" />
                   </button>
                 </div>
+                {confirmRemoveKey === stage.key ? (
+                  <div
+                    role="region"
+                    aria-label={`Confirm removing ${label}`}
+                    className="grid gap-2 rounded-[var(--radius-control)] border border-danger/40 bg-surface p-2.5 text-xs text-body"
+                  >
+                    <p className="font-medium text-ink">
+                      Remove “{label}”? This will{" "}
+                      {[
+                        stage.statusKeys.length > 0
+                          ? `unlink ${stage.statusKeys.length} ${stage.statusKeys.length === 1 ? "status" : "statuses"}`
+                          : null,
+                        (stage.questions?.length ?? 0) > 0
+                          ? `remove ${stage.questions!.length} ${stage.questions!.length === 1 ? "question" : "questions"}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" and ")}
+                      .
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="danger"
+                        className="min-h-11"
+                        onClick={() => commitRemove(index, label)}
+                      >
+                        Confirm remove {label}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-11"
+                        onClick={() => setConfirmRemoveKey(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </li>
             );
           })}

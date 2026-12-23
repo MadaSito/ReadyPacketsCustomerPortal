@@ -245,6 +245,15 @@ export default function AdminWorkflowsPage() {
                     <Link href={`/admin/workflows/${wf.publicId}/versions`} aria-label={`Versions of ${wf.name}`} className="text-sm font-semibold text-link underline-offset-2 hover:underline">
                       Versions
                     </Link>
+                    {wf.versionNumber >= 2 ? (
+                      <Link
+                        href={`/admin/workflows/${wf.publicId}/versions#compare`}
+                        aria-label={`Compare versions of ${wf.name}`}
+                        className="text-sm font-semibold text-link underline-offset-2 hover:underline"
+                      >
+                        Compare versions
+                      </Link>
+                    ) : null}
                     {transfer.exportAction(wf.workflowKey, wf.name)}
                   </div>
                 }

@@ -5,9 +5,10 @@
  * After publishing it stays open on a confirmation that names the version and whether it is now the default
  * for new orders. Owner: ui_foundation_engineer.
  */
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Upload } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { findDisabledGatedStages, type WorkflowStage } from "@shared/workflowStages";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Button, Callout, Checkbox, Dialog, Field, StepUpCancelledError, Textarea, useStepUp } from "@/ui";
 import { errorsOf, type WorkflowIssue } from "./model";
@@ -251,18 +252,55 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
 
 /**
  * Publish row action for the /admin/workflows drafts table: shown only for drafts that validate (errorCount 0),
- * opens the same dialog. Mounted by AdminWorkflowsPage (orders_engineer).
+ * loads the draft definition when opened so disabled gated phases (`findDisabledGatedStages`) require explicit
+ * acknowledgement just like publishing from the Studio (`L-27ac`).
  */
 export function PublishDraftRowAction({ draft, publishedFocusTarget }: { draft: PublishDraftTarget & { errorCount: number }; publishedFocusTarget?: () => HTMLElement | null }) {
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
+  const trpc = useTRPC();
+  const needsFetch = open && draft.disabledGatedStages === undefined;
+  const fullDraft = useQuery({
+    ...trpc.orders.admin.workflows.drafts.get.queryOptions({ draftId: draft.publicId }),
+    enabled: needsFetch,
+  });
+
+  const resolvedDraft = useMemo<PublishDraftTarget>(() => {
+    if (draft.disabledGatedStages !== undefined) return draft;
+    const def = fullDraft.data?.definition;
+    if (!def) return draft;
+    const gated = findDisabledGatedStages({
+      stages: (def.stages ?? []) as WorkflowStage[],
+      acceptanceGates: def.acceptanceGates,
+    });
+    return {
+      ...draft,
+      rowVersion: fullDraft.data.rowVersion,
+      disabledGatedStages: gated.map((g) => ({ key: g.key, label: g.label, reasons: g.reasons })),
+    };
+  }, [draft, fullDraft.data]);
+
   if (draft.errorCount > 0) return null;
   return (
     <>
       <Button ref={opener} size="sm" variant="secondary" aria-label={`Publish draft ${draft.name}`} onClick={() => setOpen(true)} data-testid="publish-draft-row">
         Publish
       </Button>
-      {open ? <PublishDraftDialog draft={draft} open onOpenChange={setOpen} returnFocusRef={opener} publishedFocusTarget={publishedFocusTarget} /> : null}
+      {open ? (
+        needsFetch && fullDraft.isPending ? (
+          <Dialog open onOpenChange={setOpen} title={`Publish “${draft.name}”?`} returnFocusRef={opener}>
+            <p className="text-sm text-body" role="status">Checking draft gates before publishing…</p>
+          </Dialog>
+        ) : needsFetch && fullDraft.error ? (
+          <Dialog open onOpenChange={setOpen} title={`Publish “${draft.name}”?`} returnFocusRef={opener}>
+            <Callout tone="danger" title="Could not check disabled phase gates">
+              Open this draft in the Workflow Studio to review disabled phases and publish safely.
+            </Callout>
+          </Dialog>
+        ) : (
+          <PublishDraftDialog draft={resolvedDraft} open onOpenChange={setOpen} returnFocusRef={opener} publishedFocusTarget={publishedFocusTarget} />
+        )
+      ) : null}
     </>
   );
 }

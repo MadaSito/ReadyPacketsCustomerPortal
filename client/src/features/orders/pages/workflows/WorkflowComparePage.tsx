@@ -1,13 +1,28 @@
 /**
- * Increment 27 (C10, D6, L-27d — Version Compare View).
- * Pure, plain-text-only phase-by-phase workflow diff renderer.
- * Every label, `before`, and `after` string is rendered strictly as a React text node (never Markdown or HTML).
- * Shows explicit position changes (`Moved from #N to #M`) whenever `fromIndex !== toIndex`, even when `kind === "changed"`.
+ * Increment 27 (C10, D6, L-27d, L-27aa, N-27t, N-27al — Version Compare Route & View).
+ * Route: `/admin/workflows/:workflowId/compare?from=<versionId>&to=<versionId>` or `?draft=<draftId>` (optional `&from=`).
+ * Pure, plain-text-only phase-by-phase workflow diff renderer: every label, `before`, and `after` string is rendered
+ * strictly as a React text node (never Markdown or HTML).
  */
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, EyeOff } from "lucide-react";
+import { useParams, useSearch } from "wouter";
 import { STUDIO_SETTING_GROUP_LABELS } from "@shared/workflowStages";
 import type { WorkflowStageDiff, WorkflowVersionDiff } from "@shared/workflowDiff";
-import { Badge, Callout, Card, type Tone } from "@/ui";
+import { safeError, useTRPC } from "@/lib/trpc";
+import { Badge, Breadcrumbs, Button, Callout, Card, ErrorState, PageHeader, Skeleton, type Tone } from "@/ui";
+
+const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
+
+export interface WorkflowCompareResponse extends WorkflowVersionDiff {
+  workflowId: string;
+  fromVersionId: string;
+  fromVersionNumber: number;
+  toVersionId: string | null;
+  toVersionNumber: number | null;
+  toDraftId: string | null;
+  omittedDraftStages?: number;
+}
 
 export interface WorkflowCompareViewProps {
   workflowName: string;
@@ -139,10 +154,186 @@ export function WorkflowCompareView({
                   </table>
                 </div>
               )}
+
+              {stage.changesTruncated ? (
+                <p className="text-xs font-medium text-muted">More changes not shown.</p>
+              ) : null}
             </Card>
           );
         })}
       </div>
     </div>
+  );
+}
+
+/** Route page: `/admin/workflows/:workflowId/compare` (L-27aa). */
+export default function WorkflowComparePage() {
+  const { workflowId = "" } = useParams<{ workflowId: string }>();
+  const search = useSearch();
+  const params = new URLSearchParams(search);
+  const fromParam = params.get("from")?.trim() ?? "";
+  const toParam = params.get("to")?.trim() ?? "";
+  const draftParam = params.get("draft")?.trim() ?? "";
+
+  const workflowIdValid = ULID_RE.test(workflowId);
+  const fromValid = !fromParam || ULID_RE.test(fromParam);
+  const toValid = !toParam || ULID_RE.test(toParam);
+  const draftValid = !draftParam || ULID_RE.test(draftParam);
+  const hasTarget = Boolean((fromParam && toParam && !draftParam) || (draftParam && !toParam));
+  const paramsValid = workflowIdValid && fromValid && toValid && draftValid && hasTarget;
+
+  const trpc = useTRPC();
+  const versions = useQuery({
+    ...trpc.orders.admin.workflows.versions.queryOptions({ workflowId }),
+    enabled: paramsValid,
+  });
+
+  const resolvedFromVersionId =
+    fromParam ||
+    versions.data?.versions.find((v) => v.isCurrent)?.publicId ||
+    versions.data?.versions[0]?.publicId ||
+    "";
+
+  const compareInput =
+    paramsValid && resolvedFromVersionId
+      ? draftParam
+        ? { workflowId, fromVersionId: resolvedFromVersionId, toDraftId: draftParam }
+        : { workflowId, fromVersionId: resolvedFromVersionId, toVersionId: toParam }
+      : null;
+
+  // Uses the typed tRPC procedure when present on the server router (or compatible call options while server commits merge).
+  const workflowsApi = trpc.orders.admin.workflows as typeof trpc.orders.admin.workflows & {
+    compareVersions?: {
+      queryOptions: (input: {
+        workflowId: string;
+        fromVersionId: string;
+        toVersionId?: string;
+        toDraftId?: string;
+      }) => {
+        queryKey: readonly unknown[];
+        queryFn: () => Promise<WorkflowCompareResponse>;
+      };
+    };
+  };
+
+  const compareQuery = useQuery<WorkflowCompareResponse>({
+    queryKey: ["orders.admin.workflows.compareVersions", compareInput],
+    queryFn: async () => {
+      if (!compareInput) throw new Error("Missing comparison parameters.");
+      if (workflowsApi.compareVersions?.queryOptions) {
+        const opts = workflowsApi.compareVersions.queryOptions(compareInput);
+        return opts.queryFn();
+      }
+      throw new Error("Version comparison is not available on this server yet.");
+    },
+    enabled: Boolean(compareInput),
+    retry: false,
+  });
+
+  const workflowName = versions.data?.workflow.name ?? "Workflow";
+  const header = (
+    <PageHeader
+      title={`${workflowName}: compare versions`}
+      description="Phase-by-phase plain-text comparison between published versions or an open draft."
+      breadcrumbs={
+        <Breadcrumbs
+          items={[
+            { label: "Workflows", href: "/admin/workflows" },
+            ...(workflowIdValid
+              ? [{ label: workflowName, href: `/admin/workflows/${encodeURIComponent(workflowId)}/versions` }]
+              : []),
+            { label: "Compare" },
+          ]}
+        />
+      }
+    />
+  );
+
+  if (!paramsValid) {
+    return (
+      <>
+        {header}
+        <ErrorState
+          title="Invalid comparison parameters"
+          message="Provide a valid workflow ID and either two version IDs (?from=&to=) or a draft ID (?draft=)."
+        />
+      </>
+    );
+  }
+
+  if (versions.isPending || (compareInput && compareQuery.isPending)) {
+    return (
+      <>
+        {header}
+        <Skeleton lines={8} />
+      </>
+    );
+  }
+
+  if (versions.error) {
+    return (
+      <>
+        {header}
+        <ErrorState error={versions.error} onRetry={() => void versions.refetch()} />
+      </>
+    );
+  }
+
+  if (!resolvedFromVersionId) {
+    return (
+      <>
+        {header}
+        <ErrorState
+          title="No published version to compare against"
+          message="Publish at least one version of this workflow before comparing with a draft."
+        />
+      </>
+    );
+  }
+
+  if (compareQuery.error) {
+    const domainCode = safeError(compareQuery.error)?.domainCode;
+    if (domainCode === "RATE_LIMITED") {
+      return (
+        <>
+          {header}
+          <Callout tone="warning" title="Too many comparisons right now" live="assertive">
+            <p className="text-sm text-body">
+              Please wait a moment before comparing versions again.
+            </p>
+            <div className="mt-3">
+              <Button variant="secondary" onClick={() => void compareQuery.refetch()}>
+                Try again
+              </Button>
+            </div>
+          </Callout>
+        </>
+      );
+    }
+    return (
+      <>
+        {header}
+        <ErrorState error={compareQuery.error} onRetry={() => void compareQuery.refetch()} />
+      </>
+    );
+  }
+
+  if (!compareQuery.data) return null;
+
+  const data = compareQuery.data;
+  const fromLabel = `Version ${data.fromVersionNumber}`;
+  const toLabel = data.toDraftId ? "Current draft" : `Version ${data.toVersionNumber ?? ""}`;
+
+  return (
+    <>
+      {header}
+      <WorkflowCompareView
+        workflowName={workflowName}
+        fromLabel={fromLabel}
+        toLabel={toLabel}
+        diff={data}
+        omittedDraftStages={data.omittedDraftStages ?? 0}
+      />
+    </>
   );
 }

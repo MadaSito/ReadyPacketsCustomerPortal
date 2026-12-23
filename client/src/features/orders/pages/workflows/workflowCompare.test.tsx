@@ -5,10 +5,11 @@
  */
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { Route } from "wouter";
 import { diffWorkflowDefinitions } from "@shared/workflowDiff";
 import type { WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
-import { WorkflowCompareView } from "./WorkflowComparePage";
+import WorkflowComparePage, { WorkflowCompareView } from "./WorkflowComparePage";
 
 const BASE_STATES = [
   { key: "submitted", label: "Submitted", customerLabel: "Submitted", kind: "initial" },
@@ -166,5 +167,38 @@ describe("Increment 27 (§11.3) — WorkflowCompareView", () => {
     );
 
     expect(screen.getByText("2 draft phases could not be compared")).toBeInTheDocument();
+  });
+
+  it("N-27al: shows plain-text 'More changes not shown.' when stage.changesTruncated is true", () => {
+    const diff = diffWorkflowDefinitions(
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "Old" })] },
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "New" })] },
+    );
+    diff.stages[0]!.changesTruncated = true;
+
+    renderUi(
+      <main>
+        <h1>Compare versions</h1>
+        <WorkflowCompareView
+          workflowName="ReadyPackets Sample"
+          fromLabel="Version 1"
+          toLabel="Version 2"
+          diff={diff}
+        />
+      </main>,
+    );
+
+    expect(screen.getByText("More changes not shown.")).toBeInTheDocument();
+  });
+
+  it("L-27aa: WorkflowComparePage shows ErrorState for invalid or missing route/query IDs", () => {
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/compare" component={WorkflowComparePage} />
+      </main>,
+      { path: "/admin/workflows/not-a-ulid/compare?from=bad&to=also-bad" },
+    );
+
+    expect(screen.getByText("Invalid comparison parameters")).toBeInTheDocument();
   });
 });

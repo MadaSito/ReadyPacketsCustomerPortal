@@ -7,6 +7,7 @@
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useId, useRef } from "react";
 import {
+  STUDIO_PRIMARY_GROUP_COUNT,
   STUDIO_SETTING_GROUPS,
   STUDIO_SETTING_GROUP_LABELS,
   type StudioSettingGroup,
@@ -31,7 +32,8 @@ export interface PhaseStudioEditorProps {
   keyWarning?: string;
 }
 
-const PRIMARY_COUNT = 4;
+/** Primary tabs before the visual divider (R12, shared constant). */
+const primaryCount = STUDIO_PRIMARY_GROUP_COUNT;
 
 export function PhaseStudioEditor({
   stage,
@@ -137,7 +139,7 @@ export function PhaseStudioEditor({
         >
           {STUDIO_SETTING_GROUPS.map((group, idx) => {
             const isSelected = group === activeGroup;
-            const isDivider = idx === PRIMARY_COUNT;
+            const isDivider = idx === primaryCount;
             return (
               <div key={group} className="flex shrink-0 items-center">
                 {isDivider ? (
@@ -151,7 +153,7 @@ export function PhaseStudioEditor({
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
-                  aria-controls={`${uid}-panel-${group}`}
+                  aria-controls={isSelected ? `${uid}-panel-${group}` : undefined}
                   tabIndex={isSelected ? 0 : -1}
                   onClick={() => onActiveGroupChange(group)}
                   onKeyDown={(event) => handleTabKeyDown(event, idx)}
