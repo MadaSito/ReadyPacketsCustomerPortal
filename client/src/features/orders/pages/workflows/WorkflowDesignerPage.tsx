@@ -155,6 +155,9 @@ function DraftEditor({
   const [lastEditorName, setLastEditorName] = useState<string | null>(
     () => (initial as DraftView & { updatedByDisplayName?: string | null }).updatedByDisplayName ?? null,
   );
+  const [retiredStageKeys, setRetiredStageKeys] = useState<readonly string[]>(
+    () => (initial as DraftView & { retiredStageKeys?: readonly string[] }).retiredStageKeys ?? [],
+  );
   const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
   const [studioFocusRequest, setStudioFocusRequest] = useState<{ stageIndex: number; group: StudioSettingGroup; nonce: number } | null>(null);
   const published = useRef<PublishResult | null>(null);
@@ -271,6 +274,8 @@ function DraftEditor({
       setLastSavedAt(new Date().toISOString());
       const nextEditor = (result as { updatedByDisplayName?: string | null }).updatedByDisplayName;
       if (nextEditor !== undefined) setLastEditorName(nextEditor);
+      const nextRetired = (result as { retiredStageKeys?: readonly string[] }).retiredStageKeys;
+      if (nextRetired !== undefined) setRetiredStageKeys(nextRetired);
       if (edits.current === editMark) setDirty(false);
       void queryClient.invalidateQueries({ queryKey: trpc.orders.admin.workflows.drafts.list.queryKey() });
       return result.issues;
@@ -658,6 +663,7 @@ function DraftEditor({
                   validationToggleRef={validationToggleButton}
                   validationFocusSeq={validationFocusSeq}
                   dirty={dirty}
+                  retiredStageKeys={retiredStageKeys}
                   onJumpToNonStageIssue={jump}
                   focusRequest={studioFocusRequest}
                 />
@@ -810,6 +816,7 @@ function PhasesView(props: {
   validationToggleRef?: React.RefObject<HTMLElement | null>;
   validationFocusSeq?: number;
   dirty?: boolean;
+  retiredStageKeys?: readonly string[];
   onJumpToNonStageIssue?: (issue: WorkflowIssue) => void;
   focusRequest?: { stageIndex: number; group: StudioSettingGroup; nonce: number } | null;
 }) {
@@ -824,6 +831,7 @@ function PhasesView(props: {
     validationToggleRef,
     validationFocusSeq = 0,
     dirty = false,
+    retiredStageKeys = [],
     onJumpToNonStageIssue,
     focusRequest,
   } = props;
@@ -899,6 +907,7 @@ function PhasesView(props: {
         validationToggleRef={validationToggleRef}
         validationFocusSeq={validationFocusSeq}
         dirty={dirty}
+        retiredStageKeys={retiredStageKeys}
         slots={PHASE_FORM_SLOTS}
         disabled={disabled}
         onJumpToNonStageIssue={onJumpToNonStageIssue}

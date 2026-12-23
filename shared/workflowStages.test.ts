@@ -374,4 +374,10 @@ describe("Increment 27: disabled phases, progress denominator, and single-phase 
     expect(found).toHaveLength(1);
     expect(found[0]?.acceptanceGateKeys).toEqual(["trimmed_gate"]);
   });
+
+  it("N-27an: cloneWorkflowStage avoids retired/reserved stage keys passed as optional third argument", () => {
+    const source = makeStage({ key: "phase_1", customerLabel: "Phase 1", statusKeys: ["submitted"] });
+    const { stage: cloned } = cloneWorkflowStage(source, [source], ["phase_1_copy", "phase_1_copy_2"]);
+    expect(cloned.key).toBe("phase_1_copy_3");
+  });
 });

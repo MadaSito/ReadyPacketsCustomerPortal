@@ -841,7 +841,7 @@ function appendCopyLabel(label: string): string {
 export function cloneWorkflowStage(
   source: WorkflowStage,
   existingStages: readonly WorkflowStage[],
-  retiredKeys: ReadonlySet<string> = new Set(),
+  retiredKeys: Iterable<string> = [],
 ): ClonedStageResult {
   const takenStageKeys = new Set<string>([...existingStages.map((s) => s.key), ...retiredKeys]);
   const nextKey = uniqueCopyKey(source.key, takenStageKeys);

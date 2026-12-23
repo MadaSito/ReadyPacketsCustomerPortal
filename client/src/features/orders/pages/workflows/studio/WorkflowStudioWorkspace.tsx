@@ -32,6 +32,8 @@ export interface WorkflowStudioWorkspaceProps {
   validationFocusSeq?: number;
   /** Whether the draft has unsaved local edits since the last saved server check. */
   dirty?: boolean;
+  /** Historical stage keys retired from this workflow lineage that new/cloned phases must avoid (N-27an). */
+  retiredStageKeys?: readonly string[];
   slots?: PhaseSlotRenderer;
   disabled?: boolean;
   /** Called when the user clicks a non-stage validation issue (e.g. states.* or transitions.*). */
@@ -40,8 +42,8 @@ export interface WorkflowStudioWorkspaceProps {
   focusRequest?: { stageIndex: number; group: StudioSettingGroup; nonce: number } | null;
 }
 
-function makeNewStage(existing: readonly WorkflowStage[]): WorkflowStage {
-  const taken = new Set(existing.map((s) => s.key));
+function makeNewStage(existing: readonly WorkflowStage[], retiredStageKeys: readonly string[] = []): WorkflowStage {
+  const taken = new Set([...existing.map((s) => s.key), ...retiredStageKeys]);
   let idx = existing.length + 1;
   let key = `phase_${idx}`;
   while (taken.has(key)) {
@@ -100,6 +102,7 @@ export function WorkflowStudioWorkspace({
   validationToggleRef,
   validationFocusSeq = 0,
   dirty = false,
+  retiredStageKeys = [],
   slots,
   disabled = false,
   onJumpToNonStageIssue,
@@ -173,7 +176,7 @@ export function WorkflowStudioWorkspace({
   const handleClone = (index: number) => {
     const source = stages[index];
     if (!source) return;
-    const { stage: cloned, clearedBindings } = cloneWorkflowStage(source, stages);
+    const { stage: cloned, clearedBindings } = cloneWorkflowStage(source, stages, retiredStageKeys);
     const next = [...stages];
     next.splice(index + 1, 0, cloned);
     onStagesChange(next);
@@ -204,7 +207,7 @@ export function WorkflowStudioWorkspace({
   };
 
   const handleAdd = () => {
-    const created = makeNewStage(stages);
+    const created = makeNewStage(stages, retiredStageKeys);
     onStagesChange([...stages, created]);
     setSelectedIndex(stages.length);
     setActiveGroup("content");

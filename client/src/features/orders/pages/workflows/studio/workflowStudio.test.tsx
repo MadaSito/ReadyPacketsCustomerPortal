@@ -550,17 +550,12 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
         <main>
           <WorkflowStudioWorkspace
             stages={stages}
-            states={BASE_STATES}
-            intakeFields={[]}
-            onChangeStages={setStages}
-            onChangeStates={() => {}}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
             issues={[]}
             validationOpen={validationOpen}
-            onToggleValidation={setValidationOpen}
-            onOpenPreview={() => {}}
-            policyOptions={[]}
-            storageTargets={[]}
-            emailTemplateKeys={[]}
+            onValidationOpenChange={setValidationOpen}
           />
         </main>
       );
@@ -591,7 +586,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
           key: "phase_a",
           customerLabel: "Intake Review",
           statusKeys: ["new", "in_review"],
-          intakeFieldKeys: ["full_name"],
+          questions: [{ key: "full_name", label: "Full name", kind: "short_text", required: true }],
         }),
         makeStage({ key: "phase_b", customerLabel: "Final Delivery", statusKeys: ["completed"] }),
       ]);
@@ -599,17 +594,12 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
         <main>
           <WorkflowStudioWorkspace
             stages={stages}
-            states={BASE_STATES}
-            intakeFields={[{ key: "full_name", label: "Full name" }]}
-            onChangeStages={setStages}
-            onChangeStates={() => {}}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
             issues={[]}
             validationOpen={false}
-            onToggleValidation={() => {}}
-            onOpenPreview={() => {}}
-            policyOptions={[]}
-            storageTargets={[]}
-            emailTemplateKeys={[]}
+            onValidationOpenChange={() => {}}
           />
         </main>
       );
@@ -630,6 +620,44 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(remainingRowButton);
     });
+  });
+
+  it("N-27an: Add phase and Clone phase avoid retiredStageKeys (e.g. phase_3 and phase_1_copy)", async () => {
+    const user = userEvent.setup();
+    let latestStages: WorkflowStage[] = [];
+    function RetiredKeysHarness() {
+      const [stages, setStages] = useState<WorkflowStage[]>([
+        makeStage({ key: "phase_1", customerLabel: "Phase 1", statusKeys: ["new"] }),
+        makeStage({ key: "phase_2", customerLabel: "Phase 2", statusKeys: ["in_review"] }),
+      ]);
+      latestStages = stages;
+      return (
+        <main>
+          <WorkflowStudioWorkspace
+            stages={stages}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
+            issues={[]}
+            validationOpen={false}
+            onValidationOpenChange={() => {}}
+            retiredStageKeys={["phase_3", "phase_1_copy"]}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<RetiredKeysHarness />);
+
+    // Adding a third phase must skip retired "phase_3"
+    await user.click(screen.getByRole("button", { name: /Add phase/i }));
+    expect(latestStages.map((s) => s.key)).not.toContain("phase_3");
+    expect(latestStages.map((s) => s.key)).toContain("phase_4");
+
+    // Cloning Phase 1 must skip retired "phase_1_copy"
+    await user.click(screen.getByRole("button", { name: /Clone Phase 1/i }));
+    expect(latestStages.map((s) => s.key)).not.toContain("phase_1_copy");
+    expect(latestStages.map((s) => s.key)).toContain("phase_1_copy_2");
   });
 
   it("L-27z: dirty draft blocks in-app navigation link with accessible Leave without saving dialog", async () => {
@@ -709,25 +737,18 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
           </button>
           <WorkflowStudioWorkspace
             stages={stages}
-            states={BASE_STATES}
-            intakeFields={[]}
-            onChangeStages={setStages}
-            onChangeStates={() => {}}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
             issues={[]}
             validationOpen={validationOpen}
-            onToggleValidation={setValidationOpen}
-            onOpenPreview={() => setPreviewOpen(true)}
-            policyOptions={[]}
-            storageTargets={[]}
-            emailTemplateKeys={[]}
+            onValidationOpenChange={setValidationOpen}
           />
           <CustomerPreviewModal
             open={previewOpen}
-            onClose={() => setPreviewOpen(false)}
+            onOpenChange={setPreviewOpen}
             workflowName="Preview Workflow"
             stages={stages}
-            states={BASE_STATES}
-            policyOptions={[]}
             returnFocusRef={previewTriggerRef}
           />
         </main>
