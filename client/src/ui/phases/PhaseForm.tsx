@@ -20,6 +20,7 @@ import { SafePolicyText } from "@/lib/agreementGate/SafePolicyText";
 import { Badge } from "../Badge";
 import { WorkflowStatusBadge } from "../StatusColor";
 import { AcknowledgementSection } from "./AcknowledgementSection";
+import { PhaseQuestionsSection, type StageQuestionTemplate } from "./PhaseQuestionsSection";
 import { Callout } from "../Feedback";
 import { Checkbox, Field, Input, Select, Textarea } from "../Field";
 import { cn } from "../cn";
@@ -107,7 +108,7 @@ function ChoiceCard({ id, icon: Icon, label, description, checked, onChange, dis
 }) {
   return (
     <div className={cn(
-      "min-w-0 rounded-[var(--radius-control)] border p-3 transition-colors rp-forced-border",
+      "min-h-11 min-w-0 rounded-[var(--radius-control)] border p-3 transition-colors rp-forced-border",
       checked ? "border-action bg-action-soft" : "border-line bg-surface",
     )} data-checked={checked || undefined}>
       <Checkbox
@@ -115,6 +116,7 @@ function ChoiceCard({ id, icon: Icon, label, description, checked, onChange, dis
         checked={checked}
         onCheckedChange={onChange}
         disabled={disabled}
+        className="min-h-11 justify-center"
         label={<span className="inline-flex items-center gap-1.5"><Icon aria-hidden="true" className="size-4 shrink-0 text-action" />{label}</span>}
         description={description}
       />
@@ -158,8 +160,10 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
   const slotLevel = Math.min(5, headingLevel + 1) as 4 | 5;
   const [preview, setPreview] = useState(false);
 
+  const phaseName = stage.customerLabel.trim() || stage.staffLabel.trim() || stage.key || `Phase ${index + 1}`;
   const context: PhaseSlotContext = {
     stageKey: stage.key,
+    stageLabel: phaseName,
     stageIndex: index,
     stageStatusKeys: stage.statusKeys,
     workflowStatusKeys,
@@ -244,46 +248,84 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           </Field>
         </div>
         {stageCustomerSubmits(stage) ? (
-          <fieldset className="grid min-w-0 gap-2 rounded-[var(--radius-control)] border border-line bg-surface p-3">
-            <legend className="px-1 text-sm font-medium text-ink">Acceptance</legend>
-            <label className="flex cursor-pointer items-start gap-2.5 text-sm text-ink">
-              <input
-                type="radio"
-                name={id("acceptance")}
-                value="team"
-                disabled={disabled}
-                checked={stage.adminTasks.includes("review_submission")}
-                onChange={() => {
-                  if (!stage.adminTasks.includes("review_submission")) {
-                    set(
-                      "adminTasks",
-                      STAGE_ADMIN_TASK_ORDER.filter((key) => key === "review_submission" || stage.adminTasks.includes(key)),
-                    );
-                  }
-                }}
-                className="mt-0.5 size-4 accent-[var(--color-action)]"
-              />
-              <span>A team member accepts it</span>
-            </label>
-            <label className="flex cursor-pointer items-start gap-2.5 text-sm text-ink">
-              <input
-                type="radio"
-                name={id("acceptance")}
-                value="auto"
-                disabled={disabled}
-                checked={!stage.adminTasks.includes("review_submission")}
-                onChange={() => {
-                  if (stage.adminTasks.includes("review_submission")) {
-                    set(
-                      "adminTasks",
-                      stage.adminTasks.filter((key) => key !== "review_submission"),
-                    );
-                  }
-                }}
-                className="mt-0.5 size-4 accent-[var(--color-action)]"
-              />
-              <span>Accepted automatically when submitted</span>
-            </label>
+          <fieldset className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-4 @2xl:col-span-2">
+            <legend className="px-1 text-sm font-semibold text-ink">Acceptance</legend>
+            <div className="grid min-w-0 gap-2 @md:grid-cols-2">
+              <label
+                htmlFor={id("acceptance-team")}
+                className={cn(
+                  "flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-[var(--radius-control)] border p-3 text-sm transition-colors focus-within:ring-2 focus-within:ring-action focus-within:ring-offset-1 rp-forced-border",
+                  stage.adminTasks.includes("review_submission") ? "border-action bg-action-soft" : "border-line bg-surface",
+                  disabled && "cursor-not-allowed opacity-60",
+                )}
+              >
+                <input
+                  id={id("acceptance-team")}
+                  type="radio"
+                  name={id("acceptance")}
+                  value="team"
+                  disabled={disabled}
+                  checked={stage.adminTasks.includes("review_submission")}
+                  aria-labelledby={id("acceptance-team-label")}
+                  aria-describedby={id("acceptance-team-desc")}
+                  onChange={() => {
+                    if (!stage.adminTasks.includes("review_submission")) {
+                      set(
+                        "adminTasks",
+                        STAGE_ADMIN_TASK_ORDER.filter((key) => key === "review_submission" || stage.adminTasks.includes(key)),
+                      );
+                    }
+                  }}
+                  className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--color-action)] disabled:cursor-not-allowed"
+                />
+                <span className="min-w-0 flex-1">
+                  <span id={id("acceptance-team-label")} className="block font-medium break-words text-ink">
+                    A team member accepts it{" "}
+                    <span className="sr-only">{`for ${phaseName}`}</span>
+                  </span>
+                  <span id={id("acceptance-team-desc")} className="mt-0.5 block text-sm break-words text-muted">
+                    The customer&apos;s submission waits in review until your team accepts it or requests changes.
+                  </span>
+                </span>
+              </label>
+              <label
+                htmlFor={id("acceptance-auto")}
+                className={cn(
+                  "flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-[var(--radius-control)] border p-3 text-sm transition-colors focus-within:ring-2 focus-within:ring-action focus-within:ring-offset-1 rp-forced-border",
+                  !stage.adminTasks.includes("review_submission") ? "border-action bg-action-soft" : "border-line bg-surface",
+                  disabled && "cursor-not-allowed opacity-60",
+                )}
+              >
+                <input
+                  id={id("acceptance-auto")}
+                  type="radio"
+                  name={id("acceptance")}
+                  value="auto"
+                  disabled={disabled}
+                  checked={!stage.adminTasks.includes("review_submission")}
+                  aria-labelledby={id("acceptance-auto-label")}
+                  aria-describedby={id("acceptance-auto-desc")}
+                  onChange={() => {
+                    if (stage.adminTasks.includes("review_submission")) {
+                      set(
+                        "adminTasks",
+                        stage.adminTasks.filter((key) => key !== "review_submission"),
+                      );
+                    }
+                  }}
+                  className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--color-action)] disabled:cursor-not-allowed"
+                />
+                <span className="min-w-0 flex-1">
+                  <span id={id("acceptance-auto-label")} className="block font-medium break-words text-ink">
+                    Accepted automatically when submitted{" "}
+                    <span className="sr-only">{`for ${phaseName}`}</span>
+                  </span>
+                  <span id={id("acceptance-auto-desc")} className="mt-0.5 block text-sm break-words text-muted">
+                    The phase completes immediately on customer submission and moves the order on.
+                  </span>
+                </span>
+              </label>
+            </div>
           </fieldset>
         ) : null}
       </div>
@@ -291,7 +333,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset className="grid min-w-0 gap-2" aria-describedby={statusError ? id("status-error") : id("status-hint")}>
         <legend className="text-sm font-medium text-ink">Statuses in this phase <span className="text-danger" aria-hidden="true">*</span><span className="sr-only"> (required)</span></legend>
         <p id={id("status-hint")} className="text-sm text-muted">Choose at least one, up to {MAX_STAGE_STATUSES}. A status belongs to one phase only.</p>
-        <div className="grid min-w-0 gap-x-4 gap-y-1 @md:grid-cols-2 @3xl:grid-cols-3">
+        <div className="grid min-w-0 gap-x-4 gap-y-2 @md:grid-cols-2 @3xl:grid-cols-3">
           {statusOptions.filter((option) => !option.retired || stage.statusKeys.includes(option.key)).map((option) => {
             const takenBy = takenStatuses.get(option.key);
             const checked = stage.statusKeys.includes(option.key);
@@ -301,6 +343,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                 id={id(`status-${option.key}`)}
                 checked={checked}
                 disabled={disabled || (!checked && (Boolean(takenBy) || stage.statusKeys.length >= MAX_STAGE_STATUSES))}
+                className="min-h-11 justify-center"
                 label={option.tone || option.color ? <WorkflowStatusBadge label={option.label} tone={option.tone ?? "neutral"} color={option.color} className="whitespace-normal [&>span]:whitespace-normal [&>span]:[overflow-wrap:anywhere]" /> : option.label}
                 description={takenBy ? `Used by phase: ${takenBy}` : option.retired ? "Retired" : undefined}
                 onCheckedChange={(on) => set("statusKeys", on
@@ -326,6 +369,38 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           ))}
         </div>
       </fieldset>
+
+      <Region
+        id={id("questions")}
+        headingLevel={headingLevel}
+        title="Questions for this phase"
+        description="Added automatically to every new order that uses this phase. Adding a first question turns on Answer questions above."
+        aside={
+          (() => {
+            const count = ((stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []).length;
+            return <Badge tone={count > 0 ? "info" : "neutral"}>{`${count} configured`}</Badge>;
+          })()
+        }
+      >
+        <PhaseQuestionsSection
+          questions={(stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []}
+          errors={subErrors(errors, "questions")}
+          disabled={disabled}
+          id={id}
+          stageIndex={index}
+          stageLabel={phaseName}
+          onChange={(nextQuestions) => {
+            const prevCount = ((stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []).length;
+            const copy = { ...stage } as WorkflowStage & { questions?: StageQuestionTemplate[] };
+            if (nextQuestions.length > 0) copy.questions = nextQuestions;
+            else delete copy.questions;
+            if (prevCount === 0 && nextQuestions.length > 0 && !stage.actions.answerQuestions) {
+              copy.actions = { ...stage.actions, answerQuestions: true };
+            }
+            onChange(copy);
+          }}
+        />
+      </Region>
 
       <Region id={id("gov")} headingLevel={headingLevel} title="Upload governance" description="Optional limits for every customer and staff upload in this phase. Leave a field blank to use the platform limit; the tightest limit applies.">
         <div className="grid min-w-0 gap-3 @lg:grid-cols-2 @3xl:grid-cols-3">

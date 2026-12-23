@@ -19,6 +19,8 @@ export const STAGE_ALERT_TEXT_MAX = 280;
 export const STAGE_COMPLETION_DELAY_MAX_MINUTES = 43_200; // 30 days
 export const STAGE_WEIGHT_MAX = 100;
 export const STAGE_FOLDER_MAX = 400;
+export const MAX_STAGE_TEMPLATE_QUESTIONS = 20;
+export const STAGE_QUESTION_PROMPT_MAX = 2_000;
 
 export const STAGE_ACTION_KEYS = ["uploadDocuments", "answerQuestions", "recordAudio", "uploadAudio", "teamFileReview"] as const;
 export type StageActionKey = (typeof STAGE_ACTION_KEYS)[number];
@@ -45,6 +47,10 @@ export type StageRunState = (typeof STAGE_RUN_STATES)[number];
 export const STAGE_UPLOAD_INTENTS = ["document", "recording", "prerecorded_audio", "document_edit", "legacy"] as const;
 export type StageUploadIntent = (typeof STAGE_UPLOAD_INTENTS)[number];
 
+/** Shared markup rejection rule matching workflowTransfer.ts (`TEXT_MARKUP`) so every published workflow round-trips cleanly. */
+export const WORKFLOW_MARKUP_RE = /<\s*[a-z!/?]/i;
+export const WORKFLOW_MARKUP_MESSAGE = "Use plain text without HTML or XML tags (for example, <b> or <script>).";
+
 export const stageKeySchema = z
   .string()
   .min(2)
@@ -63,7 +69,17 @@ export function stagePlainText(max: number, min = 1) {
     .string()
     // eslint-disable-next-line no-control-regex -- stripping control characters is the point
     .transform((value) => value.normalize("NFC").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim())
-    .pipe(z.string().min(min).max(max).refine((value) => !/<\s*[a-z!/?]/i.test(value), "Use plain text without markup."));
+    .pipe(
+      z
+        .string()
+        .min(min)
+        .max(max)
+        .superRefine((value, ctx) => {
+          if (WORKFLOW_MARKUP_RE.test(value)) {
+            ctx.addIssue({ code: "custom", message: WORKFLOW_MARKUP_MESSAGE, params: { code: "TEXT_MARKUP" } });
+          }
+        }),
+    );
 }
 
 const nullableInt = (min: number, max: number) => z.number().int().min(min).max(max).nullable().optional();
@@ -170,6 +186,100 @@ export const stageActionsEnabledSchema = z.strictObject({
   teamFileReview: z.boolean().default(false),
 });
 
+export const stageQuestionKeySchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, "Use lowercase letters, digits, underscores or hyphens.");
+
+/**
+ * Increment 26 (L-26i / N-26a): bidirectional override and isolate controls refused on template prompts.
+ * Implicit directional marks (LRM U+200E, RLM U+200F, ALM U+061C) are intentionally NOT in this range so
+ * Hebrew and Arabic text works normally everywhere.
+ */
+const BIDI_OVERRIDES = /[\u202a-\u202e\u2066-\u2069]/u;
+
+/**
+ * Shared plain-text normalization for order questions (answers and ad-hoc prompts) and phase question templates:
+ * NFC normalization, CRLF/CR → LF, trim, length `1..max`, rejects disallowed control characters
+ * (`Cc` outside `\n`/`\t`). Rendered as plain text everywhere (markup is treated as literal text).
+ * Does NOT reject bidirectional controls so customer answers and staff ad-hoc prompts stay identical to main (L-26i).
+ */
+export function normalizePlainQuestionText(text: string, max: number): string | null {
+  const cleaned = text.normalize("NFC").replace(/\r\n?/gu, "\n").trim();
+  if (
+    cleaned.length < 1 ||
+    cleaned.length > max ||
+    /\p{Cc}/u.test(cleaned.replace(/[\n\t]/gu, ""))
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Normalizes and validates a workflow phase question template prompt: applies `normalizePlainQuestionText`
+ * (1..2000 chars, NFC, no disallowed control characters) and additionally refuses bidirectional override/isolate
+ * characters (U+202A–U+202E, U+2066–U+2069). Rendered as plain text everywhere.
+ */
+export function normalizeStageQuestionPrompt(text: string): string | null {
+  const cleaned = normalizePlainQuestionText(text, STAGE_QUESTION_PROMPT_MAX);
+  if (cleaned === null || BIDI_OVERRIDES.test(cleaned) || WORKFLOW_MARKUP_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
+/**
+ * Increment 26 (L-26a, L-26g, L-26h, N-26g, N-26w): single shared strip helper used across draft save,
+ * draft clone (`copyDraftId`), transfer export, and transfer import. Removes empty `questions: []` arrays
+ * and default `true` values of `folders.createDocuments` / `folders.createAudio`.
+ */
+export function stripStageDefaults(stage: unknown): unknown {
+  if (!stage || typeof stage !== "object" || Array.isArray(stage)) return stage;
+  const rec = { ...(stage as Record<string, unknown>) };
+  if (Object.hasOwn(rec, "questions") && Array.isArray(rec.questions) && rec.questions.length === 0) {
+    delete rec.questions;
+  }
+  if (rec.folders && typeof rec.folders === "object" && !Array.isArray(rec.folders)) {
+    const folders = { ...(rec.folders as Record<string, unknown>) };
+    if (folders.createDocuments === true) delete folders.createDocuments;
+    if (folders.createAudio === true) delete folders.createAudio;
+    rec.folders = folders;
+  }
+  return rec;
+}
+
+export const stageQuestionTemplateSchema = z.strictObject({
+  key: stageQuestionKeySchema,
+  prompt: z
+    .string()
+    .transform((value, ctx) => {
+      const cleaned = normalizePlainQuestionText(value, STAGE_QUESTION_PROMPT_MAX);
+      if (cleaned === null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Enter a plain-text question prompt (1 to ${STAGE_QUESTION_PROMPT_MAX.toLocaleString("en-US")} characters, without control characters).`,
+        });
+        return z.NEVER;
+      }
+      if (BIDI_OVERRIDES.test(cleaned)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Remove bidirectional override or isolate control characters (U+202A–U+202E, U+2066–U+2069) from the question prompt.",
+        });
+        return z.NEVER;
+      }
+      if (WORKFLOW_MARKUP_RE.test(cleaned)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: WORKFLOW_MARKUP_MESSAGE,
+          params: { code: "TEXT_MARKUP" },
+        });
+        return z.NEVER;
+      }
+      return cleaned;
+    }),
+  required: z.boolean().default(false),
+});
+export type StageQuestionTemplate = z.output<typeof stageQuestionTemplateSchema>;
+
 export const workflowStageSchema = z.strictObject({
   key: stageKeySchema,
   customerLabel: stageLabel,
@@ -188,6 +298,17 @@ export const workflowStageSchema = z.strictObject({
    * transfer import. Never used in e-mails, notifications, push, audit or SIEM.
    */
   decisionMessage: stagePlainText(STAGE_DECISION_MESSAGE_MAX).optional(),
+  /**
+   * Increment 26 (W4, L-26g): workflow-defined phase questions applied idempotently when the phase opens.
+   * Omitted when absent or empty so existing definitions re-serialize byte-identically and never produce
+   * a v5 file carrying `questions: []`.
+   */
+  questions: z
+    .preprocess(
+      (value) => (Array.isArray(value) && value.length === 0 ? undefined : value),
+      z.array(stageQuestionTemplateSchema).max(MAX_STAGE_TEMPLATE_QUESTIONS).optional(),
+    )
+    .optional(),
   progression: z.enum(STAGE_PROGRESSIONS).default("next"),
   adminTasks: z.array(z.enum(STAGE_ADMIN_TASKS)).max(STAGE_ADMIN_TASKS.length).default([]),
   /** Empty or absent = nothing runs (D5 default). */
@@ -231,6 +352,26 @@ export function validateStages(stages: readonly WorkflowStage[], statusKeys: Rea
       issues.push({ path: at("statusKeys"), code: "STAGE_STATUS_DUPLICATE", message: `Phase ${stage.customerLabel} lists a status twice.` });
     if (new Set(stage.adminTasks).size !== stage.adminTasks.length)
       issues.push({ path: at("adminTasks"), code: "STAGE_TASK_DUPLICATE", message: `Phase ${stage.customerLabel} lists an administrator task twice.` });
+    if (stage.questions && stage.questions.length > 0) {
+      const seenQuestionKeys = new Set<string>();
+      stage.questions.forEach((question, qIndex) => {
+        if (seenQuestionKeys.has(question.key)) {
+          issues.push({
+            path: at("questions", qIndex, "key"),
+            code: "STAGE_QUESTION_KEY_DUPLICATE",
+            message: `Question key ${question.key} is used twice in phase ${stage.customerLabel}.`,
+          });
+        }
+        seenQuestionKeys.add(question.key);
+      });
+      if (!stage.actions.answerQuestions) {
+        issues.push({
+          path: at("questions"),
+          code: "STAGE_QUESTIONS_ACTION_OFF",
+          message: "Turn on “Answer questions” for this phase, or remove its questions.",
+        });
+      }
+    }
     const completion = stage.stageActions?.completion;
     if (completion?.kind === "range" && completion.min > completion.max)
       issues.push({ path: at("stageActions", "completion"), code: "STAGE_COMPLETION_RANGE", message: "The lowest percentage must not be above the highest." });

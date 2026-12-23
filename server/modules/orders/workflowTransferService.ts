@@ -15,6 +15,7 @@
  */
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { roleHasCapability } from "../../../shared/capabilities.js";
+import { stripStageDefaults } from "../../../shared/workflowStages.js";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
@@ -367,14 +368,17 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
             };
             const gates = (acceptanceGates ?? []).map(({ policyPublicId, ...gate }) => ({ ...gate, policyRef: refFor(policyPublicId) }));
             // Increment 10 (D2.7): a phase policy travels as a package reference, never as a local id.
+            // Increment 26 (L-26g, N-26w): strip empty `questions: []` and default `true` folder switches on export
+            // via the shared helper so exported packages never carry `questions: []` in a v5 file.
             const portableStages = stages?.map((stage: unknown) => {
-              if (typeof stage !== "object" || stage === null) return stage;
-              const record = stage as Record<string, unknown>;
+              const stripped = stripStageDefaults(stage);
+              if (typeof stripped !== "object" || stripped === null || Array.isArray(stripped)) return stripped;
+              const record = stripped as Record<string, unknown>;
               const acknowledgement = record.acknowledgement;
-              if (typeof acknowledgement !== "object" || acknowledgement === null) return stage;
+              if (typeof acknowledgement !== "object" || acknowledgement === null) return record;
               const { policyPublicId, ...ack } = acknowledgement as Record<string, unknown>;
               // A local id never leaves the installation, even from a malformed draft: only a reference is written.
-              if (!Object.hasOwn(acknowledgement, "policyPublicId")) return stage;
+              if (!Object.hasOwn(acknowledgement, "policyPublicId")) return record;
               return { ...record, acknowledgement: typeof policyPublicId === "string" ? { ...ack, policyRef: refFor(policyPublicId) } : ack };
             });
             const definition: PackageDefinition = {

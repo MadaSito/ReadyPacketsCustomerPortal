@@ -302,6 +302,32 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 26: migration `0022`
+
+<!-- delivery_builder: facts from migrations/0022_increment_26.sql, shared/workflowStages.ts, shared/orderStageFileSync.ts, server/modules/orders/questions.ts and workflowTransfer.ts, and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5) on feat/increment-26-workflow-cleanup at ea765c73. Final head and verification: see STATUS.md (increment 26). -->
+
+Increment 26 adds one additive migration, `0022_increment_26`, to the `order_questions` table:
+
+- a new column `template_key` (up to 48 characters, empty for questions a team member asks);
+- `asked_by_user_id` may now be empty (questions added by a workflow have no team member as their author);
+- a new unique index `order_questions_template_uq` on order, workflow version, phase and `template_key`, so a
+  workflow question is added to an order only once.
+
+After the upgrade, 23 migrations are applied (`0000` to `0022`).
+
+- **Downgrade:** an older release ignores `template_key` and already reads questions with no author. Questions that
+  a workflow added stay on their orders and show without a "Workflow" label.
+
+What changes for administrators after the upgrade:
+
+- **Existing workflows and orders.** Nothing changes by itself. Stored workflows parse and save unchanged, and their
+  exports keep the same format version. Orders keep the workflow version they started on.
+- **Phase questions** reach only orders that started on a workflow version published with them, and only when a
+  phase becomes current (or is reopened). Orders started before the upgrade never receive them.
+- **Workflow files.** A workflow that uses phase questions or turns a phase folder switch off exports as format
+  version 6. An installation from before this release refuses that file (`PACKAGE_FORMAT_UNSUPPORTED`); upgrade it
+  first or remove those settings before exporting.
+
 ## Increment 24: migration `0021`
 
 <!-- delivery_builder: facts from migrations/0021_increment_24.sql and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1 with "Deviations and clarifications") on feat/increment-24-portable-selection-config. Final head and verification: see STATUS.md (increment 24). -->

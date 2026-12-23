@@ -143,8 +143,8 @@ describe("Increment 21 UI: R14 PhaseForm customer-completed phases and Acceptanc
       />,
     );
 
-    const teamRadio = screen.getByRole("radio", { name: "A team member accepts it" }) as HTMLInputElement;
-    const autoRadio = screen.getByRole("radio", { name: "Accepted automatically when submitted" }) as HTMLInputElement;
+    const teamRadio = screen.getByRole("radio", { name: /^A team member accepts it/ }) as HTMLInputElement;
+    const autoRadio = screen.getByRole("radio", { name: /^Accepted automatically when submitted/ }) as HTMLInputElement;
     expect(teamRadio.checked).toBe(true);
     expect(autoRadio.checked).toBe(false);
 

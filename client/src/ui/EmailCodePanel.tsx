@@ -65,7 +65,10 @@ export function EmailCodePanel({
   const [announcement, setAnnouncement] = useState<string>("");
   const hadCooldownRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const resendDescId = useId();
+
+  useEffect(() => () => clearTimeout(focusTimerRef.current), []);
 
   const armCooldown = (seconds: number) => {
     const wait = Math.max(0, Math.ceil(seconds));
@@ -121,7 +124,8 @@ export function EmailCodePanel({
       armCooldown(res.resendAfterSeconds ?? 0);
       setAnnouncement(EMAIL_CODE_SENT_ANNOUNCEMENT);
       onSendSuccess?.();
-      window.setTimeout(() => inputRef.current?.focus(), 0);
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = setTimeout(() => inputRef.current?.focus(), 0);
     } catch (err) {
       const retry = retryDelaySeconds(err);
       if (retry !== null && retry > 0) {

@@ -119,10 +119,17 @@ export interface StatusCatalogLookup {
   retired: boolean;
 }
 
+export interface StatusCatalogBlockingDraft {
+  publicId: string;
+  name: string;
+}
+
 export interface StatusCatalogUsage {
   activeOrderCount: number;
   draftCount: number;
   publishedVersionCount: number;
+  /** Populated only when `includeUsage: true` and the caller holds `workflows.manage` (capped at 20). */
+  blockingDrafts?: StatusCatalogBlockingDraft[];
 }
 
 export interface StatusCatalogItem extends StatusCatalogLookup {

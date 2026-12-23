@@ -4,7 +4,7 @@
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Button, Callout, ConfirmDialog, Dialog, useToast } from "@/ui";
@@ -29,19 +29,22 @@ export function RestoreVersionButton({
   const restore = useMutation(trpc.orders.admin.workflows.restoreVersion.mutationOptions());
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [existingDraftId, setExistingDraftId] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   if (isCurrent) return null;
 
   return (
     <>
       <Button
+        ref={triggerRef}
         size={size}
         variant="secondary"
         leadingIcon={size === "md" ? <RotateCcw aria-hidden="true" /> : undefined}
+        title={`Create a new draft of this same workflow copied from version ${versionNumber}`}
         onClick={() => setConfirmOpen(true)}
       >
         Restore this version
-        {size === "sm" ? <span className="sr-only">{` (version ${versionNumber})`}</span> : null}
+        {size === "sm" ? <span className="sr-only">{` (new draft of this workflow from version ${versionNumber})`}</span> : null}
       </Button>
 
       <ConfirmDialog
@@ -77,6 +80,7 @@ export function RestoreVersionButton({
       <Dialog
         open={existingDraftId !== null}
         onOpenChange={(open) => (!open ? setExistingDraftId(null) : undefined)}
+        returnFocusRef={triggerRef}
         title="A draft already exists"
         description="Finish or discard the existing draft before restoring another version."
         footer={

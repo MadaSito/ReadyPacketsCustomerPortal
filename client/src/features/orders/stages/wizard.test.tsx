@@ -37,7 +37,7 @@ function stage(index: number, patch: StagePatch = {}): WizardStage {
       ...acknowledgement,
     },
     contentMarkdown: null, decisionMessage: null, governance: null, actions: { ...noActions },
-    submittedAt: null, review: null, canNext: false, canSubmit: false, waitingOn: null, canReview: false, canReopen: false, ...rest,
+    submittedAt: null, review: null, canNext: false, canSubmit: false, canUploadDocument: false, waitingOn: null, canReview: false, canReopen: false, ...rest,
   };
 }
 

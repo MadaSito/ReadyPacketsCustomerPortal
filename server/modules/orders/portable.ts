@@ -13,6 +13,8 @@ import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import { assertCurrency } from "./catalog.js";
 import { identityPort, namePartsInTx, orderOwnerRefInTx, refHistoryIdAtInTx } from "./ports.js";
+import { insertOrderRowInTx } from "./orderInsert.js";
+import { isCanceledStatus, readStatusLookupInTx } from "./stageRuntime.js";
 import { allocateStemReference, buildReferenceStem, isReferenceReserved, normalizeReference, noteStemReferenceUsed, reserveReference, stemOfReference } from "./references.js";
 import {
   orderImportProvenance,
@@ -507,44 +509,53 @@ export function createPortableHooks(deps: PortableDeps) {
 
       const publicId = ulid(now.getTime());
       const lockState = input.editable ? "none" : "imported_read_only";
-      await tx.insert(orders).values({
-        publicId,
-        reference,
-        referenceStem,
-        groupRootOrderId: groupRoot?.id ?? null,
-        ownerUserId: owner.id,
-        ownerRefHistoryId,
-        projectName: tombstone ? TOMBSTONE_PROJECT_NAME : input.projectName,
-        workflowVersionId: workflow.versionId,
-        statusKey,
-        lockState,
-        lockReasonCode: input.editable ? null : "IMPORTED",
-        lockedAt: input.editable ? null : now,
-        subtotalMinor: input.subtotalMinor ?? input.totalMinor + (input.discountMinor ?? 0),
-        discountMinor: input.discountMinor ?? 0,
-        discountLabel: tombstone ? null : (input.discountLabel ?? null),
-        promoDiscountMinor: input.promoDiscountMinor ?? 0,
-        promoLabel: tombstone ? null : (input.promoLabel ?? null),
-        totalMinor: input.totalMinor,
-        currency: input.currency,
-        origin: "import",
-        createdByUserId: null,
-        submittedAt: input.submittedAt ?? null,
-        createdAt: input.createdAt,
-        updatedAt: now,
-        ...(input.trash
-          ? {
-              trashedAt: input.trash.trashedAt,
-              trashedByUserId: null,
-              trashBatchId: input.trash.batchId,
-              trashReason: tombstone ? null : input.trash.reason,
-              purgeStartedAt: input.trash.purgedAt,
-              purgedAt: input.trash.purgedAt,
-            }
-          : {}),
-      });
-      const [order] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.publicId, publicId));
-      const orderId = order!.id;
+      const statusLookupRow = await readStatusLookupInTx(tx, workflow, statusKey);
+      const { id: orderId } = await insertOrderRowInTx(
+        tx,
+        { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+        {
+          row: {
+            publicId,
+            reference,
+            referenceStem,
+            groupRootOrderId: groupRoot?.id ?? null,
+            ownerUserId: owner.id,
+            ownerRefHistoryId,
+            projectName: tombstone ? TOMBSTONE_PROJECT_NAME : input.projectName,
+            workflowVersionId: workflow.versionId,
+            statusKey,
+            lockState,
+            lockReasonCode: input.editable ? null : "IMPORTED",
+            lockedAt: input.editable ? null : now,
+            subtotalMinor: input.subtotalMinor ?? input.totalMinor + (input.discountMinor ?? 0),
+            discountMinor: input.discountMinor ?? 0,
+            discountLabel: tombstone ? null : (input.discountLabel ?? null),
+            promoDiscountMinor: input.promoDiscountMinor ?? 0,
+            promoLabel: tombstone ? null : (input.promoLabel ?? null),
+            totalMinor: input.totalMinor,
+            currency: input.currency,
+            origin: "import",
+            createdByUserId: null,
+            submittedAt: input.submittedAt ?? null,
+            createdAt: input.createdAt,
+            updatedAt: now,
+            ...(input.trash
+              ? {
+                  trashedAt: input.trash.trashedAt,
+                  trashedByUserId: null,
+                  trashBatchId: input.trash.batchId,
+                  trashReason: tombstone ? null : input.trash.reason,
+                  purgeStartedAt: input.trash.purgedAt,
+                  purgedAt: input.trash.purgedAt,
+                }
+              : {}),
+          },
+          bound: workflow,
+          trigger: "import",
+          skipTemplates: tombstone || Boolean(input.trash),
+          canceled: isCanceledStatus(statusKey, statusLookupRow),
+        },
+      );
       await reserveReference(tx, { reference, orderId, reasonCode: referenceReason, actorUserId: null, now });
 
       const receipts: ImportReceipt["receipts"] = { lineItems: [], statusHistory: [], customerNotes: [] };

@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -382,6 +382,104 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 26: workflow clean-up, cloning, phase questions, customer upload button, folder switches
+
+Owner's request in the session of 2026-12-23 ([contract](../engineering/INCREMENT_26_CONTRACT.md), [session log](../session-logs/2026-12-23-session-01.md)). PR #80, branch `feat/increment-26-workflow-cleanup`, cut from `main` at `7580adb5`, merged with `main` at `cd42b6e2` (`778ebdb6`) and `485a29a1` (`e924dd20`, migration renumbered). Migration `0022_increment_26` (additive, `order_questions`): 23 migrations (`0000`–`0022`). Increment 26 merges before increment 25; increment 25 renames its migration to `0023` when it merges (lead ruling).
+
+<!-- delivery_builder: commits from git log 485a29a1..ea765c73 on the branch; facts checked against the code and contract r2.5; verification facts to be relayed by the lead with their labels. -->
+
+| Item | What | Owner | State |
+| --- | --- | --- | --- |
+| H1 | Contract r1–r2.5 with the lead's review points 1–12 and reviewer notes L-26a–L-26k, N-26a–N-26z | client_builder, observability_builder, mfa_security_reviewer, lead | done (`8861b9fd`, `c3a389a3`, `cd10dc83`, `320e79c1`, `57f43a52`, later revisions with the code) |
+| W1 | Remove a status from a draft (Remove all references or Remap), from the Statuses step, the canvas and the Phases tab; `blockingDrafts` links on **Order statuses** for `workflows.manage` | client_builder, observability_builder | landed; reported by the engineer (`1e740b6c`, `4c9c4bf5`, `c85a904e`) |
+| W2 | Larger acknowledgement box and acceptance choice; 44 px targets in the phase editor | client_builder | landed; reported by the engineer (`1e740b6c`) |
+| W3 | **Clone** on workflows and drafts, **Clone as new workflow** on every version, `copyDraftId`, plain **Restore this version** hint, source ids in `workflow.draft.changed` | client_builder, observability_builder | landed; reported by the engineer (`c85a904e`) |
+| W4 | Phase questions: designer section, validation, migration `0022`, one-time application in the order-locked transaction, **Workflow** label, `order.questions.phase_applied`; review rulings L-26i–L-26k, N-26s–N-26y | client_builder, observability_builder | landed; reported by the engineer (`c85a904e`, `c1b0c1cd`, `4bbd92b9`, `3e1ac50c`, `ea765c73`) |
+| C1 | Customer **Upload a response** from the server flag `canUploadDocument` | client_builder, observability_builder | landed; reported by the engineer (`c85a904e`) |
+| S1 | Per-phase **Create the Document/Audio folder for each order** switches, stored only when off; lazy creation, never deletes, root anchor always created | client_builder, observability_builder | landed; reported by the engineer (`4c9c4bf5`, `c85a904e`) |
+| T | Workflow transfer format 6, only when a phase uses questions or a switched-off folder; imports validate questions with the designer rules | observability_builder | landed; reported by the engineer (`4c9c4bf5`, `c1b0c1cd`) |
+| UI | Pending toast and UI timers cleared on unmount | client_builder | landed; reported by the engineer (`65ddec7f`) |
+| QA fixes | First clicked pass D1, D2, D3, D5, D6 | observability_builder, client_builder | landed; reported by the engineer (`6cb35ff7`, `bb8c3aeb`, `4d3f9ae8`) |
+| QA fixes 2 | Retest focus defects D6a–D6f and D7 | client_builder | landed; reported by the engineer (`e5d6788d`) |
+| QA fixes 3 | Second retest: D7-r1, D6g, D6h, D7-r3, D7-r2a, D7-r2b | client_builder | in the same push as this docs commit; reported by the engineer |
+| Docs | ADMIN_GUIDE, WORKFLOW_TRANSFER, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | `48e2a686`, `9cd98393` (comment-only workflow note) and this commit |
+
+Not changed: stored workflow definitions, their digests and v5 exports; orders stay on the workflow version they started on; `order_questions` stays out of portable export; the rule for customer answers and staff questions (only template prompts refuse bidi override and isolate characters).
+
+Assumptions put to the owner (contract): W2 enlarges both candidate controls because the highlight screenshots did not arrive; C1 puts the button in both feedback boxes; W4 questions are free text only; S1 keeps the admin Default folders.
+
+Verification:
+
+- **Code head:** `ea765c73` (with `main` `485a29a1` merged in `e924dd20`) for the first pass; then the fix head
+  `4d3f9ae8`. This docs commit changes docs only.
+- **CI on `ea765c73`** (lead-verified): 18 success, 2 skipped, 0 failure after attempt 2 of the run. On attempt 1,
+  "upgrade from 89c5cb8 on ubuntu-26.04-arm" and "auto-install (public certificate path, ACME test authority)"
+  stopped with the runner exit 75 at "Make the runner look like a new server" (a runner-owned process on port 443 of
+  a loopback address, confirmed from the saved logs `job-158719909559.log` and `job-158719909304.log`); the x64 cell
+  of that baseline passed, and the lead accepted the single-cell certificate job under the L-CI3 rule. CI on the docs
+  head is the result of record.
+- **Local suites** (engineer-reported by observability_builder): type-check and whole-repo lint clean; `drizzle-kit
+  generate` reports no changes. Full server run under Node 20: 2845 passed, with 4 files (mail suites) not loaded.
+  Those 4 files pass under Node 22 (22.22.0, on `ea765c73`: 4 of 4 files, 102 of 102 tests, exit 0). No single full
+  local run under Node 22 was done.
+- **Code review** (mfa_security_reviewer, source reading only, no tests run): approved at `ea765c73` for what was
+  read. Not read: `workflowTransfer.test.ts`, the increment 24 content arriving through `main`, the toast change
+  `65ddec7f` and `shared/orderFolderPlan.ts`.
+- **Live QA, first pass** (tester-reported by identity_builder, not clicked by the lead; exactly `ea765c73`;
+  synthetic data, no real SharePoint): passed the upgrade to `0022`; W1 apart from D1; W2 apart from D5; W3 clone and
+  restore; W4 questions, including right-to-left text; C1 **Upload a response**; the S1 folder plan; a format 6 round
+  trip; the audit events; 0 axe violations. Defects found:
+  - D1, Medium: the Start status could be remapped to the final status **Canceled** in the remove dialog.
+  - D2, Medium: a published version 1 with a markup prompt could not be imported.
+  - D3, Low: the folder summary still showed an Audio folder whose switch is off.
+  - D5 and D6, Low: minor accessibility findings.
+  - D1, D2, D3, D5 and D6: fixed on this branch up to `4d3f9ae8` (retest below). D4 is follow-up L-A2, below.
+  - Not clicked in the first pass: the administrator screens at 320 and 768 px, the whole designer by keyboard only,
+    real SharePoint.
+- **CI on `4d3f9ae8`** (lead-verified): 18 success, 2 skipped, 0 failure on the first attempt.
+- **Code review of the fixes** (mfa_security_reviewer, source reading only): approved the delta
+  `ea765c73..4d3f9ae8`.
+- **Live QA, retest on `4d3f9ae8`** (tester-reported by identity_builder, not clicked by the lead; clean synthetic data
+  after a database reset, no real SharePoint): D1, D2, D3 and D5 pass; no overflow at 320 and 768 px on 9
+  administrator views; an existing order stays on its workflow version and advances. Open focus defects found:
+  D6a–D6f and D7, fixed in `e5d6788d` (retest below). Not tested on this head: real SharePoint, an axe rerun, focus
+  in the customer upload panel.
+- **CI on `f5b38430`** (lead-verified): 18 success, 2 skipped, 0 failure.
+- **Live QA, retest on `f5b38430`** (tester-reported by identity_builder, not clicked by the lead; synthetic data):
+  D6a–D6f and D7 pass; the customer view of the version 1 order passes; focus in the customer upload panel passes;
+  the customer phase page has 0 axe violations in light and dark; D1, D2 and D5 show no regression. Found and fixed
+  in the same push as this docs commit (engineer-reported until a retest):
+  - D7-r1: the replacement-status hint is built from the exclusions that apply.
+  - D6g: the accessible names of the remove controls and the renamed switches and radio buttons contain their visible
+    labels (WCAG 2.5.3).
+  - D6h: focus returns to the opening control after the "draft exists" dialog.
+  - D7-r3: the names of the **Remove question** buttons include the phase.
+  - D7-r2a: wording of the markup message only.
+  - D7-r2b: the canceled-start problem was listed twice; the client lists it once if that was the cause.
+  - Not tested: real SharePoint. Not rerun on `f5b38430` (passed on `4d3f9ae8`; only client code changed since): the
+    D2 round trip, 320 and 768 px, and the button label.
+- **Not tested anywhere (as of this commit):** live SIEM forwarding to an external destination; Safari and Firefox, physical phones, screen readers, the owner's server.
+
+Open notes (Low unless stated; owner decisions, no change made unless stated):
+
+- N-26z, accepted as recorded: the single-writer test for `orders` catches literal inserts, aliased imports and raw
+  `INSERT`/`REPLACE INTO orders` in `server/` and `scripts/`, not dynamic table references or runtime-built SQL; code
+  review stays the second guard.
+- N-26x: accepted as is (contract).
+- L-26af, follow-up: workflow lists degrade per row when one stored definition cannot be read. Found as D8 on QA data
+  published by the pre-fix build; it cannot occur on a released install.
+- N-26ac: the import preview uses the fallback status catalogue only; publish is authoritative.
+- N-26ad: defer to the status catalogue category when the key is known; keep the "cancel" substring match only for
+  unknown keys.
+- N-26ae: no re-check when a status catalogue category changes later.
+- N-26ag, follow-up: show the phase label error inline before saving.
+- L-A2, follow-up (clicked pass D4): the `digest` attribute is dropped from the `workflow.exported`,
+  `workflow.import_previewed` and `workflow.imported` audit events (`dropped_attributes=1`). It is already on `main`
+  `485a29a1` (code-checked by the tester); a separate PR after the merge (lead ruling).
+- The folder hint in the designer says Default folders apply to the customer and order root folders; the contract's
+  suggested sentence was worded differently. ADMIN_GUIDE follows the built text.
+- The increment 22, 23 and 24 notes stay open as listed there.
+
 ## Increment 24: choose records from tables, workflow export controls, encrypted configuration files
 
 Owner's request in the session of 2026-12-22 ([contract](../engineering/INCREMENT_24_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #77, branch `feat/increment-24-portable-selection-config`, cut from `main` at `565be7d2`, merged with `main` at `7580adb5` (L-CI1, L-CI2) and `cd42b6e2` (L-CI3). Migration `0021_increment_24` (additive, one enum value): 22 migrations (`0000`–`0021`).
@@ -576,7 +674,7 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 - **L-CI2:** the secret scan (`gitleaks git` over the full checkout) reads every fetched branch, so an ignore entry that exists only on a feature branch does not cover other branches or `main` until it is merged. Shown in the PR #79 log (job 157883243980): the checkout fetched every branch, including `feat/increment-24-portable-selection-config`; the scan covered 1883 commits; and the single finding was in commit `8f215edb`, which only that branch contains. Inferred, not shown: that gitleaks' default log options include all refs, and that the same finding caused the failures on the factory reset branch after `8f215edb` was pushed (those logs were not read). PR #79 adds the same ignore entry as the increment 24 branch, byte for byte, so the later merge of `main` into that branch is clean. Merged in PR #79 as `7580adb5`.
 - **L-UI1:** at tablet width (about 768 px) the Audit Centre events table scrolls sideways inside its frame by about 215 px because seven columns do not fit; the page itself does not scroll. It predates increment 22. The shared table component (`client/src/ui/DataTable.tsx`) has a fixed card/table breakpoint and no per-column hide option, so the fix is a small design change to every table.
 - **L-S1 (optional):** CEF destinations carry no `request_id` (the trace id is in `cs2`), so they find a reconciliation batch by trace id; adding `request_id` to CEF is optional.
-- **L-CI3:** on PR #77 head `cb6ce989`, the native "upgrade from 89c5cb8" job stopped three times in a row with the runner exit 75 at "Make the runner look like a new server": each runner (image `ubuntu-26.04`, version `20261214.36.1`) had its own `outbound-proxy` listening on a loopback address on port 443 (L-CI1). The installer cannot bind to a chosen address (the nginx template listens on every address and auto-install.sh refuses any listener on ports 80 and 443, in the baseline too), and patching the baseline would test code that was never shipped. Fix (PR "CI: run the native upgrade job on x64 and arm64 (L-CI3)"): the upgrade job runs each baseline on `ubuntu-26.04` and `ubuntu-26.04-arm`, named `upgrade from <baseline> on <runner> (...)`; every step, the port check and exit 75 are unchanged. **Merge rule:** for each baseline at least one architecture must be green. A cell that is not green is acceptable only when it stopped with exit 75 at "Make the runner look like a new server" with the `outbound-proxy` message, confirmed from the saved job log. Anything else, on either architecture, blocks the merge. The rule is applied by people, not by GitHub: `main` has no required checks, and the lead's merge record names the job log that was read (reviewer note N-CI3a). Accepted trade-off (N-CI3b): when an x64 cell stops with exit 75, only arm64 runs the upgrade for that baseline on that PR, so an x64-only upgrade regression could go unseen there; fresh x64 installs are still covered by the self-signed and ACME jobs. Merged in PR #81 as `cd42b6e2`; CI on PR #81 head `22bc7b39` (lead-verified): 18 success, 2 skipped, 0 failure, all four upgrade cells green.
+- **L-CI3:** on PR #77 head `cb6ce989`, the native "upgrade from 89c5cb8" job stopped three times in a row with the runner exit 75 at "Make the runner look like a new server": each runner (image `ubuntu-26.04`, version `20261214.36.1`) had its own `outbound-proxy` listening on a loopback address on port 443 (L-CI1). The installer cannot bind to a chosen address (the nginx template listens on every address and auto-install.sh refuses any listener on ports 80 and 443, in the baseline too), and patching the baseline would test code that was never shipped. Fix (PR "CI: run the native upgrade job on x64 and arm64 (L-CI3)"): the upgrade job runs each baseline on `ubuntu-26.04` and `ubuntu-26.04-arm`, named `upgrade from <baseline> on <runner> (...)`; every step, the port check and exit 75 are unchanged. **Merge rule (cause-based from 2026-12-23, lead ruling):** for each baseline at least one architecture must be green. A job that is not green is acceptable only when a runner pre-flight step refused the runner because the runner's own `outbound-proxy` holds port 443 on a loopback address, with exit 75, and that line is confirmed in a named saved job log, whichever pre-flight step catches it (for example "Make the runner look like a new server" or the compose job's "Ports 80 and 443 are free on the runner"). Anything else, on either architecture, blocks the merge. **Correction (2026-12-23):** arm64 runners are not a separate pool free of this process. arm64 jobs stopped with the same exit 75: the arm64 auto-install job on `main` `485a29a1` (job 158371756925) and the arm64 "upgrade from 89c5cb8" cell on PR #80 head `ea765c73` (job 158719909559), so the two architectures lower the chance that both cells of a baseline stop, but do not rule it out. The rule is applied by people, not by GitHub: `main` has no required checks, and the lead's merge record names the job log that was read (reviewer note N-CI3a). Accepted trade-off (N-CI3b): when an x64 cell stops with exit 75, only arm64 runs the upgrade for that baseline on that PR, so an x64-only upgrade regression could go unseen there; fresh x64 installs are still covered by the self-signed and ACME jobs. Merged in PR #81 as `cd42b6e2`; CI on PR #81 head `22bc7b39` (lead-verified): 18 success, 2 skipped, 0 failure, all four upgrade cells green.
 - L-J1 and L-A1 stay open (increment 21 section).
 
 ## Mobile design documents (PR #68)

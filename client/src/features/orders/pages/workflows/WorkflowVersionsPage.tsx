@@ -1,14 +1,18 @@
 /** Published versions of one workflow (/admin/workflows/:workflowId/versions). Owner: orders_engineer. Read-only. */
 import { useQuery } from "@tanstack/react-query";
+import { Copy } from "lucide-react";
+import { useState } from "react";
 import { Link, useParams } from "wouter";
 import { useTRPC } from "@/lib/trpc";
-import { Badge, Breadcrumbs, DataTable, DateTime, ErrorState, PageHeader, Skeleton } from "@/ui";
+import { Badge, Breadcrumbs, Button, DataTable, DateTime, ErrorState, PageHeader, Skeleton } from "@/ui";
+import { CloneWorkflowDialog, type CloneWorkflowSource } from "./CloneWorkflowDialog";
 import { RestoreVersionButton } from "./RestoreVersionButton";
 
 export default function WorkflowVersionsPage() {
   const { workflowId = "" } = useParams<{ workflowId: string }>();
   const trpc = useTRPC();
   const versions = useQuery(trpc.orders.admin.workflows.versions.queryOptions({ workflowId }));
+  const [cloning, setCloning] = useState<CloneWorkflowSource | null>(null);
   const name = versions.data?.workflow.name;
   const header = (
     <PageHeader
@@ -64,15 +68,34 @@ export default function WorkflowVersionsPage() {
           { key: "note", header: "Change note", hideOnMobile: true, cell: (version) => version.changeNote ?? "—" },
         ]}
         rowActions={(version) => (
-          <RestoreVersionButton
-            workflowId={versions.data.workflow.publicId}
-            versionId={version.publicId}
-            versionNumber={version.versionNumber}
-            isCurrent={version.isCurrent}
-            size="sm"
-          />
+          <div className="flex flex-wrap gap-2 md:justify-end">
+            <Button
+              size="sm"
+              variant="secondary"
+              leadingIcon={<Copy aria-hidden="true" />}
+              onClick={() =>
+                setCloning({
+                  kind: "version",
+                  workflowName: versions.data.workflow.name,
+                  versionPublicId: version.publicId,
+                  versionNumber: version.versionNumber,
+                })
+              }
+            >
+              Clone as new workflow
+              <span className="sr-only">{` (version ${version.versionNumber})`}</span>
+            </Button>
+            <RestoreVersionButton
+              workflowId={versions.data.workflow.publicId}
+              versionId={version.publicId}
+              versionNumber={version.versionNumber}
+              isCurrent={version.isCurrent}
+              size="sm"
+            />
+          </div>
         )}
       />
+      <CloneWorkflowDialog source={cloning} onClose={() => setCloning(null)} />
     </>
   );
 }
