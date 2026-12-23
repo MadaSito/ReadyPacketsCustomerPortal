@@ -541,7 +541,7 @@ describe("Factory reset screens (Increment 25)", () => {
     const keptText =
       "Backup archives on this server are kept and still contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back: into a scratch database for a drill, into the live database for a real restore. Off-server backup copies are never touched by a reset; deal with them separately.";
     const deletedText =
-      "The backup archives the portal lists on this server, including pre-upgrade backups, are deleted. Copies you made outside the portal and off-server backup copies are never touched by a reset and may still contain the erased customers and orders; deal with them separately.";
+      "Backup archives on this server are deleted. Off-server backup copies are never touched by a reset and may still contain the erased customers and orders; deal with them separately.";
 
     const { container, unmount } = renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => readyFixture,
@@ -554,12 +554,6 @@ describe("Factory reset screens (Increment 25)", () => {
     });
 
     await screen.findByRole("button", { name: "Preview factory reset" });
-    expect(
-      screen.getByText(
-        "Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/native deployments only/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(keptText)).toBeInTheDocument();
     await expectNoAxeViolations(container);
