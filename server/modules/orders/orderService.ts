@@ -29,7 +29,7 @@ import type { OrderGatesService } from "./gates.js";
 import { isCanceledStatus, readStatusLookupInTx, type StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
-import { customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
+import { assertStatusTargetOpen, customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
 import { customerOrderAction, forwardOf, type CustomerOrderAction, type ForwardWording } from "./customerOrderAction.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
 import { insertOrderRowInTx } from "./orderInsert.js";
@@ -1389,6 +1389,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         promoLabel: row.promoLabel,
         bundleDiscountMinor: Math.max(0, row.discountMinor - row.promoDiscountMinor),
       };
+      assertStatusTargetOpen(bound, input.toStatus);
       await deps.requirements.onTransition(tx, input.principal, view, bound, input.toStatus, { skipRequirements: input.mode === "override" });
       const now = deps.clock.now();
       const result = await tx
@@ -1481,6 +1482,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           // B6: a customer-side phase submit (any move out of a gated status) needs the gate met; cancel is always allowed.
           if (actor === "customer" && !isCancelTarget(bound, transition.to))
             await deps.gates.assertCustomerMayWork({ tx, orderId: view.id, actor: principal, action: "phase_submit", statusKey: view.statusKey });
+          assertStatusTargetOpen(bound, transition.to);
           await deps.requirements.onTransition(tx, principal, view, bound, transition.to);
           const now = deps.clock.now();
           const staffSide = actor !== "customer";
@@ -1593,6 +1595,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           promoLabel: row.promoLabel,
           bundleDiscountMinor: Math.max(0, row.discountMinor - row.promoDiscountMinor),
         };
+        assertStatusTargetOpen(bound, transition.to);
         await deps.requirements.onTransition(tx, null, view, bound, transition.to);
         const now = deps.clock.now();
         const note = input.note ? await insertNote(tx, { orderId: row.id, principal: null, visibility: "customer", body: input.note }) : null;
