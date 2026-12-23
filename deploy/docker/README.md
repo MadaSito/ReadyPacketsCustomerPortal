@@ -200,6 +200,8 @@ use the native kit or accept and close the gaps above (backups first).
 - **Slow uploads.** The application closes a request it has not fully received within 120 seconds, so very
   large uploads need a correspondingly fast connection. This is the same in the native kit.
 - **One server.** Web and worker are single instances on one host.
+- **Installation kind.** The image sets `RP_INSTALL_KIND=docker` (and `compose.yaml` sets it again), so the
+  factory reset never offers or accepts its "delete local backups" option on this stack, however the image is started.
 
 ## How it is verified
 

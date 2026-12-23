@@ -55,7 +55,10 @@ COPY --from=build /src/migrations ./migrations
 COPY --from=build /src/data/catalog ./data/catalog
 COPY --chmod=0444 deploy/docker/healthcheck.mjs ./healthcheck.mjs
 COPY --chmod=0555 deploy/docker/init-secrets.sh /usr/local/bin/rp-init-secrets
+# Increment 25 (N-25ac): the image keeps no backups, so it reports a Docker installation even when it is
+# started outside compose.yaml; the factory reset then refuses its backups option.
 ENV NODE_ENV=production \
+    RP_INSTALL_KIND=docker \
     RP_MIGRATIONS_DIR=/opt/readypackets/migrations
 USER 10001:10001
 EXPOSE 5000
