@@ -607,19 +607,27 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
     }
   });
 
-  // Build adjacency over non-disabled statuses only.
+  // Build both full adjacency (including disabled statuses) and open adjacency (non-disabled statuses only)
+  // so STAGE_PATH_BROKEN_BY_DISABLED fires ONLY when disabling a phase actually severed a path that existed before.
+  const fullAdj = new Map<string, Set<string>>();
   const openAdj = new Map<string, Set<string>>();
   for (const t of transitions) {
-    if (disabledStatusOwner.has(t.from) || disabledStatusOwner.has(t.to)) continue;
-    let set = openAdj.get(t.from);
-    if (!set) {
-      set = new Set<string>();
-      openAdj.set(t.from, set);
+    let fullSet = fullAdj.get(t.from);
+    if (!fullSet) {
+      fullSet = new Set<string>();
+      fullAdj.set(t.from, fullSet);
     }
-    set.add(t.to);
+    fullSet.add(t.to);
+    if (disabledStatusOwner.has(t.from) || disabledStatusOwner.has(t.to)) continue;
+    let openSet = openAdj.get(t.from);
+    if (!openSet) {
+      openSet = new Set<string>();
+      openAdj.set(t.from, openSet);
+    }
+    openSet.add(t.to);
   }
 
-  const canReachAny = (starts: readonly string[], targets: ReadonlySet<string>): boolean => {
+  const canReachAny = (adj: ReadonlyMap<string, ReadonlySet<string>>, starts: readonly string[], targets: ReadonlySet<string>): boolean => {
     const visited = new Set<string>();
     const queue: string[] = [];
     for (const s of starts) {
@@ -631,7 +639,7 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
     }
     while (queue.length > 0) {
       const curr = queue.shift()!;
-      const nexts = openAdj.get(curr);
+      const nexts = adj.get(curr);
       if (!nexts) continue;
       for (const next of nexts) {
         if (targets.has(next)) return true;
@@ -648,10 +656,14 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
   for (let i = 0; i < enabledStages.length - 1; i += 1) {
     const curr = enabledStages[i]!;
     const next = enabledStages[i + 1]!;
-    const currIsTerminal = curr.stage.statusKeys.length > 0 && curr.stage.statusKeys.every((k) => terminalKeys.has(k));
+    if (curr.stage.statusKeys.length === 0 || next.stage.statusKeys.length === 0) continue;
+    const currIsTerminal = curr.stage.statusKeys.every((k) => terminalKeys.has(k));
     if (currIsTerminal) continue;
     const nextTargets = new Set(next.stage.statusKeys);
-    if (nextTargets.size > 0 && !canReachAny(curr.stage.statusKeys, nextTargets)) {
+    if (
+      canReachAny(fullAdj, curr.stage.statusKeys, nextTargets) &&
+      !canReachAny(openAdj, curr.stage.statusKeys, nextTargets)
+    ) {
       reportedBroken.add(curr.index);
       issues.push({
         path: ["stages", curr.index, "statusKeys"],
@@ -663,7 +675,8 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
 
   for (const { stage, index } of enabledStages) {
     if (reportedBroken.has(index)) continue;
-    const isTerminal = stage.statusKeys.length > 0 && stage.statusKeys.every((k) => terminalKeys.has(k));
+    if (stage.statusKeys.length === 0) continue;
+    const isTerminal = stage.statusKeys.every((k) => terminalKeys.has(k));
     if (isTerminal) continue;
     const outgoing = transitions.filter((t) => stage.statusKeys.includes(t.from));
     if (outgoing.length > 0 && outgoing.every((t) => disabledStatusOwner.has(t.to))) {
@@ -717,38 +730,92 @@ export function isDisabledGatedStage(stage: Pick<WorkflowStage, "disabled" | "co
   );
 }
 
+export interface DisabledGatedStageInfo {
+  key: string;
+  label: string;
+  reasons: string[];
+  acceptanceGateKeys: string[];
+}
+
+export interface DefinitionAcceptanceGateRef {
+  key: string;
+  policyPublicId?: string;
+  point?: { stepKey?: string };
+}
+
+/**
+ * Increment 27 (H-27a.3 + N-27r): finds every disabled phase that carries a stage-level gate
+ * (`completesOn === "payment"`, policy acknowledgement, or `review_submission`) OR owns a status
+ * targeted by a definition-level `acceptanceGates[]` entry (`point.stepKey`).
+ */
+export function findDisabledGatedStages(definition: {
+  stages?: readonly WorkflowStage[];
+  acceptanceGates?: readonly DefinitionAcceptanceGateRef[];
+}): DisabledGatedStageInfo[] {
+  const stages = definition.stages ?? [];
+  const gates = definition.acceptanceGates ?? [];
+  const out: DisabledGatedStageInfo[] = [];
+
+  for (const stage of stages) {
+    if (stage.disabled !== true) continue;
+    const statusSet = new Set(stage.statusKeys);
+    const matchingGateKeys = gates
+      .filter((g) => g.point?.stepKey && statusSet.has(g.point.stepKey))
+      .map((g) => g.key);
+
+    const reasons: string[] = [];
+    if (stage.completesOn === "payment") reasons.push("payment completion");
+    if (stageAckHasPolicy(stage.acknowledgement)) reasons.push("policy acknowledgement");
+    if (stage.adminTasks.includes("review_submission")) reasons.push("staff review");
+    if (matchingGateKeys.length > 0) {
+      reasons.push(`acceptance gate${matchingGateKeys.length === 1 ? "" : "s"} (${matchingGateKeys.join(", ")})`);
+    }
+
+    if (reasons.length > 0) {
+      out.push({
+        key: stage.key,
+        label: stage.customerLabel.trim() || stage.staffLabel.trim() || stage.key,
+        reasons,
+        acceptanceGateKeys: matchingGateKeys,
+      });
+    }
+  }
+
+  return out;
+}
+
 export interface ClonedStageResult {
   stage: WorkflowStage;
   clearedBindings: string[];
 }
 
+/** Matches `stageKeySchema` maximum length (48 chars: `/^[a-z][a-z0-9_]{0,47}$/`). */
+export const STAGE_KEY_MAX_LENGTH = 48;
+/** Matches `stageQuestionKeySchema` maximum length (48 chars: `/^[a-z0-9][a-z0-9_-]{0,47}$/`). */
+export const STAGE_QUESTION_KEY_MAX_LENGTH = 48;
+
 function uniqueCopyKey(baseKey: string, taken: ReadonlySet<string>): string {
   const sanitized = baseKey.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "p") || "phase";
   const suffixBase = "_copy";
-  const prefixMax = 48 - suffixBase.length;
-  const candidate1 = `${sanitized.slice(0, prefixMax)}${suffixBase}`;
+  const candidate1 = `${sanitized.slice(0, STAGE_KEY_MAX_LENGTH - suffixBase.length)}${suffixBase}`;
   if (!taken.has(candidate1)) return candidate1;
-  for (let n = 2; n < 10_000; n += 1) {
+  for (let n = 2; ; n += 1) {
     const suffix = `_copy_${n}`;
-    const candidate = `${sanitized.slice(0, 48 - suffix.length)}${suffix}`;
+    const candidate = `${sanitized.slice(0, Math.max(1, STAGE_KEY_MAX_LENGTH - suffix.length))}${suffix}`;
     if (!taken.has(candidate)) return candidate;
   }
-  return `phase_copy_${Date.now().toString(36).slice(-6)}`;
 }
 
 function uniqueQuestionKey(baseKey: string, taken: Set<string>): string {
-  const sanitized = baseKey.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "q") || "q";
-  for (let n = 1; n < 10_000; n += 1) {
+  const sanitized = baseKey.replace(/[^a-z0-9_-]/g, "_").replace(/^[^a-z0-9]+/, "q") || "q";
+  for (let n = 1; ; n += 1) {
     const suffix = n === 1 ? "_copy" : `_copy_${n}`;
-    const candidate = `${sanitized.slice(0, 64 - suffix.length)}${suffix}`;
+    const candidate = `${sanitized.slice(0, Math.max(1, STAGE_QUESTION_KEY_MAX_LENGTH - suffix.length))}${suffix}`;
     if (!taken.has(candidate)) {
       taken.add(candidate);
       return candidate;
     }
   }
-  const fallback = `q_copy_${Date.now().toString(36).slice(-6)}`;
-  taken.add(fallback);
-  return fallback;
 }
 
 function appendCopyLabel(label: string): string {

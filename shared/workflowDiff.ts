@@ -29,10 +29,14 @@ export interface WorkflowFieldChange {
   field: string;
   /** Human-readable plain-text field label. */
   label: string;
-  /** Plain-text value before change (null when newly set), capped at 500 chars. */
+  /** Plain-text value before change (null when newly set), capped at 500 chars for display. */
   before: string | null;
-  /** Plain-text value after change (null when cleared), capped at 500 chars. */
+  /** Plain-text value after change (null when cleared), capped at 500 chars for display. */
   after: string | null;
+  /** True when the uncapped `before` value exceeded `WORKFLOW_DIFF_MAX_FIELD_CHARS` (L-27u). */
+  beforeTruncated?: boolean;
+  /** True when the uncapped `after` value exceeded `WORKFLOW_DIFF_MAX_FIELD_CHARS` (L-27u). */
+  afterTruncated?: boolean;
 }
 
 export interface WorkflowStageDiff {
@@ -78,6 +82,16 @@ function capText(raw: string | null): string | null {
   return `${chars.slice(0, WORKFLOW_DIFF_MAX_FIELD_CHARS - 1).join("")}…`;
 }
 
+function capField(raw: string | null): { value: string | null; truncated: boolean } {
+  if (raw === null) return { value: null, truncated: false };
+  const chars = Array.from(raw);
+  if (chars.length <= WORKFLOW_DIFF_MAX_FIELD_CHARS) return { value: raw, truncated: false };
+  return {
+    value: `${chars.slice(0, WORKFLOW_DIFF_MAX_FIELD_CHARS - 1).join("")}…`,
+    truncated: true,
+  };
+}
+
 function formatBool(value: boolean | undefined): string {
   return value ? "Enabled" : "Disabled";
 }
@@ -85,12 +99,12 @@ function formatBool(value: boolean | undefined): string {
 function formatOptionalText(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   const trimmed = value.trim();
-  return trimmed.length > 0 ? capText(trimmed) : null;
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function formatList(items: readonly string[] | undefined): string | null {
   if (!items || items.length === 0) return null;
-  return capText(items.join(", "));
+  return items.join(", ");
 }
 
 function formatNumber(value: number | null | undefined): string | null {
@@ -101,24 +115,22 @@ function formatNumber(value: number | null | undefined): string | null {
 function formatQuestions(stage: WorkflowStage): string | null {
   const qs = stage.questions;
   if (!qs || qs.length === 0) return null;
-  return capText(
-    qs.map((q, i) => `${i + 1}. ${q.prompt}${q.required ? " (required)" : ""}`).join("\n"),
-  );
+  return qs.map((q, i) => `${i + 1}. ${q.prompt}${q.required ? " (required)" : ""}`).join("\n");
 }
 
 function formatCompletion(stage: WorkflowStage): string | null {
   const c = stage.stageActions?.completion;
   if (!c) return null;
   if (c.kind === "fixed") {
-    return capText(`Fixed ${c.percent}% (delay ${c.delayMinutes}m)`);
+    return `Fixed ${c.percent}% (delay ${c.delayMinutes}m)`;
   }
-  return capText(`Range ${c.min}%–${c.max}% (delay ${c.delayMinutes}m)`);
+  return `Range ${c.min}%–${c.max}% (delay ${c.delayMinutes}m)`;
 }
 
 function formatAlert(stage: WorkflowStage): string | null {
   const alert = stage.stageActions?.dashboardAlert;
   if (!alert) return null;
-  return capText(`[${alert.severity}] ${alert.text}`);
+  return `[${alert.severity}] ${alert.text}`;
 }
 
 interface FieldExtractor {
@@ -187,9 +199,12 @@ const STAGE_FIELD_ALLOWLIST: readonly FieldExtractor[] = [
   { group: "folders", field: "fileSync.intakeDelivery", label: "Sync intake target", extract: (s) => formatOptionalText(s.fileSync.intakeDelivery) },
 ];
 
-function stagesOf(definition: DiffableWorkflowDefinition): WorkflowStage[] {
+function stagesOf(definition: DiffableWorkflowDefinition): { stages: WorkflowStage[]; truncated: boolean } {
   const list = definition.stages && definition.stages.length > 0 ? [...definition.stages] : deriveStages(definition);
-  return list.slice(0, MAX_STAGES);
+  if (list.length > MAX_STAGES) {
+    return { stages: list.slice(0, MAX_STAGES), truncated: true };
+  }
+  return { stages: list, truncated: false };
 }
 
 function utf8ByteLength(value: string): number {
@@ -205,8 +220,11 @@ export function diffWorkflowDefinitions(
   toDef: DiffableWorkflowDefinition,
   maxBytes: number = WORKFLOW_DIFF_MAX_BYTES,
 ): WorkflowVersionDiff {
-  const fromStages = stagesOf(fromDef);
-  const toStages = stagesOf(toDef);
+  const fromResolved = stagesOf(fromDef);
+  const toResolved = stagesOf(toDef);
+  const fromStages = fromResolved.stages;
+  const toStages = toResolved.stages;
+  const stageListTruncated = fromResolved.truncated || toResolved.truncated;
 
   const fromByKey = new Map<string, { stage: WorkflowStage; index: number }>();
   fromStages.forEach((stage, index) => fromByKey.set(stage.key, { stage, index }));
@@ -245,9 +263,17 @@ export function diffWorkflowDefinitions(
     if (!before && after) {
       const changes: WorkflowFieldChange[] = [];
       for (const item of STAGE_FIELD_ALLOWLIST) {
-        const afterVal = item.extract(after.stage);
-        if (afterVal !== null) {
-          changes.push({ group: item.group, field: item.field, label: item.label, before: null, after: afterVal });
+        const rawAfter = item.extract(after.stage);
+        if (rawAfter !== null) {
+          const cappedAfter = capField(rawAfter);
+          changes.push({
+            group: item.group,
+            field: item.field,
+            label: item.label,
+            before: null,
+            after: cappedAfter.value,
+            ...(cappedAfter.truncated ? { afterTruncated: true } : {}),
+          });
         }
       }
       summary.added += 1;
@@ -268,9 +294,17 @@ export function diffWorkflowDefinitions(
     if (before && !after) {
       const changes: WorkflowFieldChange[] = [];
       for (const item of STAGE_FIELD_ALLOWLIST) {
-        const beforeVal = item.extract(before.stage);
-        if (beforeVal !== null) {
-          changes.push({ group: item.group, field: item.field, label: item.label, before: beforeVal, after: null });
+        const rawBefore = item.extract(before.stage);
+        if (rawBefore !== null) {
+          const cappedBefore = capField(rawBefore);
+          changes.push({
+            group: item.group,
+            field: item.field,
+            label: item.label,
+            before: cappedBefore.value,
+            after: null,
+            ...(cappedBefore.truncated ? { beforeTruncated: true } : {}),
+          });
         }
       }
       summary.removed += 1;
@@ -291,10 +325,20 @@ export function diffWorkflowDefinitions(
     if (before && after) {
       const changes: WorkflowFieldChange[] = [];
       for (const item of STAGE_FIELD_ALLOWLIST) {
-        const beforeVal = item.extract(before.stage);
-        const afterVal = item.extract(after.stage);
-        if (beforeVal !== afterVal) {
-          changes.push({ group: item.group, field: item.field, label: item.label, before: beforeVal, after: afterVal });
+        const rawBefore = item.extract(before.stage);
+        const rawAfter = item.extract(after.stage);
+        if (rawBefore !== rawAfter) {
+          const cappedBefore = capField(rawBefore);
+          const cappedAfter = capField(rawAfter);
+          changes.push({
+            group: item.group,
+            field: item.field,
+            label: item.label,
+            before: cappedBefore.value,
+            after: cappedAfter.value,
+            ...(cappedBefore.truncated ? { beforeTruncated: true } : {}),
+            ...(cappedAfter.truncated ? { afterTruncated: true } : {}),
+          });
         }
       }
       const fromDisabled = before.stage.disabled === true;
@@ -329,7 +373,7 @@ export function diffWorkflowDefinitions(
     }
   }
 
-  const fullResult: WorkflowVersionDiff = { stages: allStageDiffs, summary, truncated: false };
+  const fullResult: WorkflowVersionDiff = { stages: allStageDiffs, summary, truncated: stageListTruncated };
   if (utf8ByteLength(JSON.stringify(fullResult)) <= maxBytes) {
     return fullResult;
   }
