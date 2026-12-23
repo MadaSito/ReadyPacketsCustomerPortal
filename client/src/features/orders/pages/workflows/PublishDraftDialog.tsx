@@ -22,6 +22,8 @@ export interface PublishDraftTarget {
   initialChangeNote?: string | null;
   /** Non-blocking warnings for customer-allowed transition labels matching /finish order|start phase/i (Q2). */
   customerLabelWarnings?: readonly string[];
+  /** Increment 27 (H-27a.3 + N-27r): disabled phases carrying payment, policy acknowledgement, review_submission, or acceptance gates. */
+  disabledGatedStages?: readonly { key: string; label: string; reasons?: readonly string[] }[];
 }
 
 export interface PublishResult {
@@ -75,7 +77,10 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
   const publish = useMutation(trpc.orders.admin.workflows.drafts.publish.mutationOptions());
   const [makeDefault, setMakeDefault] = useState(false);
   const [changeNote, setChangeNote] = useState(() => draft.initialChangeNote ?? "");
+  const [gatesAcked, setGatesAcked] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const disabledGates = draft.disabledGatedStages ?? [];
+  const needsGateAck = disabledGates.length > 0 && !gatesAcked;
   const [published, setPublished] = useState<PublishResult | null>(null);
   const confirmationRef = useRef<HTMLDivElement>(null);
   const afterPublishFocus = useRef<HTMLElement | null>(null);
@@ -95,9 +100,20 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
 
   const run = async () => {
     setProblem(null);
+    if (needsGateAck) {
+      setProblem("Confirm that you want to publish with gated phases disabled.");
+      return;
+    }
     try {
+      const payload = {
+        draftId: draft.publicId,
+        expectedVersion: draft.rowVersion,
+        makeDefault,
+        ...(changeNote.trim() ? { changeNote: changeNote.trim() } : {}),
+        ...(disabledGates.length > 0 ? { acknowledgedDisabledGates: disabledGates.map((g) => g.key) } : {}),
+      };
       const result = await stepUp.run(
-        () => publish.mutateAsync({ draftId: draft.publicId, expectedVersion: draft.rowVersion, makeDefault, ...(changeNote.trim() ? { changeNote: changeNote.trim() } : {}) }),
+        () => publish.mutateAsync(payload as Parameters<typeof publish.mutateAsync>[0]),
         { reason: "Publishing a workflow changes how new orders move." },
       );
       // No toast: the focused confirmation below is the single announcement.
@@ -167,7 +183,7 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
           <Button variant="secondary" onClick={close} disabled={publish.isPending}>
             Cancel
           </Button>
-          <Button leadingIcon={<Upload aria-hidden="true" />} loading={publish.isPending} onClick={() => void run()} data-testid="publish-draft-confirm">
+          <Button leadingIcon={<Upload aria-hidden="true" />} loading={publish.isPending} disabled={needsGateAck} onClick={() => void run()} data-testid="publish-draft-confirm">
             Publish
           </Button>
         </>
@@ -189,6 +205,29 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
                 <li key={item} className="break-words">{item}</li>
               ))}
             </ul>
+          </Callout>
+        ) : null}
+        {disabledGates.length > 0 ? (
+          <Callout tone="warning" title="Disabled phases with payment, policy, or review gates">
+            <p>
+              This draft disables the following gated {disabledGates.length === 1 ? "phase" : "phases"}. Orders created on this version will skip them:
+            </p>
+            <ul className="mt-1 list-disc ps-5">
+              {disabledGates.map((g) => (
+                <li key={g.key} className="break-words">
+                  {g.label} ({g.key})
+                  {g.reasons && g.reasons.length > 0 ? ` — ${g.reasons.join(", ")}` : ""}
+                </li>
+              ))}
+            </ul>
+            <div className="mt-3">
+              <Checkbox
+                label="I confirm publishing with these gated phases disabled"
+                checked={gatesAcked}
+                onCheckedChange={setGatesAcked}
+                disabled={publish.isPending}
+              />
+            </div>
           </Callout>
         ) : null}
         <Checkbox

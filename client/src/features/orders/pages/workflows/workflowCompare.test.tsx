@@ -141,7 +141,30 @@ describe("Increment 27 (§11.3) — WorkflowCompareView", () => {
 
     // Phase that both changed AND moved shows both "Changed" and "Moved from #2 to #1"
     expect(screen.getByText("Moved from #2 to #1")).toBeInTheDocument();
+    expect(screen.queryByText(/draft phases could not be compared/i)).toBeNull();
 
     await expectNoAxeViolations(container);
+  });
+
+  it("§6.6: shows plain-text notice when omittedDraftStages > 0", () => {
+    const diff = diffWorkflowDefinitions(
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "Intake" })] },
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "Intake" })] },
+    );
+
+    renderUi(
+      <main>
+        <h1>Compare versions</h1>
+        <WorkflowCompareView
+          workflowName="ReadyPackets Sample"
+          fromLabel="Version 1"
+          toLabel="Current draft"
+          diff={diff}
+          omittedDraftStages={2}
+        />
+      </main>,
+    );
+
+    expect(screen.getByText("2 draft phases could not be compared")).toBeInTheDocument();
   });
 });

@@ -14,6 +14,7 @@ export interface WorkflowCompareViewProps {
   fromLabel: string;
   toLabel: string;
   diff: WorkflowVersionDiff;
+  omittedDraftStages?: number;
 }
 
 const KIND_BADGE: Record<WorkflowStageDiff["kind"], { label: string; tone: Tone }> = {
@@ -29,6 +30,7 @@ export function WorkflowCompareView({
   fromLabel,
   toLabel,
   diff,
+  omittedDraftStages = 0,
 }: WorkflowCompareViewProps) {
   return (
     <div className="grid min-w-0 gap-4">
@@ -53,6 +55,12 @@ export function WorkflowCompareView({
         ) : null}
         <Badge tone="neutral">Unchanged: {diff.summary.unchanged}</Badge>
       </div>
+
+      {omittedDraftStages > 0 ? (
+        <Callout tone="warning" title="Some draft phases omitted">
+          {omittedDraftStages} draft phases could not be compared
+        </Callout>
+      ) : null}
 
       {diff.truncated ? (
         <Callout tone="warning" title="Comparison output was truncated">
