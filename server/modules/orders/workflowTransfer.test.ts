@@ -547,7 +547,6 @@ describe("workflow transfer: increment 27 format 7 (phase disabled switch, §9 /
     JSON.parse((await transfer().exportPackage(admin.principal, { selection: { workflowKeys: [workflowKey] } })).packageText) as Pkg;
   const definitionOf = (pkg: Pkg) => (pkg.workflows[0] as { definition: Def }).definition;
   const stagesOf = (pkg: Pkg) => definitionOf(pkg).stages;
-  const findingCodes = (preview: { workflows: { findings: { code: string }[] }[] }) => preview.workflows[0]!.findings.map((finding) => finding.code);
 
   it("writes version 7 only when a phase is disabled, and reads 1 through 7", () => {
     expect(TRANSFER_FORMAT_VERSION_DISABLED).toBe(7);
