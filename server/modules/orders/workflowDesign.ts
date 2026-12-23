@@ -11,7 +11,7 @@ import { z } from "zod";
 import { fallbackStatusCatalogLookup, orderStatusColorSchema, type OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import {
   deriveStages,
-  isDisabledGatedStage,
+  findDisabledGatedStages,
   MAX_STAGES,
   stageAutoAcceptIssues,
   stageCustomerSubmits,
@@ -204,7 +204,8 @@ export function validateStageKeyLineage(
 /**
  * Increment 27 (H-27a.3, N-27r): returns sorted, deduplicated keys of disabled phases that carry a payment
  * trigger, policy acknowledgement, staff review gate, or definition-level `acceptanceGates` entry whose
- * `point.stepKey` belongs to that disabled phase's `statusKeys`.
+ * `point.stepKey` belongs to that disabled phase's `statusKeys`. Delegates directly to `shared/workflowStages.ts`'s
+ * `findDisabledGatedStages`.
  */
 export function disabledGatedStageKeys(
   definition: Pick<WorkflowDraftDefinition, "stages" | "acceptanceGates">,
@@ -212,21 +213,11 @@ export function disabledGatedStageKeys(
   if (!definition.stages?.length) return [];
   const parsed = workflowStagesSchema.safeParse(definition.stages);
   if (!parsed.success) return [];
-  const gateStepKeys = new Set<string>();
-  for (const gate of definition.acceptanceGates ?? []) {
-    if (gate.point && typeof gate.point === "object" && "stepKey" in gate.point && typeof gate.point.stepKey === "string") {
-      gateStepKeys.add(gate.point.stepKey.trim());
-    }
-  }
-  const keys: string[] = [];
-  for (const stage of parsed.data) {
-    if (stage.disabled !== true) continue;
-    const hasDefGate = stage.statusKeys.some((k) => gateStepKeys.has(k));
-    if (isDisabledGatedStage(stage) || hasDefGate) {
-      keys.push(stage.key);
-    }
-  }
-  return [...new Set(keys)].sort();
+  const found = findDisabledGatedStages({
+    stages: parsed.data,
+    acceptanceGates: definition.acceptanceGates,
+  });
+  return [...new Set(found.map((info) => info.key))].sort();
 }
 
 export interface ValidateDraftOptions {

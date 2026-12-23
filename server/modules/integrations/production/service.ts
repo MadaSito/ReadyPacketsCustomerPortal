@@ -833,9 +833,11 @@ export function createProductionWebhookService(
       };
     }
 
-    const payIdx = ctx.stages.findIndex((s) => s.completesOn === "payment");
+    // Increment 27 (N-27s): production gates ignore `disabled: true` phases in both payment- and intake-phase finders.
+    const enabledStages = ctx.stages.filter((s) => s.disabled !== true);
+    const payIdx = enabledStages.findIndex((s) => s.completesOn === "payment");
     const currentIdx = ctx.currentStageKey
-      ? ctx.stages.findIndex((s) => s.key === ctx.currentStageKey)
+      ? enabledStages.findIndex((s) => s.key === ctx.currentStageKey)
       : -1;
     const paymentConfirmed =
       options?.bypassPaymentStageCheck === true ||
@@ -843,8 +845,8 @@ export function createProductionWebhookService(
       (currentIdx >= 0 && currentIdx > payIdx);
 
     const intakeStage =
-      ctx.stages.find((s) => s.key === "phase_1_intake") ??
-      ctx.stages.find((s) => s.progression === "submit_lock") ??
+      enabledStages.find((s) => s.key === "phase_1_intake") ??
+      enabledStages.find((s) => s.progression === "submit_lock") ??
       null;
     let intakeLocked = true;
     if (intakeStage && intakeStage.statusKeys[0] && orders.isStatusPhaseLocked) {
@@ -4090,9 +4092,11 @@ export function createProductionWebhookService(
         orders.workflows.byVersionId(tx, ctx.workflowVersionId),
         readSetting(deps.settings, INTEGRATIONS_PRODUCTION_WORKFLOW_AUTO_QUEUE, tx),
       ]);
+      // Increment 27 (N-27s): ignore `disabled: true` phases when locating the intake phase.
+      const enabledStages = ctx.stages.filter((s) => s.disabled !== true);
       const intakeStage =
-        ctx.stages.find((s) => s.key === "phase_1_intake") ??
-        ctx.stages.find((s) => s.progression === "submit_lock") ??
+        enabledStages.find((s) => s.key === "phase_1_intake") ??
+        enabledStages.find((s) => s.progression === "submit_lock") ??
         null;
 
       let matchedPublicId: string | null = null;

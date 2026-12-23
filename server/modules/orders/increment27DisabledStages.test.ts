@@ -23,7 +23,7 @@ import { createOrdersModule, type OrdersModule } from "./index.js";
 import { ordersRouter } from "./router.js";
 import { orders, orderWorkflows } from "./schema.js";
 import { assertStatusTargetOpen, compileRuntimeDefinition, stageModelOf, STANDARD_V3_DEFINITION } from "./stageModel.js";
-import { disabledGatedStageKeys, toDraft, validateDraft, validateStageKeyLineage, type WorkflowDraftDefinition } from "./workflowDesign.js";
+import { disabledGatedStageKeys, validateDraft, validateStageKeyLineage, type WorkflowDraftDefinition } from "./workflowDesign.js";
 import { FakeEngagement, FakeFiles, fakeIdentity, idemKey, insertUser, ordersTestSchema, type TestUser } from "./testSupport.js";
 import type { WorkflowStage } from "../../../shared/workflowStages.js";
 
@@ -48,6 +48,11 @@ function makeThreePhaseDraft(opts?: {
     customerLabel: "Intake",
     staffLabel: "Intake",
     statusKeys: ["submitted"],
+    actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+    progression: "next",
+    completesOn: "manual",
+    acknowledgement: { policy: "none" },
+    adminTasks: [],
     disabled: false,
   };
   stages[1] = {
@@ -56,9 +61,11 @@ function makeThreePhaseDraft(opts?: {
     customerLabel: "Review",
     staffLabel: "Review",
     statusKeys: ["in_review"],
+    actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+    progression: opts?.middleReview ? "submit_lock" : "next",
     completesOn: opts?.middlePayment ? "payment" : "manual",
     acknowledgement: opts?.middlePolicyAck
-      ? { policy: "policy_centre", policyPublicId: POLICY_ULID, signatureMode: "click", askAgainOnNewVersion: false }
+      ? { policy: "required", source: "policy", policyPublicId: POLICY_ULID, signatureMode: "checkbox" }
       : { policy: "none" },
     adminTasks: opts?.middleReview ? ["review_submission"] : [],
     disabled: opts?.disableMiddle === true ? true : undefined,
@@ -69,12 +76,18 @@ function makeThreePhaseDraft(opts?: {
     customerLabel: "Completed",
     staffLabel: "Completed",
     statusKeys: ["completed"],
+    actions: { uploadDocuments: false, answerQuestions: false, recordAudio: false, uploadAudio: false, teamFileReview: false },
+    progression: "next",
+    completesOn: "manual",
+    acknowledgement: { policy: "none" },
+    adminTasks: [],
     disabled: false,
   };
 
   const transitions = opts?.rewireBypass
     ? [
         { from: "submitted", to: "completed", allowedBy: ["staff", "admin"] as ("staff" | "admin" | "customer")[], notifyCustomer: true, requiresNote: false },
+        { from: "in_review", to: "completed", allowedBy: ["staff", "admin"] as ("staff" | "admin" | "customer")[], notifyCustomer: true, requiresNote: false },
       ]
     : [
         { from: "submitted", to: "in_review", allowedBy: ["staff", "admin", "customer"] as ("staff" | "admin" | "customer")[], notifyCustomer: true, requiresNote: false },
@@ -84,7 +97,7 @@ function makeThreePhaseDraft(opts?: {
   return {
     states: [
       { key: "submitted", label: "Submitted", customerLabel: "Submitted", kind: "initial", tone: "info" },
-      { key: "in_review", label: "In review", customerLabel: "In review", kind: "normal", tone: "warning" },
+      { key: "in_review", label: "In review", customerLabel: "In review", kind: "active", tone: "warning" },
       { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
     ],
     transitions,
@@ -95,7 +108,7 @@ function makeThreePhaseDraft(opts?: {
               key: "mid_gate",
               policyPublicId: POLICY_ULID,
               point: { stepKey: "in_review" },
-              signatureMode: "click" as const,
+              signatureMode: "checkbox" as const,
               askAgainOnNewVersion: false,
             },
           ],
@@ -127,8 +140,8 @@ describe("Increment 27 static scan — every orders.statusKey writer calls asser
             const windowText = lines.slice(windowStart, idx + 1).join("\n");
             if (/\.update\(\s*orders\s*\)/.test(windowText)) {
               hits.push({ file: path.relative(serverRoot, full), line: idx + 1 });
-              // Every writer must call assertStatusTargetOpen within the preceding 30 lines of the same writer
-              const guardWindow = lines.slice(Math.max(0, idx - 30), idx).join("\n");
+              // Every writer must call assertStatusTargetOpen within the preceding 45 lines of the same writer
+              const guardWindow = lines.slice(Math.max(0, idx - 45), idx).join("\n");
               expect(
                 guardWindow,
                 `orders.statusKey writer at ${path.relative(serverRoot, full)}:${idx + 1} must call assertStatusTargetOpen before writing statusKey`,
@@ -238,10 +251,7 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     t = await createTestDb({ schema: ordersTestSchema });
     h = createTestDeps({ db: t.db });
     await h.settings.set("orders.workflow_rules.enabled", true);
-    mod = createOrdersModule(h.deps, {
-      checkStageTargets: async () => {},
-      checkStagePolicy: async () => true,
-    });
+    mod = createOrdersModule(h.deps);
     h.services.orders = mod;
     h.services.identity = fakeIdentity(h, t.db) as unknown as Services["identity"];
     h.services.files = new FakeFiles() as unknown as Services["files"];
@@ -272,13 +282,13 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
 
   it("enforces STAGE_DISABLED_GATE_UNACKNOWLEDGED on publish and records acknowledged_disabled_gates in workflow.changed", async () => {
     const adminCall = call(admin.principal);
-    const created = await adminCall.workflows.drafts.create({
+    const created = await adminCall.admin.workflows.drafts.create({
       from: "blank",
       workflowKey: "inc27_gated_wf",
       name: "Inc 27 Gated",
     });
     const gatedDraft = makeThreePhaseDraft({ disableMiddle: true, rewireBypass: true, middlePayment: true });
-    const saved = await adminCall.workflows.drafts.save({
+    const saved = await adminCall.admin.workflows.drafts.save({
       draftId: created.publicId,
       expectedVersion: created.rowVersion,
       name: "Inc 27 Gated",
@@ -288,15 +298,15 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
 
     // Without acknowledgement -> refused with STAGE_DISABLED_GATE_UNACKNOWLEDGED
     await expect(
-      adminCall.workflows.drafts.publish({
+      adminCall.admin.workflows.drafts.publish({
         draftId: created.publicId,
         expectedVersion: saved.rowVersion,
         makeDefault: false,
       }),
-    ).rejects.toMatchObject({ code: "VALIDATION", reasonCode: "STAGE_DISABLED_GATE_UNACKNOWLEDGED" });
+    ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "STAGE_DISABLED_GATE_UNACKNOWLEDGED" } });
 
     // With acknowledgement -> succeeds and audits acknowledged_disabled_gates
-    const published = await adminCall.workflows.drafts.publish({
+    const published = await adminCall.admin.workflows.drafts.publish({
       draftId: created.publicId,
       expectedVersion: saved.rowVersion,
       makeDefault: false,
@@ -314,45 +324,47 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     const adminCall = call(admin.principal);
 
     // Publish v1 with [intake, review_step, done_step]
-    const d1 = await adminCall.workflows.drafts.create({ from: "blank", workflowKey: "inc27_lineage_wf", name: "Lineage WF" });
-    const s1 = await adminCall.workflows.drafts.save({
+    const d1 = await adminCall.admin.workflows.drafts.create({ from: "blank", workflowKey: "inc27_lineage_wf", name: "Lineage WF" });
+    const s1 = await adminCall.admin.workflows.drafts.save({
       draftId: d1.publicId,
       expectedVersion: d1.rowVersion,
       name: "Lineage WF",
       definition: makeThreePhaseDraft({ disableMiddle: false, rewireBypass: false }),
     });
-    const v1 = await adminCall.workflows.drafts.publish({
+    const v1 = await adminCall.admin.workflows.drafts.publish({
       draftId: d1.publicId,
       expectedVersion: s1.rowVersion,
       makeDefault: false,
     });
 
     // Publish v2 removing review_step (retiring its key)
-    const d2 = await adminCall.workflows.drafts.create({ from: "copy", workflowId: v1.workflowPublicId });
+    const d2 = await adminCall.admin.workflows.drafts.create({ from: "blank", workflowId: v1.workflowPublicId });
     const twoStageDef = makeThreePhaseDraft({ disableMiddle: false, rewireBypass: true });
+    twoStageDef.states = [twoStageDef.states[0]!, twoStageDef.states[2]!];
+    twoStageDef.transitions = [twoStageDef.transitions[0]!];
     twoStageDef.stages = [twoStageDef.stages![0]!, twoStageDef.stages![2]!];
-    const s2 = await adminCall.workflows.drafts.save({
+    const s2 = await adminCall.admin.workflows.drafts.save({
       draftId: d2.publicId,
       expectedVersion: d2.rowVersion,
       name: "Lineage WF",
       definition: twoStageDef,
     });
     expect(s2.publishable).toBe(true);
-    await adminCall.workflows.drafts.publish({
+    await adminCall.admin.workflows.drafts.publish({
       draftId: d2.publicId,
       expectedVersion: s2.rowVersion,
       makeDefault: false,
     });
 
     // Draft v3 attempting to reuse retired key "review_step" -> STAGE_KEY_RETIRED_REUSE on save, validate, publish
-    const d3 = await adminCall.workflows.drafts.create({ from: "copy", workflowId: v1.workflowPublicId });
+    const d3 = await adminCall.admin.workflows.drafts.create({ from: "blank", workflowId: v1.workflowPublicId });
     const reuseDef = makeThreePhaseDraft({ disableMiddle: false, rewireBypass: false });
 
-    const validated = await adminCall.workflows.drafts.validate({ definition: reuseDef, draftId: d3.publicId });
+    const validated = await adminCall.admin.workflows.drafts.validate({ definition: reuseDef, draftId: d3.publicId });
     expect(validated.publishable).toBe(false);
     expect(validated.issues.some((i) => i.code === "STAGE_KEY_RETIRED_REUSE" && i.path === "stages.1.key")).toBe(true);
 
-    const s3 = await adminCall.workflows.drafts.save({
+    const s3 = await adminCall.admin.workflows.drafts.save({
       draftId: d3.publicId,
       expectedVersion: d3.rowVersion,
       name: "Lineage WF",
@@ -362,30 +374,30 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     expect(s3.issues.some((i) => i.code === "STAGE_KEY_RETIRED_REUSE")).toBe(true);
 
     await expect(
-      adminCall.workflows.drafts.publish({
+      adminCall.admin.workflows.drafts.publish({
         draftId: d3.publicId,
         expectedVersion: s3.rowVersion,
         makeDefault: false,
       }),
-    ).rejects.toMatchObject({ code: "VALIDATION", reasonCode: "WORKFLOW_DRAFT_INVALID" });
+    ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "WORKFLOW_DRAFT_INVALID" } });
 
     // Discard d3, then restoreVersion(v1) -> allowed!
-    await adminCall.workflows.drafts.discard({ draftId: d3.publicId, expectedVersion: s3.rowVersion });
-    const wfVersions = await adminCall.workflows.versions({ workflowId: v1.workflowPublicId });
-    const v1Row = wfVersions.find((v) => v.versionNumber === 1)!;
-    const restored = await adminCall.workflows.restoreVersion({ workflowId: v1.workflowPublicId, versionId: v1Row.publicId });
-    const restoredView = await adminCall.workflows.drafts.get({ draftId: restored.publicId });
+    await adminCall.admin.workflows.drafts.discard({ draftId: d3.publicId, expectedVersion: s3.rowVersion });
+    const wfVersions = await adminCall.admin.workflows.versions({ workflowId: v1.workflowPublicId });
+    const v1Row = wfVersions.versions.find((v) => v.versionNumber === 1)!;
+    const restored = await adminCall.admin.workflows.restoreVersion({ workflowId: v1.workflowPublicId, versionId: v1Row.publicId });
+    const restoredView = await adminCall.admin.workflows.drafts.get({ draftId: restored.draftId });
     expect(restoredView.issues.some((i) => i.code === "STAGE_KEY_RETIRED_REUSE")).toBe(false);
     expect(restoredView.publishable).toBe(true);
 
     // Copying into a brand-new workflow starts fresh lineage -> allowed!
-    const copiedNew = await adminCall.workflows.drafts.create({
+    const copiedNew = await adminCall.admin.workflows.drafts.create({
       from: "copy",
       copyVersionId: v1Row.publicId,
       workflowKey: "inc27_lineage_copy",
       name: "Lineage Copy",
     });
-    const copiedView = await adminCall.workflows.drafts.get({ draftId: copiedNew.publicId });
+    const copiedView = await adminCall.admin.workflows.drafts.get({ draftId: copiedNew.publicId });
     expect(copiedView.issues.some((i) => i.code === "STAGE_KEY_RETIRED_REUSE")).toBe(false);
     expect(copiedView.publishable).toBe(true);
   });
@@ -395,14 +407,14 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     const staffCall = call(staff.principal);
 
     // Publish v1 (all 3 phases enabled) as default and create order1 bound to v1
-    const d1 = await adminCall.workflows.drafts.create({ from: "blank", workflowKey: "inc27_runtime_wf", name: "Runtime WF" });
-    const s1 = await adminCall.workflows.drafts.save({
+    const d1 = await adminCall.admin.workflows.drafts.create({ from: "blank", workflowKey: "inc27_runtime_wf", name: "Runtime WF" });
+    const s1 = await adminCall.admin.workflows.drafts.save({
       draftId: d1.publicId,
       expectedVersion: d1.rowVersion,
       name: "Runtime WF",
       definition: makeThreePhaseDraft({ disableMiddle: false, rewireBypass: false }),
     });
-    const v1 = await adminCall.workflows.drafts.publish({
+    const v1 = await adminCall.admin.workflows.drafts.publish({
       draftId: d1.publicId,
       expectedVersion: s1.rowVersion,
       makeDefault: true,
@@ -414,15 +426,15 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     });
 
     // Publish v2 with review_step disabled (rewired submitted -> completed) as default and create order2 bound to v2
-    const d2 = await adminCall.workflows.drafts.create({ from: "copy", workflowId: v1.workflowPublicId });
-    const s2 = await adminCall.workflows.drafts.save({
+    const d2 = await adminCall.admin.workflows.drafts.create({ from: "blank", workflowId: v1.workflowPublicId });
+    const s2 = await adminCall.admin.workflows.drafts.save({
       draftId: d2.publicId,
       expectedVersion: d2.rowVersion,
       name: "Runtime WF",
       definition: makeThreePhaseDraft({ disableMiddle: true, rewireBypass: true }),
     });
     expect(s2.publishable).toBe(true);
-    await adminCall.workflows.drafts.publish({
+    await adminCall.admin.workflows.drafts.publish({
       draftId: d2.publicId,
       expectedVersion: s2.rowVersion,
       makeDefault: true,
@@ -434,26 +446,44 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     });
 
     // R2: existing v1 order can STILL transition to in_review!
-    const v1Moved = await staffCall.orders.transition({
+    const v1Detail = await staffCall.get({ orderId: orderV1.publicId });
+    const v1Moved = await staffCall.transition({
       orderId: orderV1.publicId,
-      expectedVersion: orderV1.version,
+      expectedVersion: v1Detail.version,
       toStatus: "in_review",
     });
     expect(v1Moved.statusKey).toBe("in_review");
 
-    // v2 order: staff admin override (applyStatusInTx) to disabled status -> STAGE_DISABLED (409)
+    // v2 order: applyStatusInTx (override mode) to disabled status -> STAGE_DISABLED (409)
+    const [v2OrderRow] = await t.db.select({ id: orders.id, version: orders.version }).from(orders).where(eq(orders.publicId, orderV2.publicId)).limit(1);
     await expect(
-      adminCall.orders.overrideStatus({
-        orderId: orderV2.publicId,
-        expectedVersion: orderV2.version,
+      t.db.transaction((tx) =>
+        mod.orders.applyStatusInTx(tx, {
+          orderId: v2OrderRow!.id,
+          toStatus: "in_review",
+          principal: admin.principal,
+          actor: "admin",
+          mode: "override",
+          overrideReason: "override into disabled stage",
+          reasonCode: "ADMIN_OVERRIDE",
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT", reasonCode: "STAGE_DISABLED" });
+
+    // v2 order: transitionAsSystem to disabled status -> STAGE_DISABLED (409)
+    await expect(
+      mod.orders.transitionAsSystem({
+        orderPublicId: orderV2.publicId,
+        expectedVersion: v2OrderRow!.version,
         toStatus: "in_review",
-        reason: "Synthetic override attempt",
+        note: "system transition into disabled stage",
+        correlationId: "inc27-test",
       }),
     ).rejects.toMatchObject({ code: "CONFLICT", reasonCode: "STAGE_DISABLED" });
 
-    // v2 order: portable.isPortableStatusSupported returns false for disabled status
-    expect(await mod.portable.isPortableStatusSupported("in_review")).toBe(false);
-    expect(await mod.portable.isPortableStatusSupported("submitted")).toBe(true);
+    // v2 order: isPortableStatusSupported returns false for disabled status
+    expect(await mod.isPortableStatusSupported("in_review")).toBe(false);
+    expect(await mod.isPortableStatusSupported("submitted")).toBe(true);
 
     // Ensure v2 order's statusKey was untouched
     const [v2Row] = await t.db.select({ statusKey: orders.statusKey }).from(orders).where(eq(orders.publicId, orderV2.publicId)).limit(1);

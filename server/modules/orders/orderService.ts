@@ -1467,6 +1467,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           if (view.version !== input.expectedVersion) throw staleVersion();
           const actor = workflowActor(view);
           const bound = await workflows.byVersionId(tx, view.workflowVersionId);
+          assertStatusTargetOpen(bound, input.toStatus);
           const transition = actor ? transitionsFrom(bound.definition, view.statusKey, actor).find((t) => t.to === input.toStatus) : undefined;
           if (!transition) throw new DomainError("FORBIDDEN", "TRANSITION_NOT_ALLOWED", "That status change is not available for this order.");
           if (transition.requiresNote && !input.note) throw validation("NOTE_REQUIRED", "Please add a note explaining this change.");
@@ -1482,7 +1483,6 @@ export function createOrderService(deps: OrderServiceDeps) {
           // B6: a customer-side phase submit (any move out of a gated status) needs the gate met; cancel is always allowed.
           if (actor === "customer" && !isCancelTarget(bound, transition.to))
             await deps.gates.assertCustomerMayWork({ tx, orderId: view.id, actor: principal, action: "phase_submit", statusKey: view.statusKey });
-          assertStatusTargetOpen(bound, transition.to);
           await deps.requirements.onTransition(tx, principal, view, bound, transition.to);
           const now = deps.clock.now();
           const staffSide = actor !== "customer";
@@ -1567,6 +1567,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         if (row.lockState !== "none") throw orderLocked(row.lockState);
         if (row.version !== input.expectedVersion) throw staleVersion();
         const bound = await workflows.byVersionId(tx, row.workflowVersionId);
+        assertStatusTargetOpen(bound, input.toStatus);
         const transition = transitionsFrom(bound.definition, row.statusKey, "api").find((candidate) => candidate.to === input.toStatus);
         if (!transition) throw new DomainError("FORBIDDEN", "TRANSITION_NOT_ALLOWED", "That status change is not available for this order.");
         if (transition.requiresNote && !input.note) throw validation("NOTE_REQUIRED", "Please add a note explaining this change.");
@@ -1595,7 +1596,6 @@ export function createOrderService(deps: OrderServiceDeps) {
           promoLabel: row.promoLabel,
           bundleDiscountMinor: Math.max(0, row.discountMinor - row.promoDiscountMinor),
         };
-        assertStatusTargetOpen(bound, transition.to);
         await deps.requirements.onTransition(tx, null, view, bound, transition.to);
         const now = deps.clock.now();
         const note = input.note ? await insertNote(tx, { orderId: row.id, principal: null, visibility: "customer", body: input.note }) : null;
