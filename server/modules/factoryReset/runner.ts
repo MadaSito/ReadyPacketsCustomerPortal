@@ -389,8 +389,23 @@ export function createRunner(deps: ModuleDeps) {
     }
   }
 
+  /**
+   * N-25ad: a Docker installation keeps no backups. Preview and confirm refuse the option there, but a run row carried
+   * by a restored database or confirmed before RP_INSTALL_KIND changed may still ask for it. The stage then completes
+   * without touching anything (removed 0) and says so; it never throws, so a running reset is not stranded.
+   */
+  const backupsSkipped = (run: Pick<RunRow, "optionsJson">): boolean =>
+    optionsOf(run).backups && deps.config.installKind === "docker";
+
   async function backupsBatch(fence: Fence, run: RunRow): Promise<boolean> {
     if (!optionsOf(run).backups) return true;
+    if (backupsSkipped(run)) {
+      await unit(fence, async (_tx, _run, progress) => {
+        add(progress, "backups", 0);
+        progress.notices = [...new Set([...progress.notices, BACKUPS_SKIPPED_DOCKER])];
+      });
+      return true;
+    }
     const result = await deps.services.backup.factoryReset.deleteLocalArchives({
       runPublicId: fence.runPublicId, stage: "backups", assertFence: (tx) => checkFence(tx, fence),
     });
@@ -579,6 +594,7 @@ export function createRunner(deps: ModuleDeps) {
       await deps.audit.record({
         category: "system", eventName: "platform.factory_reset.stage_completed", action: "transition", outcome: "completed",
         ...event, attributes: { stage }, safeCounts: stageDelta(progress),
+        ...(stage === "backups" && backupsSkipped(run) ? { reasonCode: BACKUPS_SKIPPED_REASON } : {}),
       }, tx);
       progress.done = [];
       progress.cursor = 0;
@@ -630,7 +646,8 @@ export function createRunner(deps: ModuleDeps) {
       }
       const notices = [NOTICES_QUEUED];
       if (optionsOf(run).configuration) notices.push(MAIL_SETTINGS_RESET);
-      notices.push(backupsNotice(optionsOf(run).backups)); // N-25t: which backups choice was made, and what it means
+      // N-25t: which backups choice was made, and what it means. N-25ad: on Docker the choice cannot be carried out.
+      notices.push(backupsSkipped(run) ? BACKUPS_SKIPPED_DOCKER : backupsNotice(optionsOf(run).backups));
       progress.notices = [...new Set([...progress.notices, ...notices])];
     });
   }
@@ -699,6 +716,11 @@ export const BACKUPS_KEPT = "Backup archives on this server are kept and still c
 export const BACKUPS_DELETED = "The backup archives the portal lists on this server, including pre-upgrade backups, are "
   + "deleted. Copies you made outside the portal and off-server backup copies are never touched by a reset and may still "
   + "contain the erased customers and orders; deal with them separately.";
+/** N-25ad: report notice and audit reason when a run asked to delete backups on an installation that keeps none. */
+export const BACKUPS_SKIPPED_REASON = "BACKUPS_SKIPPED_DOCKER";
+export const BACKUPS_SKIPPED_DOCKER = "This installation keeps no backups, so the backups step deleted nothing. Copies you "
+  + "made outside the portal and off-server backup copies are never touched by a reset and may still contain the erased "
+  + "customers and orders; deal with them separately.";
 export function backupsNotice(deleteBackups: boolean): string {
   return deleteBackups ? BACKUPS_DELETED : BACKUPS_KEPT;
 }

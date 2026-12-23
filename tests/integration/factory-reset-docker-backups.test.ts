@@ -1,13 +1,20 @@
 /**
  * Increment 25 (contract D7.2, D14; lead's ruling of 2026-12-23): a Docker installation keeps no backups, so the
  * `backups` option is native only. Readiness names the installation kind, and the server refuses the option on
- * Docker at preview and at confirm (`BACKUPS_NOT_AVAILABLE`), before anything is read or written.
+ * Docker at preview and at confirm (`BACKUPS_NOT_AVAILABLE`), before anything is read or written. N-25ad: a run row that
+ * still asks for it (a restored database, or a confirm before RP_INSTALL_KIND changed) finishes on Docker without
+ * touching any archive, with a named notice and audit reason; native behaviour is covered by the run journey.
  * Real MySQL, real HTTP stack, fake clock. SYNTHETIC data only (example.test).
  */
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ulid } from "../../server/core/ids.js";
+import { BACKUPS_DELETED, BACKUPS_SKIPPED_DOCKER, BACKUPS_SKIPPED_REASON } from "../../server/modules/factoryReset/runner.js";
 import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
 import { signPreviewToken } from "../../server/modules/factoryReset/token.js";
+import { createObjectStorage } from "../../server/modules/files/storage.js";
 import { createFieldCrypto } from "../../server/security/fieldCrypto.js";
+import { silentLogger } from "../helpers/fakes.js";
 import { HOST, bootstrapAdmin, Browser, createSystem, stepUp, type ReadyAdmin, type System } from "./harness.js";
 
 const BACKUPS = { staff: false, backups: true, configuration: false };
@@ -82,4 +89,47 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     const p = Browser.ok(await nativeAdmin.browser.mutate<{ options: typeof BACKUPS }>("factoryReset.preview", { options: BACKUPS }));
     expect(p.options.backups).toBe(true);
   });
+
+  it("N-25ad: a run row that still asks to delete backups finishes on Docker and touches no archive", async () => {
+    const storage = createObjectStorage({ config: { storageDir: docker.config.storageDir }, logger: silentLogger });
+    const now = docker.clock.now();
+    const archiveKey = storage.newKey("backups");
+    await storage.put(archiveKey, Buffer.from("synthetic archive"));
+    const archiveId = ulid(now.getTime() + 1);
+    await docker.t.pool.query(`INSERT INTO backup_archives (public_id, state, installation_id, release_ref, storage_key, created_at, updated_at)
+      VALUES (?, 'completed', 'synthetic-installation', 'synthetic', ?, ?, ?)`, [archiveId, archiveKey, now, now]);
+    const archiveBefore = (await docker.t.pool.query("SELECT * FROM backup_archives WHERE public_id = ?", [archiveId]))[0];
+
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const p = Browser.ok(await dockerAdmin.browser.mutate<{ previewToken: string; requiredAcknowledgements: string[] }>(
+      "factoryReset.preview", { options: NO_OPTIONS }));
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const acknowledgements = Object.fromEntries(p.requiredAcknowledgements.map((key) => [key, true]));
+    const confirmed = Browser.ok(await dockerAdmin.browser.mutate<{ runId: string }>("factoryReset.confirm", {
+      previewToken: p.previewToken, confirmationHost: HOST, acknowledgements,
+    }));
+    // The row as a restored database or an earlier native configuration would carry it.
+    await docker.t.db.update(factoryResetRuns).set({ optionsJson: JSON.stringify(BACKUPS) })
+      .where(eq(factoryResetRuns.publicId, confirmed.runId));
+
+    docker.clock.advance(11 * 60_000);
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    let run = Browser.ok(await dockerAdmin.browser.mutate<{ state: string }>("factoryReset.start", { runId: confirmed.runId }));
+    for (let i = 0; i < 40 && run.state === "running"; i += 1) {
+      run = Browser.ok(await dockerAdmin.browser.mutate<{ state: string }>("factoryReset.continue", { runId: confirmed.runId }));
+    }
+    expect(run.state).toBe("completed");
+
+    await expect(storage.stat(archiveKey)).resolves.not.toBeNull();
+    expect((await docker.t.pool.query("SELECT * FROM backup_archives WHERE public_id = ?", [archiveId]))[0]).toEqual(archiveBefore);
+    const [row] = await docker.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, confirmed.runId));
+    const progress = JSON.parse(row!.countsJson) as { notices: string[]; removed: Record<string, number> };
+    expect(progress.notices).toContain(BACKUPS_SKIPPED_DOCKER);
+    expect(progress.notices).not.toContain(BACKUPS_DELETED);
+    expect(progress.removed.backups ?? 0).toBe(0);
+    const stages = await docker.audit({ eventName: "platform.factory_reset.stage_completed" });
+    const backupsStage = stages.filter((e) => e.attributes.stage === "backups");
+    expect(backupsStage.map((e) => e.reasonCode)).toEqual([BACKUPS_SKIPPED_REASON]);
+    expect(stages.filter((e) => e.reasonCode === BACKUPS_SKIPPED_REASON)).toHaveLength(1);
+  }, 180_000);
 });
