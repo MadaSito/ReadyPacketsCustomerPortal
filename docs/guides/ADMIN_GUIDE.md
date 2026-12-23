@@ -2837,9 +2837,11 @@ A factory reset ends by queueing a "finished" notice for every administrator. No
   such a reset, completion notices cannot be sent until mail is set up again. The preview says so before you confirm.
 - Backups. Without the "delete local backup archives" option, the backup archives on this server are kept and still
   contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back:
-  into a scratch database for a drill, into the live database for a real restore. With the option, the backup archives the
-  portal lists on this server are deleted, including pre-upgrade backups; restore-drill scratch databases are dropped
-  when each drill ends. In both cases off-server copies (remote backup copies and any copies you made yourself) are
+  into a scratch database for a drill, into the live database for a real restore. With the option, the archive files of
+  every backup the portal lists on this server are deleted, for every trigger, including pre-upgrade backups. Their rows
+  stay in the backup list, marked purged, and backup history, legal holds, restore-drill and verification records and
+  the records of off-server copies are kept. The option is refused while any backup legal hold is in force.
+  Restore-drill scratch databases are dropped when each drill ends, not by the reset. In both cases off-server copies (remote backup copies and any copies you made yourself) are
   never touched by the reset. You, the owner, must deal with them separately. The preview says this next to the option
   before you confirm, and the report records which choice was made.
 - A backup that starts while a reset is being confirmed is refused and its record is marked failed in the same step,
