@@ -1174,6 +1174,7 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
         orderId: row.id,
         workflowVersionId: row.workflowVersionId,
         statusKey: row.statusKey,
+        paymentState: row.paymentState,
         currentStageKey: index >= 0 ? model.stages[index]!.key : null,
         stages: model.derived ? [] : model.stages,
         completionRevision: row.completionRevision,
