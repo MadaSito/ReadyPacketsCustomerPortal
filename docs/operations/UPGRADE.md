@@ -341,6 +341,18 @@ failed`), the run stays fenced at `phase=draining` and prints `Upgrade interrupt
 running but are not enabled. Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in
 [section 6](#6-recovery-if-an-upgrade-stops-mid-way): its steps are the same ones the script tried.
 
+### Docker installs: no check, check by hand
+
+The check above is in the native `deploy/upgrade.sh` only. The Docker update command (`rp-docker.sh up`) does not
+check for an open factory reset, and it does not check for attempts left 'unknown', drain the queue or take a backup
+either. Before updating a Docker install, check by hand:
+
+1. Administration -> Factory reset (/admin/factory-reset): no reset is scheduled or started. If one is, deal with it
+   first (below).
+2. /admin/jobs: no attempt is left 'unknown'; reconcile any that are.
+3. Maintenance is on and the queue shows 'Queue drained', and a backup is taken (see the
+   [Docker README](../../deploy/docker/README.md#upgrading-an-existing-stack)).
+
 ### Dealing with the open reset
 
 - **Scheduled, not started:** cancel it in **Administration → Factory reset** (`/admin/factory-reset`), or let its
