@@ -478,7 +478,8 @@ Verification:
   tested:** there is no permitted receiver and the egress allowlist was left unchanged, so every dispatch ended at the
   egress check. Redeliver and Retry not tested. SharePoint not tested.
 - **Merged** as `b43d2933` (merge commit, parents `485a29a1` and `cc0e0730`; its tree equals the tree of `cc0e0730`)
-  with "MERGE AUTHORISED cc0e0730…" from the lead. CI on `main` at `b43d2933`: to be recorded.
+  with "MERGE AUTHORISED cc0e0730…" from the lead. CI on `main` at `b43d2933` (read by delivery_builder): 19 success,
+  1 skipped (Dependency review), 0 failure, no re-run.
 - **Not tested anywhere:** live SIEM forwarding to an external destination; Safari and Firefox, physical phones,
   screen readers, the owner's server.
 
