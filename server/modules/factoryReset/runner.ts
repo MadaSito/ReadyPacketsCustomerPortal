@@ -696,8 +696,9 @@ export const BACKUPS_KEPT = "Backup archives on this server are kept and still c
   + "Restoring one, or running a restore drill from one, brings that data back: into a scratch database for a drill, "
   + "into the live database for a real restore. Off-server backup copies are never touched by a reset; deal with them "
   + "separately.";
-export const BACKUPS_DELETED = "Backup archives on this server are deleted. Off-server backup copies are never touched by a "
-  + "reset and may still contain the erased customers and orders; deal with them separately.";
+export const BACKUPS_DELETED = "The backup archives the portal lists on this server, including pre-upgrade backups, are "
+  + "deleted. Copies you made outside the portal and off-server backup copies are never touched by a reset and may still "
+  + "contain the erased customers and orders; deal with them separately.";
 export function backupsNotice(deleteBackups: boolean): string {
   return deleteBackups ? BACKUPS_DELETED : BACKUPS_KEPT;
 }

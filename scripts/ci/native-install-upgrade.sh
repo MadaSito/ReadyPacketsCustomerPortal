@@ -367,6 +367,51 @@ factory_reset_refusal running "$open_run_message"
 grep -qF 'sudo bash deploy/factory-reset-release.sh' "$work/factory-reset-running.out" || fail 'the refusal does not name the host release command'
 jobs_sql "UPDATE factory_reset_runs SET state = 'scheduled', start_deadline = UTC_TIMESTAMP(3) + INTERVAL 1 HOUR"
 factory_reset_refusal scheduled "$open_run_message"
+jobs_sql "UPDATE factory_reset_runs SET state = 'failed'"
+factory_reset_refusal failed "$open_run_message"
+
+# L-25x and N-25v: a scheduled run whose start deadline has passed does not hold the gate (the deadline arm), so with
+# one in the table the first two checks pass and the services stop. The run then turns 'paused' (as if it had been
+# confirmed and started in the meantime; the state arm), and the third check, after the stop, refuses. Nothing has
+# changed yet, so the script brings the old release back: services active, no fence, no state file, no pre-upgrade
+# backup, no migration, and a non-zero exit.
+step 'verifying a factory reset seen after the services stop brings the old release back and exits non-zero'
+jobs_sql "UPDATE factory_reset_runs SET state = 'scheduled', start_deadline = UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE"
+migrations_before=$(jobs_sql 'SELECT COUNT(*) FROM __drizzle_migrations')
+pre_upgrade_before=$(jobs_sql "SELECT COUNT(*) FROM backup_archives WHERE trigger_kind = 'pre_upgrade'")
+(
+    for ((i = 0; i < 6000; i++)); do
+        if [[ -e /etc/readypackets/upgrade-state ]]; then
+            jobs_sql "UPDATE factory_reset_runs SET state = 'paused'"
+            exit 0
+        fi
+        sleep 0.2
+    done
+    exit 1
+) &
+pauser=$!
+out="$work/factory-reset-after-stop.out"
+if bash "$repo_dir/deploy/upgrade.sh" --yes "$candidate_sha" >"$out" 2>&1; then
+    fail 'upgrade.sh continued with a factory reset that was opened before the services stopped'
+fi
+if kill -0 "$pauser" 2>/dev/null; then
+    kill "$pauser" 2>/dev/null || true
+    cat -v "$out"
+    fail 'upgrade.sh stopped before it fenced traffic (the expired scheduled run held the gate)'
+fi
+wait "$pauser" || fail 'the run was not paused during the upgrade'
+grep -qF "$open_run_message" "$out" || { cat -v "$out"; fail 'unexpected refusal message after the stop'; }
+grep -qF 'The old release was started again and public traffic is open; no backup was taken and no migration ran.' "$out" ||
+    { cat -v "$out"; fail 'the refusal after the stop does not say the old release is back'; }
+expect 'portal service after the refusal after the stop' "$(systemctl is-active readypackets-portal.service)" active
+expect 'worker service after the refusal after the stop' "$(systemctl is-active readypackets-worker.service)" active
+expect 'portal service enabled after the refusal after the stop' "$(systemctl is-enabled readypackets-portal.service)" enabled
+expect 'worker service enabled after the refusal after the stop' "$(systemctl is-enabled readypackets-worker.service)" enabled
+[[ ! -e /etc/nginx/readypackets-maintenance ]] || fail 'the refusal after the stop left a traffic fence'
+[[ ! -e /etc/readypackets/upgrade-state ]] || fail 'the refusal after the stop left an upgrade state'
+expect 'current release after the refusal after the stop' "$(readlink -f /opt/readypackets/current)" "/opt/readypackets/releases/$baseline_sha"
+expect 'migrations after the refusal after the stop' "$(jobs_sql 'SELECT COUNT(*) FROM __drizzle_migrations')" "$migrations_before"
+expect 'pre-upgrade backups after the refusal after the stop' "$(jobs_sql "SELECT COUNT(*) FROM backup_archives WHERE trigger_kind = 'pre_upgrade'")" "$pre_upgrade_before"
 jobs_sql "DROP TABLE factory_reset_runs"
 jobs_sql "CREATE TABLE factory_reset_runs (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, active_slot tinyint unsigned)"
 factory_reset_refusal unreadable 'could not read factory_reset_runs; the upgrade stops because an open factory reset cannot be ruled out'

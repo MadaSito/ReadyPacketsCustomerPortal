@@ -164,8 +164,26 @@ factory_reset_gate() {
     held=$(mysql_schema -e "SELECT COUNT(*) AS held FROM \`factory_reset_runs\` WHERE \`active_slot\` = 1 AND (\`state\` <> 'scheduled' OR \`start_deadline\` > UTC_TIMESTAMP(3))") ||
         die 'could not read factory_reset_runs; the upgrade stops because an open factory reset cannot be ruled out'
     [[ $held =~ ^[0-9]+$ ]] || die 'unexpected answer while reading factory_reset_runs'
-    ((held == 0)) ||
-        die 'a factory reset is open on this installation; finish or abandon it before upgrading. See it in Administration -> Factory reset (/admin/factory-reset). A started reset that cannot be continued from the portal can be released on this server only, from an interactive root terminal: sudo bash deploy/factory-reset-release.sh (see docs/operations/UPGRADE.md)'
+    ((held == 0)) && return 0
+    # L-25x: after the services stop, nothing of this upgrade has changed yet (no backup, no migration, and the old
+    # release is still current). The reset can only be finished, cancelled or abandoned from the running portal, so
+    # bring the old release back exactly as it was before this run, then stop with the same refusal.
+    if [[ ${1:-} == after_stop ]]; then
+        restore_old_release_after_refusal
+        printf 'ReadyPackets: a factory reset was confirmed while the upgrade was preparing. The old release was started again and public traffic is open; no backup was taken and no migration ran.\n' >&2
+    fi
+    die 'a factory reset is open on this installation; finish or abandon it before upgrading. See it in Administration -> Factory reset (/admin/factory-reset). A started reset that cannot be continued from the portal can be released on this server only, from an interactive root terminal: sudo bash deploy/factory-reset-release.sh (see docs/operations/UPGRADE.md)'
+}
+# L-25x: the steps of "Stopped at BACKUP-VERIFIED (the same applies to phase=draining)" in docs/operations/UPGRADE.md,
+# for the one refusal after the stop that is not a fault: an open factory reset. A step that fails leaves the run as
+# phase=draining (fenced, the exit trap reports it), as before this change.
+restore_old_release_after_refusal() {
+    systemctl start "$worker" "$web"
+    check_http local
+    systemctl enable "$worker" "$web"
+    if [[ "$timer_enabled" == yes ]]; then systemctl enable --now "$timer"; fi
+    rm -f -- "$maintenance" "$conf/upgrade-state"
+    phase=restored
 }
 unknown_jobs_gate
 factory_reset_gate
@@ -212,7 +230,7 @@ record_phase() {
 record_phase
 on_upgrade_exit() {
     local status=$?
-    if ((status != 0)); then
+    if ((status != 0)) && [[ "$phase" != restored ]]; then
         touch "$maintenance" || true
         if [[ "$phase" == migration_started || "$phase" == verifying ]]; then
             systemctl disable --now "$timer" "$web" "$worker" || true
@@ -239,7 +257,9 @@ running_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'run
 unknown_jobs=$(mysql_schema -e "SELECT COUNT(*) FROM job_runs WHERE state = 'unknown' AND reconciled_at IS NULL")
 ((running_jobs == 0 && unknown_jobs == 0)) ||
     die "queue is not cleanly drained after stopping services (running=$running_jobs, unknown=$unknown_jobs); inspect job_runs before upgrading"
-factory_reset_gate
+# The third check: a reset can be confirmed in the running portal between the second check and the stop (the
+# DRAINED question can wait for any time). With the services stopped no one can confirm one any more.
+factory_reset_gate after_stop
 
 for trigger in cli pre_upgrade; do
     [[ $(systemctl show "readypackets-backup@$trigger.service" -p ActiveState --value) == inactive ]] ||

@@ -1281,6 +1281,22 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
       next to the backups option before confirm, and the report's `notices` records the same sentence for the choice
       made. Kept archives still hold the erased data, and restoring one (or a drill) brings it back. Off-server copies
       are never touched in either case. The admin guide says the same.
+    - N-25w (reviewer's read of e3d730df): `BACKUPS_DELETED` names its scope, the backup archives the portal lists
+      (`backup_archives` rows with a `storage_key`). Pre-upgrade backups are such rows (`trigger_kind = 'pre_upgrade'`,
+      `upgrade.sh`). Restore-drill scratch databases are dropped in the drill's `finally` (best effort), not by the reset.
+    - L-25x (reviewer's read of e3d730df, lead's ruling): `upgrade.sh` checks for an open reset three times. The first
+      two (before and after the build) run while the portal is up, so a refusal there leaves everything running. The
+      third runs after the services stop, because a reset can be confirmed in the portal while the DRAINED question
+      waits. Nothing has changed at that point (no backup, no migration, the old release is current), so a refusal
+      there now starts the old release again, re-enables the units (and the backup timer if it was enabled), removes
+      the fence and the state file, says so, and exits 1. A read failure at the third check still stops fenced
+      (`phase=draining`), as before. The reset itself never needs the services down: it is finished, cancelled or
+      abandoned from the portal, or released with `factory-reset-release.sh`. CI (`native-install-upgrade.sh`)
+      covers it with a run that is paused after the fence goes up.
+    - N-25v: CI also covers `failed` (refused) and `scheduled` with a passed deadline (not held; the first two checks
+      pass with it).
+    - Follow-ups, recorded: N-25u (a unit test that the SQL in `upgrade.sh` equals `HELD_SQL_DB_CLOCK`); N-25y
+      (`rp-docker.sh` takes no deploy lock for the release command; document it as single-operator).
 
 ## Appendix — table classification (r2 content of the manifest)
 
