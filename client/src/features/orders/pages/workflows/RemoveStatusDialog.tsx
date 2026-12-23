@@ -51,9 +51,8 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
   const [modeChoice, setModeChoice] = useState<{ index: number | null; mode: "remove" | "remap" }>({ index: null, mode: "remove" });
   const [replacementChoice, setReplacementChoice] = useState<{ index: number | null; key: string }>({ index: null, key: "" });
 
-  if (!open || index === null || !refs) return null;
-
-  const defaultMode: "remove" | "remap" = refs.requiresReplacement ? "remap" : "remove";
+  const isOpen = Boolean(open && index !== null && refs);
+  const defaultMode: "remove" | "remap" = refs?.requiresReplacement ? "remap" : "remove";
   const mode: "remove" | "remap" = modeChoice.index === index ? modeChoice.mode : defaultMode;
   const setMode = (next: "remove" | "remap") => setModeChoice({ index, mode: next });
 
@@ -64,21 +63,23 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
       : defaultReplacement;
   const setReplacementKey = (key: string) => setReplacementChoice({ index, key });
 
-  const hasRefsOrInitial = refs.totalReferences > 0 || refs.isSoleInitial;
-  const gateNames = refs.acceptanceGates.map((gate) => {
+  const hasRefsOrInitial = Boolean(refs && (refs.totalReferences > 0 || refs.isSoleInitial));
+  const gateNames = (refs?.acceptanceGates ?? []).map((gate) => {
     const title = policyTitleById.get(gate.policyPublicId);
     return title ? `${title} (${gate.key})` : gate.key;
   });
 
   const canRemap = replacements.length > 0;
-  const canConfirm = !hasRefsOrInitial
-    ? true
-    : mode === "remap"
-      ? Boolean(replacementKey) && replacements.some((s) => s.key === replacementKey)
-      : !refs.requiresReplacement;
+  const canConfirm = !refs
+    ? false
+    : !hasRefsOrInitial
+      ? true
+      : mode === "remap"
+        ? Boolean(replacementKey) && replacements.some((s) => s.key === replacementKey)
+        : !refs.requiresReplacement;
 
   const handleConfirm = () => {
-    if (!canConfirm) return;
+    if (!canConfirm || index === null) return;
     const resolution: StatusRemovalResolution =
       !hasRefsOrInitial || mode === "remove" ? { mode: "remove" } : { mode: "remap", replacementKey };
     onConfirm(index, resolution);
@@ -87,10 +88,10 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
 
   return (
     <Dialog
-      open={open}
+      open={isOpen}
       onOpenChange={onOpenChange}
       returnFocusRef={returnFocusRef}
-      title={`Remove status “${refs.label}”?`}
+      title={refs ? `Remove status “${refs.label}”?` : "Remove status"}
       description="Changes apply to this draft only. Published workflow versions and existing orders are never changed."
       footer={
         <>
@@ -107,6 +108,7 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
         </>
       }
     >
+      {refs ? (
       <div className="flex min-w-0 flex-col gap-4">
         {!hasRefsOrInitial ? (
           <p className="text-body">
@@ -210,7 +212,11 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
 
             {mode === "remap" ? (
               canRemap ? (
-                <Field label="Replacement status" required>
+                <Field
+                  label="Replacement status"
+                  required
+                  hint="Only eligible statuses are offered. Statuses already used by another phase, final statuses, and cancelled statuses are excluded."
+                >
                   <Select
                     value={replacementKey}
                     options={replacements.map((state) => ({
@@ -223,8 +229,8 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
               ) : (
                 <Callout tone="warning">
                   {refs.isSoleInitial
-                    ? `No remaining status in this draft can become the Start status for “${refs.label}” (final or cancelled statuses cannot be the starting status). Add a non-final, non-cancelled status first.`
-                    : `No remaining status in this draft can validly replace “${refs.label}” (for example, statuses already assigned to another phase or final statuses when a policy gate is attached cannot be chosen). Add another status or adjust those references first.`}
+                    ? `No remaining status in this draft can become the Start status for “${refs.label}” (statuses already used by another phase, final statuses, and cancelled statuses are excluded). Add a non-final, non-cancelled status first.`
+                    : `No remaining status in this draft can validly replace “${refs.label}” (statuses already used by another phase, final statuses, and cancelled statuses are excluded). Add another status or adjust those references first.`}
                 </Callout>
               )
             ) : null}
@@ -237,6 +243,7 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
           </>
         )}
       </div>
+      ) : null}
     </Dialog>
   );
 }

@@ -8,6 +8,8 @@
  * `stage.actions.answerQuestions` automatically.
  */
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { WORKFLOW_MARKUP_MESSAGE, WORKFLOW_MARKUP_RE } from "@shared/workflowStages";
 import { Button, Checkbox, Field, IconButton, Textarea } from "@/ui";
 
 export const MAX_STAGE_QUESTIONS = 20;
@@ -34,16 +36,47 @@ export function PhaseQuestionsSection({
   errors,
   disabled,
   id,
+  stageIndex,
 }: {
   questions: readonly StageQuestionTemplate[];
   onChange: (next: StageQuestionTemplate[]) => void;
   errors: Readonly<Record<string, string>>;
   disabled: boolean;
   id: (suffix: string) => string;
+  stageIndex?: number;
 }) {
+  const [touchedKeys, setTouchedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingFocusKey = useRef<string | null>(null);
+  const pendingFocusAdd = useRef(false);
+
+  useEffect(() => {
+    if (pendingFocusKey.current) {
+      const targetKey = pendingFocusKey.current;
+      pendingFocusKey.current = null;
+      const el = document.getElementById(id(`question-${targetKey}-prompt`));
+      el?.focus();
+    } else if (pendingFocusAdd.current) {
+      pendingFocusAdd.current = false;
+      addButtonRef.current?.focus();
+    }
+  }, [questions, id]);
+
+  const markTouched = (key: string) => {
+    setTouchedKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
   const addQuestion = () => {
     if (disabled || questions.length >= MAX_STAGE_QUESTIONS) return;
-    onChange([...questions, { key: nextQuestionKey(questions), prompt: "", required: false }]);
+    const key = nextQuestionKey(questions);
+    pendingFocusKey.current = key;
+    pendingFocusAdd.current = false;
+    onChange([...questions, { key, prompt: "", required: false }]);
   };
 
   const updateAt = (index: number, patch: Partial<StageQuestionTemplate>) => {
@@ -60,6 +93,14 @@ export function PhaseQuestionsSection({
   };
 
   const removeAt = (index: number) => {
+    const nextTarget = questions[index + 1] ?? questions[index - 1] ?? null;
+    if (nextTarget) {
+      pendingFocusKey.current = nextTarget.key;
+      pendingFocusAdd.current = false;
+    } else {
+      pendingFocusKey.current = null;
+      pendingFocusAdd.current = true;
+    }
     onChange(questions.filter((_, i) => i !== index));
   };
 
@@ -74,7 +115,15 @@ export function PhaseQuestionsSection({
         <ol className="grid min-w-0 gap-3">
           {questions.map((question, index) => {
             const number = index + 1;
-            const promptError = errors[`${index}.prompt`];
+            const touched = touchedKeys.has(question.key);
+            const clientPromptError = touched
+              ? WORKFLOW_MARKUP_RE.test(question.prompt)
+                ? WORKFLOW_MARKUP_MESSAGE
+                : question.prompt.trim().length === 0
+                  ? "Enter a question prompt."
+                  : undefined
+              : undefined;
+            const promptError = errors[`${index}.prompt`] ?? clientPromptError;
             const keyError = errors[`${index}.key`];
             return (
               <li
@@ -123,6 +172,8 @@ export function PhaseQuestionsSection({
                       maxLength={MAX_STAGE_QUESTION_PROMPT}
                       disabled={disabled}
                       value={question.prompt}
+                      data-issue-path={stageIndex !== undefined ? `stages.${stageIndex}.questions.${index}.prompt` : undefined}
+                      onBlur={() => markTouched(question.key)}
                       onChange={(event) => updateAt(index, { prompt: event.currentTarget.value })}
                     />
                   </Field>
@@ -157,6 +208,7 @@ export function PhaseQuestionsSection({
       )}
       <div className="flex flex-wrap items-center gap-3">
         <Button
+          ref={addButtonRef}
           size="sm"
           variant="secondary"
           leadingIcon={<Plus aria-hidden="true" />}

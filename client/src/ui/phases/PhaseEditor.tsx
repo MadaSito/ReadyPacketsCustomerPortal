@@ -218,7 +218,7 @@ export function PhaseEditor({
                   <div className="min-w-0 flex-1">
                     {(() => { const CardH = `h${cardLevel}` as const; return (
                       <CardH className="min-w-0">
-                        <button id={`${uid}-${cardId}-toggle`} type="button" aria-expanded={open} aria-controls={bodyId}
+                        <button id={`${uid}-${cardId}-toggle`} type="button" data-phase-toggle-index={index} aria-expanded={open} aria-controls={bodyId}
                           onClick={() => setExpanded((prior) => { const next = new Set(prior); if (next.has(cardId)) next.delete(cardId); else next.add(cardId); return next; })}
                           className="flex min-h-11 w-full min-w-0 items-start gap-2 rounded-[var(--radius-control)] text-left">
                           <ChevronDown aria-hidden="true" className={cn("mt-1 size-4 shrink-0 text-muted transition-transform", !open && "-rotate-90")} />

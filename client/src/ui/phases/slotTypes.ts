@@ -14,6 +14,8 @@
 export interface PhaseSlotContext {
   /** Stable key of this phase (stage). Empty while the administrator is still typing a new key. */
   stageKey: string;
+  /** Human-readable label of this phase for unique accessible control names across phase cards. */
+  stageLabel?: string;
   /** 0-based position of the phase in the workflow. */
   stageIndex: number;
   /** Status keys this phase uses (from the status catalogue). */

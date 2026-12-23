@@ -287,7 +287,7 @@ describe("Increment 26 W1: schema-complete status removal from drafts", () => {
       </main>,
     );
     const dialog = await screen.findByRole("dialog", { name: /Remove status “Submitted”/ });
-    expect(within(dialog).getByText(/final or cancelled statuses cannot be the starting status/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/final statuses, and cancelled statuses are excluded/i)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Remap and remove status" })).toBeDisabled();
   });
 });
@@ -324,8 +324,8 @@ describe("Increment 26 W2: larger acceptance controls and 44 px targets", () => 
     const acceptanceFieldset = screen.getByRole("group", { name: "Acceptance" });
     expect(acceptanceFieldset.className).toContain("@2xl:col-span-2");
 
-    const teamRadio = within(acceptanceFieldset).getByRole("radio", { name: "A team member accepts it" });
-    const autoRadio = within(acceptanceFieldset).getByRole("radio", { name: "Accepted automatically when submitted" });
+    const teamRadio = within(acceptanceFieldset).getByRole("radio", { name: /^A team member accepts it/ });
+    const autoRadio = within(acceptanceFieldset).getByRole("radio", { name: /^Accepted automatically when submitted/ });
     expect(teamRadio).toHaveAccessibleDescription(/waits in review/i);
     expect(autoRadio).toHaveAccessibleDescription(/completes immediately/i);
     const teamRow = teamRadio.closest("label");
@@ -778,8 +778,8 @@ describe("Increment 26 S1: per-phase Document and Audio folder creation switches
     expect(screen.getByText(PHASE_FOLDERS_CREATED_HINT)).toBeInTheDocument();
     expect(PHASE_FOLDERS_CREATED_HINT).toMatch(/Default folders/i);
 
-    const docSwitch = screen.getByRole("switch", { name: "Create the Document folder for each order" });
-    const audioSwitch = screen.getByRole("switch", { name: "Create the Audio folder for each order" });
+    const docSwitch = screen.getByRole("switch", { name: /^Create the Document folder for each order/ });
+    const audioSwitch = screen.getByRole("switch", { name: /^Create the Audio folder for each order/ });
     expect(docSwitch).toBeChecked();
     expect(audioSwitch).toBeChecked();
 
@@ -787,7 +787,7 @@ describe("Increment 26 S1: per-phase Document and Audio folder creation switches
     expect(latest.folders.createAudio).toBe(false);
     expect("createDocuments" in latest.folders).toBe(false);
 
-    await user.click(screen.getByRole("switch", { name: "Create the Audio folder for each order" }));
+    await user.click(screen.getByRole("switch", { name: /^Create the Audio folder for each order/ }));
     expect("createAudio" in latest.folders).toBe(false);
 
     await expectNoAxeViolations(container);
@@ -898,5 +898,399 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     const hideBtn = await screen.findByRole("button", { name: "Hide upload panel" });
     await user.click(hideBtn);
     await waitFor(() => expect(document.activeElement).toBe(openBtn));
+  });
+
+  it("D6a: returns focus to opener on Escape and Cancel for RemoveStatusDialog and DiscardDialog", async () => {
+    const user = userEvent.setup();
+    const draft = {
+      publicId: "draft-d6a",
+      workflowPublicId: null,
+      workflowKey: "custom_d6a",
+      name: "D6a workflow",
+      rowVersion: 1,
+      baseVersionNumber: null,
+      restoredFromVersionNumber: null,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        states: [
+          { key: "submitted", label: "Submitted", customerLabel: "Submitted", tone: "info", kind: "initial" },
+          { key: "unused_one", label: "Unused One", customerLabel: "Unused One", tone: "neutral", kind: "active" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", tone: "success", kind: "terminal" },
+        ],
+        transitions: [{ from: "submitted", to: "completed", allowedBy: ["staff"], notifyCustomer: true, requiresNote: false }],
+        stages: [
+          {
+            key: "intake",
+            customerLabel: "Intake",
+            staffLabel: "Intake",
+            weight: 100,
+            statusKeys: ["submitted", "completed"],
+            completesOn: "customer",
+            progression: "next",
+            actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: false },
+            adminTasks: [],
+            acknowledgement: { policy: "none" },
+            folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+            fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+          },
+        ],
+      },
+    };
+    handlers.set("orders.admin.workflows.drafts.get", () => draft);
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+
+    const { unmount } = renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-d6a" },
+    );
+
+    const removeBtn = await screen.findByRole("button", { name: "Remove Unused One from workflow" });
+    await user.click(removeBtn);
+    await screen.findByRole("dialog", { name: /Remove status “Unused One”/ });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(removeBtn));
+
+    await user.click(removeBtn);
+    const dlg = await screen.findByRole("dialog", { name: /Remove status “Unused One”/ });
+    await user.click(within(dlg).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(removeBtn));
+    unmount();
+
+    handlers.set("orders.admin.workflows.list", () => []);
+    handlers.set("orders.admin.workflows.drafts.list", () => [
+      {
+        publicId: "draft-d6a-2",
+        workflowPublicId: null,
+        workflowKey: "custom_d6a_2",
+        name: "Custom draft",
+        rowVersion: 1,
+        baseVersionNumber: null,
+        restoredFromVersionNumber: null,
+        updatedAt: new Date().toISOString(),
+        validationErrors: 0,
+        validationWarnings: 0,
+        publishable: true,
+      },
+    ]);
+    renderUi(
+      <main id="main">
+        <AdminWorkflowsPage />
+      </main>,
+    );
+    const [discardBtn] = await screen.findAllByRole("button", { name: "Discard draft Custom draft" });
+    await user.click(discardBtn!);
+    await screen.findByRole("alertdialog", { name: /Discard the draft “Custom draft”/ });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(discardBtn));
+
+    await user.click(discardBtn!);
+    const alertDlg = await screen.findByRole("alertdialog", { name: /Discard the draft “Custom draft”/ });
+    await user.click(within(alertDlg).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(discardBtn));
+  });
+
+  it("D6b & D6f: focuses the main heading and updates document.title on draft load, and moves focus to a named target after status removal", async () => {
+    const user = userEvent.setup();
+    const draft = {
+      publicId: "draft-d6bf",
+      workflowPublicId: null,
+      workflowKey: "cloned_wf",
+      name: "Cloned workflow",
+      rowVersion: 1,
+      baseVersionNumber: null,
+      restoredFromVersionNumber: 2,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        states: [
+          { key: "submitted", label: "Submitted", customerLabel: "Submitted", tone: "info", kind: "initial" },
+          { key: "unused_a", label: "Unused A", customerLabel: "Unused A", tone: "neutral", kind: "active" },
+          { key: "unused_b", label: "Unused B", customerLabel: "Unused B", tone: "neutral", kind: "active" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", tone: "success", kind: "terminal" },
+        ],
+        transitions: [{ from: "submitted", to: "completed", allowedBy: ["staff"], notifyCustomer: true, requiresNote: false }],
+        stages: [
+          {
+            key: "intake",
+            customerLabel: "Intake",
+            staffLabel: "Intake",
+            weight: 100,
+            statusKeys: ["submitted", "completed"],
+            completesOn: "customer",
+            progression: "next",
+            actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: false },
+            adminTasks: [],
+            acknowledgement: { policy: "none" },
+            folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+            fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+          },
+        ],
+      },
+    };
+    handlers.set("orders.admin.workflows.drafts.get", () => draft);
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+
+    renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-d6bf" },
+    );
+
+    const heading = await screen.findByRole("heading", { level: 1, name: "Cloned workflow" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(document.title).toBe("Cloned workflow · ReadyPackets");
+
+    // Removing Unused A moves focus to the next unused status's named Remove button (Unused B)
+    await user.click(await screen.findByRole("button", { name: "Remove Unused A from workflow" }));
+    const dlgA = await screen.findByRole("dialog", { name: /Remove status “Unused A”/ });
+    await user.click(within(dlgA).getByRole("button", { name: "Remove status" }));
+    const removeB = await screen.findByRole("button", { name: "Remove Unused B from workflow" });
+    await waitFor(() => expect(document.activeElement).toBe(removeB));
+
+    // Removing the last unused status moves focus to the named main heading, never an unnamed div
+    await user.click(removeB);
+    const dlgB = await screen.findByRole("dialog", { name: /Remove status “Unused B”/ });
+    await user.click(within(dlgB).getByRole("button", { name: "Remove status" }));
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  it("D6c, D6d & D7 inline blur: focuses new prompt on Add question, next/previous/Add on Remove question, and validates markup on blur", async () => {
+    const user = userEvent.setup();
+    const initialStage = {
+      key: "intake",
+      customerLabel: "Intake",
+      staffLabel: "Intake",
+      weight: 100,
+      statusKeys: ["submitted"],
+      completesOn: "customer",
+      progression: "next",
+      actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: false },
+      adminTasks: [],
+      acknowledgement: { policy: "none" },
+      folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+      fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+    } as unknown as WorkflowStage;
+
+    function Harness() {
+      const [stage, setStage] = useState(initialStage);
+      return (
+        <PhaseForm
+          stage={stage}
+          index={0}
+          onChange={setStage}
+          statusOptions={[{ key: "submitted", label: "Submitted", tone: "info" }]}
+          takenStatuses={new Map()}
+          workflowStatusKeys={["submitted"]}
+          errors={{}}
+          idPrefix="d6cd"
+        />
+      );
+    }
+
+    renderUi(
+      <main>
+        <Harness />
+      </main>,
+    );
+
+    const addBtn = screen.getByRole("button", { name: "Add question" });
+    await user.click(addBtn);
+    const q1 = await screen.findByLabelText(/Question 1 prompt/i);
+    await waitFor(() => expect(document.activeElement).toBe(q1));
+
+    // D7 inline blur validation without saving
+    await user.type(q1, "<script>alert(1)</script>");
+    await user.tab();
+    expect(await screen.findByText("Use plain text without markup (for example no < or HTML tags).")).toBeInTheDocument();
+
+    // Add second question -> focuses Question 2 prompt (D6d)
+    await user.click(addBtn);
+    const q2 = await screen.findByLabelText(/Question 2 prompt/i);
+    await waitFor(() => expect(document.activeElement).toBe(q2));
+
+    // Remove Question 1 -> focuses remaining (next) question prompt (D6c)
+    await user.click(screen.getByRole("button", { name: "Remove question 1" }));
+    await waitFor(() => {
+      const remaining = screen.getByLabelText(/Question 1 prompt/i);
+      expect(document.activeElement).toBe(remaining);
+    });
+
+    // Remove last question -> focuses Add question button, never BODY (D6c)
+    await user.click(screen.getByRole("button", { name: "Remove question 1" }));
+    await waitFor(() => expect(document.activeElement).toBe(addBtn));
+  });
+
+  it("D6e: gives folder and acceptance controls unique accessible names including the phase name across phase cards", () => {
+    handlers.set("storage.fileSync.listTargets", () => []);
+    const makeStage = (key: string, label: string) =>
+      ({
+        key,
+        customerLabel: label,
+        staffLabel: label,
+        weight: 50,
+        statusKeys: [key],
+        completesOn: "customer",
+        progression: "next",
+        actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: false },
+        adminTasks: ["review_submission"],
+        acknowledgement: { policy: "none" },
+        folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+        fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+      }) as unknown as WorkflowStage;
+
+    const slots = {
+      has: (name: string) => name === "fileSync",
+      render: (_name: string, props: Record<string, unknown>) => (
+        <PhaseFileSyncSlot {...(props as unknown as Parameters<typeof PhaseFileSyncSlot>[0])} />
+      ),
+    };
+
+    renderUi(
+      <main>
+        <PhaseForm
+          stage={makeStage("intake", "Intake")}
+          index={0}
+          onChange={() => {}}
+          statusOptions={[{ key: "intake", label: "Intake", tone: "info" }]}
+          takenStatuses={new Map()}
+          workflowStatusKeys={["intake", "review"]}
+          errors={{}}
+          idPrefix="p1"
+          slots={slots as never}
+        />
+        <PhaseForm
+          stage={makeStage("review", "Review")}
+          index={1}
+          onChange={() => {}}
+          statusOptions={[{ key: "review", label: "Review", tone: "info" }]}
+          takenStatuses={new Map()}
+          workflowStatusKeys={["intake", "review"]}
+          errors={{}}
+          idPrefix="p2"
+          slots={slots as never}
+        />
+      </main>,
+    );
+
+    expect(screen.getByRole("switch", { name: "Create the Document folder for each order for Intake" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Create the Document folder for each order for Review" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Create the Audio folder for each order for Intake" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Create the Audio folder for each order for Review" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "A team member accepts it for Intake" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "A team member accepts it for Review" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Accepted automatically when submitted for Intake" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Accepted automatically when submitted for Review" })).toBeInTheDocument();
+  });
+
+  it("D7: names phase and question number in markup error, jumps Show to Phases tab prompt, and explains excluded replacement statuses", async () => {
+    const user = userEvent.setup();
+    const draft = {
+      publicId: "draft-d7",
+      workflowPublicId: null,
+      workflowKey: "d7_wf",
+      name: "D7 workflow",
+      rowVersion: 1,
+      baseVersionNumber: null,
+      restoredFromVersionNumber: null,
+      issues: [
+        {
+          severity: "error",
+          code: "TEXT_MARKUP",
+          path: "stages.0.questions.0.prompt",
+          message: "Use plain text without markup (for example no < or HTML tags).",
+        },
+      ],
+      publishable: false,
+      layout: { nodes: [] },
+      definition: {
+        states: [
+          { key: "submitted", label: "Submitted", customerLabel: "Submitted", tone: "info", kind: "initial" },
+          { key: "in_review", label: "In review", customerLabel: "In review", tone: "neutral", kind: "active" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", tone: "success", kind: "terminal" },
+        ],
+        transitions: [
+          { from: "submitted", to: "in_review", allowedBy: ["staff"], notifyCustomer: true, requiresNote: false },
+          { from: "in_review", to: "completed", allowedBy: ["staff"], notifyCustomer: true, requiresNote: false },
+        ],
+        stages: [
+          {
+            key: "intake",
+            customerLabel: "Intake",
+            staffLabel: "Intake",
+            weight: 100,
+            statusKeys: ["submitted", "in_review", "completed"],
+            completesOn: "customer",
+            progression: "next",
+            actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: true },
+            questions: [{ key: "q_1", prompt: "<b>Bad</b>", required: true }],
+            adminTasks: [],
+            acknowledgement: { policy: "none" },
+            folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+            fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+          },
+        ],
+      },
+    };
+    handlers.set("orders.admin.workflows.drafts.get", () => draft);
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+
+    const { unmount } = renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-d7" },
+    );
+
+    // Switch away to Statuses wizard tab first, then open Show problems and click Show
+    await user.click(await screen.findByRole("tab", { name: "Statuses wizard" }));
+    await user.click(screen.getByRole("button", { name: /Show problems/i }));
+    expect(
+      await screen.findByText(/Phase “Intake”, Question 1: Use plain text without markup/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Show: Phase “Intake”, Question 1/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Phases" })).toHaveAttribute("aria-selected", "true");
+    });
+    await waitFor(() => {
+      const promptEl = document.querySelector<HTMLElement>('[data-issue-path="stages.0.questions.0.prompt"]');
+      expect(promptEl).not.toBeNull();
+      expect(document.activeElement).toBe(promptEl);
+    });
+    unmount();
+
+    // Verify replacement-status hint text in RemoveStatusDialog
+    renderUi(
+      <main>
+        <RemoveStatusDialog
+          open
+          onOpenChange={vi.fn()}
+          definition={draft.definition as never}
+          index={0}
+          onConfirm={vi.fn()}
+        />
+      </main>,
+    );
+    expect(
+      await screen.findByText(
+        "Only eligible statuses are offered. Statuses already used by another phase, final statuses, and cancelled statuses are excluded.",
+      ),
+    ).toBeInTheDocument();
   });
 });

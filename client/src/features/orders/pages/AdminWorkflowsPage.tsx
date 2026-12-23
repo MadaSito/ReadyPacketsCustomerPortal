@@ -43,6 +43,7 @@ export default function AdminWorkflowsPage() {
   // Where focus goes when the "Set as default" dialog closes: the clicked button on cancel, the summary on success
   // (the new default's button disappears).
   const defaultFocus = useRef<HTMLElement | null>(null);
+  const discardFocus = useRef<HTMLElement | null>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
 
   const refresh = () =>
@@ -318,7 +319,15 @@ export default function AdminWorkflowsPage() {
                 Clone
               </Button>
               {draft.workflowPublicId === null ? transfer.exportAction(draft.workflowKey, draft.name) : null}
-              <Button size="sm" variant="ghost" aria-label={`Discard draft ${draft.name}`} onClick={() => setDiscarding(draft)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`Discard draft ${draft.name}`}
+                onClick={() => {
+                  discardFocus.current = null;
+                  setDiscarding(draft);
+                }}
+              >
                 Discard
               </Button>
             </div>
@@ -357,7 +366,15 @@ export default function AdminWorkflowsPage() {
           onDone={() => refresh()}
         />
       ) : null}
-      {discarding ? <DiscardDialog draft={discarding} returnFocusRef={summaryRef} onClose={() => setDiscarding(null)} onDone={() => void refresh()} /> : null}
+      <DiscardDialog
+        draft={discarding}
+        returnFocusRef={discardFocus}
+        onSuccess={() => {
+          discardFocus.current = summaryRef.current;
+        }}
+        onClose={() => setDiscarding(null)}
+        onDone={() => void refresh()}
+      />
       {transfer.dialog}
     </>
   );
@@ -569,27 +586,45 @@ function NewWorkflowDialog({ workflows, onClose, onCreated }: { workflows: Workf
   );
 }
 
-function DiscardDialog({ draft, returnFocusRef, onClose, onDone }: { draft: DraftListRow; returnFocusRef: RefObject<HTMLElement | null>; onClose: () => void; onDone: () => void }) {
+function DiscardDialog({
+  draft,
+  returnFocusRef,
+  onSuccess,
+  onClose,
+  onDone,
+}: {
+  draft: DraftListRow | null;
+  returnFocusRef: RefObject<HTMLElement | null>;
+  onSuccess: () => void;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   const trpc = useTRPC();
   const toast = useToast();
   const discard = useMutation(trpc.orders.admin.workflows.drafts.discard.mutationOptions());
   const [problem, setProblem] = useState<string | null>(null);
   return (
     <ConfirmDialog
-      open
-      onOpenChange={(open) => (open ? undefined : onClose())}
+      open={Boolean(draft)}
+      onOpenChange={(open) => {
+        if (!open) {
+          setProblem(null);
+          onClose();
+        }
+      }}
       returnFocusRef={returnFocusRef}
-      title={`Discard the draft “${draft.name}”?`}
+      title={draft ? `Discard the draft “${draft.name}”?` : "Discard draft"}
       description="The draft's unpublished changes are deleted. Published versions are not affected."
       confirmLabel="Discard draft"
       destructive
       onConfirm={async () => {
+        if (!draft) return;
         try {
           await discard.mutateAsync({ draftId: draft.publicId, expectedVersion: draft.rowVersion });
           toast.show({ tone: "success", title: "Draft discarded" });
+          onSuccess();
           onDone();
           onClose();
-          requestAnimationFrame(() => returnFocusRef.current?.focus());
         } catch (err) {
           setProblem(errorMessage(err));
           throw err;

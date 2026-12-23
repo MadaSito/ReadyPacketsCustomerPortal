@@ -160,8 +160,10 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
   const slotLevel = Math.min(5, headingLevel + 1) as 4 | 5;
   const [preview, setPreview] = useState(false);
 
+  const phaseName = stage.customerLabel.trim() || stage.staffLabel.trim() || stage.key || `Phase ${index + 1}`;
   const context: PhaseSlotContext = {
     stageKey: stage.key,
+    stageLabel: phaseName,
     stageIndex: index,
     stageStatusKeys: stage.statusKeys,
     workflowStatusKeys,
@@ -278,7 +280,8 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                 />
                 <span className="min-w-0 flex-1">
                   <span id={id("acceptance-team-label")} className="block font-medium break-words text-ink">
-                    A team member accepts it
+                    A team member accepts it{" "}
+                    <span className="sr-only">{`for ${phaseName}`}</span>
                   </span>
                   <span id={id("acceptance-team-desc")} className="mt-0.5 block text-sm break-words text-muted">
                     The customer&apos;s submission waits in review until your team accepts it or requests changes.
@@ -314,7 +317,8 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                 />
                 <span className="min-w-0 flex-1">
                   <span id={id("acceptance-auto-label")} className="block font-medium break-words text-ink">
-                    Accepted automatically when submitted
+                    Accepted automatically when submitted{" "}
+                    <span className="sr-only">{`for ${phaseName}`}</span>
                   </span>
                   <span id={id("acceptance-auto-desc")} className="mt-0.5 block text-sm break-words text-muted">
                     The phase completes immediately on customer submission and moves the order on.
@@ -383,6 +387,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           errors={subErrors(errors, "questions")}
           disabled={disabled}
           id={id}
+          stageIndex={index}
           onChange={(nextQuestions) => {
             const prevCount = ((stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []).length;
             const copy = { ...stage } as WorkflowStage & { questions?: StageQuestionTemplate[] };

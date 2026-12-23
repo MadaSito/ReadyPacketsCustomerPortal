@@ -30,11 +30,12 @@ const FOLDER_META = {
   },
 };
 
-export function PhaseFileSyncSlot({ value, onChange, stageKey, idPrefix, disabled, errors }: PhaseSlotProps<PhaseFileSyncSlotValue>) {
+export function PhaseFileSyncSlot({ value, onChange, stageKey, stageLabel, idPrefix, disabled, errors }: PhaseSlotProps<PhaseFileSyncSlotValue>) {
   const trpc = useTRPC();
   const targets = useQuery(trpc.storage.fileSync.listTargets.queryOptions(undefined, { staleTime: 30_000 }));
   const options = targets.data ?? [];
   const folders = value.folders as StageFoldersWithToggles;
+  const phaseSuffix = stageLabel?.trim() || stageKey?.trim();
 
   const setCreateFlag = (toggleKey: "createDocuments" | "createAudio", enabled: boolean) => {
     const nextFolders: StageFoldersWithToggles = { ...folders };
@@ -67,7 +68,17 @@ export function PhaseFileSyncSlot({ value, onChange, stageKey, idPrefix, disable
                 checked={createEnabled}
                 disabled={disabled}
                 onCheckedChange={(checked) => setCreateFlag(meta.toggleKey, checked)}
-                label={meta.toggleLabel}
+                label={
+                  <>
+                    {meta.toggleLabel}
+                    {phaseSuffix ? (
+                      <>
+                        {" "}
+                        <span className="sr-only">{`for ${phaseSuffix}`}</span>
+                      </>
+                    ) : null}
+                  </>
+                }
                 description={createEnabled ? "Created automatically when an order is saved." : "Not created automatically for new orders."}
               />
               <Field
