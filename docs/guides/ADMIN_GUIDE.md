@@ -843,6 +843,115 @@ choose **Save customer menu** to show it again. The dashboard keeps its **Messag
 (**Open messages**) either way. To turn a feature off
 for real, use its feature switch.
 
+## Increment 26: workflow clean-up, cloning, phase questions and folder switches
+
+<!-- delivery_builder: strings checked against feat/increment-26-workflow-cleanup at ea765c73
+(client/src/features/orders/pages/workflows/{WorkflowDesignerPage,RemoveStatusDialog,CloneWorkflowDialog,
+RestoreVersionButton,WorkflowVersionsPage}.tsx, AdminWorkflowsPage.tsx, client/src/ui/phases/{PhaseForm,
+PhaseQuestionsSection}.tsx, client/src/features/storage/phaseSlots.tsx, client/src/features/orders/stages/
+{PhaseWizard,PhaseConsoleWork}.tsx; server/modules/orders/{workflows,questions,statusCatalog,workflowTransfer}.ts)
+and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5). Upgrade notes: ../operations/UPGRADE.md. -->
+
+What changes on upgrade is in
+[UPGRADE.md, Increment 26](../operations/UPGRADE.md#increment-26-migration-0022).
+
+### Removing a status from a draft
+
+You can remove a status from an open draft in one step. Published versions and existing orders are never changed.
+Three places open the same confirmation, **Remove status "…"?**:
+
+- the remove button on the status in the **Statuses** step;
+- **Remove status** in the canvas properties panel, or the Delete key on a selected status;
+- **Remove from workflow** in the **Statuses not used in any phase** card on the **Phases** tab (shown only when a
+  status belongs to no phase).
+
+The dialog lists every place the status is used: transitions, phases it belongs to, phase completion actions and
+policy acceptance gates (named with their policy). When it is used, choose one:
+
+- **Remap references to another status**: moves those references to the status you pick. Only statuses that keep the
+  draft valid are offered. If the removed status was the Start status, the one you pick becomes the Start status; a
+  final or canceled status cannot become the Start status.
+- **Remove all references**: deletes those transitions and gates and takes the status out of its phase. This choice is
+  not offered when the status is the only Start status or the only status of a phase.
+
+A status that is not used anywhere is removed after a plain confirmation. The draft is then saved as usual, and any
+problem the server finds is shown as it reports it.
+
+On **Order statuses**, when **Retire** is blocked by open drafts, the names of up to 20 of those drafts now link
+to them. You see the links only with the `workflows.manage` capability; other roles keep the count.
+
+### Larger acceptance controls
+
+In the phase editor, the acknowledgement message box is taller (6 lines, and you can drag it taller). The
+**Acceptance** choice spans the full width, and each option (**A team member accepts it**, **Accepted automatically
+when submitted**) is a whole-row target with a short description. Every checkbox and choice in the phase editor is
+at least 44 px tall.
+
+### Cloning workflows, drafts and versions
+
+**Clone** makes a new, separate workflow as an unpublished draft. It is never set as the default and never
+published by itself.
+
+- **Workflows** list: **Clone** on each published workflow (pick the version when it has more than one) and on each
+  open draft.
+- **Versions** list and version page: **Clone as new workflow** on every version, including the current one.
+
+The dialog suggests the source name followed by "(copy)", for example "Standard onboarding (copy)", and a matching
+workflow key; you can change both. On success the new draft opens.
+
+**Restore this version** is different: it makes a new draft of the same workflow, copied from that version, and
+publishes nothing. It is not offered on the current version.
+
+### Phase questions
+
+In the phase editor, **Questions for this phase** holds up to 20 questions that are added to each order when the
+phase becomes current. Example: "Which date suits you for the walk-through?".
+
+- **Add question** adds a row and turns on **Answer questions** for the phase. While questions remain, the server
+  refuses to save the phase with **Answer questions** off.
+- Each question has a prompt in plain text (1 to 2,000 characters, with a counter; markup is refused), **Require an answer**, move up, move
+  down and remove buttons. Its key is made for you, never changes when you edit the prompt, and is shown under
+  **Advanced**.
+- **Require an answer** stops the customer from submitting the phase until they answer. Staff can still move the
+  order on.
+
+How the questions reach orders:
+
+- They are added once, when the phase becomes current on an order (on creation, import, a transition, a review that
+  asks for changes, or a reopen), and only while the phase is open. Completed, canceled and locked phases receive
+  nothing.
+- Each question is added only once per order and phase. A question your team withdrew is not added again on reopen.
+- Adding them sends no e-mail or notification of its own; the customer gets only the usual transition notice, if any.
+- Orders keep the workflow version they started on, so editing the questions affects only orders on later versions.
+- Your team can still ask up to 40 questions of its own on each phase, so a phase can show up to 60.
+- Staff see **Workflow** next to questions the workflow added. Customers never see who asked.
+
+Prompts are stored as written in the workflow. On an order they are stored encrypted, like other questions.
+
+### Customer "Upload a response" button
+
+When a phase lets the customer upload documents, **Your decision is needed** and **Changes requested** (on an open
+or reopened phase) show **Upload a response**. It opens the phase's own upload panel, with the same file rules and
+policy checks, and the file appears in the phase's file list straight away. The server decides when the button is
+shown: the customer has write access, the order is not canceled, and the phase is the current one, open and not
+locked. Your team keeps using the upload panel in the order console.
+
+### Folder switches on a phase
+
+On the phase's file settings, next to **Document folder** and **Audio folder**, are the switches **Create the
+Document folder for each order** and **Create the Audio folder for each order**. Both are on by default.
+
+- When a switch is off, that folder is not created when the order is saved. It is created the first time a file goes
+  there.
+- Turning a switch off never deletes folders on existing orders.
+- The order's root folder is always created, and the **Default folders** in Storage still apply to the customer and
+  order root folders.
+
+### Workflow files (format 6)
+
+A workflow that uses phase questions, or turns a folder switch off, exports as format version 6; others keep their
+earlier version. See [Workflow export and import](WORKFLOW_TRANSFER.md#limits).
+
 ## Increment 07.1: ordering for customers and the portal switch
 
 These changes are mostly in the web app. Server permissions are unchanged. Background is in the [session log of 2026-11-25](../session-logs/2026-11-25-session-01.md).

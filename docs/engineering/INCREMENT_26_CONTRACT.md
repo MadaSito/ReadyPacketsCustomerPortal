@@ -139,7 +139,7 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
 
 ### Database migration & downgrade (`Point 11`)
 
-- **One additive migration** (number unassigned until increments 24 and 25 merge; `0021`/`0022` reserved):
+- **One additive migration**, `migrations/0022_increment_26.sql` (after `0021_increment_24` on `main`; increment 25 takes `0023` when it merges):
   - `ALTER TABLE order_questions ADD COLUMN template_key VARCHAR(48) NULL;`
   - `ALTER TABLE order_questions MODIFY COLUMN asked_by_user_id BIGINT UNSIGNED NULL;`
   - `CREATE UNIQUE INDEX order_questions_template_uq ON order_questions (order_id, workflow_version_id, stage_key, template_key);`
