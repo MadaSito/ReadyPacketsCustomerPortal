@@ -191,6 +191,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     actorCheck,
     rulesEnabled: (tx) => readSetting(deps.settings, ORDER_WORKFLOW_RULES_ENABLED, tx),
     checkStageTargets: (stages, tx) => checkStageTargets(deps.services, stages, tx),
+    crypto: deps.crypto,
     // Called only after wiring (gates is created just below).
     phasePolicyAvailable: async (policyPublicId, db) => {
       const info = await gates.phasePolicy({ tx: db, policyPublicId });

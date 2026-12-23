@@ -7,12 +7,15 @@ import { conflict, DomainError, notFound, validation } from "../../core/errors.j
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { ulid } from "../../core/ids.js";
 import type { ActorCheck } from "./actor.js";
-import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
+import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, SessionPrincipal, Tx } from "../../core/types.js";
+import { users } from "../identity/schema.js";
 import { orders, orderStatusCatalog, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
 import type { OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { compileRuntimeDefinition, STANDARD_V3_DEFINITION, STANDARD_V3_WORKFLOW_KEY, STANDARD_V3_WORKFLOW_NAME } from "./stageModel.js";
-import { stageAckHasPolicy, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { MAX_STAGE_STATUSES, stageAckHasPolicy, stageKeySchema, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { diffWorkflowDefinitions, type DiffableWorkflowDefinition, type WorkflowVersionDiff } from "../../../shared/workflowDiff.js";
+import { z } from "zod";
 import { DEFAULT_WORKFLOW, usesWorkflowRules, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 import {
   BLANK_DRAFT,
@@ -44,6 +47,25 @@ export interface WorkflowDeps {
    * null = the acceptance provider (or its port) is missing. Absent dep ⇒ publish of a policy phase fails closed.
    */
   phasePolicyAvailable?: (policyPublicId: string, db: DbOrTx) => Promise<boolean | null>;
+  /** Increment 27 (C8 / N-27g): decrypts the last editor's name. Absent ⇒ `updatedByDisplayName` is always null. */
+  crypto?: Pick<FieldCrypto, "decrypt">;
+}
+
+/**
+ * Increment 27 (C8 / N-27g): the last editor's name for drafts.get / drafts.save. The account's full name, trimmed;
+ * null when there is no editor, the account is in the trash or erased, the name is empty or cannot be read. Never an
+ * e-mail address (the e-mail column is not even selected).
+ */
+export async function lastEditorDisplayName(
+  crypto: Pick<FieldCrypto, "decrypt"> | undefined, db: DbOrTx, userId: number | null,
+): Promise<string | null> {
+  if (!crypto || userId === null) return null;
+  const [row] = await db.select({ publicId: users.publicId, nameEnc: users.nameEnc, trashedAt: users.trashedAt, purgedAt: users.purgedAt })
+    .from(users).where(eq(users.id, userId)).limit(1);
+  if (!row || row.trashedAt !== null || row.purgedAt !== null) return null;
+  let name: string;
+  try { name = crypto.decrypt(row.nameEnc, `users.name:${row.publicId}`).trim(); } catch { return null; }
+  return name === "" ? null : name;
 }
 
 /** D2.1: blocking STAGE_ACK_POLICY_UNAVAILABLE issues for phases whose chosen policy cannot be accepted now. */
@@ -68,6 +90,32 @@ async function stagePolicyIssues(deps: Pick<WorkflowDeps, "phasePolicyAvailable"
 }
 
 /** Only phases that already parse are checked on draft save (an unfinished phase is reported by the designer). */
+/**
+ * Increment 27 (§6.6): drafts may hold an unfinished phase (a fresh clone has no statuses yet). For comparison only,
+ * a phase may have no statuses; anything else that does not parse is left out and counted, never echoed back.
+ */
+const comparableStageSchema = workflowStageSchema.extend({ statusKeys: z.array(stageKeySchema).max(MAX_STAGE_STATUSES) });
+function comparableStages(stages: readonly unknown[] | undefined): { stages: WorkflowStage[]; omitted: number } {
+  let omitted = 0;
+  const parsed = (stages ?? []).flatMap((stage) => {
+    const result = comparableStageSchema.safeParse(stage);
+    if (!result.success) omitted += 1;
+    return result.success ? [result.data as WorkflowStage] : [];
+  });
+  return { stages: parsed, omitted };
+}
+
+export interface WorkflowCompareResult extends WorkflowVersionDiff {
+  workflowId: string;
+  fromVersionId: string;
+  fromVersionNumber: number;
+  toVersionId: string | null;
+  toVersionNumber: number | null;
+  toDraftId: string | null;
+  /** Draft phases that could not be read for comparison (unfinished beyond missing statuses). */
+  omittedDraftStages: number;
+}
+
 function parsedStages(stages: readonly unknown[] | undefined): WorkflowStage[] {
   return (stages ?? []).flatMap((stage) => {
     const parsed = workflowStageSchema.safeParse(stage);
@@ -348,7 +396,11 @@ export function createWorkflowService(deps: WorkflowDeps) {
       const row = await loadDraftRow(deps.db, draftPublicId, false);
       const context = await draftContext(deps.db, row);
       const statusCategories = await loadStatusCategories(deps.db);
-      const view = { ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories), restoredFromVersionNumber: context.restoredFromVersionNumber };
+      const view = {
+        ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories),
+        restoredFromVersionNumber: context.restoredFromVersionNumber,
+        updatedByDisplayName: await lastEditorDisplayName(deps.crypto, deps.db, row.updatedByUserId),
+      };
       const policyIssues = await stagePolicyIssues(deps, parsedStages(view.definition.stages), deps.db);
       if (policyIssues.length === 0) return view;
       return { ...view, issues: [...view.issues, ...policyIssues], publishable: false };
@@ -717,7 +769,8 @@ export function createWorkflowService(deps: WorkflowDeps) {
         );
         const statusCategories = await loadStatusCategories(tx);
         const issues = validateDraft(definition, { statusCategories });
-        return { rowVersion: row.version + 1, issues, publishable: !hasErrors(issues) };
+        const updatedByDisplayName = await lastEditorDisplayName(deps.crypto, tx, principal.userId);
+        return { rowVersion: row.version + 1, issues, publishable: !hasErrors(issues), updatedByDisplayName };
       });
     },
 
@@ -944,6 +997,69 @@ export function createWorkflowService(deps: WorkflowDeps) {
         definition: workflowDefinitionSchema.parse(version.version.definition),
         layout: extra.layout,
         changeNote: extra.changeNote,
+      };
+    },
+
+    /**
+     * Increment 27 (§6.6, C10, L-27d): phase-by-phase comparison of a published version with another version or the
+     * workflow's open draft. Check order: the router has checked workflows.manage; then the workflow exists; then
+     * every target belongs to it (NOT_FOUND otherwise, the same for "missing" and "another workflow's"); only then
+     * are definitions read. Public IDs only; the shared diff caps every value at 500 characters and the response at
+     * 128 KiB. Read-only, no audit (Increment 34 adds audit.read, N-27j).
+     */
+    async compareVersions(input: { workflowId: string; fromVersionId: string; toVersionId?: string; toDraftId?: string }): Promise<WorkflowCompareResult> {
+      if ((input.toVersionId === undefined) === (input.toDraftId === undefined)) {
+        throw validation("COMPARE_TARGET_REQUIRED", "Choose exactly one version or draft to compare with.");
+      }
+      const [workflow] = await deps.db.select({ id: orderWorkflows.id, publicId: orderWorkflows.publicId })
+        .from(orderWorkflows).where(eq(orderWorkflows.publicId, input.workflowId)).limit(1);
+      if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+      const versionIds = [input.fromVersionId, ...(input.toVersionId !== undefined ? [input.toVersionId] : [])];
+      const owned = await deps.db.select({ id: orderWorkflowVersions.id, publicId: orderWorkflowVersions.publicId, versionNumber: orderWorkflowVersions.versionNumber })
+        .from(orderWorkflowVersions)
+        .where(and(inArray(orderWorkflowVersions.publicId, versionIds), eq(orderWorkflowVersions.workflowId, workflow.id)));
+      const from = owned.find((v) => v.publicId === input.fromVersionId);
+      const toVersion = input.toVersionId !== undefined ? owned.find((v) => v.publicId === input.toVersionId) : undefined;
+      if (!from || (input.toVersionId !== undefined && !toVersion)) throw notFound("WORKFLOW_VERSION_NOT_FOUND");
+      let toDraftRowId: number | undefined;
+      if (input.toDraftId !== undefined) {
+        const [draft] = await deps.db.select({ id: orderWorkflowDrafts.id }).from(orderWorkflowDrafts)
+          .where(and(eq(orderWorkflowDrafts.publicId, input.toDraftId), eq(orderWorkflowDrafts.workflowId, workflow.id))).limit(1);
+        if (!draft) throw notFound("WORKFLOW_DRAFT_NOT_FOUND");
+        toDraftRowId = draft.id;
+      }
+      // Only now: the payloads.
+      const definitionOf = async (versionRowId: number): Promise<WorkflowDefinition> => {
+        const [row] = await deps.db.select({ definition: orderWorkflowVersions.definition }).from(orderWorkflowVersions)
+          .where(eq(orderWorkflowVersions.id, versionRowId)).limit(1);
+        if (!row) throw notFound("WORKFLOW_VERSION_NOT_FOUND");
+        return workflowDefinitionSchema.parse(row.definition);
+      };
+      const fromDef = await definitionOf(from.id);
+      let toDef: DiffableWorkflowDefinition;
+      let omittedDraftStages = 0;
+      if (toVersion) {
+        toDef = await definitionOf(toVersion.id);
+      } else {
+        const [row] = await deps.db.select({ definition: orderWorkflowDrafts.definition }).from(orderWorkflowDrafts)
+          .where(eq(orderWorkflowDrafts.id, toDraftRowId!)).limit(1);
+        if (!row) throw notFound("WORKFLOW_DRAFT_NOT_FOUND");
+        const draft = draftDefinitionSchema.safeParse(row.definition);
+        if (!draft.success) throw validation("WORKFLOW_DRAFT_INVALID", "The draft could not be read for comparison.");
+        const { stages, omitted } = comparableStages(draft.data.stages);
+        omittedDraftStages = omitted;
+        toDef = { states: draft.data.states, ...(draft.data.phases ? { phases: draft.data.phases } : {}), ...(draft.data.stages?.length ? { stages } : {}) };
+      }
+      const diff = diffWorkflowDefinitions(fromDef as DiffableWorkflowDefinition, toDef);
+      return {
+        workflowId: workflow.publicId,
+        fromVersionId: from.publicId,
+        fromVersionNumber: from.versionNumber,
+        toVersionId: toVersion?.publicId ?? null,
+        toVersionNumber: toVersion?.versionNumber ?? null,
+        toDraftId: input.toDraftId ?? null,
+        omittedDraftStages,
+        ...diff,
       };
     },
 

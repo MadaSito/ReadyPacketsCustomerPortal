@@ -19,7 +19,7 @@ import { ORDER_WORKFLOW_TRANSFER_ENABLED } from "./settings.js";
 import { deriveStages } from "../../../shared/workflowStages.js";
 import { toDraft } from "./workflowDesign.js";
 import { DEFAULT_WORKFLOW } from "./workflowTypes.js";
-import { canonicalJson, jsonDepth, packageDigest } from "./workflowTransfer.js";
+import { canonicalJson, jsonDepth, packageDigest, TRANSFER_FORMAT_VERSION_DISABLED, TRANSFER_READABLE_VERSIONS, transferFormatVersionFor } from "./workflowTransfer.js";
 import { FakeEngagement, FakeFiles, fakeIdentity, insertUser, ordersTestSchema, type TestUser } from "./testSupport.js";
 
 let t: TestDb;
@@ -291,8 +291,8 @@ describe("workflow transfer: import abuse cases (§4)", () => {
     await structural(`[${"0,".repeat(600_000)}0]`, "VALIDATION:PACKAGE_TOO_LARGE");
     await structural(`{${Array.from({ length: 210_000 }, (_, i) => `"${i.toString(36)}":0`).join(",")}}`, "VALIDATION:PACKAGE_TOO_LARGE");
     const pkg = await exportAll();
-    // Increment 26: version 6 is readable here (phase questions & folder switches); the next unknown version is refused.
-    await structural(JSON.stringify({ ...pkg, formatVersion: 7 }), "VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
+    // Increment 26: version 6 is readable here (phase questions & folder switches); increment 27: version 7 too. The next unknown version is refused.
+    await structural(JSON.stringify({ ...pkg, formatVersion: 8 }), "VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
     await structural(JSON.stringify({ ...pkg, format: "something.else" }), "VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
   });
 
@@ -511,5 +511,197 @@ describe("workflow transfer: increment 10 status colours (D1.4)", () => {
     // A workflow without colours is still written as an older format.
     const plain = JSON.parse((await transfer().exportPackage(admin.principal, { selection: { workflowKeys: ["standard"] } })).packageText) as Pkg;
     expect([2, 3]).toContain(plain.formatVersion);
+  });
+});
+
+describe("workflow transfer: increment 27 format 7 (phase disabled switch, §9 / §11.2)", () => {
+  type Def = { states: Record<string, unknown>[]; transitions: Record<string, unknown>[]; stages: Record<string, unknown>[] };
+  /**
+   * Adds a valid disabled phase: an extra status `on_hold` that nothing moves INTO (so H-27a has nothing to refuse)
+   * in its own last phase `hold`, switched off. `gated` adds the team review, which publishing must acknowledge (N-27r).
+   */
+  function withDisabledHold(definition: Def, gated = false): Def {
+    const out = structuredClone(definition);
+    const active = out.states.find((state) => state.kind === "active")!;
+    out.states.push({ ...active, key: "on_hold", label: "On hold", customerLabel: "On hold" });
+    out.transitions.push({ ...out.transitions[0], from: "on_hold", to: active.key });
+    const template = out.stages[0]!;
+    out.stages.push({
+      ...Object.fromEntries(Object.entries(template).filter(([key]) => !["questions", "stageActions", "folders", "fileSync"].includes(key))),
+      key: "hold", label: "Hold", customerLabel: "On hold", statusKeys: ["on_hold"], completesOn: "manual",
+      adminTasks: gated ? ["review_submission"] : [], disabled: true,
+    });
+    return out;
+  }
+  /** A published phases workflow; its stored version then gains the disabled phase (independent of publish rules). */
+  async function publishedWithDisabledPhase(workflowKey: string, gated = false) {
+    const draft = await mod.workflows.createDraft(admin.principal, { from: "phases", workflowKey, name: `Synthetic ${workflowKey}` });
+    const published = await mod.workflows.publishDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1, makeDefault: false });
+    const [workflow] = await t.db.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, published.workflowPublicId));
+    const [version] = await t.db.select().from(orderWorkflowVersions).where(eq(orderWorkflowVersions.id, workflow!.currentVersionId!));
+    const definition = withDisabledHold(version!.definition as unknown as Def, gated);
+    await t.db.update(orderWorkflowVersions).set({ definition: definition as never }).where(eq(orderWorkflowVersions.id, version!.id));
+    return { workflowKey, workflowPublicId: published.workflowPublicId, disabledIndex: definition.stages.length - 1 };
+  }
+  const exportOne = async (workflowKey: string): Promise<Pkg> =>
+    JSON.parse((await transfer().exportPackage(admin.principal, { selection: { workflowKeys: [workflowKey] } })).packageText) as Pkg;
+  const definitionOf = (pkg: Pkg) => (pkg.workflows[0] as { definition: Def }).definition;
+  const stagesOf = (pkg: Pkg) => definitionOf(pkg).stages;
+  const findingCodes = (preview: { workflows: { findings: { code: string }[] }[] }) => preview.workflows[0]!.findings.map((finding) => finding.code);
+
+  it("writes version 7 only when a phase is disabled, and reads 1 through 7", () => {
+    expect(TRANSFER_FORMAT_VERSION_DISABLED).toBe(7);
+    expect(TRANSFER_READABLE_VERSIONS).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(transferFormatVersionFor([{ stages: [{ disabled: true }] }])).toBe(7);
+    expect(transferFormatVersionFor([{ stages: [{ disabled: true, questions: [{ key: "q_1", prompt: "Why?", required: true }] }] }])).toBe(7);
+    expect(transferFormatVersionFor([{ stages: [{ disabled: false }] }])).toBe(3);
+    expect(transferFormatVersionFor([{ stages: [{}] }])).toBe(3);
+    expect(transferFormatVersionFor([{ stages: [{ questions: [{ key: "q_1", prompt: "Why?", required: true }] }] }])).toBe(6);
+  });
+
+  it("round-trips a disabled phase: export is version 7 and the imported draft keeps disabled: true", async () => {
+    await clearDrafts();
+    const source = await publishedWithDisabledPhase("inc27_transfer_rt");
+    const pkg = await exportOne(source.workflowKey);
+    expect(pkg.formatVersion).toBe(7);
+    expect(stagesOf(pkg)[source.disabledIndex]).toMatchObject({ key: "hold", disabled: true });
+    expect(stagesOf(pkg).filter((stage) => Object.hasOwn(stage, "disabled"))).toHaveLength(1);
+    const text = JSON.stringify(pkg);
+    const preview = await transfer().preview(admin.principal, { packageText: text });
+    expect(preview.formatVersion).toBe(7);
+    expect(preview.blocking).toEqual([]);
+    expect(preview.workflows[0]!.valid).toBe(true);
+    const result = await transfer().applyImport(admin.principal, { packageText: text, idempotencyKey: idem(), decisions: [{ key: source.workflowKey, action: "create" }], policyMappings: [] });
+    const imported = await mod.workflows.getDraft(result.results[0]!.draftPublicId!);
+    const importedStages = imported.definition.stages as Record<string, unknown>[];
+    expect(importedStages[source.disabledIndex]).toMatchObject({ key: "hold", disabled: true });
+    expect(importedStages.filter((stage) => stage.disabled === true)).toHaveLength(1);
+  });
+
+  it("fails closed both ways: an older stamp carrying disabled is PACKAGE_INVALID at its path; an unknown newer version is PACKAGE_FORMAT_UNSUPPORTED", async () => {
+    await clearDrafts();
+    const source = await publishedWithDisabledPhase("inc27_transfer_fc");
+    for (const stamp of [1, 2, 3, 4, 5, 6]) {
+      for (const value of [true, false]) {
+        const pkg = await exportOne(source.workflowKey);
+        pkg.formatVersion = stamp;
+        stagesOf(pkg)[source.disabledIndex]!.disabled = value;
+        const error = await expectError(transfer().preview(admin.principal, { packageText: seal(pkg) }), "VALIDATION:PACKAGE_INVALID");
+        expect(error.details?.issuePaths).toEqual([`workflows.0.definition.stages.${source.disabledIndex}.disabled`]);
+      }
+    }
+    const newer = await exportOne(source.workflowKey);
+    newer.formatVersion = 8;
+    await expectError(transfer().preview(admin.principal, { packageText: seal(newer) }), "VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
+  });
+
+  it("files without disabled still import at versions 3 to 6", async () => {
+    await clearDrafts();
+    const source = await publishedWithDisabledPhase("inc27_transfer_old");
+    for (const stamp of [3, 4, 5, 6]) {
+      const pkg = await exportOne(source.workflowKey);
+      delete stagesOf(pkg)[source.disabledIndex]!.disabled;
+      pkg.formatVersion = stamp;
+      const preview = await transfer().preview(admin.principal, { packageText: seal(pkg) });
+      expect(preview.formatVersion).toBe(stamp);
+      expect(preview.blocking).toEqual([]);
+    }
+  });
+
+  it("H-27a on import: a transition into a disabled phase is an error finding and the workflow can only be skipped", async () => {
+    await clearDrafts();
+    const source = await publishedWithDisabledPhase("inc27_transfer_h27a");
+    const pkg = await exportOne(source.workflowKey);
+    const definition = definitionOf(pkg);
+    definition.transitions.push({ ...definition.transitions[0], to: "on_hold" });
+    const text = seal(pkg);
+    const preview = await transfer().preview(admin.principal, { packageText: text });
+    expect(preview.blocking).toEqual([]);
+    expect(preview.workflows[0]!.valid).toBe(false);
+    expect(preview.workflows[0]!.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ severity: "error", code: "STAGE_TRANSITION_TO_DISABLED", path: `definition.transitions.${definition.transitions.length - 1}.to` }),
+    ]));
+    const before = await counts();
+    await expectError(
+      transfer().applyImport(admin.principal, { packageText: text, idempotencyKey: idem(), decisions: [{ key: source.workflowKey, action: "create" }], policyMappings: [] }),
+      "VALIDATION:WORKFLOW_INVALID",
+    );
+    expect(await counts()).toEqual(before);
+  });
+
+  it("lineage on import: a draft onto the existing workflow may not reuse a retired phase key (STAGE_KEY_RETIRED_REUSE names it)", async () => {
+    await clearDrafts();
+    const workflowKey = "inc27_transfer_lineage";
+    const first = await mod.workflows.createDraft(admin.principal, { from: "phases", workflowKey, name: "Synthetic lineage" });
+    const v1 = await mod.workflows.publishDraft(admin.principal, { draftId: first.publicId, expectedVersion: 1, makeDefault: false });
+    const second = await mod.workflows.createDraft(admin.principal, { from: "copy", workflowId: v1.workflowPublicId, copyVersionId: (await mod.workflows.listVersions(v1.workflowPublicId)).versions[0]!.publicId });
+    const loaded = await mod.workflows.getDraft(second.publicId);
+    const stages = structuredClone(loaded.definition.stages) as Record<string, unknown>[];
+    const retiredKey = stages[0]!.key as string;
+    stages[0] = { ...stages[0], key: `${retiredKey.slice(0, 40)}_v2` };
+    await mod.workflows.saveDraft(admin.principal, { draftId: second.publicId, expectedVersion: loaded.rowVersion, name: loaded.name, definition: { ...loaded.definition, stages } as never });
+    await mod.workflows.publishDraft(admin.principal, { draftId: second.publicId, expectedVersion: loaded.rowVersion + 1, makeDefault: false });
+
+    // The file carries the old key again (re-sealed so the digest is not what is tested).
+    const pkg = await exportOne(workflowKey);
+    stagesOf(pkg)[0]!.key = retiredKey;
+    const text = seal(pkg);
+    // Preview: blocked per action. "draft" is blocked at error level naming the key; the workflow itself stays valid,
+    // so "create" stays allowed. No plain warning that apply would then contradict.
+    const preview = await transfer().preview(admin.principal, { packageText: text });
+    const entry = preview.workflows[0]!;
+    expect(entry.existing).not.toBeNull();
+    expect(entry.valid).toBe(true);
+    expect(entry.blockedActions).toEqual([
+      { action: "draft", severity: "error", code: "STAGE_KEY_RETIRED_REUSE", key: retiredKey, path: "definition.stages.0.key", message: expect.stringContaining(retiredKey) },
+    ]);
+    expect(entry.findings.map((finding) => finding.code)).not.toContain("STAGE_KEY_RETIRED_REUSE");
+
+    // Apply agrees, action by action: every blocked action is refused with the same code and key; every other one works.
+    const blocked = new Set(entry.blockedActions!.map((item) => item.action));
+    const before = await counts();
+    for (const action of ["draft", "create"] as const) {
+      const request = { packageText: text, idempotencyKey: idem(), decisions: [{ key: workflowKey, action }], policyMappings: [] };
+      if (blocked.has(action)) {
+        const error = await expectError(transfer().applyImport(admin.principal, request), "VALIDATION:STAGE_KEY_RETIRED_REUSE");
+        expect(error.details).toMatchObject({ key: workflowKey, stageKey: retiredKey, issuePaths: ["definition.stages.0.key"] });
+        expect(error.message).toBe(entry.blockedActions![0]!.message);
+        expect(await counts()).toEqual(before);
+      } else {
+        const created = await transfer().applyImport(admin.principal, request);
+        expect(created.results[0]).toMatchObject({ action, draftPublicId: expect.any(String) });
+      }
+    }
+    expect([...blocked]).toEqual(["draft"]);
+  });
+
+  it("preview and apply agree when nothing is retired: no blocked actions, and a draft onto the existing workflow is accepted", async () => {
+    await clearDrafts();
+    const source = await publishedWithDisabledPhase("inc27_transfer_noreuse");
+    const text = JSON.stringify(await exportOne(source.workflowKey));
+    const preview = await transfer().preview(admin.principal, { packageText: text });
+    expect(preview.workflows[0]!.existing).not.toBeNull();
+    expect(preview.workflows[0]!.blockedActions).toEqual([]);
+    const result = await transfer().applyImport(admin.principal, { packageText: text, idempotencyKey: idem(), decisions: [{ key: source.workflowKey, action: "draft" }], policyMappings: [] });
+    expect(result.results[0]).toMatchObject({ action: "draft", workflowKey: source.workflowKey, draftPublicId: expect.any(String) });
+  });
+
+  it("create-import of a disabled gated phase stays a draft and publishing still needs the acknowledgement (N-27r)", async () => {
+    await clearDrafts();
+    const source = await publishedWithDisabledPhase("inc27_transfer_gated", true);
+    const pkg = await exportOne(source.workflowKey);
+    expect(stagesOf(pkg)[source.disabledIndex]).toMatchObject({ key: "hold", disabled: true, adminTasks: ["review_submission"] });
+    const before = await counts();
+    const result = await transfer().applyImport(admin.principal, { packageText: JSON.stringify(pkg), idempotencyKey: idem(), decisions: [{ key: source.workflowKey, action: "create" }], policyMappings: [] });
+    const draftId = result.results[0]!.draftPublicId!;
+    expect(await counts()).toEqual({ ...before, drafts: before.drafts + 1 });
+    const draft = await mod.workflows.getDraft(draftId);
+    await expectError(
+      mod.workflows.publishDraft(admin.principal, { draftId, expectedVersion: draft.rowVersion, makeDefault: false }),
+      "VALIDATION:STAGE_DISABLED_GATE_UNACKNOWLEDGED",
+    );
+    expect(await counts()).toEqual({ ...before, drafts: before.drafts + 1 });
+    const published = await mod.workflows.publishDraft(admin.principal, { draftId, expectedVersion: draft.rowVersion, makeDefault: false, acknowledgedDisabledGates: ["hold"] } as never);
+    expect(published.versionNumber).toBe(1);
   });
 });

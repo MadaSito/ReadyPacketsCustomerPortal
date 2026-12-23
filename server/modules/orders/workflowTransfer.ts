@@ -54,10 +54,23 @@ export const TRANSFER_FORMAT_VERSION_DECISION = 5;
  * `questions` or switches a phase folder off (`false`), so other files stay readable by earlier installations.
  */
 export const TRANSFER_FORMAT_VERSION_CLEANUP = 6;
+/**
+ * Increment 27 (§9, D1, L-27f): version 7 adds the phase `disabled` switch. Written only when an exported workflow has
+ * a phase with `disabled: true`, so other files stay readable by increment 26 installations; those refuse a version 7
+ * file with PACKAGE_FORMAT_UNSUPPORTED instead of importing the phase as enabled.
+ */
+export const TRANSFER_FORMAT_VERSION_DISABLED = 7;
 /** Versions this installation can import. Each version's files are a subset of the next. */
-export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6];
+export const TRANSFER_READABLE_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7];
+/** Increment 27: true when a phase is switched off (`disabled: true`, own property). */
+export function stageIsDisabled(stage: unknown): boolean {
+  if (!stage || typeof stage !== "object" || Array.isArray(stage) || !Object.hasOwn(stage, "disabled")) return false;
+  return (stage as Record<string, unknown>).disabled === true;
+}
 /** The version to write for a set of exported (package) definitions. */
 export function transferFormatVersionFor(definitions: readonly { stages?: readonly unknown[]; states?: readonly { color?: unknown }[] }[]): number {
+  if (definitions.some((definition) => (definition.stages ?? []).some((stage) => stageIsDisabled(stage))))
+    return TRANSFER_FORMAT_VERSION_DISABLED;
   if (definitions.some((definition) => (definition.stages ?? []).some((stage) => stageUsesCleanupFields(stage))))
     return TRANSFER_FORMAT_VERSION_CLEANUP;
   if (definitions.some((definition) => (definition.stages ?? []).some((stage) => stageDecisionMessage(stage) !== null)))
@@ -126,6 +139,25 @@ function cleanupFieldPath(workflows: unknown): string | null {
             return `workflows.${w}.definition.stages.${s}.folders.createAudio`;
           }
         }
+      }
+    }
+  }
+  return null;
+}
+
+/** Increment 27: path of the first phase `disabled` (any value) in raw package workflows (untrusted), or null. */
+function disabledFieldPath(workflows: unknown): string | null {
+  if (!Array.isArray(workflows)) return null;
+  for (const [w, workflow] of workflows.entries()) {
+    if (!workflow || typeof workflow !== "object" || Array.isArray(workflow) || !Object.hasOwn(workflow, "definition")) continue;
+    const definition = (workflow as Record<string, unknown>).definition;
+    if (!definition || typeof definition !== "object" || Array.isArray(definition) || !Object.hasOwn(definition, "stages")) continue;
+    const stages = (definition as Record<string, unknown>).stages;
+    if (!Array.isArray(stages)) continue;
+    for (const [s, stage] of stages.entries()) {
+      if (!stage || typeof stage !== "object" || Array.isArray(stage)) continue;
+      if (Object.hasOwn(stage, "disabled") && (stage as Record<string, unknown>).disabled !== undefined) {
+        return `workflows.${w}.definition.stages.${s}.disabled`;
       }
     }
   }
@@ -233,6 +265,7 @@ const packageSchema = z.strictObject({
     z.literal(TRANSFER_FORMAT_VERSION_COLORS),
     z.literal(TRANSFER_FORMAT_VERSION_DECISION),
     z.literal(TRANSFER_FORMAT_VERSION_CLEANUP),
+    z.literal(TRANSFER_FORMAT_VERSION_DISABLED),
   ]),
   exportedAt: z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), "Use an ISO date."),
   source: z.strictObject({ release: z.string().max(80), label: z.string().max(120) }),
@@ -367,6 +400,13 @@ export function parsePackage(packageText: string): ParsedPackage {
     // Increment 26: phase questions and folder switches exist only from version 6; an older stamp was edited by hand.
     throw refuse("PACKAGE_INVALID", "The file does not match the workflow export format. It may have been edited by hand.", {
       issuePaths: [cleanupPath], issueCodes: ["unrecognized_keys"],
+    });
+  }
+  const disabledPath = head.formatVersion < TRANSFER_FORMAT_VERSION_DISABLED ? disabledFieldPath(head.workflows) : null;
+  if (disabledPath) {
+    // Increment 27 (§9): the phase `disabled` switch exists only from version 7; an older stamp was edited by hand.
+    throw refuse("PACKAGE_INVALID", "The file does not match the workflow export format. It may have been edited by hand.", {
+      issuePaths: [disabledPath], issueCodes: ["unrecognized_keys"],
     });
   }
   const badColor = unknownColorPath(head.workflows);
