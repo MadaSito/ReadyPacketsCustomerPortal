@@ -237,6 +237,9 @@ export function stripStageDefaults(stage: unknown): unknown {
   if (Object.hasOwn(rec, "questions") && Array.isArray(rec.questions) && rec.questions.length === 0) {
     delete rec.questions;
   }
+  if (rec.disabled === false) {
+    delete rec.disabled;
+  }
   if (rec.folders && typeof rec.folders === "object" && !Array.isArray(rec.folders)) {
     const folders = { ...(rec.folders as Record<string, unknown>) };
     if (folders.createDocuments === true) delete folders.createDocuments;
@@ -315,6 +318,11 @@ export const workflowStageSchema = z.strictObject({
   stageActions: stageActionsSchema.optional(),
   completesOn: z.enum(STAGE_COMPLETES_ON).default("manual"),
   weight: z.number().int().min(1).max(STAGE_WEIGHT_MAX).default(1),
+  /**
+   * Increment 27 (H-27a): when true, this phase is absent from the published runtime (never skipped across an
+   * untouched status graph). Omitted when false/absent so older definitions re-serialize byte-identically.
+   */
+  disabled: z.boolean().optional(),
 });
 export type WorkflowStage = z.output<typeof workflowStageSchema>;
 export type WorkflowStageInput = z.input<typeof workflowStageSchema>;
@@ -514,14 +522,314 @@ export function deriveStages(definition: DerivableDefinition): WorkflowStage[] {
  * - Shown = max(derived, explicit). Canceled handling stays with the caller.
  */
 export function computeProgress(input: {
-  stages: readonly Pick<WorkflowStage, "key" | "weight">[];
+  stages: readonly (Pick<WorkflowStage, "key" | "weight"> & { disabled?: boolean })[];
   completedStageKeys: ReadonlySet<string>;
   statusCategory: "start" | "working" | "waiting" | "done" | "canceled" | null;
   explicitPercent: number | null;
 }): { derived: number; shown: number } {
-  const total = input.stages.reduce((sum, stage) => sum + stage.weight, 0);
-  const done = input.stages.filter((stage) => input.completedStageKeys.has(stage.key)).reduce((sum, stage) => sum + stage.weight, 0);
+  const activeStages = input.stages.filter((stage) => stage.disabled !== true);
+  const total = activeStages.reduce((sum, stage) => sum + stage.weight, 0);
+  const done = activeStages.filter((stage) => input.completedStageKeys.has(stage.key)).reduce((sum, stage) => sum + stage.weight, 0);
   const derived = input.statusCategory === "done" ? 100 : total === 0 ? 0 : Math.min(99, Math.floor((done * 100) / total));
   const explicit = input.explicitPercent === null ? 0 : Math.max(0, Math.min(100, Math.trunc(input.explicitPercent)));
   return { derived, shown: Math.max(derived, explicit) };
+}
+
+export interface DisabledStageValidationInput {
+  stages: readonly WorkflowStage[];
+  transitions: readonly { from: string; to: string }[];
+  initialState?: string | null;
+  terminalKeys?: ReadonlySet<string>;
+}
+
+/**
+ * Increment 27 (H-27a.1, H-27a.2): pure blocking validation rules for `disabled: true` phases.
+ * Disabled means absent from the published runtime (never skipped across an untouched status graph).
+ */
+export function validateDisabledStages(input: DisabledStageValidationInput): StageIssue[] {
+  const { stages, transitions, initialState, terminalKeys = new Set<string>() } = input;
+  const hasAnyDisabled = stages.some((stage) => stage.disabled === true);
+  if (!hasAnyDisabled) return [];
+
+  const issues: StageIssue[] = [];
+  const disabledStatusOwner = new Map<string, { stage: WorkflowStage; index: number }>();
+  const enabledStages: { stage: WorkflowStage; index: number }[] = [];
+
+  stages.forEach((stage, index) => {
+    if (stage.disabled === true) {
+      for (const statusKey of stage.statusKeys) {
+        disabledStatusOwner.set(statusKey, { stage, index });
+      }
+    } else {
+      enabledStages.push({ stage, index });
+    }
+  });
+
+  if (enabledStages.length === 0) {
+    issues.push({
+      path: ["stages"],
+      code: "STAGE_ALL_DISABLED",
+      message: "At least one phase must remain enabled before publishing.",
+    });
+    return issues;
+  }
+
+  if (initialState && disabledStatusOwner.has(initialState)) {
+    const owner = disabledStatusOwner.get(initialState)!;
+    issues.push({
+      path: ["stages", owner.index, "disabled"],
+      code: "STAGE_INITIAL_DISABLED",
+      message: `The initial status "${initialState}" belongs to disabled phase "${owner.stage.customerLabel}". Choose another initial status or re-enable this phase.`,
+    });
+  }
+
+  transitions.forEach((transition, tIndex) => {
+    const owner = disabledStatusOwner.get(transition.to);
+    if (owner) {
+      issues.push({
+        path: ["transitions", tIndex, "to"],
+        code: "STAGE_TRANSITION_TO_DISABLED",
+        message: `Transition from "${transition.from}" to "${transition.to}" targets disabled phase "${owner.stage.customerLabel}".`,
+      });
+    }
+  });
+
+  stages.forEach((stage, sIndex) => {
+    const target = stage.stageActions?.setStatusKey;
+    if (!target) return;
+    const owner = disabledStatusOwner.get(target);
+    if (owner) {
+      issues.push({
+        path: ["stages", sIndex, "stageActions", "setStatusKey"],
+        code: "STAGE_TARGET_DISABLED",
+        message: `Phase "${stage.customerLabel}" sets status "${target}", which belongs to disabled phase "${owner.stage.customerLabel}".`,
+      });
+    }
+  });
+
+  // Build adjacency over non-disabled statuses only.
+  const openAdj = new Map<string, Set<string>>();
+  for (const t of transitions) {
+    if (disabledStatusOwner.has(t.from) || disabledStatusOwner.has(t.to)) continue;
+    let set = openAdj.get(t.from);
+    if (!set) {
+      set = new Set<string>();
+      openAdj.set(t.from, set);
+    }
+    set.add(t.to);
+  }
+
+  const canReachAny = (starts: readonly string[], targets: ReadonlySet<string>): boolean => {
+    const visited = new Set<string>();
+    const queue: string[] = [];
+    for (const s of starts) {
+      if (targets.has(s)) return true;
+      if (!visited.has(s)) {
+        visited.add(s);
+        queue.push(s);
+      }
+    }
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const nexts = openAdj.get(curr);
+      if (!nexts) continue;
+      for (const next of nexts) {
+        if (targets.has(next)) return true;
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    return false;
+  };
+
+  const reportedBroken = new Set<number>();
+  for (let i = 0; i < enabledStages.length - 1; i += 1) {
+    const curr = enabledStages[i]!;
+    const next = enabledStages[i + 1]!;
+    const currIsTerminal = curr.stage.statusKeys.length > 0 && curr.stage.statusKeys.every((k) => terminalKeys.has(k));
+    if (currIsTerminal) continue;
+    const nextTargets = new Set(next.stage.statusKeys);
+    if (nextTargets.size > 0 && !canReachAny(curr.stage.statusKeys, nextTargets)) {
+      reportedBroken.add(curr.index);
+      issues.push({
+        path: ["stages", curr.index, "statusKeys"],
+        code: "STAGE_PATH_BROKEN_BY_DISABLED",
+        message: `Enabled phase "${curr.stage.customerLabel}" has no allowed status transition path to the next enabled phase "${next.stage.customerLabel}".`,
+      });
+    }
+  }
+
+  for (const { stage, index } of enabledStages) {
+    if (reportedBroken.has(index)) continue;
+    const isTerminal = stage.statusKeys.length > 0 && stage.statusKeys.every((k) => terminalKeys.has(k));
+    if (isTerminal) continue;
+    const outgoing = transitions.filter((t) => stage.statusKeys.includes(t.from));
+    if (outgoing.length > 0 && outgoing.every((t) => disabledStatusOwner.has(t.to))) {
+      issues.push({
+        path: ["stages", index, "statusKeys"],
+        code: "STAGE_PATH_BROKEN_BY_DISABLED",
+        message: `Enabled phase "${stage.customerLabel}" dead-ends because all of its outgoing transitions target disabled phases.`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * Increment 27 (R12): visible Studio setting tabs in contract order.
+ * Four primary tabs first (`content`, `questions`, `gates`, `actions`), followed by the remaining backed groups
+ * (`progress`, `uploads`, `folders`). Unbacked groups (`ownership`; turnaround/SLA) are excluded.
+ */
+export const STUDIO_SETTING_GROUPS = [
+  "content",
+  "questions",
+  "gates",
+  "actions",
+  "progress",
+  "uploads",
+  "folders",
+] as const;
+export type StudioSettingGroup = (typeof STUDIO_SETTING_GROUPS)[number];
+
+export const STUDIO_SETTING_GROUP_LABELS: Record<StudioSettingGroup, string> = {
+  content: "Content",
+  questions: "Questions",
+  gates: "Rules & gates",
+  actions: "Actions",
+  progress: "Progress",
+  uploads: "Upload limits",
+  folders: "Folders & sync",
+};
+
+/**
+ * Increment 27 (H-27a.3): true when a disabled phase carries a payment trigger, policy acknowledgement,
+ * or staff review gate that requires explicit administrator acknowledgement before publishing.
+ */
+export function isDisabledGatedStage(stage: Pick<WorkflowStage, "disabled" | "completesOn" | "acknowledgement" | "adminTasks">): boolean {
+  if (stage.disabled !== true) return false;
+  return (
+    stage.completesOn === "payment" ||
+    stageAckHasPolicy(stage.acknowledgement) ||
+    stage.adminTasks.includes("review_submission")
+  );
+}
+
+export interface ClonedStageResult {
+  stage: WorkflowStage;
+  clearedBindings: string[];
+}
+
+function uniqueCopyKey(baseKey: string, taken: ReadonlySet<string>): string {
+  const sanitized = baseKey.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "p") || "phase";
+  const suffixBase = "_copy";
+  const prefixMax = 48 - suffixBase.length;
+  const candidate1 = `${sanitized.slice(0, prefixMax)}${suffixBase}`;
+  if (!taken.has(candidate1)) return candidate1;
+  for (let n = 2; n < 10_000; n += 1) {
+    const suffix = `_copy_${n}`;
+    const candidate = `${sanitized.slice(0, 48 - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `phase_copy_${Date.now().toString(36).slice(-6)}`;
+}
+
+function uniqueQuestionKey(baseKey: string, taken: Set<string>): string {
+  const sanitized = baseKey.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "q") || "q";
+  for (let n = 1; n < 10_000; n += 1) {
+    const suffix = n === 1 ? "_copy" : `_copy_${n}`;
+    const candidate = `${sanitized.slice(0, 64 - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) {
+      taken.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `q_copy_${Date.now().toString(36).slice(-6)}`;
+  taken.add(fallback);
+  return fallback;
+}
+
+function appendCopyLabel(label: string): string {
+  const suffix = " (copy)";
+  const trimmed = label.trim();
+  const base = trimmed.length + suffix.length <= 60 ? trimmed : trimmed.slice(0, 60 - suffix.length).trimEnd();
+  return `${base}${suffix}`;
+}
+
+/**
+ * Increment 27 (C3, L-27b, N-27n): pure single-phase clone helper.
+ * Regenerates stage & question keys, clears statuses, outbound actions, acknowledgement bindings,
+ * folders/fileSync destinations, and resets `completesOn` to `"manual"` so nothing fires or cross-attaches.
+ */
+export function cloneWorkflowStage(
+  source: WorkflowStage,
+  existingStages: readonly WorkflowStage[],
+  retiredKeys: ReadonlySet<string> = new Set(),
+): ClonedStageResult {
+  const takenStageKeys = new Set<string>([...existingStages.map((s) => s.key), ...retiredKeys]);
+  const nextKey = uniqueCopyKey(source.key, takenStageKeys);
+
+  const takenQuestionKeys = new Set<string>();
+  for (const s of existingStages) {
+    for (const q of s.questions ?? []) takenQuestionKeys.add(q.key);
+  }
+  const clonedQuestions =
+    source.questions && source.questions.length > 0
+      ? source.questions.map((q) => ({
+          ...q,
+          key: uniqueQuestionKey(q.key, takenQuestionKeys),
+        }))
+      : undefined;
+
+  const clearedBindings: string[] = [];
+  if (source.statusKeys.length > 0) clearedBindings.push("Assigned statuses (assign at least one status before publishing)");
+  if (source.completesOn === "payment") clearedBindings.push("Payment completion trigger (reset to manual)");
+  if (
+    source.stageActions &&
+    (source.stageActions.emailTemplateKey ||
+      source.stageActions.setStatusKey ||
+      source.stageActions.webhookTargetKey ||
+      source.stageActions.dashboardAlert)
+  ) {
+    clearedBindings.push("Phase actions (email, status jump, webhook, dashboard alert)");
+  }
+  if (source.acknowledgement.policy !== "none") {
+    clearedBindings.push("Customer acknowledgement & policy binding (reset to none)");
+  }
+  if (
+    source.fileSync.originals ||
+    source.fileSync.conversionStaging ||
+    source.fileSync.intakeDelivery ||
+    source.folders.createDocuments !== false ||
+    source.folders.createAudio !== false
+  ) {
+    clearedBindings.push("Folder creation & file sync destinations (reset to safe defaults)");
+  }
+
+  const stage: WorkflowStage = {
+    key: nextKey,
+    customerLabel: appendCopyLabel(source.customerLabel),
+    staffLabel: appendCopyLabel(source.staffLabel),
+    statusKeys: [],
+    actions: { ...source.actions },
+    ...(source.governance ? { governance: { ...source.governance } } : {}),
+    folders: {
+      ...DEFAULT_STAGE_FOLDERS,
+      createDocuments: false,
+      createAudio: false,
+    },
+    fileSync: { ...DEFAULT_STAGE_FILE_SYNC },
+    acknowledgement: { policy: "none" },
+    ...(source.content ? { content: { ...source.content } } : {}),
+    ...(source.decisionMessage ? { decisionMessage: source.decisionMessage } : {}),
+    ...(clonedQuestions ? { questions: clonedQuestions } : {}),
+    progression: source.progression,
+    adminTasks: [...source.adminTasks],
+    completesOn: "manual",
+    weight: source.weight,
+  };
+
+  return { stage, clearedBindings };
 }

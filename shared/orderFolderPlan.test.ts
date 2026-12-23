@@ -530,4 +530,20 @@ describe("increment 26 (S1): per-phase Document and Audio folder creation switch
     ]);
     expect(plan.orderFiles).toEqual(expectedFromSummary);
   });
+
+  it("Increment 27 (H-27a.4 / R3): skips disabled phases so zero Route A or Route B folders are planned for them", () => {
+    const def = format3({}, [
+      { ...stage("intake", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" }, fileSync: { originals: "conn-1" } },
+      { ...stage("disabled_step", ["review"]), disabled: true, folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" }, fileSync: { originals: "conn-1" } },
+      { ...stage("delivery", ["done"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" } },
+    ]);
+    const source = folderPlanSourceOf(def);
+    expect(source.phases.map((p) => p.key)).toEqual(["intake", "delivery"]);
+
+    const plan = resolveOrderFolderPlan(source, baseValues, undefined, { managedPhaseKeys: new Set(["intake"]) });
+    expect(plan.orderFiles.every((segments) => !segments.includes("disabled_step"))).toBe(true);
+    expect(plan.managed).toEqual([
+      { connectionPublicId: "conn-1", paths: [["intake", "Docs"], ["intake", "Audio"]], skippedInvalid: 0 },
+    ]);
+  });
 });

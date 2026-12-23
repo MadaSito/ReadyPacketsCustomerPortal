@@ -120,6 +120,7 @@ export interface FolderPlanDefinition {
         key: string;
         staffLabel: string;
         statusKeys: readonly string[];
+        disabled?: boolean | undefined;
         folders?: { documents?: string | undefined; audio?: string | undefined; createDocuments?: boolean | undefined; createAudio?: boolean | undefined } | undefined;
         fileSync?: Partial<Record<(typeof STAGE_FILE_SYNC_ROLES)[number], string | null>> | undefined;
       }[]
@@ -136,7 +137,9 @@ export function folderPlanSourceOf(definition: FolderPlanDefinition): OrderFolde
   const template = definition.storageFolder?.trim() || DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
   let phases: OrderFolderPlanPhase[];
   if (format === 3) {
-    phases = definition.stages!.map((stage) => {
+    phases = definition.stages!
+      .filter((stage) => stage.disabled !== true)
+      .map((stage) => {
       const createDocuments = isStageFolderCreated(stage.folders, "documents");
       const createAudio = isStageFolderCreated(stage.folders, "audio");
       const createFolders: Partial<Record<OrderFolderKind, boolean>> | undefined =
