@@ -705,6 +705,8 @@ export const STUDIO_SETTING_GROUPS = [
   "uploads",
   "folders",
 ] as const;
+/** Number of primary tabs before the visual divider (R12: content, questions, gates, actions). */
+export const STUDIO_PRIMARY_GROUP_COUNT = 4;
 export type StudioSettingGroup = (typeof STUDIO_SETTING_GROUPS)[number];
 
 export const STUDIO_SETTING_GROUP_LABELS: Record<StudioSettingGroup, string> = {
@@ -765,7 +767,7 @@ export function findDisabledGatedStages(definition: {
           typeof g.point === "object" &&
           g.point !== null &&
           typeof g.point.stepKey === "string" &&
-          statusSet.has(g.point.stepKey),
+          statusSet.has(g.point.stepKey.trim()),
       )
       .map((g) => g.key);
 

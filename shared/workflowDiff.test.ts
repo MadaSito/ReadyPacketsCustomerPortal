@@ -257,4 +257,34 @@ describe("diffWorkflowDefinitions (Increment 27 §5.2)", () => {
     expect(diff.stages).toHaveLength(20);
     expect(diff.truncated).toBe(true);
   });
+
+  it("N-27al: sets changesTruncated: true when byte budget keeps only some field changes on a stage", () => {
+    const left = makeStage({
+      key: "intake",
+      customerLabel: "Old Intake Label",
+      staffLabel: "Old Staff Label",
+      content: { markdown: "A".repeat(450) },
+      decisionMessage: "Old decision message",
+      stageActions: { emailTemplateKey: "tpl_old", setStatusKey: "st_old" },
+      folders: { documents: "old/Documents", audio: "old/Audio" },
+    });
+    const right = makeStage({
+      key: "intake",
+      customerLabel: "New Intake Label",
+      staffLabel: "New Staff Label",
+      content: { markdown: "B".repeat(450) },
+      decisionMessage: "New decision message",
+      stageActions: { emailTemplateKey: "tpl_new", setStatusKey: "st_new" },
+      folders: { documents: "new/Documents", audio: "new/Audio" },
+    });
+    const diff = diffWorkflowDefinitions(
+      { states: BASE_STATES, stages: [left] },
+      { states: BASE_STATES, stages: [right] },
+      650,
+    );
+    expect(diff.truncated).toBe(true);
+    expect(diff.stages).toHaveLength(1);
+    expect(diff.stages[0]?.changesTruncated).toBe(true);
+    expect(diff.stages[0]!.changes.length).toBeGreaterThan(0);
+  });
 });
