@@ -400,7 +400,8 @@ Owner's request in the session of 2026-12-23 ([contract](../engineering/INCREMEN
 | T | Workflow transfer format 6, only when a phase uses questions or a switched-off folder; imports validate questions with the designer rules | observability_builder | landed; reported by the engineer (`4c9c4bf5`, `c1b0c1cd`) |
 | UI | Pending toast and UI timers cleared on unmount | client_builder | landed; reported by the engineer (`65ddec7f`) |
 | QA fixes | First clicked pass D1, D2, D3, D5, D6 | observability_builder, client_builder | landed; reported by the engineer (`6cb35ff7`, `bb8c3aeb`, `4d3f9ae8`) |
-| QA fixes 2 | Retest focus defects D6a–D6f and D7 | client_builder | in the same push as this docs commit; reported by the engineer |
+| QA fixes 2 | Retest focus defects D6a–D6f and D7 | client_builder | landed; reported by the engineer (`e5d6788d`) |
+| QA fixes 3 | Second retest: D7-r1, D6g, D6h, D7-r3, D7-r2a, D7-r2b | client_builder | in the same push as this docs commit; reported by the engineer |
 | Docs | ADMIN_GUIDE, WORKFLOW_TRANSFER, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | `48e2a686`, `9cd98393` (comment-only workflow note) and this commit |
 
 Not changed: stored workflow definitions, their digests and v5 exports; orders stay on the workflow version they started on; `order_questions` stays out of portable export; the rule for customer answers and staff questions (only template prompts refuse bidi override and isolate characters).
@@ -441,8 +442,22 @@ Verification:
 - **Live QA, retest on `4d3f9ae8`** (tester-reported by identity_builder, not clicked by the lead; clean synthetic data
   after a database reset, no real SharePoint): D1, D2, D3 and D5 pass; no overflow at 320 and 768 px on 9
   administrator views; an existing order stays on its workflow version and advances. Open focus defects found:
-  D6a–D6f and D7, fixed in the same push as this docs commit (engineer-reported until a retest). Not tested: real
-  SharePoint, an axe rerun, focus in the customer upload panel.
+  D6a–D6f and D7, fixed in `e5d6788d` (retest below). Not tested on this head: real SharePoint, an axe rerun, focus
+  in the customer upload panel.
+- **CI on `f5b38430`** (lead-verified): 18 success, 2 skipped, 0 failure.
+- **Live QA, retest on `f5b38430`** (tester-reported by identity_builder, not clicked by the lead; synthetic data):
+  D6a–D6f and D7 pass; the customer view of the version 1 order passes; focus in the customer upload panel passes;
+  the customer phase page has 0 axe violations in light and dark; D1, D2 and D5 show no regression. Found and fixed
+  in the same push as this docs commit (engineer-reported until a retest):
+  - D7-r1: the replacement-status hint is built from the exclusions that apply.
+  - D6g: the accessible names of the remove controls and the renamed switches and radio buttons contain their visible
+    labels (WCAG 2.5.3).
+  - D6h: focus returns to the opening control after the "draft exists" dialog.
+  - D7-r3: the names of the **Remove question** buttons include the phase.
+  - D7-r2a: wording of the markup message only.
+  - D7-r2b: the canceled-start problem was listed twice; the client lists it once if that was the cause.
+  - Not tested: real SharePoint. Not rerun on `f5b38430` (passed on `4d3f9ae8`; only client code changed since): the
+    D2 round trip, 320 and 768 px, and the button label.
 - **Not tested anywhere (as of this commit):** live SIEM forwarding to an external destination; Safari and Firefox, physical phones, screen readers, the owner's server.
 
 Open notes (Low unless stated; owner decisions, no change made unless stated):
@@ -457,6 +472,7 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 - N-26ad: defer to the status catalogue category when the key is known; keep the "cancel" substring match only for
   unknown keys.
 - N-26ae: no re-check when a status catalogue category changes later.
+- N-26ag, follow-up: show the phase label error inline before saving.
 - L-A2, follow-up (clicked pass D4): the `digest` attribute is dropped from the `workflow.exported`,
   `workflow.import_previewed` and `workflow.imported` audit events (`dropped_attributes=1`). It is already on `main`
   `485a29a1` (code-checked by the tester); a separate PR after the merge (lead ruling).
