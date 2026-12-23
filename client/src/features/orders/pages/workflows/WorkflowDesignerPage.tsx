@@ -120,10 +120,12 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
   const published = useRef<PublishResult | null>(null);
   const publishButton = useRef<HTMLButtonElement>(null);
+  const designerFocusRef = useRef<HTMLDivElement>(null);
   const publishReasonId = useId();
 
   const confirmRemoveStatus = (index: number, resolution: StatusRemovalResolution) => {
     edit((current) => ({ ...current, ...removeStateWithResolution(current.definition, current.layout, index, resolution) }));
+    requestAnimationFrame(() => designerFocusRef.current?.focus());
   };
 
   const edit = (next: (current: Editable) => Editable) => {
@@ -315,7 +317,7 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
           }}
         />
       ) : null}
-      <div className="flex flex-col gap-6">
+      <div ref={designerFocusRef} tabIndex={-1} className="flex flex-col gap-6 outline-none">
         <div id="wf-findings" hidden={!findingsOpen || issues.length === 0}>
           {findingsOpen ? <IssueList issues={issues} title={`Problems in this draft (${issues.length}). Choose Show to go to each one.`} onJump={jump} /> : null}
         </div>
@@ -378,6 +380,7 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         definition={work.definition}
         index={pendingRemovalIndex}
         onConfirm={confirmRemoveStatus}
+        returnFocusRef={designerFocusRef}
       />
     </>
   );
@@ -515,6 +518,7 @@ function PhasesView(props: {
                   size="sm"
                   variant="ghost"
                   disabled={disabled}
+                  aria-label={`Remove ${state.label.trim() || state.key} from workflow`}
                   onClick={() => onRequestRemoveStatus(index)}
                 >
                   <Trash2 aria-hidden="true" className="size-4" />

@@ -62,6 +62,7 @@ const STEP_OF_CODE: Record<string, WizardStepId> = {
   TOO_FEW_STATES: "statuses",
   INITIAL_REQUIRED: "statuses",
   INITIAL_MULTIPLE: "statuses",
+  INITIAL_CANCELED: "statuses",
   TERMINAL_REQUIRED: "statuses",
   TRANSITION_FROM_REQUIRED: "transitions",
   TRANSITION_FROM_UNKNOWN: "transitions",
@@ -111,7 +112,7 @@ const STEP_OF_CODE: Record<string, WizardStepId> = {
   GATE_STEP_TERMINAL: "rules",
 };
 export const stepOfIssue = (issue: WorkflowIssue): WizardStepId =>
-  STEP_OF_CODE[issue.code] ?? (/^(RECORD_|DOC_|ACK_NOTE_)/.test(issue.code) || /\.requirements\./.test(issue.path) || /^phases\./.test(issue.path) ? "rules" : "review");
+  STEP_OF_CODE[issue.code] ?? (/^(RECORD_|DOC_|ACK_NOTE_)/.test(issue.code) || /\.requirements\./.test(issue.path) || /^(phases|stages)\./.test(issue.path) ? "rules" : "review");
 export const errorsOf = (issues: readonly WorkflowIssue[]) => issues.filter((issue) => issue.severity === "error");
 
 /** First error message for an exact field path (e.g. `states.2.key`), for a Field's `error` prop. */
@@ -294,6 +295,7 @@ export function validReplacementStatuses(definition: DraftDefinition, index: num
   const valid: DraftState[] = [];
   definition.states.forEach((state, i) => {
     if (i === index || !state.key.trim() || state.key === removed.key || seen.has(state.key)) return;
+    if (refs.isSoleInitial && (state.kind === "terminal" || state.key.toLowerCase().includes("cancel"))) return;
     if (refs.acceptanceGates.length > 0 && state.kind === "terminal") return;
     if (takenByOtherPhase.has(state.key)) return;
     seen.add(state.key);
@@ -352,7 +354,10 @@ export function removeStateWithResolution(
 
   const rep = resolution.replacementKey;
   if (removed.kind === "initial" && !states.some((state) => state.kind === "initial")) {
-    states = states.map((state) => (state.key === rep ? { ...state, kind: "initial" } : state));
+    const candidate = states.find((state) => state.key === rep);
+    if (candidate && candidate.kind !== "terminal" && !candidate.key.toLowerCase().includes("cancel")) {
+      states = states.map((state) => (state.key === rep ? { ...state, kind: "initial" } : state));
+    }
   }
   const terminalKeys = new Set(states.filter((state) => state.kind === "terminal").map((state) => state.key));
   const seenPairs = new Set<string>();

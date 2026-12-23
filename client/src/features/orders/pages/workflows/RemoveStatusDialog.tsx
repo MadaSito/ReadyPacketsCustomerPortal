@@ -5,7 +5,7 @@
  * valid replacement status in one step. Published versions and existing orders are never touched.
  */
 import { useQuery } from "@tanstack/react-query";
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, type RefObject } from "react";
 import { useTRPC } from "@/lib/trpc";
 import { Button, Callout, Dialog, Field, Select } from "@/ui";
 import { cn } from "@/ui/cn";
@@ -23,9 +23,10 @@ export interface RemoveStatusDialogProps {
   definition: DraftDefinition;
   index: number | null;
   onConfirm: (index: number, resolution: StatusRemovalResolution) => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
-export function RemoveStatusDialog({ open, onOpenChange, definition, index, onConfirm }: RemoveStatusDialogProps) {
+export function RemoveStatusDialog({ open, onOpenChange, definition, index, onConfirm, returnFocusRef }: RemoveStatusDialogProps) {
   const trpc = useTRPC();
   const baseId = useId();
   const refs = useMemo(
@@ -88,6 +89,7 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      returnFocusRef={returnFocusRef}
       title={`Remove status “${refs.label}”?`}
       description="Changes apply to this draft only. Published workflow versions and existing orders are never changed."
       footer={
@@ -220,7 +222,9 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
                 </Field>
               ) : (
                 <Callout tone="warning">
-                  No remaining status in this draft can validly replace “{refs.label}” (for example, statuses already assigned to another phase or final statuses when a policy gate is attached cannot be chosen). Add another status or adjust those references first.
+                  {refs.isSoleInitial
+                    ? `No remaining status in this draft can become the Start status for “${refs.label}” (final or cancelled statuses cannot be the starting status). Add a non-final, non-cancelled status first.`
+                    : `No remaining status in this draft can validly replace “${refs.label}” (for example, statuses already assigned to another phase or final statuses when a policy gate is attached cannot be chosen). Add another status or adjust those references first.`}
                 </Callout>
               )
             ) : null}

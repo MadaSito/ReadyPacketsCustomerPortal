@@ -422,10 +422,15 @@ function StagePanel({
   const [leaveShown, setLeaveShown] = useState(false);
   const [responseUploadOpen, setResponseUploadOpen] = useState(false);
   const responseUploadRef = useRef<HTMLDivElement>(null);
+  const responseUploadTriggerRef = useRef<HTMLButtonElement>(null);
   const canUploadDocument = (stage as WizardStage & { canUploadDocument?: boolean }).canUploadDocument === true;
+  const closeResponseUpload = () => {
+    setResponseUploadOpen(false);
+    requestAnimationFrame(() => responseUploadTriggerRef.current?.focus());
+  };
   const toggleResponseUpload = () => {
     if (responseUploadOpen) {
-      setResponseUploadOpen(false);
+      closeResponseUpload();
       return;
     }
     setResponseUploadOpen(true);
@@ -507,6 +512,7 @@ function StagePanel({
             {!stage.locked && canUploadDocument && waiting !== "status_action" ? (
               <div className="mt-3">
                 <Button
+                  ref={responseUploadTriggerRef}
                   size="sm"
                   variant="secondary"
                   leadingIcon={<Upload aria-hidden="true" />}
@@ -528,7 +534,7 @@ function StagePanel({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-base font-semibold text-ink">Upload a response</h4>
-              <Button size="sm" variant="ghost" onClick={() => setResponseUploadOpen(false)}>
+              <Button size="sm" variant="ghost" onClick={closeResponseUpload}>
                 Hide upload panel
               </Button>
             </div>
@@ -607,6 +613,7 @@ function StagePanel({
                   <div className="flex flex-wrap items-center gap-2">
                     {waitingAction?.(waiting)}
                     <Button
+                      ref={responseUploadTriggerRef}
                       variant="secondary"
                       leadingIcon={<Upload aria-hidden="true" />}
                       aria-expanded={responseUploadOpen}
@@ -629,7 +636,7 @@ function StagePanel({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-base font-semibold text-ink">Upload a response</h4>
-                  <Button size="sm" variant="ghost" onClick={() => setResponseUploadOpen(false)}>
+                  <Button size="sm" variant="ghost" onClick={closeResponseUpload}>
                     Hide upload panel
                   </Button>
                 </div>

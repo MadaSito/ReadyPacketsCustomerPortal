@@ -148,8 +148,10 @@ describe("D2 & Increment 10 D1 AdminWorkflowStatusesPage", () => {
     expect(intakeBadge).toHaveAttribute("data-status-color", "auto");
     expect(reviewBadge).toHaveAttribute("data-status-color", "indigo");
 
-    // Draft-referenced status cannot be retired while an open draft references it.
-    expect(t.getByRole("button", { name: "Retire Intake review" })).toBeDisabled();
+    // Draft-referenced status cannot be retired while an open draft references it, and explains why accessibly.
+    const disabledRetire = t.getByRole("button", { name: "Retire Intake review" });
+    expect(disabledRetire).toBeDisabled();
+    expect(disabledRetire).toHaveAccessibleDescription("In 1 open draft — remove before retiring");
     expect(t.getByRole("button", { name: "Retire Intake open" })).toBeEnabled();
 
     await user.click(screen.getByRole("switch", { name: "Show retired statuses" }));

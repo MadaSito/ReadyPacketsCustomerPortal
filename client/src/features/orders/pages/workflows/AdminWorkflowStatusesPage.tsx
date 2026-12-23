@@ -352,16 +352,24 @@ export default function AdminWorkflowStatusesPage() {
                     Restore
                   </Button>
                 ) : (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Retire ${item.staffLabel}`}
-                    disabled={draftCount > 0}
-                    title={draftCount > 0 ? "Remove this status from open workflow drafts before retiring it." : undefined}
-                    onClick={() => setRetiring(item)}
-                  >
-                    Retire
-                  </Button>
+                  <div className="flex flex-col items-end gap-0.5">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Retire ${item.staffLabel}`}
+                      aria-describedby={draftCount > 0 ? `retire-reason-${item.key}` : undefined}
+                      disabled={draftCount > 0}
+                      title={draftCount > 0 ? "Remove this status from open workflow drafts before retiring it." : undefined}
+                      onClick={() => setRetiring(item)}
+                    >
+                      Retire
+                    </Button>
+                    {draftCount > 0 ? (
+                      <span id={`retire-reason-${item.key}`} className="text-xs text-muted">
+                        {`In ${draftCount} open ${draftCount === 1 ? "draft" : "drafts"} — remove before retiring`}
+                      </span>
+                    ) : null}
+                  </div>
                 )}
               </div>
             );

@@ -249,11 +249,12 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           <fieldset className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-4 @2xl:col-span-2">
             <legend className="px-1 text-sm font-semibold text-ink">Acceptance</legend>
             <div className="grid min-w-0 gap-2 @md:grid-cols-2">
-              <div
+              <label
+                htmlFor={id("acceptance-team")}
                 className={cn(
-                  "flex min-h-11 w-full items-start gap-3 rounded-[var(--radius-control)] border p-3 text-sm transition-colors focus-within:ring-2 focus-within:ring-action focus-within:ring-offset-1 rp-forced-border",
+                  "flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-[var(--radius-control)] border p-3 text-sm transition-colors focus-within:ring-2 focus-within:ring-action focus-within:ring-offset-1 rp-forced-border",
                   stage.adminTasks.includes("review_submission") ? "border-action bg-action-soft" : "border-line bg-surface",
-                  disabled && "opacity-60",
+                  disabled && "cursor-not-allowed opacity-60",
                 )}
               >
                 <input
@@ -263,6 +264,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                   value="team"
                   disabled={disabled}
                   checked={stage.adminTasks.includes("review_submission")}
+                  aria-labelledby={id("acceptance-team-label")}
                   aria-describedby={id("acceptance-team-desc")}
                   onChange={() => {
                     if (!stage.adminTasks.includes("review_submission")) {
@@ -274,20 +276,21 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                   }}
                   className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--color-action)] disabled:cursor-not-allowed"
                 />
-                <div className="min-w-0 flex-1">
-                  <label htmlFor={id("acceptance-team")} className="block cursor-pointer font-medium break-words text-ink">
+                <span className="min-w-0 flex-1">
+                  <span id={id("acceptance-team-label")} className="block font-medium break-words text-ink">
                     A team member accepts it
-                  </label>
-                  <p id={id("acceptance-team-desc")} className="mt-0.5 text-sm break-words text-muted">
+                  </span>
+                  <span id={id("acceptance-team-desc")} className="mt-0.5 block text-sm break-words text-muted">
                     The customer&apos;s submission waits in review until your team accepts it or requests changes.
-                  </p>
-                </div>
-              </div>
-              <div
+                  </span>
+                </span>
+              </label>
+              <label
+                htmlFor={id("acceptance-auto")}
                 className={cn(
-                  "flex min-h-11 w-full items-start gap-3 rounded-[var(--radius-control)] border p-3 text-sm transition-colors focus-within:ring-2 focus-within:ring-action focus-within:ring-offset-1 rp-forced-border",
+                  "flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-[var(--radius-control)] border p-3 text-sm transition-colors focus-within:ring-2 focus-within:ring-action focus-within:ring-offset-1 rp-forced-border",
                   !stage.adminTasks.includes("review_submission") ? "border-action bg-action-soft" : "border-line bg-surface",
-                  disabled && "opacity-60",
+                  disabled && "cursor-not-allowed opacity-60",
                 )}
               >
                 <input
@@ -297,6 +300,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                   value="auto"
                   disabled={disabled}
                   checked={!stage.adminTasks.includes("review_submission")}
+                  aria-labelledby={id("acceptance-auto-label")}
                   aria-describedby={id("acceptance-auto-desc")}
                   onChange={() => {
                     if (stage.adminTasks.includes("review_submission")) {
@@ -308,15 +312,15 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
                   }}
                   className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--color-action)] disabled:cursor-not-allowed"
                 />
-                <div className="min-w-0 flex-1">
-                  <label htmlFor={id("acceptance-auto")} className="block cursor-pointer font-medium break-words text-ink">
+                <span className="min-w-0 flex-1">
+                  <span id={id("acceptance-auto-label")} className="block font-medium break-words text-ink">
                     Accepted automatically when submitted
-                  </label>
-                  <p id={id("acceptance-auto-desc")} className="mt-0.5 text-sm break-words text-muted">
+                  </span>
+                  <span id={id("acceptance-auto-desc")} className="mt-0.5 block text-sm break-words text-muted">
                     The phase completes immediately on customer submission and moves the order on.
-                  </p>
-                </div>
-              </div>
+                  </span>
+                </span>
+              </label>
             </div>
           </fieldset>
         ) : null}

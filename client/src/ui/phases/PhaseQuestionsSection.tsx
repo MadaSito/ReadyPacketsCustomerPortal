@@ -115,7 +115,7 @@ export function PhaseQuestionsSection({
                     id={id(`question-${question.key}-prompt`)}
                     label={`Question ${number} prompt`}
                     required
-                    hint={`Plain text, 1 to ${MAX_STAGE_QUESTION_PROMPT.toLocaleString()} characters.`}
+                    hint={`Plain text without markup, 1 to ${MAX_STAGE_QUESTION_PROMPT.toLocaleString()} characters.`}
                     error={promptError}
                   >
                     <Textarea

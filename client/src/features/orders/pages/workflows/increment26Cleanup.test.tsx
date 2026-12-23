@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
@@ -13,6 +13,7 @@ import { PhaseWizard } from "../../stages/PhaseWizard";
 import { StageQuestions } from "../../stages/StageQuestions";
 import AdminWorkflowsPage from "../AdminWorkflowsPage";
 import AdminWorkflowStatusesPage from "./AdminWorkflowStatusesPage";
+import { RemoveStatusDialog } from "./RemoveStatusDialog";
 import WorkflowDesignerPage from "./WorkflowDesignerPage";
 import WorkflowVersionPage from "./WorkflowVersionPage";
 import WorkflowVersionsPage from "./WorkflowVersionsPage";
@@ -257,21 +258,51 @@ describe("Increment 26 W1: schema-complete status removal from drafts", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Statuses not used in any phase" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Remove from workflow" }));
+    await user.click(screen.getByRole("button", { name: "Remove Kept from workflow" }));
 
     const dialog = await screen.findByRole("dialog", { name: /Remove status “Kept”/ });
     await user.click(within(dialog).getByRole("button", { name: "Remove status and references" }));
     expect(screen.queryByRole("heading", { name: "Statuses not used in any phase" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  });
+
+  it("D1 UI: excludes terminal and cancelled statuses when remapping the sole Start status and maps INITIAL_CANCELED to statuses", async () => {
+    const def = {
+      states: [
+        { key: "submitted", label: "Submitted", customerLabel: "Submitted", tone: "info" as const, kind: "initial" as const },
+        { key: "canceled", label: "Canceled", customerLabel: "Canceled", tone: "neutral" as const, kind: "active" as const },
+        { key: "completed", label: "Completed", customerLabel: "Completed", tone: "success" as const, kind: "terminal" as const },
+      ],
+      transitions: [{ from: "submitted", to: "completed", allowedBy: ["staff" as const], notifyCustomer: true, requiresNote: false }],
+    };
+    const { validReplacementStatuses, stepOfIssue } = await import("./model");
+    expect(stepOfIssue({ severity: "error", code: "INITIAL_CANCELED", path: "states.0", message: "Cancelled cannot be start." })).toBe("statuses");
+    expect(stepOfIssue({ severity: "error", code: "TEXT_MARKUP", path: "stages.0.questions.0.prompt", message: "Use plain text without markup (for example no < or HTML tags)." })).toBe("rules");
+    expect(validReplacementStatuses(def, 0)).toEqual([]);
+
+    const onConfirm = vi.fn();
+    renderUi(
+      <main>
+        <RemoveStatusDialog open onOpenChange={vi.fn()} definition={def} index={0} onConfirm={onConfirm} />
+      </main>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: /Remove status “Submitted”/ });
+    expect(within(dialog).getByText(/final or cancelled statuses cannot be the starting status/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Remap and remove status" })).toBeDisabled();
   });
 });
 
 describe("Increment 26 W2: larger acceptance controls and 44 px targets", () => {
-  it("renders 6-row vertically resizable acknowledgement textarea and full-width Acceptance fieldset with 44 px row targets and 0 axe violations", async () => {
+  it("renders 6-row vertically resizable acknowledgement textarea and full-width clickable Acceptance rows with 44 px targets, inline D2 prompt error, and 0 axe violations", async () => {
     const onChange = vi.fn();
+    const stageWithQuestion = {
+      ...baseStage(),
+      questions: [{ key: "q1", prompt: "<script>alert(1)</script>", required: true }],
+    };
     const { container } = renderUi(
       <main>
         <PhaseForm
-          stage={baseStage()}
+          stage={stageWithQuestion}
           index={0}
           idPrefix="inc26-w2"
           workflowStatusKeys={["submitted", "review"]}
@@ -281,7 +312,7 @@ describe("Increment 26 W2: larger acceptance controls and 44 px targets", () => 
             { key: "review", label: "In review", tone: "warning" },
           ]}
           takenStatuses={new Map()}
-          errors={{}}
+          errors={{ "questions.0.prompt": "Use plain text without markup (for example no < or HTML tags)." }}
         />
       </main>,
     );
@@ -297,11 +328,17 @@ describe("Increment 26 W2: larger acceptance controls and 44 px targets", () => 
     const autoRadio = within(acceptanceFieldset).getByRole("radio", { name: "Accepted automatically when submitted" });
     expect(teamRadio).toHaveAccessibleDescription(/waits in review/i);
     expect(autoRadio).toHaveAccessibleDescription(/completes immediately/i);
-    expect(teamRadio.closest("div")?.className).toContain("min-h-11");
-    expect(autoRadio.closest("div")?.className).toContain("min-h-11");
+    const teamRow = teamRadio.closest("label");
+    const autoRow = autoRadio.closest("label");
+    expect(teamRow?.className).toContain("min-h-11");
+    expect(autoRow?.className).toContain("min-h-11");
 
-    fireEvent.click(autoRadio);
+    // D5: clicking the padded description area inside the wrapping label selects the option.
+    fireEvent.click(within(acceptanceFieldset).getByText(/completes immediately on customer submission/i));
     expect(onChange).toHaveBeenCalled();
+
+    // D2: server markup refusal renders inline on the Question 1 prompt field.
+    expect(screen.getByText("Use plain text without markup (for example no < or HTML tags).")).toBeInTheDocument();
 
     await expectNoAxeViolations(container);
   });
@@ -754,5 +791,112 @@ describe("Increment 26 S1: per-phase Document and Audio folder creation switches
     expect("createAudio" in latest.folders).toBe(false);
 
     await expectNoAxeViolations(container);
+  });
+});
+
+describe("Increment 26 D6: focus targets and dialog accessible names", () => {
+  it("gives Dialog its title as accessible name without announcing a bogus 'Dialog' description", async () => {
+    const { Dialog } = await import("@/ui");
+    renderUi(
+      <main>
+        <Dialog open onOpenChange={vi.fn()} title="Workflow details">
+          <p>Body copy</p>
+        </Dialog>
+      </main>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Workflow details" });
+    expect(dialog).not.toHaveAccessibleDescription("Dialog");
+  });
+
+  it("returns focus to the page summary after discarding a draft on AdminWorkflowsPage", async () => {
+    const user = userEvent.setup();
+    const DRAFT_ID = "01JTESTDRF0000000000000088";
+    let drafts = [
+      {
+        publicId: DRAFT_ID,
+        workflowPublicId: null,
+        workflowKey: "custom_draft",
+        name: "Custom draft",
+        baseVersionNumber: null,
+        rowVersion: 1,
+        updatedAt: new Date("2026-06-01T12:00:00Z").toISOString(),
+        validationErrors: 0,
+        validationWarnings: 0,
+        publishable: true,
+      },
+    ];
+    handlers.set("orders.admin.workflows.list", () => []);
+    handlers.set("orders.admin.workflows.drafts.list", () => drafts);
+    handlers.set("orders.admin.workflows.drafts.discard", () => {
+      drafts = [];
+      return { ok: true };
+    });
+
+    renderUi(
+      <main>
+        <AdminWorkflowsPage />
+      </main>,
+    );
+
+    const [discardBtn] = await screen.findAllByRole("button", { name: "Discard draft Custom draft" });
+    await user.click(discardBtn!);
+    const confirmDialog = await screen.findByRole("alertdialog", { name: /Discard the draft “Custom draft”/ });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Discard draft" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  });
+
+  it("returns focus to Upload a response after clicking Hide upload panel in PhaseWizard", async () => {
+    const user = userEvent.setup();
+    renderUi(
+      <main>
+        <PhaseWizard
+          workspace={
+            {
+              orderId: "01JTESTORD0000000000000001",
+              reference: "RP-2026-0001",
+              statusKey: "submitted",
+              statusLabel: "Submitted",
+              orderLocked: false,
+              derived: false,
+              progress: { completed: 0, total: 1, percent: 0, canceled: false },
+              waitingOn: null,
+              currentStageKey: "intake",
+              stages: [
+                {
+                  key: "intake",
+                  position: 0,
+                  label: "Intake",
+                  customerLabel: "Intake",
+                  description: "",
+                  statusKeys: ["submitted"],
+                  state: "reopened",
+                  locked: false,
+                  viewable: true,
+                  actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, askQuestions: false },
+                  canSubmit: false,
+                  canNext: false,
+                  canUploadDocument: true,
+                  completesOn: "customer",
+                  progression: "next",
+                  review: { outcome: "changes_requested", note: "Please attach updated page" },
+                },
+              ],
+            } as never
+          }
+          renderAction={() => <div>Upload slot</div>}
+          onNext={async () => {}}
+          onSubmit={async () => {}}
+          busy={false}
+          error={null}
+        />
+      </main>,
+    );
+
+    const openBtn = await screen.findByRole("button", { name: "Upload a response" });
+    await user.click(openBtn);
+    const hideBtn = await screen.findByRole("button", { name: "Hide upload panel" });
+    await user.click(hideBtn);
+    await waitFor(() => expect(document.activeElement).toBe(openBtn));
   });
 });
