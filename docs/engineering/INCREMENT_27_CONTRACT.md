@@ -1,9 +1,9 @@
 # Increment 27 Contract — Administrator Workflow Studio
 
-- **Status:** Revision 3 (Contract only; no implementation code until Increment 26 / PR #80 merges to `main`)
+- **Status:** Revision 4 (Contract only; no implementation code until Increment 26 / PR #80 merges to `main`)
 - **Base commit:** `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9` + Increment 26 (PR #80 head `ea765c73`: `questions`, `createFolders`, transfer format `6`)
 - **Programme reference:** `docs/engineering/WORKFLOW_ORDER_PROGRAMME_MAP.md` (PR #84; Lead Rulings `R1`–`R17`, 2026-12-23)
-- **Review findings addressed:** `C1`–`C10`, `D1`–`D6`, `R11`–`R17`, `H-27a`, `L-27b`–`L-27f`, `L-27k`–`L-27l`, and `N-27g`–`N-27o`
+- **Review findings addressed:** `C1`–`C10`, `D1`–`D6`, `R11`–`R17`, `H-27a`, `L-27b`–`L-27f`, `L-27k`–`L-27l`, `L-27p`, and `N-27g`–`N-27q`
 - **Owner:** `client_builder` (with server review by orders/security reviewers before implementation)
 
 ---
@@ -140,27 +140,28 @@ All server changes are additive and require **zero database migrations**.
 
 1. **Blocking validation & publish error on disabled targets (`H-27a.1`):**
    - `validateDraft` and `publishDraft` emit a **blocking error** (never a warning) when any transition in `transitions[]` (`STAGE_TRANSITION_TO_DISABLED`) or any `stageActions.setStatusKey` (`STAGE_TARGET_DISABLED`) targets a status owned by a disabled phase.
-   - Because automations are global and can be created after publish, publish-time validation cannot inspect future automations; the **runtime refusal inside `applyStatusInTx`** is the authoritative guard for automations (`N-27m`).
+   - Automations cannot write `orders.statusKey` (`server/modules/orders/automationTriggers.ts` is read-only on `orders.statusKey`, and built-in actions have no status-write action); any future trigger or action targeting a status key remains bounded by the shared runtime guard below.
 2. **Blocking validation & publish error on broken enabled-phase paths (`H-27a.2`):**
    - `validateDraft` and `publishDraft` emit a **blocking error** (`STAGE_PATH_BROKEN_BY_DISABLED`) unless every enabled phase has an allowed path in `transitions[]` to the next enabled phase, no non-terminal enabled phase dead-ends on disabled statuses, the initial status is not owned by a disabled phase (`STAGE_INITIAL_DISABLED`), and at least one phase remains enabled (`STAGE_ALL_DISABLED`).
 3. **Explicit publish acknowledgement when disabling a gated phase (`H-27a.3`):**
    - Whenever a draft disables a phase carrying a payment trigger (`completesOn === "payment"`), a policy acknowledgement (`stageAckHasPolicy`), or a staff review gate (`adminTasks` includes `"review_submission"`), `publishDraft` **refuses with a blocking error (`STAGE_DISABLED_GATE_UNACKNOWLEDGED`)** unless the request includes `acknowledgedDisabledGates: string[]` matching all such disabled stage keys.
    - `PublishDraftDialog` lists every disabled gated phase explicitly in the confirmation diff, requires an explicit checkbox confirmation, and `publishDraft` records `acknowledgedDisabledGates` in the `workflow.changed` audit event.
-4. **Per-version runtime absence across every status-changing path (`H-27a.4`, `D4`, `N-27h`, `N-27m`):**
+4. **Per-version runtime absence across every `orders.statusKey` writer (`H-27a.4`, `D4`, `N-27h`, `N-27m`, `L-27p`):**
    - **Per-version evaluation (`N-27m`):** Every runtime check evaluates "owned by a disabled phase" strictly against **the order's bound `workflowVersionId`**, never globally across workflows (since status keys come from the global catalogue).
+   - **Single shared guard across all three `orderService.ts` writers (`L-27p`):** `server/modules/orders/orderService.ts` has **three independent `.set({ statusKey` writers**: `applyStatusInTx`, `transition` (staff and customer route; does not call `applyStatusInTx`), and `transitionAsSystem` (called by the public API at `server/modules/orders/publicApiProvider.ts:175`). One shared helper — `assertStatusTargetOpen(bound, toStatus)` — MUST run before the `UPDATE` in **all three writers**, refusing any target status owned by a `disabled: true` phase on that order's bound `workflowVersionId` with `STAGE_DISABLED` (HTTP `409`).
    - Every runtime surface (`stages`, `files.resolveStage`, `questions`, `acceptance`, `stageActions`, `automations`, and `shared/orderFolderPlan.ts` per R3) treats a disabled stage key on the order's bound version as **not open**: zero SharePoint folders created, zero emails/webhooks/alerts fired, hidden from customers, and **excluded from progress weight denominators (`N-27h`) so `100%` remains reachable**.
 
-**Status-changing path coverage matrix (`D4`):**
+**Status-changing path coverage matrix (`D4`, `L-27p`):**
 
-| Path that can change `orders.statusKey` | Server entry point | Covered by publish validation? | Covered by runtime refusal? |
+| Path that writes `orders.statusKey` | Server entry point & writer | Covered by publish validation? | Covered by runtime refusal? |
 | --- | --- | --- | --- |
-| **Customer progression** (`Next` / `Submit` / customer choice) | `server/modules/orders/stages.ts` → `orderService.applyStatusInTx` | **Yes** (`STAGE_TRANSITION_TO_DISABLED`, `STAGE_PATH_BROKEN_BY_DISABLED`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
-| **Staff transition** | `server/modules/orders/orderService.ts` (`transition` → `applyStatusInTx`) | **Yes** (`STAGE_TRANSITION_TO_DISABLED`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
-| **Staff / admin status override** (any override mode calling `applyStatusInTx`) | `server/modules/orders/orderService.ts` (`applyStatusInTx`) | No (override bypasses transition graph) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
-| **Automations** (global rules created before or after publish) | `server/modules/orders/automationTriggers.ts` → `applyStatusInTx` | Partial (global rules may be created post-publish) | **Yes — authoritative guard** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`, `N-27m`) |
-| **Stage action `setStatusKey`** | `server/modules/orders/stages.ts` → `applyStatusInTx` | **Yes** (`STAGE_TARGET_DISABLED`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
-| **Payment completion callback** (`INVOICE_PAID`) | `server/modules/orders/stages.ts:1176` → `applyStatusInTx` | **Yes** (`H-27a.1/2/3`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
-| **Portable order import** | `server/modules/portable/importWorker.ts` / `importShapes.ts` | No (historical order payload) | **Yes** (importer rejects an order whose `statusKey` belongs to a disabled phase on its bound workflow version) |
+| **Staff & customer status transition** (`orders.transition`) | `server/modules/orders/orderService.ts` (`transition`) | **Yes** (`STAGE_TRANSITION_TO_DISABLED`) | **Yes** (`assertStatusTargetOpen` → `STAGE_DISABLED`, HTTP `409`) |
+| **Public API order transition** | `server/modules/orders/publicApiProvider.ts:175` → `orderService.transitionAsSystem` | **Yes** (`STAGE_TRANSITION_TO_DISABLED`) | **Yes** (`assertStatusTargetOpen` → `STAGE_DISABLED`, HTTP `409`) |
+| **Customer phase progression** (`Next` / `Submit` / customer choice) | `server/modules/orders/stages.ts` → `orderService.applyStatusInTx` | **Yes** (`STAGE_TRANSITION_TO_DISABLED`, `STAGE_PATH_BROKEN_BY_DISABLED`) | **Yes** (`assertStatusTargetOpen` → `STAGE_DISABLED`, HTTP `409`) |
+| **Staff / admin status override** (any override mode calling `applyStatusInTx`) | `server/modules/orders/orderService.ts` (`applyStatusInTx`) | No (override bypasses transition graph) | **Yes** (`assertStatusTargetOpen` → `STAGE_DISABLED`, HTTP `409`) |
+| **Stage action `setStatusKey`** | `server/modules/orders/stages.ts` → `orderService.applyStatusInTx` | **Yes** (`STAGE_TARGET_DISABLED`) | **Yes** (`assertStatusTargetOpen` → `STAGE_DISABLED`, HTTP `409`) |
+| **Payment completion callback** (`INVOICE_PAID`) | `server/modules/orders/stages.ts:1176` → `orderService.applyStatusInTx` | **Yes** (`H-27a.1/2/3`) | **Yes** (`assertStatusTargetOpen` → `STAGE_DISABLED`, HTTP `409`) |
+| **Portable order import** | `server/modules/portable/importWorker.ts` / `importShapes.ts` | No (historical order payload) | **Yes** (importer calls `assertStatusTargetOpen` and rejects orders whose `statusKey` belongs to a disabled phase on their bound workflow version; documented in `WORKFLOW_TRANSFER.md` per `N-27q`) |
 
 ### 6.2 What Existing Orders See (`C2`, per Lead Ruling R1)
 
@@ -179,7 +180,7 @@ Cloning a phase updates the working draft and persists via `orders.admin.workflo
 | `key` | **Regenerated** (`<key>_copy`, `<key>_copy_2`, …, bounded to 48 chars, respecting `L-27c` lineage) | Unique across `stages[]` and never reuses a retired published key. |
 | `questions[i].key` *(PR #80)* | **Regenerated** (fresh unique `stageQuestionKeySchema` keys deduplicated across the workflow) | Prevents customer answers from colliding or cross-attaching between original and cloned phases. |
 | `statusKeys` | **Cleared to `[]`** | Statuses are 1:1 with phases; Validation panel flags assignment before publish. |
-| `completesOn` | **Reset to `"manual"`** (`N-27n`) | Prevents cloning a payment phase from producing two payment-completed phases (matching `STAGE_PAYMENT_MULTIPLE`, `shared/workflowStages.ts:248`). |
+| `completesOn` | **Reset to `"manual"`** (`N-27n`) | Prevents cloning a payment phase from producing two payment-completed phases (matching `STAGE_PAYMENT_MULTIPLE`, `shared/workflowStages.ts:367` on Inc 26 / `:248` on `main`). |
 | `stageActions` (`emailTemplateKey`, `setStatusKey`, `webhookTargetKey`, `dashboardAlert`) | **Cleared to `undefined`** (`L-27b`) | Prevents accidental outbound emails, status jumps, webhooks, or alerts. |
 | `acknowledgement` | **Reset to `{ policy: "none" }`** (clears `policyPublicId`, `source`, `message`, `signatureMode`) (`L-27b`) | Requires deliberate re-binding of legal/policy checkpoints. |
 | `folders`, `createFolders`, `fileSync` | **Reset to safe defaults** (`DEFAULT_STAGE_FOLDERS`, `createFolders: { documents: false, audio: false }`, `fileSync: { originals: null, conversionStaging: null, intakeDelivery: null }`) (`L-27b`) | Prevents accidental SharePoint folder creation or sync to the original phase's destinations. |
@@ -333,7 +334,9 @@ All tests use synthetic data (`Zeus Greene`, `RPCUS-ZEUGREE-A1B2C3D4`, `example.
 ### 11.2 Server & Portability Tests
 - `server/modules/orders/workflowDesigner.test.ts`:
   - `H-27a.3`: publishing a draft that disables a payment, policy, or review-gated phase is refused unless `acknowledgedDisabledGates` is supplied; when supplied, recorded in the `workflow.changed` audit event.
-  - `H-27a.4` + `D4` + `N-27m`: every status-changing path in §6.1's matrix (customer progression, staff transition, override, automation, stage action `setStatusKey`, payment callback, portable order import) refuses targets owned by a disabled phase on the order's bound version (`STAGE_DISABLED`, `409`), while the same global status key on a **different** workflow version where its phase is enabled continues working cleanly.
+  - `H-27a.4` + `D4` + `N-27m` + `L-27p`:
+    - **Static scan test (mirroring `L-26k`):** scans `server/` and fails if any `.set({ statusKey` write on `orders` sits in a function that does not invoke the shared guard `assertStatusTargetOpen`.
+    - **Route & writer tests:** one test per `orders.statusKey` writer in §6.1's matrix — `orders.transition` (`orderService.transition`, staff and customer), public API order transition (`publicApiProvider.ts:175` → `orderService.transitionAsSystem`), `applyStatusInTx` (customer progression, override, stage action `setStatusKey`, payment callback `INVOICE_PAID`), and portable order import — each confirming refusal (`STAGE_DISABLED`, `409`) on a disabled phase for the order's bound version while the same global status key on a **different** workflow version where its phase is enabled continues working cleanly.
   - `C2` (existing orders): orders pinned to older versions, orders on a version published before a phase was disabled, and orders mid-phase when a newer default version disables that phase all behave identically.
   - `C3` + `L-27b` + `N-27n` (clone): regenerates `stage.key` and `questions[i].key`, resets `completesOn` to `"manual"`, clears `statusKeys`, `stageActions`, `acknowledgement` policy binding, and `folders`/`createFolders`/`fileSync`; publishes cleanly once statuses are assigned; answers never cross-attach.
   - `L-27c` + `D3` + `L-27k` (lineage): (1) same-workflow `restoreVersion` of a retired key passes; (2) fresh reuse of a retired key fails (`STAGE_KEY_RETIRED_REUSE`, naming the key); (3) `from: "copy"` from another workflow passes; (4) import onto an existing workflow refuses retired reuse.
@@ -368,7 +371,7 @@ All tests use synthetic data (`Zeus Greene`, `RPCUS-ZEUGREE-A1B2C3D4`, `example.
 
 When Increment 27 implementation lands on `main`, the implementation PR must update:
 
-1. **Admin & Transfer Guides:** `docs/guides/ADMIN_GUIDE.md` (studio workspace, cloning phases, disabling phases, stage-key lineage, comparing versions) and `docs/guides/WORKFLOW_TRANSFER.md` (format version `7` fail-closed rule).
+1. **Admin & Transfer Guides:** `docs/guides/ADMIN_GUIDE.md` (studio workspace, cloning phases, disabling phases, stage-key lineage, comparing versions) and `docs/guides/WORKFLOW_TRANSFER.md` (format version `7` fail-closed rule, plus `N-27q` note that portable order import refuses historical orders whose `statusKey` belongs to a disabled phase on their bound workflow version).
 2. **Project status file:** `docs/application-context/STATUS.md` (mark Increment 27 complete with head SHA and verification summary).
 3. **Application context file:** `docs/application-context/APPLICATION_CONTEXT.md` (record `WorkflowStage.disabled`, `TRANSFER_FORMAT_VERSION_DISABLED = 7`, `compareVersions`, and `/admin/workflows/:workflowId/compare`).
 4. **Session log:** `docs/session-logs/` (concise Increment 27 delivery entry, synthetic data only).
