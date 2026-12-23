@@ -1,9 +1,9 @@
 # Increment 28 Contract — Customer Order Workspace & Dashboard
 
-- **Status:** Revision 2 (Contract only; no implementation code until authorised by Lead)
+- **Status:** Revision 3 (Contract only; no implementation code until authorised by Lead)
 - **Base commit:** `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9`
 - **Programme reference:** `docs/engineering/WORKFLOW_ORDER_PROGRAMME_MAP.md` (PR #84; Lead Rulings `R1`–`R17`, especially `R8`, `R16`, `R17`)
-- **Review findings addressed:** `E1`–`E7`, `N-28a`–`N-28e`
+- **Review findings addressed:** `E1`–`E7`, `N-28a`–`N-28k`, `L-28f`–`L-28h`, plus Lead implementation notes (`needs_attention` bucket & bounded cost)
 - **Owner:** `client_builder`
 
 ---
@@ -25,7 +25,7 @@ Out of scope for Increment 28:
 | Existing route / file on `main` | Current behaviour | What it becomes in Increment 28 |
 | --- | --- | --- |
 | `/` (`client/src/features/dashboard/pages/CustomerHomePage.tsx`) | Greeting header, `RequiredActions`, and `WidgetGrid` (`RecentOrdersWidget` span 8 + `CustomerEngagementWidget` span 4 + `PolicyAcceptance` span 12). | Redesigned customer dashboard (§4.1): greeting header + `RequiredActions` + `PolicyAcceptance` banner, **4 exact summary KPI tiles** backed by `orders.dashboardSummary` + `engagement.messages.unreadSummary` (`E1`), two-thirds left column of **order cards** (`orders.list({ limit: 5 })`: status text + progress bar + `"n of m"` + one-step action button), and one-third right column with prominent **Up next** card (from `orders.dashboardSummary.upNext`) + **Recent messages** card (`engagement.messages.threads({ limit: 3 })`). `FirstOrderGuide` preserved for 0-order customers; staff-viewer handoff preserved via `useIsStaffViewer`. |
-| `/orders` (`client/src/features/orders/pages/OrdersListPage.tsx`) | `PendingInvitations` card + `DataTable` of orders (`orders.list({ limit: 25 })`, `OrderListProgress`, status/lock badges, access role, total, `CustomerOrderActionButton`) + `LoadMore`. | Retains `PendingInvitations`, `limit: 25` pagination (`LoadMore`), and staff-viewer handoff. Adds **server-side** bucket filter (`bucket?: "all" | "active" | "completed" | "canceled"` on `orders.list`, never client-side over loaded rows, `E1`), refreshes order rows/cards with shared status + progress bar + `"n of m"`, and routes `Start`/`Continue` buttons directly to `/orders/:orderId/tasks` (`E2`). |
+| `/orders` (`client/src/features/orders/pages/OrdersListPage.tsx`) | `PendingInvitations` card + `DataTable` of orders (`orders.list({ limit: 25 })`, `OrderListProgress`, status/lock badges, access role, total, `CustomerOrderActionButton`) + `LoadMore`. | Retains `PendingInvitations`, `limit: 25` pagination (`LoadMore`), and staff-viewer handoff. Adds **server-side** bucket filter (`bucket?: "all" | "active" | "needs_attention" | "completed" | "canceled"` via `z.enum` on `orders.list`, with client `/orders?bucket=` allowlist that defaults unknown values to `all` without reflecting them, `E1`, `L-28h`, `N-28i`), refreshes order rows/cards with shared status + progress bar + `"n of m"`, and routes `Start`/`Continue` buttons directly to `/orders/:orderId/tasks` (`E2`). |
 | `/orders/new` (`client/src/features/orders/pages/NewOrderPage.tsx`) | Full-page 3-step wizard (`Choose items` → `Details` → `Review`), supporting packet catalog (`PacketPicker` + `PacketSummary`), promo codes (`PromoCodeField`), cart handoff, agreement gate, and `?addTo=<orderPublicId>` project additions. | **Stays a full page with the horizontal 3-step stepper** (§5), styled with updated visual stepper, surface tokens, and mobile spacing. All existing add-on, cart, quote, idempotency, and policy-gate behaviours remain unchanged. |
 | `/orders/:orderId` & `/orders/:orderId/:tab` (`OrderDetailPage.tsx`, `OrderDetailView.tsx`, `CustomerOrderLayout.tsx`) | Customer view renders `CustomerPhaseWizard` first and hides all tabs (`overview`, `intake`, `files`, `messages`, `invoices`, `history`, `notes`, `sharing`) inside a collapsed `"Order details"` disclosure (`CustomerOrderLayout.tsx`). `/activity` aliases to `notes`. | Replaces the hidden `"Order details"` collapse on the customer side with **R8's six always-visible sections** in an underline tab bar (`Overview` `/`, `Your tasks` `/tasks`, `Files` `/files`, `Messages` `/messages`, `Questions & answers` `/questions`, `Activity` `/activity`), topped by the horizontal journey stepper, compact mobile shortcuts row below `lg` (`E4`), and a **two-thirds / one-third body** with a prominent **Next-action banner** and **Project team contact card** (§3). Lifts **one shared `orders.stages.workspace` query** (`E5`). Console area (`area="console"`) is untouched. |
 | `client/src/features/orders/stages/CustomerPhaseWizard.tsx`, `PhaseWizard.tsx`, `DerivedOrderWizard.tsx`, `StepWizard.tsx`, `WaitingScreen.tsx` | Full phase execution UI (30 s polling, focus refresh, policy acceptance, questions, uploads, audio, review & submit, derived format 1/2 fallback). | Mounted inside the **`Your tasks`** tab, consuming the single lifted `orders.stages.workspace` query from `OrderDetailView` (`E5`) so the 30 s refresh is never multiplied. Preserves every consent, upload, and error-handling invariant. |
@@ -80,7 +80,7 @@ Customers MUST reach their active task in **one step** from every action-oriente
 | Dashboard `Up next` card CTA | **`/orders/:orderId/tasks`** (one click to active task). |
 | `/orders` list row `Start order` / `Continue order` (`CustomerOrderActionButton`) | **`/orders/:orderId/tasks`**. |
 | Order page Next-action banner CTA | **`/orders/:orderId/tasks`** (or `/invoices/:invoicePublicId` for payment). |
-| Action-needed notifications & status emails (`server/modules/orders/orderService.ts:282,1445,1540,1630` when customer can act; `requirements.ts:851` phase unlock/requirements) | Updated to **`/orders/:orderId/tasks`** so clicking an action-needed email or notification lands directly on `Your tasks` in one step. Non-actionable informational notices (`access.ts:257,365`, completed/canceled updates) keep `/orders/:orderId`. |
+| Action-needed notifications & status emails (`server/modules/orders/orderService.ts:282,1445,1540,1630` when customer can act; `server/modules/orders/requirements.ts:851` phase unlock/requirements) | **Server edit (`N-28j`):** Updated to build **`/orders/${publicId}/tasks`** strictly from `canonicalOrigin` + static template + `publicId` so clicking an action-needed email or notification lands directly on `Your tasks` in one step. Existing `/orders/:id` links in older emails keep working (opening `Overview` with prominent Next-action banner), and mail templates / link validation checks accept `/tasks`. Non-actionable informational notices (`access.ts:257,365`, completed/canceled updates) keep `/orders/:orderId`. |
 | `/orders/:orderId` (default) | Opens `Overview` (with prominent Next-action banner at top). If `#order-wizard-anchor` hash is present, opens **`Your tasks`** and focuses `#order-wizard-anchor`. |
 | `/orders/:orderId/tasks` | Opens **`Your tasks`** tab (`CustomerPhaseWizard`). |
 | `/orders/:orderId/files` & `/orders/:orderId/files?slot=K[&mode=record]` | Opens **`Files`** tab (`OrderFilesTab`) with slot/recorder focus preserved. |
@@ -108,24 +108,36 @@ No section ever renders a blank panel. Every section has explicit, plain-languag
 
 ## 4. Customer Dashboard & Cross-Order Pages
 
-### 4.1 Customer Dashboard (`/`, `CustomerHomePage.tsx`) (`E1`, `N-28d`)
+### 4.1 Customer Dashboard (`/`, `CustomerHomePage.tsx`) (`E1`, `L-28f`, `L-28g`, `L-28h`, `N-28d`, `N-28i`, `N-28k`)
 Page sizes: **Dashboard recent orders = `limit: 5`** (`orders.list({ limit: 5 })`); **Order list `/orders` = `limit: 25`** (`orders.list({ limit: 25, bucket })`); **Dashboard recent messages = `limit: 3`** (`engagement.messages.threads({ limit: 3 })`).
 
-To ensure **exact counts and exact `Up next` selection across all accessible orders** (never partial-page counts and no `"+"` suffix, per `E1`), Increment 28 adds **one additive, read-only tRPC query: `orders.dashboardSummary`** (`protectedProcedure`, zero DB migrations) that reuses the exact `policy.listAccessibleOrderIds` + `liveOrderPredicate()` + batched `ownerCanActForOrders` logic:
+**Shared caller scope (`L-28f`, `N-28k`):** Extract the exact caller-scoped predicate from `orderService.ts:840-863` into **one shared helper `callerOrderScope(principal, now)`**: `(orders.ownerUserId = principal.userId OR orders.id IN (active, unexpired grants for principal.userId)) AND liveOrderPredicate()`. `orders.list`, its `bucket` filter, and `orders.dashboardSummary` MUST all use `callerOrderScope` — **never `policy.listAccessibleOrderIds`** (which returns `{ all: true }` for non-customers with `orders.read_all` and caps silently at 500). Because unreadable, revoked, expired-grant, trashed, and tombstoned orders never enter `callerOrderScope`, counts and execution cost depend solely on the caller's own set size (zero count or timing oracle).
 
-- **Input:** `{}` (strict empty object).
-- **Output:**
-  - `activeCount: number` (exact count of non-completed, non-canceled accessible orders).
-  - `needsAttentionCount: number` (exact count of accessible orders where `customerOrderAction === "start" || customerOrderAction === "continue"`).
-  - `completedCount: number` (exact count of accessible orders where `progressPercent === 100 && !progressCanceled`).
-  - `upNext: { publicId: string; reference: string; projectName: string; phaseLabel: string | null; customerOrderAction: "start" | "continue"; updatedAt: Date } | null` — deterministic single highest-priority actionable order across ALL accessible orders (`updatedAt DESC, id DESC`).
-- **Staff/admin viewers:** Returns zeros and `upNext: null` when they own/hold grants on no customer orders (preserving `FirstOrderGuide` / staff handoff).
+**Shared SQL status-category predicate (`L-28h`):** Every status key in a bound workflow version belongs to one category (`start | working | waiting | done | canceled`). Resolve the caller's distinct `workflow_version_id`s from `callerOrderScope` (a tiny fixed set) and derive one shared SQL predicate over `(orders.workflowVersionId, orders.statusKey)`:
+- `completed` = status category `done`
+- `canceled` = status category `canceled`
+- `active` = status category NOT IN (`done`, `canceled`) (i.e., `start | working | waiting`)
+
+Both `orders.dashboardSummary` (`activeCount`, `completedCount`) and `orders.list({ bucket })` for `all | active | completed | canceled` apply this exact SQL predicate **before `LIMIT`** alongside the `id` cursor, so counts are exact even beyond 600 orders and every SQL bucket's full paged list length equals its summary count.
+
+**Bounded actionability algorithm & `needs_attention` (`L-28g`):** Because `customerOrderAction` (`"start" | "continue"`, defined for both owners and contributor grantees identically to `orders.list` / `toListItems`) depends on workflow phase rules and pending acknowledgements/payments rather than status category alone, it cannot be expressed purely in SQL without schema changes. Increment 28 therefore bounds it explicitly:
+- **Hard ceiling:** Load at most the **`500` newest live active orders** (`callerOrderScope` + active SQL predicate, `ORDER BY orders.id DESC LIMIT 501`) and run the existing batched `toListItems` / `ownerCanActForOrders` pipeline over at most 500 rows (**constant number of batched queries — zero per-order N+1 loop**).
+- **`capped: boolean`:** Returned as `true` when the caller has > 500 live active orders (row 501 exists), and `false` otherwise. When `capped === false`, `needsAttentionCount`, `upNext`, and `orders.list({ bucket: "needs_attention" })` are exact; when `capped === true`, the dashboard `"Needs your attention"` KPI tile displays `"500+"` honestly and `/orders?bucket=needs_attention` notes that it shows actionable orders among the 500 most recent active orders.
+- **Rate limit & input validation (`L-28g`, `N-28i`):** `orders.dashboardSummary` is a `protectedProcedure` with `meta({ rateLimit: "api" })` and `input(z.strictObject({}))`. `orders.list` accepts `bucket: z.enum(["all", "active", "needs_attention", "completed", "canceled"]).optional()`. On `/orders`, the `?bucket=` query parameter is allowlisted client-side: unknown values fall back silently to `all` and are **never reflected** into the DOM, toasts, or live regions.
+
+**`orders.dashboardSummary` output:**
+- `activeCount: number` (exact SQL aggregate over `callerOrderScope` + active predicate).
+- `completedCount: number` (exact SQL aggregate over `callerOrderScope` + `done` predicate).
+- `needsAttentionCount: number` (count of actionable orders within the 500-order active ceiling).
+- `capped: boolean` (`true` iff live active orders exceed 500).
+- `upNext: { publicId: string; reference: string; projectName: string; phaseLabel: string | null; customerOrderAction: "start" | "continue"; updatedAt: Date } | null` — deterministic highest-priority actionable order (`updatedAt DESC, id DESC`) within the bounded active set.
+- **Staff/admin viewers:** Because `callerOrderScope` is strictly caller-scoped regardless of `orders.read_all`, staff/admin viewers with no personal orders or grants receive zeros, `capped: false`, and `upNext: null` (never tenant-wide counts or another customer's order).
 
 Dashboard layout (when the customer has at least one accessible order; 0 orders keeps `FirstOrderGuide`):
 1. **Greeting & account prompts:** Existing `PageHeader`, `RequiredActions`, and `PolicyAcceptance` banner.
-2. **Four exact summary KPI tiles (`grid-cols-2 lg:grid-cols-4`):**
+2. **Four summary KPI tiles (`grid-cols-2 lg:grid-cols-4`):**
    - **Active orders** (`orders.dashboardSummary.activeCount`, links to `/orders?bucket=active`)
-   - **Needs your attention** (`orders.dashboardSummary.needsAttentionCount`, links to `/orders`)
+   - **Needs your attention** (`orders.dashboardSummary.capped ? "500+" : orders.dashboardSummary.needsAttentionCount`, links to **`/orders?bucket=needs_attention`**)
    - **Completed orders** (`orders.dashboardSummary.completedCount`, links to `/orders?bucket=completed`)
    - **Unread messages** (`engagement.messages.unreadSummary.totalUnread`, links to `/messages`)
 3. **Two-thirds / one-third dashboard body (`lg:grid-cols-12`, 8 cols / 4 cols):**
@@ -166,17 +178,20 @@ Rationale for keeping a full page instead of converting to a modal:
 
 ---
 
-## 7. Authorisation & Data Exposure (Unchanged)
+## 7. Server Changes, Authorisation & Data Exposure
 
-Authorisation rules are **unchanged**. The only additive server read changes are `orders.dashboardSummary` and the optional `bucket` filter on `orders.list` (`E1`), both reusing the exact `policy.listAccessibleOrderIds` + `liveOrderPredicate()` guard with zero new customer-visible fields.
+Existing read/write authorisation rules are unchanged. Increment 28 introduces **three explicit, bounded server changes** (zero database migrations, zero new customer-visible fields):
+1. **Shared `callerOrderScope` + `orders.dashboardSummary` (`L-28f`, `L-28g`, `N-28i`, `N-28k`):** Extracts the existing caller-only scope from `orderService.ts:840-863` into one shared `callerOrderScope(principal, now)` helper and adds read-only `orders.dashboardSummary` (`protectedProcedure`, `meta({ rateLimit: "api" })`, `input(z.strictObject({}))`), using SQL aggregates for `activeCount`/`completedCount` and a 500-order active ceiling with `capped: boolean` for `needsAttentionCount`/`upNext`.
+2. **Server-side `orders.list` `bucket` filter (`L-28h`, `N-28i`):** Adds optional `bucket: z.enum(["all", "active", "needs_attention", "completed", "canceled"])` to `orders.list`, sharing `callerOrderScope` and the SQL status-category predicate before `LIMIT` for `all | active | completed | canceled` and the identical 500-order active ceiling for `needs_attention`.
+3. **Action-needed notification & email links (`N-28j`):** Updates action-needed order notices (`server/modules/orders/orderService.ts:282,1445,1540,1630` when customer can act; `server/modules/orders/requirements.ts:851`) to build `canonicalOrigin + "/orders/" + publicId + "/tasks"`, while keeping older `/orders/:id` links working and verifying mail templates / link checks accept `/tasks`.
 
 ### 7.1 Complete Query Audit (Request Allowlist for §10.1 `E7`)
 Every query invoked by Increment 28 customer pages is listed below; automated request-allowlist tests (`E7`) fail if any page calls a procedure outside this table:
 
 | Client surface | tRPC / HTTP query | Server location & ownership / access guard | Customer data isolation |
 | --- | --- | --- | --- |
-| Dashboard | `orders.dashboardSummary` *(new, additive read-only, `E1`)* | `server/modules/orders/orderService.ts` → `policy.listAccessibleOrderIds` + `liveOrderPredicate()` + batched `ownerCanActForOrders`. | Returns exact counts + single `upNext` summary (customer `phaseLabel` only). Never counts/exposes unreadable, revoked, expired, trashed, or tombstoned orders. |
-| Dashboard, Order list | `orders.list` *(optional server-side `bucket` filter, `E1`)* | `server/modules/orders/orderService.ts` → `policy.listAccessibleOrderIds` + `liveOrderPredicate()`. | Customer `statusLabel`, customer `phaseLabel` (`orderService.ts:637`), `progressPercent`, `customerOrderAction`. Never internal notes or staff labels. |
+| Dashboard | `orders.dashboardSummary` *(new, additive read-only, `E1`, `L-28f`, `L-28g`, `N-28i`)* | `server/modules/orders/orderService.ts` → shared `callerOrderScope(principal, now)` (owner or active unexpired grant + `liveOrderPredicate()`, **never** `policy.listAccessibleOrderIds`), `meta({ rateLimit: "api" })`, `z.strictObject({})`. | SQL aggregates for exact `activeCount`/`completedCount`; 500-order active ceiling with `capped` flag for `needsAttentionCount`/`upNext` (customer `phaseLabel` only). Staff/admin with `orders.read_all` see only their own/granted scope (zeros when none); no count/timing oracle (`N-28k`). |
+| Dashboard, Order list | `orders.list` *(optional server-side `bucket` `z.enum` filter, `E1`, `L-28f`, `L-28h`, `N-28i`)* | `server/modules/orders/orderService.ts:840-863` → shared `callerOrderScope(principal, now)` + shared SQL status-category predicate before `LIMIT` (`all | active | completed | canceled`) or 500-order active ceiling (`needs_attention`). | Customer `statusLabel`, customer `phaseLabel` (`orderService.ts:637`), `progressPercent`, `customerOrderAction`. Never internal notes or staff labels. |
 | Order workspace | `orders.get` | `server/modules/orders/orderService.ts:925` → `policy.assertCanReadOrder(principal, orderId, { tx })` inside `REPEATABLE READ` snapshot + `liveOrderPredicate()`. | `area = "customer"`: omits `console` block, omits `visibility: "internal"` notes, omits blocked transitions. |
 | Order workspace (single shared query, `E5`) | `orders.stages.workspace` | `server/modules/orders/stages.ts` → `policy.assertCanReadOrder` + `liveOrderPredicate()`. | Customer labels & viewable stages only (`N-28b`); no `staffLabel`, no `adminTasks`, no disabled stages. |
 | Order workspace (`Your tasks`) | `orders.requirements.forOrder` | `server/modules/orders/router.ts:453` → `policy.assertCanReadOrder`. | Customer-scoped requirements & `canAccept` for caller only. |
@@ -251,16 +266,19 @@ All Increment 28 views target **WCAG 2.2 AA** across light and dark themes:
 ## 10. Tests, Clicked-Pass Plan & Documents to Update
 
 ### 10.1 Automated Tests (`E1`, `E5`, `E7`, `N-28b`, `N-28c`)
-- **Server tests (`server/modules/orders/dashboardSummary.test.ts` — new, `E1` & `E7`):**
-  - `orders.dashboardSummary` returns exact `activeCount`, `needsAttentionCount`, `completedCount`, and deterministic `upNext` across > 25 orders (multi-page proof: an actionable order on page 2 is still selected as `upNext` and counted accurately).
-  - Never counts or returns another customer's order, a revoked grant, an expired grant, a trashed order, or a tombstoned order.
-  - `orders.list({ bucket })` filters accurately server-side (`all`, `active`, `completed`, `canceled`) across all accessible orders while enforcing `liveOrderPredicate()` and ownership.
+- **Server tests (`server/modules/orders/dashboardSummary.test.ts` — new, `E1`, `E7`, `L-28f`, `L-28g`, `L-28h`, `N-28i`, `N-28j`):**
+  - **Staff/admin caller scope (`L-28f`):** A staff or admin caller with `orders.read_all` gets **only** their own and active unexpired granted orders (zeros and `upNext: null` when they hold none — never tenant-wide counts or another customer's order).
+  - **Scale & constant query count (`L-28f`, `L-28g`):** Across 5 orders and **600 orders** (multi-page & above the 500 actionability ceiling): `activeCount` and `completedCount` are exact; `capped` flips to `true` above 500 active orders (with `"500+"` on UI); and the **SQL query count is constant** between 5 and 600 orders (zero per-order query loop).
+  - **Isolation & no oracle (`N-28k`):** Never counts or returns another customer's order, a revoked grant, an expired grant, a trashed order, or a tombstoned order; `z.strictObject({})` rejects extra keys on `dashboardSummary`, and `z.enum` rejects unknown buckets on `orders.list`.
+  - **Bucket / summary parity (`L-28h`):** For every SQL bucket (`all`, `active`, `completed`, `canceled`), paging `orders.list({ bucket })` to completion returns the exact total matching `orders.dashboardSummary` (`activeCount`, `completedCount`, etc.); for `needs_attention`, the list length equals `needsAttentionCount` within the 500 ceiling.
+  - **Server email/notification `/tasks` links (`N-28j`):** Verifies action-needed notices (`orderService.ts:282,1445,1540,1630`, `requirements.ts:851`) emit `canonicalOrigin + "/orders/" + publicId + "/tasks"` and pass mail template / link validation checks.
 - **Client request-allowlist tests (`E7`):**
   - One test per redesigned page (`/`, `/orders`, `/orders/:orderId`, `/messages`, `/orders/new`) recording every tRPC/HTTP request made on mount and asserting **zero procedures outside §7.1's table**.
 - **Single workspace query & polling test (`E5`):**
   - Mounts `/orders/:orderId` (customer area) with fake timers; asserts `orders.stages.workspace` is called **exactly once** on initial render and **exactly once** per 30 s interval (never multiplied across stepper, banner, tab badge, and wizard).
-- **Dashboard tests (`client/src/features/dashboard/dashboard.test.tsx`):**
-  - Renders 4 exact KPI tiles from `orders.dashboardSummary` + `engagement.messages.unreadSummary`.
+- **Dashboard & order-list tests (`client/src/features/dashboard/dashboard.test.tsx`, `orders.test.tsx`):**
+  - Renders 4 summary KPI tiles from `orders.dashboardSummary` + `engagement.messages.unreadSummary`, displaying `"500+"` when `capped === true` and linking `"Needs your attention"` to `/orders?bucket=needs_attention`.
+  - Verifies `/orders?bucket=` client allowlist (`N-28i`): unknown query values default to `all` and are never reflected into DOM, toasts, or live regions.
   - Renders order cards with status text, progress bar, `"n of m"` phase label, and one-step `CustomerOrderActionButton` navigating to `/orders/:orderId/tasks`; hides bar when `progressPercent === null`.
   - Renders prominent `Up next` card (linking to `/orders/:orderId/tasks`) and `Recent messages` card (escaped plain-text preview, `N-28d`), asserting thread/unread counts match visible live accessible threads (never `"3 threads, 2 shown"`).
   - Preserves `FirstOrderGuide` for 0-order customers and staff-viewer handoff.
@@ -294,4 +312,4 @@ All Increment 28 views target **WCAG 2.2 AA** across light and dark themes:
 
 ## 11. Database Migrations
 
-**Zero database migrations.** Increment 28 requires no schema changes, no new tables or columns, and no backfill scripts. `orders.dashboardSummary` and the optional `bucket` filter on `orders.list` query existing indexed columns using the existing `policy.listAccessibleOrderIds` and `liveOrderPredicate()` logic.
+**Zero database migrations.** Increment 28 requires no schema changes, no new tables or columns, and no backfill scripts. `orders.dashboardSummary` and the optional `bucket` filter on `orders.list` query existing indexed columns using the shared `callerOrderScope` helper (`orderService.ts:840-863` + `liveOrderPredicate()`) and the shared SQL status-category predicate.
