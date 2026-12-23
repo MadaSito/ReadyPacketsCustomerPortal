@@ -1,20 +1,21 @@
 # Increment 28 Contract — Customer Order Workspace & Dashboard
 
-- **Status:** Revision 1 (Contract only; no implementation code until authorised by Lead)
+- **Status:** Revision 2 (Contract only; no implementation code until authorised by Lead)
 - **Base commit:** `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9`
 - **Programme reference:** `docs/engineering/WORKFLOW_ORDER_PROGRAMME_MAP.md` (PR #84; Lead Rulings `R1`–`R17`, especially `R8`, `R16`, `R17`)
+- **Review findings addressed:** `E1`–`E7`, `N-28a`–`N-28e`
 - **Owner:** `client_builder`
 
 ---
 
 ## 1. Purpose & Scope
 
-Increment 28 redesigns the customer-facing order workspace (`/orders/:orderId`), customer dashboard (`/`), customer order list (`/orders`), and customer messages inbox (`/messages`) in the clean visual language established by the customer portal reference screens, while keeping **zero database migrations**, **zero authorisation changes**, and **100% compatibility with existing deep links and older order formats**.
+Increment 28 redesigns the customer-facing order workspace (`/orders/:orderId`), customer dashboard (`/`), customer order list (`/orders`), and customer messages inbox (`/messages`) in the clean visual language established by the customer portal reference screens, while keeping **zero database migrations**, **unchanged authorisation rules**, and **100% compatibility with existing deep links and older order formats**.
 
 Out of scope for Increment 28:
 - Administrator Workflow Studio (Increment 27).
 - Staff/console order workspace redesign (`/admin/orders/:orderId` — stays untouched).
-- New backend cross-order file indexing or global `/files` customer page (no cross-order customer file query exists on `main`; see §4).
+- Cross-order customer `/files` page (no cross-order customer file query exists on `main`; deferred to Increment 29 per §4.2 & §9).
 - New database columns, tables, or migrations (see §11).
 
 ---
@@ -23,92 +24,119 @@ Out of scope for Increment 28:
 
 | Existing route / file on `main` | Current behaviour | What it becomes in Increment 28 |
 | --- | --- | --- |
-| `/` (`client/src/features/dashboard/pages/CustomerHomePage.tsx`) | Greeting header, `RequiredActions`, and `WidgetGrid` (`RecentOrdersWidget` span 8 + `CustomerEngagementWidget` span 4 + `PolicyAcceptance` span 12). | Redesigned customer dashboard (§3): greeting header + `RequiredActions` + `PolicyAcceptance` banner, **4 summary KPI tiles**, two-thirds left column of **order cards** (status text + progress bar + `"n of m"` + action button), and one-third right column with prominent **Up next** card + **Recent messages** card. `FirstOrderGuide` preserved when the customer has zero orders (and staff-viewer handoff preserved via `useIsStaffViewer`). |
-| `/orders` (`client/src/features/orders/pages/OrdersListPage.tsx`) | `PendingInvitations` card + `DataTable` of orders (`OrderListProgress` bar, status badge, lock badge, access role, total, `CustomerOrderActionButton`) + `LoadMore`. | Retains `PendingInvitations`, pagination (`LoadMore`), and staff-viewer handoff. Refreshes order rows/cards with the shared status + progress bar + `"n of m"` component (`OrderListProgress`) and clean filter bar (All / Active / Completed / Canceled, client-side over loaded rows or status chip) while keeping zero horizontal overflow at `320px`. |
-| `/orders/new` (`client/src/features/orders/pages/NewOrderPage.tsx`) | Full-page 3-step wizard (`Choose items` → `Details` → `Review`), supporting packet catalog (`PacketPicker` + `PacketSummary`), promo codes (`PromoCodeField`), cart handoff, agreement gate, and `?addTo=<orderPublicId>` project additions. | **Stays a full page with the horizontal 3-step stepper** (§5), styled with the updated visual stepper, surface tokens, and mobile spacing. All existing add-on, cart, quote, idempotency, and policy-gate behaviours remain unchanged. |
-| `/orders/:orderId` & `/orders/:orderId/:tab` (`OrderDetailPage.tsx`, `OrderDetailView.tsx`, `CustomerOrderLayout.tsx`) | Customer view renders `CustomerPhaseWizard` first and hides all tabs (`overview`, `intake`, `files`, `messages`, `invoices`, `history`, `notes`, `sharing`) inside a collapsed `"Order details"` disclosure (`CustomerOrderLayout.tsx`). `/activity` aliases to `notes`. | Replaces the hidden `"Order details"` collapse on the customer side with **R8's six always-visible sections** in an underline tab bar (`Overview` `/`, `Your tasks` `/tasks`, `Files` `/files`, `Messages` `/messages`, `Questions & answers` `/questions`, `Activity` `/activity`), topped by the horizontal journey stepper and laid out in a **two-thirds / one-third body** with a prominent **Next-action banner** and **Project team contact card** (§3). Console area (`area="console"`) is untouched. |
-| `client/src/features/orders/stages/CustomerPhaseWizard.tsx`, `PhaseWizard.tsx`, `DerivedOrderWizard.tsx`, `StepWizard.tsx`, `WaitingScreen.tsx` | Full phase execution UI (30 s polling, focus refresh, policy acceptance, questions, uploads, audio, review & submit, derived format 1/2 fallback). | Mounted inside the **`Your tasks`** tab (and linked directly from the prominent **Next-action banner**). Preserves every polling, consent, upload, and error-handling invariant. |
-| `client/src/features/files/OrderFilesTab.tsx` & `PhaseFiles.tsx` | Per-order files list, phase upload panels, team files, deliverables, phase ZIP archive. | Mounted directly in the always-visible **`Files`** tab (`/orders/:orderId/files`) with refreshed card framing. |
+| `/` (`client/src/features/dashboard/pages/CustomerHomePage.tsx`) | Greeting header, `RequiredActions`, and `WidgetGrid` (`RecentOrdersWidget` span 8 + `CustomerEngagementWidget` span 4 + `PolicyAcceptance` span 12). | Redesigned customer dashboard (§4.1): greeting header + `RequiredActions` + `PolicyAcceptance` banner, **4 exact summary KPI tiles** backed by `orders.dashboardSummary` + `engagement.messages.unreadSummary` (`E1`), two-thirds left column of **order cards** (`orders.list({ limit: 5 })`: status text + progress bar + `"n of m"` + one-step action button), and one-third right column with prominent **Up next** card (from `orders.dashboardSummary.upNext`) + **Recent messages** card (`engagement.messages.threads({ limit: 3 })`). `FirstOrderGuide` preserved for 0-order customers; staff-viewer handoff preserved via `useIsStaffViewer`. |
+| `/orders` (`client/src/features/orders/pages/OrdersListPage.tsx`) | `PendingInvitations` card + `DataTable` of orders (`orders.list({ limit: 25 })`, `OrderListProgress`, status/lock badges, access role, total, `CustomerOrderActionButton`) + `LoadMore`. | Retains `PendingInvitations`, `limit: 25` pagination (`LoadMore`), and staff-viewer handoff. Adds **server-side** bucket filter (`bucket?: "all" | "active" | "completed" | "canceled"` on `orders.list`, never client-side over loaded rows, `E1`), refreshes order rows/cards with shared status + progress bar + `"n of m"`, and routes `Start`/`Continue` buttons directly to `/orders/:orderId/tasks` (`E2`). |
+| `/orders/new` (`client/src/features/orders/pages/NewOrderPage.tsx`) | Full-page 3-step wizard (`Choose items` → `Details` → `Review`), supporting packet catalog (`PacketPicker` + `PacketSummary`), promo codes (`PromoCodeField`), cart handoff, agreement gate, and `?addTo=<orderPublicId>` project additions. | **Stays a full page with the horizontal 3-step stepper** (§5), styled with updated visual stepper, surface tokens, and mobile spacing. All existing add-on, cart, quote, idempotency, and policy-gate behaviours remain unchanged. |
+| `/orders/:orderId` & `/orders/:orderId/:tab` (`OrderDetailPage.tsx`, `OrderDetailView.tsx`, `CustomerOrderLayout.tsx`) | Customer view renders `CustomerPhaseWizard` first and hides all tabs (`overview`, `intake`, `files`, `messages`, `invoices`, `history`, `notes`, `sharing`) inside a collapsed `"Order details"` disclosure (`CustomerOrderLayout.tsx`). `/activity` aliases to `notes`. | Replaces the hidden `"Order details"` collapse on the customer side with **R8's six always-visible sections** in an underline tab bar (`Overview` `/`, `Your tasks` `/tasks`, `Files` `/files`, `Messages` `/messages`, `Questions & answers` `/questions`, `Activity` `/activity`), topped by the horizontal journey stepper, compact mobile shortcuts row below `lg` (`E4`), and a **two-thirds / one-third body** with a prominent **Next-action banner** and **Project team contact card** (§3). Lifts **one shared `orders.stages.workspace` query** (`E5`). Console area (`area="console"`) is untouched. |
+| `client/src/features/orders/stages/CustomerPhaseWizard.tsx`, `PhaseWizard.tsx`, `DerivedOrderWizard.tsx`, `StepWizard.tsx`, `WaitingScreen.tsx` | Full phase execution UI (30 s polling, focus refresh, policy acceptance, questions, uploads, audio, review & submit, derived format 1/2 fallback). | Mounted inside the **`Your tasks`** tab, consuming the single lifted `orders.stages.workspace` query from `OrderDetailView` (`E5`) so the 30 s refresh is never multiplied. Preserves every consent, upload, and error-handling invariant. |
+| `client/src/features/files/OrderFilesTab.tsx` & `PhaseFiles.tsx` | Per-order files list, phase upload panels, team files, deliverables, phase ZIP archive. | Mounted directly in the always-visible **`Files`** tab (`/orders/:orderId/files`) with refreshed card framing and clear empty state (`E3`). |
 | `client/src/features/engagement/OrderMessagesTab.tsx` & `pages/CustomerMessagesPage.tsx` | Per-order message thread (`/orders/:orderId/messages`) with `OrderMessagesUnreadBadge`; cross-order messages inbox (`/messages`). | `OrderMessagesTab` mounts in the always-visible **`Messages`** tab; `/messages` (`CustomerMessagesPage.tsx`) keeps its route and is refreshed to match the card/list visual language while preserving filter, unread toggle, and `Mark all read`. |
-| `client/src/features/orders/stages/StageQuestions.tsx` & `client/src/features/compliance/customer/OrderIntakeTab.tsx` | Phase questions rendered inside `PhaseWizard`; order intake form on `/orders/:orderId/intake`. | Both surface cleanly inside the always-visible **`Questions & answers`** tab (`/orders/:orderId/questions`, with `/orders/:orderId/intake` deep link preserved). |
-| `client/src/features/audit/OrderHistoryTab.tsx` & `Activity` (Notes + Status history in `OrderDetailView.tsx`) | Separate `Order history` (`/history`) and `Notes` (`/notes`, alias `/activity`) tabs. | Unified inside the always-visible **`Activity`** tab (`/orders/:orderId/activity`), keeping `/notes` and `/history` deep links working. |
-| `client/src/features/compliance/customer/InvoicePages.tsx` (`OrderInvoicesTab`) & `client/src/features/orders/SharingPanel.tsx` | Separate `/invoices` and `/sharing` tabs behind `"Order details"`. | Surfaced via right-rail summary cards (Invoices & Sharing) AND their existing URLs (`/orders/:orderId/invoices`, `/orders/:orderId/sharing`) continue to render their full panels without 404 or redirect loss. |
-| `client/src/app/shell/CustomerShell.tsx` | Sticky header, navy left sidebar (`lg+`), drawer (`< lg`), phone bottom bar (`< md`). | Preserved intact (no new unbacked nav entries; existing `Dashboard`, `My orders`, `Create an order`, `Messages`, `Notifications`, `Support`, `Account` navigation unchanged). |
+| `client/src/features/orders/stages/StageQuestions.tsx` & `client/src/features/compliance/customer/OrderIntakeTab.tsx` | Phase questions rendered inside `PhaseWizard`; order intake form on `/orders/:orderId/intake`. | Both surface cleanly inside the always-visible **`Questions & answers`** tab (`/orders/:orderId/questions`, preserving `/orders/:orderId/intake` and `?tab=intake` deep links, `E2`). |
+| `client/src/features/audit/OrderHistoryTab.tsx` & `Activity` (Notes + Status history in `OrderDetailView.tsx`) | Separate `Order history` (`/history`, calling `audit.orderStatusHistory` + `audit.orderActivity`) and `Notes` (`/notes`, alias `/activity`). | Unified inside the always-visible **`Activity`** tab (`/orders/:orderId/activity`), preserving `/notes` and `/history` deep links and strictly using the customer audit projection (`N-28a`). |
+| `client/src/features/compliance/customer/InvoicePages.tsx` (`OrderInvoicesTab`) & `client/src/features/orders/SharingPanel.tsx` | Separate `/invoices` and `/sharing` tabs behind `"Order details"`. | Surfaced via right-rail cards (`lg+`), compact shortcuts row directly under the tabs below `lg` (`E4`), AND their existing URLs (`/orders/:orderId/invoices`, `/orders/:orderId/sharing`) continue to render their full panels. |
+| `client/src/app/shell/CustomerShell.tsx` | Sticky header, navy left sidebar (`lg+`), drawer (`< lg`), phone bottom bar (`< md`). | Preserved intact (no unbacked nav entries; existing navigation unchanged). |
 
 ---
 
 ## 3. Customer Order Workspace (`R8`)
 
-### 3.1 Layout & Visual Hierarchy
+### 3.1 Layout, Shared Workspace Query & Visual Hierarchy (`E4`, `E5`, `N-28b`, `N-28e`)
 The customer order page (`/orders/:orderId` and `/orders/:orderId/:tab`) replaces the collapsed `"Order details"` disclosure (`CustomerOrderLayout.tsx`) with a single scannable workspace:
 
-1. **Compact order header:** Breadcrumbs (`Orders / <reference>`), `projectName` (`<h1>`), `Order <reference>`, status badge (`OrderStatusBadge`), lock badge (`LockBadge` when locked), and contextual header CTA (`AddPacketsLink` when `canAddPackets` is true).
-2. **Blocking banners (above tabs):** `OrderGroupPanel`, lock callout (`LOCK_DESCRIPTIONS`), and feature-contributed `ORDER_BANNERS` (e.g., `AcceptanceGate`) remain above the workspace so blocking gates are never missed.
-3. **Horizontal journey stepper:** Rendered directly below the header using `OrderProgress` (`variant="steps"` + compact percentage/phase caption), showing each enabled phase's customer label, icon + text state (`completed`, `current phase`, `not started`, `locked`), and clickable completed phases to inspect past work. On narrow screens (`< 768px`), the stepper wraps cleanly or switches to a compact current-step summary + expandable step list with zero horizontal overflow.
-4. **Six always-visible underline tabs (`R8`):** Styled via `RouteTabs` with a crisp bottom-border active indicator (`--color-action`, `2px` underline) and arrow-key roving focus:
+1. **Single lifted workspace query & uniform not-found short-circuit (`E5`):** `OrderDetailView` (customer area only) owns **one** `useQuery(trpc.orders.stages.workspace.queryOptions({ orderId }, { refetchOnWindowFocus: true, refetchInterval: WORKSPACE_REFRESH_MS, refetchIntervalInBackground: false }))` and passes its query state/data to the horizontal journey stepper, the Next-action banner, the `Your tasks` tab badge, and `CustomerPhaseWizard`. `CustomerPhaseWizard` accepts the lifted query result instead of issuing a second `orders.stages.workspace` query, guaranteeing **1 request on load and 1 request per 30 s tick** (never multiplied). When an order is missing, inaccessible, trashed, or tombstoned, the shared `orders.get` / `orders.stages.workspace` not-found state short-circuits the entire workspace before any tab mounts — **all six sections render the one identical not-found state** (never per-tab errors that differ or leak existence).
+2. **Route-template links only:** Every internal link across the dashboard, order list, and order workspace (including `Start`/`Continue`, tab links, `Up next`, `Message team`, and `Pay now`) is constructed strictly from static client route templates and server public IDs (e.g., `` `/orders/${order.publicId}/tasks` ``, `` `/invoices/${invoice.publicId}` ``) — **never from a server-supplied URL or path string**.
+3. **Compact order header:** Breadcrumbs (`Orders / <reference>`), `projectName` (`<h1>`), `Order <reference>`, status badge (`OrderStatusBadge`), lock badge (`LockBadge` when locked), and contextual header CTA (`AddPacketsLink` when `canAddPackets` is true).
+4. **Blocking banners (above tabs):** `OrderGroupPanel`, lock callout (`LOCK_DESCRIPTIONS`), and feature-contributed `ORDER_BANNERS` (e.g., `AcceptanceGate`) remain above the workspace so blocking gates are never missed.
+5. **Horizontal journey stepper (`N-28b`):** Rendered directly below the header using `OrderProgress` (`variant="steps"` + compact percentage/phase caption), sourced **exclusively from `orders.stages.workspace`** (its ordered `stages[]` and per-stage `state` / viewable flags — **never** from a client-side reading of the workflow definition, so Increment 27 disabled phases and non-viewable phases remain hidden). Completed viewable phases are clickable to inspect past work inside `Your tasks`. On narrow screens (`< 768px`), the stepper wraps cleanly or switches to a compact current-step summary + expandable step list with zero horizontal overflow.
+6. **Six always-visible underline tabs (`R8`, `N-28c`):** Styled via `RouteTabs` with a crisp bottom-border active indicator (`--color-action`, `2px` underline) and arrow-key roving focus:
    1. **`Overview`** (`/orders/:orderId`)
-   2. **`Your tasks`** (`/orders/:orderId/tasks`) — paired with an accessible count/label badge when the customer has pending action (never a colour-only dot; see §8).
+   2. **`Your tasks`** (`/orders/:orderId/tasks`) — paired with an accessible text/count badge when the customer has pending action (never a colour-only dot; see §8).
    3. **`Files`** (`/orders/:orderId/files`)
    4. **`Messages`** (`/orders/:orderId/messages`) — paired with `OrderMessagesUnreadBadge` showing numeric unread count.
    5. **`Questions & answers`** (`/orders/:orderId/questions`)
    6. **`Activity`** (`/orders/:orderId/activity`)
-5. **Two-thirds / one-third body (`lg:grid-cols-12`, 8 cols main / 4 cols rail):**
+   - **Unknown tab handling (`N-28c`):** Any unknown `:tab` segment falls back silently to `Overview` and is **never** reflected into the DOM, toasts, or live regions.
+7. **Compact mobile shortcuts row (`E4`, below `lg`):** Directly beneath the underline tabs (visible via `lg:hidden`), a compact wrapping row of `min-h-11` secondary links (`Invoices` → `/orders/:orderId/invoices`, with payable badge if applicable; `Sharing` → `/orders/:orderId/sharing`) ensures phone and tablet users reach billing and sharing immediately without scrolling past the full main column.
+8. **Two-thirds / one-third body (`lg:grid-cols-12`, 8 cols main / 4 cols rail):**
    - **Left 2/3 main column (on `Overview`):**
      - **Next-action banner (most prominent visual element on the page):** High-contrast accented card at the top of the main column showing the single clear action the customer needs right now:
-       - If the current phase is customer-actionable (`canSubmit` / `canNext` / `waitingOn === "status_action"` / pending acknowledgements): displays the current phase name, brief plain-language prompt, and primary CTA button (`Start order` / `Continue` / `Open your tasks`) that navigates to `/orders/:orderId/tasks` (and focuses `#order-wizard-anchor`).
-       - If `waitingOn === "payment"`: displays payable invoice summary and primary **`Pay now`** link (`/invoices/:invoicePublicId`).
-       - If `waitingOn === "team"`: calm informational banner ("Our team is working on <phase>. Nothing is needed from you right now.").
-       - If all phases are complete (`percent === 100`, not canceled): success banner with primary **`Download your deliverables`** link to `/orders/:orderId/files`.
-       - If canceled: neutral frozen banner stating the order was canceled.
-     - **Order summary & items:** Existing `Overview` summary (`Reference`, `Status`, `Placed`, `Last updated`, `Your access`, `Subtotal`/`Discount`/`Total`) and line items with `ItemPacketDetails` (tier, timeline, outcome, expandable deliverables), plus secondary destructive cancel control at the bottom when `order.transitions` includes a destructive option.
+       - Customer-actionable phase (`canSubmit` / `canNext` / `waitingOn === "status_action"` / pending acknowledgements): displays current phase label, brief plain-language prompt, and primary CTA (`Start order` / `Continue order` / `Open your tasks`) landing directly on `/orders/:orderId/tasks` (`E2`).
+       - `waitingOn === "payment"` (`N-28e`): for Owner/Contributor (`order.accessRole !== "viewer"`), displays payable invoice number and primary **`Pay now`** link (`/invoices/:invoicePublicId`). For **Viewer** grants (`order.accessRole === "viewer"`), displays calm read-only `"Waiting for payment"` text and a secondary `"View invoice"` link (no primary `"Pay now"` button; server remains authoritative on payment).
+       - `waitingOn === "team"`: calm informational banner ("Our team is working on <phase>. Nothing is needed from you right now.").
+       - All phases complete (`percent === 100`, not canceled): success banner with primary **`Download your deliverables`** link to `/orders/:orderId/files`.
+       - Canceled: neutral frozen banner stating the order was canceled.
+     - **Order summary & items:** Existing `Overview` summary (`Reference`, `Status`, `Placed`, `Last updated`, `Your access`, `Subtotal`/`Discount`/`Total`) and line items with `ItemPacketDetails`, plus secondary destructive cancel control at the bottom when `order.transitions` includes a destructive option.
    - **Left 2/3 main column (on non-Overview tabs: `Your tasks`, `Files`, `Messages`, `Activity`, and `Questions & answers`):** Renders the active section panel at full 2/3 width (or full 12-column width on `< lg`).
    - **Right 1/3 rail (always visible on `lg+`, stacks cleanly below main column on `< lg`):**
      - **Project team contact card** (see §7.2 for exact fields and strict zero-staff-PII rule).
-     - **Order quick-facts / shortcuts card:** Quick links to **Invoices** (`/orders/:orderId/invoices`, with payable count if loaded) and **Order sharing** (`/orders/:orderId/sharing`, showing current access role), keeping the top underline bar cleanly at 6 tabs while keeping billing and collaboration one click away.
+     - **Order billing & sharing cards (`lg+`):** Quick access to **Invoices** (`/orders/:orderId/invoices`) and **Order sharing** (`/orders/:orderId/sharing`).
 
-### 3.2 Deep-Link Compatibility (`R8`)
-Every existing customer order URL and hash anchor MUST keep working without breaking bookmarks or email links:
+### 3.2 One-Step Task Reach & Deep-Link Compatibility (`R8`, `E2`, `N-28c`)
+Customers MUST reach their active task in **one step** from every action-oriented entry point, and every existing deep link MUST keep working:
 
-| Incoming URL | Resolution in Increment 28 |
+| Source / incoming link (today on `main`) | Where it lands after Increment 28 |
 | --- | --- |
-| `/orders/:orderId` | Opens `Overview` tab (with prominent Next-action banner at top of 2/3 body). If `#order-wizard-anchor` hash is present, switches to `Your tasks` and focuses `#order-wizard-anchor`. |
+| Dashboard order card `Start order` / `Continue order` (`CustomerOrderActionButton.tsx:70,100`) | **`/orders/:orderId/tasks`** (directly opens `Your tasks` and focuses `#order-wizard-anchor`). `"View order"` opens `/orders/:orderId` (`Overview`). |
+| Dashboard `Up next` card CTA | **`/orders/:orderId/tasks`** (one click to active task). |
+| `/orders` list row `Start order` / `Continue order` (`CustomerOrderActionButton`) | **`/orders/:orderId/tasks`**. |
+| Order page Next-action banner CTA | **`/orders/:orderId/tasks`** (or `/invoices/:invoicePublicId` for payment). |
+| Action-needed notifications & status emails (`server/modules/orders/orderService.ts:282,1445,1540,1630` when customer can act; `requirements.ts:851` phase unlock/requirements) | Updated to **`/orders/:orderId/tasks`** so clicking an action-needed email or notification lands directly on `Your tasks` in one step. Non-actionable informational notices (`access.ts:257,365`, completed/canceled updates) keep `/orders/:orderId`. |
+| `/orders/:orderId` (default) | Opens `Overview` (with prominent Next-action banner at top). If `#order-wizard-anchor` hash is present, opens **`Your tasks`** and focuses `#order-wizard-anchor`. |
 | `/orders/:orderId/tasks` | Opens **`Your tasks`** tab (`CustomerPhaseWizard`). |
-| `/orders/:orderId/files` | Opens **`Files`** tab (`OrderFilesTab`). |
-| `/orders/:orderId/messages` | Opens **`Messages`** tab (`OrderMessagesTab`). |
-| `/orders/:orderId/questions` | Opens **`Questions & answers`** tab (phase Q&A + intake form). |
-| `/orders/:orderId/intake` | Preserved alias: opens **`Questions & answers`** tab with the Intake section expanded/focused. |
+| `/orders/:orderId/files` & `/orders/:orderId/files?slot=K[&mode=record]` | Opens **`Files`** tab (`OrderFilesTab`) with slot/recorder focus preserved. |
+| `/orders/:orderId/messages` (`engagement/automationTriggers.ts:48`) | Opens **`Messages`** tab (`OrderMessagesTab`). |
+| `/orders/:orderId/questions` | Opens **`Questions & answers`** tab (phase Q&A + intake). |
+| `/orders/:orderId/intake` & **`/orders/:orderId?tab=intake`** (`compliance/intakeService.ts:799,814`) | Preserved aliases: both open **`Questions & answers`** tab with the Intake section focused. |
 | `/orders/:orderId/activity` | Opens **`Activity`** tab (Notes + Status history + Order history). |
-| `/orders/:orderId/notes` | Preserved alias: opens **`Activity`** tab scrolled/focused to Notes. |
-| `/orders/:orderId/history` | Preserved alias: opens **`Activity`** tab scrolled/focused to Order history. |
-| `/orders/:orderId/invoices` | Preserved route: renders `OrderInvoicesTab` cleanly inside the workspace body (with a breadcrumb/back link to `Overview`). |
-| `/orders/:orderId/sharing` | Preserved route: renders `SharingPanel` cleanly inside the workspace body. |
+| `/orders/:orderId/notes` & `/orders/:orderId/history` | Preserved aliases: open **`Activity`** tab focused on Notes or Order history respectively. |
+| `/orders/:orderId/invoices` & `/orders/:orderId/sharing` | Preserved routes: render `OrderInvoicesTab` / `SharingPanel` cleanly inside the workspace body with back link to `Overview`. |
+| Unknown `/orders/:orderId/<anything-else>` (`N-28c`) | Falls back silently to **`Overview`**; unknown segment is never echoed into DOM, toasts, or live regions. |
+
+### 3.3 Empty States for All Six Sections & Non-Phased Orders (`E3`)
+No section ever renders a blank panel. Every section has explicit, plain-language empty-state copy:
+
+| Section | Empty state (standard phased order) | Non-phased / format 1–2 derived order |
+| --- | --- | --- |
+| **Overview** | Line items empty: *"This order has no line items."* | Same summary + line items; Next-action banner reflects derived `waitingOn` (`status_action` / `team` / `payment` / `delivered` / `canceled`). |
+| **Your tasks** | No customer action required: calm `WaitingScreen` / status card explaining who holds the next step (*"Nothing is needed from you right now. Our team is working on <phase>."* or *"All phases are complete."*). | Renders `DerivedOrderWizard` + `OrderYourFiles` (or `WorkflowRulesPanel` fallback); when no customer transitions exist, displays *"Nothing is needed from you right now. Check Overview or Messages for updates from our team."* |
+| **Files** | *"No files have been uploaded or shared on this order yet."* (plus upload action when the current phase allows uploads). | *"No files have been uploaded or shared on this order yet."* |
+| **Messages** | *"No messages yet. Send a message below to reach the ReadyPackets team about this order."* (composer shown when `canWrite`, read-only note when locked/viewer). | Same. |
+| **Questions & answers** | *"This order has no questions to answer right now."* | *"This order does not use phase questions."* (if an intake form is attached, shows `OrderIntakeTab`; otherwise shows the clear empty state). |
+| **Activity** | Notes: *"No notes yet."* Status/Order history: *"No status updates recorded yet."* | Same (notes + status history + `audit.orderStatusHistory` / `audit.orderActivity`). |
 
 ---
 
 ## 4. Customer Dashboard & Cross-Order Pages
 
-### 4.1 Customer Dashboard (`/`, `CustomerHomePage.tsx`)
-When the customer has at least one accessible order (when zero orders exist, `FirstOrderGuide` is preserved):
+### 4.1 Customer Dashboard (`/`, `CustomerHomePage.tsx`) (`E1`, `N-28d`)
+Page sizes: **Dashboard recent orders = `limit: 5`** (`orders.list({ limit: 5 })`); **Order list `/orders` = `limit: 25`** (`orders.list({ limit: 25, bucket })`); **Dashboard recent messages = `limit: 3`** (`engagement.messages.threads({ limit: 3 })`).
 
-1. **Greeting & account prompts:** Existing `PageHeader` (`Good morning/afternoon/evening, <firstName>`), `RequiredActions` (low recovery codes / passkey prompt), and `PolicyAcceptance` banner when policies require acceptance.
-2. **Four summary KPI tiles (`grid-cols-2 lg:grid-cols-4`):** Every tile is computed strictly from existing, ownership-scoped queries with **zero fabricated counts**:
-   - **Active orders:** Count of non-completed, non-canceled orders in the customer's loaded `orders.list` window (with clear `"+"` suffix if `nextCursor` indicates more pages).
-   - **Needs your attention:** Count of orders where `customerOrderAction === "start" || customerOrderAction === "continue"` (exact server-computed actionability from `orders.list`).
-   - **Completed orders:** Count of orders with `progressPercent === 100 && !progressCanceled` (or terminal completed status).
-   - **Unread messages:** Exact `totalUnread` from `engagement.messages.unreadSummary` (clicking navigates to `/messages`). *(Why not a "Files" KPI tile? Because `server/modules/files/router.ts` has no cross-order customer file count query; we surface real unread-message counts instead of inventing or N+1-fetching file counts.)*
+To ensure **exact counts and exact `Up next` selection across all accessible orders** (never partial-page counts and no `"+"` suffix, per `E1`), Increment 28 adds **one additive, read-only tRPC query: `orders.dashboardSummary`** (`protectedProcedure`, zero DB migrations) that reuses the exact `policy.listAccessibleOrderIds` + `liveOrderPredicate()` + batched `ownerCanActForOrders` logic:
+
+- **Input:** `{}` (strict empty object).
+- **Output:**
+  - `activeCount: number` (exact count of non-completed, non-canceled accessible orders).
+  - `needsAttentionCount: number` (exact count of accessible orders where `customerOrderAction === "start" || customerOrderAction === "continue"`).
+  - `completedCount: number` (exact count of accessible orders where `progressPercent === 100 && !progressCanceled`).
+  - `upNext: { publicId: string; reference: string; projectName: string; phaseLabel: string | null; customerOrderAction: "start" | "continue"; updatedAt: Date } | null` — deterministic single highest-priority actionable order across ALL accessible orders (`updatedAt DESC, id DESC`).
+- **Staff/admin viewers:** Returns zeros and `upNext: null` when they own/hold grants on no customer orders (preserving `FirstOrderGuide` / staff handoff).
+
+Dashboard layout (when the customer has at least one accessible order; 0 orders keeps `FirstOrderGuide`):
+1. **Greeting & account prompts:** Existing `PageHeader`, `RequiredActions`, and `PolicyAcceptance` banner.
+2. **Four exact summary KPI tiles (`grid-cols-2 lg:grid-cols-4`):**
+   - **Active orders** (`orders.dashboardSummary.activeCount`, links to `/orders?bucket=active`)
+   - **Needs your attention** (`orders.dashboardSummary.needsAttentionCount`, links to `/orders`)
+   - **Completed orders** (`orders.dashboardSummary.completedCount`, links to `/orders?bucket=completed`)
+   - **Unread messages** (`engagement.messages.unreadSummary.totalUnread`, links to `/messages`)
 3. **Two-thirds / one-third dashboard body (`lg:grid-cols-12`, 8 cols / 4 cols):**
-   - **Left 2/3 — Order cards (`RecentOrdersWidget` refreshed):** Up to 5 most recent orders from `orders.list({ limit: 5 })` (plus `"View all orders"` link to `/orders`). Each order card renders:
-     - Project name (link to `/orders/:orderId`), reference, and relative `updatedAt`.
-     - **Status text badge** (`OrderStatusBadge`) + `LockBadge` if locked.
-     - **Thin progress bar + `"n of m"` phase label** (`OrderListProgress`, showing e.g. `"Step 2 of 5 · Intake"` and `"40%"`, hidden cleanly when `progressPercent === null` on non-phased orders).
-     - Action button (`CustomerOrderActionButton`, e.g. `Start order` / `Continue` / `Open`).
+   - **Left 2/3 — Recent order cards (`orders.list({ limit: 5 })`):** Each card displays project name (link to `/orders/:orderId`), reference, relative `updatedAt`, status text badge (`OrderStatusBadge`), `LockBadge` if locked, thin progress bar + `"n of m"` phase label (`OrderListProgress`, omitted when `progressPercent === null`), and one-step `CustomerOrderActionButton` (landing on `/orders/:orderId/tasks` for `start`/`continue`).
    - **Right 1/3 — Action & communication column:**
-     - **Up next card (most prominent card in the right rail):** Surfaces the single highest-priority order needing customer action (first order in `orders.list` with `customerOrderAction === "start" | "continue"`), showing its project name, current phase label, and primary CTA button linking to `/orders/:orderId/tasks`. When no order needs customer action, shows a calm "You're all caught up" state with a secondary `"Start an order"` link (`/orders/new`, or staff handoff for staff viewers).
-     - **Recent messages card:** Lists up to 3 most recent threads from `engagement.messages.threads({ limit: 3 })` showing order reference, truncated `lastMessagePreview`, relative `lastMessageAt`, unread badge (`unreadCount`), and `"Open messages"` link to `/messages` (plus compact support ticket status link to `/support` from `engagement.tickets.openSummary` so existing `CustomerEngagementWidget` visibility is preserved).
+     - **Up next card (most prominent card in the right rail):** Powered by `orders.dashboardSummary.upNext`; displays project name, current phase label, and primary CTA button landing directly on `/orders/:orderId/tasks`. When `upNext === null`, shows calm *"You're all caught up"* copy with secondary `"Start an order"` link (`/orders/new`, or staff handoff).
+     - **Recent messages card (`N-28d`):** Lists up to 3 threads from `engagement.messages.threads({ limit: 3 })` (reusing the existing server-side `visibility = "customer"` filter and 120-char `lastMessagePreview`, rendered strictly as escaped plain text — **adds no new preview source**), unread count badge, `"Open messages"` link to `/messages`, and compact support ticket status link to `/support` (`engagement.tickets.openSummary`). **Count consistency:** dashboard unread/thread counts (`engagement.messages.unreadSummary`) and displayed threads (`engagement.messages.threads`) both filter through the identical live accessible order set (`orders.listAccessibleOrderIds` + `liveOrderPredicate()`, excluding trashed/tombstoned/revoked orders) and `visibility = "customer"`, so counts never disagree with what the customer can see (never `"3 threads, 2 shown"`).
 
-### 4.2 Audit of Cross-Order Files Page & Cross-Order Messages Page
-- **Cross-order Messages page (`/messages`):** **EXISTS TODAY** (`client/src/features/engagement/pages/CustomerMessagesPage.tsx`, route in `engagement/routes.tsx:22`, nav item `Messages`). Backed by `engagement.messages.threads`, `engagement.messages.unreadSummary`, and `engagement.messages.markAllRead` — all enforcing `orders.listAccessibleOrderIds` + `orders.assertCanReadOrderById`. **Decision:** Keep `/messages` and refresh its layout/card styling to match Increment 28; no backend changes needed.
-- **Cross-order Files page (`/files`):** **DOES NOT EXIST TODAY.** `client/src/features/files/routes.tsx` defines only `/admin/files` (admin-only). `server/modules/files/router.ts:32` requires `orderId: id` (ULID) on `files.list`; there is no cross-order customer file list or file count endpoint. **Decision:** Increment 28 does **NOT** add a global `/files` customer route or fake cross-order file counts. Customers continue to access files inside each order's always-visible **`Files`** tab (`/orders/:orderId/files`). Any future cross-order `My files` page would require a dedicated, paginated, ownership-scoped server procedure and is out of scope for Increment 28.
+### 4.2 Audit of Cross-Order Files Page & Cross-Order Messages Page (`E6`)
+- **Cross-order Messages page (`/messages`):** **EXISTS TODAY** (`client/src/features/engagement/pages/CustomerMessagesPage.tsx`, route in `engagement/routes.tsx:22`), backed by `engagement.messages.threads`, `unreadSummary`, and `markAllRead`. **Decision:** Keep `/messages` and refresh its styling to match Increment 28; zero backend changes needed.
+- **Cross-order Files page (`/files`):** **DOES NOT EXIST TODAY.** `client/src/features/files/routes.tsx` defines only `/admin/files`, and `server/modules/files/router.ts:32` requires `orderId: id` on `files.list`. **Decision:** Kept **out of Increment 28** (no global `/files` nav entry and no faked cross-order file count tile). An ownership-scoped, paginated, scan-state-filtered cross-order `files.listMine` query and customer `/files` page belong in **Increment 29** (Upload & Media Security Hardening, which already adds persisted `scan_state` on `order_files` and modifies the file-listing path).
 
 ---
 
@@ -117,9 +145,9 @@ When the customer has at least one accessible order (when zero orders exist, `Fi
 **Decision: Keep `/orders/new` (`NewOrderPage.tsx`) as a dedicated full page with a horizontal 3-step stepper (`Choose items` → `Details` → `Review`), styled in the updated visual language.**
 
 Rationale for keeping a full page instead of converting to a modal:
-1. **Mobile usability (`320px`–`768px`):** `NewOrderPage.tsx` contains `PacketPicker` (multi-packet tier cards + deliverable lists), live `PacketSummary` server quotes (`orders.quote`), quantity inputs for non-packet groups, `PromoCodeField` (its own `<form>`), project name + 5,000-char note, and the `AgreementDialog` modal (`AGREEMENT_REQUIRED`). Nesting a multi-step checkout wizard inside a modal creates nested dialogs (`AgreementDialog` inside a wizard dialog), scroll-trapping bugs on iOS/Android, cramped 320px layouts, and loss of browser back-button/URL state.
-2. **Deep-link & add-on URL support:** `/orders/new?addTo=<orderPublicId>` is a bookmarked/linked entry point from `AddPacketsLink` and `CustomerShell` navigation (`Create an order`).
-3. **Visual alignment:** Refreshing the existing `<ol aria-label="Progress">` into the same horizontal numbered stepper styling used on the order workspace achieves visual consistency without sacrificing phone ergonomics or WCAG 2.2 focus management.
+1. **Mobile usability (`320px`–`768px`):** `NewOrderPage.tsx` hosts `PacketPicker` (multi-packet tier cards + deliverable lists), live `PacketSummary` server quotes (`orders.quote`), quantity inputs, `PromoCodeField` (its own `<form>`), project name + 5,000-char note, and the `AgreementDialog` modal (`AGREEMENT_REQUIRED`). Putting a multi-step checkout inside a modal causes nested dialogs, mobile scroll-trap issues, cramped `320px` forms, and loss of browser back-button/URL state.
+2. **Deep-link & add-on URL support:** `/orders/new?addTo=<orderPublicId>` is a bookmarked/linked entry point from `AddPacketsLink` and `CustomerShell` navigation.
+3. **Visual alignment:** Refreshing `<ol aria-label="Progress">` into the horizontal numbered stepper matches the order workspace visually without degrading phone ergonomics or WCAG 2.2 focus management.
 
 ---
 
@@ -127,49 +155,50 @@ Rationale for keeping a full page instead of converting to a modal:
 
 | Existing order state / format | Journey stepper & progress bar | Next-action banner | Six always-visible tabs | Server / runtime behaviour |
 | --- | --- | --- | --- | --- |
-| **Format 3 (phased) — active, customer's turn** | Full horizontal stepper of enabled phases; completed phases clickable; `"n of m"` + `%` shown on dashboard & list. | Prominent accented CTA (`Start order` / `Continue` → `Your tasks`). | All 6 visible; `Your tasks` shows accessible pending-action badge (`PhaseWizard` active). | Unchanged (`orders.stages.workspace`). |
-| **Format 3 (phased) — waiting on team or payment** | Full horizontal stepper with current phase highlighted. | `waitingOn === "payment"` shows **`Pay now`** + invoice number; `waitingOn === "team"` shows calm waiting notice. | All 6 visible; `Your tasks` renders `WaitingScreen` + read-only past phases. | Unchanged (`orders.stages.workspace` + `compliance.invoices.listForOrder`). |
-| **Format 3 (phased) — completed (`100%`)** | All phases shown as `completed` (`100%`). | Success banner with **`Download your deliverables`** link to `Files`. | All 6 visible; `Your tasks` renders completion view + read-only phase review. | Unchanged. |
-| **Format 1 / 2 (derived / non-phased)** | Single derived step from `orders.stages.workspace` (`workspace.derived === true`); if `progressPercent === null` on list/dashboard, `OrderListProgress` renders nothing (no misleading bar). | If `customerOrderAction === "continue"` (`waitingOn === "status_action"`), CTA opens `Your tasks` (`DerivedOrderWizard` + `TransitionControl`); otherwise calm waiting/status banner. | All 6 visible; `Your tasks` mounts `DerivedOrderWizard` + `OrderYourFiles` (or `WorkflowRulesPanel` fallback if workspace unavailable). | Unchanged; zero workflow migration required. |
-| **Canceled order** | Stepper & progress bar frozen at last value with explicit **"Canceled"** text label (`progressCanceled: true`). | Neutral banner: "This order was canceled and cannot be resumed." No forward CTA. | All 6 visible in read-only mode (customer can still view overview, download existing files, read messages/activity). | Unchanged (`lockBlocks` / terminal status). |
+| **Format 3 (phased) — active, customer's turn** | Horizontal stepper of enabled stages from `orders.stages.workspace` (`N-28b`); completed viewable phases clickable; `"n of m"` + `%` on dashboard & list. | Prominent accented CTA (`Start order` / `Continue order` → `/orders/:orderId/tasks`). | All 6 visible; `Your tasks` shows accessible pending-action badge (`PhaseWizard` active). | Unchanged (`orders.stages.workspace`). |
+| **Format 3 (phased) — waiting on team or payment** | Horizontal stepper with current phase highlighted. | `waitingOn === "payment"` shows **`Pay now`** for Owner/Contributor or read-only `"Waiting for payment"` + `"View invoice"` for Viewer (`N-28e`); `waitingOn === "team"` shows calm waiting notice. | All 6 visible; `Your tasks` renders `WaitingScreen` + read-only past phases. | Unchanged (`orders.stages.workspace` + `compliance.invoices.listForOrder`). |
+| **Format 3 (phased) — completed (`100%`)** | All enabled phases shown as `completed` (`100%`). | Success banner with **`Download your deliverables`** link to `/orders/:orderId/files`. | All 6 visible; `Your tasks` renders completion view + read-only phase review. | Unchanged. |
+| **Format 1 / 2 (derived / non-phased)** | Single derived step from `orders.stages.workspace` (`workspace.derived === true`); if `progressPercent === null` on list/dashboard, `OrderListProgress` renders nothing. | If `customerOrderAction === "continue"` (`waitingOn === "status_action"`), CTA opens `/orders/:orderId/tasks` (`DerivedOrderWizard` + `TransitionControl`); otherwise calm waiting/status banner. | All 6 visible with explicit empty states (`E3`); `Your tasks` mounts `DerivedOrderWizard` + `OrderYourFiles`. | Unchanged; zero workflow migration required. |
+| **Canceled order** | Stepper & progress bar frozen at last value with explicit **"Canceled"** text label (`progressCanceled: true`). | Neutral banner: *"This order was canceled and cannot be resumed."* No forward CTA. | All 6 visible in read-only mode. | Unchanged (`lockBlocks` / terminal status). |
 | **Locked order (`archived`, `legal_hold`, etc.)** | Stepper shown normally; `LockBadge` + `LOCK_DESCRIPTIONS` callout displayed above tabs. | Reflects read-only lock state (no write CTAs). | All 6 visible; write controls hidden/refused per server `canWrite: false`. | Unchanged (`policy.ts` `lockBlocks`). |
-| **Trashed or tombstoned order** | Not shown anywhere. | Not shown anywhere. | Returns `ORDER_NOT_FOUND` ("We couldn't open this order" `ErrorState`) — identical to a non-existent order (no existence oracle). | Unchanged (`liveOrderPredicate()` in `policy.ts:59`). |
-| **Shared order (Viewer vs. Contributor)** | Identical read-only stepper & progress. | Viewer sees read-only status summary (no submit/upload CTAs); Contributor sees allowed write actions per server `canWrite` / `customerOrderAction`. | All 6 visible; server enforces `GRANT_READ_ONLY` on writes. | Unchanged (`currentGrant` in `policy.ts:69`). |
+| **Trashed or tombstoned order** | Not shown anywhere; excluded from `orders.dashboardSummary` and `orders.list`. | Not shown anywhere. | Returns `ORDER_NOT_FOUND` ("We couldn't open this order") — no existence oracle. | Unchanged (`liveOrderPredicate()` in `policy.ts:59`). |
+| **Shared order (Viewer vs. Contributor)** | Identical read-only stepper & progress. | Viewer sees read-only status summary (no submit/upload/`Pay now` CTAs, `N-28e`); Contributor sees allowed write actions per server `canWrite` / `customerOrderAction`. | All 6 visible; server enforces `GRANT_READ_ONLY` on writes. | Unchanged (`currentGrant` in `policy.ts:69`). |
 
 ---
 
 ## 7. Authorisation & Data Exposure (Unchanged)
 
-Increment 28 introduces **zero new server endpoints**, **zero permission relaxations**, and **zero new customer-visible fields**.
+Authorisation rules are **unchanged**. The only additive server read changes are `orders.dashboardSummary` and the optional `bucket` filter on `orders.list` (`E1`), both reusing the exact `policy.listAccessibleOrderIds` + `liveOrderPredicate()` guard with zero new customer-visible fields.
 
-### 7.1 Complete Query Audit
-Every query invoked by the customer dashboard, order list, order workspace, messages page, and new-order page is an existing procedure with server-enforced ownership/access checks:
+### 7.1 Complete Query Audit (Request Allowlist for §10.1 `E7`)
+Every query invoked by Increment 28 customer pages is listed below; automated request-allowlist tests (`E7`) fail if any page calls a procedure outside this table:
 
-| Client surface | tRPC / HTTP query | Server location & existing ownership / access guard | Customer data isolation |
+| Client surface | tRPC / HTTP query | Server location & ownership / access guard | Customer data isolation |
 | --- | --- | --- | --- |
-| Dashboard, Order list | `orders.list` | `server/modules/orders/orderService.ts` → `policy.listAccessibleOrderIds` (owned + active unexpired `orderGrants` + `liveOrderPredicate()`). | Customer-facing `statusLabel`, `phaseLabel` (customer label only), `progressPercent`, `customerOrderAction`. Never returns internal notes or staff labels. |
+| Dashboard | `orders.dashboardSummary` *(new, additive read-only, `E1`)* | `server/modules/orders/orderService.ts` → `policy.listAccessibleOrderIds` + `liveOrderPredicate()` + batched `ownerCanActForOrders`. | Returns exact counts + single `upNext` summary (customer `phaseLabel` only). Never counts/exposes unreadable, revoked, expired, trashed, or tombstoned orders. |
+| Dashboard, Order list | `orders.list` *(optional server-side `bucket` filter, `E1`)* | `server/modules/orders/orderService.ts` → `policy.listAccessibleOrderIds` + `liveOrderPredicate()`. | Customer `statusLabel`, customer `phaseLabel` (`orderService.ts:637`), `progressPercent`, `customerOrderAction`. Never internal notes or staff labels. |
 | Order workspace | `orders.get` | `server/modules/orders/orderService.ts:925` → `policy.assertCanReadOrder(principal, orderId, { tx })` inside `REPEATABLE READ` snapshot + `liveOrderPredicate()`. | `area = "customer"`: omits `console` block, omits `visibility: "internal"` notes, omits blocked transitions. |
-| Order workspace (`Your tasks`, stepper, banner) | `orders.stages.workspace` | `server/modules/orders/stages.ts` → `policy.assertCanReadOrder` + `liveOrderPredicate()`. | Customer labels only; no `staffLabel`, no `adminTasks`. |
+| Order workspace (single shared query, `E5`) | `orders.stages.workspace` | `server/modules/orders/stages.ts` → `policy.assertCanReadOrder` + `liveOrderPredicate()`. | Customer labels & viewable stages only (`N-28b`); no `staffLabel`, no `adminTasks`, no disabled stages. |
 | Order workspace (`Your tasks`) | `orders.requirements.forOrder` | `server/modules/orders/router.ts:453` → `policy.assertCanReadOrder`. | Customer-scoped requirements & `canAccept` for caller only. |
 | Order workspace (`Your tasks`, `Questions & answers`) | `orders.questions.customerList` | `server/modules/orders/questionsAccess.ts:44` → `policy.assertCanReadOrder`. | Customer-visible questions & answers for `orderId` only. |
-| Order workspace (`Your tasks`) | `compliance.acceptance.forPhase` | `server/modules/compliance/acceptanceRouter.ts:19` → `orders.assertCanReadOrder`. | Scoped strictly to `(orderId, stageKey)`. |
+| Order workspace (`Your tasks`) | `compliance.acceptance.forPhase` | `server/modules/compliance/acceptance.ts:289-299,633-638` (`forPhaseInTx` in read-only `REPEATABLE READ` tx → `contextOrNotFound` → `gatesPort().context(orderPublicId, principal, tx)` throwing `ORDER_NOT_FOUND` / `PHASE_NOT_FOUND`). | Scoped strictly to `(orderId, stageKey)`. |
 | Order workspace (`Files`, `Your tasks`) | `files.list`, `files.teamFiles`, `files.phasePolicy` | `server/modules/files/index.ts:572,664` → `orders.assertCanReadOrder`. | Filters out `staff_only` and deleted files for customers. |
-| Order workspace (`Messages`), Dashboard, `/messages` | `engagement.messages.listByOrder`, `threads`, `unreadSummary` | `server/modules/engagement/messagesService.ts:238,617,763,827` → `orders.listAccessibleOrderIds` + `orders.assertCanReadOrder` / `assertCanReadOrderById`. | `canReadInternalNotes(principal)` is `false` for customers; strictly `visibility: "customer"`. |
-| Dashboard | `engagement.tickets.openSummary` | `server/modules/engagement/ticketsService.ts` → scoped to caller's `userId` (`protectedProcedure`). | Caller's own tickets only. |
-| Order workspace (`Overview` / `Invoices` / payment banner) | `compliance.invoices.listForOrder` | `server/modules/compliance/invoicesService.ts:1229` → `orders.assertCanReadOrder`. | Invoices for `orderId` only; non-accessible orders return `NOT_FOUND`. |
-| Order workspace (`Activity`) | `audit.orderHistory` (via `OrderHistoryTab`) | `server/modules/audit/` → `orders.assertCanReadOrder`. | Customer-safe order history entries only. |
-| Order workspace (`Sharing`), Order list | `orders.sharing.list`, `orders.sharing.myInvitations` | `server/modules/orders/router.ts` → `policy.assertCanReadOrder` / caller's verified email. | Grants for `orderId` or caller's own pending invitations only. |
-| Order workspace (Team contact card) | `platform.presentation` (`usePresentation` / `api.presentation()`) | `server/modules/platform/presentation.ts:73` (`sensitivity: "public"`). | Public `supportText` plain text only (already shown on sign-in & help). |
+| Order workspace (`Messages`), Dashboard, `/messages` | `engagement.messages.listByOrder`, `threads`, `unreadSummary` | `server/modules/engagement/messagesService.ts:238,617,763,827` → `orders.listAccessibleOrderIds` + `orders.assertCanReadOrder` / `assertCanReadOrderById`. | `canReadInternalNotes(principal)` is `false` for customers; strictly `visibility: "customer"`; `threads` 120-char plain-text preview (`N-28d`). |
+| Dashboard | `engagement.tickets.openSummary` | `server/modules/engagement/ticketsService.ts:268-295` → `assertFullSession(principal)` + `eq(engagementSupportTickets.requesterUserId, principal.userId)` + `liveTicketPredicate()`. | Caller's own live tickets only. |
+| Order workspace (`Overview` / `Invoices` / payment banner) | `compliance.invoices.listForOrder` | `server/modules/compliance/invoicesService.ts:1229` → `ordersSvc.assertCanReadOrder(principal, orderPublicId)`. | Invoices for `orderId` only; non-accessible orders return `NOT_FOUND`. |
+| Order workspace (`Activity`, `N-28a`) | `audit.orderStatusHistory` (`OrderHistoryTab.tsx:47`), `audit.orderActivity` (`OrderHistoryTab.tsx:120`) | `server/modules/audit/orderActivity.ts:227,372` → `deps.services.orders.assertCanReadOrder(principal, input.orderPublicId)` (routed at `server/modules/audit/router.ts:42-56`). | Strictly customer projection only; no internal/staff audit events. |
+| Order workspace (`Sharing`), Order list | `orders.sharing.list`, `orders.sharing.myInvitations` | `server/modules/orders/sharing.ts:57-61,71-81` (`assertCanManage` → `deps.policy.assertCanReadOrder` inside snapshot tx, owner or `orders.manage` staff/admin) & `server/modules/orders/sharing.ts:63-67,198-208` (full customer session + `myVerifiedEmailIndex` + pending & unexpired). | Grants for `orderId` (owner-managed) or caller's own verified-email pending invitations only. |
+| Order workspace (Team contact card) | `platform.presentation` (`api.presentation()`) | `server/modules/platform/presentation.ts:73` (`sensitivity: "public"`, `settings.ts:96`). | Public `supportText` plain text only (already shown on sign-in & help). |
 | New order (`/orders/new`) | `orders.catalog.list`, `orders.quote`, `orders.addOnTarget` | `server/modules/orders/router.ts` → active public catalog; `addOnTarget` checks caller ownership + `liveOrderPredicate()`. | Customer-accessible catalog & caller's own project root only. |
 
 ### 7.2 Project Team Contact Card — Strict Zero-Staff-PII Specification
-The right-rail **Project team** card on `/orders/:orderId` MUST **never** expose staff personal email addresses, staff personal phone numbers, staff usernames, or internal staff assignments (none of which are customer-visible today). It renders strictly:
+The right-rail **Project team** card on `/orders/:orderId` MUST **never** expose staff personal email addresses, staff personal phone numbers, staff usernames, staff names, or internal coordinator/staff assignments. Its component prop interface accepts **strictly `{ orderPublicId: string; orderReference: string; accessRole: AccessRole; supportText?: string | null }`** — zero user or staff fields of any kind. It renders strictly:
 
 1. **Heading:** `"Need help with this order?"` / `"ReadyPackets team"`.
-2. **Primary action:** **`Message team`** button → navigates directly to `/orders/:orderId/messages` (using the existing encrypted order message thread).
-3. **Secondary link:** **`Open a support ticket`** → links to `/support/new` (existing customer support ticket flow).
-4. **Optional administrator-configured support text:** `presentation.supportText` from `platform.presentation.support_text` (`server/modules/platform/settings.ts:95`, `sensitivity: "public"`, max 500 chars plain text), rendered as escaped plain text (`<p className="whitespace-pre-wrap break-words">`, never HTML) **only when non-empty**.
-5. **Order reference helper:** Displays `order.reference` and caller's access role (`ACCESS_ROLE_LABELS[order.accessRole]`) so the customer can quote their reference if contacting support externally.
+2. **Primary action:** **`Message team`** button → navigates via static route template `` `/orders/${orderPublicId}/messages` ``.
+3. **Secondary link:** **`Open a support ticket`** → links to `/support/new`.
+4. **Optional administrator-configured support text:** `presentation.supportText` from `platform.presentation.support_text` (`server/modules/platform/settings.ts:95`, `sensitivity: "public"`, max 500 chars plain text), rendered strictly as escaped plain text (`<p className="whitespace-pre-wrap break-words">`, never HTML) **only when non-empty**.
+5. **Order reference helper:** Displays `orderReference` and caller's access role (`ACCESS_ROLE_LABELS[accessRole]`).
 
 ---
 
@@ -178,24 +207,24 @@ The right-rail **Project team** card on `/orders/:orderId` MUST **never** expose
 All Increment 28 views target **WCAG 2.2 AA** across light and dark themes:
 
 1. **Contrast (`>= 4.5:1`):**
-   - Primary text, secondary labels, helper text, and all status/action badges use existing verified semantic tokens (`text-ink`, `text-body`, `text-muted`, `--color-action: #137568` at `5.57:1` on white / `#2EC4B6` on `#071824` dark).
-   - **Disabled button contrast fix:** Any disabled button (e.g., locked phase submit, unavailable action) MUST keep readable label contrast (`>= 3:1` for disabled UI per WCAG guidance, targeting `>= 4.5:1` with explicit border + muted surface rather than faint `opacity-30` wash-out) and include visible explanatory helper text stating why the action is unavailable.
+   - Primary text, secondary labels, helper text, and badges use existing verified semantic tokens (`text-ink`, `text-body`, `text-muted`, `--color-action: #137568` at `5.57:1` on white / `#2EC4B6` on `#071824` dark).
+   - **Disabled button contrast fix:** Disabled buttons retain readable label contrast (targeting `>= 4.5:1` with explicit border + muted surface rather than faint `opacity-30` wash-out) paired with visible explanatory helper text.
 2. **No colour-only indicators (explicit dot fix):**
-   - The sample shows a small amber dot on the `Your tasks` tab when action is pending. Increment 28 **never** relies on a colour-only dot: pending action on `Your tasks` is communicated with a visible text/numeric pill (e.g., `"Action needed"` or count badge with `aria-label` / `<span className="sr-only">`) paired with a shape/icon, and `Messages` keeps its numeric `OrderMessagesUnreadBadge`.
+   - Pending action on the `Your tasks` tab is **never** a colour-only dot: it uses a visible text/numeric badge (e.g., `"Action needed"` or count pill with accessible label) paired with a shape/icon. `Messages` keeps its numeric `OrderMessagesUnreadBadge`.
    - Stepper states (`completed`, `current phase`, `not started`, `locked`, `canceled`) always pair icon + text label (`OrderProgress` `STATE_META`), never colour alone.
 3. **Touch targets & typography:**
-   - Every interactive control (tabs, stepper buttons, order card CTAs, team card buttons, mobile bottom bar) has a minimum **`44 × 44 px`** hit target (`min-h-11`).
-   - Minimum metadata font size is **`12px`** (`text-xs`, never `10px`–`11px`).
+   - Every interactive control (tabs, stepper buttons, mobile shortcuts row, order card CTAs, team card buttons, phone bottom bar) has a minimum **`44 × 44 px`** hit target (`min-h-11`).
+   - Minimum metadata font size is **`12px`** (`text-xs`).
 4. **Responsive breakpoints (`320px`, `768px`, `1280px`):**
-   - **`320px` (phone):** Zero horizontal scroll; KPI tiles stack 2×2 (or 1-column if needed for long strings); 2/3 + 1/3 layout stacks vertically (Next-action banner first, then active tab content, then Project team card); `RouteTabs` switches to its labelled native `<select>` below `480px`; stepper shows compact progress + step list cleanly.
-   - **`768px` (tablet):** 2×2 KPI tiles; horizontal underline tabs with scroll arrows if needed; comfortable single-column or balanced 2-column order cards; full-width main workspace with stacked right rail.
+   - **`320px` (phone):** Zero horizontal scroll; KPI tiles stack 2×2; `RouteTabs` switches to its labelled native `<select>` below `480px`; **compact `Invoices` / `Sharing` shortcuts row sits directly under the tabs (`E4`)**; Next-action banner sits first above active tab content; Project team card stacks cleanly below.
+   - **`768px` (tablet):** 2×2 KPI tiles; horizontal underline tabs with scroll arrows if needed; compact shortcuts row under tabs (`lg:hidden`); full-width main workspace with stacked right rail.
    - **`1280px` (desktop):** 4-column KPI tile row; full `lg:grid-cols-12` (8/4) two-thirds / one-third workspace and dashboard layout alongside `CustomerShell` sidebar.
 5. **Keyboard navigation & screen readers:**
    - Underline tabs (`RouteTabs`): roving `tabindex`, `ArrowLeft`/`ArrowRight`/`Home`/`End`, manual activation (`Enter`/`Space`), focus preserved across URL tab changes.
-   - Clicking the Next-action banner CTA moves focus to the `Your tasks` panel heading or `#order-wizard-anchor`.
+   - Clicking `Start`/`Continue` or Next-action CTA moves focus to `#order-wizard-anchor` inside `Your tasks`.
    - Live status changes (30 s workspace refresh, tab switch announcements) use existing `aria-live="polite"` regions.
 6. **Reduced motion (`prefers-reduced-motion: reduce`):**
-   - `OrderProgress` already respects `prefers-reduced-motion: reduce` (no fill or count-up animation). All new hover/tab/card transitions use `motion-safe:` utilities so reduced-motion users get instant state changes.
+   - `OrderProgress` respects `prefers-reduced-motion: reduce` (no fill or count-up animation). All new transitions use `motion-safe:` utilities for instant state changes.
 
 ---
 
@@ -203,17 +232,17 @@ All Increment 28 views target **WCAG 2.2 AA** across light and dark themes:
 
 | Element in customer reference screens | Increment 28 decision | Notes / backing |
 | --- | --- | --- |
-| Dashboard 4 summary KPI tiles | **Included** | `Active orders`, `Needs your attention`, `Completed orders`, `Unread messages` (backed by `orders.list` + `engagement.messages.unreadSummary`). |
-| Dashboard order cards with status pill + thin progress bar + `"n of m"` | **Included** | Uses `OrderStatusBadge` + `OrderListProgress` (`orders.list`). |
-| Dashboard right-column "Up next" card | **Included** | Derived from first actionable order in `orders.list`. |
-| Dashboard right-column "Recent messages" card | **Included** | Backed by `engagement.messages.threads({ limit: 3 })` + link to `/messages`. |
-| Order page horizontal journey stepper | **Included** | Backed by `OrderProgress` + `orders.stages.workspace`. |
-| Order page underline tabs (`Overview`, `Your tasks` `/tasks`, `Files` `/files`, `Messages` `/messages`, `Questions & answers` `/questions`, `Activity` `/activity`) | **Included (`R8`)** | 6 always-visible tabs via `RouteTabs`; deep links `/intake`, `/notes`, `/history`, `/invoices`, `/sharing` preserved. |
-| Order page 2/3 main + 1/3 right rail with prominent Next-action banner | **Included (`R8`)** | Next-action banner is the top visual element in the 2/3 column. |
-| Order page right-rail Project team contact card | **Included (privacy-hardened)** | Shows `ReadyPackets team`, `Message team` CTA, `Open a support ticket`, optional public `supportText`, and order reference — **zero staff personal email/phone**. |
+| Dashboard 4 summary KPI tiles | **Included (`E1`)** | `Active orders`, `Needs your attention`, `Completed orders` (exact totals from `orders.dashboardSummary`), `Unread messages` (`engagement.messages.unreadSummary`). |
+| Dashboard order cards with status pill + thin progress bar + `"n of m"` | **Included** | Uses `OrderStatusBadge` + `OrderListProgress` (`orders.list({ limit: 5 })`). |
+| Dashboard right-column "Up next" card | **Included (`E1`)** | Exact highest-priority actionable order across all accessible orders from `orders.dashboardSummary.upNext`; one-click link to `/orders/:orderId/tasks`. |
+| Dashboard right-column "Recent messages" card | **Included (`N-28d`)** | Backed by `engagement.messages.threads({ limit: 3 })` (plain-text 120-char preview under `visibility = "customer"`). |
+| Order page horizontal journey stepper | **Included (`N-28b`)** | Sourced exclusively from `orders.stages.workspace` via `OrderProgress`. |
+| Order page underline tabs (`Overview`, `Your tasks` `/tasks`, `Files` `/files`, `Messages` `/messages`, `Questions & answers` `/questions`, `Activity` `/activity`) | **Included (`R8`, `E2`, `N-28c`)** | 6 always-visible tabs via `RouteTabs`; deep links `/intake`, `?tab=intake`, `/notes`, `/history`, `/invoices`, `/sharing` preserved; unknown `:tab` falls back silently to `Overview`. |
+| Order page 2/3 main + 1/3 right rail with prominent Next-action banner + mobile shortcuts row | **Included (`R8`, `E4`, `N-28e`)** | Next-action banner tops 2/3 column (Viewer-safe payment state); `lg:hidden` `Invoices`/`Sharing` shortcuts row directly under tabs on phones/tablets. |
+| Order page right-rail Project team contact card | **Included (privacy-hardened)** | Shows `ReadyPackets team`, `Message team` CTA, `Open a support ticket`, optional escaped plain-text `supportText`, and order reference — **zero staff personal email/phone**. |
 | Global `Messages` page (`/messages`) | **Included (refreshed)** | Already exists on `main` (`CustomerMessagesPage.tsx`). |
-| Global `My files` page (`/files`) & `Files` dashboard KPI tile | **Deferred / Excluded** | No cross-order customer file query exists on `main` (`files.list` requires `orderId`); not faked. |
-| Modal new-order wizard | **Excluded** | `/orders/new` stays a full page with horizontal stepper for mobile usability, nested `AgreementDialog` safety, and `?addTo=` deep links (§5). |
+| Global `My files` page (`/files`) & cross-order file count | **Deferred to Increment 29 (`E6`)** | Requires ownership-scoped, paginated, scan-state-filtered `files.listMine` query (lands in Increment 29 alongside persisted `scan_state` on `order_files`). |
+| Modal new-order wizard | **Excluded** | `/orders/new` stays a full page with horizontal 3-step stepper (§5). |
 | Colour-only pending dot on `Your tasks` tab | **Overridden (`R16`)** | Replaced with accessible text/count badge (never colour alone). |
 | Demo names, synthetic business strings, or mock turnaround dates from screenshots | **Excluded** | Zero demo strings; only real order data and synthetic test fixtures (`Zeus Greene`, `RPCUS-ZEUGREE-A1B2C3D4`, `example.test`). |
 
@@ -221,37 +250,48 @@ All Increment 28 views target **WCAG 2.2 AA** across light and dark themes:
 
 ## 10. Tests, Clicked-Pass Plan & Documents to Update
 
-### 10.1 Automated Tests
-- **`client/src/features/dashboard/dashboard.test.tsx`:**
-  - Renders 4 KPI tiles with exact counts from `orders.list` + `engagement.messages.unreadSummary`.
-  - Renders order cards with status text, progress bar, `"n of m"` phase label, and `CustomerOrderActionButton`; hides bar when `progressPercent` is `null`.
-  - Renders prominent `Up next` card for the first actionable order and `Recent messages` card from `engagement.messages.threads`.
-  - Preserves `FirstOrderGuide` for 0-order customers and staff-viewer handoff (`useIsStaffViewer`).
+### 10.1 Automated Tests (`E1`, `E5`, `E7`, `N-28b`, `N-28c`)
+- **Server tests (`server/modules/orders/dashboardSummary.test.ts` — new, `E1` & `E7`):**
+  - `orders.dashboardSummary` returns exact `activeCount`, `needsAttentionCount`, `completedCount`, and deterministic `upNext` across > 25 orders (multi-page proof: an actionable order on page 2 is still selected as `upNext` and counted accurately).
+  - Never counts or returns another customer's order, a revoked grant, an expired grant, a trashed order, or a tombstoned order.
+  - `orders.list({ bucket })` filters accurately server-side (`all`, `active`, `completed`, `canceled`) across all accessible orders while enforcing `liveOrderPredicate()` and ownership.
+- **Client request-allowlist tests (`E7`):**
+  - One test per redesigned page (`/`, `/orders`, `/orders/:orderId`, `/messages`, `/orders/new`) recording every tRPC/HTTP request made on mount and asserting **zero procedures outside §7.1's table**.
+- **Single workspace query & polling test (`E5`):**
+  - Mounts `/orders/:orderId` (customer area) with fake timers; asserts `orders.stages.workspace` is called **exactly once** on initial render and **exactly once** per 30 s interval (never multiplied across stepper, banner, tab badge, and wizard).
+- **Dashboard tests (`client/src/features/dashboard/dashboard.test.tsx`):**
+  - Renders 4 exact KPI tiles from `orders.dashboardSummary` + `engagement.messages.unreadSummary`.
+  - Renders order cards with status text, progress bar, `"n of m"` phase label, and one-step `CustomerOrderActionButton` navigating to `/orders/:orderId/tasks`; hides bar when `progressPercent === null`.
+  - Renders prominent `Up next` card (linking to `/orders/:orderId/tasks`) and `Recent messages` card (escaped plain-text preview, `N-28d`), asserting thread/unread counts match visible live accessible threads (never `"3 threads, 2 shown"`).
+  - Preserves `FirstOrderGuide` for 0-order customers and staff-viewer handoff.
   - Automated `axe` check with zero critical/serious violations.
-- **`client/src/features/orders/orders.test.tsx` & `client/src/features/orders/stages/customerWizard.test.tsx`:**
-  - Renders horizontal journey stepper + **all 6 underline tabs always visible** (no `"Order details"` collapse button on customer area).
-  - Verifies deep links: `/orders/:id`, `/orders/:id/tasks`, `/orders/:id/files`, `/orders/:id/messages`, `/orders/:id/questions`, `/orders/:id/intake`, `/orders/:id/activity`, `/orders/:id/notes`, `/orders/:id/history`, `/orders/:id/invoices`, `/orders/:id/sharing`, and `#order-wizard-anchor`.
-  - Verifies Next-action banner states: customer-actionable, `waitingOn: "payment"`, `waitingOn: "team"`, completed (`100%`), canceled, locked, and format 1/2 derived orders.
-  - Verifies Project team contact card renders `Message team`, `Open a support ticket`, and escaped plain-text `supportText` (confirming markup in `supportText` is escaped and zero staff personal email/phone fields are requested or rendered).
-  - Verifies `Your tasks` pending indicator is accessible text/count (never a colour-only dot) and disabled controls have clear contrast + helper text.
-  - Automated `axe` check on customer order workspace (`Overview`, `Your tasks`, `Activity`) with zero critical/serious violations.
-- **`client/src/features/orders/pages/NewOrderPage` tests (in `orders.test.tsx`):**
-  - Verifies horizontal 3-step stepper, keyboard step navigation, `?addTo=` mode, and `AgreementDialog` flow remain intact.
+- **Customer order workspace tests (`client/src/features/orders/orders.test.tsx` & `customerWizard.test.tsx`):**
+  - Renders horizontal journey stepper sourced strictly from `orders.stages.workspace` (`N-28b`, verifying disabled/non-viewable phases never appear) + **all 6 underline tabs always visible** (no `"Order details"` collapse button).
+  - Verifies one-step task reach (`E2`), **route-template-only link construction** (every link including `Pay now` is built from static client route templates + server public IDs, never server-supplied URL/path strings), and all deep links: `/orders/:id`, `/orders/:id/tasks`, `/orders/:id/files`, `/orders/:id/messages`, `/orders/:id/questions`, `/orders/:id/intake`, `/orders/:id?tab=intake`, `/orders/:id/activity`, `/orders/:id/notes`, `/orders/:id/history`, `/orders/:id/invoices`, `/orders/:id/sharing`, and `#order-wizard-anchor`.
+  - Verifies **trashed/tombstoned/inaccessible orders**: navigating to each of the 6 sections (`/`, `/tasks`, `/files`, `/messages`, `/questions`, `/activity`) short-circuits via the shared workspace/order lookup and renders the **one identical not-found state** (zero per-tab error divergence).
+  - Verifies unknown `:tab` falls back to `Overview` and never reflects into DOM, toasts, or live regions (`N-28c`).
+  - Verifies all 6 section empty states + non-phased format 1/2 empty states (`E3`).
+  - Verifies mobile shortcuts row (`Invoices`, `Sharing`) below `lg` (`E4`) and Viewer-safe payment banner (`N-28e`).
+  - Verifies **Project team contact card prop contract**: TypeScript/unit test asserting the component's props carry **no user/staff fields at all** (no staff name, email, phone, or coordinator — strictly `{ orderPublicId, orderReference, accessRole, supportText }`), and rendered output shows `Message team`, `Open a support ticket`, and escaped plain-text `supportText` with zero staff PII.
+  - Verifies `Your tasks` pending badge is accessible text/count (never colour-only) and disabled controls have clear contrast + helper text.
+  - Automated `axe` check on `Overview`, `Your tasks`, and `Activity` with zero critical/serious violations.
+- **New-order tests (`orders.test.tsx`):**
+  - Verifies horizontal 3-step stepper, keyboard navigation, `?addTo=` mode, and `AgreementDialog` flow remain intact.
 
 ### 10.2 Manual Clicked-Pass Plan (Before Merging Implementation PR)
-1. **Viewports (`320px`, `768px`, `1280px`):** Click through Dashboard (`/`), Order list (`/orders`), New order (`/orders/new`), Order workspace (`/orders/:orderId` across all 6 tabs + `/invoices` + `/sharing`), and Messages (`/messages`) verifying zero horizontal overflow, `>= 44×44 px` touch targets, and `>= 12px` minimum text.
-2. **Existing order matrix:** Manually inspect a format-3 active order, a payment-waiting order, a format-1/2 derived order, a completed order, a canceled order, a locked order, and a shared viewer order.
-3. **Keyboard-only pass:** Navigate Dashboard → Order card → Journey stepper → Underline tabs (arrow keys + Enter) → Next-action CTA → `Your tasks` → Project team `Message team` CTA without a mouse.
+1. **Viewports (`320px`, `768px`, `1280px`):** Click through Dashboard (`/`), Order list (`/orders` across server buckets), New order (`/orders/new`), Order workspace (`/orders/:orderId` across all 6 tabs + mobile shortcuts row + `/invoices` + `/sharing`), and Messages (`/messages`) verifying zero horizontal overflow, `>= 44×44 px` touch targets, and `>= 12px` minimum text.
+2. **Existing order matrix:** Manually inspect a format-3 active order, a payment-waiting order (Owner + Viewer), a format-1/2 derived order, a completed order, a canceled order, a locked order, and an order with empty sections (`E3`).
+3. **One-step task reach & keyboard-only pass:** Navigate Dashboard `Up next` / order card `Continue` → `/orders/:orderId/tasks` in one click; navigate Journey stepper → Underline tabs (arrow keys + Enter) → Project team `Message team` CTA without a mouse.
 4. **Reduced motion & Dark mode:** Toggle `prefers-reduced-motion: reduce` and Light/Dark themes verifying instant transitions and `>= 4.5:1` contrast (including disabled buttons and pending badges).
 
 ### 10.3 Documents to Update When Increment 28 Implements
-1. `docs/guides/CUSTOMER_GUIDE.md` and `docs/guides/ORDER_PHASES_HELP.md`: document the redesigned dashboard, 6-section order workspace, and preserved deep links.
+1. `docs/guides/CUSTOMER_GUIDE.md` and `docs/guides/ORDER_PHASES_HELP.md`: document the redesigned dashboard, 6-section order workspace, one-step task links, and preserved deep links.
 2. `docs/application-context/STATUS.md`: mark Increment 28 complete with head SHA and verification summary.
-3. `docs/application-context/APPLICATION_CONTEXT.md`: update customer portal workspace & dashboard architecture summary.
+3. `docs/application-context/APPLICATION_CONTEXT.md`: record `orders.dashboardSummary`, `orders.list` `bucket` filter, and the customer workspace & dashboard layout.
 4. `docs/session-logs/`: add concise Increment 28 delivery entry (synthetic data only).
 
 ---
 
 ## 11. Database Migrations
 
-**Zero database migrations.** Increment 28 is purely a client UI/layout redesign built strictly over existing tRPC procedures, database tables, and ownership policies. No schema changes, no new columns, and no backfill scripts are required.
+**Zero database migrations.** Increment 28 requires no schema changes, no new tables or columns, and no backfill scripts. `orders.dashboardSummary` and the optional `bucket` filter on `orders.list` query existing indexed columns using the existing `policy.listAccessibleOrderIds` and `liveOrderPredicate()` logic.
