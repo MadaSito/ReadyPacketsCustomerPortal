@@ -403,7 +403,8 @@ Open notes (follow-ups found during the build; owner decisions, no change made u
   third factory-reset check (the one after the services stop) finds an open reset. It still exits non-zero, and it
   stays fenced and stopped when the table cannot be read. This path is proven only by the native-install CI job
   (`scripts/ci/native-install-upgrade.sh`); there was no local run of it.
-- **N-25u** (owner: delivery): a unit test that the held-run SQL in `upgrade.sh` equals `HELD_SQL_DB_CLOCK`.
+- **N-25u** (done): `upgradeGateSql.test.ts` checks that the held-run SQL in `upgrade.sh` equals
+  `HELD_SQL_DB_CLOCK`, and checks the three call points.
 - **N-25y** (owner: delivery): `rp-docker.sh` takes no deploy lock for the release command; document it as
   single-operator.
 

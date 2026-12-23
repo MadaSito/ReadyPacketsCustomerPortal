@@ -1295,8 +1295,10 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
       covers it with a run that is paused after the fence goes up.
     - N-25v: CI also covers `failed` (refused) and `scheduled` with a passed deadline (not held; the first two checks
       pass with it).
-    - Follow-ups, recorded: N-25u (a unit test that the SQL in `upgrade.sh` equals `HELD_SQL_DB_CLOCK`); N-25y
-      (`rp-docker.sh` takes no deploy lock for the release command; document it as single-operator).
+    - N-25u: `server/modules/factoryReset/upgradeGateSql.test.ts` fails when the SQL in `upgrade.sh` differs from
+      `HELD_SQL_DB_CLOCK`, and when the three calls (before the build, after the build, `after_stop`) change.
+    - Follow-up, recorded: N-25y (`rp-docker.sh` takes no deploy lock for the release command; document it as
+      single-operator).
 
 ## Appendix — table classification (r2 content of the manifest)
 
