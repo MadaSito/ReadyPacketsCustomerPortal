@@ -930,6 +930,16 @@ function ConsoleOrderAutomationPanel({
                 </Callout>
               ) : null}
 
+              {p201.warnings && p201.warnings.length > 0 ? (
+                <Callout tone="warning" title="Phase II (P201) workflow notice">
+                  <ul className="list-disc space-y-1 pl-5">
+                    {p201.warnings.map((warn) => (
+                      <li key={warn.code}>{warn.message}</li>
+                    ))}
+                  </ul>
+                </Callout>
+              ) : null}
+
               {p201.payload ? (
                 <CodeBlock label="Phase II (P201) payload preview" copyable wrap>
                   {JSON.stringify(p201.payload, null, 2)}
