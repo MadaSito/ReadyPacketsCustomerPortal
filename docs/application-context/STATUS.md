@@ -382,6 +382,24 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 25 (in build): factory reset
+
+Branch `feat/increment-25-factory-reset`. Contract: `docs/engineering/INCREMENT_25_CONTRACT.md`.
+This section holds open notes recorded during the build; the final summary is written at merge.
+
+Open notes (follow-ups found during the build; owner decisions, no change made unless stated):
+
+- **T-2** (Low, owner: automations): `server/modules/automations/service.ts` (around line 4264) tests
+  `users.status = 'tombstoned'`, which is not a status value. It is harmless because the same condition also tests
+  `purged_at`, but misleading; correct it.
+- **T-3** (Low, owner: compliance): `acceptanceLogService.ts` (around lines 2204–2226), `policiesService.ts` (around
+  line 2499) and `compliance/portableService.ts` (around lines 245 and 290) join `users` by role with no liveness
+  check, so an ordinarily purged account may appear in those views. Add the liveness predicate with tests. Not a
+  factory-reset exposure.
+- **N-25j** (owner: identity; declined for now): moving the held-run check into `insertUser` would need the
+  `factory_reset_runs` table in 42 test schemas across modules. The central gate and `provisionLocalAccount` already
+  cover every route.
+
 ## Increment 24: choose records from tables, workflow export controls, encrypted configuration files
 
 Owner's request in the session of 2026-12-22 ([contract](../engineering/INCREMENT_24_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #77, branch `feat/increment-24-portable-selection-config`, cut from `main` at `565be7d2`, merged with `main` at `7580adb5` (L-CI1, L-CI2) and `cd42b6e2` (L-CI3). Migration `0021_increment_24` (additive, one enum value): 22 migrations (`0000`–`0021`).
@@ -470,24 +488,6 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 - L-CI1 and L-CI2 were fixed in PR #79 and are on this branch through the merge of `main` `7580adb5`; L-CI3 was
   fixed in PR #81 and is on this branch through the merge of `main` `cd42b6e2` (increment 22 section). Increment 22 and 23 notes L-D1, L-D2 (`mysql2` stays at exactly `3.25.0`; do not merge PR #73), L-D4,
   L-UI1, L-S1 and L-S2 stay open.
-
-## Increment 25 (in build): factory reset
-
-Branch `feat/increment-25-factory-reset`. Contract: `docs/engineering/INCREMENT_25_CONTRACT.md`.
-This section holds open notes recorded during the build; the final summary is written at merge.
-
-Open notes (follow-ups found during the build; owner decisions, no change made unless stated):
-
-- **T-2** (Low, owner: automations): `server/modules/automations/service.ts` (around line 4264) tests
-  `users.status = 'tombstoned'`, which is not a status value. It is harmless because the same condition also tests
-  `purged_at`, but misleading; correct it.
-- **T-3** (Low, owner: compliance): `acceptanceLogService.ts` (around lines 2204–2226), `policiesService.ts` (around
-  line 2499) and `compliance/portableService.ts` (around lines 245 and 290) join `users` by role with no liveness
-  check, so an ordinarily purged account may appear in those views. Add the liveness predicate with tests. Not a
-  factory-reset exposure.
-- **N-25j** (owner: identity; declined for now): moving the held-run check into `insertUser` would need the
-  `factory_reset_runs` table in 42 test schemas across modules. The central gate and `provisionLocalAccount` already
-  cover every route.
 
 ## Increment 23: customers choose and change their own sign-in verification method
 
