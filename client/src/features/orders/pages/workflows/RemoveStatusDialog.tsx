@@ -11,11 +11,24 @@ import { Button, Callout, Dialog, Field, Select } from "@/ui";
 import { cn } from "@/ui/cn";
 import {
   inspectStatusReferences,
+  replacementStatusExclusions,
   stateLabel,
   validReplacementStatuses,
   type DraftDefinition,
+  type ReplacementExclusions,
   type StatusRemovalResolution,
 } from "./model";
+
+function formatExclusionReasons(exclusions: ReplacementExclusions): string | null {
+  const parts: string[] = [];
+  if (exclusions.usedByOtherPhase) parts.push("statuses already used by another phase");
+  if (exclusions.finalStatuses) parts.push("final statuses");
+  if (exclusions.cancelledStatuses) parts.push("cancelled statuses");
+  if (parts.length === 0) return null;
+  if (parts.length === 1) return parts[0]!;
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts[0]}, ${parts[1]}, and ${parts[2]}`;
+}
 
 export interface RemoveStatusDialogProps {
   open: boolean;
@@ -68,6 +81,19 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
     const title = policyTitleById.get(gate.policyPublicId);
     return title ? `${title} (${gate.key})` : gate.key;
   });
+
+  const exclusionSummary = useMemo(
+    () => (refs ? formatExclusionReasons(replacementStatusExclusions(refs)) : null),
+    [refs],
+  );
+  const replacementHint = exclusionSummary
+    ? `Only eligible statuses are offered. Excluded: ${exclusionSummary}.`
+    : "Any other status in this draft can replace this one.";
+  const noReplacementMessage = !refs
+    ? ""
+    : refs.isSoleInitial
+      ? `No remaining status in this draft can become the Start status for “${refs.label}”${exclusionSummary ? ` (excluded: ${exclusionSummary})` : ""}. Add a non-final, non-cancelled status first.`
+      : `No remaining status in this draft can validly replace “${refs.label}”${exclusionSummary ? ` (excluded: ${exclusionSummary})` : ""}. Add another status or adjust those references first.`;
 
   const canRemap = replacements.length > 0;
   const canConfirm = !refs
@@ -212,11 +238,7 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
 
             {mode === "remap" ? (
               canRemap ? (
-                <Field
-                  label="Replacement status"
-                  required
-                  hint="Only eligible statuses are offered. Statuses already used by another phase, final statuses, and cancelled statuses are excluded."
-                >
+                <Field label="Replacement status" required hint={replacementHint}>
                   <Select
                     value={replacementKey}
                     options={replacements.map((state) => ({
@@ -227,11 +249,7 @@ export function RemoveStatusDialog({ open, onOpenChange, definition, index, onCo
                   />
                 </Field>
               ) : (
-                <Callout tone="warning">
-                  {refs.isSoleInitial
-                    ? `No remaining status in this draft can become the Start status for “${refs.label}” (statuses already used by another phase, final statuses, and cancelled statuses are excluded). Add a non-final, non-cancelled status first.`
-                    : `No remaining status in this draft can validly replace “${refs.label}” (statuses already used by another phase, final statuses, and cancelled statuses are excluded). Add another status or adjust those references first.`}
-                </Callout>
+                <Callout tone="warning">{noReplacementMessage}</Callout>
               )
             ) : null}
 

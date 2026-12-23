@@ -287,7 +287,7 @@ describe("Increment 26 W1: schema-complete status removal from drafts", () => {
       </main>,
     );
     const dialog = await screen.findByRole("dialog", { name: /Remove status “Submitted”/ });
-    expect(within(dialog).getByText(/final statuses, and cancelled statuses are excluded/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/excluded: final statuses and cancelled statuses/i)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Remap and remove status" })).toBeDisabled();
   });
 });
@@ -1275,7 +1275,7 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     });
     unmount();
 
-    // Verify replacement-status hint text in RemoveStatusDialog
+    // Verify replacement-status hint text in RemoveStatusDialog (sole-start status in a phase)
     renderUi(
       <main>
         <RemoveStatusDialog
@@ -1289,8 +1289,179 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     );
     expect(
       await screen.findByText(
-        "Only eligible statuses are offered. Statuses already used by another phase, final statuses, and cancelled statuses are excluded.",
+        "Only eligible statuses are offered. Excluded: statuses already used by another phase, final statuses, and cancelled statuses.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("D7 replacement exclusions: builds hint and no-remaining-status text from actual exclusions (sole-start, policy-gate, plain)", async () => {
+    const user = userEvent.setup();
+    handlers.set("compliance.policies.listPublished", () => [
+      { documentPublicId: "pol_terms", title: "Customer Terms" },
+    ]);
+
+    // 1. Sole-start case with no remaining eligible status (only terminal + cancelled left)
+    const soleStartEmptyDef = {
+      version: 1,
+      name: "D7 exclusions",
+      states: [
+        { key: "submitted", label: "Submitted", kind: "initial", order: 0 },
+        { key: "completed", label: "Completed", kind: "terminal", order: 1 },
+        { key: "canceled", label: "Canceled", kind: "normal", order: 2 },
+      ],
+      transitions: [{ from: "submitted", to: "completed", allowedRoles: ["staff"] }],
+      stages: [],
+      acceptanceGates: [],
+    };
+    const r1 = renderUi(
+      <main>
+        <RemoveStatusDialog open onOpenChange={vi.fn()} definition={soleStartEmptyDef as never} index={0} onConfirm={vi.fn()} />
+      </main>,
+    );
+    expect(
+      await screen.findByText(
+        /No remaining status in this draft can become the Start status for “Submitted” \(excluded: final statuses and cancelled statuses\)/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/already used by another phase/i)).toBeNull();
+    r1.unmount();
+
+    // 2. Policy-gate case (non-start status with an acceptance gate, NOT sole-start): excludes final statuses, NOT cancelled
+    const gateDef = {
+      version: 1,
+      name: "D7 exclusions",
+      states: [
+        { key: "submitted", label: "Submitted", kind: "initial", order: 0 },
+        { key: "in_review", label: "In review", kind: "normal", order: 1 },
+        { key: "completed", label: "Completed", kind: "terminal", order: 2 },
+        { key: "canceled", label: "Canceled", kind: "normal", order: 3 },
+      ],
+      transitions: [{ from: "submitted", to: "in_review", allowedRoles: ["staff"] }],
+      stages: [],
+      acceptanceGates: [{ key: "gate_review", policyPublicId: "pol_terms", point: { stepKey: "in_review" } }],
+    };
+    const r2 = renderUi(
+      <main>
+        <RemoveStatusDialog open onOpenChange={vi.fn()} definition={gateDef as never} index={1} onConfirm={vi.fn()} />
+      </main>,
+    );
+    await user.click(await screen.findByRole("radio", { name: /Remap references to another status/i }));
+    expect(
+      await screen.findByText("Only eligible statuses are offered. Excluded: final statuses."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/cancelled statuses/i)).toBeNull();
+    r2.unmount();
+
+    // Policy-gate case with no eligible replacement (only terminal status left besides removed status)
+    const gateEmptyDef = {
+      ...gateDef,
+      states: [
+        { key: "in_review", label: "In review", kind: "normal", order: 0 },
+        { key: "completed", label: "Completed", kind: "terminal", order: 1 },
+      ],
+      stages: [
+        {
+          key: "review_phase",
+          customerLabel: "Review",
+          staffLabel: "Review",
+          statusKeys: ["in_review"],
+          completesOn: "staff",
+          progression: "next",
+          actions: { uploadDocuments: false, uploadAudio: false, recordAudio: false, answerQuestions: false },
+          adminTasks: [],
+          acknowledgement: { policy: "none" },
+          folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+          fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+        },
+      ],
+    };
+    const r2b = renderUi(
+      <main>
+        <RemoveStatusDialog open onOpenChange={vi.fn()} definition={gateEmptyDef as never} index={0} onConfirm={vi.fn()} />
+      </main>,
+    );
+    expect(
+      await screen.findByText(
+        /No remaining status in this draft can validly replace “In review” \(excluded: statuses already used by another phase and final statuses\)/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/cancelled statuses/i)).toBeNull();
+    r2b.unmount();
+
+    // 3. Plain case (non-start phase status where other phases hold all other statuses, leaving only Canceled)
+    const plainPhaseDef = {
+      version: 1,
+      name: "D7 exclusions",
+      states: [
+        { key: "submitted", label: "Submitted", kind: "initial", order: 0 },
+        { key: "in_review", label: "In review", kind: "normal", order: 1 },
+        { key: "canceled", label: "Canceled", kind: "terminal", order: 2 },
+      ],
+      transitions: [{ from: "submitted", to: "in_review", allowedRoles: ["staff"] }],
+      stages: [
+        {
+          key: "intake",
+          customerLabel: "Intake",
+          staffLabel: "Intake",
+          statusKeys: ["submitted"],
+          completesOn: "customer",
+          progression: "next",
+          actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: false },
+          adminTasks: [],
+          acknowledgement: { policy: "none" },
+          folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+          fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+        },
+        {
+          key: "review",
+          customerLabel: "Review",
+          staffLabel: "Review",
+          statusKeys: ["in_review"],
+          completesOn: "staff",
+          progression: "next",
+          actions: { uploadDocuments: false, uploadAudio: false, recordAudio: false, answerQuestions: false },
+          adminTasks: [],
+          acknowledgement: { policy: "none" },
+          folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+          fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+        },
+      ],
+      acceptanceGates: [],
+    };
+    const r3 = renderUi(
+      <main>
+        <RemoveStatusDialog open onOpenChange={vi.fn()} definition={plainPhaseDef as never} index={1} onConfirm={vi.fn()} />
+      </main>,
+    );
+    const select = await screen.findByRole("combobox", { name: /Replacement status/i });
+    expect(within(select).getByRole("option", { name: "Canceled (canceled)" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Only eligible statuses are offered. Excluded: statuses already used by another phase."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/final statuses/i)).toBeNull();
+    expect(screen.queryByText(/cancelled statuses/i)).toBeNull();
+    r3.unmount();
+
+    // Plain transition-only case (no phase, no gate, not sole-start): no exclusions
+    const plainNoExclusionsDef = {
+      version: 1,
+      name: "D7 exclusions",
+      states: [
+        { key: "submitted", label: "Submitted", kind: "initial", order: 0 },
+        { key: "in_review", label: "In review", kind: "normal", order: 1 },
+        { key: "completed", label: "Completed", kind: "terminal", order: 2 },
+      ],
+      transitions: [{ from: "submitted", to: "in_review", allowedRoles: ["staff"] }],
+      stages: [],
+      acceptanceGates: [],
+    };
+    const r3b = renderUi(
+      <main>
+        <RemoveStatusDialog open onOpenChange={vi.fn()} definition={plainNoExclusionsDef as never} index={1} onConfirm={vi.fn()} />
+      </main>,
+    );
+    await user.click(await screen.findByRole("radio", { name: /Remap references to another status/i }));
+    expect(await screen.findByText("Any other status in this draft can replace this one.")).toBeInTheDocument();
+    r3b.unmount();
   });
 });

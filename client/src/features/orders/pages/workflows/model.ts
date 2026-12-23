@@ -276,6 +276,21 @@ export function inspectStatusReferences(definition: DraftDefinition, index: numb
   };
 }
 
+export interface ReplacementExclusions {
+  usedByOtherPhase: boolean;
+  finalStatuses: boolean;
+  cancelledStatuses: boolean;
+}
+
+/** Exclusions enforced by `validReplacementStatuses` for a status removal. */
+export function replacementStatusExclusions(refs: StatusReferences): ReplacementExclusions {
+  return {
+    usedByOtherPhase: refs.phaseStatusKeys.length > 0,
+    finalStatuses: refs.isSoleInitial || refs.acceptanceGates.length > 0,
+    cancelledStatuses: refs.isSoleInitial,
+  };
+}
+
 /** Replacement statuses that keep the draft valid when remapping references away from `definition.states[index]`. */
 export function validReplacementStatuses(definition: DraftDefinition, index: number): DraftState[] {
   const removed = definition.states[index];
