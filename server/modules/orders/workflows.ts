@@ -19,6 +19,7 @@ import { z } from "zod";
 import { DEFAULT_WORKFLOW, usesWorkflowRules, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 import {
   BLANK_DRAFT,
+  disabledGatedStageKeys,
   draftDefinitionSchema,
   hasErrors,
   layoutSchema,
@@ -27,6 +28,7 @@ import {
   toPhasesDraft,
   toPublishable,
   validateDraft,
+  type StageKeyLineageContext,
   type WorkflowDraftDefinition,
   type WorkflowIssue,
   type WorkflowLayout,
@@ -135,6 +137,42 @@ const DEFAULT_KEY = "standard";
 
 export type ConvertDefaultResult = { draftId: string; created: boolean; draftName: string; outcome: "created" | "opened" | "needs_confirm" | "converted" };
 
+/**
+ * Increment 27 (§6.1 / §6.2, STAGE_KEY_RETIRED_REUSE):
+ * Loads the stage-key lineage context for an existing workflow (`workflowId`).
+ * - `historicalKeys`: every stage key across every published version of `workflowId`.
+ * - `allowedLineageKeys`: stage keys present in any of `allowedVersionIds` (e.g. `baseVersionId` and `restoredFromVersionId`).
+ * For a brand-new workflow (`workflowId === null`), returns `undefined` (fresh lineage).
+ */
+export async function loadStageKeyLineage(
+  tx: DbOrTx,
+  workflowId: number | null,
+  allowedVersionIds: readonly (number | null | undefined)[],
+): Promise<StageKeyLineageContext | undefined> {
+  if (workflowId === null) return undefined;
+  const rows = await tx
+    .select({ id: orderWorkflowVersions.id, definition: orderWorkflowVersions.definition })
+    .from(orderWorkflowVersions)
+    .where(eq(orderWorkflowVersions.workflowId, workflowId));
+  if (rows.length === 0) return undefined;
+  const allowedIds = new Set(allowedVersionIds.filter((id): id is number => typeof id === "number"));
+  const historicalKeys = new Set<string>();
+  const allowedLineageKeys = new Set<string>();
+  for (const row of rows) {
+    const stages = (row.definition as WorkflowDefinition | null)?.stages;
+    if (!Array.isArray(stages)) continue;
+    const isAllowed = allowedIds.has(row.id);
+    for (const stage of stages) {
+      if (typeof stage?.key === "string" && stage.key.trim()) {
+        const key = stage.key.trim();
+        historicalKeys.add(key);
+        if (isAllowed) allowedLineageKeys.add(key);
+      }
+    }
+  }
+  return { historicalKeys, allowedLineageKeys };
+}
+
 export function createWorkflowService(deps: WorkflowDeps) {
   /** Versions are immutable, so caching by id is safe. */
   const versionCache = new Map<number, BoundWorkflow>();
@@ -236,9 +274,13 @@ export function createWorkflowService(deps: WorkflowDeps) {
     return new Map(rows.map((r) => [r.key, r.category]));
   }
 
-  async function assertPublishable(draft: WorkflowDraftDefinition, db: DbOrTx): Promise<WorkflowIssue[]> {
+  async function assertPublishable(
+    draft: WorkflowDraftDefinition,
+    db: DbOrTx,
+    stageKeyLineage?: StageKeyLineageContext,
+  ): Promise<WorkflowIssue[]> {
     const statusCategories = await loadStatusCategories(db);
-    const issues = validateDraft(draft, { statusCategories });
+    const issues = validateDraft(draft, { statusCategories, stageKeyLineage });
     if (!hasErrors(issues)) return issues;
     const errors = issues.filter((issue) => issue.severity === "error").slice(0, 50);
     throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
@@ -263,9 +305,10 @@ export function createWorkflowService(deps: WorkflowDeps) {
     workflowPublicId: string | null,
     baseVersionNumber: number | null,
     statusCategories?: ReadonlyMap<string, OrderStatusCategory>,
+    stageKeyLineage?: StageKeyLineageContext,
   ) {
     const definition = draftDefinitionSchema.parse(row.definition);
-    const issues = validateDraft(definition, statusCategories ? { statusCategories } : undefined);
+    const issues = validateDraft(definition, { statusCategories, stageKeyLineage });
     return {
       publicId: row.publicId,
       workflowPublicId,
@@ -375,29 +418,33 @@ export function createWorkflowService(deps: WorkflowDeps) {
         .orderBy(desc(orderWorkflowDrafts.updatedAt), desc(orderWorkflowDrafts.id))
         .limit(50);
       const statusCategories = await loadStatusCategories(deps.db);
-      return rows.map(({ draft, workflowPublicId }) => {
-        const definition = draftDefinitionSchema.parse(draft.definition);
-        const issues = validateDraft(definition, { statusCategories });
-        return {
-          publicId: draft.publicId,
-          workflowPublicId,
-          workflowKey: draft.workflowKey,
-          name: draft.name,
-          source: draft.source,
-          rowVersion: draft.version,
-          updatedAt: draft.updatedAt,
-          errorCount: issues.filter((issue) => issue.severity === "error").length,
-          warningCount: issues.filter((issue) => issue.severity === "warning").length,
-        };
-      });
+      return Promise.all(
+        rows.map(async ({ draft, workflowPublicId }) => {
+          const definition = draftDefinitionSchema.parse(draft.definition);
+          const stageKeyLineage = await loadStageKeyLineage(deps.db, draft.workflowId, [draft.baseVersionId, draft.restoredFromVersionId]);
+          const issues = validateDraft(definition, { statusCategories, stageKeyLineage });
+          return {
+            publicId: draft.publicId,
+            workflowPublicId,
+            workflowKey: draft.workflowKey,
+            name: draft.name,
+            source: draft.source,
+            rowVersion: draft.version,
+            updatedAt: draft.updatedAt,
+            errorCount: issues.filter((issue) => issue.severity === "error").length,
+            warningCount: issues.filter((issue) => issue.severity === "warning").length,
+          };
+        }),
+      );
     },
 
     async getDraft(draftPublicId: string) {
       const row = await loadDraftRow(deps.db, draftPublicId, false);
       const context = await draftContext(deps.db, row);
       const statusCategories = await loadStatusCategories(deps.db);
+      const stageKeyLineage = await loadStageKeyLineage(deps.db, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
       const view = {
-        ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories),
+        ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories, stageKeyLineage),
         restoredFromVersionNumber: context.restoredFromVersionNumber,
         updatedByDisplayName: await lastEditorDisplayName(deps.crypto, deps.db, row.updatedByUserId),
       };
@@ -768,7 +815,8 @@ export function createWorkflowService(deps: WorkflowDeps) {
           tx,
         );
         const statusCategories = await loadStatusCategories(tx);
-        const issues = validateDraft(definition, { statusCategories });
+        const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
+        const issues = validateDraft(definition, { statusCategories, stageKeyLineage });
         const updatedByDisplayName = await lastEditorDisplayName(deps.crypto, tx, principal.userId);
         return { rowVersion: row.version + 1, issues, publishable: !hasErrors(issues), updatedByDisplayName };
       });
@@ -800,15 +848,42 @@ export function createWorkflowService(deps: WorkflowDeps) {
      * started on. Lock order: draft row, then workflow row. Refuses when the workflow was published again after
      * the draft started (WORKFLOW_CHANGED_SINCE_DRAFT). Requires fresh step-up. The draft is removed on success.
      */
-    async publishDraft(principal: SessionPrincipal, input: { draftId: string; expectedVersion: number; makeDefault: boolean; changeNote?: string }) {
+    async publishDraft(
+      principal: SessionPrincipal,
+      input: {
+        draftId: string;
+        expectedVersion: number;
+        makeDefault: boolean;
+        changeNote?: string;
+        acknowledgedDisabledGates?: string[];
+      },
+    ) {
       return deps.db.transaction(async (tx) => {
         await assertDesigner(principal, tx, true);
         const row = await loadDraftRow(tx, input.draftId, true);
         if (row.version !== input.expectedVersion) throw staleDraft();
         const draft = draftDefinitionSchema.parse(row.definition);
-        const issues = await assertPublishable(draft, tx);
+        const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
+        const issues = await assertPublishable(draft, tx, stageKeyLineage);
         const definition = toPublishable(draft);
         await assertRulesAllowed(definition, tx);
+        // Increment 27 (H-27a.3, N-27r): disabling a phase with a payment trigger, policy acknowledgement,
+        // staff review gate, or definition-level acceptanceGate requires explicit admin acknowledgement.
+        const disabledGated = disabledGatedStageKeys(definition);
+        if (disabledGated.length > 0) {
+          const acked = new Set(input.acknowledgedDisabledGates ?? []);
+          const missing = disabledGated.filter((key) => !acked.has(key));
+          if (missing.length > 0) {
+            throw validation(
+              "STAGE_DISABLED_GATE_UNACKNOWLEDGED",
+              `Confirm disabling gated phase${missing.length === 1 ? "" : "s"} (${missing.join(", ")}) before publishing.`,
+              {
+                disabledGatedStages: disabledGated,
+                unacknowledgedDisabledGates: missing,
+              },
+            );
+          }
+        }
         if (definition.stages?.length) {
           // Fail closed: a format-3 publish needs the target checks wired.
           if (!deps.checkStageTargets) throw validation("STAGE_TARGETS_UNCHECKED", "Phase targets could not be checked. Try again later.");
@@ -877,6 +952,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
               draft_id: row.publicId,
               warnings: issues.length,
               ...(restoredFromVersionNumber !== null ? { restored_from_version_number: restoredFromVersionNumber } : {}),
+              ...(disabledGated.length > 0 ? { acknowledged_disabled_gates: disabledGated.join(",") } : {}),
             },
             safeCounts: { states: definition.states.length, transitions: definition.transitions.length },
           },
@@ -1064,11 +1140,38 @@ export function createWorkflowService(deps: WorkflowDeps) {
     },
 
     /** Validation for a draft body that has not been saved yet (wizard "Check" button). */
-    async validate(definition: unknown): Promise<{ issues: WorkflowIssue[]; publishable: boolean }> {
+    async validate(
+      definition: unknown,
+      options?: { draftId?: string; workflowId?: string },
+    ): Promise<{ issues: WorkflowIssue[]; publishable: boolean }> {
       const parsed = draftDefinitionSchema.safeParse(definition);
       if (!parsed.success) return { issues: [{ severity: "error", code: "DRAFT_SHAPE", path: "", message: "The workflow is too large or has unsupported values." }], publishable: false };
       const statusCategories = await loadStatusCategories(deps.db);
-      const issues = validateDraft(parsed.data, { statusCategories });
+      let stageKeyLineage: StageKeyLineageContext | undefined;
+      if (options?.draftId) {
+        const [draftRow] = await deps.db
+          .select({
+            workflowId: orderWorkflowDrafts.workflowId,
+            baseVersionId: orderWorkflowDrafts.baseVersionId,
+            restoredFromVersionId: orderWorkflowDrafts.restoredFromVersionId,
+          })
+          .from(orderWorkflowDrafts)
+          .where(eq(orderWorkflowDrafts.publicId, options.draftId))
+          .limit(1);
+        if (draftRow) {
+          stageKeyLineage = await loadStageKeyLineage(deps.db, draftRow.workflowId, [draftRow.baseVersionId, draftRow.restoredFromVersionId]);
+        }
+      } else if (options?.workflowId) {
+        const [wfRow] = await deps.db
+          .select({ id: orderWorkflows.id, currentVersionId: orderWorkflows.currentVersionId })
+          .from(orderWorkflows)
+          .where(eq(orderWorkflows.publicId, options.workflowId))
+          .limit(1);
+        if (wfRow) {
+          stageKeyLineage = await loadStageKeyLineage(deps.db, wfRow.id, [wfRow.currentVersionId]);
+        }
+      }
+      const issues = validateDraft(parsed.data, { statusCategories, stageKeyLineage });
       return { issues, publishable: !hasErrors(issues) };
     },
 

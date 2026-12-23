@@ -233,16 +233,24 @@ const workflowsAdmin = router({
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.saveDraft(ctx.session, input)),
     validate: adminProcedure
       .use(requireCapability("workflows.manage"))
-      .input(z.strictObject({ definition: z.unknown() }))
+      .input(z.strictObject({ definition: z.unknown(), draftId: id.optional(), workflowId: id.optional() }))
       // A mutation only so the body travels in POST (no writes, no audit).
-      .mutation(({ ctx, input }) => ctx.services.orders.workflows.validate(input.definition)),
+      .mutation(({ ctx, input }) => ctx.services.orders.workflows.validate(input.definition, { draftId: input.draftId, workflowId: input.workflowId })),
     discard: adminProcedure
       .use(requireCapability("workflows.manage"))
       .input(z.strictObject({ draftId: id, expectedVersion: version }))
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.discardDraft(ctx.session, input)),
     publish: adminProcedure
       .use(requireCapability("workflows.manage"))
-      .input(z.strictObject({ draftId: id, expectedVersion: version, makeDefault: z.boolean(), changeNote: nfc(0, 500).optional() }))
+      .input(
+        z.strictObject({
+          draftId: id,
+          expectedVersion: version,
+          makeDefault: z.boolean(),
+          changeNote: nfc(0, 500).optional(),
+          acknowledgedDisabledGates: z.array(statusKey).max(50).optional(),
+        }),
+      )
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.publishDraft(ctx.session, input)),
   }),
 });
