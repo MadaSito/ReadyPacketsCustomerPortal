@@ -7,17 +7,18 @@
  * step-up, confirmation naming the version and whether it is the default). The review step's Publish opens it too.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Plus, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Eye, Plus, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useParams } from "wouter";
 import { documentTitle } from "@/app/RouteFocus";
-import { errorMessage, useTRPC } from "@/lib/trpc";
+import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
   Badge,
   Breadcrumbs,
   Button,
   Callout,
   Card,
+  ConfirmDialog,
   DataTable,
   ErrorState,
   Field,
@@ -32,9 +33,9 @@ import {
   Wizard,
   type FlowSelection,
 } from "@/ui";
-import { PhaseEditor, type PhaseStatusOption } from "@/ui/phases";
+import type { PhaseStatusOption } from "@/ui/phases";
 import { PHASE_FORM_SLOTS } from "@/app/slots";
-import { deriveStages, type WorkflowStage } from "@shared/workflowStages";
+import { deriveStages, findDisabledGatedStages, validateDisabledStages, type StudioSettingGroup, type WorkflowStage } from "@shared/workflowStages";
 import { parseOrderStatusColor, resolveStatusColor, type OrderStatusColor } from "@shared/orderStatusCatalog";
 import { stateColor, useCatalogColors } from "./catalogColors";
 import { OrderStatusBadge } from "../../shared";
@@ -71,6 +72,9 @@ import {
 import { PublishDraftDialog, publishBlockers, type PublishResult } from "./PublishDraftDialog";
 import { RemoveStatusDialog } from "./RemoveStatusDialog";
 import { AcceptanceGatesEditor, PhasesEditor, RulesReviewSummary, StateRulesFields, StorageFolderEditor } from "./rulesFields";
+import { CustomerPreviewModal } from "./studio/CustomerPreviewModal";
+import { studioGroupForIssuePath } from "./studio/StudioValidationPanel";
+import { WorkflowStudioWorkspace } from "./studio/WorkflowStudioWorkspace";
 
 export default function WorkflowDesignerPage() {
   const { draftId = "" } = useParams<{ draftId: string }>();
@@ -116,11 +120,21 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   const [visited, setVisited] = useState<WizardStepId[]>([]);
   const [stepBlocked, setStepBlocked] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [findingsOpen, setFindingsOpen] = useState(false);
+  const [validationOpen, setValidationOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1280 : false));
+  const [lastEditorName, setLastEditorName] = useState<string | null>(
+    () => (initial as DraftView & { updatedByDisplayName?: string | null }).updatedByDisplayName ?? null,
+  );
   const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
+  const [studioFocusRequest, setStudioFocusRequest] = useState<{ stageIndex: number; group: StudioSettingGroup; nonce: number } | null>(null);
   const published = useRef<PublishResult | null>(null);
   const publishButton = useRef<HTMLButtonElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const validationToggleButton = useRef<HTMLButtonElement>(null);
   const publishReasonId = useId();
 
   const focusMainHeading = () => {
@@ -138,6 +152,16 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   useEffect(() => {
     focusMainHeading();
   }, [initial.publicId]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
 
   const confirmRemoveStatus = (index: number, resolution: StatusRemovalResolution) => {
     const removedKey = work.definition.states[index]?.key ?? "";
@@ -198,13 +222,47 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
       setRowVersion(result.rowVersion);
       setIssues(result.issues);
       setPublishable(result.publishable);
+      setConflict(false);
+      const nextEditor = (result as { updatedByDisplayName?: string | null }).updatedByDisplayName;
+      if (nextEditor !== undefined) setLastEditorName(nextEditor);
       if (edits.current === editMark) setDirty(false);
       void queryClient.invalidateQueries({ queryKey: trpc.orders.admin.workflows.drafts.list.queryKey() });
       return result.issues;
     } catch (err) {
+      const code = safeError(err)?.reasonCode;
+      if (code === "CONFLICT" || code === "WORKFLOW_DRAFT_CONFLICT") {
+        setConflict(true);
+      }
       setProblem(errorMessage(err, "The draft could not be saved. Please try again."));
       return null;
     }
+  };
+
+  const downloadLocalDraftJson = () => {
+    const payload = JSON.stringify(
+      {
+        name: work.name,
+        definition: work.definition,
+        layout: work.layout,
+        savedLocallyAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    );
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${initial.workflowKey || "workflow"}-draft-backup.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const reloadLatestDraft = async () => {
+    setReloadConfirmOpen(false);
+    setConflict(false);
+    setProblem(null);
+    await queryClient.invalidateQueries({ queryKey: trpc.orders.admin.workflows.drafts.get.queryKey({ draftId: initial.publicId }) });
   };
 
   const onSaveClick = async () => {
@@ -231,6 +289,11 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
     if (!open && published.current) navigate(`/admin/workflows/${published.current.workflowPublicId}/versions`);
   };
 
+  const stages = useMemo(
+    () => (work.definition.stages ?? []) as WorkflowStage[],
+    [work.definition.stages],
+  );
+
   const displayIssues = useMemo(() => {
     const seen = new Set<string>();
     const out: WorkflowIssue[] = [];
@@ -240,8 +303,35 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
       seen.add(key);
       out.push(formatIssueForDisplay(issue, work.definition));
     }
+    // Live client-side preview of disabled-stage blocking errors (H-27a.1/2); server remains final authority on save/publish.
+    if (stages.some((s) => s.disabled === true)) {
+      const terminalKeys = new Set(work.definition.states.filter((s) => s.kind === "terminal").map((s) => s.key));
+      const initialState = work.definition.states.find((s) => s.kind === "initial")?.key;
+      const disabledIssues = validateDisabledStages({
+        stages,
+        transitions: work.definition.transitions,
+        initialState,
+        terminalKeys,
+      });
+      for (const di of disabledIssues) {
+        const path = di.path.join(".");
+        const key = `${di.code}\0${path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ severity: "error", code: di.code, path, message: di.message });
+      }
+    }
     return out;
-  }, [issues, work.definition]);
+  }, [issues, work.definition, stages]);
+
+  const disabledGatedStages = useMemo(
+    () =>
+      findDisabledGatedStages({
+        stages,
+        acceptanceGates: work.definition.acceptanceGates,
+      }),
+    [stages, work.definition.acceptanceGates],
+  );
   const stepIndex = WIZARD_STEPS.findIndex((s) => s.id === step);
   const stepIssues = (id: WizardStepId) => (id === "review" ? displayIssues : displayIssues.filter((issue) => stepOfIssue(issue) === id));
   const goTo = (id: WizardStepId) => {
@@ -270,6 +360,12 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
     const isStageIssue = issue.path.startsWith("stages.");
     if (isStageIssue) {
       setTab("phases");
+      const m = /^stages\.(\d+)\b/.exec(issue.path);
+      if (m) {
+        const stageIndex = Number(m[1]);
+        const group = studioGroupForIssuePath(issue.path);
+        setStudioFocusRequest({ stageIndex, group, nonce: Date.now() + Math.random() });
+      }
     } else {
       setTab("wizard");
       goTo(stepOfIssue(issue));
@@ -316,6 +412,29 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   const headerActions = (
     <div className="flex max-w-full flex-col items-stretch gap-2 sm:items-end">
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+        {stages.length > 0 ? (
+          <Button
+            ref={previewButton}
+            variant="secondary"
+            leadingIcon={<Eye aria-hidden="true" />}
+            onClick={() => setPreviewOpen(true)}
+            data-testid="workflow-customer-preview"
+          >
+            Customer preview
+          </Button>
+        ) : null}
+        {stages.length > 0 && tab === "phases" ? (
+          <Button
+            ref={validationToggleButton}
+            variant="secondary"
+            leadingIcon={<ShieldCheck aria-hidden="true" />}
+            aria-expanded={validationOpen}
+            onClick={() => setValidationOpen((open) => !open)}
+            data-testid="workflow-validation-toggle"
+          >
+            Validation{errorCount > 0 ? ` (${errorCount})` : ""}
+          </Button>
+        ) : null}
         {saveButton}
         <Button
           ref={publishButton}
@@ -357,6 +476,7 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="neutral">{initial.workflowKey}</Badge>
             {dirty ? <Badge tone="warning">Unsaved changes</Badge> : <Badge tone="neutral">Saved</Badge>}
+            <Badge tone="neutral">Last saved by: {lastEditorName?.trim() || "Administrator"}</Badge>
             {errorCount ? (
               <Button size="sm" variant="secondary" aria-expanded={findingsOpen} aria-controls="wf-findings" onClick={() => setFindingsOpen((open) => !open)}>
                 <Badge tone="danger">{`${errorCount} to fix`}</Badge>
@@ -383,6 +503,7 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
             customerLabelWarnings: work.definition.transitions
               .filter((t) => t.allowedBy.includes("customer") && /finish order|start phase/i.test(t.actionLabel ?? ""))
               .map((t) => `${stateLabel(work.definition, t.from)} to ${stateLabel(work.definition, t.to)}: “${t.actionLabel}”`),
+            disabledGatedStages,
           }}
           open
           onOpenChange={onPublishOpenChange}
@@ -400,6 +521,21 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         <div id="wf-findings" hidden={!findingsOpen || displayIssues.length === 0}>
           {findingsOpen ? <IssueList issues={displayIssues} title={`Problems in this draft (${displayIssues.length}). Choose Show to go to each one.`} onJump={jump} /> : null}
         </div>
+        {conflict ? (
+          <Callout tone="warning" title="This draft was updated by another administrator" live="assertive">
+            <p className="text-sm text-body">
+              Your local edits are still intact and have not been overwritten. Download a local JSON copy before reloading the latest server revision.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button variant="secondary" leadingIcon={<Download aria-hidden="true" />} onClick={downloadLocalDraftJson}>
+                Download local draft JSON
+              </Button>
+              <Button variant="secondary" leadingIcon={<RefreshCw aria-hidden="true" />} onClick={() => setReloadConfirmOpen(true)}>
+                Reload latest server draft
+              </Button>
+            </div>
+          </Callout>
+        ) : null}
         {problem ? (
           <Callout tone="danger" live="assertive">
             {problem}
@@ -413,7 +549,24 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
           value={tab}
           onValueChange={setTab}
           items={[
-            { value: "phases", label: "Phases", content: <PhasesView definition={work.definition} issues={issues} disabled={busy} setDefinition={setDefinition} onRequestRemoveStatus={setPendingRemovalIndex} /> },
+            {
+              value: "phases",
+              label: "Phases",
+              content: (
+                <PhasesView
+                  definition={work.definition}
+                  issues={displayIssues}
+                  disabled={busy}
+                  setDefinition={setDefinition}
+                  onRequestRemoveStatus={setPendingRemovalIndex}
+                  validationOpen={validationOpen}
+                  onValidationOpenChange={setValidationOpen}
+                  validationToggleRef={validationToggleButton}
+                  onJumpToNonStageIssue={jump}
+                  focusRequest={studioFocusRequest}
+                />
+              ),
+            },
             {
               value: "wizard",
               label: "Statuses wizard",
@@ -452,6 +605,22 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
           ]}
         />
       </div>
+      <CustomerPreviewModal
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        workflowName={work.name.trim() || initial.name}
+        stages={stages}
+        returnFocusRef={previewButton}
+      />
+      <ConfirmDialog
+        open={reloadConfirmOpen}
+        onOpenChange={setReloadConfirmOpen}
+        title="Reload latest server draft?"
+        description="Reloading replaces your unsaved edits in this browser tab with the newest version saved on the server."
+        confirmLabel="Reload latest draft"
+        destructive
+        onConfirm={() => void reloadLatestDraft()}
+      />
       <RemoveStatusDialog
         open={pendingRemovalIndex !== null}
         onOpenChange={(open) => {
@@ -523,8 +692,24 @@ function PhasesView(props: {
   disabled: boolean;
   setDefinition: (definition: DraftDefinition) => void;
   onRequestRemoveStatus: (index: number) => void;
+  validationOpen: boolean;
+  onValidationOpenChange: (open: boolean) => void;
+  validationToggleRef?: React.RefObject<HTMLElement | null>;
+  onJumpToNonStageIssue?: (issue: WorkflowIssue) => void;
+  focusRequest?: { stageIndex: number; group: StudioSettingGroup; nonce: number } | null;
 }) {
-  const { definition, issues, disabled, setDefinition, onRequestRemoveStatus } = props;
+  const {
+    definition,
+    issues,
+    disabled,
+    setDefinition,
+    onRequestRemoveStatus,
+    validationOpen,
+    onValidationOpenChange,
+    validationToggleRef,
+    onJumpToNonStageIssue,
+    focusRequest,
+  } = props;
   const trpc = useTRPC();
   const catalog = useQuery(trpc.orders.statusCatalog.list.queryOptions({ includeRetired: true }, { retry: false, staleTime: 60_000 }));
   const stages = (definition.stages ?? []) as WorkflowStage[];
@@ -551,8 +736,6 @@ function PhasesView(props: {
       .map((entry) => ({ key: entry.key, label: `${entry.staffLabel} (not in this workflow yet)`, category: entry.category, tone: entry.tone, color: parseOrderStatusColor(entry.color) })),
   ];
   const [added, setAdded] = useState<string[]>([]);
-  const errors: Record<string, string> = {};
-  for (const issue of issues) if (issue.severity === "error" && /^stages(\.|$)/.test(issue.path) && !errors[issue.path]) errors[issue.path] = issue.message;
   const setStages = (next: WorkflowStage[]) => {
     const result = addCatalogStatuses({ ...definition, stages: next } as DraftDefinition, catalogItems);
     if (result.added.length) setAdded((prior) => [...prior, ...result.added.filter((key) => !prior.includes(key))]);
@@ -588,15 +771,19 @@ function PhasesView(props: {
           <Callout tone="info">{`${addedLabels.join(", ")}: added to this workflow's statuses. Add its transitions in the Statuses wizard.`}</Callout>
         ) : null}
       </div>
-      <PhaseEditor
-        value={stages}
-        onChange={setStages}
+      <WorkflowStudioWorkspace
+        stages={stages}
+        onStagesChange={setStages}
         statusOptions={statusOptions}
-        errors={errors}
-        disabled={disabled}
+        workflowStatusKeys={definition.states.map((state) => state.key)}
+        issues={issues}
+        validationOpen={validationOpen}
+        onValidationOpenChange={onValidationOpenChange}
+        validationToggleRef={validationToggleRef}
         slots={PHASE_FORM_SLOTS}
-        defaultView="canvas"
-        headingLevel={2}
+        disabled={disabled}
+        onJumpToNonStageIssue={onJumpToNonStageIssue}
+        focusRequest={focusRequest}
       />
       {unusedStates.length > 0 ? (
         <Card title="Statuses not used in any phase" headingLevel={2}>

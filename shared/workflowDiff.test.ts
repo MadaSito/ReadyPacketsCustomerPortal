@@ -227,4 +227,34 @@ describe("diffWorkflowDefinitions (Increment 27 §5.2)", () => {
       ["submitted", "removed"],
     ]);
   });
+
+  it("L-27u: detects edits after character 500 (at char 3000) and flags beforeTruncated/afterTruncated", () => {
+    const prefix = "a".repeat(3000);
+    const left = {
+      states: BASE_STATES,
+      stages: [makeStage({ key: "intake", content: { markdown: `${prefix}OLD_ENDING` } })],
+    };
+    const right = {
+      states: BASE_STATES,
+      stages: [makeStage({ key: "intake", content: { markdown: `${prefix}NEW_ENDING` } })],
+    };
+    const diff = diffWorkflowDefinitions(left, right);
+    expect(diff.stages[0]?.kind).toBe("changed");
+    const mdChange = diff.stages[0]?.changes.find((c) => c.field === "content.markdown");
+    expect(mdChange).toBeDefined();
+    expect(mdChange?.beforeTruncated).toBe(true);
+    expect(mdChange?.afterTruncated).toBe(true);
+    expect(Array.from(mdChange!.before!).length).toBe(WORKFLOW_DIFF_MAX_FIELD_CHARS);
+    expect(Array.from(mdChange!.after!).length).toBe(WORKFLOW_DIFF_MAX_FIELD_CHARS);
+  });
+
+  it("N-27t: sets truncated: true when a definition exceeds MAX_STAGES phases", () => {
+    const tooMany = Array.from({ length: 22 }, (_, i) => makeStage({ key: `stage_${i}`, customerLabel: `Stage ${i}` }));
+    const diff = diffWorkflowDefinitions(
+      { states: BASE_STATES, stages: tooMany },
+      { states: BASE_STATES, stages: tooMany },
+    );
+    expect(diff.stages).toHaveLength(20);
+    expect(diff.truncated).toBe(true);
+  });
 });
