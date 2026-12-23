@@ -80,6 +80,7 @@ export type ReasonCode =
   | "LEGAL_HOLD_PRESENT"
   | "RESET_ALREADY_OPEN"
   | "BACKUP_RUNNING"
+  | "BACKUPS_NOT_AVAILABLE"
   | "PORTABLE_TRANSFER_OPEN"
   | "TRASH_PURGE_OPEN"
   | "EVIDENCE_CHANNELS_FAILED"
@@ -157,10 +158,13 @@ export type RunView = {
   notices: string[];
 };
 
+export type InstallationKind = "native" | "docker";
+
 export type Readiness = {
   checks: { code: ReasonCode; ok: boolean; plainReason: string }[];
   canPreview: boolean;
   openRun: RunView | null;
+  installationKind: InstallationKind;
 };
 
 export type EvidenceIndependence = "independent" | "no_channel" | "only_recent_channels";
@@ -357,6 +361,7 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   LOCAL_SESSION_REQUIRED: "Sign in with your local administrator password and authenticator factor (not SSO).",
   STRONG_VERIFICATION_REQUIRED: "Factory reset requires a strong local administrator factor without e-mail MFA.",
   CONFIRMATION_MISMATCH: "The host name does not match this installation's canonical host.",
+  BACKUPS_NOT_AVAILABLE: "This installation keeps no backups, so there are no local archives to delete.",
   PREVIEW_STALE: "The data changed since you looked. Review the new preview.",
   ACKNOWLEDGEMENT_REQUIRED: "Confirm every required acknowledgement before continuing.",
   EVIDENCE_CHANNELS_FAILED: "Evidence delivery failed. Check mail and SIEM configuration before starting.",

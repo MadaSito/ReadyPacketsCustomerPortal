@@ -83,23 +83,25 @@ export function ReadinessPanel({
             </div>
           </div>
 
-          <div className="flex items-start gap-3 rounded-lg border border-border-subtle p-3">
-            <input
-              id="factory-reset-opt-backups"
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-brand-primary"
-              checked={options.backups}
-              onChange={(event) => onOptionsChange({ ...options, backups: event.target.checked })}
-            />
-            <div className="min-w-0 flex-1">
-              <label htmlFor="factory-reset-opt-backups" className="block cursor-pointer text-sm font-medium text-text-primary">
-                Delete local backup archives
-              </label>
-              <p className="text-xs text-text-secondary">
-                Deletes backup archives stored on this host (native deployments only). Off-site copies and external storage remain untouched.
-              </p>
+          {readiness.installationKind === "native" ? (
+            <div className="flex items-start gap-3 rounded-lg border border-border-subtle p-3">
+              <input
+                id="factory-reset-opt-backups"
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-brand-primary"
+                checked={options.backups}
+                onChange={(event) => onOptionsChange({ ...options, backups: event.target.checked })}
+              />
+              <div className="min-w-0 flex-1">
+                <label htmlFor="factory-reset-opt-backups" className="block cursor-pointer text-sm font-medium text-text-primary">
+                  Delete local backup archives
+                </label>
+                <p className="text-xs text-text-secondary">
+                  Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.
+                </p>
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <div className="flex items-start gap-3 rounded-lg border border-border-subtle p-3">
             <input

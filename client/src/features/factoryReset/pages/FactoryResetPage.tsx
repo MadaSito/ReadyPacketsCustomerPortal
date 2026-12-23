@@ -155,6 +155,8 @@ export default function FactoryResetPage() {
   };
 
   const readiness = readinessQuery.data;
+  const effectiveOptions: ResetOptions =
+    readiness?.installationKind === "docker" ? { ...options, backups: false } : options;
   const openRun =
     currentQuery.isSuccess ? currentQuery.data : (readiness?.openRun ?? null);
   const activeRun = openRun && !isTerminalRunState(openRun.state) ? openRun : null;
@@ -238,7 +240,7 @@ export default function FactoryResetPage() {
           confirmError={confirmError}
           previewStale={previewStale}
           onConfirm={(input) => void handleConfirm(input)}
-          onRefreshPreview={() => previewMutation.mutate(options)}
+          onRefreshPreview={() => previewMutation.mutate(effectiveOptions)}
           onBack={() => {
             setPreview(null);
             setConfirmError(null);
@@ -249,9 +251,9 @@ export default function FactoryResetPage() {
       ) : readiness ? (
         <ReadinessPanel
           readiness={readiness}
-          options={options}
+          options={effectiveOptions}
           onOptionsChange={setOptions}
-          onPreview={() => previewMutation.mutate(options)}
+          onPreview={() => previewMutation.mutate(effectiveOptions)}
           previewPending={previewMutation.isPending}
           onRefresh={() => void readinessQuery.refetch()}
           refreshing={readinessQuery.isFetching}

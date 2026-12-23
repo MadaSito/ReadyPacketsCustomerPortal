@@ -93,6 +93,7 @@ const readyFixture: Readiness = {
   ],
   canPreview: true,
   openRun: null,
+  installationKind: "native",
 };
 
 const blockedReadinessFixture: Readiness = {
@@ -102,6 +103,7 @@ const blockedReadinessFixture: Readiness = {
   ],
   canPreview: false,
   openRun: null,
+  installationKind: "native",
 };
 
 const futureIso = (minutesFromNow: number) => new Date(Date.now() + minutesFromNow * 60_000).toISOString();
@@ -541,7 +543,7 @@ describe("Factory reset screens (Increment 25)", () => {
     const keptText =
       "Backup archives on this server are kept and still contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back: into a scratch database for a drill, into the live database for a real restore. Off-server backup copies are never touched by a reset; deal with them separately.";
     const deletedText =
-      "Backup archives on this server are deleted. Off-server backup copies are never touched by a reset and may still contain the erased customers and orders; deal with them separately.";
+      "The backup archives the portal lists on this server, including pre-upgrade backups, are deleted. Copies you made outside the portal and off-server backup copies are never touched by a reset and may still contain the erased customers and orders; deal with them separately.";
 
     const { container, unmount } = renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => readyFixture,
@@ -554,6 +556,12 @@ describe("Factory reset screens (Increment 25)", () => {
     });
 
     await screen.findByRole("button", { name: "Preview factory reset" });
+    expect(
+      screen.getByText(
+        "Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/native deployments only/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(keptText)).toBeInTheDocument();
     await expectNoAxeViolations(container);
@@ -573,5 +581,46 @@ describe("Factory reset screens (Increment 25)", () => {
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(deletedText)).toBeInTheDocument();
     await expectNoAxeViolations(deletedRun.container);
+  });
+
+  it("shows Delete local backup archives on native installs and hides it on Docker installs (D7.2 / D14)", async () => {
+    const user = userEvent.setup();
+    const nativeRender = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, installationKind: "native" as const }),
+      "factoryReset.current": () => null,
+    });
+
+    const nativeCheckbox = await screen.findByRole("checkbox", { name: "Delete local backup archives" });
+    expect(nativeCheckbox).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
+      ),
+    ).toBeInTheDocument();
+    await expectNoAxeViolations(nativeRender.container);
+    nativeRender.unmount();
+
+    const previewSpy = vi.fn(() => ({
+      ...previewFixture,
+      options: { staff: false, backups: false, configuration: false },
+    }));
+    const dockerRender = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, installationKind: "docker" as const }),
+      "factoryReset.current": () => null,
+      "factoryReset.preview": previewSpy,
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    expect(screen.queryByRole("checkbox", { name: "Delete local backup archives" })).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Remove staff accounts" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Reset configuration to shipped defaults" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenCalledWith({
+        options: { staff: false, backups: false, configuration: false },
+      });
+    });
+    await expectNoAxeViolations(dockerRender.container);
   });
 });
