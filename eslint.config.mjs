@@ -31,6 +31,17 @@ export default tseslint.config(
     },
   },
   {
+    // Increment 24 (review): test-support modules sign or seed fixtures; production server code must never import them.
+    files: ["server/**/*.ts"],
+    ignores: ["**/*.test.ts", "**/*testSupport.ts", "**/*.test-support.ts"],
+    rules: {
+      "no-restricted-imports": ["error", { patterns: [
+        { group: ["**/client/**", "@/*"], message: "Server code must not import client code." },
+        { group: ["**/*testSupport.js", "**/*.test-support.js"], message: "Test-support modules are for tests only." },
+      ] }],
+    },
+  },
+  {
     files: ["scripts/**/*.ts", "portable/cli/**/*.ts"],
     rules: { "no-console": "off" },
   },

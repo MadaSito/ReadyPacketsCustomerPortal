@@ -26,6 +26,9 @@ const REASONS: Record<string, string> = {
   PORTABLE_RECONCILIATION_DISCREPANCY: "One or more checks did not match. Keep the original package and do not replay the import.",
   PORTABLE_APPLY_HELD: "The system could not confirm the outcome. Keep the package and inspect the audit trail before attempting another transfer.",
   PORTABLE_APPLY_REFUSED: "The import did not proceed. Review current authorization and target policy.",
+  PORTABLE_SELECTION_CHANGED: "The matching records changed since your preview. Refresh the preview before starting the export.",
+  PORTABLE_SELECTION_TOO_LARGE: "This selection exceeds a portable export limit. Narrow your selection and preview again.",
+  PORTABLE_SELECTION_TOO_BROAD: "Too many records match this filter. Narrow the search and try again.",
 };
 
 export function describeReason(code: string | null | undefined) {

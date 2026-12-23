@@ -16,6 +16,7 @@ import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
 import { liveOrderIdPredicate } from "../orders/trashGate.js";
 import { readSetting, writeSetting } from "../platform/settingsRegistry.js";
+import { registerConfigImportHook } from "../platform/configImportHooks.js";
 import type { PublicApiProviders } from "../publicApi/ports.js";
 import { resolveOrderStorageCustomerRef } from "../storage/orderCustomerRef.js";
 import { acceptsDeclaredType, allowedExtensions, audioExtensions, classifyFile, displayExtension, documentExtensions, docxMime, sanitizeDisplayName, type FileClassification, type FileExtension } from "./classification.js";
@@ -360,6 +361,48 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       }
     }
   }
+
+  /**
+   * Increment 24 (C10.2, M4): configuration import writes the audio and Word-editing rules only through this hook,
+   * with the same checks as `setAudioRules` / `setDocumentEditingRules`: admin, platform.settings.manage, fresh
+   * step-up, re-checked live in the transaction, the owner's schema, and the owner's audit events.
+   */
+  registerConfigImportHook({
+    id: "files_rules",
+    keys: [audioRulesSetting.key, documentEditingSetting.key],
+    watch: [audioRulesSetting.key, documentEditingSetting.key],
+    capability: "platform.settings.manage",
+    hasCapability: (role) => role === "admin" && roleHasCapability(role, "platform.settings.manage"),
+    async preview(_tx, _actor, incoming) {
+      const rejected: { key: string; reason: "INVALID_VALUE" }[] = [];
+      const audio = incoming.get(audioRulesSetting.key);
+      if (audio !== undefined && !audioRulesSchema.safeParse(audio).success) rejected.push({ key: audioRulesSetting.key, reason: "INVALID_VALUE" });
+      const editing = incoming.get(documentEditingSetting.key);
+      if (editing !== undefined && !documentEditingRulesSchema.safeParse(editing).success) rejected.push({ key: documentEditingSetting.key, reason: "INVALID_VALUE" });
+      return { rejected, consequences: {}, reenter: [] };
+    },
+    async apply(tx, principal, incoming) {
+      fullCapability(principal, "platform.settings.manage", true);
+      if (principal.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+      const current = await requireCurrent(principal, tx);
+      fullCapability({ ...principal, role: current.role, stepUpAt: current.stepUpAt }, "platform.settings.manage", true);
+      if (current.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+      if (incoming.has(audioRulesSetting.key)) {
+        const checked = audioRulesSchema.safeParse(incoming.get(audioRulesSetting.key));
+        if (!checked.success) throw validation("INVALID_AUDIO_RULES", "Choose valid audio limits. The original must be retained.");
+        await writeSetting(settings, audioRulesSetting, checked.data, tx);
+        await audit.record({ ...event(principal, "file.audio.rules.changed", "update", "completed"),
+          attributes: { enabled: checked.data.enabled, max_minutes: checked.data.maxMinutes, bitrate_kbps: checked.data.bitrateKbps } }, tx);
+      }
+      if (incoming.has(documentEditingSetting.key)) {
+        const checked = documentEditingRulesSchema.safeParse(incoming.get(documentEditingSetting.key));
+        if (!checked.success) throw validation("INVALID_DOCUMENT_EDITING_RULES", "Choose a valid Word editor size limit.");
+        await writeSetting(settings, documentEditingSetting, checked.data, tx);
+        await audit.record({ ...event(principal, "file.document.rules.changed", "update", "completed"),
+          attributes: { enabled: checked.data.enabled, max_bytes: checked.data.maxBytes } }, tx);
+      }
+    },
+  });
 
   function output(row: FileRow, sourcePublicId?: string | null): DeliverableFile {
     return {

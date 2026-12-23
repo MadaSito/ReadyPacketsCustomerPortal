@@ -111,6 +111,7 @@ const workflowTransfer = router({
   status: adminProcedure.use(requireCapability("workflows.manage")).query(({ ctx }) => ctx.services.orders.workflowTransfer.status(ctx.session)),
   export: adminProcedure
     .use(requireCapability("workflows.export"))
+    .meta({ rateLimit: "expensive" })
     .input(z.strictObject({ selection: z.union([z.strictObject({ all: z.literal(true) }), z.strictObject({ workflowKeys: z.array(statusKey).min(1).max(50) })]) }))
     .mutation(({ ctx, input }) => ctx.services.orders.workflowTransfer.exportPackage(ctx.session, input)),
   preview: adminProcedure

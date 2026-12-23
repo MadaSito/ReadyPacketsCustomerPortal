@@ -413,7 +413,57 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "existing_workflow", "source_version_public_id", "source_draft_public_id", "workflow_version_number", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
   // Increment 23: customer MFA method self-choice and admin customer-method policy settings (closed enums & booleans only; never codes or addresses).
   "source", "from_methods", "to_methods", "from_enabled", "to_enabled",
+  // Increment 24: portable selection/export and configuration transfer v2 (closed enums, sorted token lists & booleans only; never query text, id lists, file names or secret values).
+  "query_kind", "filter_keys", "selection_kind", "exceeded_limit", "format_version", "categories", "within_limits", "access_critical_confirmed",
 ]);
+
+export interface TokenListVocabulary {
+  readonly tokens: ReadonlySet<string>;
+  /** Optional single sentinel allowed when no tokens are active (e.g. "none"). */
+  readonly emptySentinel?: string;
+}
+
+export function isValidSortedTokenList(value: string, spec: TokenListVocabulary): boolean {
+  if (value.length === 0) return false;
+  if (spec.emptySentinel && value === spec.emptySentinel) return true;
+  const parts = value.split(",");
+  let prev = "";
+  for (const part of parts) {
+    if (!part || !spec.tokens.has(part)) return false;
+    if (prev && part <= prev) return false;
+    prev = part;
+  }
+  return true;
+}
+
+export const EXTERNAL_TOKEN_LIST_VOCABULARIES: Readonly<Record<string, TokenListVocabulary>> = {
+  filter_keys: {
+    tokens: new Set(["status", "customer", "from", "to", "reference_prefix"]),
+    emptySentinel: "none",
+  },
+  categories: {
+    tokens: new Set([
+      "general",
+      "presentation",
+      "security",
+      "identity",
+      "mail",
+      "integrations",
+      "observability",
+      "backup",
+      "jobs",
+      "files",
+      "orders",
+      "engagement",
+      "compliance",
+      "portable",
+      "analytics",
+      "features",
+      "privacy",
+      "connections",
+    ]),
+  },
+};
 
 const MFA_METHOD_SET_VOCAB: ReadonlySet<string> = new Set([
   "authenticator",
@@ -471,6 +521,17 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   source: new Set(["first_sign_in", "self_service", "administrator"]),
   from_methods: MFA_METHOD_SET_VOCAB,
   to_methods: MFA_METHOD_SET_VOCAB,
+  query_kind: new Set(["none", "email", "reference", "name"]),
+  selection_kind: new Set(["all", "customers", "orders", "records"]),
+  exceeded_limit: new Set([
+    "roots_customers",
+    "roots_orders",
+    "records_per_type",
+    "objects",
+    "object_bytes",
+    "total_bytes",
+  ]),
+  format_version: new Set(["1", "2"]),
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {
@@ -479,8 +540,12 @@ export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent 
   let withheld = 0;
   for (const [key, value] of Object.entries(rest.attributes)) {
     const closedVocab = EXTERNAL_ENUM_VOCABULARIES[key];
+    const tokenListVocab = EXTERNAL_TOKEN_LIST_VOCABULARIES[key];
     if (closedVocab) {
       if (typeof value === "string" && closedVocab.has(value)) attributes[key] = value;
+      else withheld += 1;
+    } else if (tokenListVocab) {
+      if (typeof value === "string" && isValidSortedTokenList(value, tokenListVocab)) attributes[key] = value;
       else withheld += 1;
     } else if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) {
       attributes[key] = value;

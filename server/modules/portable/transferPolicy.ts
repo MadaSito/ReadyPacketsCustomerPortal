@@ -2,6 +2,7 @@ import type { ModuleDeps } from "../../container.js";
 import type { SessionPrincipal, Tx } from "../../core/types.js";
 import { DomainError, forbidden } from "../../core/errors.js";
 import { roleHasCapability } from "../../../shared/capabilities.js";
+import type { RecordsSelection } from "./selection.js";
 
 export const TRANSFER_MAX_BYTES = 192 * 1024 * 1024;
 export const TRANSFER_MAX_RECORDS = 10_000;
@@ -54,6 +55,24 @@ export async function authorizeTransfer(
   }
 }
 
+/**
+ * Increment 24 (review N10, least privilege): every portable export carries customer accounts AND orders (a
+ * customer brings its orders, an order brings its owner), whatever the selection kind. So starting one needs both
+ * list capabilities on top of `portable.export`. Today only the admin role holds `portable.export`, and it holds both.
+ */
+export const EXPORT_SCOPE_CAPABILITIES = ["customers.read_all", "orders.read_all"] as const;
+
+export async function authorizeExportScope(deps: ModuleDeps, principal: SessionPrincipal) {
+  for (const capability of EXPORT_SCOPE_CAPABILITIES) {
+    if (roleHasCapability(principal.role, capability)) continue;
+    await deps.audit.record({
+      category: "security", eventName: "portable.authorization.denied", action: "authorize", outcome: "denied",
+      reasonCode: "CAPABILITY_NOT_GRANTED", actor: { userId: principal.userId, role: principal.role }, resource: { type: "portable_transfer" },
+    });
+    throw forbidden("CAPABILITY_NOT_GRANTED");
+  }
+}
+
 export async function assertNotDraining(deps: ModuleDeps) {
   if (await deps.services.jobAdmin.isDraining()) {
     throw new DomainError("MAINTENANCE", "PORTABLE_MAINTENANCE", "New transfers are paused while the system is in maintenance.");
@@ -72,7 +91,8 @@ export async function assertCurrentTransferActor(deps: ModuleDeps, principal: Se
 export interface PageInput { cursor?: string; limit?: number }
 export type ExportSelection =
   | { kind: "all" }
-  | { kind: "customers" | "orders"; ids: string[] };
+  | { kind: "customers" | "orders"; ids: string[] }
+  | RecordsSelection;
 
 /** Normalize a bounded cursor input even when called from trusted server code without tRPC. */
 export const pageLimit = (input: PageInput) => Math.max(1, Math.min(100, input.limit ?? 30));

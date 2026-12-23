@@ -9,7 +9,11 @@ import {
   type Severity,
 } from "../../core/types.js";
 import { scanValue } from "../../observability/redact.js";
-import { EXTERNAL_ENUM_VOCABULARIES as AUDIT_EXTERNAL_ENUM_VOCABULARIES } from "../audit/envelope.js";
+import {
+  EXTERNAL_ENUM_VOCABULARIES as AUDIT_EXTERNAL_ENUM_VOCABULARIES,
+  EXTERNAL_TOKEN_LIST_VOCABULARIES as AUDIT_EXTERNAL_TOKEN_LIST_VOCABULARIES,
+  isValidSortedTokenList,
+} from "../audit/envelope.js";
 import type { AuditEnvelopeLike, ExternalAuditEvent } from "./types.js";
 
 export const OTEL_SEVERITY_NUMBER: Record<Severity, number> = {
@@ -170,6 +174,12 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "visibility",
   "acceptance",
   "completes_on",
+  "query_kind",
+  "filter_keys",
+  "selection_kind",
+  "exceeded_limit",
+  "format_version",
+  "categories",
 ]);
 
 /** Integrity custody SHA-256 hex digest keys permitted on external audit checkpoint/export/spec/template events (never personal data). */
@@ -332,6 +342,8 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "stamp_accepted_copy",
   "from_enabled",
   "to_enabled",
+  "within_limits",
+  "access_critical_confirmed",
 ]);
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
@@ -444,6 +456,19 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "unpublished",
   "workflows",
   "acceptance_gates_removed",
+  "results",
+  "group_added_orders",
+  "file_bytes",
+  "roots_customers",
+  "roots_orders",
+  "settings",
+  "reenter",
+  "add",
+  "modify",
+  "unchanged",
+  "rejected",
+  "access_critical",
+  "objects",
 ]);
 
 const SAFE_PURGE_COUNT_KEY_RE = /^(?:deleted|kept)_[a-z0-9_]{1,31}$/;
@@ -464,6 +489,10 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   source: AUDIT_EXTERNAL_ENUM_VOCABULARIES.source!,
   from_methods: AUDIT_EXTERNAL_ENUM_VOCABULARIES.from_methods!,
   to_methods: AUDIT_EXTERNAL_ENUM_VOCABULARIES.to_methods!,
+  query_kind: AUDIT_EXTERNAL_ENUM_VOCABULARIES.query_kind!,
+  selection_kind: AUDIT_EXTERNAL_ENUM_VOCABULARIES.selection_kind!,
+  exceeded_limit: AUDIT_EXTERNAL_ENUM_VOCABULARIES.exceeded_limit!,
+  format_version: AUDIT_EXTERNAL_ENUM_VOCABULARIES.format_version!,
   category: new Set([...VALID_CATEGORIES, "start", "working", "waiting", "done", "canceled"]),
   status_category: new Set(["start", "working", "waiting", "done", "canceled"]),
   status_tone: new Set(["neutral", "info", "success", "warning", "danger"]),
@@ -622,6 +651,10 @@ function isSafeAllowlistedStringValue(key: string, value: string): boolean {
   const closedVocab = EXTERNAL_ENUM_VOCABULARIES[key];
   if (closedVocab) {
     return closedVocab.has(value);
+  }
+  const tokenListVocab = AUDIT_EXTERNAL_TOKEN_LIST_VOCABULARIES[key];
+  if (tokenListVocab) {
+    return isValidSortedTokenList(value, tokenListVocab);
   }
   const pattern = key === "reason_code" ? SAFE_REASON_CODE_RE : SAFE_VOCAB_IDENTIFIER_RE;
   if (!pattern.test(value)) return false;

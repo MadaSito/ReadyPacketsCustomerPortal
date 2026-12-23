@@ -2399,6 +2399,11 @@ See also the [security notes](../security/THREAT_MODEL.md#10c-increment-17--e-ma
   are write-only: the page shows only whether a secret is set and when. **Remove secret** stops dependent features.
   Settings that belong to a dedicated page show a link to it. Some can be changed only on that page, for example the
   trash retention settings (increment 09): the generic change and configuration import refuse them.
+- **Settings with their own page (increment 24)**: settings that have their own page (the SMTP, Microsoft Graph and
+  Stripe connections, their secrets and switches, the off-site backup policy, the two Files settings and the two
+  attention-alert settings) can be changed only on that page. The generic settings editor, the **Features** page and
+  the API refuse them (`SETTING_OWNER_MANAGED`) with a link to the owner page. Other settings with an owner page can
+  still be changed in the generic editor, but only with the owner page's capability.
 - **Features** (`/admin/settings/features`) — **Available**. Installation-wide switches. All default to **off**.
 
 | Feature switch | Owner |
@@ -2428,12 +2433,91 @@ one scheduler ([INSTALL.md](../operations/INSTALL.md#backups-and-audit-forwardin
 
 ## Configuration export and import
 
-**Available** — `/admin/settings/transfer` ("Export and import"), step-up.
+**Available** — the **Configuration** tab of **Portable transfer** (`/admin/portable?tab=configuration`; the old
+address `/admin/settings/transfer` redirects there). Increment 24 replaced the earlier settings file with an
+encrypted format (version 2).
 
-- **Export configuration** downloads a settings file. **Include secrets** adds only secrets their module allows to be
-  exported, encrypted with your passphrase.
-- **Import configuration** shows a preview of the differences. Nothing changes until you choose **Apply changes**, and
-  the apply step must match the previewed digest.
+**Who can use it.** An administrator with a full session and `platform.settings.manage`. Each setting that has its
+own capability also needs that capability, and connection settings need their owner's capability (below). Export,
+preview and apply each ask for a fresh identity check (step-up). They are refused while jobs drain for maintenance.
+
+### Export a configuration file
+
+1. Tick the **Categories to export**. Every category is ticked by default except **Connections** (the SMTP, Microsoft
+   Graph and Stripe connection settings and the off-site backup policy). **Select defaults** and **Clear all** reset
+   the ticks.
+2. Enter an **Export passphrase** of 16 to 512 characters and confirm it.
+3. Choose **Encrypt and export**, then download the file.
+
+- **Always encrypted.** The whole file is encrypted with the passphrase (scrypt key derivation, AES-256-GCM). It holds
+  setting keys and values only. Categories and labels are worked out again by the installation that imports it.
+- **Never in the file:** secrets (passwords, client secrets, API keys), settings bound to this server (for example the
+  recovery sandbox folder and the PostHog allowed origins), owner-only settings (customer sign-in methods, trash
+  retention) and any `…Last4` bookkeeping value. The result lists the secrets to re-enter on the destination.
+- **What this file does not carry** (also shown on the tab): SSO connections, SIEM destinations, storage connections,
+  mail templates, the order status catalogue, products and prices, policy texts, automations, intake forms and secrets.
+- **Size.** A file is at most 240 KiB. If the selected categories are larger, the export is refused: export fewer
+  categories.
+
+**Treat the passphrase as a secret.** A configuration file is bound to its passphrase, not to an installation: anyone
+who knows the passphrase can make a valid file. Keep the passphrase apart from the file, and **import only files you
+made yourself**.
+
+### Import a configuration file
+
+1. **Choose a configuration file** and enter its **Import passphrase**.
+2. Choose **Preview changes** (step-up). Nothing changes yet. The preview shows each setting with its category and
+   **Old → New** values (long values are cut and marked **Truncated**), with **To add**, **To change**, **Unchanged** and
+   **Rejected** counts. The installation reads only keys and values from the file; category, label and every check
+   come from this installation's own rules, so a file cannot change them.
+3. Tick the **Categories to apply**. **Connections** is unticked by default, as at export.
+4. Read the list of secrets to re-enter and the list of skipped settings. A setting this installation does not know is
+   skipped and never applied.
+5. If the preview lists **Confirm access-critical settings**, tick each one. These are the session time-outs, the
+   SMTP and Microsoft Graph mail connections and their flags. When mail delivery goes off, the preview says how many
+   accounts sign in with an e-mail code and cannot sign in until mail is verified again, and that no one can reset a
+   password by e-mail.
+6. Choose **Apply selected categories** (step-up). Every change in the selected categories is applied together or
+   not at all. A rejected setting in a selected category blocks the apply; untick that category or fix the source.
+   If anything changed on this installation since the preview, the apply is refused: preview again.
+
+**Connections (SMTP, Microsoft Graph, Stripe, off-site backup).** They are applied only through their owner's own
+checks, the same ones as on their own pages, and need the owner's capability with a fresh identity check:
+`integrations.manage` or `mail.manage` for SMTP and Graph, `integrations.manage` for Stripe, and
+`backup.retention.manage` plus `storage.manage` for the off-site policy. Without that capability the setting is
+skipped, named with the capability it needs, and the rest still applies.
+
+- If the file changes a connection's endpoint or identity (for SMTP: host, port, TLS mode or username), the stored
+  password or secret is cleared, the connection is no longer verified and its switch is turned off. Re-enter the
+  secret and verify the connection on its own page. A switch turned off this way stays off even if the file says on.
+- A switch the file turns on is checked for a complete connection first. An incomplete one is rejected.
+- The Stripe connection switch can never be turned on by an import in this release: a file with it on is rejected
+  (`INCOMPLETE_CONNECTION`) and blocks the **Connections** category. Leave **Connections** unticked or export the file
+  again with the switch off.
+- The SMTP mail-server address check (DNS) runs only when **Connections** is ticked on apply. A host that fails it is
+  shown as rejected in the preview. A host that differs only in letter case is the same server: the password and
+  the verified state stay.
+
+**Attention alerts** are applied through the alerts' own checks and need `platform.settings.manage` and
+`ops.alerts.manage`. Without them the two alert settings are skipped and named with both capabilities.
+
+**Older files (version 1).** A version 1 file that is signed with its passphrase and holds no secrets still imports,
+with the same preview. Its connection settings go to the **Connections** category and are applied only through the
+owner's checks above; an older or partial connection setting is rejected and blocks the apply only when
+**Connections** is ticked. A version 1 file with only a checksum, or with secrets, is refused: upgrade the source portal
+and export again.
+
+**Messages you may see.**
+
+| Message (code) | Meaning |
+| --- | --- |
+| Wrong passphrase or changed file (`INTEGRITY_MISMATCH`) | The passphrase is wrong, or the file was changed after export. |
+| `CONFIG_FORMAT_UNSUPPORTED` | Not a configuration file this release reads, or a version 1 file with a checksum only or with secrets. |
+| `DOCUMENT_TOO_LARGE` / `DOCUMENT_MALFORMED` | Larger than 240 KiB, or not a well-formed configuration file. |
+| `PREVIEW_STALE` | Settings changed since the preview. Preview again. |
+| `IMPORT_HAS_REJECTIONS` | A selected category has a rejected setting. |
+| `CONFIG_ACCESS_CRITICAL_UNCONFIRMED` | Not every access-critical change was confirmed. |
+| `KDF_BUSY` | Another file is being encrypted or decrypted. Try again shortly. |
 
 This moves configuration only. For business data use [Portable transfer](#portable-transfer); for disaster recovery
 use [Backups](#backups-and-restore).
@@ -2537,9 +2621,9 @@ Details: [INSTALL.md](../operations/INSTALL.md#backups-and-audit-forwarding) and
 **Available** — `/admin/portable` (`portable.export` / `portable.import`; every change and download needs step-up).
 This is a business-data transfer between ReadyPackets installations, **not a backup**.
 
-- **Export**: **New export** → choose all records, selected customers (with their orders) or selected orders (with
-  their owners) → set a transfer passphrase. Keep the passphrase separate from the package. Downloads expire after
-  24 hours.
+- **Export**: **New export** → choose all records or selected customers and orders ([Choosing business
+  records](#choosing-business-records)) → set a transfer passphrase. Keep the passphrase separate from the package.
+  Downloads expire after 24 hours.
 - **Import**:
   1. **Upload a package**. It is quarantined and cannot change anything yet.
   2. **Verify and plan** with the package passphrase. This dry run shows the exact plan. There is no email-based
@@ -2561,6 +2645,68 @@ This is a business-data transfer between ReadyPackets installations, **not a bac
   already started deleting or has deleted (`IMPORT_ORDER_PURGED`).
 - **Backups** cover every table, but encrypted promo codes and keyed hashes restore correctly only with the same
   encryption and blind-index keys.
+
+From increment 24, `/admin/portable` has three tabs: **Business records**, **Workflows** and **Configuration**.
+
+### Choosing business records
+
+**New export** → **Choose scope**:
+
+- **All available business records**, as before.
+- **Selected customers and orders**: search and select from paged tables.
+  - **Customers**: search by exact e-mail, customer ID prefix or name prefix, and filter by status.
+  - **Orders**: filter by customer public ID, status key, created from/to dates and reference prefix.
+  - Tick rows, or choose **Select all N matching customers** / **orders**. Customers and orders can be mixed.
+  - The tables need `customers.read_all` (customers) and `orders.read_all` (orders). A role without one is refused
+    and the refusal is recorded. Every search is recorded, without the search text.
+- **Enter public IDs instead** (1 to 100 IDs per kind), as before.
+
+**What travels.** A selected customer brings their profile and every live order they own. A selected order brings its
+whole order group (the first order of the project and every order added to it) and its owner's profile. Each order
+brings the records under it, as before. A record selected twice travels once. Only live records can be picked; items
+in the trash travel only in an all-records export.
+
+**Review and encrypt** shows totals worked out by the server: **Customers included**, **Orders included**, **Orders
+added via order groups**, **File versions** and **Total file size**. Then set the transfer passphrase.
+
+**Who can export.** Every portable export, whole or selected, needs `customers.read_all` and `orders.read_all`
+besides `portable.export`. The built-in administrator role has all three.
+
+**Limits.**
+
+- At most 500 customers and 500 orders selected (ticked rows and matching rows together, counted once). A filter
+  matching more than 500 cannot be used with **Select all matching**; narrow it. A request listing more than 500 IDs
+  is refused as malformed (HTTP 400).
+- At most 10,000 customers and 10,000 orders in the package, 1,500 file versions, 128 MiB for any single file and
+  192 MiB for all files together. A breach is shown before the passphrase step and names the limit, for example "This
+  selection has more than 1,500 files. Select fewer records."
+- A customer search too broad to count reliably is refused: "Too many records match this filter. Narrow the search
+  and try again."
+- If a filter used with **Select all matching** grows past 500 after the preview, the export is refused as too
+  large. Preview again with a narrower filter.
+- If the matching records change between the preview and the export (even to a different set of the same size), the
+  export is refused: "The matching records changed since your preview." Preview again.
+
+The package format (format 3) is unchanged.
+
+### Workflows tab
+
+The tab lists the workflows with checkboxes: **Export selected**, **Export all** and **Import workflows** (drafts only,
+as before). From increment 24, a workflow export needs a fresh identity check, uses the stricter rate limit, and is
+refused while jobs drain for maintenance; the import preview and import are refused then too.
+
+### Finding transfer refusals in the Audit centre
+
+- A refusal for the role on a transfer procedure is recorded as `authz.access.denied`, and a missing identity check
+  when starting an export as `authz.step_up.required`, each with the procedure name (for example
+  `portable.admin.startExport`). These are written before the transfer service is reached, as before increment 24.
+- `portable.authorization.denied` is the inner check inside the transfer service, for example a customer search
+  without `customers.read_all`.
+- A refused export is `portable.export.refused`, with the reason code and, for a limit, the limit's name.
+- A refused configuration import is `platform.config.import.refused`, with the reason code.
+- Other events: `portable.selection.searched` and `portable.selection.previewed` (counts and filter names, never the
+  search text or the IDs), `platform.config.exported`, `platform.config.import.previewed` and
+  `platform.config.imported` (categories and counts, never values). All are in the SIEM catalogue.
 
 Package format and the offline `verify` tool: [portable/docs/CONTRACT.md](../../portable/docs/CONTRACT.md), [portable/API.md](../../portable/API.md) and `server/modules/portable/API.md`.
 

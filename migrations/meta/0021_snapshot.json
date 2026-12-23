@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "1a43f702-32fa-4b91-b574-b3a403fb0565",
+  "id": "7228928e-170f-433a-bb98-feae5dc7cdd1",
   "prevId": "506fcbc0-cf4d-47aa-93d6-4a85ecbf94c6",
   "tables": {
     "customer_ref_history": {
@@ -4556,13 +4556,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "template_key": {
-          "name": "template_key",
-          "type": "varchar(48)",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "prompt_enc": {
           "name": "prompt_enc",
           "type": "text",
@@ -4582,7 +4575,7 @@
           "name": "asked_by_user_id",
           "type": "bigint unsigned",
           "primaryKey": false,
-          "notNull": false,
+          "notNull": true,
           "autoincrement": false
         },
         "asked_at": {
@@ -4612,16 +4605,6 @@
           "name": "order_questions_public_uq",
           "columns": [
             "public_id"
-          ],
-          "isUnique": true
-        },
-        "order_questions_template_uq": {
-          "name": "order_questions_template_uq",
-          "columns": [
-            "order_id",
-            "workflow_version_id",
-            "stage_key",
-            "template_key"
           ],
           "isUnique": true
         },
@@ -17323,7 +17306,7 @@
         },
         "selection": {
           "name": "selection",
-          "type": "enum('all','customers','orders')",
+          "type": "enum('all','customers','orders','records')",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false

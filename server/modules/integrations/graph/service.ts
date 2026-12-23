@@ -69,7 +69,7 @@ const SAFE_FOLDER_SEGMENT_RE = /^[A-Za-z0-9 ._()-]{1,120}$/;
 const MAILBOX_RESTRICTION_NOTE =
   "Application Mail.Send grants tenant-wide send permission in Microsoft 365 unless you scope this app registration to the dedicated sender mailbox with an Exchange Online ApplicationAccessPolicy (or RBAC for Applications).";
 
-function isCompleteGraphCredentials(cfg: GraphConfigSetting, hasSecret: boolean): boolean {
+export function isCompleteGraphCredentials(cfg: GraphConfigSetting, hasSecret: boolean): boolean {
   return isValidSingleTenantGuid(cfg.tenantId) && isValidEntraClientGuid(cfg.clientId) && hasSecret;
 }
 

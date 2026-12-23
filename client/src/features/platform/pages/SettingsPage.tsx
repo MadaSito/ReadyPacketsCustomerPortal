@@ -105,6 +105,9 @@ function SettingsTable({ group, rows, onEdit, onSetSecret, onClearSecret }: { gr
             </Link>
           );
         }
+        if (v.ownerWriteOnly) {
+          return <Badge tone="neutral">Read-only</Badge>;
+        }
         return v.kind === "secret" ? (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="ghost" onClick={() => onSetSecret(v)} aria-label={`${v.configured ? "Replace" : "Set"} ${v.label}`}>

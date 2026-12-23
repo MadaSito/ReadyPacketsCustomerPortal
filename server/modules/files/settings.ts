@@ -51,6 +51,7 @@ export const audioRulesSetting = defineSetting<AudioRules>({
   default: audioDefaults,
   sensitivity: "internal",
   managedBy: { href: "/admin/files", label: "File administration" },
+  ownerHook: true,
 });
 
 export const documentEditingRulesSchema = z.strictObject({
@@ -68,6 +69,7 @@ export const documentEditingSetting = defineSetting<DocumentEditingRules>({
   default: { enabled: true, maxBytes: 10 * 1024 * 1024 },
   sensitivity: "internal",
   managedBy: { href: "/admin/files", label: "File administration" },
+  ownerHook: true,
 });
 
 export const slotKeySchema = z.string().min(1).max(64).regex(/^[a-z][a-z0-9_-]*$/u);
