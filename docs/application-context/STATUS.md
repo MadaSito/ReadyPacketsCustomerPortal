@@ -399,7 +399,9 @@ Owner's request in the session of 2026-12-23 ([contract](../engineering/INCREMEN
 | S1 | Per-phase **Create the Document/Audio folder for each order** switches, stored only when off; lazy creation, never deletes, root anchor always created | client_builder, observability_builder | landed; reported by the engineer (`4c9c4bf5`, `c85a904e`) |
 | T | Workflow transfer format 6, only when a phase uses questions or a switched-off folder; imports validate questions with the designer rules | observability_builder | landed; reported by the engineer (`4c9c4bf5`, `c1b0c1cd`) |
 | UI | Pending toast and UI timers cleared on unmount | client_builder | landed; reported by the engineer (`65ddec7f`) |
-| Docs | ADMIN_GUIDE, WORKFLOW_TRANSFER, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | this commit |
+| QA fixes | First clicked pass D1, D2, D3, D5, D6 | observability_builder, client_builder | landed; reported by the engineer (`6cb35ff7`, `bb8c3aeb`, `4d3f9ae8`) |
+| QA fixes 2 | Retest focus defects D6a–D6f and D7 | client_builder | in the same push as this docs commit; reported by the engineer |
+| Docs | ADMIN_GUIDE, WORKFLOW_TRANSFER, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | `48e2a686`, `9cd98393` (comment-only workflow note) and this commit |
 
 Not changed: stored workflow definitions, their digests and v5 exports; orders stay on the workflow version they started on; `order_questions` stays out of portable export; the rule for customer answers and staff questions (only template prompts refuse bidi override and isolate characters).
 
@@ -407,7 +409,8 @@ Assumptions put to the owner (contract): W2 enlarges both candidate controls bec
 
 Verification:
 
-- **Code head:** `ea765c73` (with `main` `485a29a1` merged in `e924dd20`); this docs commit changes docs only.
+- **Code head:** `ea765c73` (with `main` `485a29a1` merged in `e924dd20`) for the first pass; then the fix head
+  `4d3f9ae8`. This docs commit changes docs only.
 - **CI on `ea765c73`** (lead-verified): 18 success, 2 skipped, 0 failure after attempt 2 of the run. On attempt 1,
   "upgrade from 89c5cb8 on ubuntu-26.04-arm" and "auto-install (public certificate path, ACME test authority)"
   stopped with the runner exit 75 at "Make the runner look like a new server" (a runner-owned process on port 443 of
@@ -429,11 +432,17 @@ Verification:
   - D2, Medium: a published version 1 with a markup prompt could not be imported.
   - D3, Low: the folder summary still showed an Audio folder whose switch is off.
   - D5 and D6, Low: minor accessibility findings.
-  - D1, D2, D3, D5 and D6: fixed on this branch in the same push as this docs commit (engineer-reported until the
-    retest). D4 is follow-up L-A2, below.
+  - D1, D2, D3, D5 and D6: fixed on this branch up to `4d3f9ae8` (retest below). D4 is follow-up L-A2, below.
   - Not clicked in the first pass: the administrator screens at 320 and 768 px, the whole designer by keyboard only,
     real SharePoint.
-- **Live QA, retest on the fix head:** pending.
+- **CI on `4d3f9ae8`** (lead-verified): 18 success, 2 skipped, 0 failure on the first attempt.
+- **Code review of the fixes** (mfa_security_reviewer, source reading only): approved the delta
+  `ea765c73..4d3f9ae8`.
+- **Live QA, retest on `4d3f9ae8`** (tester-reported by identity_builder, not clicked by the lead; clean synthetic data
+  after a database reset, no real SharePoint): D1, D2, D3 and D5 pass; no overflow at 320 and 768 px on 9
+  administrator views; an existing order stays on its workflow version and advances. Open focus defects found:
+  D6a–D6f and D7, fixed in the same push as this docs commit (engineer-reported until a retest). Not tested: real
+  SharePoint, an axe rerun, focus in the customer upload panel.
 - **Not tested anywhere (as of this commit):** live SIEM forwarding to an external destination; Safari and Firefox, physical phones, screen readers, the owner's server.
 
 Open notes (Low unless stated; owner decisions, no change made unless stated):
@@ -442,6 +451,12 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
   `INSERT`/`REPLACE INTO orders` in `server/` and `scripts/`, not dynamic table references or runtime-built SQL; code
   review stays the second guard.
 - N-26x: accepted as is (contract).
+- L-26af, follow-up: workflow lists degrade per row when one stored definition cannot be read. Found as D8 on QA data
+  published by the pre-fix build; it cannot occur on a released install.
+- N-26ac: the import preview uses the fallback status catalogue only; publish is authoritative.
+- N-26ad: defer to the status catalogue category when the key is known; keep the "cancel" substring match only for
+  unknown keys.
+- N-26ae: no re-check when a status catalogue category changes later.
 - L-A2, follow-up (clicked pass D4): the `digest` attribute is dropped from the `workflow.exported`,
   `workflow.import_previewed` and `workflow.imported` audit events (`dropped_attributes=1`). It is already on `main`
   `485a29a1` (code-checked by the tester); a separate PR after the merge (lead ruling).
