@@ -305,6 +305,9 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 
 ## Increment 25: factory reset and the upgrade
 
+Increment 25 adds one additive migration, `0023_increment_25_factory_reset`: a new table `factory_reset_runs` and its
+index. It changes no existing table. After the upgrade, 24 migrations are applied (`0000` to `0023`).
+
 <!-- delivery_builder: facts from deploy/upgrade.sh (factory_reset_gate, restore_old_release_after_refusal), deploy/factory-reset-release.sh, deploy/docker/rp-docker.sh, scripts/ops/lib/factoryResetRelease.ts, server/modules/factoryReset/{manifest,runner}.ts and server/modules/backup/index.ts (deleteLocalArchives) on feat/increment-25-factory-reset at fec7549f, with assurance_builder's statement of the script's behaviour. Contract: docs/engineering/INCREMENT_25_CONTRACT.md (L-25x, N-25w). -->
 
 From increment 25, `deploy/upgrade.sh` refuses to upgrade while a factory reset is open. There is no bypass:
@@ -378,6 +381,32 @@ Kept: the backup list rows, backup history, legal holds, restore-drill and verif
 off-server copies. Never touched: off-server copies and copies you made outside the portal; they may still hold the
 erased customers and orders, and you deal with them separately. Restore-drill scratch databases are dropped when each
 drill ends, not by the reset. The upgrade refusal itself takes no backup and deletes none.
+
+## Increment 26: migration `0022`
+
+<!-- delivery_builder: facts from migrations/0022_increment_26.sql, shared/workflowStages.ts, shared/orderStageFileSync.ts, server/modules/orders/questions.ts and workflowTransfer.ts, and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5) on feat/increment-26-workflow-cleanup at ea765c73. Final head and verification: see STATUS.md (increment 26). -->
+
+Increment 26 adds one additive migration, `0022_increment_26`, to the `order_questions` table:
+
+- a new column `template_key` (up to 48 characters, empty for questions a team member asks);
+- `asked_by_user_id` may now be empty (questions added by a workflow have no team member as their author);
+- a new unique index `order_questions_template_uq` on order, workflow version, phase and `template_key`, so a
+  workflow question is added to an order only once.
+
+After the upgrade, 23 migrations are applied (`0000` to `0022`).
+
+- **Downgrade:** an older release ignores `template_key` and already reads questions with no author. Questions that
+  a workflow added stay on their orders and show without a "Workflow" label.
+
+What changes for administrators after the upgrade:
+
+- **Existing workflows and orders.** Nothing changes by itself. Stored workflows parse and save unchanged, and their
+  exports keep the same format version. Orders keep the workflow version they started on.
+- **Phase questions** reach only orders that started on a workflow version published with them, and only when a
+  phase becomes current (or is reopened). Orders started before the upgrade never receive them.
+- **Workflow files.** A workflow that uses phase questions or turns a phase folder switch off exports as format
+  version 6. An installation from before this release refuses that file (`PACKAGE_FORMAT_UNSUPPORTED`); upgrade it
+  first or remove those settings before exporting.
 
 ## Increment 24: migration `0021`
 

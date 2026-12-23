@@ -26,12 +26,13 @@ import { priceOrder, type OrderPricing } from "./pricing.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
 import type { RequirementsService } from "./requirements.js";
 import type { OrderGatesService } from "./gates.js";
-import type { StageRuntime } from "./stageRuntime.js";
+import { isCanceledStatus, readStatusLookupInTx, type StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import { customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
 import { customerOrderAction, forwardOf, type CustomerOrderAction, type ForwardWording } from "./customerOrderAction.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
+import { insertOrderRowInTx } from "./orderInsert.js";
 import type { OrderAttention, OrderPaymentState as OrderPaymentStateV7 } from "./schema.js";
 import { findState, initialState, isCancelState, transitionActionLabel, transitionsFrom, type WorkflowActor } from "./workflowTypes.js";
 
@@ -400,34 +401,42 @@ export function createOrderService(deps: OrderServiceDeps) {
     const ownerRefHistoryId = groupRoot?.referenceStem ? await addOnAnchor(tx, groupRoot) : ownerRef.refHistoryId;
     const reference = await allocateStemReference(tx, referenceStem);
     const initial = initialState(workflow.definition);
-    await tx.insert(orders).values({
-      publicId,
-      reference,
-      referenceStem,
-      groupRootOrderId: groupRoot?.id ?? null,
-      ownerUserId,
-      ownerRefHistoryId,
-      projectName,
-      workflowVersionId: workflow.versionId,
-      statusKey: initial.key,
-      subtotalMinor: pricing.subtotalMinor,
-      discountMinor: pricing.discountMinor,
-      discountLabel: pricing.discountLabel,
-      promoDiscountMinor: pricing.promo?.promoDiscountMinor ?? 0,
-      promoLabel: pricing.promo?.label ?? null,
-      totalMinor,
-      currency,
-      origin: "portal",
-      createdByUserId: principal?.userId ?? null,
-      createKey: input.idempotencyKey,
-      submittedAt: now,
-      // Increment 07 (D9): a new order with something to pay starts unpaid; existing orders are never re-gated.
-      paymentState: totalMinor > 0 ? "unpaid" : "not_required",
-      createdAt: now,
-      updatedAt: now,
-    });
-    const [order] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.publicId, publicId));
-    const orderId = order!.id;
+    const initialLookup = await readStatusLookupInTx(tx, workflow, initial.key);
+    const { id: orderId } = await insertOrderRowInTx(
+      tx,
+      { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+      {
+        row: {
+          publicId,
+          reference,
+          referenceStem,
+          groupRootOrderId: groupRoot?.id ?? null,
+          ownerUserId,
+          ownerRefHistoryId,
+          projectName,
+          workflowVersionId: workflow.versionId,
+          statusKey: initial.key,
+          subtotalMinor: pricing.subtotalMinor,
+          discountMinor: pricing.discountMinor,
+          discountLabel: pricing.discountLabel,
+          promoDiscountMinor: pricing.promo?.promoDiscountMinor ?? 0,
+          promoLabel: pricing.promo?.label ?? null,
+          totalMinor,
+          currency,
+          origin: "portal",
+          createdByUserId: principal?.userId ?? null,
+          createKey: input.idempotencyKey,
+          submittedAt: now,
+          // Increment 07 (D9): a new order with something to pay starts unpaid; existing orders are never re-gated.
+          paymentState: totalMinor > 0 ? "unpaid" : "not_required",
+          createdAt: now,
+          updatedAt: now,
+        },
+        bound: workflow,
+        trigger: "create",
+        canceled: isCanceledStatus(initial.key, initialLookup),
+      },
+    );
     await tx.insert(orderLineItems).values(
       lineItems.map((item, index) => ({
         publicId: ulid(now.getTime()),

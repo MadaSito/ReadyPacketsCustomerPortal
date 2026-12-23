@@ -8,13 +8,14 @@
  * workflow (confirm dialog, step-up; the server switches the single default in one audited transaction).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Workflow } from "lucide-react";
+import { Copy, Workflow } from "lucide-react";
 import { useRef, useState, type Ref, type RefObject } from "react";
 import { Link, useLocation } from "wouter";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import { Badge, Button, Callout, Card, ConfirmDialog, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, RadioGroup, Select, Skeleton, StepUpCancelledError, useStepUp, useToast } from "@/ui";
 import { OrderStatusBadge } from "../shared";
 import { stateColor, useCatalogColors } from "./workflows/catalogColors";
+import { CloneWorkflowDialog, type CloneWorkflowSource } from "./workflows/CloneWorkflowDialog";
 import { PublishDraftRowAction } from "./workflows/PublishDraftDialog";
 import { keyFromLabel, type DraftListRow, type WorkflowListRow } from "./workflows/model";
 import { useWorkflowTransfer } from "./workflows/useWorkflowTransfer";
@@ -31,6 +32,7 @@ export default function AdminWorkflowsPage() {
   const install = useMutation(trpc.orders.admin.workflows.installStandard.mutationOptions());
   const createDraft = useMutation(trpc.orders.admin.workflows.drafts.create.mutationOptions());
   const [creating, setCreating] = useState(false);
+  const [cloning, setCloning] = useState<CloneWorkflowSource | null>(null);
   const [discarding, setDiscarding] = useState<DraftListRow | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [noticeDismissed, setNoticeDismissed] = useState(() => phasesNoticeDismissed);
@@ -41,6 +43,7 @@ export default function AdminWorkflowsPage() {
   // Where focus goes when the "Set as default" dialog closes: the clicked button on cancel, the summary on success
   // (the new default's button disappears).
   const defaultFocus = useRef<HTMLElement | null>(null);
+  const discardFocus = useRef<HTMLElement | null>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
 
   const refresh = () =>
@@ -220,6 +223,24 @@ export default function AdminWorkflowsPage() {
                     <Button size="sm" variant="secondary" aria-label={`${wf.draftPublicId ? "Continue draft" : "Edit"} ${wf.name}`} loading={createDraft.isPending && createDraft.variables?.workflowId === wf.publicId} onClick={() => void edit(wf)}>
                       {wf.draftPublicId ? "Continue draft" : "Edit"}
                     </Button>
+                    {wf.currentVersionPublicId ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        leadingIcon={<Copy aria-hidden="true" />}
+                        aria-label={`Clone ${wf.name}`}
+                        onClick={() =>
+                          setCloning({
+                            kind: "workflow",
+                            workflowPublicId: wf.publicId,
+                            workflowName: wf.name,
+                            defaultVersionPublicId: wf.currentVersionPublicId!,
+                          })
+                        }
+                      >
+                        Clone
+                      </Button>
+                    ) : null}
                     <Link href={`/admin/workflows/${wf.publicId}/versions`} aria-label={`Versions of ${wf.name}`} className="text-sm font-semibold text-link underline-offset-2 hover:underline">
                       Versions
                     </Link>
@@ -288,8 +309,25 @@ export default function AdminWorkflowsPage() {
               <PublishDraftRowAction
                 draft={{ publicId: draft.publicId, name: draft.name, rowVersion: draft.rowVersion, errorCount: draft.errorCount, newWorkflow: draft.workflowPublicId === null }}
               />
+              <Button
+                size="sm"
+                variant="secondary"
+                leadingIcon={<Copy aria-hidden="true" />}
+                aria-label={`Clone draft ${draft.name}`}
+                onClick={() => setCloning({ kind: "draft", draftPublicId: draft.publicId, draftName: draft.name })}
+              >
+                Clone
+              </Button>
               {draft.workflowPublicId === null ? transfer.exportAction(draft.workflowKey, draft.name) : null}
-              <Button size="sm" variant="ghost" aria-label={`Discard draft ${draft.name}`} onClick={() => setDiscarding(draft)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`Discard draft ${draft.name}`}
+                onClick={() => {
+                  discardFocus.current = null;
+                  setDiscarding(draft);
+                }}
+              >
                 Discard
               </Button>
             </div>
@@ -297,6 +335,7 @@ export default function AdminWorkflowsPage() {
         />
       </div>
       {creating ? <NewWorkflowDialog workflows={rows} onClose={() => setCreating(false)} onCreated={(id) => void refresh().then(() => navigate(`/admin/workflows/drafts/${id}`))} /> : null}
+      <CloneWorkflowDialog source={cloning} onClose={() => setCloning(null)} onCloned={(id) => void refresh().then(() => navigate(`/admin/workflows/drafts/${id}`))} />
       {convertAsk ? (
         <ConfirmDialog
           open
@@ -327,7 +366,15 @@ export default function AdminWorkflowsPage() {
           onDone={() => refresh()}
         />
       ) : null}
-      {discarding ? <DiscardDialog draft={discarding} onClose={() => setDiscarding(null)} onDone={() => void refresh()} /> : null}
+      <DiscardDialog
+        draft={discarding}
+        returnFocusRef={discardFocus}
+        onSuccess={() => {
+          discardFocus.current = summaryRef.current;
+        }}
+        onClose={() => setDiscarding(null)}
+        onDone={() => void refresh()}
+      />
       {transfer.dialog}
     </>
   );
@@ -539,23 +586,43 @@ function NewWorkflowDialog({ workflows, onClose, onCreated }: { workflows: Workf
   );
 }
 
-function DiscardDialog({ draft, onClose, onDone }: { draft: DraftListRow; onClose: () => void; onDone: () => void }) {
+function DiscardDialog({
+  draft,
+  returnFocusRef,
+  onSuccess,
+  onClose,
+  onDone,
+}: {
+  draft: DraftListRow | null;
+  returnFocusRef: RefObject<HTMLElement | null>;
+  onSuccess: () => void;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   const trpc = useTRPC();
   const toast = useToast();
   const discard = useMutation(trpc.orders.admin.workflows.drafts.discard.mutationOptions());
   const [problem, setProblem] = useState<string | null>(null);
   return (
     <ConfirmDialog
-      open
-      onOpenChange={(open) => (open ? undefined : onClose())}
-      title={`Discard the draft “${draft.name}”?`}
+      open={Boolean(draft)}
+      onOpenChange={(open) => {
+        if (!open) {
+          setProblem(null);
+          onClose();
+        }
+      }}
+      returnFocusRef={returnFocusRef}
+      title={draft ? `Discard the draft “${draft.name}”?` : "Discard draft"}
       description="The draft's unpublished changes are deleted. Published versions are not affected."
       confirmLabel="Discard draft"
       destructive
       onConfirm={async () => {
+        if (!draft) return;
         try {
           await discard.mutateAsync({ draftId: draft.publicId, expectedVersion: draft.rowVersion });
           toast.show({ tone: "success", title: "Draft discarded" });
+          onSuccess();
           onDone();
           onClose();
         } catch (err) {

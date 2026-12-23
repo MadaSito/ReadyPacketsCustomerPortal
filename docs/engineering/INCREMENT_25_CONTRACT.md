@@ -1047,6 +1047,10 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     is byte-identical and that `drizzle-kit generate` says "No schema changes". This entry's `when` must then be
     strictly later than increment 26's `when`. `tests/migrations-journal.test.ts` asserts strictly increasing `when`
     values and gap-free numbering. Nothing outside the migration files depends on the number.
+    Done in the merge of `main` `b43d2933` (increment 26 merged): the migration is `0023_increment_25_factory_reset` at
+    idx 23. The SQL is byte-identical (sha256 `89deeb2d…46ce2c`), the 0023 snapshot was regenerated on top of `main`'s
+    `0022`, and `drizzle-kit generate` then reports "No schema changes". `when` values: `0022_increment_26`
+    1798038254843, `0023_increment_25_factory_reset` 1798063568021. `check-migration-bundle.mjs` exits 0.
 15. The table count is asserted by `manifest.test.ts`, which also checks that the appendix line below states the
     computed counts and that `factory_reset_runs` is `KEEP`.
 16. Reviewer's read of f89a35d2, fixed in checkpoint 1c:
@@ -1379,7 +1383,7 @@ REMOVE 119, REMOVE_OWNED 18, ERASE 1, KEEP 37, CONFIG 48, BACKUP 1 (224 tables w
 | `engagement_support_ticket_history` | REMOVE | support tickets |
 | `engagement_support_ticket_messages` | REMOVE | support tickets |
 | `engagement_support_tickets` | REMOVE | support tickets |
-| `factory_reset_runs` | KEEP | the reset's own run history, never deleted (Increment 25, migration 0022 until increment 26 lands, then 0023) |
+| `factory_reset_runs` | KEEP | the reset's own run history, never deleted (Increment 25, migration 0023) |
 | `file_access_log` | REMOVE | file history |
 | `file_archive_tickets` | REMOVE | download tickets |
 | `file_archives` | REMOVE | archives and their exports/ objects |
