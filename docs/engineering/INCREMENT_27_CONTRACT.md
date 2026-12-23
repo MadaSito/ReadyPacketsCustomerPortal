@@ -1,9 +1,9 @@
 # Increment 27 Contract — Administrator Workflow Studio
 
-- **Status:** Revision 2 (Contract only; no implementation code until Increment 26 / PR #80 merges to `main`)
-- **Base commit:** `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9` + Increment 26 (PR #80: `questions`, `createFolders`)
+- **Status:** Revision 3 (Contract only; no implementation code until Increment 26 / PR #80 merges to `main`)
+- **Base commit:** `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9` + Increment 26 (PR #80 head `ea765c73`: `questions`, `createFolders`, transfer format `6`)
 - **Programme reference:** `docs/engineering/WORKFLOW_ORDER_PROGRAMME_MAP.md` (PR #84; Lead Rulings `R1`–`R17`, 2026-12-23)
-- **Security review addressed:** Incorporates `H-27a`, `L-27b`–`L-27f`, `N-27g`–`N-27j`, and `C1`–`C10`
+- **Review findings addressed:** `C1`–`C10`, `D1`–`D6`, `R11`–`R17`, `H-27a`, `L-27b`–`L-27f`, `L-27k`–`L-27l`, and `N-27g`–`N-27o`
 - **Owner:** `client_builder` (with server review by orders/security reviewers before implementation)
 
 ---
@@ -14,10 +14,10 @@ Increment 27 upgrades `/admin/workflows/drafts/:draftId` from a single scrolling
 
 1. **Three-part studio workspace (`R11`, `R13`):** Left numbered phase rail + center phase editor card with underline tabs + collapsible docked right Validation panel (drawer below `1280px`), plus a **full-width Customer Preview modal** launched from the studio header.
 2. **Backed setting tabs only (`R12`):** Four primary underline tabs first (`content`, `questions`, `gates`, `actions`), followed by the remaining backed groups (`progress`, `uploads`, `folders`) in the same style. Unbacked groups (`ownership`; turnaround/SLA) stay **hidden** with zero placeholder UI.
-3. **Single-phase disable (`H-27a`)** defined strictly as **absent from the published runtime** (never skipped across the status graph), with blocking validation/publish guards, gated-phase publish acknowledgement, and fail-closed portable transfer (`L-27f`).
-4. **Single-phase clone (`C3`, `L-27b`)** regenerating unique nested identifiers and clearing statuses, outbound side effects, and external bindings so nothing fires or cross-attaches accidentally.
-5. **Stage-key lineage protection (`L-27c`)** preventing retired published keys from being reused with a new meaning.
-6. **Phase-by-phase Version Compare (`C10`, `L-27d`)** comparing any two published versions of a workflow or an active draft against its base version.
+3. **Single-phase disable (`H-27a`, `D4`, `N-27m`)** defined strictly as **absent from the published runtime** (never skipped across the status graph), evaluated per bound workflow version across every status-changing path, with blocking validation/publish guards, gated-phase publish acknowledgement, and fail-closed portable transfer format **`7`** (`D1`, `L-27f`).
+4. **Single-phase clone (`C3`, `L-27b`, `N-27n`)** regenerating unique nested identifiers and clearing statuses, outbound side effects, external bindings, and `completesOn` payment trigger so nothing fires or cross-attaches accidentally.
+5. **Stage-key lineage protection (`L-27c`, `D3`, `L-27k`)** preventing retired published keys from being reused with a new meaning while explicitly permitting same-workflow version restores and cross-workflow copies.
+6. **Phase-by-phase Version Compare (`C10`, `D6`, `L-27d`)** comparing any two published versions of a workflow or an active draft against its base version, with an explicit numeric response cap and plain-text-only rendering.
 7. **Template-card draft chooser (`R14`)** on `/admin/workflows` mapping onto existing `orders.admin.workflows.drafts.create` sources (`phases`, `standard`, `blank`, `copy`) with zero new server model.
 
 No database migrations are introduced in Increment 27.
@@ -35,13 +35,13 @@ No database migrations are introduced in Increment 27.
 | Published version detail | `/admin/workflows/versions/:versionId` (`WorkflowVersionPage`) | `workflows.manage` | Unchanged read-only detail; adds "Compare with previous version" shortcut when `versionNumber > 1`. |
 | **Version Compare view (new)** | `/admin/workflows/:workflowId/compare` (`WorkflowComparePage`) | `workflows.manage` | Read-only phase-by-phase diff of two published versions (`?from=<versionId>&to=<versionId>`) or a draft against its base version (`?draft=<draftId>`). |
 
-### 2.1 Visual Shell & Studio Zones (`R11`, `R13`)
+### 2.1 Visual Shell & Studio Zones (`R11`, `R13`, `N-27o`)
 
 - **App shell (`R11`):** Reuses the existing dark-navy side navigation and app shell (no second navigation system), pale off-white canvas, and crisp white bordered cards.
 - **Studio Header (sticky top bar):**
   - Breadcrumbs (`Workflows / Draft: <name>`) and editable workflow draft name.
   - Save-state badge (`Saved`, `Unsaved changes`, `Saving…`, `Save failed — retry`), last-saved timestamp, and last-editor label (`updatedByDisplayName` — see §6.5).
-  - Read-only **stats strip** (`N` phases, `M` question prompts, `K` gated phases) plus an **Export** link pointing to the existing workflow export action (`R14`).
+  - Read-only **stats strip** (`N` phases, `M` question prompts, `K` gated phases) plus an **Export** button that **invokes the existing workflow export flow** (`useWorkflowTransfer.tsx` — preserving step-up auth, maintenance-mode refusal, and expensive rate limit; never a direct download URL, `N-27o`).
   - Mode switcher: **Phases** (default), **Statuses**, **Flow canvas**, **Rules**, **Review**.
   - Action buttons: **Save draft**, **Validate** (runs server validation and opens/focuses the Validation panel), **Customer preview** (opens the full-width Customer Preview modal), **Compare with published** (when `baseVersionId` exists), and **Publish** (persistent button opening `PublishDraftDialog` with step-up auth).
 - **Zone 1 — Phase List Rail (left, 260–280 px on desktop):**
@@ -53,36 +53,41 @@ No database migrations are introduced in Increment 27.
   - On/off settings use clean switch rows revealing detailed backing fields beneath each switch when enabled (`R12`).
   - Inside `uploads`, shows a read-only **Effective Governance Summary** (platform limit vs phase override; tightest applies).
 - **Zone 3 — Collapsible Validation Panel (docked right on `>= 1280px`; drawer below `1280px`):**
-  - Displays server validation errors and warnings grouped by workflow-level vs phase-level, plus explicit re-entry reminders for bindings cleared on phase clone (`L-27b`).
+  - Displays server validation errors and warnings grouped by workflow-level vs phase-level, plus explicit re-entry reminders for bindings cleared on phase clone (`L-27b`, `N-27n`).
   - Activating any finding selects the target phase, switches to its tab slug, and focuses the offending input (`issueFieldId`).
 
-### 2.2 Full-Width Customer Preview Modal (`R13`, `C4`, `L-27e`)
+### 2.2 Full-Width Customer Preview Modal (`R13`, `C4`, `L-27e`, `L-27l`)
 
 - Launched from the Studio Header **Customer preview** button as a centered, full-width modal (`role="dialog"`, `aria-modal="true"`, focus-trapped, `Escape` closes and returns focus to the trigger button).
 - Displays a customer-only phase stepper (excluding `disabled: true` phases) and an explicit notice that staff-only phases are hidden.
 - **Component & security parity (`C4`, `L-27e`):**
-  - Renders through the **exact same production customer components** used on the customer order page — never a parallel copy — so Increment 28 changes flow automatically: `PhaseWizard` / `StepWizard` (`client/src/features/orders/stages/PhaseWizard.tsx`, `StepWizard.tsx`), `SafePolicyText` (`format="safe_markdown"`), `PhaseAcknowledgementBlock`, and `StageQuestions` in read-only `preview` mode.
+  - Renders through the **exact same production customer components** used on the customer order page — never a parallel copy — so Increment 28 changes flow automatically: `PhaseWizard` / `StepWizard` (`client/src/features/orders/stages/PhaseWizard.tsx`, `StepWizard.tsx`), `SafePolicyText` (`format="safe_markdown"`), `PhaseAcknowledgementBlock`, and `StageQuestions`.
   - Zero raw HTML path; remote images remain blocked or proxied under the existing CSP.
   - Folder path previews call `shared/orderFileFolder.ts` directly with synthetic sample tokens (`RPCUS-ZEUGREE-A1B2C3D4`).
   - **Zero staff-only fields** (`staffLabel`, `adminTasks`, internal notes) are passed to or rendered inside the preview modal.
-  - All submit/upload actions are non-mutating no-ops labelled as preview-only.
+- **Isolated stub data layer (`L-27l`):**
+  - The preview modal mounts the shared customer components inside an **isolated stub data provider with NO tRPC client or mutation context** — any attempted query or mutation throws immediately rather than firing a live network call with the administrator's session. All preview state is passed strictly as props, and a dedicated test asserts **zero network calls** when rendering and interacting with the preview.
 
 ---
 
-## 3. Setting Tabs & Field Mapping (`R12`, `C6`)
+## 3. Setting Tabs & Field Mapping (`R12`, `C6`, `D2`)
 
 The four core studio tabs come first in order (`content`, `questions`, `gates`, `actions`), followed by the remaining backed groups (`progress`, `uploads`, `folders`) in the same underline tab style. Unbacked groups (`ownership`; turnaround/SLA) are **hidden**. Deep links use stable **slugs**.
 
 | Tab Order | Group Slug (`?group=`) | Tab Label | Visible in Inc 27? | Backing `WorkflowStage` fields (exact schema paths) |
 | ---: | --- | --- | --- | --- |
 | 1 | `content` | **Content** | **Yes** | `key`, `customerLabel`, `staffLabel`, `statusKeys[]`, `content.markdown`, `decisionMessage`, `disabled` *(new additive boolean)* |
-| 2 | `questions` | **Questions** | **Yes** | `actions.uploadDocuments`, `actions.answerQuestions`, `actions.recordAudio`, `actions.uploadAudio`, `actions.teamFileReview`, `questions[]` *(PR #80: `{ key, prompt, required }`)*, `adminTasks[]` |
-| 3 | `gates` | **Rules & gates** | **Yes** | `acknowledgement.policy`, `acknowledgement.source`, `acknowledgement.message`, `acknowledgement.policyPublicId`, `acknowledgement.signatureMode`, `progression` (`next` \| `submit_lock`), `completesOn` (`manual` \| `payment` \| `customer`), `adminTasks` (`review_submission` switch) |
+| 2 | `questions` | **Questions** | **Yes** | `actions.uploadDocuments` *(labelled honestly as "Allow document uploads", not a required-file gate — `D2`)*, `actions.answerQuestions`, `actions.recordAudio`, `actions.uploadAudio`, `actions.teamFileReview`, `questions[]` *(PR #80: `{ key, prompt, required }`)*, `adminTasks[]` |
+| 3 | `gates` | **Rules & gates** | **Yes** | `acknowledgement.policy`, `acknowledgement.source`, `acknowledgement.message`, `acknowledgement.policyPublicId`, `acknowledgement.signatureMode`, `progression` (`next` \| `submit_lock`), `completesOn` (`manual` \| `payment` \| `customer`), `adminTasks` (`review_submission` switch — see enforcement citation below) |
 | 4 | `actions` | **Actions** | **Yes** | `stageActions.emailTemplateKey`, `stageActions.setStatusKey`, `stageActions.webhookTargetKey`, `stageActions.dashboardAlert.severity`, `stageActions.dashboardAlert.text` |
 | 5 | `progress` | **Progress** *(adds Turnaround in Inc 31)* | **Yes (Progress only)** | `weight`, `stageActions.completion` (`kind: "fixed"` with `percent`, `delayMinutes` \| `kind: "range"` with `min`, `max`, `delayMinutes`) |
 | 6 | `uploads` | **Upload limits** | **Yes** | `governance.documentCount`, `governance.documentMaxBytes`, `governance.audioCount`, `governance.audioMaxBytes`, `governance.recordingMaxSeconds`, `governance.totalAudioMaxSeconds` |
 | 7 | `folders` | **Folders & sync** | **Yes** | `createFolders.documents` *(PR #80)*, `createFolders.audio` *(PR #80)*, `folders.documents`, `folders.audio`, `fileSync.originals`, `fileSync.conversionStaging`, `fileSync.intakeDelivery` |
 | — | `ownership` | **Ownership** | **Hidden** *(Inc 30)* | *(none yet — hidden until Increment 30)* |
+
+**Enforcement citation for `gates` switches (`D2`):**
+- **"Team review required after customer submission"** (`adminTasks` includes `"review_submission"`): genuinely enforced by the server today at `server/modules/orders/stages.ts:319` (`nextOpensImmediately` returns `false`), `server/modules/orders/stages.ts:562` (`reviewNeeded`), `server/modules/orders/stageModel.ts` (`customerPhaseStep`), and `server/modules/orders/orderService.ts` (`STAGE_REVIEW_PENDING`, HTTP `409`, refusing customer transitions leaving the phase until staff accepts). Because `server/modules/orders/workflowDesign.ts:500` (`STAGE_ACCEPTANCE_UNUSED`) applies this gate **only** when the customer submits the phase (`progression === "submit_lock"` or `completesOn === "customer"`), the `gates` switch is active only for customer-submitted phases and clearly states that scope.
+- **Document uploads (`actions.uploadDocuments`):** enables customer document uploads only and does **not** enforce a minimum file count at transition time. It is labelled honestly as **"Allow document uploads"** in the `questions` tab (never as a required-file gate); a true minimum-file-count completion gate arrives in **Increment 33**.
 
 ### Workflow-Level Fields Outside the Phase Tabs (Preserved)
 
@@ -118,7 +123,7 @@ No field on `WorkflowStage` is unmapped.
 - Staff pools, order assignment, per-phase responsibility, assignment-scoped staff visibility (**Increment 30**).
 - Business calendar, holidays, additive phase states, turnaround SLA clocks (**Increment 31**).
 - Reusable typed question library, answer drafts, immutable submission versions, Q&A `.txt` SharePoint sync (**Increment 32**).
-- Explicit `verified / manual / estimated` progress modes, recurring delayed jobs, separate acceptance vs acknowledgement gate evidence (**Increment 33**).
+- Explicit `verified / manual / estimated` progress modes, recurring delayed jobs, separate acceptance vs acknowledgement gate evidence, minimum-file-count completion gate (**Increment 33**).
 - Outbound API Center, Internal Task Center, Automation Tasks, blocking action gates, Audit `audit.read` logging (including `compareVersions` per `N-27j`), extra Audit Center filters (**Increment 34**).
 - Real `.docx` editor adapter (**Increment 35**, unscheduled pending owner decision).
 - Active-order workflow migration (**Increment 36**).
@@ -129,22 +134,33 @@ No field on `WorkflowStage` is unmapped.
 
 All server changes are additive and require **zero database migrations**.
 
-### 6.1 Disabled Phase Contract — Absent From Published Runtime (`H-27a`, supersedes `C1`)
+### 6.1 Disabled Phase Contract — Absent From Published Runtime (`H-27a`, `D4`, `N-27m`)
 
-`disabled: true` on `WorkflowStage` means the phase is **absent from the published runtime**, NOT "skipped" across an untouched status graph. This prevents stranded orders and silent gate bypasses. (Scope assessment: fully tractable inside Increment 27 with zero migrations because all checks live in `shared/workflowStages.ts`, `workflowDesign.ts`, `workflows.ts`, and runtime stage guards.)
+`disabled: true` on `WorkflowStage` means the phase is **absent from the published runtime**, NOT "skipped" across an untouched status graph.
 
 1. **Blocking validation & publish error on disabled targets (`H-27a.1`):**
-   - `validateDraft` and `publishDraft` emit a **blocking error** (never a warning) when any transition in `transitions[]` (`STAGE_TRANSITION_TO_DISABLED`), any automation, or any `stageActions.setStatusKey` (`STAGE_TARGET_DISABLED`) targets a status owned by a disabled phase.
+   - `validateDraft` and `publishDraft` emit a **blocking error** (never a warning) when any transition in `transitions[]` (`STAGE_TRANSITION_TO_DISABLED`) or any `stageActions.setStatusKey` (`STAGE_TARGET_DISABLED`) targets a status owned by a disabled phase.
+   - Because automations are global and can be created after publish, publish-time validation cannot inspect future automations; the **runtime refusal inside `applyStatusInTx`** is the authoritative guard for automations (`N-27m`).
 2. **Blocking validation & publish error on broken enabled-phase paths (`H-27a.2`):**
-   - `validateDraft` and `publishDraft` emit a **blocking error** (`STAGE_PATH_BROKEN_BY_DISABLED`) unless every enabled phase has an allowed path in the status graph (`transitions[]`) to the next enabled phase, no non-terminal enabled phase dead-ends on disabled statuses, the initial status is not owned by a disabled phase (`STAGE_INITIAL_DISABLED`), and at least one phase remains enabled (`STAGE_ALL_DISABLED`).
+   - `validateDraft` and `publishDraft` emit a **blocking error** (`STAGE_PATH_BROKEN_BY_DISABLED`) unless every enabled phase has an allowed path in `transitions[]` to the next enabled phase, no non-terminal enabled phase dead-ends on disabled statuses, the initial status is not owned by a disabled phase (`STAGE_INITIAL_DISABLED`), and at least one phase remains enabled (`STAGE_ALL_DISABLED`).
 3. **Explicit publish acknowledgement when disabling a gated phase (`H-27a.3`):**
    - Whenever a draft disables a phase carrying a payment trigger (`completesOn === "payment"`), a policy acknowledgement (`stageAckHasPolicy`), or a staff review gate (`adminTasks` includes `"review_submission"`), `publishDraft` **refuses with a blocking error (`STAGE_DISABLED_GATE_UNACKNOWLEDGED`)** unless the request includes `acknowledgedDisabledGates: string[]` matching all such disabled stage keys.
    - `PublishDraftDialog` lists every disabled gated phase explicitly in the confirmation diff, requires an explicit checkbox confirmation, and `publishDraft` records `acknowledgedDisabledGates` in the `workflow.changed` audit event.
-4. **Runtime absence across every surface (`H-27a.4`, `N-27h`):**
-   - Every runtime surface — `stages` progression, `files.resolveStage`, `questions`, `acceptance`, `stageActions`, `automations`, and `shared/orderFolderPlan.ts` (R3: zero SharePoint folders created for disabled phases) — treats any disabled stage key as **not open**.
-   - `orders.transition` refuses moving an order to a status owned by a disabled phase (`STAGE_DISABLED`, HTTP `409 Conflict`).
-   - No entry email, webhook, or dashboard alert fires for a disabled phase; disabled phases are hidden from customers and **excluded from progress weight denominators (`N-27h`) so `100%` remains reachable**.
-5. **Test coverage (`H-27a.5`):** One dedicated server/shared test per item (1)–(4) in §11.
+4. **Per-version runtime absence across every status-changing path (`H-27a.4`, `D4`, `N-27h`, `N-27m`):**
+   - **Per-version evaluation (`N-27m`):** Every runtime check evaluates "owned by a disabled phase" strictly against **the order's bound `workflowVersionId`**, never globally across workflows (since status keys come from the global catalogue).
+   - Every runtime surface (`stages`, `files.resolveStage`, `questions`, `acceptance`, `stageActions`, `automations`, and `shared/orderFolderPlan.ts` per R3) treats a disabled stage key on the order's bound version as **not open**: zero SharePoint folders created, zero emails/webhooks/alerts fired, hidden from customers, and **excluded from progress weight denominators (`N-27h`) so `100%` remains reachable**.
+
+**Status-changing path coverage matrix (`D4`):**
+
+| Path that can change `orders.statusKey` | Server entry point | Covered by publish validation? | Covered by runtime refusal? |
+| --- | --- | --- | --- |
+| **Customer progression** (`Next` / `Submit` / customer choice) | `server/modules/orders/stages.ts` → `orderService.applyStatusInTx` | **Yes** (`STAGE_TRANSITION_TO_DISABLED`, `STAGE_PATH_BROKEN_BY_DISABLED`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
+| **Staff transition** | `server/modules/orders/orderService.ts` (`transition` → `applyStatusInTx`) | **Yes** (`STAGE_TRANSITION_TO_DISABLED`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
+| **Staff / admin status override** (any override mode calling `applyStatusInTx`) | `server/modules/orders/orderService.ts` (`applyStatusInTx`) | No (override bypasses transition graph) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
+| **Automations** (global rules created before or after publish) | `server/modules/orders/automationTriggers.ts` → `applyStatusInTx` | Partial (global rules may be created post-publish) | **Yes — authoritative guard** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`, `N-27m`) |
+| **Stage action `setStatusKey`** | `server/modules/orders/stages.ts` → `applyStatusInTx` | **Yes** (`STAGE_TARGET_DISABLED`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
+| **Payment completion callback** (`INVOICE_PAID`) | `server/modules/orders/stages.ts:1176` → `applyStatusInTx` | **Yes** (`H-27a.1/2/3`) | **Yes** (`STAGE_DISABLED`, HTTP `409` in `applyStatusInTx`) |
+| **Portable order import** | `server/modules/portable/importWorker.ts` / `importShapes.ts` | No (historical order payload) | **Yes** (importer rejects an order whose `statusKey` belongs to a disabled phase on its bound workflow version) |
 
 ### 6.2 What Existing Orders See (`C2`, per Lead Ruling R1)
 
@@ -154,39 +170,48 @@ All server changes are additive and require **zero database migrations**.
 | **Orders on a version published before a phase was disabled** | Identical to today; that phase stays active, weighted, and completable for that order. | Publishing a draft creates a new immutable `order_workflow_versions` row and never mutates prior versions. | Test publishing v2 with stage disabled while v1 order completes that stage cleanly. |
 | **Orders mid-phase when a new version with that phase disabled becomes default** | Identical to today; in-progress orders finish their pinned version normally, while **only newly created orders** use the new default version without the disabled phase. | `publishDraft(makeDefault: true)` affects only future orders. | Test order A on v1 finishing stage while new order B on v2 has that stage absent. |
 
-### 6.3 Single-Phase Clone — Identifier Regeneration & Side-Effect Clearing (`C3`, `L-27b`)
+### 6.3 Single-Phase Clone — Identifier Regeneration & Side-Effect Clearing (`C3`, `L-27b`, `N-27n`)
 
-Cloning a phase updates the working draft and persists via `orders.admin.workflows.drafts.save` (never auto-publishing). Every unique nested identifier is regenerated and every outbound side effect / external binding is cleared so nothing fires unintentionally:
+Cloning a phase updates the working draft and persists via `orders.admin.workflows.drafts.save` (never auto-publishing):
 
 | Field on `WorkflowStage` | Action on Clone | Reason |
 | --- | --- | --- |
-| `key` | **Regenerated** (`<key>_copy`, `<key>_copy_2`, …, bounded to 48 chars, respecting `L-27c` lineage) | Must be unique across `stages[]` and never reuse a retired published key. |
+| `key` | **Regenerated** (`<key>_copy`, `<key>_copy_2`, …, bounded to 48 chars, respecting `L-27c` lineage) | Unique across `stages[]` and never reuses a retired published key. |
 | `questions[i].key` *(PR #80)* | **Regenerated** (fresh unique `stageQuestionKeySchema` keys deduplicated across the workflow) | Prevents customer answers from colliding or cross-attaching between original and cloned phases. |
 | `statusKeys` | **Cleared to `[]`** | Statuses are 1:1 with phases; Validation panel flags assignment before publish. |
-| `stageActions` (`emailTemplateKey`, `setStatusKey`, `webhookTargetKey`, `dashboardAlert`) | **Cleared to `undefined`** (`L-27b`) | Prevents accidental outbound emails, status jumps, webhooks, or alerts from a cloned phase. |
+| `completesOn` | **Reset to `"manual"`** (`N-27n`) | Prevents cloning a payment phase from producing two payment-completed phases (matching `STAGE_PAYMENT_MULTIPLE`, `shared/workflowStages.ts:248`). |
+| `stageActions` (`emailTemplateKey`, `setStatusKey`, `webhookTargetKey`, `dashboardAlert`) | **Cleared to `undefined`** (`L-27b`) | Prevents accidental outbound emails, status jumps, webhooks, or alerts. |
 | `acknowledgement` | **Reset to `{ policy: "none" }`** (clears `policyPublicId`, `source`, `message`, `signatureMode`) (`L-27b`) | Requires deliberate re-binding of legal/policy checkpoints. |
-| `folders`, `createFolders`, `fileSync` | **Reset to safe defaults** (`DEFAULT_STAGE_FOLDERS`, `createFolders: { documents: false, audio: false }`, `fileSync: { originals: null, conversionStaging: null, intakeDelivery: null }`) (`L-27b`) | Prevents accidental SharePoint folder creation or file sync to the original phase's destinations. |
-| `customerLabel` / `staffLabel` | Appends ` (copy)` (bounded to 60 chars) | Clearly labelled in the phase rail. |
-| `adminTasks[]`, `actions`, `governance`, `weight`, `content.markdown`, `decisionMessage`, `progression`, `completesOn` | Copied (plain stage settings; `adminTasks` are enum strings) | Preserves non-binding stage configuration. |
-| Validation panel feedback | Lists every cleared binding (`statusKeys`, `stageActions`, `acknowledgement`, `fileSync`) as an informational checklist for explicit re-entry (`L-27b`). | Prevents silent omissions. |
+| `folders`, `createFolders`, `fileSync` | **Reset to safe defaults** (`DEFAULT_STAGE_FOLDERS`, `createFolders: { documents: false, audio: false }`, `fileSync: { originals: null, conversionStaging: null, intakeDelivery: null }`) (`L-27b`) | Prevents accidental SharePoint folder creation or sync to the original phase's destinations. |
+| `customerLabel` / `staffLabel` | Appends ` (copy)` (bounded to 60 chars) | Immediately distinguishable in the phase rail. |
+| `adminTasks[]`, `actions`, `governance`, `weight`, `content.markdown`, `decisionMessage`, `progression` | Copied (plain stage settings; `adminTasks` are enum strings) | Preserves non-binding stage configuration. |
+| Validation panel feedback | Lists every cleared binding (`statusKeys`, `completesOn` if payment was cleared, `stageActions`, `acknowledgement`, `fileSync`) as a checklist for explicit re-entry (`L-27b`, `N-27n`). | Prevents silent omissions. |
 
-### 6.4 Stage-Key Lineage Protection (`L-27c`)
+### 6.4 Stage-Key Lineage Protection (`L-27c`, `D3`, `L-27k`)
 
-Because `order_files.stage_key` and acceptance `phase:<key>` records are not version-scoped, a stage key retired in an earlier published version must never be reused with a new meaning:
+Because `order_files.stage_key` and acceptance `phase:<key>` records are not version-scoped, a stage key retired in an earlier published version must not be reused with a new meaning:
 
-- **Lineage rule (simplest honest rule):**
-  - On every `drafts.save`, `drafts.publish`, and `workflowTransfer` import targeting an existing workflow, collect the set of all stage keys that appeared in **any earlier published version** of that workflow (`historicalKeys`) and the set of stage keys present in the draft's `baseVersionId` (`baseKeys`).
-  - A stage key in the draft is **same lineage** if it is in `baseKeys` (continuing an existing stage across versions).
-  - If a draft introduces a stage key that is **not** in `baseKeys` yet **is** in `historicalKeys` (i.e., a key retired in an earlier published version being reintroduced), the server **refuses** with validation error `STAGE_KEY_RETIRED_REUSE`.
-- **Existing workflows compatibility:** Existing published versions and drafts whose stage keys already match their `baseVersionId` continue to save and publish without breakage; only newly introduced collisions with retired keys are rejected.
+- **Exact lineage rule (`L-27k`, `D3`):**
+  - On every `drafts.save`, `drafts.publish`, and `workflowTransfer` import targeting an existing workflow, compute:
+    - `historicalKeys`: all stage keys that appeared in any earlier published version of that workflow;
+    - `allowedLineageKeys = baseKeys ∪ restoredFromKeys`, where `baseKeys` are the stage keys of `draft.baseVersionId` and `restoredFromKeys` are the stage keys of `draft.restoredFromVersionId` (when the draft was created via `restoreVersion` on the same workflow, preserving their original meaning).
+  - If a draft contains a stage key in `historicalKeys` that is **not** in `allowedLineageKeys`, the server refuses with `STAGE_KEY_RETIRED_REUSE`.
+- **Explicit case matrix (`D3`, `L-27k`):**
+  - **Restore of the same workflow (`restoreVersion`):** `restoredFromKeys` is in `allowedLineageKeys` → **allowed** (brings back retired keys with their original meaning).
+  - **Draft created by `from: "copy"` from another workflow:** creates a **new workflow** with empty `historicalKeys` → **allowed**.
+  - **Import (`workflowTransfer`) onto an existing workflow:** lineage rule **applies** against the target workflow's `historicalKeys` and current published version (`baseKeys`).
+  - **Pre-existing draft at upgrade time:** if a draft already sitting open at upgrade time trips `STAGE_KEY_RETIRED_REUSE` on its next save, the server returns an actionable validation error naming the exact key (`"Phase key '<key>' was retired in an earlier published version of this workflow. Rename it to a new key before saving."`) so the administrator can rename it cleanly without losing their draft.
 
-### 6.5 Unsaved State, Concurrency & Last Editor (`C5`, `C8` / `N-27g`)
+### 6.5 Unsaved State, Concurrency & Last Editor (`C5`, `D6`, `C8` / `N-27g`)
 
 - **Leave-page guard (`C5`):** When `dirty === true`, in-app navigation prompts an accessible confirmation dialog (`Unsaved changes — stay or discard`), and `beforeunload` is attached only while dirty.
-- **`expectedVersion` conflict (`C5`):** If a second administrator saves the draft first, `drafts.save` returns `CONFLICT`. The studio **never silently overwrites**; it displays a conflict banner with **Reload latest draft** (after confirmation) and **Copy my edits** recovery. Clone, disable, and reorder **never auto-publish**.
-- **Last-editor display name (`C8` / `N-27g`):** `drafts.get` and `drafts.save` add `updatedByDisplayName: string | null` resolved strictly from `users.fullName` (trimmed, or `null` when absent or when the user was erased/deleted). **Never falls back to an e-mail address.** When `null`, the UI renders a neutral label (`"Administrator"` or `"Former administrator"`).
+- **`expectedVersion` conflict recovery (`C5`, `D6`):** If a second administrator saves the draft first, `drafts.save` returns `CONFLICT`. The studio **never silently overwrites** and keeps the second editor's in-memory form state intact, displaying a conflict banner with two concrete actions:
+  1. **Download local draft JSON:** serializes the administrator's current unsaved draft (`{ name, definition, layout, savedLocallyAt }`) to a local `.json` file via Blob download so their edits are preserved offline; and
+  2. **Reload latest server draft:** prompts explicit confirmation before fetching and replacing local state with the server's latest revision.
+  - Clone, disable, and reorder **never auto-publish**.
+- **Last-editor display name (`C8` / `N-27g`):** `drafts.get` and `drafts.save` add `updatedByDisplayName: string | null` resolved strictly from `users.fullName` (trimmed, or `null` when absent or when the user was erased/deleted). **Never falls back to an e-mail address.** When `null`, the UI displays a neutral label (`"Administrator"` or `"Former administrator"`).
 
-### 6.6 Version Compare Endpoint (`C10`, `L-27d`, `N-27j`)
+### 6.6 Version Compare Endpoint (`C10`, `D6`, `L-27d`, `N-27j`)
 
 | Property | Specification |
 | --- | --- |
@@ -194,17 +219,17 @@ Because `order_files.stage_key` and acceptance `phase:<key>` records are not ver
 | **Input** | `z.strictObject({ workflowId: id, fromVersionId: id, toVersionId: id.optional(), toDraftId: id.optional() })` (public IDs only; exactly one of `toVersionId` or `toDraftId`). |
 | **Check order (`L-27d`)** | (1) `adminProcedure.use(requireCapability("workflows.manage"))` → (2) Verify `workflowId` exists and is not erased/tombstoned by factory reset → (3) Verify `fromVersionId` and `toVersionId`/`toDraftId` belong to `workflowId` and are not tombstoned (`NOT_FOUND` on any mismatch) → **only then** resolve draft/version payloads. |
 | **Rate limit & Audit** | Same rate-limit class as other admin read queries (`adminProcedure`). Read-only query in Inc 27; queued for Increment 34's `audit.read` logging list (`N-27j`). |
-| **Payload Cap, Plain Text & Zero Secrets (`C10`, `L-27d`)** | Bounded strictly by `MAX_STAGES` (20 phases) × explicit allowlist of non-secret `WorkflowStage` fields, with a 500-character preview cap per text value and an explicit overall response size cap. No credentials, webhook secrets, API keys, emails, internal numeric IDs, or customer data can ever appear in `before`/`after`. Client renders every `before`/`after` string as **plain text only** (never Markdown or HTML). |
+| **Numeric Response Cap, Plain Text & Zero Secrets (`C10`, `D6`, `L-27d`)** | Bounded strictly by **`MAX_STAGES = 20` phases** × explicit allowlist of non-secret `WorkflowStage` fields, max **`500` UTF-8 characters** per `before`/`after` string, and a hard **`128 KiB` serialized JSON response cap** (setting `truncated: true` if exceeded). No credentials, webhook secrets, API keys, emails, internal numeric IDs, or customer data can ever appear in `before`/`after`. Client renders every `before`/`after` string as **plain text only** (never Markdown or HTML). |
 
 ### 6.7 Summary of Server Endpoints Touched
 
 | Endpoint | Kind | Authz | Step-up | Audit event | Concurrency |
 | --- | --- | --- | --- | --- | --- |
 | `orders.admin.workflows.drafts.get` | Existing query (additive `updatedByDisplayName: string \| null`) | `workflows.manage` | No | None | Returns `rowVersion` |
-| `orders.admin.workflows.drafts.save` | Existing mutation (`disabled?`, `L-27c` lineage check, returns `updatedByDisplayName`) | `workflows.manage` | No | `workflow.draft.changed` | Optimistic `expectedVersion` |
-| `orders.admin.workflows.drafts.validate` | Existing POST query-mutation (`H-27a`, `L-27c`) | `workflows.manage` | No | None | Stateless |
+| `orders.admin.workflows.drafts.save` | Existing mutation (`disabled?`, `L-27c`/`L-27k` lineage check, returns `updatedByDisplayName`) | `workflows.manage` | No | `workflow.draft.changed` | Optimistic `expectedVersion` |
+| `orders.admin.workflows.drafts.validate` | Existing POST query-mutation (`H-27a`, `L-27c`/`L-27k`) | `workflows.manage` | No | None | Stateless |
 | `orders.admin.workflows.drafts.publish` | Existing mutation (`H-27a` + `acknowledgedDisabledGates?`) | `workflows.manage` | **Yes** (`stepUpAt`) | `workflow.changed` (records `acknowledgedDisabledGates`) | Optimistic `expectedVersion` |
-| `orders.admin.workflows.compareVersions` | **New** read-only query (`C10`, `L-27d`) | `workflows.manage` + same-workflow / non-tombstoned check | No | None (Inc 34 `audit.read` per `N-27j`) | Read-only snapshot |
+| `orders.admin.workflows.compareVersions` | **New** read-only query (`C10`, `D6`, `L-27d`) | `workflows.manage` + same-workflow / non-tombstoned check | No | None (Inc 34 `audit.read` per `N-27j`) | Read-only snapshot |
 
 ---
 
@@ -261,36 +286,39 @@ All studio surfaces use existing app tokens from `client/src/styles/index.css` a
 
 ---
 
-## 9. Portable Transfer Contract — Fail Closed (`L-27f`)
+## 9. Portable Transfer Contract — Format Version 7, Fail Closed (`D1`, `L-27f`)
 
-- `server/modules/orders/workflowTransfer.ts` defines a bumped transfer format version (`TRANSFER_FORMAT_VERSION_DISABLED = 6`) written whenever an exported workflow contains any stage with `disabled: true`, so **older servers reject the package fail-closed** rather than silently importing a disabled phase as enabled.
-- Workflows without any disabled phase continue exporting at the existing format version for backward compatibility, and older v3/v5 packages continue importing cleanly.
-- The importer enforces the exact same `H-27a` disabled-phase validation rules and `L-27c` stage-key lineage rules before accepting any import.
-- Round-trip tests verify both clean export/import of a disabled phase AND fail-closed refusal when an older parser version or invalid disabled graph is presented.
+- Increment 26 (`ea765c73`, `server/modules/orders/workflowTransfer.ts`) currently defines `TRANSFER_FORMAT_VERSION_CLEANUP = 6` with `TRANSFER_READABLE_VERSIONS = [1..6]`.
+- Increment 27 introduces **`TRANSFER_FORMAT_VERSION_DISABLED = 7`**, stamped whenever an exported workflow contains any stage with `disabled: true`.
+- **Fail-closed both ways:**
+  - **Older (Increment 26) server reading a v7 package:** refuses immediately with `PACKAGE_FORMAT_UNSUPPORTED` (because `7` is outside `[1..6]`), never silently enabling a disabled phase.
+  - **Increment 27 importer reading a hand-edited `formatVersion <= 6` package containing `disabled`:** refuses with `PACKAGE_INVALID` via a dedicated `disabledFieldPath` check (matching `cleanupFieldPath` for v6).
+- Workflows without any disabled stage continue exporting at `<= 6` for backward compatibility, and older v1–v6 packages without `disabled` continue importing cleanly.
+- The importer enforces the exact same `H-27a` disabled-phase validation rules and `L-27c`/`L-27k` stage-key lineage checks before accepting any import onto an existing workflow.
 
 ---
 
-## 10. Visual Reference: Shown in Sample, Arrives in Increment N (`R14`, `R15`, `R17`)
+## 10. Visual Reference: Shown in Sample, Arrives in Increment N (`R14`, `R15`, `R17`, `D2`)
 
-Visual mockups informed the shell, phase rail, switch rows, template chooser, and customer preview modal. Every control visible in the admin mockups is mapped below so no dead controls are shipped in Increment 27:
+Visual mockups informed the shell, phase rail, switch rows, template chooser, and customer preview modal. Every control visible in the admin mockups is mapped below so no dead or misleading controls are shipped in Increment 27:
 
 | Sample control (paraphrased) | Where it lands | Backing model / note |
 | --- | --- | --- |
 | Numbered phase rail (`N/20`, reorder, clone, delete, add button) | **Increment 27** | Maps directly to `stages[]` (`MAX_STAGES = 20`) plus Disable toggle; icon targets widened to `>= 44×44 px`. |
-| Header save state, stats strip, workflow export link, Customer preview modal | **Increment 27** | Reads existing draft/stage counts and existing workflow export (`R14`); preview opens in focus-trapped modal (`R13`). |
+| Header save state, stats strip, workflow export button, Customer preview modal | **Increment 27** | Reads existing draft/stage counts; Export invokes existing `useWorkflowTransfer.tsx` flow (`N-27o`); preview opens in focus-trapped modal (`R13`). |
 | Template chooser cards (including blank start) | **Increment 27** | Card chooser on `/admin/workflows` over existing `drafts.create` sources (`phases`, `standard`, `blank`, `copy`) — zero new server model (`R14`). |
-| Short one-line phase summary field | **Deferred (not in Inc 27)** | Cannot ride cleanly on `customerLabel` (60-char title) or `content.markdown` (full instructions) without conflating fields; would require an additive schema field if requested in a later increment. |
+| Short one-line phase summary field | **Deferred (not in Inc 27)** | Cannot ride cleanly on `customerLabel` (60-char title) or `content.markdown` (full instructions) without conflating fields; deferred unless added as a new field in a later increment. |
 | Phase actor selector (customer vs staff owner) | **Increment 30** | Arrives with per-phase responsible actor & co-reviewer model (`ownership` tab). |
 | Turnaround duration target (business days) | **Increment 31** | Arrives with Business Calendar & Turnaround SLA clocks (`progress` tab expands to Progress & turnaround). |
 | Typed question formats (single-choice options list, typed fields) | **Increment 32** | Increment 27 edits PR #80's plain-text `questions[]` (`prompt` + `required`, max 40); reusable typed library lands in Increment 32 (R2). |
-| Reference-file required gate toggle | **Partial in Inc 27 / Full in Inc 33** | Document upload availability is covered today by `actions.uploadDocuments`; a strict minimum-file-count completion gate arrives with composable transition gates in Increment 33. |
-| Staff-approval required gate toggle | **Increment 27** | Covered directly by existing `adminTasks` (`"review_submission"`) combined with `completesOn` (`"customer"` / `"manual"`), surfaced as a clean switch in the `gates` tab. |
+| Reference-file required gate toggle | **Increment 33** *(upload toggle only in Inc 27)* | `actions.uploadDocuments` enables uploads only and does not enforce a minimum file count; labelled honestly as **"Allow document uploads"** in `questions` (`D2`). True minimum-file-count gate lands in Increment 33. |
+| Staff-approval required gate toggle | **Increment 27** *(customer-submitted phases only)* | Enforced today by `review_submission` at `stages.ts:319,562` and `STAGE_REVIEW_PENDING` (`409`) on customer-submitted phases (`D2`); labelled **"Team review required after customer submission"** in `gates`. |
 | Notify assigned owner toggle | **Increment 30** | Arrives when `orders.assigned_staff_id` exists. |
 | Create internal review task toggle | **Increment 34** | Arrives with Internal Task Center (`internal_tasks`). |
 
 ---
 
-## 11. Test Plan & Clicked-Pass Verification (`C9`, `H-27a`, `L-27b`–`L-27f`)
+## 11. Test Plan & Clicked-Pass Verification (`C9`, `D1`–`D6`, `H-27a`, `L-27b`–`L-27l`)
 
 All tests use synthetic data (`Zeus Greene`, `RPCUS-ZEUGREE-A1B2C3D4`, `example.test`) and run via `scripts/dev/test.sh`, `scripts/dev/tc.sh`, and `scripts/dev/lint.sh .`.
 
@@ -300,28 +328,28 @@ All tests use synthetic data (`Zeus Greene`, `RPCUS-ZEUGREE-A1B2C3D4`, `example.
   - `H-27a.2`: blocking errors `STAGE_PATH_BROKEN_BY_DISABLED`, `STAGE_INITIAL_DISABLED`, `STAGE_ALL_DISABLED`.
   - `H-27a.4`: `orderFolderPlan.ts` skips disabled stages (R3); progress weight denominator excludes disabled stages so `100%` stays reachable (`N-27h`).
 - `shared/workflowDiff.test.ts` *(new)*:
-  - Phase added/removed/reordered/disabled; field changes grouped by stable slug; 500-char cap; explicit non-secret allowlist; format-1/2 derived stages diff cleanly.
+  - Phase added/removed/reordered/disabled; field changes grouped by stable slug; 500-char field cap and `128 KiB` response cap (`truncated: true`); explicit non-secret allowlist; format-1/2 derived stages diff cleanly.
 
 ### 11.2 Server & Portability Tests
 - `server/modules/orders/workflowDesigner.test.ts`:
-  - `H-27a.3`: publishing a draft that disables a payment, policy, or review-gated phase is refused unless `acknowledgedDisabledGates` is supplied; when supplied, it is recorded in the `workflow.changed` audit event.
-  - `H-27a.4`: runtime `orders.transition`, `files.resolveStage`, `questions`, `acceptance`, `stageActions`, and `automations` treat disabled stage keys as not open (HTTP `409` on transition; zero emails/webhooks/alerts).
+  - `H-27a.3`: publishing a draft that disables a payment, policy, or review-gated phase is refused unless `acknowledgedDisabledGates` is supplied; when supplied, recorded in the `workflow.changed` audit event.
+  - `H-27a.4` + `D4` + `N-27m`: every status-changing path in §6.1's matrix (customer progression, staff transition, override, automation, stage action `setStatusKey`, payment callback, portable order import) refuses targets owned by a disabled phase on the order's bound version (`STAGE_DISABLED`, `409`), while the same global status key on a **different** workflow version where its phase is enabled continues working cleanly.
   - `C2` (existing orders): orders pinned to older versions, orders on a version published before a phase was disabled, and orders mid-phase when a newer default version disables that phase all behave identically.
-  - `C3` + `L-27b` (clone): regenerates `stage.key` and `questions[i].key`, clears `statusKeys`, `stageActions`, `acknowledgement` policy binding, and `folders`/`createFolders`/`fileSync`; publishes cleanly once statuses are assigned; answers never cross-attach.
-  - `L-27c` (lineage): reusing a retired published stage key is refused (`STAGE_KEY_RETIRED_REUSE`) on save, publish, and import; existing workflows continuing `baseVersionId` keys pass unaffected.
+  - `C3` + `L-27b` + `N-27n` (clone): regenerates `stage.key` and `questions[i].key`, resets `completesOn` to `"manual"`, clears `statusKeys`, `stageActions`, `acknowledgement` policy binding, and `folders`/`createFolders`/`fileSync`; publishes cleanly once statuses are assigned; answers never cross-attach.
+  - `L-27c` + `D3` + `L-27k` (lineage): (1) same-workflow `restoreVersion` of a retired key passes; (2) fresh reuse of a retired key fails (`STAGE_KEY_RETIRED_REUSE`, naming the key); (3) `from: "copy"` from another workflow passes; (4) import onto an existing workflow refuses retired reuse.
   - `C5`: optimistic `expectedVersion` mismatch rejects stale saves after clone/disable/reorder.
   - `C8` / `N-27g`: `updatedByDisplayName` returns `fullName` or `null` (including for erased users) — never an email address.
-  - `C10` / `L-27d`: `compareVersions` checks `workflows.manage` → same-workflow ownership (`404`) → non-tombstoned before reading payloads, returns public IDs only, caps response size, and never emits secrets.
+  - `C10` / `L-27d`: `compareVersions` checks `workflows.manage` → same-workflow ownership (`404`) → non-tombstoned before reading payloads, returns public IDs only, caps response at `128 KiB`, and never emits secrets.
 - `server/modules/orders/workflowTransfer.test.ts`:
-  - `L-27f`: workflow with `disabled: true` exports at bumped format version `6` (rejected fail-closed by older-format parser); importer enforces `H-27a` + `L-27c`; round-trip preserves `disabled: true`; older v3/v5 packages still import cleanly.
+  - `D1` + `L-27f`: workflow with `disabled: true` exports at **`formatVersion: 7`**; a v6-only reader rejects v7 with `PACKAGE_FORMAT_UNSUPPORTED`; a `formatVersion <= 6` file containing `disabled` is rejected with `PACKAGE_INVALID`; importer enforces `H-27a` + `L-27k`; round-trip preserves `disabled: true`; v1–v6 packages without `disabled` import cleanly.
 
 ### 11.3 Client Studio, Preview & Accessibility Tests
 - `client/src/features/orders/pages/workflows/workflowStudio.test.tsx` *(new)*:
   - Renders Phase rail (`N/20`), Phase editor with the 7 backed underline tabs in `R12` order (`content`, `questions`, `gates`, `actions`, `progress`, `uploads`, `folders`), and collapsible Validation panel; verifies `ownership` and Turnaround/SLA controls are absent.
   - `?phase=` / `?group=` deep links work and unknown values never reflect into DOM or live regions (`N-27i`).
-  - `C4` + `L-27e` (Customer preview modal): opens from header, traps focus, closes on `Escape` returning focus, renders via shared `PhaseWizard` + `SafePolicyText` (`format="safe_markdown"`), strips markup payloads, hides disabled and staff-only fields (`staffLabel`, `adminTasks`), calls `shared/orderFileFolder.ts`, and matches customer component output.
-  - `C5`: unsaved leave-page guard fires when dirty; `expectedVersion` conflict shows non-destructive reload/copy recovery.
-  - `L-27b`: Validation panel lists cleared bindings after cloning a phase.
+  - `C4` + `L-27e` + `L-27l` (Customer preview modal): opens from header, traps focus, closes on `Escape` returning focus, renders via shared `PhaseWizard` + `SafePolicyText` (`format="safe_markdown"`) inside the stub data provider with **zero network/tRPC calls**, strips markup payloads, hides disabled and staff-only fields (`staffLabel`, `adminTasks`), calls `shared/orderFileFolder.ts`, and matches customer component output.
+  - `C5` + `D6`: unsaved leave-page guard fires when dirty; `expectedVersion` conflict keeps edits intact and offers **Download local draft JSON** + confirmed **Reload latest server draft**.
+  - `L-27b` + `N-27n`: Validation panel lists cleared bindings (including reset `completesOn`) after cloning a phase.
   - Keyboard navigation (arrow keys on underline tabs, Move up/down focus retention, validation jump-to-field focus, `Escape` closes mobile drawer).
   - Automated `axe` run (`vitest-axe` / `axe-core`) on Studio, Preview modal, and Compare views with **zero critical/serious violations**.
 - `client/src/features/orders/pages/workflows/workflowCompare.test.tsx` *(new)*:
@@ -336,11 +364,11 @@ All tests use synthetic data (`Zeus Greene`, `RPCUS-ZEUGREE-A1B2C3D4`, `example.
 
 ---
 
-## 12. Documents to Update When Increment 27 Implements (`C9`)
+## 12. Documents to Update When Increment 27 Implements (`D5`)
 
 When Increment 27 implementation lands on `main`, the implementation PR must update:
 
-1. **Admin Workflow Guide** (`docs/guides/` — studio workspace, cloning phases, disabling phases, stage-key lineage, and comparing versions).
-2. **Project status file** (`docs/STATUS.md` — mark Increment 27 complete with head SHA and verification summary).
-3. **Application context file** (repository application context folder — record `WorkflowStage.disabled`, `TRANSFER_FORMAT_VERSION_DISABLED`, `compareVersions`, and `/admin/workflows/:workflowId/compare`).
-4. **Session log** (repository session log folder — concise summary of Increment 27 delivery, synthetic data only).
+1. **Admin & Transfer Guides:** `docs/guides/ADMIN_GUIDE.md` (studio workspace, cloning phases, disabling phases, stage-key lineage, comparing versions) and `docs/guides/WORKFLOW_TRANSFER.md` (format version `7` fail-closed rule).
+2. **Project status file:** `docs/application-context/STATUS.md` (mark Increment 27 complete with head SHA and verification summary).
+3. **Application context file:** `docs/application-context/APPLICATION_CONTEXT.md` (record `WorkflowStage.disabled`, `TRANSFER_FORMAT_VERSION_DISABLED = 7`, `compareVersions`, and `/admin/workflows/:workflowId/compare`).
+4. **Session log:** `docs/session-logs/` (concise Increment 27 delivery entry, synthetic data only).
