@@ -12,12 +12,13 @@ import { Copy, Workflow } from "lucide-react";
 import { useRef, useState, type Ref, type RefObject } from "react";
 import { Link, useLocation } from "wouter";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
-import { Badge, Button, Callout, Card, ConfirmDialog, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, RadioGroup, Select, Skeleton, StepUpCancelledError, useStepUp, useToast } from "@/ui";
+import { Badge, Button, Callout, Card, ConfirmDialog, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Select, Skeleton, StepUpCancelledError, useStepUp, useToast } from "@/ui";
 import { OrderStatusBadge } from "../shared";
 import { stateColor, useCatalogColors } from "./workflows/catalogColors";
 import { CloneWorkflowDialog, type CloneWorkflowSource } from "./workflows/CloneWorkflowDialog";
 import { PublishDraftRowAction } from "./workflows/PublishDraftDialog";
 import { keyFromLabel, type DraftListRow, type WorkflowListRow } from "./workflows/model";
+import { TemplateLibraryChooser, type DraftTemplateSource } from "./workflows/studio/TemplateLibraryChooser";
 import { useWorkflowTransfer } from "./workflows/useWorkflowTransfer";
 
 export default function AdminWorkflowsPage() {
@@ -495,7 +496,7 @@ function NewWorkflowDialog({ workflows, onClose, onCreated }: { workflows: Workf
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
   const [keyTouched, setKeyTouched] = useState(false);
-  const [from, setFrom] = useState<"phases" | "standard" | "blank" | "copy">("phases");
+  const [from, setFrom] = useState<DraftTemplateSource>("phases");
   const [copyFrom, setCopyFrom] = useState(copyable[0]?.currentVersionPublicId ?? "");
   const [errors, setErrors] = useState<{ name?: string; key?: string; copy?: string; form?: string }>({});
   const taken = new Set(workflows.map((wf) => wf.workflowKey));
@@ -565,16 +566,10 @@ function NewWorkflowDialog({ workflows, onClose, onCreated }: { workflows: Workf
             }}
           />
         </Field>
-        <RadioGroup
-          legend="Start from"
+        <TemplateLibraryChooser
           value={from}
-          onValueChange={(value) => setFrom(value as typeof from)}
-          options={[
-            { value: "phases", label: "ReadyPackets phases (recommended)", description: "Seven phases from payment to delivery, with customer uploads, review and a progress bar." },
-            { value: "standard", label: "The standard workflow (statuses)", description: "Submitted, In review, Waiting on customer, Completed, Cancelled. No phases." },
-            { value: "blank", label: "Blank", description: "Only a start status and a final status." },
-            { value: "copy", label: "A copy of an existing workflow", description: "Its current published version.", disabled: copyable.length === 0 },
-          ]}
+          onChange={setFrom}
+          hasCopyableWorkflows={copyable.length > 0}
         />
         {from === "copy" ? (
           <Field label="Workflow to copy" required error={errors.copy}>
