@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
-import type { WorkflowStage } from "@shared/workflowStages";
+import { WORKFLOW_MARKUP_MESSAGE, type WorkflowStage } from "@shared/workflowStages";
 import type * as trpcModule from "@/lib/trpc";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
 import { PhaseForm } from "@/ui/phases/PhaseForm";
@@ -14,6 +14,7 @@ import { StageQuestions } from "../../stages/StageQuestions";
 import AdminWorkflowsPage from "../AdminWorkflowsPage";
 import AdminWorkflowStatusesPage from "./AdminWorkflowStatusesPage";
 import { RemoveStatusDialog } from "./RemoveStatusDialog";
+import { RestoreVersionButton } from "./RestoreVersionButton";
 import WorkflowDesignerPage from "./WorkflowDesignerPage";
 import WorkflowVersionPage from "./WorkflowVersionPage";
 import WorkflowVersionsPage from "./WorkflowVersionsPage";
@@ -258,7 +259,7 @@ describe("Increment 26 W1: schema-complete status removal from drafts", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Statuses not used in any phase" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Remove Kept from workflow" }));
+    await user.click(screen.getByRole("button", { name: "Remove from workflow: Kept" }));
 
     const dialog = await screen.findByRole("dialog", { name: /Remove status “Kept”/ });
     await user.click(within(dialog).getByRole("button", { name: "Remove status and references" }));
@@ -277,7 +278,7 @@ describe("Increment 26 W1: schema-complete status removal from drafts", () => {
     };
     const { validReplacementStatuses, stepOfIssue } = await import("./model");
     expect(stepOfIssue({ severity: "error", code: "INITIAL_CANCELED", path: "states.0", message: "Cancelled cannot be start." })).toBe("statuses");
-    expect(stepOfIssue({ severity: "error", code: "TEXT_MARKUP", path: "stages.0.questions.0.prompt", message: "Use plain text without markup (for example no < or HTML tags)." })).toBe("rules");
+    expect(stepOfIssue({ severity: "error", code: "TEXT_MARKUP", path: "stages.0.questions.0.prompt", message: WORKFLOW_MARKUP_MESSAGE })).toBe("rules");
     expect(validReplacementStatuses(def, 0)).toEqual([]);
 
     const onConfirm = vi.fn();
@@ -312,7 +313,7 @@ describe("Increment 26 W2: larger acceptance controls and 44 px targets", () => 
             { key: "review", label: "In review", tone: "warning" },
           ]}
           takenStatuses={new Map()}
-          errors={{ "questions.0.prompt": "Use plain text without markup (for example no < or HTML tags)." }}
+          errors={{ "questions.0.prompt": WORKFLOW_MARKUP_MESSAGE }}
         />
       </main>,
     );
@@ -338,7 +339,7 @@ describe("Increment 26 W2: larger acceptance controls and 44 px targets", () => 
     expect(onChange).toHaveBeenCalled();
 
     // D2: server markup refusal renders inline on the Question 1 prompt field.
-    expect(screen.getByText("Use plain text without markup (for example no < or HTML tags).")).toBeInTheDocument();
+    expect(screen.getByText(WORKFLOW_MARKUP_MESSAGE)).toBeInTheDocument();
 
     await expectNoAxeViolations(container);
   });
@@ -581,7 +582,7 @@ describe("Increment 26 W4: phase-level workflow questions", () => {
     await expectNoAxeViolations(container);
 
     // L-26g: removing the last question omits the `questions` key completely.
-    await user.click(screen.getByRole("button", { name: "Remove question 1" }));
+    await user.click(screen.getByRole("button", { name: /^Remove question 1/ }));
     expect("questions" in latestStage).toBe(false);
   });
 
@@ -950,7 +951,7 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
       { path: "/admin/workflows/drafts/draft-d6a" },
     );
 
-    const removeBtn = await screen.findByRole("button", { name: "Remove Unused One from workflow" });
+    const removeBtn = await screen.findByRole("button", { name: "Remove from workflow: Unused One" });
     await user.click(removeBtn);
     await screen.findByRole("dialog", { name: /Remove status “Unused One”/ });
     await user.keyboard("{Escape}");
@@ -1055,10 +1056,10 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     expect(document.title).toBe("Cloned workflow · ReadyPackets");
 
     // Removing Unused A moves focus to the next unused status's named Remove button (Unused B)
-    await user.click(await screen.findByRole("button", { name: "Remove Unused A from workflow" }));
+    await user.click(await screen.findByRole("button", { name: "Remove from workflow: Unused A" }));
     const dlgA = await screen.findByRole("dialog", { name: /Remove status “Unused A”/ });
     await user.click(within(dlgA).getByRole("button", { name: "Remove status" }));
-    const removeB = await screen.findByRole("button", { name: "Remove Unused B from workflow" });
+    const removeB = await screen.findByRole("button", { name: "Remove from workflow: Unused B" });
     await waitFor(() => expect(document.activeElement).toBe(removeB));
 
     // Removing the last unused status moves focus to the named main heading, never an unnamed div
@@ -1115,7 +1116,7 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     // D7 inline blur validation without saving
     await user.type(q1, "<script>alert(1)</script>");
     await user.tab();
-    expect(await screen.findByText("Use plain text without markup (for example no < or HTML tags).")).toBeInTheDocument();
+    expect(await screen.findByText(WORKFLOW_MARKUP_MESSAGE)).toBeInTheDocument();
 
     // Add second question -> focuses Question 2 prompt (D6d)
     await user.click(addBtn);
@@ -1123,14 +1124,14 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     await waitFor(() => expect(document.activeElement).toBe(q2));
 
     // Remove Question 1 -> focuses remaining (next) question prompt (D6c)
-    await user.click(screen.getByRole("button", { name: "Remove question 1" }));
+    await user.click(screen.getByRole("button", { name: /^Remove question 1/ }));
     await waitFor(() => {
       const remaining = screen.getByLabelText(/Question 1 prompt/i);
       expect(document.activeElement).toBe(remaining);
     });
 
     // Remove last question -> focuses Add question button, never BODY (D6c)
-    await user.click(screen.getByRole("button", { name: "Remove question 1" }));
+    await user.click(screen.getByRole("button", { name: /^Remove question 1/ }));
     await waitFor(() => expect(document.activeElement).toBe(addBtn));
   });
 
@@ -1211,7 +1212,7 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
           severity: "error",
           code: "TEXT_MARKUP",
           path: "stages.0.questions.0.prompt",
-          message: "Use plain text without markup (for example no < or HTML tags).",
+          message: WORKFLOW_MARKUP_MESSAGE,
         },
       ],
       publishable: false,
@@ -1261,7 +1262,7 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     await user.click(await screen.findByRole("tab", { name: "Statuses wizard" }));
     await user.click(screen.getByRole("button", { name: /Show problems/i }));
     expect(
-      await screen.findByText(/Phase “Intake”, Question 1: Use plain text without markup/),
+      await screen.findByText(`Phase “Intake”, Question 1: ${WORKFLOW_MARKUP_MESSAGE}`),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Show: Phase “Intake”, Question 1/i }));
@@ -1463,5 +1464,223 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     await user.click(await screen.findByRole("radio", { name: /Remap references to another status/i }));
     expect(await screen.findByText("Any other status in this draft can replace this one.")).toBeInTheDocument();
     r3b.unmount();
+  });
+
+  it("D6g & D7-r3: keeps visible text first in accessible names (WCAG 2.5.3), includes phase name on Remove question, and passes axe on the Phases tab", async () => {
+    const draft = {
+      publicId: "draft-d6g",
+      workflowPublicId: null,
+      workflowKey: "d6g_wf",
+      name: "D6g workflow",
+      rowVersion: 1,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "D6g workflow",
+        states: [
+          { key: "submitted", label: "Submitted", customerLabel: "Submitted", kind: "initial", tone: "info", order: 0 },
+          { key: "in_review", label: "In review", customerLabel: "In review", kind: "normal", tone: "warning", order: 1 },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success", order: 2 },
+          { key: "legacy_unused", label: "Legacy Unused", customerLabel: "Legacy Unused", kind: "normal", tone: "neutral", order: 3 },
+        ],
+        transitions: [
+          { from: "submitted", to: "in_review", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false },
+          { from: "in_review", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false },
+        ],
+        stages: [
+          {
+            key: "intake",
+            customerLabel: "Intake",
+            staffLabel: "Intake",
+            statusKeys: ["submitted"],
+            completesOn: "customer",
+            progression: "next",
+            actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: true },
+            adminTasks: ["review_submission"],
+            acknowledgement: { policy: "none" },
+            questions: [{ key: "q_1", prompt: "First intake question", required: true }],
+            folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+            fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+          },
+          {
+            key: "review",
+            customerLabel: "Review",
+            staffLabel: "Review",
+            statusKeys: ["in_review"],
+            completesOn: "customer",
+            progression: "next",
+            actions: { uploadDocuments: true, uploadAudio: false, recordAudio: false, answerQuestions: true },
+            adminTasks: ["review_submission"],
+            acknowledgement: { policy: "none" },
+            questions: [{ key: "q_1", prompt: "First review question", required: false }],
+            folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+            fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+          },
+        ],
+      },
+    };
+    handlers.set("orders.admin.workflows.drafts.get", () => draft);
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+
+    const { container } = renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-d6g" },
+    );
+
+    // D6g: visible text "Remove from workflow" comes first in the accessible name (WCAG 2.5.3)
+    const unusedRemoveBtn = await screen.findByRole("button", { name: "Remove from workflow: Legacy Unused" });
+    expect(unusedRemoveBtn.textContent).toContain("Remove from workflow");
+    expect(unusedRemoveBtn.getAttribute("aria-label")).toBeNull();
+
+    // D7-r3: Remove question buttons include the phase name and are unique across phases
+    expect(screen.getByRole("button", { name: "Remove question 1: Intake" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove question 1: Review" })).toBeInTheDocument();
+
+    // Axe check on the Phases tab (catches label-content-name-mismatch / WCAG 2.5.3)
+    await expectNoAxeViolations(container);
+  });
+
+  it("D6h: returns focus to Restore this version on Escape and Close from the 'A draft already exists' dialog", async () => {
+    const user = userEvent.setup();
+    handlers.set("orders.admin.workflows.restoreVersion", () =>
+      Promise.reject({
+        data: {
+          safe: {
+            domainCode: "CONFLICT",
+            reasonCode: "WORKFLOW_DRAFT_EXISTS",
+            safeMessage: "A draft already exists for this workflow.",
+            details: { draftId: "draft_existing" },
+          },
+        },
+      }),
+    );
+
+    renderUi(
+      <main>
+        <RestoreVersionButton workflowId="wf_1" versionId="ver_1" versionNumber={1} isCurrent={false} />
+      </main>,
+      { path: "/admin/workflows/wf_1/versions" },
+    );
+
+    const restoreBtn = screen.getByRole("button", { name: "Restore this version" });
+
+    // Trigger "A draft already exists" and dismiss with Escape -> focus returns to Restore this version
+    await user.click(restoreBtn);
+    await user.click(await screen.findByRole("button", { name: "Create draft from version 1" }));
+    await screen.findByRole("dialog", { name: "A draft already exists" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "A draft already exists" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(restoreBtn));
+
+    // Re-open and dismiss with Close button -> focus returns to Restore this version
+    await user.click(restoreBtn);
+    await user.click(await screen.findByRole("button", { name: "Create draft from version 1" }));
+    const existsDialog = await screen.findByRole("dialog", { name: "A draft already exists" });
+    await user.click(within(existsDialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "A draft already exists" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(restoreBtn));
+  });
+
+  it("D7-r2a: WORKFLOW_MARKUP_MESSAGE names HTML/XML tags with an example without claiming bare '<' is refused, and blur accepts bare '<'", async () => {
+    const user = userEvent.setup();
+    expect(WORKFLOW_MARKUP_MESSAGE).toMatch(/HTML or XML tags/i);
+    expect(WORKFLOW_MARKUP_MESSAGE).not.toMatch(/no </i);
+
+    function Harness() {
+      const [stage, setStage] = useState<WorkflowStage>(
+        () =>
+          ({
+            key: "intake",
+            customerLabel: "Intake",
+            staffLabel: "Intake",
+            statusKeys: ["submitted"],
+            completesOn: "customer",
+            progression: "next",
+            actions: { uploadDocuments: false, uploadAudio: false, recordAudio: false, answerQuestions: true },
+            adminTasks: [],
+            acknowledgement: { policy: "none" },
+            questions: [{ key: "q_1", prompt: "", required: false }],
+            folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+            fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+          }) as unknown as WorkflowStage,
+      );
+      return (
+        <main>
+          <PhaseForm
+            idPrefix="p-r2a"
+            index={0}
+            stage={stage}
+            onChange={setStage}
+            statusOptions={[{ key: "submitted", label: "Submitted", tone: "info" }]}
+            takenStatuses={new Map()}
+            workflowStatusKeys={["submitted"]}
+            errors={{}}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<Harness />);
+    const prompt = screen.getByLabelText(/Question 1 prompt/i);
+    await user.type(prompt, "Score < 10 is fine");
+    await user.tab();
+    expect(screen.queryByText(WORKFLOW_MARKUP_MESSAGE)).toBeNull();
+
+    await user.clear(prompt);
+    await user.type(prompt, "No <b>tags</b>");
+    await user.tab();
+    expect(await screen.findByText(WORKFLOW_MARKUP_MESSAGE)).toBeInTheDocument();
+  });
+
+  it("D7-r2b: de-duplicates INITIAL_CANCELED by code+path and does not list it twice when Show problems is open on Statuses wizard", async () => {
+    const user = userEvent.setup();
+    const cancelMsg =
+      "Status 1 (“Canceled”): a cancelled status cannot be the starting status. Choose a non-final, non-cancelled status where new orders begin.";
+    const draft = {
+      publicId: "draft-r2b",
+      workflowPublicId: null,
+      workflowKey: "r2b_wf",
+      name: "R2b workflow",
+      rowVersion: 1,
+      issues: [
+        { severity: "error", code: "INITIAL_CANCELED", path: "states.0", message: cancelMsg },
+        { severity: "error", code: "INITIAL_CANCELED", path: "states.0", message: cancelMsg },
+      ],
+      publishable: false,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "R2b workflow",
+        states: [
+          { key: "canceled", label: "Canceled", customerLabel: "Canceled", kind: "initial", tone: "neutral", order: 0 },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success", order: 1 },
+        ],
+        transitions: [{ from: "canceled", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [],
+      },
+    };
+    handlers.set("orders.admin.workflows.drafts.get", () => draft);
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+
+    renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-r2b" },
+    );
+
+    await user.click(await screen.findByRole("tab", { name: "Statuses wizard" }));
+    expect(screen.getAllByText(cancelMsg)).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: /Show problems/i }));
+    expect(screen.getAllByText(cancelMsg)).toHaveLength(1);
   });
 });

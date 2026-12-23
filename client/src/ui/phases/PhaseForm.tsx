@@ -388,6 +388,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           disabled={disabled}
           id={id}
           stageIndex={index}
+          stageLabel={phaseName}
           onChange={(nextQuestions) => {
             const prevCount = ((stage as WorkflowStage & { questions?: StageQuestionTemplate[] }).questions ?? []).length;
             const copy = { ...stage } as WorkflowStage & { questions?: StageQuestionTemplate[] };

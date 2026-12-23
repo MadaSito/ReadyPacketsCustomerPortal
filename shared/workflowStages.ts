@@ -49,7 +49,7 @@ export type StageUploadIntent = (typeof STAGE_UPLOAD_INTENTS)[number];
 
 /** Shared markup rejection rule matching workflowTransfer.ts (`TEXT_MARKUP`) so every published workflow round-trips cleanly. */
 export const WORKFLOW_MARKUP_RE = /<\s*[a-z!/?]/i;
-export const WORKFLOW_MARKUP_MESSAGE = "Use plain text without markup (for example no < or HTML tags).";
+export const WORKFLOW_MARKUP_MESSAGE = "Use plain text without HTML or XML tags (for example, <b> or <script>).";
 
 export const stageKeySchema = z
   .string()

@@ -37,6 +37,7 @@ export function PhaseQuestionsSection({
   disabled,
   id,
   stageIndex,
+  stageLabel,
 }: {
   questions: readonly StageQuestionTemplate[];
   onChange: (next: StageQuestionTemplate[]) => void;
@@ -44,6 +45,7 @@ export function PhaseQuestionsSection({
   disabled: boolean;
   id: (suffix: string) => string;
   stageIndex?: number;
+  stageLabel?: string;
 }) {
   const [touchedKeys, setTouchedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const addButtonRef = useRef<HTMLButtonElement>(null);
@@ -152,7 +154,7 @@ export function PhaseQuestionsSection({
                     <IconButton
                       size="sm"
                       variant="ghost"
-                      label={`Remove question ${number}`}
+                      label={stageLabel ? `Remove question ${number}: ${stageLabel}` : `Remove question ${number}`}
                       icon={<Trash2 />}
                       disabled={disabled}
                       onClick={() => removeAt(index)}
