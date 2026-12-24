@@ -330,6 +330,17 @@ expect 'backup result' "$(systemctl show readypackets-backup@cli.service -p Resu
 expect 'verified archives recorded by this run' "$(sql "$verified_archives")" "$((archives_before + 1))"
 expect 'verifications recorded by this run' "$(sql "SELECT COUNT(*) FROM readypackets.backup_verifications WHERE state = 'completed'")" "$((verifications_before + 1))"
 
+step 'the knowledge attachment clean-up dry run works on the installed release (BACKUP_AND_RESTORE.md section 2a)'
+# Dry run only: it changes nothing. It runs inside the ops sandbox with the installed credentials.
+orphans_status=0
+bash "$ci_scripts_dir/../../deploy/knowledge-orphans.sh" >"$work/orphans.json" 2>"$work/orphans.err" || orphans_status=$?
+if [[ $orphans_status != 0 ]]; then
+    cat -- "$work/orphans.err" >&2
+    fail "knowledge-orphans dry run: expected exit 0, got $orphans_status"
+fi
+jq -e '.ok == true and .operation == "backup.knowledge_orphans" and .mode == "dry_run" and .applied == null' "$work/orphans.json" >/dev/null ||
+    fail 'knowledge-orphans dry run: expected "ok":true in its JSON report'
+
 step 'restart of every service (as after a reboot) keeps the portal working'
 systemctl restart mysql.service
 systemctl restart readypackets-worker.service readypackets-portal.service nginx.service

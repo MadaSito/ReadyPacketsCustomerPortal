@@ -7,6 +7,8 @@ type Outputs = inferRouterOutputs<AppRouter>;
 export type BackupList = Outputs["backup"]["admin"]["list"];
 export type Archive = BackupList["items"][number];
 export type BackupDetail = Outputs["backup"]["admin"]["detail"];
+/** LD-P4a: runbook section named when a backup is refused for missing or altered files (matches the server text). */
+export const STORAGE_FINDINGS_RUNBOOK = "docs/operations/BACKUP_AND_RESTORE.md, section 2a (files missing on disk)";
 export type Verification = BackupDetail["verifications"][number];
 export type RestoreDrill = BackupDetail["restores"][number];
 export type Hold = BackupDetail["holds"][number];
@@ -152,4 +154,15 @@ export function recommendedArchive(items: readonly Archive[]): Archive | null {
   return items.find((a) => a.isLastKnownGood && a.state === "completed")
     ?? items.find((a) => a.state === "completed" && a.verificationStatus === "verified")
     ?? null;
+}
+
+/**
+ * M-P16 / LD-P2: the named warning for a backup made before knowledge article attachments were included. On restore,
+ * the portal removes those attachments from their articles in the restored copy (so later backups are not blocked).
+ */
+export const KNOWLEDGE_WARNING = "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS";
+export const KNOWLEDGE_WARNING_VERIFY_TEXT =
+  "This backup was made before files attached to knowledge articles were included. Restoring it removes those attachments from their articles; upload them again afterwards.";
+export function knowledgeRemovedText(count: number): string {
+  return `${count.toLocaleString()} ${count === 1 ? "attachment was" : "attachments were"} removed from ${count === 1 ? "its article" : "their articles"} because ${count === 1 ? "its file was" : "their files were"} not in this backup. Upload ${count === 1 ? "it" : "them"} again.`;
 }
