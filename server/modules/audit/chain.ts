@@ -170,11 +170,7 @@ export function createChainService(deps: { db: Db; clock: Clock; logger: Logger;
     }
     if (boundedSecs === undefined) await ensureHead(deps.db);
     return deps.db.transaction(async (tx) => {
-      let prevTimeout: number | null = null;
       if (boundedSecs !== undefined) {
-        const [cur] = (await tx.execute(sql`SELECT @@SESSION.innodb_lock_wait_timeout AS v`)) as unknown as [{ v?: unknown }[]];
-        const parsed = Number(cur?.[0]?.v);
-        prevTimeout = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : null;
         await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${boundedSecs}`);
       }
       try {
@@ -242,16 +238,9 @@ export function createChainService(deps: { db: Db; clock: Clock; logger: Logger;
           .where(eq(auditChainHead.id, HEAD_ID));
         return { sealed: rows.length, headSeq: seq, more };
       } finally {
-        if (prevTimeout !== null) {
-          await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${prevTimeout}`).catch((error: unknown) => {
-            log.warn("failed to restore innodb_lock_wait_timeout after bounded audit seal", {
-              reason_code: "AUDIT_CHAIN_LOCK_TIMEOUT_RESTORE_FAILED",
-              ...safeRestoreErrorMeta(error),
-            });
-          });
-        } else if (boundedSecs !== undefined) {
+        if (boundedSecs !== undefined) {
           await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = DEFAULT`).catch((error: unknown) => {
-            log.warn("failed to restore innodb_lock_wait_timeout after bounded audit seal", {
+            log.warn("failed to reset innodb_lock_wait_timeout after bounded audit seal", {
               reason_code: "AUDIT_CHAIN_LOCK_TIMEOUT_RESTORE_FAILED",
               ...safeRestoreErrorMeta(error),
             });

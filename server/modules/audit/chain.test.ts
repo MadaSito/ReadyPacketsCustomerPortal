@@ -277,4 +277,28 @@ describe("audit hash chain (real MySQL)", () => {
     });
     expect(JSON.stringify(warns)).not.toContain("SENSITIVE SQL TEXT");
   });
+
+  it("N-25cu: bounded seal resets innodb_lock_wait_timeout to @@GLOBAL default and heals a pre-shortened session", async () => {
+    // (a) After a bounded seal, session timeout equals @@GLOBAL.innodb_lock_wait_timeout.
+    // (b) A connection pre-set to a short session value (2s) is healed back to @@GLOBAL after one bounded seal.
+    // Mutation caught: reading previous @@SESSION value and restoring to it would leave the connection stuck at 2s.
+    let sessionAfter = -1;
+    let globalVal = -1;
+    const healingDb = Object.create(t.db) as typeof t.db;
+    healingDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = 2`);
+      const out = await fn(tx);
+      const [rows] = (await tx.execute(sql`SELECT @@SESSION.innodb_lock_wait_timeout AS s, @@GLOBAL.innodb_lock_wait_timeout AS g`)) as unknown as [{ s: unknown; g: unknown }[]];
+      sessionAfter = Number(rows?.[0]?.s);
+      globalVal = Number(rows?.[0]?.g);
+      return out;
+    })) as typeof t.db.transaction;
+    const healChain = createChainService({
+      db: healingDb, clock: h.clock, logger: silentLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    expect((await healChain.sealPending({ lockWaitTimeoutSec: 5 })).sealed).toBe(1);
+    expect(globalVal).toBeGreaterThan(2);
+    expect(sessionAfter).toBe(globalVal);
+  });
 });
