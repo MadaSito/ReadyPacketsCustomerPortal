@@ -702,6 +702,11 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(sweep.files!.kept).toBeGreaterThanOrEqual(1);
   });
   it("N-t and option iii: the finished notice waits 72 hours, the report says why, and it renders from the built-in template", async () => {
+    await sys.t.pool.query(
+      `INSERT INTO platform_settings (setting_key, kind, value_json, version)
+       VALUES ('integrations.smtp.config', 'value', '{"host":"mail.example.test"}', 1)
+       ON DUPLICATE KEY UPDATE value_json = VALUES(value_json)`,
+    );
     const runId = await confirmAndWait({ staff: false, backups: false, configuration: true });
     sys.clock.advance(11 * 60_000);
     await freshStepUp();
@@ -1198,11 +1203,19 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(abandonedAfterBatch.notices).toContain(BACKUPS_NOT_DELETED);
   });
 
-  it("Q25-12 (LD-25-17): mail-cleared and setup notices appear only after the configuration platform_settings unit commits", async () => {
+  it("Q25-12 (LD-25-17 / LD-25-19): mail-cleared and setup notices appear only when mail settings were configured and cleared", async () => {
     const mailRouteSpy = vi.spyOn(sys.container.services.jobAdmin, "hasSecurityMailRoute").mockResolvedValue(true);
     const origSeal = sys.container.services.auditCenter.sealPending.bind(sys.container.services.auditCenter);
+    const seedMailSetting = async () => {
+      await sys.t.pool.query(
+        `INSERT INTO platform_settings (setting_key, kind, value_json, version)
+         VALUES ('integrations.smtp.config', 'value', '{"host":"mail.example.test"}', 1)
+         ON DUPLICATE KEY UPDATE value_json = VALUES(value_json)`,
+      );
+    };
     try {
-      // Subcase A: options.configuration = true, fails in configuration BEFORE platform_settings commits, then abandoned.
+      // Subcase A (abandoned before platform_settings): mail configured, fails in configuration before platform_settings commits.
+      await seedMailSetting();
       sys.clock.advance(5 * 60_000 + 1);
       const runBeforeCfg = await confirmAndWait({ staff: false, backups: false, configuration: true });
       sys.clock.advance(11 * 60_000);
@@ -1235,7 +1248,8 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       expect(abandonedBefore.notices).not.toContain(NOTICES_QUEUED);
       expect(abandonedBefore.notices).toContain(NOTICES_QUEUED_MAIL_READY);
 
-      // Subcase B: options.configuration = true, platform_settings commits, fails in objects_sweep, then abandoned.
+      // Subcase B (configured + cleared): mail setting present, platform_settings commits, fails in objects_sweep, then abandoned.
+      await seedMailSetting();
       sys.clock.advance(5 * 60_000 + 1);
       const runAfterCfg = await confirmAndWait({ staff: false, backups: false, configuration: true });
       sys.clock.advance(11 * 60_000);
@@ -1267,12 +1281,26 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       expect(abandonedAfter.notices).toContain(MAIL_SETTINGS_RESET);
       expect(abandonedAfter.notices).toContain(NOTICES_QUEUED);
       expect(abandonedAfter.notices).not.toContain(NOTICES_QUEUED_MAIL_READY);
+
+      // Subcase C (nothing configured): no mail setting rows in platform_settings -> completed run does NOT emit MAIL_SETTINGS_RESET.
+      mailRouteSpy.mockResolvedValue(false);
+      await sys.t.pool.query("DELETE FROM platform_settings WHERE setting_key LIKE 'integrations.smtp.%' OR setting_key LIKE 'jobs.mail.%'");
+      sys.clock.advance(5 * 60_000 + 1);
+      const runUnconfigured = await confirmAndWait({ staff: false, backups: false, configuration: true });
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+      const startedUnconf = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runUnconfigured }));
+      const doneUnconf = startedUnconf.state === "running" ? await continueUntilDone(runUnconfigured) : startedUnconf;
+      expect(doneUnconf.state).toBe("completed");
+      expect(doneUnconf.notices).toContain(NOTICES_QUEUED);
+      expect(doneUnconf.notices).not.toContain(MAIL_SETTINGS_RESET);
     } finally {
       mailRouteSpy.mockRestore();
     }
   });
 
-  it("Q25-13 (LD-25-18): every configuration unit boundary leaves zero orphans, cleans pre-existing orphans, and preserves or frees Packet 1 Standard", async () => {
+  it("Q25-13 (LD-25-18 / LD-25-19): every configuration unit boundary leaves zero orphans (catalog, SSO, workflow imports, storage), cleans pre-existing orphans, and preserves or frees Packet 1 Standard", async () => {
     const countSql = async (q: string): Promise<number> => {
       const [[row]] = (await sys.t.pool.query(q)) as unknown as [[{ n: number }]];
       return Number(row?.n ?? 0);
@@ -1285,6 +1313,8 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       expect(await countSql("SELECT COUNT(*) AS n FROM automation_secrets s LEFT JOIN automations a ON a.id = s.automation_id WHERE a.id IS NULL")).toBe(0);
       expect(await countSql("SELECT COUNT(*) AS n FROM order_workflow_versions v LEFT JOIN order_workflows w ON w.id = v.workflow_id WHERE w.id IS NULL")).toBe(0);
       expect(await countSql("SELECT COUNT(*) AS n FROM order_workflows w LEFT JOIN order_workflow_versions v ON v.id = w.current_version_id WHERE w.current_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
+      // LD-25-19 (1): workflow imports must never survive after workflows are gone.
+      expect(await countSql("SELECT CASE WHEN (SELECT COUNT(*) FROM order_workflows) = 0 THEN (SELECT COUNT(*) FROM order_workflow_imports) ELSE 0 END AS n")).toBe(0);
       expect(await countSql("SELECT COUNT(*) AS n FROM intake_questionnaire_versions v LEFT JOIN intake_questionnaires q ON q.id = v.questionnaire_id WHERE q.id IS NULL")).toBe(0);
       expect(await countSql("SELECT COUNT(*) AS n FROM intake_questionnaires q LEFT JOIN intake_questionnaire_versions v ON v.id = q.current_published_version_id WHERE q.current_published_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
       expect(await countSql("SELECT COUNT(*) AS n FROM mail_template_versions v LEFT JOIN mail_templates t ON t.id = v.template_id WHERE t.id IS NULL")).toBe(0);
@@ -1296,6 +1326,13 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       expect(await countSql("SELECT COUNT(*) AS n FROM knowledge_articles a LEFT JOIN knowledge_categories c ON c.id = a.category_id WHERE c.id IS NULL")).toBe(0);
       expect(await countSql("SELECT COUNT(*) AS n FROM knowledge_article_versions v LEFT JOIN knowledge_articles a ON a.id = v.article_id WHERE a.id IS NULL")).toBe(0);
       expect(await countSql("SELECT COUNT(*) AS n FROM promo_codes c LEFT JOIN promo_batches b ON b.id = c.batch_id WHERE b.id IS NULL")).toBe(0);
+      // LD-25-19 (2): SSO role mappings and SAML certificates must never survive without sso_configuration.
+      expect(await countSql("SELECT CASE WHEN (SELECT COUNT(*) FROM sso_configuration) = 0 THEN (SELECT COUNT(*) FROM sso_role_mappings) ELSE 0 END AS n")).toBe(0);
+      expect(await countSql("SELECT CASE WHEN (SELECT COUNT(*) FROM sso_configuration) = 0 THEN (SELECT COUNT(*) FROM sso_saml_certificates) ELSE 0 END AS n")).toBe(0);
+      // LD-25-19 (3): storage templates, assignments, and SharePoint sync config must never survive without storage_connections.
+      expect(await countSql("SELECT CASE WHEN (SELECT COUNT(*) FROM storage_connections) = 0 THEN (SELECT COUNT(*) FROM storage_order_folder_templates) ELSE 0 END AS n")).toBe(0);
+      expect(await countSql("SELECT CASE WHEN (SELECT COUNT(*) FROM storage_connections) = 0 THEN (SELECT COUNT(*) FROM storage_assignments) ELSE 0 END AS n")).toBe(0);
+      expect(await countSql("SELECT CASE WHEN (SELECT COUNT(*) FROM storage_connections) = 0 THEN (SELECT COUNT(*) FROM sharepoint_sync_config) ELSE 0 END AS n")).toBe(0);
     };
 
     const seedPacket1Standard = async () => {
@@ -1310,6 +1347,66 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       return { groupId: grp.publicId, productId: prod.publicId, rowVersion: prod.rowVersion };
     };
 
+    const [[adminUserRow]] = (await sys.t.pool.query(
+      "SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1",
+    )) as unknown as [[{ id: number }]];
+    const adminUserId = Number(adminUserRow!.id);
+
+    const seedExtraFamilies = async () => {
+      const t = sys.clock.now();
+      const ssoCertPid = ulid(t.getTime() + 1);
+      await sys.t.pool.query("DELETE FROM sso_role_mappings");
+      await sys.t.pool.query("DELETE FROM sso_saml_certificates");
+      await sys.t.pool.query("DELETE FROM sso_configuration");
+      await sys.t.pool.query("INSERT INTO sso_configuration (enabled, protocol) VALUES (1, 'saml')");
+      await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES ('Synthetic.Staff', 'staff')");
+      await sys.t.pool.query(
+        `INSERT INTO sso_saml_certificates (public_id, fingerprint_sha256, certificate_pem, not_before, not_after, source)
+         VALUES (?, ?, '-----BEGIN CERTIFICATE-----\\nSYNTHETIC\\n-----END CERTIFICATE-----', ?, ?, 'manual')`,
+        [ssoCertPid, "a".repeat(64), t, new Date(t.getTime() + 86_400_000)],
+      );
+
+      // Workflow + workflow import row referencing it.
+      const wfPid = ulid(t.getTime() + 2);
+      const impPid = ulid(t.getTime() + 3);
+      await sys.t.pool.query("DELETE FROM order_workflow_imports");
+      await sys.t.pool.query("DELETE FROM order_workflows WHERE workflow_key = 'syn-wf-q2513'");
+      await sys.t.pool.query(
+        "INSERT INTO order_workflows (public_id, workflow_key, name) VALUES (?, 'syn-wf-q2513', 'Synthetic WF')",
+        [wfPid],
+      );
+      await sys.t.pool.query(
+        `INSERT INTO order_workflow_imports (public_id, actor_user_id, idempotency_key, digest, request_hash, outcome)
+         VALUES (?, ?, 'syn-idem-q2513', ?, ?, ?)`,
+        [impPid, adminUserId, "b".repeat(64), "c".repeat(64), JSON.stringify([{ key: "syn-wf-q2513", action: "create", draftPublicId: null, workflowKey: "syn-wf-q2513" }])],
+      );
+
+      // Storage connection + assignment + folder template + SharePoint sync config.
+      const connPid = ulid(t.getTime() + 4);
+      await sys.t.pool.query("DELETE FROM sharepoint_sync_config");
+      await sys.t.pool.query("DELETE FROM storage_order_folder_templates");
+      await sys.t.pool.query("DELETE FROM storage_assignments");
+      await sys.t.pool.query("DELETE FROM storage_connections");
+      await sys.t.pool.query(
+        `INSERT INTO storage_connections (public_id, kind, name, config, enabled)
+         VALUES (?, 'sharepoint', 'Synthetic SP', '{}', 1)`,
+        [connPid],
+      );
+      await sys.t.pool.query(
+        "INSERT INTO storage_assignments (purpose, connection_public_ids) VALUES ('order_files', ?)",
+        [JSON.stringify([connPid])],
+      );
+      await sys.t.pool.query(
+        `INSERT INTO storage_order_folder_templates (version, template, extra_destinations, folder_count, created_by_user_id)
+         VALUES (1, '{"folders":[]}', ?, 0, ?)`,
+        [JSON.stringify([{ connectionPublicId: connPid, destinationVersion: 1 }]), adminUserId],
+      );
+      await sys.t.pool.query(
+        "INSERT INTO sharepoint_sync_config (id, enabled, backfill_scope) VALUES (1, 1, ?)",
+        [`1:${connPid}:1`],
+      );
+    };
+
     const origSeal = sys.container.services.auditCenter.sealPending.bind(sys.container.services.auditCenter);
     // Clean any leftover catalog rows from earlier tests in this file so Packet 1 Standard starts fresh.
     await sys.t.pool.query("DELETE FROM cart_upsell_offers");
@@ -1317,8 +1414,9 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     await sys.t.pool.query("DELETE FROM catalog_products");
     await sys.t.pool.query("DELETE FROM catalog_groups");
 
-    // (1) + (3a): Seed Packet 1 Standard, enter configuration stage, step through EVERY unit boundary and assert zero orphans.
+    // (1) + (3a): Seed Packet 1 Standard + SSO + workflow imports + storage/SharePoint, step through EVERY unit boundary.
     const seeded = await seedPacket1Standard();
+    await seedExtraFamilies();
     sys.clock.advance(5 * 60_000 + 1);
     const runBoundaries = await confirmAndWait({ staff: false, backups: false, configuration: true });
     sys.clock.advance(11 * 60_000);
@@ -1359,6 +1457,17 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       const vCount = await countSql("SELECT COUNT(*) AS n FROM catalog_product_versions");
       // Catalogue is either completely intact or completely cleared — never split across a boundary.
       expect((gCount > 0 && pCount > 0 && vCount > 0) || (gCount === 0 && pCount === 0 && vCount === 0)).toBe(true);
+      // SSO is either completely intact or completely cleared — never split across a boundary.
+      const ssoCfg = await countSql("SELECT COUNT(*) AS n FROM sso_configuration");
+      const ssoMap = await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings");
+      const ssoCert = await countSql("SELECT COUNT(*) AS n FROM sso_saml_certificates");
+      expect((ssoCfg > 0 && ssoMap > 0 && ssoCert > 0) || (ssoCfg === 0 && ssoMap === 0 && ssoCert === 0)).toBe(true);
+      // Storage + SharePoint is either completely intact or completely cleared — never split across a boundary.
+      const stConn = await countSql("SELECT COUNT(*) AS n FROM storage_connections");
+      const stAsgn = await countSql("SELECT COUNT(*) AS n FROM storage_assignments");
+      const stTpl = await countSql("SELECT COUNT(*) AS n FROM storage_order_folder_templates");
+      const spCfg = await countSql("SELECT COUNT(*) AS n FROM sharepoint_sync_config");
+      expect((stConn > 0 && stAsgn > 0 && stTpl > 0 && spCfg > 0) || (stConn === 0 && stAsgn === 0 && stTpl === 0 && spCfg === 0)).toBe(true);
       if (gCount > 0) sawIntactBeforeClear = true;
       if (gCount === 0 && !sawCleanAfterClear) sawCleanAfterClear = true;
       currentStage = stepped.stage;
@@ -1416,11 +1525,21 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       features: ["Synthetic feature"], priceMinor: 12_000, currency: "USD", packetNumber: 1, tier: "Standard",
     }));
 
-    // (2): Pre-existing orphan catalog_products (missing group + missing versions, reproducing tester's DB state)
-    // is completely cleaned by a later reset, freeing the key and Packet 1 Standard tier.
+    // (2): Pre-existing orphan catalog_products (missing group + missing versions) AND pre-existing orphan SSO role
+    // mappings + SAML certificates (missing sso_configuration) are all completely cleaned by a later reset.
+    const orphanCertPid = ulid(sys.clock.now().getTime() + 99);
     await sys.t.pool.query("DELETE FROM catalog_product_versions");
     await sys.t.pool.query("DELETE FROM catalog_groups");
+    await sys.t.pool.query("DELETE FROM sso_configuration");
+    await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES ('Synthetic.OrphanStaff', 'staff')");
+    await sys.t.pool.query(
+      `INSERT INTO sso_saml_certificates (public_id, fingerprint_sha256, certificate_pem, not_before, not_after, source)
+       VALUES (?, ?, '-----BEGIN CERTIFICATE-----\\nORPHAN\\n-----END CERTIFICATE-----', ?, ?, 'manual')`,
+      [orphanCertPid, "d".repeat(64), sys.clock.now(), new Date(sys.clock.now().getTime() + 86_400_000)],
+    );
     expect(await countSql("SELECT COUNT(*) AS n FROM catalog_products p LEFT JOIN catalog_groups g ON g.id = p.group_id WHERE g.id IS NULL")).toBe(1);
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(1);
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_saml_certificates")).toBe(1);
     sys.clock.advance(5 * 60_000 + 1);
     const runCleanOrphans = await confirmAndWait({ staff: false, backups: false, configuration: true });
     sys.clock.advance(11 * 60_000);
@@ -1432,6 +1551,8 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(await countSql("SELECT COUNT(*) AS n FROM catalog_products")).toBe(0);
     expect(await countSql("SELECT COUNT(*) AS n FROM catalog_groups")).toBe(0);
     expect(await countSql("SELECT COUNT(*) AS n FROM catalog_product_versions")).toBe(0);
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(0);
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_saml_certificates")).toBe(0);
     await assertZeroConfigOrphans();
     // Recreate Packet 1 Standard with the exact same productKey after cleanup.
     await seedPacket1Standard();

@@ -216,24 +216,42 @@ describe("factory reset manifest (static rules)", () => {
     expect(MANIFEST_VERSION).toMatch(/^[0-9a-f]{32}$/);
   });
 
-  it("keeps CONFIGURATION_ATOMIC_GROUPS disjoint, object-key-free, and ordered with STAGE_TABLES.configuration (Q25-13)", () => {
+  it("keeps CONFIGURATION_ATOMIC_GROUPS contiguous, disjoint, object-key-free, and CONFIG/REMOVE-only (Q25-13 / LD-25-19)", () => {
     const seen = new Set<string>();
     const cfg = STAGE_TABLES.configuration;
     for (const group of CONFIGURATION_ATOMIC_GROUPS) {
       expect(group.length).toBeGreaterThanOrEqual(2);
-      let prevIdx = -1;
-      for (const table of group) {
+      const startIdx = cfg.indexOf(group[0]!);
+      expect(startIdx, `${group[0]} must be in STAGE_TABLES.configuration`).toBeGreaterThanOrEqual(0);
+      for (let i = 0; i < group.length; i += 1) {
+        const table = group[i]!;
         expect(seen.has(table), `duplicate table ${table} in CONFIGURATION_ATOMIC_GROUPS`).toBe(false);
         seen.add(table);
         expect(table in OBJECT_KEY_COLUMNS, `atomic group table ${table} must not own object keys`).toBe(false);
-        const idx = cfg.indexOf(table);
-        expect(idx, `${table} must be in STAGE_TABLES.configuration`).toBeGreaterThanOrEqual(0);
-        expect(idx, `${table} must follow STAGE_TABLES.configuration child-first order`).toBeGreaterThan(prevIdx);
-        prevIdx = idx;
+        const cls = TABLE_MANIFEST[table]?.class;
+        expect(
+          cls === "CONFIG" || cls === "REMOVE",
+          `atomic group table ${table} must be class CONFIG/REMOVE (predicate TRUE), got ${String(cls)}`,
+        ).toBe(true);
+        expect(table, `${table} must not be platform_settings`).not.toBe("platform_settings");
+        expect(
+          cfg[startIdx + i],
+          `atomic group ${group.join(",")} must be contiguous and in identical order in STAGE_TABLES.configuration`,
+        ).toBe(table);
       }
     }
-    // Catalogue family specifically deletes versions and products before groups.
+    // Catalogue, SSO, workflows, storage, and promos child-first invariants.
     expect(cfg.indexOf("catalog_product_versions")).toBeLessThan(cfg.indexOf("catalog_products"));
     expect(cfg.indexOf("catalog_products")).toBeLessThan(cfg.indexOf("catalog_groups"));
+    expect(cfg.indexOf("sso_role_mappings")).toBeLessThan(cfg.indexOf("sso_configuration"));
+    expect(cfg.indexOf("sso_saml_certificates")).toBeLessThan(cfg.indexOf("sso_configuration"));
+    expect(cfg.indexOf("order_workflow_imports")).toBeLessThan(cfg.indexOf("order_workflow_drafts"));
+    expect(cfg.indexOf("order_workflows")).toBeLessThan(cfg.indexOf("order_status_catalog"));
+    expect(cfg.indexOf("storage_order_folder_templates")).toBeLessThan(cfg.indexOf("storage_connections"));
+    expect(cfg.indexOf("sharepoint_sync_config")).toBeLessThan(cfg.indexOf("storage_connections"));
+    // promo_codes stays batched (not in an unbounded atomic group) strictly before promo_batches.
+    expect(seen.has("promo_codes")).toBe(false);
+    expect(seen.has("promo_batches")).toBe(false);
+    expect(cfg.indexOf("promo_codes")).toBeLessThan(cfg.indexOf("promo_batches"));
   });
 });

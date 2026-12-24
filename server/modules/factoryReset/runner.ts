@@ -81,6 +81,8 @@ export interface Progress {
   startedWallMs?: number;
   /** `removed` as it was when the current stage began (stage_completed reports the difference: at most 16 counts). */
   stageBase: Record<string, number>;
+  /** Q25-12 (LD-25-19): true once a resettable mail setting row was present in platform_settings and removed by this run. */
+  mailSettingsCleared?: boolean;
 }
 
 export function parseProgress(text: string): Progress {
@@ -126,6 +128,14 @@ const add = (progress: Progress, category: Category | null, n: number) => {
 export function resettableSettingKeys(): string[] {
   return listSettingDefinitions()
     .filter((def) => !isOwnerWriteOnly(def) && !def.key.startsWith("audit.") && !def.key.startsWith("siem."))
+    .map((def) => def.key)
+    .sort();
+}
+
+/** Q25-12 (LD-25-19): resettable mail-group setting keys whose presence determines whether this run cleared mail settings. */
+export function resettableMailSettingKeys(): string[] {
+  return listSettingDefinitions()
+    .filter((def) => def.group === "mail" && !isOwnerWriteOnly(def) && !def.key.startsWith("audit.") && !def.key.startsWith("siem."))
     .map((def) => def.key)
     .sort();
 }
@@ -268,16 +278,30 @@ export function createRunner(deps: ModuleDeps) {
         if (batch.length < OBJECT_BATCH) progress.done.push(table);
         return batch.length < OBJECT_BATCH;
       }
+      if (configuration && table === "platform_settings" && !progress.mailSettingsCleared) {
+        // Q25-12 (LD-25-19): decide inside this same transaction, before deleting, whether any resettable mail setting
+        // is actually present; carry the fact in progress in case platform_settings ever spans more than one batch.
+        const mailKeys = resettableMailSettingKeys();
+        if (mailKeys.length > 0) {
+          const found = await rows<{ n: unknown }>(tx, sql`SELECT COUNT(*) AS n FROM platform_settings
+            WHERE setting_key IN (${sql.join(mailKeys.map((k) => sql`${k}`), sql`, `)})
+              AND (kind <> 'secret' OR secret_enc IS NOT NULL)`);
+          if (Number(found[0]?.n ?? 0) > 0) progress.mailSettingsCleared = true;
+        }
+      }
       n = affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${where} LIMIT ${DELETE_BATCH}`));
       add(progress, categoryOf(table), n);
-      if (configuration && table === "platform_settings") {
-        // Q25-12: only claim mail settings were cleared (and require mail setup) once the platform_settings unit commits.
-        progress.notices = [...new Set([
-          ...progress.notices.map((line) => (line === NOTICES_QUEUED_MAIL_READY ? NOTICES_QUEUED : line)),
-          MAIL_SETTINGS_RESET,
-        ])];
+      if (n < DELETE_BATCH) {
+        progress.done.push(table);
+        if (configuration && table === "platform_settings" && progress.mailSettingsCleared) {
+          // Q25-12 (LD-25-19): emit MAIL_SETTINGS_RESET and switch NOTICES_QUEUED_MAIL_READY -> NOTICES_QUEUED
+          // only once platform_settings finishes AND mail settings were actually present and removed in this run.
+          progress.notices = [...new Set([
+            ...progress.notices.map((line) => (line === NOTICES_QUEUED_MAIL_READY ? NOTICES_QUEUED : line)),
+            MAIL_SETTINGS_RESET,
+          ])];
+        }
       }
-      if (n < DELETE_BATCH) progress.done.push(table);
       return n < DELETE_BATCH;
     });
   }
