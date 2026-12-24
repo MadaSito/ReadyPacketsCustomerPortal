@@ -413,15 +413,36 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   any product step; one rerun of that job was authorised. The rerun (attempt 2, job 159048418181) stopped the same
   way: "Make the runner look like a new server", the runner exit 75 (saved log `job-159048418181.log`, refusal line
   419, exit line 425). Not rerun again. This is not a relaxation of L-CI3 for pull requests.
-- **L-CI4, proposal for the lead to rule on (not implemented):** the runner set-up refusal (runner exit 75, the
-  runner's own `outbound-proxy` on port 443 of a loopback address) stopped jobs in four runs on 2026-12-23, on x64 and
-  arm64. Proposal:
-  1. In `scripts/ci/runner-port-check.sh`, only when every busy listener is that runner-owned proxy, wait and run the
-     same full `ss` check again, for example every 10 seconds for at most 3 minutes, and print each attempt.
-  2. Nothing else changes: any other listener still exits 1 at once, the address and process tests stay exact, and
-     if the proxy still holds the port at the end the step exits 75 with the same message as today.
-  3. First record in the saved logs whether the proxy ever releases the port within that time; if it never does, the
-     wait only adds minutes and the proposal is dropped.
+- **L-CI4, ruled by the lead; in draft PR #92, not merged:** the runner set-up refusal (runner exit 75, the runner's
+  own `outbound-proxy` on port 443 of a loopback address) stopped 8 jobs across 6 runs on 2026-12-23, on both x64 and
+  arm64. Passing and failing jobs ran on the same runner image versions, so the refusal does not follow an image
+  version or an architecture. The change in PR #92 is a measurement plus a bounded wait and may not fix anything:
+  1. `scripts/ci/runner-port-check.sh` prints the listener table when the ports are free.
+  2. Only when every busy listener is that runner-owned proxy on port 443, it checks again every 10 seconds for at
+     most 3 minutes and prints each attempt; if the proxy still holds the port at the end, the step exits 75 with
+     the same message as today.
+  3. Any other listener, or the proxy on another port, refuses at once as today; no workflow file, product step or
+     tested address, port or process changes. If the logs show that the proxy never releases the port, the wait is
+     removed and the cause is looked at again.
+- **PR #88** (production webhook gates P101 and P201): the automatic P201 request after an intake submission is now
+  skipped, with one audit entry, when the workflow has no submit-and-lock intake phase; a manual P201 still needs a
+  delivered P101 and the operator's confirmation, and shows a warning instead of being blocked. P101 now waits for
+  the payment phase to be passed or the order to be paid when the workflow has a payment phase; without one, it is
+  refused only while the order is unpaid or awaiting an asynchronous payment. Workflow validation warns when the
+  production integration is on and no intake phase exists. CI on the head `0052e300` (lead-verified): 18 success,
+  2 skipped, 0 failure. Merged as `a92c3677` (merge commit, parents `242fa6b5` and `0052e300`) with the lead's
+  authorisation. CI on `main` at `a92c3677` (lead-verified): 18 success, 1 skipped (Dependency review), 1 failure:
+  Secret scanning, job 159050836870, two false positives from synthetic workflow keys in increment 27 tests (fixed
+  by PR #90). Not tested: real delivery to the production receiver, Retry and Redeliver. Follow-ups: N-P7 is handled
+  on the increment 27 branch; L-P10 (a paid order in a custom cancelled-type status can still send P101) is open.
+- **PR #90** (secret-scanning ignore list): the scan reads the full history of every fetched branch, so two synthetic
+  `workflowKey` values in increment 27 test files failed `main` and would fail every pull request. Both lines were
+  read and are not credentials; history cannot be rewritten, so `.gitleaksignore` gained one dated comment and the
+  two exact fingerprints, with no change to the scan, its rules or its allowlist. CI on the head `b5e48816`
+  (lead-verified): 17 success, 2 skipped, 1 failure: "upgrade from f251a10 on ubuntu-26.04", job 159053247218, the
+  runner exit 75 (saved log `job-159053247218.log`, refusal line 425, exit line 431), accepted under L-CI3 because
+  the arm64 cell of that baseline passed; not re-run. Merged as `ff10bb96` (merge commit, parents `a92c3677` and
+  `b5e48816`) with the lead's authorisation. Secret scanning on `main` at `ff10bb96` passed (lead-verified).
 
 ## Increment 26: workflow clean-up, cloning, phase questions, customer upload button, folder switches
 
