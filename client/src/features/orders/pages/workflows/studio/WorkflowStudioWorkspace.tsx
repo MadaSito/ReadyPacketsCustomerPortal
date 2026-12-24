@@ -279,14 +279,6 @@ export function WorkflowStudioWorkspace({
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <h2
-        id="studio-phases-heading"
-        data-issue-path="stages"
-        tabIndex={-1}
-        className="sr-only rounded-[var(--radius-control)] outline-none focus-visible:not-sr-only focus-visible:text-sm focus-visible:font-semibold focus-visible:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
-      >
-        Workflow phases
-      </h2>
       <div
         className={cn(
           "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-4",

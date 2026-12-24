@@ -10,6 +10,7 @@ import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { STUDIO_SETTING_GROUPS, STUDIO_SETTING_GROUP_LABELS, workflowStageSchema, type WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
+import { PROGRAMMATIC_FOCUS_TARGET_CLASS } from "@/ui";
 import { PhaseWebhookSlot } from "@/features/integrations/phaseSlots";
 import { PhaseFileSyncSlot } from "@/features/storage/phaseSlots";
 import { PhaseQuestionsSection, type StageQuestionTemplate } from "@/ui/phases/PhaseQuestionsSection";
@@ -2711,6 +2712,199 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       expect(q1.labels?.length).toBe(1);
       expect(q2.labels?.length).toBe(1);
       expect(q3.labels?.length).toBe(1);
+    });
+  });
+
+  describe("LD-27-27 S27-20: every tabindex=-1 Show target carries PROGRAMMATIC_FOCUS_TARGET_CLASS", () => {
+    const requiredTokens = PROGRAMMATIC_FOCUS_TARGET_CLASS.split(/\s+/).filter(Boolean);
+
+    function expectProgrammaticFocusClass(el: HTMLElement | null, label: string) {
+      expect(el, `${label} must be mounted`).not.toBeNull();
+      expect(el!.getAttribute("tabindex"), `${label} must be tabindex=-1`).toBe("-1");
+      const cls = el!.className;
+      for (const token of requiredTokens) {
+        expect(cls, `${label} missing ${token}`).toContain(token);
+      }
+      expect(cls, `${label} must not suppress outline on :focus`).not.toMatch(/(?:^|\s)outline-none(?:\s|$)/);
+    }
+
+    it("table-driven: asserts shared programmatic focus class on every Studio & Wizard Show target in real pages (S27-20, N-27da, N-27dc)", async () => {
+      const user = userEvent.setup();
+      const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FC2";
+      const DRAFT_ID = "01ARZ3NDEKTSV4RRFFQ69G5FD9";
+
+      const baseDraft = (opts?: { noStages?: boolean; issues?: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }> }) => ({
+        publicId: DRAFT_ID,
+        workflowPublicId: WF_ID,
+        workflowKey: "ld2727_wf",
+        name: "LD-27-27 Focus Workflow",
+        rowVersion: 1,
+        publishable: (opts?.issues ?? []).filter((i) => i.severity === "error").length === 0,
+        layout: { nodes: [] },
+        issues: opts?.issues ?? [],
+        definition: {
+          version: 1,
+          name: "LD-27-27 Focus Workflow",
+          states: [
+            { key: "draft", label: "Draft", customerLabel: "Draft", kind: "initial", tone: "neutral" },
+            { key: "done", label: "Done", customerLabel: "Done", kind: "terminal", tone: "success" },
+          ],
+          transitions: [
+            {
+              from: "draft",
+              to: "done",
+              allowedBy: [],
+              notifyCustomer: false,
+              requiresNote: false,
+              actionLabel: "Finish",
+            },
+          ],
+          stages: opts?.noStages
+            ? []
+            : [
+                makeStage({
+                  key: "intake",
+                  customerLabel: "Intake",
+                  statusKeys: ["draft"],
+                }),
+              ],
+        },
+      });
+
+      const table: Array<{
+        name: string;
+        noStages?: boolean;
+        issues: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }>;
+        locate: () => Promise<HTMLElement | null>;
+        extraAssert?: (el: HTMLElement) => void;
+      }> = [
+        {
+          name: "Studio rail visible #studio-phases-heading (N-27dc: never sr-only)",
+          issues: [{ severity: "error", code: "STAGE_ALL_DISABLED", path: "stages", message: "Every phase is disabled." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            return document.getElementById("studio-phases-heading");
+          },
+          extraAssert: (el) => {
+            expect(el.className).not.toContain("sr-only");
+          },
+        },
+        {
+          name: "Studio empty-phases #studio-phases-heading",
+          noStages: true,
+          issues: [{ severity: "error", code: "STAGE_EMPTY", path: "stages", message: "Add at least one phase." }],
+          locate: async () => {
+            await screen.findByText(/Start phases from statuses/i);
+            return document.getElementById("studio-phases-heading");
+          },
+        },
+        {
+          name: "PhaseForm fieldset[data-issue-path='stages.0.statusKeys'] (Statuses in this phase)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            return document.querySelector<HTMLElement>('fieldset[data-issue-path="stages.0.statusKeys"]');
+          },
+        },
+        {
+          name: "PhaseForm fieldset[data-issue-path='stages.0.actions'] (Customer actions enabled)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            return document.querySelector<HTMLElement>('fieldset[data-issue-path="stages.0.actions"]');
+          },
+        },
+        {
+          name: "PhaseForm fieldset[data-issue-path='stages.0.adminTasks'] (Administrator tasks)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /Rules & gates/i }));
+            return document.querySelector<HTMLElement>('fieldset[data-issue-path="stages.0.adminTasks"]');
+          },
+        },
+        {
+          name: "PhaseStudioEditor tabpanel fallback h3 (Actions / webhook tab)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /^Actions$/i }));
+            return document.querySelector<HTMLElement>('[role="tabpanel"] h3[tabindex="-1"]');
+          },
+        },
+        {
+          name: "PhaseStudioEditor tabpanel fallback h3 (Folders & sync tab)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /Folders & sync/i }));
+            return document.querySelector<HTMLElement>('[role="tabpanel"] h3[tabindex="-1"]');
+          },
+        },
+        {
+          name: "Wizard #wf-step-problems group",
+          issues: [{ severity: "error", code: "STATE_UNREACHABLE", path: "transitions", message: "Status Done is unreachable." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            await user.click(await screen.findByRole("button", { name: /^Show: Status Done is unreachable/i }));
+            return await waitFor(() => {
+              const el = document.getElementById("wf-step-problems");
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "Wizard fieldset[data-issue-path='transitions.0.allowedBy'] (Who may move)",
+          issues: [{ severity: "error", code: "TRANSITION_NOBODY", path: "transitions.0.allowedBy", message: "Pick at least one actor." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            await user.click(await screen.findByRole("button", { name: /^Show: Pick at least one actor/i }));
+            return await waitFor(() => {
+              const el = document.querySelector<HTMLElement>('fieldset[data-issue-path="transitions.0.allowedBy"]');
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "Wizard #wf-review-problems group",
+          issues: [{ severity: "error", code: "UNKNOWN_REVIEW_PROBLEM", path: "unknownPath", message: "Unmapped review problem." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            await user.click(await screen.findByRole("button", { name: /^Show: Unmapped review problem/i }));
+            return await waitFor(() => {
+              const el = document.getElementById("wf-review-problems");
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "Wizard last-resort h2[tabindex='-1'] inside #wf-wizard-root (N-27da)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /Statuses wizard/i }));
+            return document.getElementById("wf-wizard-root")?.querySelector<HTMLElement>('h2[tabindex="-1"]') ?? null;
+          },
+        },
+      ];
+
+      for (const row of table) {
+        handlers.set("orders.admin.workflows.drafts.get", () => baseDraft({ noStages: row.noStages, issues: row.issues }));
+        const rendered = renderUi(
+          <Route path="/console/workflows/:workflowId/drafts/:draftId" component={WorkflowDesignerPage} />,
+          { path: `/console/workflows/${WF_ID}/drafts/${DRAFT_ID}` },
+        );
+        const el = await row.locate();
+        expectProgrammaticFocusClass(el, row.name);
+        row.extraAssert?.(el!);
+        rendered.unmount();
+      }
     });
   });
 });

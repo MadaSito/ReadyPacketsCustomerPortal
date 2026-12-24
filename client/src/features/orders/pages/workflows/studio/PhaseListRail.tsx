@@ -7,7 +7,7 @@
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Copy, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MAX_STAGES, type WorkflowStage } from "@shared/workflowStages";
-import { Badge, Button, cn } from "@/ui";
+import { Badge, Button, cn, PROGRAMMATIC_FOCUS_TARGET_CLASS } from "@/ui";
 
 export interface PhaseListRailProps {
   stages: readonly WorkflowStage[];
@@ -136,7 +136,12 @@ export function PhaseListRail({
 
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-ink">
+          <h2
+            id="studio-phases-heading"
+            data-issue-path="stages"
+            tabIndex={-1}
+            className={cn("inline-block text-sm font-semibold text-ink", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+          >
             Phases ({stages.length}/{MAX_STAGES})
           </h2>
           <p className="text-xs text-muted">

@@ -13,7 +13,7 @@ import {
   type StudioSettingGroup,
   type WorkflowStage,
 } from "@shared/workflowStages";
-import { Badge, Button, Callout, Card, cn } from "@/ui";
+import { Badge, Button, Callout, Card, cn, PROGRAMMATIC_FOCUS_TARGET_CLASS } from "@/ui";
 import { PhaseForm, type PhaseSlotRenderer, type PhaseStatusOption } from "@/ui/phases";
 
 export interface PhaseStudioEditorProps {
@@ -197,7 +197,10 @@ export function PhaseStudioEditor({
           <h3
             ref={panelHeadingRef}
             tabIndex={-1}
-            className="sr-only focus:not-sr-only focus:text-sm focus:font-semibold focus:text-ink"
+            className={cn(
+              "sr-only focus:not-sr-only focus:inline-block focus:justify-self-start focus:text-sm focus:font-semibold focus:text-ink",
+              PROGRAMMATIC_FOCUS_TARGET_CLASS,
+            )}
           >
             {STUDIO_SETTING_GROUP_LABELS[activeGroup]} settings for {phaseName}
           </h3>

@@ -27,11 +27,13 @@ import {
   IconButton,
   Input,
   PageHeader,
+  PROGRAMMATIC_FOCUS_TARGET_CLASS,
   Select,
   Skeleton,
   Tabs,
   useToast,
   Wizard,
+  cn,
   type FlowSelection,
 } from "@/ui";
 import type { PhaseStatusOption } from "@/ui/phases";
@@ -952,7 +954,7 @@ function PhasesView(props: {
             id="studio-phases-heading"
             data-issue-path="stages"
             tabIndex={-1}
-            className="text-lg font-semibold text-ink outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+            className={cn("self-start text-lg font-semibold text-ink", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
           >
             Phases
           </h2>
@@ -1065,7 +1067,7 @@ function StepBody(props: StepBodyProps) {
         role="group"
         aria-label={problemsTitle}
         tabIndex={-1}
-        className="rounded-[var(--radius-control)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+        className={PROGRAMMATIC_FOCUS_TARGET_CLASS}
       >
         <IssueList
           issues={stepIssues}
@@ -1206,7 +1208,7 @@ function ReviewStep({ work, issues, newWorkflow, publishable, dirty, onJump }: S
           role="group"
           aria-label={reviewProblemsTitle}
           tabIndex={-1}
-          className="rounded-[var(--radius-card)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+          className={cn("rounded-[var(--radius-card)]", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
         >
           <IssueList issues={issues} title={reviewProblemsTitle} onJump={onJump} />
         </div>

@@ -18,6 +18,7 @@ import {
   type WorkflowStage,
 } from "@shared/workflowStages";
 import { SafePolicyText } from "@/lib/agreementGate/SafePolicyText";
+import { PROGRAMMATIC_FOCUS_TARGET_CLASS } from "../focusTarget";
 import { Badge } from "../Badge";
 import { WorkflowStatusBadge } from "../StatusColor";
 import { AcknowledgementSection } from "./AcknowledgementSection";
@@ -351,7 +352,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset
         tabIndex={-1}
         data-issue-path={`stages.${index}.statusKeys`}
-        className="grid min-w-0 gap-2 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
         aria-describedby={statusError ? id("status-error") : id("status-hint")}
       >
         <legend className="text-sm font-medium text-ink">Statuses in this phase <span className="text-danger" aria-hidden="true">*</span><span className="sr-only"> (required)</span></legend>
@@ -387,7 +388,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset
         tabIndex={-1}
         data-issue-path={`stages.${index}.actions`}
-        className="grid min-w-0 gap-2 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
       >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Customer actions enabled in this phase</legend>
         <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @4xl:grid-cols-3">
@@ -576,7 +577,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset
         tabIndex={-1}
         data-issue-path={`stages.${index}.adminTasks`}
-        className="grid min-w-0 gap-2 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
       >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Administrator tasks in this phase</legend>
         <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @4xl:grid-cols-4">

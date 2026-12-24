@@ -1,5 +1,6 @@
 /** ReadyPackets design system. Import everything from "@/ui". Docs: client/src/ui/README.md */
 export { cn } from "./cn";
+export { PROGRAMMATIC_FOCUS_TARGET_CLASS } from "./focusTarget";
 export { ThemeProvider, useTheme, type ThemePreference, type ResolvedTheme } from "./theme";
 export { Button, IconButton, buttonClasses, type ButtonProps, type IconButtonProps, type ButtonVariant, type ButtonSize } from "./Button";
 export { Spinner, type SpinnerProps } from "./Spinner";

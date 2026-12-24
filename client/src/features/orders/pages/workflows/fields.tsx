@@ -1,6 +1,6 @@
 /** Workflow designer — form fields shared by the wizard steps and the canvas side panel. */
 import { AlertTriangle, CircleAlert, ExternalLink } from "lucide-react";
-import { Callout, Checkbox, Field, Input, Select, StatusColorPicker } from "@/ui";
+import { Callout, Checkbox, cn, Field, Input, PROGRAMMATIC_FOCUS_TARGET_CLASS, Select, StatusColorPicker } from "@/ui";
 import { CUSTOMER_TRANSITION_LABEL_WARNING_RE } from "../../stages/wizardModel";
 import { ACTORS, fieldError, KIND_OPTIONS, stateLabel, toggleActor, TONE_OPTIONS, type DraftDefinition, type DraftState, type DraftTransition, type WorkflowIssue } from "./model";
 
@@ -70,7 +70,7 @@ export function TransitionWhoFields({ definition, transition, index, issues, onC
     <fieldset
       data-issue-path={`transitions.${index}.allowedBy`}
       tabIndex={-1}
-      className="flex flex-col gap-2 rounded-[var(--radius-control)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+      className={cn("flex flex-col gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
     >
       <legend className="mb-1 text-sm font-medium text-ink">
         Who may move an order from {stateLabel(definition, transition.from)} to {stateLabel(definition, transition.to)}

@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, ORDER_FILE_FOLDER_TOKENS } from "@shared/orderFileFolder";
 import { useTRPC } from "@/lib/trpc";
-import { Button, Checkbox, Field, Input, Select, Textarea } from "@/ui";
+import { Button, Checkbox, cn, Field, Input, PROGRAMMATIC_FOCUS_TARGET_CLASS, Select, Textarea } from "@/ui";
 import {
   ACK_SIDE_OPTIONS, ACTORS, addPhase, CAPTURE_OPTIONS, fieldError, issueFieldId, newDocumentTask, newRecordTask, presetOn, RESPONSE_MODES, TYPE_PRESETS, togglePreset, folderExample, gatePointFrom, gatePointValue, MAX_GATES, newAcknowledgement, newGate, newUpload, parseTypes, removeGate, removePhase,
   SIGNATURE_MODE_OPTIONS, toggleActor, updateGate, updatePhase, UPLOAD_KIND_OPTIONS, withRequirements,
@@ -322,7 +322,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
                   ))}
                 </div>
                 {at("uploadedBy") ? (
-                  <p id={issueFieldId(`${base}.requirements.uploads.${i}.uploadedBy`)} tabIndex={-1} className="mt-1 text-sm text-danger" role="alert">
+                  <p id={issueFieldId(`${base}.requirements.uploads.${i}.uploadedBy`)} tabIndex={-1} className={cn("mt-1 inline-block text-sm text-danger", PROGRAMMATIC_FOCUS_TARGET_CLASS)} role="alert">
                     {at("uploadedBy")}
                   </p>
                 ) : null}
@@ -465,7 +465,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
                 </div>
                 {modes.error ? (
                   <p id={`${modes.id}-error`} className="mt-1 text-sm text-danger">
-                    <span id={modes.id} tabIndex={-1}>
+                    <span id={modes.id} tabIndex={-1} className={cn("inline-block", PROGRAMMATIC_FOCUS_TARGET_CLASS)}>
                       {modes.error}
                     </span>
                   </p>
