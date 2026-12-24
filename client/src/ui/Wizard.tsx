@@ -2,6 +2,7 @@ import { Check } from "lucide-react";
 import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
 import { Button } from "./Button";
 import { cn } from "./cn";
+import { NAVIGATION_FOCUS_HEADING_CLASS } from "./focusTarget";
 
 export interface WizardStep {
   id: string;
@@ -104,7 +105,12 @@ export function Wizard({ steps, current, onNext, onBack, onStepSelect, completed
         </ol>
       </nav>
       <form noValidate onSubmit={submit} className="flex min-w-0 flex-col gap-6" aria-labelledby={headingId}>
-        <h2 id={headingId} ref={headingRef} tabIndex={-1} className="text-lg font-semibold text-ink outline-none">
+        <h2
+          id={headingId}
+          ref={headingRef}
+          tabIndex={-1}
+          className={cn("self-start text-lg font-semibold text-ink", NAVIGATION_FOCUS_HEADING_CLASS)}
+        >
           {step?.label}
         </h2>
         <div className="flex min-w-0 flex-col gap-4">{children}</div>

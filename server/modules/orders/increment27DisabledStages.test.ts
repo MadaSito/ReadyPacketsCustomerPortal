@@ -177,7 +177,66 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     "createVerify",
     "QuickXorHash",
   ]);
-  const HASH_CIPHER_IDENT_RE = /(?:hash|hmac|cipher|signer|sha|md5)/i;
+  /** N-27bv: exact last-segment membership for hashing/cipher receiver names (prevents substring false negatives like shared/shard/shape/shadow). */
+  const HASH_CIPHER_LAST_SEGMENTS = new Set([
+    "hash",
+    "hmac",
+    "cipher",
+    "decipher",
+    "signer",
+    "sha",
+    "sha1",
+    "sha256",
+    "md5",
+  ]);
+
+  function isHashCipherIdentName(name: string): boolean {
+    const parts = name
+      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+      .split(/[^A-Za-z0-9]+/)
+      .filter(Boolean);
+    if (parts.length === 0) return false;
+    return HASH_CIPHER_LAST_SEGMENTS.has(parts[parts.length - 1]!.toLowerCase());
+  }
+
+  /** Collects all binding identifier names declared by a BindingName (Identifier, ObjectBindingPattern, ArrayBindingPattern). */
+  function collectBindingNames(name: ts.BindingName, out: Set<string>): void {
+    if (ts.isIdentifier(name)) {
+      out.add(name.text);
+    } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const el of name.elements) {
+        if (ts.isBindingElement(el)) collectBindingNames(el.name, out);
+      }
+    }
+  }
+
+  /** N-27bw: collects all parameter, var/let/const, and nested function/class names declared directly inside `fnNode`. */
+  function collectOwnFunctionDeclaredNames(fnNode: ts.FunctionLikeDeclaration): Set<string> {
+    const names = new Set<string>();
+    for (const param of fnNode.parameters) {
+      collectBindingNames(param.name, names);
+    }
+    if (!fnNode.body) return names;
+    function walkBody(node: ts.Node) {
+      if (isFunctionLike(node)) {
+        if (ts.isFunctionDeclaration(node) && node.name && ts.isIdentifier(node.name)) {
+          names.add(node.name.text);
+        }
+        return;
+      }
+      if (ts.isClassDeclaration(node) && node.name && ts.isIdentifier(node.name)) {
+        names.add(node.name.text);
+        return;
+      }
+      if (ts.isVariableDeclaration(node)) {
+        collectBindingNames(node.name, names);
+      }
+      ts.forEachChild(node, walkBody);
+    }
+    walkBody(fnNode.body);
+    return names;
+  }
 
   function isFunctionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
     return (
@@ -248,7 +307,7 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     return false;
   }
 
-  /** Collects all direct named, default, and namespace imports regardless of module specifier. */
+  /** Collects all direct named and namespace imports regardless of module specifier (N-27bx: default imports stay non_import / fail closed). */
   function collectImportBindings(sf: ts.SourceFile): {
     namedImports: Map<string, string>;
     namespaceImports: Set<string>;
@@ -260,11 +319,7 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     for (const stmt of sf.statements) {
       if (!ts.isImportDeclaration(stmt)) continue;
       const clause = stmt.importClause;
-      if (!clause) continue;
-      if (clause.name) {
-        namedImports.set(clause.name.text, "default");
-      }
-      if (!clause.namedBindings) continue;
+      if (!clause?.namedBindings) continue;
       if (ts.isNamedImports(clause.namedBindings)) {
         for (const el of clause.namedBindings.elements) {
           const importedName = el.propertyName ? el.propertyName.text : el.name.text;
@@ -280,58 +335,84 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     return { namedImports, namespaceImports, insertHelperAliases };
   }
 
+  interface ScopeFrame {
+    declaredNames: Set<string>;
+    tableAliases: Map<string, "orders" | "other_import">;
+    hashVars: Set<string>;
+    helperAliases: Set<string>;
+  }
+
   /**
-   * Classifies a `.update(arg)`, `.insert(arg)`, or raw SQL interpolated table argument:
-   * - `"orders"`: resolves directly (or via a `const X = <imported>` alias) to imported `orders` or `<ns>.orders`
-   * - `"other_import"`: resolves directly (or via a `const X = <imported>` alias) to a DIFFERENT named/default import or `<ns>.<other>`
-   * - `"non_import"`: local variable, parameter, call expression, or unknown expression (fail closed!)
+   * Classifies a `.update(arg)`, `.insert(arg)`, or raw SQL interpolated table argument with N-27bw lexical shadowing:
+   * - `"orders"`: resolves directly (or via an unshadowed `const X = <imported>` alias) to imported `orders` or `<ns>.orders`
+   * - `"other_import"`: resolves directly (or via an unshadowed `const X = <imported>` alias) to a DIFFERENT named import or `<ns>.<other>`
+   * - `"non_import"`: local variable, parameter, shadowed identifier, default import (N-27bx), call expression, or unknown expression (fail closed!)
    */
   function classifyTableArg(
     arg: ts.Expression,
     bindings: { namedImports: Map<string, string>; namespaceImports: Set<string> },
-    constTableAliases?: ReadonlyMap<string, "orders" | "other_import">,
+    scopes: readonly ScopeFrame[],
   ): "orders" | "other_import" | "non_import" {
     const unwrapped = unwrapExpr(arg);
     if (ts.isIdentifier(unwrapped)) {
-      const imported = bindings.namedImports.get(unwrapped.text);
+      const name = unwrapped.text;
+      for (let i = scopes.length - 1; i >= 0; i -= 1) {
+        const frame = scopes[i]!;
+        const aliased = frame.tableAliases.get(name);
+        if (aliased !== undefined) return aliased;
+        if (frame.declaredNames.has(name)) return "non_import";
+      }
+      const imported = bindings.namedImports.get(name);
       if (imported === "orders") return "orders";
       if (imported !== undefined) return "other_import";
-      const aliased = constTableAliases?.get(unwrapped.text);
-      if (aliased !== undefined) return aliased;
       return "non_import";
     }
     if (ts.isPropertyAccessExpression(unwrapped) && ts.isIdentifier(unwrapped.expression)) {
-      if (bindings.namespaceImports.has(unwrapped.expression.text)) {
+      const nsName = unwrapped.expression.text;
+      for (let i = scopes.length - 1; i >= 0; i -= 1) {
+        if (scopes[i]!.declaredNames.has(nsName)) return "non_import";
+      }
+      if (bindings.namespaceImports.has(nsName)) {
         return unwrapped.name.text === "orders" ? "orders" : "other_import";
       }
     }
     return "non_import";
   }
 
+  /** N-27bw: resolves whether identifier `name` refers to an unshadowed local hashing/cipher variable. */
+  function isActiveHashVar(name: string, scopes: readonly ScopeFrame[]): boolean {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      const frame = scopes[i]!;
+      if (frame.hashVars.has(name)) return true;
+      if (frame.declaredNames.has(name)) return false;
+    }
+    return false;
+  }
+
   /**
-   * N-27br inverted receiver rule: returns true ONLY when the receiver of `.update(...)` / `.insert(...)`
+   * N-27br + N-27bv + N-27bw inverted receiver rule: returns true ONLY when the receiver of `.update(...)` / `.insert(...)`
    * is a known hashing/cipher shape:
    * - a call/new to createHash/createHmac/createCipheriv/createDecipheriv/createSign/createVerify/QuickXorHash,
    * - a chained `.update(...)` on one,
-   * - an identifier (or member property name) matching `hash|hmac|cipher|signer|sha|md5`, or
-   * - a local variable whose declaration initializer is one of those constructors (`hashVars`).
+   * - an identifier (or member property name) whose LAST camelCase segment is in HASH_CIPHER_LAST_SEGMENTS (N-27bv), or
+   * - an unshadowed local variable whose declaration initializer is one of those constructors (N-27bw).
    */
   function isKnownHashingOrCipherReceiver(
     expr: ts.Expression,
-    hashVars: ReadonlySet<string>,
+    scopes: readonly ScopeFrame[],
   ): boolean {
     const u = unwrapExpr(expr);
     if (isHashCipherCtorExpr(u)) return true;
     if (ts.isCallExpression(u) && memberNameOf(u.expression) === "update") {
       if (ts.isPropertyAccessExpression(u.expression) || ts.isElementAccessExpression(u.expression)) {
-        return isKnownHashingOrCipherReceiver(u.expression.expression, hashVars);
+        return isKnownHashingOrCipherReceiver(u.expression.expression, scopes);
       }
     }
     if (ts.isIdentifier(u)) {
-      if (HASH_CIPHER_IDENT_RE.test(u.text)) return true;
-      if (hashVars.has(u.text)) return true;
+      if (isActiveHashVar(u.text, scopes)) return true;
+      if (isHashCipherIdentName(u.text)) return true;
     }
-    if (ts.isPropertyAccessExpression(u) && HASH_CIPHER_IDENT_RE.test(u.name.text)) {
+    if (ts.isPropertyAccessExpression(u) && isHashCipherIdentName(u.name.text)) {
       return true;
     }
     return false;
@@ -433,7 +514,6 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
 
     function visit(node: ts.Node) {
       if (disallowedReference) return;
-      if (node !== fnNode && isFunctionLike(node)) return;
 
       if (ts.isIdentifier(node) && node.text === idName) {
         if (!isAllowedPatchIdentifierRef(node)) {
@@ -496,7 +576,8 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
   } {
     const nonLiteralAllowlist = opts?.nonLiteralAllowlist ?? NON_LITERAL_UPDATE_ALLOWLIST;
     const nonImportTableAllowlist = opts?.nonImportTableAllowlist ?? NON_IMPORT_TABLE_ALLOWLIST;
-    const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const scriptKind = /\.(?:m|c)?js$/i.test(rel) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, scriptKind);
     const bindings = collectImportBindings(sf);
 
     const updateHits: { file: string; fnName: string; line: number }[] = [];
@@ -508,33 +589,22 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     const matchedNonLiteralAllowlist = new Set<string>();
     const matchedNonImportAllowlistCounts = new Map<string, number>();
 
-    // Track scoped const table aliases (`const preference = policyEnforcementPreferences`), local hashing vars
-    // (`const h = createHash(...)`), and local `insertOrderRowInTx` aliases (`const go = insertOrderRowInTx`).
+    // Track scoped declarations/shadowing (N-27bw), const table aliases (N-27bs), local hashing vars (N-27br),
+    // and local `insertOrderRowInTx` aliases (`const go = insertOrderRowInTx`).
     const fnStack: ts.FunctionLikeDeclaration[] = [];
-    const aliasScopeStack: Map<string, "orders" | "other_import">[] = [new Map()];
-    const hashVarScopeStack: Set<string>[] = [new Set()];
-    const helperAliasScopeStack: Set<string>[] = [new Set(bindings.insertHelperAliases)];
-
-    function mergedTableAliases(): Map<string, "orders" | "other_import"> {
-      const merged = new Map<string, "orders" | "other_import">();
-      for (const scope of aliasScopeStack) {
-        for (const [k, v] of scope) merged.set(k, v);
-      }
-      return merged;
-    }
-
-    function mergedHashVars(): Set<string> {
-      const merged = new Set<string>();
-      for (const scope of hashVarScopeStack) {
-        for (const k of scope) merged.add(k);
-      }
-      return merged;
-    }
+    const scopes: ScopeFrame[] = [
+      {
+        declaredNames: new Set(),
+        tableAliases: new Map(),
+        hashVars: new Set(),
+        helperAliases: new Set(bindings.insertHelperAliases),
+      },
+    ];
 
     function mergedHelperAliases(): Set<string> {
       const merged = new Set<string>();
-      for (const scope of helperAliasScopeStack) {
-        for (const k of scope) merged.add(k);
+      for (const scope of scopes) {
+        for (const k of scope.helperAliases) merged.add(k);
       }
       return merged;
     }
@@ -547,33 +617,37 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       const pushed = isFunctionLike(node);
       if (pushed) {
         fnStack.push(node);
-        aliasScopeStack.push(new Map());
-        hashVarScopeStack.push(new Set());
-        helperAliasScopeStack.push(new Set());
+        scopes.push({
+          declaredNames: collectOwnFunctionDeclaredNames(node),
+          tableAliases: new Map(),
+          hashVars: new Set(),
+          helperAliases: new Set(),
+        });
       }
 
       // Collect module/function-level const aliases for imported tables (N-27bs), hashing constructors (N-27br),
       // and local aliases of `insertOrderRowInTx`.
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        const currentScope = scopes[scopes.length - 1]!;
         const isConst =
           ts.isVariableDeclarationList(node.parent) &&
           (node.parent.flags & ts.NodeFlags.Const) !== 0;
         const init = unwrapExpr(node.initializer);
         if (isConst) {
-          const tableKind = classifyTableArg(init, bindings, mergedTableAliases());
+          const tableKind = classifyTableArg(init, bindings, scopes);
           if (tableKind === "orders" || tableKind === "other_import") {
-            aliasScopeStack[aliasScopeStack.length - 1]!.set(node.name.text, tableKind);
+            currentScope.tableAliases.set(node.name.text, tableKind);
           }
         }
         if (isHashCipherCtorExpr(init)) {
-          hashVarScopeStack[hashVarScopeStack.length - 1]!.add(node.name.text);
+          currentScope.hashVars.add(node.name.text);
         }
         const currentHelperAliases = mergedHelperAliases();
         if (
           (ts.isIdentifier(init) && currentHelperAliases.has(init.text)) ||
           memberNameOf(init) === "insertOrderRowInTx"
         ) {
-          helperAliasScopeStack[helperAliasScopeStack.length - 1]!.add(node.name.text);
+          currentScope.helperAliases.add(node.name.text);
         }
       }
 
@@ -587,11 +661,10 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
         const staticText = [node.head.text, ...node.templateSpans.map((s) => s.literal.text)].join(" ");
         let matched = RAW_SQL_ORDERS_WRITE_RE.test(staticText);
         if (!matched) {
-          const tableAliases = mergedTableAliases();
           for (let i = 0; i < node.templateSpans.length; i += 1) {
             const beforeText = i === 0 ? node.head.text : node.templateSpans[i - 1]!.literal.text;
             if (RAW_SQL_SPAN_PREFIX_RE.test(beforeText)) {
-              const spanKind = classifyTableArg(node.templateSpans[i]!.expression, bindings, tableAliases);
+              const spanKind = classifyTableArg(node.templateSpans[i]!.expression, bindings, scopes);
               if (spanKind === "orders" || spanKind === "non_import") {
                 matched = true;
                 break;
@@ -607,18 +680,16 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
 
       if (ts.isCallExpression(node)) {
         const calleeMember = memberNameOf(node.expression);
-        const tableAliases = mergedTableAliases();
-        const hashVars = mergedHashVars();
 
-        // 1–6. `.update(table)` (both dot and element-access callee) — N-27br inverted receiver rule
+        // 1–6. `.update(table)` (both dot and element-access callee) — N-27br + N-27bv + N-27bw inverted receiver rule
         if (calleeMember === "update" && node.arguments.length === 1) {
           const tableArg = node.arguments[0]!;
-          const tableKind = classifyTableArg(tableArg, bindings, tableAliases);
+          const tableKind = classifyTableArg(tableArg, bindings, scopes);
           const receiverExpr =
             ts.isPropertyAccessExpression(node.expression) || ts.isElementAccessExpression(node.expression)
               ? node.expression.expression
               : null;
-          const isHashOrCipher = receiverExpr ? isKnownHashingOrCipherReceiver(receiverExpr, hashVars) : false;
+          const isHashOrCipher = receiverExpr ? isKnownHashingOrCipherReceiver(receiverExpr, scopes) : false;
           const relevant = tableKind === "orders" || (tableKind === "non_import" && !isHashOrCipher);
           if (relevant) {
             const fnName = nearestDeclaredFunctionName(fnStack);
@@ -708,15 +779,15 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
           }
         }
 
-        // 7a. `.insert(table)` (both dot and element-access callee) — N-27br inverted receiver rule
+        // 7a. `.insert(table)` (both dot and element-access callee) — N-27br + N-27bv + N-27bw inverted receiver rule
         if (calleeMember === "insert" && node.arguments.length === 1) {
           const tableArg = node.arguments[0]!;
-          const tableKind = classifyTableArg(tableArg, bindings, tableAliases);
+          const tableKind = classifyTableArg(tableArg, bindings, scopes);
           const receiverExpr =
             ts.isPropertyAccessExpression(node.expression) || ts.isElementAccessExpression(node.expression)
               ? node.expression.expression
               : null;
-          const isHashOrCipher = receiverExpr ? isKnownHashingOrCipherReceiver(receiverExpr, hashVars) : false;
+          const isHashOrCipher = receiverExpr ? isKnownHashingOrCipherReceiver(receiverExpr, scopes) : false;
           const relevant = tableKind === "orders" || (tableKind === "non_import" && !isHashOrCipher);
           if (relevant) {
             const fnName = nearestDeclaredFunctionName(fnStack);
@@ -761,9 +832,7 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       ts.forEachChild(node, visit);
       if (pushed) {
         fnStack.pop();
-        aliasScopeStack.pop();
-        hashVarScopeStack.pop();
-        helperAliasScopeStack.pop();
+        scopes.pop();
       }
     }
 
@@ -1036,9 +1105,92 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       }
     `;
     expect(scanSourceAst(allowlistAliased, "modules/orders/stageRuntime.ts").unguardedUpdates).toHaveLength(1);
+
+    // N-27bu: nested closures inside allowlisted recalcInTx are visited; disallowed patch mutations fail, allowed key assignment stays allowed
+    const closureObjectAssign = `
+      import { orders } from "./schema.js";
+      async function recalcInTx(tx: any, rows: any[], derive: any) {
+        const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
+        rows.forEach((r) => Object.assign(patch, derive(r)));
+        await tx.update(orders).set(patch);
+      }
+    `;
+    expect(scanSourceAst(closureObjectAssign, "modules/orders/stageRuntime.ts").unguardedUpdates).toHaveLength(1);
+
+    const closureHelperPass = `
+      import { orders } from "./schema.js";
+      async function recalcInTx(tx: any, rows: any[], applyRow: any) {
+        const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
+        rows.forEach((r) => applyRow(patch, r));
+        await tx.update(orders).set(patch);
+      }
+    `;
+    expect(scanSourceAst(closureHelperPass, "modules/orders/stageRuntime.ts").unguardedUpdates).toHaveLength(1);
+
+    const closureCastMutate = `
+      import { orders } from "./schema.js";
+      async function recalcInTx(tx: any, s: string) {
+        const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
+        [1].forEach(() => { (patch as any).statusKey = s; });
+        await tx.update(orders).set(patch);
+      }
+    `;
+    expect(scanSourceAst(closureCastMutate, "modules/orders/stageRuntime.ts").unguardedUpdates).toHaveLength(1);
+
+    const closureAllowedKey = `
+      import { orders } from "./schema.js";
+      async function recalcInTx(tx: any, x: any) {
+        const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
+        [1].forEach(() => { patch.attention = x; });
+        if (Object.keys(patch).length) await tx.update(orders).set(patch);
+      }
+    `;
+    expect(scanSourceAst(closureAllowedKey, "modules/orders/stageRuntime.ts").unguardedUpdates).toEqual([]);
+
+    // N-27bv: last camelCase segment exact membership (shared/shard/shadow/shape must NOT be excluded as "sha")
+    const shaSubstringReceivers = `
+      function f1(sharedTx: any, table: any, statusKey: string) { sharedTx.update(table).set({ statusKey }); }
+      function f2(ctx: any, table: any) { ctx.shardDb.update(table); }
+      function f3(shadowRunner: any, table: any) { const q = shadowRunner.update(table); return q; }
+      function f4(shapeStore: any, table: any) { shapeStore.insert(table); }
+      class Svc { sharedDb: any; f5(table: any) { this.sharedDb.update(table); } }
+    `;
+    const shaRes = scanSourceAst(shaSubstringReceivers, "shaReceivers.ts", noAllow);
+    expect(shaRes.updateHits).toHaveLength(4);
+    expect(shaRes.unguardedUpdates).toHaveLength(4);
+    expect(shaRes.directInsertHits).toHaveLength(1);
+
+    // N-27bw: lexical shadowing of module aliases, imports, and hash variables
+    const shadowingNeg = `
+      import { createHash } from "node:crypto";
+      import { users } from "../identity/schema.js";
+      import { insertOrderRowInTx } from "./orderInsert.js";
+      const t = users;
+      const h = createHash("sha256");
+      const go = insertOrderRowInTx;
+      function shadowParamAlias(tx: any, t: any, statusKey: string) { tx.update(t).set({ statusKey }); }
+      function shadowInnerConst(tx: any, x: any, statusKey: string) { const t = x; tx.update(t).set({ statusKey }); }
+      function shadowImportedUsers(tx: any, users: any, statusKey: string) { tx.update(users).set({ statusKey }); }
+      function shadowHashParam(h: any, table: any, statusKey: string) { h.update(table).set({ statusKey }); }
+      function shadowHelperParam(go: any, tx: any, deps: any, input: any) { go(tx, deps, input); }
+    `;
+    const shadowRes = scanSourceAst(shadowingNeg, "shadow.ts", noAllow);
+    expect(shadowRes.updateHits).toHaveLength(4);
+    expect(shadowRes.unguardedUpdates).toHaveLength(4);
+    expect(shadowRes.helperInsertHits).toHaveLength(1);
+    expect(shadowRes.unguardedHelperInserts).toHaveLength(1);
+
+    // N-27bx: default imports classify as non_import (fail closed)
+    const defaultImportNeg = `
+      import orders from "./ordersTable.js";
+      function f(tx: any, statusKey: string) { tx.update(orders).set({ statusKey }); }
+    `;
+    const defaultImportRes = scanSourceAst(defaultImportNeg, "defaultImport.ts", noAllow);
+    expect(defaultImportRes.updateHits).toHaveLength(1);
+    expect(defaultImportRes.unguardedUpdates).toHaveLength(1);
   });
 
-  it("verifies every orders.statusKey writer, direct insert, insertOrderRowInTx caller, and raw SQL write in server/, scripts/, and portable/ (N-27as, LD-27-15, N-27bh, LD-27-20, N-27bm, N-27br, N-27bs, N-27bt)", () => {
+  it("verifies every orders.statusKey writer, direct insert, insertOrderRowInTx caller, and raw SQL write in server/, scripts/, and portable/ (N-27as, LD-27-15, N-27bh, LD-27-20, N-27bm, N-27br, N-27bs, N-27bt, N-27bu, N-27bv, N-27bw, N-27bx, N-27by)", () => {
     const serverRoot = path.resolve(import.meta.dirname, "../..");
     const repoRoot = path.resolve(serverRoot, "..");
     const updateHits: { file: string; fnName: string; line: number }[] = [];
@@ -1047,17 +1199,22 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     const rawSqlHits: { file: string; fnName: string; line: number }[] = [];
     const matchedNonLiteralAllowlist = new Set<string>();
     const matchedNonImportAllowlistCounts = new Map<string, number>();
+    const WALK_EXT_RE = /\.(?:ts|mts|cts|js|mjs)$/i;
+    const walkedCounts = { server: 0, scripts: 0, portable: 0 };
 
-    function walk(dir: string, relBase: string, relPrefix: string) {
+    function walk(dir: string, relBase: string, relPrefix: string, bucket: keyof typeof walkedCounts) {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           if (entry.name === "migrations" || entry.name === "node_modules" || entry.name === "dist") continue;
-          walk(full, relBase, relPrefix);
+          walk(full, relBase, relPrefix, bucket);
           continue;
         }
-        if (!entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) continue;
+        if (!WALK_EXT_RE.test(entry.name) || entry.name.endsWith(".d.ts") || /\.test\.(?:ts|mts|cts|js|mjs)$/i.test(entry.name)) {
+          continue;
+        }
+        walkedCounts[bucket] += 1;
         const src = fs.readFileSync(full, "utf8");
         const rel = relPrefix + path.relative(relBase, full);
 
@@ -1082,9 +1239,13 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       }
     }
 
-    walk(serverRoot, serverRoot, "");
-    walk(path.join(repoRoot, "scripts"), repoRoot, "");
-    walk(path.join(repoRoot, "portable"), repoRoot, "");
+    walk(serverRoot, serverRoot, "", "server");
+    walk(path.join(repoRoot, "scripts"), repoRoot, "", "scripts");
+    walk(path.join(repoRoot, "portable"), repoRoot, "", "portable");
+
+    expect(walkedCounts.server).toBeGreaterThan(0);
+    expect(walkedCounts.scripts).toBeGreaterThan(0);
+    expect(walkedCounts.portable).toBeGreaterThan(0);
 
     // Every allowlist entry must be matched (N-27bs: non-import entries keyed on file#fnName#argText with exact count 1)
     expect([...matchedNonLiteralAllowlist].sort()).toEqual(

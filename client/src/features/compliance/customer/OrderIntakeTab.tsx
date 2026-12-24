@@ -20,7 +20,7 @@ function AnswerFields({ field, value, error, onChange }: {
     const selected: readonly string[] = Array.isArray(value) ? value : [];
     const describedBy = [field.helpText && `${id}-help`, error && `${id}-error`].filter(Boolean).join(" ") || undefined;
     return <fieldset tabIndex={error ? -1 : undefined} aria-describedby={describedBy} aria-invalid={error ? true : undefined}
-      className="min-w-0 space-y-2 rounded-[var(--radius-control)] border border-line px-3 py-2 aria-invalid:border-danger">
+      className="min-w-0 space-y-3 rounded-[var(--radius-control)] border border-line px-3 py-2 aria-invalid:border-danger">
       <legend className="max-w-full break-words px-1 text-sm font-medium text-ink">{field.label}{field.required ? " (required)" : ""}</legend>
       {field.helpText ? <p id={`${id}-help`} className="text-sm text-muted">{field.helpText}</p> : null}
       {error ? <p id={`${id}-error`} className="text-sm font-medium text-danger">{error}</p> : null}

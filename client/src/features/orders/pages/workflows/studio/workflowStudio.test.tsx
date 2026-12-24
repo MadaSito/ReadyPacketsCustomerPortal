@@ -3,15 +3,23 @@
  * Conflict Recovery, Leave Guard, Deep Links, Keyboard Navigation, and Accessibility Tests.
  */
 import { useRef, useState } from "react";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { STUDIO_SETTING_GROUPS, STUDIO_SETTING_GROUP_LABELS, workflowStageSchema, type WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
+import { NAVIGATION_FOCUS_HEADING_CLASS, PROGRAMMATIC_FOCUS_TARGET_CLASS } from "@/ui";
+import { PhaseWebhookSlot } from "@/features/integrations/phaseSlots";
+import { PhaseFileSyncSlot } from "@/features/storage/phaseSlots";
+import { PhaseQuestionsSection, type StageQuestionTemplate } from "@/ui/phases/PhaseQuestionsSection";
+import type { PhaseFileSyncSlotValue, PhaseSlotProps, PhaseWebhookSlotValue } from "@/ui/phases/slotTypes";
+import AdminWorkflowsPage from "../../AdminWorkflowsPage";
 import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
+import { WIZARD_STEPS } from "../model";
 import WorkflowDesignerPage from "../WorkflowDesignerPage";
+import { WorkflowImportDialog } from "../WorkflowImportDialog";
 import { CustomerPreviewModal } from "./CustomerPreviewModal";
 import { StudioValidationPanel, studioGroupForIssuePath } from "./StudioValidationPanel";
 import { TemplateLibraryChooser, type DraftTemplateSource } from "./TemplateLibraryChooser";
@@ -940,7 +948,10 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     await waitFor(() => {
       expect(cancelBtn).toHaveFocus();
     });
-    expect(screen.getByText(/Confirm removing Review/i)).toBeInTheDocument();
+    const rail = screen.getByRole("complementary", { name: "Workflow phases" });
+    expect(within(rail).getByRole("status")).toHaveTextContent(
+      "Confirm removing Review. Choose Confirm remove or Cancel.",
+    );
 
     // 2. Click Cancel -> closes confirmation and returns focus to Remove Review
     await user.click(cancelBtn);
@@ -1156,8 +1167,9 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     expect(screen.getByText(serverMsg)).toBeInTheDocument();
   });
 
-  it("S27-3: Save draft keeps focus off document.body after save completes", async () => {
+  it("S27-3 + N-27bj: Save draft restores focus to Save button after browser blurs disabled pending button", async () => {
     const user = userEvent.setup();
+    let resolveSave: ((value: unknown) => void) | null = null;
     handlers.set("orders.admin.workflows.drafts.get", () => ({
       publicId: "draft-s27-3",
       workflowPublicId: null,
@@ -1182,13 +1194,13 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     handlers.set("orders.statusCatalog.list", () => []);
     handlers.set("compliance.policies.listPublished", () => []);
     handlers.set("storage.fileSync.listTargets", () => []);
-    handlers.set("orders.admin.workflows.drafts.save", () => ({
-      publicId: "draft-s27-3",
-      rowVersion: 2,
-      issues: [],
-      publishable: true,
-      updatedAt: "2026-12-23T20:00:00.000Z",
-    }));
+    handlers.set(
+      "orders.admin.workflows.drafts.save",
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
 
     renderUi(
       <main id="main">
@@ -1202,10 +1214,32 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     const saveBtn = screen.getByRole("button", { name: /^Save draft$/i });
     await user.click(saveBtn);
 
+    // Reproduce real-browser focus loss when a button becomes disabled while save is in flight.
+    await waitFor(() => {
+      expect(saveBtn).toBeDisabled();
+      expect(resolveSave).not.toBeNull();
+    });
+    act(() => {
+      saveBtn.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => {
+      resolveSave?.({
+        publicId: "draft-s27-3",
+        rowVersion: 2,
+        issues: [],
+        publishable: true,
+        updatedAt: "2026-12-23T20:00:00.000Z",
+      });
+    });
+
     await waitFor(() => {
       expect(screen.getByText(/^Saved$/i)).toBeInTheDocument();
     });
-    expect(document.activeElement).not.toBe(document.body);
+    await waitFor(() => {
+      expect(saveBtn).toHaveFocus();
+    });
   });
 
   it("S27-4 + S27-8: moving phases to rail edges shifts focus to opposite Move button and disabled phases omit opacity-80", async () => {
@@ -1249,9 +1283,13 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     });
   });
 
-  it("S27-6 + S27-7: PublishDraftDialog shows plain-text WORKFLOW_DRAFT_INVALID issues with phase name, focus, Show jump, and accurate already-default copy", async () => {
+  it("LD-27-17 + LD-27-19: PublishDraftDialog names each phase once for real server refusal sentences, gives Show a descriptive name, and announces once via focus", async () => {
     const user = userEvent.setup();
     const onJumpToIssue = vi.fn();
+    const fieldMsg = "Phase 3 (Review): choose at least one status.";
+    const retiredMsg =
+      "Phase 3 (Review): Phase key “intake” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key.";
+    const fallbackMsg = "Status list cannot be empty.";
     handlers.set("orders.admin.workflows.drafts.publish", () => {
       throw {
         data: {
@@ -1260,71 +1298,1701 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
             reasonCode: "WORKFLOW_DRAFT_INVALID",
             safeMessage: "This draft has blocking problems and cannot be published yet.",
             details: {
-              issues: ["Phase key intake was retired in an earlier version."],
-              issuePaths: ["stages.0.key"],
-              issueCodes: ["RETIRED_STAGE_KEY"],
+              issues: [fieldMsg, retiredMsg, fallbackMsg],
+              issuePaths: ["stages.2.statusKeys", "stages.2.key", "stages.2.statusKeys"],
+              issueCodes: ["STAGE_FIELD_INVALID", "STAGE_KEY_RETIRED_REUSE", "STAGE_FIELD_INVALID"],
             },
           },
         },
       };
     });
 
-    // S27-7: when workflow is already the default, wording explains new orders will use this version once published
-    const { unmount } = renderUi(
-      <main>
-        <PublishDraftDialog
-          open
-          onOpenChange={() => {}}
-          draft={{
-            publicId: "draft-s27-6",
-            name: "Default Workflow",
-            rowVersion: 3,
-            newWorkflow: false,
-            isAlreadyDefault: true,
-          }}
-          stages={[{ key: "intake", customerLabel: "Intake", staffLabel: "Intake" }]}
-          onJumpToIssue={onJumpToIssue}
-        />
-      </main>,
-    );
-
-    expect(
-      screen.getByText(/This workflow is already the default, so new orders will use this version once published\./i),
-    ).toBeInTheDocument();
-
-    // S27-6: publish refusal renders plain-text issue naming phase, focuses summary, and wires Show jump
-    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
-    const summaryBox = await screen.findByTestId("publish-blocking-summary");
-    expect(summaryBox).toBeInTheDocument();
-    expect(screen.getByText(/The draft has 1 problem to fix before it can be published\./i)).toBeInTheDocument();
-    expect(screen.getByText(/Phase 1 \(Intake\):/)).toBeInTheDocument();
-    expect(screen.getByText(/Phase key intake was retired in an earlier version\./i)).toBeInTheDocument();
-    await waitFor(() => {
-      expect(document.activeElement).toBe(summaryBox);
-    });
-
-    await user.click(screen.getByRole("button", { name: /^Show$/i }));
-    expect(onJumpToIssue).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "stages.0.key", message: "Phase key intake was retired in an earlier version." }),
-    );
-
-    // S27-7: when another workflow is default (isAlreadyDefault: false), keep existing wording
-    unmount();
     renderUi(
       <main>
         <PublishDraftDialog
           open
           onOpenChange={() => {}}
           draft={{
-            publicId: "draft-s27-7-other",
-            name: "Secondary Workflow",
+            publicId: "draft-ld27-17",
+            name: "Default Workflow",
             rowVersion: 3,
             newWorkflow: false,
-            isAlreadyDefault: false,
+            defaultState: "already_default",
           }}
+          stages={[
+            { key: "intake", customerLabel: "Intake", staffLabel: "Intake" },
+            { key: "prep", customerLabel: "Prep", staffLabel: "Prep" },
+            { key: "review", customerLabel: "Review", staffLabel: "Review" },
+          ]}
+          onJumpToIssue={onJumpToIssue}
         />
       </main>,
     );
+
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    const summaryBox = await screen.findByTestId("publish-blocking-summary");
+    expect(summaryBox).toHaveAttribute("role", "region");
+    // LD-27-19: moving focus to the summary is the single announcement; no nested assertive live region.
+    expect(summaryBox.querySelector('[role="alert"], [aria-live="assertive"]')).toBeNull();
+    await waitFor(() => {
+      expect(summaryBox).toHaveFocus();
+    });
+
+    // LD-27-17: real server sentences already naming Phase 3 are NOT double-prefixed; fallback gets prefixed once.
+    const items = Array.from(summaryBox.querySelectorAll("li"));
+    expect(items).toHaveLength(3);
+    expect(items[0]!.textContent).toContain(fieldMsg);
+    expect(items[0]!.textContent?.match(/Phase 3/g)).toHaveLength(1);
+    expect(items[1]!.textContent).toContain(retiredMsg);
+    expect(items[1]!.textContent?.match(/Phase 3/g)).toHaveLength(1);
+    expect(items[2]!.textContent).toContain("Phase 3 (Review): Status list cannot be empty.");
+    expect(items[2]!.textContent?.match(/Phase 3/g)).toHaveLength(1);
+
+    // LD-27-19: each Show button has an accessible name naming the phase and start of the issue.
+    const showFieldBtn = screen.getByRole("button", {
+      name: /^Show Phase 3 \(Review\): choose at least one status\./i,
+    });
+    const showRetiredBtn = screen.getByRole("button", {
+      name: /^Show Phase 3 \(Review\): Phase key “intake” was used in an earlier published version/i,
+    });
+    expect(showRetiredBtn).toBeInTheDocument();
+
+    await user.click(showFieldBtn);
+    expect(onJumpToIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "stages.2.statusKeys", message: fieldMsg }),
+    );
+  });
+
+  it("LD-27-16: WorkflowDesignerPage passes all three default states (already_default, not_default, unknown) into PublishDraftDialog", async () => {
+    const user = userEvent.setup();
+    const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const OTHER_WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    const draftPayload = {
+      publicId: "draft-ld27-16-studio",
+      workflowPublicId: WF_ID,
+      workflowKey: "std_wf",
+      name: "Standard Workflow",
+      rowVersion: 2,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "Standard Workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    };
+    handlers.set("orders.admin.workflows.drafts.get", () => draftPayload);
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("orders.statusCatalog.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+    handlers.set("orders.admin.workflows.drafts.publish", () => ({
+      workflowPublicId: WF_ID,
+      versionNumber: 2,
+      isDefault: true,
+    }));
+
+    // 1. Known already default -> no checkbox, plain sentence, sends makeDefault: false
+    handlers.set("orders.admin.workflows.list", () => [
+      { publicId: WF_ID, key: "std_wf", name: "Standard Workflow", isDefault: true },
+    ]);
+    const r1 = renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-ld27-16-studio" },
+    );
+    await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    await screen.findByTestId("publish-already-default-note");
+    expect(screen.queryByRole("checkbox", { name: /Use for new orders/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/This workflow is already the default, so new orders will use this version once published\./i)).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: /^Publish$/i }).at(-1)!);
+    await waitFor(() => {
+      const pub = calls.find((c) => c.path === "orders.admin.workflows.drafts.publish");
+      expect(pub?.input).toMatchObject({ draftId: "draft-ld27-16-studio", makeDefault: false });
+    });
+    r1.unmount();
+
+    // 2. Known not default -> checkbox + standard copy
+    handlers.set("orders.admin.workflows.list", () => [
+      { publicId: WF_ID, key: "std_wf", name: "Standard Workflow", isDefault: false },
+      { publicId: OTHER_WF_ID, key: "other_wf", name: "Other Workflow", isDefault: true },
+    ]);
+    const r2 = renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-ld27-16-studio" },
+    );
+    await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
     expect(screen.getByText(/If you leave this off, the current default stays as it is\./i)).toBeInTheDocument();
+    r2.unmount();
+
+    // 3. Unknown (workflows.list unavailable) -> checkbox + neutral copy, never "the current default stays as it is"
+    handlers.set("orders.admin.workflows.list", () => {
+      throw new Error("list unavailable");
+    });
+    renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-ld27-16-studio" },
+    );
+    await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
+    expect(screen.getByText(/Turn this on to ensure new orders use this workflow once published\./i)).toBeInTheDocument();
+    expect(screen.queryByText(/the current default stays as it is/i)).not.toBeInTheDocument();
+  });
+
+  it("LD-27-16: AdminWorkflowsPage PublishDraftRowAction handles already_default, not_default, and unknown states", async () => {
+    const user = userEvent.setup();
+    const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const OTHER_WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    const DRAFT_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+
+    handlers.set("orders.admin.workflows.drafts.list", () => [
+      {
+        publicId: DRAFT_ID,
+        workflowPublicId: WF_ID,
+        workflowKey: "std_wf",
+        name: "Standard Workflow",
+        rowVersion: 2,
+        errorCount: 0,
+        warningCount: 0,
+        updatedAt: "2026-12-23T20:00:00.000Z",
+      },
+    ]);
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: DRAFT_ID,
+      workflowPublicId: WF_ID,
+      workflowKey: "std_wf",
+      name: "Standard Workflow",
+      rowVersion: 2,
+      definition: {
+        version: 1,
+        name: "Standard Workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    }));
+
+    const mkWfRow = (publicId: string, workflowKey: string, name: string, isDefault: boolean) => ({
+      publicId,
+      workflowKey,
+      name,
+      isDefault,
+      versionNumber: 1,
+      currentVersionPublicId: "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+      draftPublicId: null,
+      definition: {
+        version: 1,
+        name,
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+      updatedAt: "2026-12-23T20:00:00.000Z",
+    });
+
+    // 1. Known already default
+    handlers.set("orders.admin.workflows.list", () => [
+      mkWfRow(WF_ID, "std_wf", "Standard Workflow", true),
+    ]);
+    const r1 = renderUi(
+      <main id="main">
+        <AdminWorkflowsPage />
+      </main>,
+      { path: "/admin/workflows" },
+    );
+    await user.click((await screen.findAllByRole("button", { name: /Publish draft Standard Workflow/i }))[0]!);
+    await screen.findByTestId("publish-already-default-note");
+    expect(screen.queryByRole("checkbox", { name: /Use for new orders/i })).not.toBeInTheDocument();
+    r1.unmount();
+
+    // 2. Known not default
+    handlers.set("orders.admin.workflows.list", () => [
+      mkWfRow(WF_ID, "std_wf", "Standard Workflow", false),
+      mkWfRow(OTHER_WF_ID, "other_wf", "Other Workflow", true),
+    ]);
+    const r2 = renderUi(
+      <main id="main">
+        <AdminWorkflowsPage />
+      </main>,
+      { path: "/admin/workflows" },
+    );
+    await user.click((await screen.findAllByRole("button", { name: /Publish draft Standard Workflow/i }))[0]!);
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
+    expect(screen.getByText(/If you leave this off, the current default stays as it is\./i)).toBeInTheDocument();
+    r2.unmount();
+
+    // 3. Unknown (target workflow not present in list)
+    handlers.set("orders.admin.workflows.list", () => [
+      mkWfRow(OTHER_WF_ID, "other_wf", "Other Workflow", true),
+    ]);
+    renderUi(
+      <main id="main">
+        <AdminWorkflowsPage />
+      </main>,
+      { path: "/admin/workflows" },
+    );
+    await user.click((await screen.findAllByRole("button", { name: /Publish draft Standard Workflow/i }))[0]!);
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
+    expect(screen.getByText(/Turn this on to ensure new orders use this workflow once published\./i)).toBeInTheDocument();
+    expect(screen.queryByText(/the current default stays as it is/i)).not.toBeInTheDocument();
+  });
+
+  it("LD-27-23 N-27ci/N-27ck/N-27cn: statuses group keeps required in accessible name, Show lands on exact target per path (including webhookTargetKey and fileSync), and focus never lands on Disable/Enable phase", async () => {
+    const user = userEvent.setup();
+    const issueKinds: Array<{
+      code: string;
+      path: string;
+      message: string;
+      severity: "error" | "warning";
+      assertTarget: (active: Element | null, activePanel: Element | null) => void;
+    }> = [
+      {
+        code: "STAGE_STATUSES_EMPTY",
+        path: "stages.0.statusKeys",
+        message: "Phase 1 (Intake): choose at least one status.",
+        severity: "error",
+        assertTarget: (active) => {
+          const fieldset = document.querySelector('[data-issue-path="stages.0.statusKeys"]');
+          expect(fieldset?.contains(active)).toBe(true);
+        },
+      },
+      {
+        code: "STAGE_LABEL_REQUIRED",
+        path: "stages.0.customerLabel",
+        message: "Phase 1 (Intake): enter a customer-facing label.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("data-issue-path")).toBe("stages.0.customerLabel");
+        },
+      },
+      {
+        code: "STAGE_KEY_RETIRED",
+        path: "stages.0.key",
+        message: "Phase 1 (Intake): phase key is retired.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("data-issue-path")).toBe("stages.0.key");
+        },
+      },
+      {
+        code: "STAGE_WEIGHT_INVALID",
+        path: "stages.0.weight",
+        message: "Phase 1 (Intake): weight must be at least 1.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("data-issue-path")).toBe("stages.0.weight");
+        },
+      },
+      {
+        code: "STAGE_ACTIONS_REVIEW",
+        path: "stages.0.actions",
+        message: "Phase 1 (Intake): review customer actions.",
+        severity: "warning",
+        assertTarget: (active) => {
+          const fieldset = document.querySelector('[data-issue-path="stages.0.actions"]');
+          expect(active).toBe(fieldset);
+          expect(active?.tagName).toBe("FIELDSET");
+        },
+      },
+      {
+        code: "STAGE_TASKS_REVIEW",
+        path: "stages.0.adminTasks",
+        message: "Phase 1 (Intake): review administrator tasks.",
+        severity: "warning",
+        assertTarget: (active) => {
+          const fieldset = document.querySelector('[data-issue-path="stages.0.adminTasks"]');
+          expect(active).toBe(fieldset);
+          expect(active?.tagName).toBe("FIELDSET");
+        },
+      },
+      {
+        code: "STAGE_QUESTION_PROMPT_REQUIRED",
+        path: "stages.0.questions.0.prompt",
+        message: "Phase 1 (Intake): enter a question prompt.",
+        severity: "error",
+        assertTarget: (active, activePanel) => {
+          expect(activePanel?.contains(active)).toBe(true);
+          expect(["INPUT", "TEXTAREA"]).toContain(active?.tagName);
+        },
+      },
+      {
+        code: "STAGE_WEBHOOK_INVALID",
+        path: "stages.0.stageActions.webhookTargetKey",
+        message: "Phase 1 (Intake): selected webhook target is unavailable.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("aria-label")).toBe("Webhook target");
+        },
+      },
+      {
+        code: "STAGE_FILESYNC_INVALID",
+        path: "stages.0.fileSync",
+        message: "Phase 1 (Intake): selected file sync destination is unavailable.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("aria-label")).toBe("Originals sync target");
+        },
+      },
+    ];
+    const stageWithQuestion = {
+      ...makeStage({ key: "intake", customerLabel: "Intake" }),
+      statusKeys: [],
+      questions: [
+        {
+          key: "q1",
+          prompt: "",
+          answerType: "short_text",
+          required: false,
+          options: [],
+          helpText: null,
+        },
+      ],
+    };
+
+    const slotRegistry = {
+      has: (name: string) => name === "webhook" || name === "fileSync",
+      render: (name: string) => {
+        if (name === "webhook") {
+          return <select aria-label="Webhook target" defaultValue=""><option value="">None</option></select>;
+        }
+        if (name === "fileSync") {
+          return <select aria-label="Originals sync target" defaultValue=""><option value="">None</option></select>;
+        }
+        return null;
+      },
+    };
+
+    renderUi(
+      <main id="main">
+        <WorkflowStudioWorkspace
+          stages={[stageWithQuestion]}
+          onStagesChange={() => undefined}
+          statusOptions={[
+            { key: "new", label: "New", tone: "info" },
+            { key: "review", label: "Review", tone: "warning" },
+          ]}
+          workflowStatusKeys={["new", "review"]}
+          issues={issueKinds}
+          slots={slotRegistry}
+          validationOpen={true}
+          onValidationOpenChange={() => undefined}
+        />
+      </main>,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Validation findings" });
+    const disableBtn = screen.getByRole("button", { name: /Disable phase|Enable phase/i });
+
+    for (const issue of issueKinds) {
+      const btn = within(panel).getByRole("button", { name: new RegExp(issue.message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") });
+      await user.click(btn);
+      await waitFor(() => {
+        const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
+        expect(document.activeElement).not.toBeNull();
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement).not.toBe(disableBtn);
+        expect(activePanel?.contains(document.activeElement)).toBe(true);
+        issue.assertTarget(document.activeElement, activePanel);
+      });
+    }
+
+    // N-27ci: switch back to Content tab and confirm statuses fieldset legend still announces "(required)"
+    await user.click(screen.getByRole("tab", { name: "Content" }));
+    expect(screen.getByRole("group", { name: /Statuses in this phase.*required/i })).toBeInTheDocument();
+  });
+
+  it("LD-27-23 N-27ck: Show fallback stays inside the active tabpanel heading when no panel control is focusable and never lands on Disable phase", async () => {
+    const user = userEvent.setup();
+    renderUi(
+      <main id="main">
+        <WorkflowStudioWorkspace
+          stages={[makeStage({ key: "intake", customerLabel: "Intake" })]}
+          onStagesChange={() => undefined}
+          statusOptions={[{ key: "new", label: "New", tone: "info" }]}
+          workflowStatusKeys={["new"]}
+          issues={[
+            {
+              code: "STAGE_WEBHOOK_INVALID",
+              path: "stages.0.stageActions.webhookTargetKey",
+              message: "Phase 1 (Intake): webhook slot unavailable.",
+              severity: "error",
+            },
+          ]}
+          validationOpen={true}
+          onValidationOpenChange={() => undefined}
+        />
+      </main>,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Validation findings" });
+    const disableBtn = screen.getByRole("button", { name: /Disable phase|Enable phase/i });
+    const showBtn = within(panel).getByRole("button", { name: /webhook slot unavailable/i });
+    await user.click(showBtn);
+
+    await waitFor(() => {
+      const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
+      expect(document.activeElement).not.toBe(disableBtn);
+      expect(activePanel?.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement?.tagName).toBe("H3");
+    });
+  });
+
+  function assertAllowedShowLanding(
+    el: Element | null,
+    expectedKind: "text-entry" | "fieldset" | "heading" | "any-allowed",
+  ) {
+    expect(el).not.toBeNull();
+    expect(el).not.toBe(document.body);
+    const tag = el!.tagName;
+    const role = el!.getAttribute("role");
+    expect(tag).not.toBe("BUTTON");
+    expect(tag).not.toBe("A");
+    expect(role).not.toBe("button");
+    expect(role).not.toBe("switch");
+    expect(role).not.toBe("checkbox");
+    expect(role).not.toBe("radio");
+    expect(role).not.toBe("link");
+    if (tag === "INPUT") {
+      const type = (el!.getAttribute("type") ?? "text").toLowerCase();
+      expect(["checkbox", "radio", "button", "submit", "reset", "hidden"]).not.toContain(type);
+    }
+    const isTextEntry = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    const isFieldset = tag === "FIELDSET" && el!.hasAttribute("tabindex");
+    const isHeading = /^H[1-4]$/.test(tag) && el!.hasAttribute("tabindex");
+    const isStepProblems = el!.id === "wf-step-problems" && el!.hasAttribute("tabindex");
+    expect(isTextEntry || isFieldset || isHeading || isStepProblems).toBe(true);
+    if (expectedKind === "text-entry") expect(isTextEntry).toBe(true);
+    if (expectedKind === "fieldset") expect(isFieldset).toBe(true);
+    if (expectedKind === "heading") expect(isHeading || isStepProblems).toBe(true);
+  }
+
+  it("LD-27-24 N-27co/N-27cp: table-driven Show focus over all enumerated stages.* producer paths with real PhaseFileSyncSlot and PhaseWebhookSlot", async () => {
+    const user = userEvent.setup();
+    handlers.set("storage.fileSync.listTargets", () => [
+      { id: "target-1", displayName: "Primary library", enabled: true },
+    ]);
+    handlers.set("integrations.workflowWebhooks.listOptions", () => [
+      {
+        targetKey: "sub-alpha",
+        label: "Alpha outbound",
+        kind: "subscription",
+        configured: true,
+        enabled: true,
+        signingEnabled: true,
+      },
+    ]);
+
+    const realSlotRegistry = {
+      has: (name: string) => name === "fileSync" || name === "webhook",
+      render: (name: string, props: PhaseSlotProps<unknown>) => {
+        if (name === "fileSync") {
+          return <PhaseFileSyncSlot {...(props as PhaseSlotProps<PhaseFileSyncSlotValue>)} />;
+        }
+        if (name === "webhook") {
+          return <PhaseWebhookSlot {...(props as PhaseSlotProps<PhaseWebhookSlotValue>)} />;
+        }
+        return null;
+      },
+    };
+
+    const twoQuestions = [
+      {
+        key: "payment_ref",
+        prompt: "Payment reference",
+        required: true,
+      },
+      {
+        key: "payment_ref",
+        prompt: "Duplicate payment reference",
+        required: false,
+      },
+    ];
+
+    const stageRows: ReadonlyArray<{
+      code: string;
+      path: string;
+      message: string;
+      severity: "error" | "warning";
+      expectedKind: "text-entry" | "fieldset" | "heading";
+      assertSpecific?: (active: Element | null) => void;
+    }> = [
+      { code: "STAGE_KEY_INVALID", path: "stages.0.key", message: "Path check: stages.0.key", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_LABEL_EMPTY", path: "stages.0.customerLabel", message: "Path check: stages.0.customerLabel", severity: "error", expectedKind: "text-entry" },
+      { code: "TEXT_MARKUP", path: "stages.0.staffLabel", message: "Path check: stages.0.staffLabel", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_STATUSES_EMPTY",
+        path: "stages.0.statusKeys",
+        message: "Path check: stages.0.statusKeys",
+        severity: "error",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.statusKeys"),
+      },
+      {
+        code: "STAGE_STATUS_UNKNOWN",
+        path: "stages.0.statusKeys.0",
+        message: "Path check: stages.0.statusKeys.0",
+        severity: "error",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.statusKeys"),
+      },
+      {
+        code: "STAGE_ACTIONS_REVIEW",
+        path: "stages.0.actions",
+        message: "Path check: stages.0.actions",
+        severity: "warning",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.actions"),
+      },
+      { code: "STAGE_CONTENT_REVIEW", path: "stages.0.content", message: "Path check: stages.0.content", severity: "warning", expectedKind: "text-entry" },
+      { code: "STAGE_CONTENT_MARKUP", path: "stages.0.content.markdown", message: "Path check: stages.0.content.markdown", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_PROGRESSION_INVALID", path: "stages.0.progression", message: "Path check: stages.0.progression", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_DECISION_EMPTY", path: "stages.0.decisionMessage", message: "Path check: stages.0.decisionMessage", severity: "warning", expectedKind: "text-entry" },
+      { code: "STAGE_INITIAL_DISABLED", path: "stages.0.disabled", message: "Path check: stages.0.disabled", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_QUESTIONS_ACTION_OFF",
+        path: "stages.0.questions",
+        message: "Path check: stages.0.questions (2 questions)",
+        severity: "warning",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => {
+          expect(el?.tagName).toBe("TEXTAREA");
+          expect((el as HTMLTextAreaElement).value).toBe("Payment reference");
+        },
+      },
+      {
+        code: "STAGE_QUESTION_KEY_DUPLICATE",
+        path: "stages.0.questions.1.key",
+        message: "Path check: stages.0.questions.1.key",
+        severity: "error",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => {
+          expect(el?.tagName).toBe("TEXTAREA");
+          expect((el as HTMLTextAreaElement).value).toBe("Duplicate payment reference");
+        },
+      },
+      {
+        code: "STAGE_QUESTION_PROMPT_REQUIRED",
+        path: "stages.0.questions.0.prompt",
+        message: "Path check: stages.0.questions.0.prompt",
+        severity: "error",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => expect(el?.tagName).toBe("TEXTAREA"),
+      },
+      { code: "STAGE_COMPLETES_ON_INVALID", path: "stages.0.completesOn", message: "Path check: stages.0.completesOn", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_ACCEPTANCE_UNUSED",
+        path: "stages.0.adminTasks",
+        message: "Path check: stages.0.adminTasks",
+        severity: "warning",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.adminTasks"),
+      },
+      { code: "STAGE_ACK_POLICY_REQUIRED", path: "stages.0.acknowledgement.policyPublicId", message: "Path check: stages.0.acknowledgement.policyPublicId", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_ACK_SIG_INVALID", path: "stages.0.acknowledgement.signatureMode", message: "Path check: stages.0.acknowledgement.signatureMode", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_ACK_SOURCE_INVALID", path: "stages.0.acknowledgement.source", message: "Path check: stages.0.acknowledgement.source", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_ACTION_STATUS_UNKNOWN", path: "stages.0.stageActions.setStatusKey", message: "Path check: stages.0.stageActions.setStatusKey", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_WEBHOOK_MISSING",
+        path: "stages.0.stageActions.webhookTargetKey",
+        message: "Path check: stages.0.stageActions.webhookTargetKey",
+        severity: "warning",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => expect(el?.tagName).toBe("SELECT"),
+      },
+      { code: "STAGE_COMPLETION_INVALID", path: "stages.0.stageActions.completion", message: "Path check: stages.0.stageActions.completion", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_WEIGHT_RANGE", path: "stages.0.weight", message: "Path check: stages.0.weight", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_GOV_MAX_MB", path: "stages.0.governance.maxFileMb", message: "Path check: stages.0.governance.maxFileMb", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_FOLDER_DOCS", path: "stages.0.folders.documents", message: "Path check: stages.0.folders.documents", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_FOLDER_AUDIO", path: "stages.0.folders.audio", message: "Path check: stages.0.folders.audio", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_FILESYNC_TARGET_MISSING",
+        path: "stages.0.fileSync",
+        message: "Path check: stages.0.fileSync",
+        severity: "warning",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => {
+          expect(el?.tagName).toBe("SELECT");
+          expect(el?.closest("[data-rp-file-sync-targets]")).not.toBeNull();
+        },
+      },
+    ];
+
+    const stageWithTwoQuestions: WorkflowStage = {
+      ...makeStage({ key: "intake", customerLabel: "Intake" }),
+      questions: twoQuestions,
+    };
+
+    const { unmount } = renderUi(
+      <main id="main">
+        <WorkflowStudioWorkspace
+          stages={[stageWithTwoQuestions]}
+          onStagesChange={() => undefined}
+          statusOptions={[
+            { key: "new", label: "New", tone: "info" },
+            { key: "review", label: "Review", tone: "warning" },
+          ]}
+          workflowStatusKeys={["new", "review"]}
+          issues={stageRows}
+          slots={realSlotRegistry}
+          validationOpen={true}
+          onValidationOpenChange={() => undefined}
+        />
+      </main>,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Validation findings" });
+    const disableBtn = screen.getByRole("button", { name: /Disable phase|Enable phase/i });
+
+    for (const row of stageRows) {
+      const btn = within(panel).getByRole("button", {
+        name: `${row.message}${row.code}`,
+      });
+      await user.click(btn);
+      await waitFor(() => {
+        const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
+        expect(document.activeElement).not.toBe(disableBtn);
+        expect(activePanel?.contains(document.activeElement)).toBe(true);
+        assertAllowedShowLanding(document.activeElement, row.expectedKind);
+        row.assertSpecific?.(document.activeElement);
+      });
+    }
+    unmount();
+
+    // Also verify stages.0.questions with 1 question (must land on Question 1 textarea, never "Remove question 1")
+    // and with 0 questions (must land on panel H3 heading, never "Add question").
+    for (const count of [1, 0] as const) {
+      const stageForCount: WorkflowStage = {
+        ...makeStage({ key: "intake", customerLabel: "Intake" }),
+        questions: count === 1 ? [twoQuestions[0]!] : [],
+      };
+      const rendered = renderUi(
+        <main id="main">
+          <WorkflowStudioWorkspace
+            stages={[stageForCount]}
+            onStagesChange={() => undefined}
+            statusOptions={[{ key: "new", label: "New", tone: "info" }]}
+            workflowStatusKeys={["new"]}
+            issues={[
+              {
+                code: "STAGE_QUESTIONS_ACTION_OFF",
+                path: "stages.0.questions",
+                message: `Questions count ${count} warning`,
+                severity: "warning",
+              },
+            ]}
+            validationOpen={true}
+            onValidationOpenChange={() => undefined}
+          />
+        </main>,
+      );
+      const p = screen.getByRole("complementary", { name: "Validation findings" });
+      await user.click(within(p).getByRole("button", { name: new RegExp(`Questions count ${count} warning`, "i") }));
+      await waitFor(() => {
+        const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
+        expect(activePanel?.contains(document.activeElement)).toBe(true);
+        assertAllowedShowLanding(document.activeElement, count === 1 ? "text-entry" : "heading");
+      });
+      rendered.unmount();
+    }
+  });
+
+  describe("N-27cr (LD-27-25): PhaseQuestionsSection reorder focus & stable row keys", () => {
+    function renderQuestionsHarness(initial: readonly StageQuestionTemplate[]) {
+      let latest: StageQuestionTemplate[] = [...initial];
+      function Harness() {
+        const [items, setItems] = useState<StageQuestionTemplate[]>(() => [...initial]);
+        return (
+          <main>
+            <PhaseQuestionsSection
+              questions={items}
+              onChange={(next) => {
+                latest = next;
+                setItems(next);
+              }}
+              errors={{}}
+              disabled={false}
+              id={(suffix) => `q-test-${suffix}`}
+              stageIndex={0}
+              stageLabel="Intake"
+            />
+          </main>
+        );
+      }
+      const rendered = renderUi(<Harness />);
+      return { ...rendered, getLatest: () => latest };
+    }
+
+    const THREE_QUESTIONS: StageQuestionTemplate[] = [
+      { key: "q_1", prompt: "First", required: false },
+      { key: "q_2", prompt: "Second", required: true },
+      { key: "q_3", prompt: "Third", required: false },
+    ];
+
+    it("moves Q2 up to top without remounting, focuses opposite Move down button, keeps typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q2Input = screen.getByLabelText(/Question 2 prompt/i);
+      const q2RowBefore = q2Input.closest("li");
+      await user.type(q2Input, " edited");
+      const moveUp = screen.getByRole("button", { name: "Move question 2 up" });
+      await user.click(moveUp);
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 1 down" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 1 prompt/i)).toHaveValue("Second edited");
+      expect(screen.getByLabelText(/Question 1 prompt/i).closest("li")).toBe(q2RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_2", "Second edited"],
+        ["q_1", "First"],
+        ["q_3", "Third"],
+      ]);
+    });
+
+    it("moves Q2 down to bottom without remounting, focuses opposite Move up button, keeps typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q2Input = screen.getByLabelText(/Question 2 prompt/i);
+      const q2RowBefore = q2Input.closest("li");
+      await user.type(q2Input, " moved");
+      await user.click(screen.getByRole("button", { name: "Move question 2 down" }));
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 3 up" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 3 prompt/i)).toHaveValue("Second moved");
+      expect(screen.getByLabelText(/Question 3 prompt/i).closest("li")).toBe(q2RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_1", "First"],
+        ["q_3", "Third"],
+        ["q_2", "Second moved"],
+      ]);
+    });
+
+    it("moves Q1 down into middle, keeps focus on same-direction Move down button, preserves typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q1Input = screen.getByLabelText(/Question 1 prompt/i);
+      const q1RowBefore = q1Input.closest("li");
+      await user.type(q1Input, " draft");
+      await user.click(screen.getByRole("button", { name: "Move question 1 down" }));
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 2 down" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 2 prompt/i)).toHaveValue("First draft");
+      expect(screen.getByLabelText(/Question 2 prompt/i).closest("li")).toBe(q1RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_2", "Second"],
+        ["q_1", "First draft"],
+        ["q_3", "Third"],
+      ]);
+    });
+
+    it("moves Q3 up into middle, keeps focus on same-direction Move up button, preserves typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q3Input = screen.getByLabelText(/Question 3 prompt/i);
+      const q3RowBefore = q3Input.closest("li");
+      await user.type(q3Input, " updated");
+      await user.click(screen.getByRole("button", { name: "Move question 3 up" }));
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 2 up" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 2 prompt/i)).toHaveValue("Third updated");
+      expect(screen.getByLabelText(/Question 2 prompt/i).closest("li")).toBe(q3RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_1", "First"],
+        ["q_3", "Third updated"],
+        ["q_2", "Second"],
+      ]);
+    });
+
+    it("reorders a duplicate-key pair cleanly by position without key collision or focus drop", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness([
+        { key: "dup_key", prompt: "Dup A", required: false },
+        { key: "dup_key", prompt: "Dup B", required: true },
+      ]);
+      const textareas = screen.getAllByRole("textbox");
+      await user.type(textareas[1]!, " edited");
+      await user.click(screen.getByRole("button", { name: "Move question 2 up" }));
+
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move question 1 down" }));
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["dup_key", "Dup B edited"],
+        ["dup_key", "Dup A"],
+      ]);
+
+      await user.click(screen.getByRole("button", { name: "Move question 1 down" }));
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move question 2 up" }));
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["dup_key", "Dup A"],
+        ["dup_key", "Dup B edited"],
+      ]);
+    });
+  });
+
+  describe("LD-27-25 B/C/D: DraftEditor S27-16/S27-17 non-stage Show & S27-18 duplicate question ids", () => {
+    function setupDraftWithIssues(draftId: string) {
+      const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB1";
+      handlers.set("orders.admin.workflows.drafts.get", () => ({
+        publicId: draftId,
+        workflowPublicId: WF_ID,
+        workflowKey: "ld2725_wf",
+        name: "LD-27-25 Workflow",
+        rowVersion: 1,
+        publishable: false,
+        layout: { nodes: [] },
+        issues: [
+          {
+            severity: "error",
+            code: "STATE_UNREACHABLE",
+            path: "states.2",
+            message: "Status Orphan is never reached from the starting status.",
+          },
+          {
+            severity: "error",
+            code: "TRANSITION_NOBODY",
+            path: "transitions.0.allowedBy",
+            message: "Choose at least one role that may move orders from New to Completed.",
+          },
+          {
+            severity: "error",
+            code: "STAGE_QUESTION_KEY_DUPLICATE",
+            path: "stages.0.questions.1.key",
+            message: "Duplicate question key dup_key.",
+          },
+        ],
+        definition: {
+          version: 1,
+          name: "LD-27-25 Workflow",
+          states: [
+            { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+            { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+            { key: "orphan", label: "Orphan", customerLabel: "Orphan", kind: "normal", tone: "neutral" },
+          ],
+          transitions: [
+            { from: "new", to: "completed", allowedBy: [], notifyCustomer: false, requiresNote: false },
+          ],
+          stages: [
+            makeStage({
+              key: "intake",
+              customerLabel: "Intake",
+              statusKeys: ["new"],
+              questions: [
+                { key: "dup_key", prompt: "First duplicate", required: false },
+                { key: "dup_key", prompt: "Second duplicate", required: true },
+              ],
+            }),
+          ],
+        },
+      }));
+      handlers.set("orders.admin.statuses.list", () => []);
+      handlers.set("orders.statusCatalog.list", () => []);
+      handlers.set("compliance.policies.listPublished", () => []);
+      handlers.set("storage.fileSync.listTargets", () => []);
+      handlers.set("orders.admin.workflows.list", () => [
+        { publicId: WF_ID, key: "ld2725_wf", name: "LD-27-25 Workflow", isDefault: false },
+      ]);
+    }
+
+    function setViewportDesktop(isDesktop: boolean) {
+      const originalInnerWidth = window.innerWidth;
+      const originalMatchMedia = window.matchMedia;
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: isDesktop ? 1440 : 320 });
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes("min-width: 1280px") ? isDesktop : false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+      return () => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
+        window.matchMedia = originalMatchMedia;
+      };
+    }
+
+    for (const mode of [
+      { label: "narrow (320px real Drawer)", isDesktop: false },
+      { label: "wide (1440px docked panel)", isDesktop: true },
+    ]) {
+      it(`S27-16 + S27-17 (${mode.label}): real DraftEditor Show on STATE_UNREACHABLE lands on named #wf-step-problems group inside transitions step`, async () => {
+        const restoreViewport = setViewportDesktop(mode.isDesktop);
+        try {
+          const user = userEvent.setup();
+          setupDraftWithIssues(`draft-ld2725-unreach-${mode.isDesktop ? "wide" : "narrow"}`);
+          renderUi(
+            <main id="main">
+              <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+            </main>,
+            { path: `/admin/workflows/drafts/draft-ld2725-unreach-${mode.isDesktop ? "wide" : "narrow"}` },
+          );
+          await screen.findByLabelText(/Customer-facing phase label/i);
+
+          if (!mode.isDesktop) {
+            await user.click(screen.getByRole("button", { name: /^Validation/i }));
+            await screen.findByRole("dialog", { name: /Validation/i });
+          }
+
+          await user.click(screen.getByRole("button", { name: /Status Orphan is never reached/i }));
+
+          await waitFor(() => {
+            const active = document.activeElement as HTMLElement | null;
+            expect(active).not.toBeNull();
+            expect(active).not.toBe(document.body);
+            expect(active?.isConnected).toBe(true);
+            expect(active?.id).toBe("wf-step-problems");
+            expect(active?.getAttribute("role")).toBe("group");
+            const accessibleName = active?.getAttribute("aria-label") || active?.getAttribute("aria-labelledby");
+            expect(Boolean(accessibleName && accessibleName.trim().length > 0)).toBe(true);
+          });
+          // Confirm we are on the Transitions wizard step (where unreachable statuses are wired)
+          expect(screen.getByRole("heading", { level: 2, name: "Transitions" })).toBeInTheDocument();
+        } finally {
+          restoreViewport();
+        }
+      });
+
+      it(`S27-16 + S27-17 (${mode.label}): real DraftEditor Show on TRANSITION_NOBODY lands on tagged 'Who may move...' fieldset inside who step`, async () => {
+        const restoreViewport = setViewportDesktop(mode.isDesktop);
+        try {
+          const user = userEvent.setup();
+          setupDraftWithIssues(`draft-ld2725-trans-${mode.isDesktop ? "wide" : "narrow"}`);
+          renderUi(
+            <main id="main">
+              <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+            </main>,
+            { path: `/admin/workflows/drafts/draft-ld2725-trans-${mode.isDesktop ? "wide" : "narrow"}` },
+          );
+          await screen.findByLabelText(/Customer-facing phase label/i);
+
+          if (!mode.isDesktop) {
+            await user.click(screen.getByRole("button", { name: /^Validation/i }));
+            await screen.findByRole("dialog", { name: /Validation/i });
+          }
+
+          await user.click(screen.getByRole("button", { name: /Choose at least one role that may move orders/i }));
+
+          await waitFor(() => {
+            const active = document.activeElement as HTMLElement | null;
+            expect(active).not.toBeNull();
+            expect(active).not.toBe(document.body);
+            expect(active?.isConnected).toBe(true);
+            expect(active?.tagName).toBe("FIELDSET");
+            expect(active?.getAttribute("data-issue-path")).toBe("transitions.0.allowedBy");
+            const legendText = active?.querySelector("legend")?.textContent?.trim() ?? "";
+            expect(legendText).toMatch(/Who may move an order from New to Completed/i);
+          });
+          expect(screen.getByRole("heading", { level: 2, name: "Who may move" })).toBeInTheDocument();
+        } finally {
+          restoreViewport();
+        }
+      });
+    }
+
+    it("S27-18: duplicate question keys produce unique DOM ids, each prompt has its own label, Show on row 2 lands on row 2, and removeAt focuses remaining row", async () => {
+      const restoreViewport = setViewportDesktop(true);
+      try {
+        const user = userEvent.setup();
+        setupDraftWithIssues("draft-ld2725-dup-ids");
+        renderUi(
+          <main id="main">
+            <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+          </main>,
+          { path: "/admin/workflows/drafts/draft-ld2725-dup-ids" },
+        );
+        await screen.findByLabelText(/Customer-facing phase label/i);
+
+        // Open Questions tab
+        await user.click(screen.getByRole("tab", { name: /^Questions/i }));
+        const q1Prompt = screen.getByLabelText(/Question 1 prompt/i) as HTMLTextAreaElement;
+        const q2Prompt = screen.getByLabelText(/Question 2 prompt/i) as HTMLTextAreaElement;
+
+        // Unique ids & per-row labels
+        expect(q1Prompt.id).not.toBe(q2Prompt.id);
+        expect(q1Prompt.labels?.length).toBe(1);
+        expect(q2Prompt.labels?.length).toBe(1);
+        expect(q1Prompt.value).toBe("First duplicate");
+        expect(q2Prompt.value).toBe("Second duplicate");
+
+        // All checkbox ids unique too
+        const checkboxes = screen.getAllByRole("checkbox", { name: /Require an answer/i });
+        expect(checkboxes).toHaveLength(2);
+        expect(checkboxes[0]!.id).not.toBe(checkboxes[1]!.id);
+
+        // Show on STAGE_QUESTION_KEY_DUPLICATE stages.0.questions.1.key lands on row 2's prompt
+        await user.click(screen.getByRole("button", { name: /Duplicate question key dup_key/i }));
+        await waitFor(() => {
+          expect(document.activeElement).toBe(q2Prompt);
+        });
+
+        // Removing row 1 focuses remaining row's prompt (row 2 -> now row 1)
+        await user.click(screen.getByRole("button", { name: /Remove question 1/i }));
+        await waitFor(() => {
+          const remaining = screen.getByLabelText(/Question 1 prompt/i) as HTMLTextAreaElement;
+          expect(remaining.value).toBe("Second duplicate");
+          expect(document.activeElement).toBe(remaining);
+        });
+      } finally {
+        restoreViewport();
+      }
+    });
+  });
+
+  describe("LD-27-26: terminal wizard fallback, bare stages path, code-to-step routing, and N-27cz(a) repeat separator", () => {
+    function assertValidShowLanding(el: Element | null) {
+      expect(el).not.toBeNull();
+      const target = el as HTMLElement;
+      expect(target.isConnected).toBe(true);
+      expect(target).not.toBe(document.body);
+      expect(target).not.toBe(document.documentElement);
+
+      const tag = target.tagName;
+      const role = (target.getAttribute("role") ?? "").toLowerCase();
+      const inputType = tag === "INPUT" ? ((target as HTMLInputElement).type || "text").toLowerCase() : "";
+
+      // Never a button, switch, checkbox, or link
+      expect(tag).not.toBe("BUTTON");
+      expect(tag).not.toBe("A");
+      expect(["button", "switch", "checkbox", "link"]).not.toContain(role);
+      expect(["checkbox", "radio", "button", "submit", "reset"]).not.toContain(inputType);
+
+      // Must be a text field / select OR a named landmark/group/fieldset/heading
+      const isTextOrSelect =
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        (tag === "INPUT" && ["text", "search", "email", "url", "tel", "number", "password"].includes(inputType));
+
+      if (!isTextOrSelect) {
+        const ariaLabel = target.getAttribute("aria-label")?.trim() ?? "";
+        const labelledById = target.getAttribute("aria-labelledby")?.trim() ?? "";
+        const labelledByText = labelledById
+          ? labelledById
+              .split(/\s+/)
+              .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+              .join(" ")
+              .trim()
+          : "";
+        const legendText =
+          tag === "FIELDSET" ? (target.querySelector(":scope > legend")?.textContent?.trim() ?? "") : "";
+        const headingText = /^H[1-6]$/.test(tag) ? (target.textContent?.trim() ?? "") : "";
+        const accessibleName = ariaLabel || labelledByText || legendText || headingText;
+        expect(accessibleName.length).toBeGreaterThan(0);
+      }
+    }
+
+    function setViewportDesktop(isDesktop: boolean) {
+      const originalInnerWidth = window.innerWidth;
+      const originalMatchMedia = window.matchMedia;
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: isDesktop ? 1440 : 320 });
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes("min-width: 1280px") ? isDesktop : false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+      return () => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
+        window.matchMedia = originalMatchMedia;
+      };
+    }
+
+    function setupDesignerDraft(
+      draftId: string,
+      issues: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }>,
+    ) {
+      const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FC2";
+      handlers.set("orders.admin.workflows.drafts.get", () => ({
+        publicId: draftId,
+        workflowPublicId: WF_ID,
+        workflowKey: "ld2726_wf",
+        name: "LD-27-26 Workflow",
+        rowVersion: 1,
+        publishable: false,
+        layout: { nodes: [] },
+        issues,
+        definition: {
+          version: 1,
+          name: "LD-27-26 Workflow",
+          storageFolder: "shared-folder",
+          states: [
+            { key: "new", label: "<b>New</b>", customerLabel: "New", kind: "initial", tone: "info" },
+            { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+          ],
+          transitions: [
+            {
+              from: "new",
+              to: "completed",
+              allowedBy: ["staff"],
+              notifyCustomer: false,
+              requiresNote: false,
+              actionLabel: "Finish",
+            },
+          ],
+          stages: [
+            makeStage({
+              key: "intake",
+              customerLabel: "Intake",
+              statusKeys: ["new"],
+            }),
+            makeStage({
+              key: "closing",
+              customerLabel: "Closing",
+              statusKeys: ["completed"],
+            }),
+          ],
+        },
+      }));
+      handlers.set("orders.admin.statuses.list", () => []);
+      handlers.set("orders.statusCatalog.list", () => []);
+      handlers.set("compliance.policies.listPublished", () => []);
+      handlers.set("storage.fileSync.listTargets", () => []);
+      handlers.set("orders.admin.workflows.list", () => [
+        { publicId: WF_ID, key: "ld2726_wf", name: "LD-27-26 Workflow", isDefault: false },
+      ]);
+    }
+
+    const fiveCases = [
+      {
+        name: "STAGE_PAYMENT_MULTIPLE on bare stages path",
+        issue: {
+          severity: "error" as const,
+          code: "STAGE_PAYMENT_MULTIPLE",
+          path: "stages",
+          message: "Only one enabled phase may collect payment.",
+        },
+        expectStaysOnPhases: true,
+        expectedWizardHeading: null as string | null,
+      },
+      {
+        name: "TEXT_MARKUP on states.0.label",
+        issue: {
+          severity: "error" as const,
+          code: "TEXT_MARKUP",
+          path: "states.0.label",
+          message: "Status label must not contain HTML markup.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Statuses",
+      },
+      {
+        name: "STAGE_TRANSITION_TO_DISABLED on transitions.0.to",
+        issue: {
+          severity: "error" as const,
+          code: "STAGE_TRANSITION_TO_DISABLED",
+          path: "transitions.0.to",
+          message: "Transition targets a status inside a disabled phase.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Transitions",
+      },
+      {
+        name: "WORKFLOW_FOLDER_SHARED on storageFolder",
+        issue: {
+          severity: "warning" as const,
+          code: "WORKFLOW_FOLDER_SHARED",
+          path: "storageFolder",
+          message: "Storage folder is shared with another workflow.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Status requirements",
+      },
+      {
+        name: "unknown code with unknown path falls back to review named target",
+        issue: {
+          severity: "error" as const,
+          code: "FUTURE_UNKNOWN_CODE",
+          path: "unknownSection.0.thing",
+          message: "Unexpected future validation problem.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Review and publish",
+      },
+    ];
+
+    for (const mode of [
+      { label: "narrow (320px real Drawer)", isDesktop: false },
+      { label: "wide (1440px docked panel)", isDesktop: true },
+    ]) {
+      for (const tc of fiveCases) {
+        it(`real WorkflowDesignerPage (${mode.label}): ${tc.name}`, async () => {
+          const restoreViewport = setViewportDesktop(mode.isDesktop);
+          try {
+            const user = userEvent.setup();
+            const draftId = `draft-ld2726-${tc.issue.code.toLowerCase()}-${mode.isDesktop ? "wide" : "narrow"}`;
+            setupDesignerDraft(draftId, [tc.issue]);
+            renderUi(
+              <main id="main">
+                <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+              </main>,
+              { path: `/admin/workflows/drafts/${draftId}` },
+            );
+
+            await screen.findByLabelText(/Customer-facing phase label/i);
+
+            if (!mode.isDesktop) {
+              await user.click(screen.getByRole("button", { name: /^Validation/i }));
+              await screen.findByRole("dialog", { name: /Validation/i });
+            }
+
+            await user.click(screen.getByRole("button", { name: new RegExp(tc.issue.message, "i") }));
+
+            await waitFor(() => {
+              if (!mode.isDesktop) {
+                expect(screen.queryByRole("dialog", { name: /Validation/i })).not.toBeInTheDocument();
+              }
+              assertValidShowLanding(document.activeElement);
+            });
+
+            if (tc.expectStaysOnPhases) {
+              // Must stay on Phases tab and never switch to the wizard
+              expect(screen.getByRole("tab", { name: /^Phases$/i })).toHaveAttribute("aria-selected", "true");
+              expect(screen.queryByRole("heading", { level: 2, name: "Review & publish" })).not.toBeInTheDocument();
+            } else if (tc.expectedWizardHeading) {
+              expect(
+                screen.getByRole("heading", { level: 2, name: tc.expectedWizardHeading }),
+              ).toBeInTheDocument();
+            }
+          } finally {
+            restoreViewport();
+          }
+        });
+      }
+    }
+
+    const wizardStepNoExactTargetTable: Array<{
+      stepId: (typeof WIZARD_STEPS)[number]["id"];
+      issue: { severity: "error" | "warning"; code: string; path: string; message: string };
+    }> = [
+      {
+        stepId: "statuses",
+        issue: {
+          severity: "error",
+          code: "INITIAL_TERMINAL",
+          path: "states.99.nonexistent",
+          message: "Starting status cannot also be a final status.",
+        },
+      },
+      {
+        stepId: "transitions",
+        issue: {
+          severity: "error",
+          code: "STATE_UNREACHABLE",
+          path: "states.99.nonexistent",
+          message: "Status is unreachable from the start.",
+        },
+      },
+      {
+        stepId: "who",
+        issue: {
+          severity: "error",
+          code: "TRANSITION_NOBODY",
+          path: "transitions.99.allowedBy",
+          message: "No role may move this transition.",
+        },
+      },
+      {
+        stepId: "notices",
+        issue: {
+          severity: "error",
+          code: "TEXT_MARKUP",
+          path: "transitions.99.actionLabel",
+          message: "Action label must not contain HTML markup.",
+        },
+      },
+      {
+        stepId: "rules",
+        issue: {
+          severity: "warning",
+          code: "WORKFLOW_FOLDER_SHARED",
+          path: "storageFolder.nonexistent",
+          message: "Shared storage folder warning.",
+        },
+      },
+      {
+        stepId: "review",
+        issue: {
+          severity: "error",
+          code: "UNKNOWN_REVIEW_ONLY",
+          path: "mystery.99.field",
+          message: "Unknown review-only problem.",
+        },
+      },
+    ];
+
+    it("covers every WIZARD_STEPS id with a named fallback when no exact target exists", async () => {
+      // Ensure the table stays exhaustive against WIZARD_STEPS
+      expect(wizardStepNoExactTargetTable.map((row) => row.stepId)).toEqual(WIZARD_STEPS.map((s) => s.id));
+
+      const restoreViewport = setViewportDesktop(true);
+      try {
+        for (const row of wizardStepNoExactTargetTable) {
+          const stepTitle = WIZARD_STEPS.find((s) => s.id === row.stepId)!.label;
+          const user = userEvent.setup();
+          const draftId = `draft-ld2726-step-${row.stepId}`;
+          setupDesignerDraft(draftId, [row.issue]);
+          const rendered = renderUi(
+            <main id="main">
+              <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+            </main>,
+            { path: `/admin/workflows/drafts/${draftId}` },
+          );
+
+          await screen.findByLabelText(/Customer-facing phase label/i);
+          await user.click(screen.getByRole("button", { name: new RegExp(row.issue.message, "i") }));
+
+          await waitFor(() => {
+            expect(screen.getByRole("heading", { level: 2, name: stepTitle })).toBeInTheDocument();
+            assertValidShowLanding(document.activeElement);
+          });
+
+          rendered.unmount();
+        }
+      } finally {
+        restoreViewport();
+      }
+    });
+
+    it("N-27cz(a): PhaseQuestionsSection repeat separator cannot collide with a literal question key", () => {
+      // A literal key matching the old '__dup_1' pattern alongside duplicate 'q_1' keys
+      // must still produce distinct DOM ids and labels because the separator is outside [a-z0-9_-].
+      const items: StageQuestionTemplate[] = [
+        { key: "q_1", prompt: "First q_1", required: false },
+        { key: "q_1", prompt: "Second q_1", required: false },
+        { key: "q_1__dup_1", prompt: "Literal dup-named key", required: false },
+      ];
+      renderUi(
+        <PhaseQuestionsSection
+          questions={items}
+          onChange={() => undefined}
+          errors={{}}
+          disabled={false}
+          id={(s) => `stage-0-${s}`}
+          stageIndex={0}
+          stageLabel="Intake"
+        />,
+      );
+      const q1 = screen.getByLabelText(/Question 1 prompt/i) as HTMLTextAreaElement;
+      const q2 = screen.getByLabelText(/Question 2 prompt/i) as HTMLTextAreaElement;
+      const q3 = screen.getByLabelText(/Question 3 prompt/i) as HTMLTextAreaElement;
+      const ids = new Set([q1.id, q2.id, q3.id]);
+      expect(ids.size).toBe(3);
+      expect(q1.labels?.length).toBe(1);
+      expect(q2.labels?.length).toBe(1);
+      expect(q3.labels?.length).toBe(1);
+    });
+  });
+
+  describe("LD-27-27 S27-20: every tabindex=-1 Show target carries PROGRAMMATIC_FOCUS_TARGET_CLASS", () => {
+    const programmaticTokens = PROGRAMMATIC_FOCUS_TARGET_CLASS.split(/\s+/).filter(Boolean);
+    const navigationTokens = NAVIGATION_FOCUS_HEADING_CLASS.split(/\s+/).filter(Boolean);
+
+    function expectFocusTargetClass(el: HTMLElement | null, label: string, expectedClass: "programmatic" | "navigation") {
+      expect(el, `${label} must be mounted`).not.toBeNull();
+      expect(el!.getAttribute("tabindex"), `${label} must be tabindex=-1`).toBe("-1");
+      const cls = el!.className;
+      const tokens = expectedClass === "navigation" ? navigationTokens : programmaticTokens;
+      for (const token of tokens) {
+        expect(cls, `${label} missing ${token}`).toContain(token);
+      }
+      if (expectedClass === "navigation") {
+        expect(cls, `${label} must use :focus-visible, not unconditional focus:outline-*`).not.toMatch(/(?:^|\s)focus:outline-/);
+      }
+      expect(cls, `${label} must not suppress outline on :focus`).not.toMatch(/(?:^|\s)outline-none(?:\s|$)/);
+    }
+
+    it("table-driven: asserts shared programmatic focus class on every Studio & Wizard Show target in real pages (S27-20, N-27da, N-27dc)", async () => {
+      const user = userEvent.setup();
+      const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FC2";
+      const DRAFT_ID = "01ARZ3NDEKTSV4RRFFQ69G5FD9";
+
+      const baseDraft = (opts?: { noStages?: boolean; issues?: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }> }) => ({
+        publicId: DRAFT_ID,
+        workflowPublicId: WF_ID,
+        workflowKey: "ld2727_wf",
+        name: "LD-27-27 Focus Workflow",
+        rowVersion: 1,
+        publishable: (opts?.issues ?? []).filter((i) => i.severity === "error").length === 0,
+        layout: { nodes: [] },
+        issues: opts?.issues ?? [],
+        definition: {
+          version: 1,
+          name: "LD-27-27 Focus Workflow",
+          states: [
+            { key: "draft", label: "Draft", customerLabel: "Draft", kind: "initial", tone: "neutral" },
+            { key: "done", label: "Done", customerLabel: "Done", kind: "terminal", tone: "success" },
+          ],
+          transitions: [
+            {
+              from: "draft",
+              to: "done",
+              allowedBy: [],
+              notifyCustomer: false,
+              requiresNote: false,
+              actionLabel: "Finish",
+            },
+          ],
+          stages: opts?.noStages
+            ? []
+            : [
+                makeStage({
+                  key: "intake",
+                  customerLabel: "Intake",
+                  statusKeys: ["draft"],
+                }),
+              ],
+        },
+      });
+
+      const table: Array<{
+        name: string;
+        noStages?: boolean;
+        expectedClass?: "programmatic" | "navigation";
+        issues: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }>;
+        locate: () => Promise<HTMLElement | null>;
+        extraAssert?: (el: HTMLElement) => void;
+      }> = [
+        {
+          name: "Studio rail visible #studio-phases-heading (N-27dc: never sr-only)",
+          issues: [{ severity: "error", code: "STAGE_ALL_DISABLED", path: "stages", message: "Every phase is disabled." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            return document.getElementById("studio-phases-heading");
+          },
+          extraAssert: (el) => {
+            expect(el.className).not.toContain("sr-only");
+          },
+        },
+        {
+          name: "Studio empty-phases #studio-phases-heading",
+          noStages: true,
+          issues: [{ severity: "error", code: "STAGE_EMPTY", path: "stages", message: "Add at least one phase." }],
+          locate: async () => {
+            await screen.findByText(/Start phases from statuses/i);
+            return document.getElementById("studio-phases-heading");
+          },
+        },
+        {
+          name: "PhaseForm fieldset[data-issue-path='stages.0.statusKeys'] (Statuses in this phase)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            return document.querySelector<HTMLElement>('fieldset[data-issue-path="stages.0.statusKeys"]');
+          },
+        },
+        {
+          name: "PhaseForm fieldset[data-issue-path='stages.0.actions'] (Customer actions enabled)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            return document.querySelector<HTMLElement>('fieldset[data-issue-path="stages.0.actions"]');
+          },
+        },
+        {
+          name: "PhaseForm fieldset[data-issue-path='stages.0.adminTasks'] (Administrator tasks)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /Rules & gates/i }));
+            return document.querySelector<HTMLElement>('fieldset[data-issue-path="stages.0.adminTasks"]');
+          },
+        },
+        {
+          name: "PhaseStudioEditor tabpanel fallback h3 (Actions / webhook tab)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /^Actions$/i }));
+            return document.querySelector<HTMLElement>('[role="tabpanel"] h3[tabindex="-1"]');
+          },
+        },
+        {
+          name: "PhaseStudioEditor tabpanel fallback h3 (Folders & sync tab)",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /Folders & sync/i }));
+            return document.querySelector<HTMLElement>('[role="tabpanel"] h3[tabindex="-1"]');
+          },
+        },
+        {
+          name: "Wizard #wf-step-problems group",
+          issues: [{ severity: "error", code: "STATE_UNREACHABLE", path: "transitions", message: "Status Done is unreachable." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            await user.click(await screen.findByRole("button", { name: /^Show: Status Done is unreachable/i }));
+            return await waitFor(() => {
+              const el = document.getElementById("wf-step-problems");
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "Wizard fieldset[data-issue-path='transitions.0.allowedBy'] (Who may move)",
+          issues: [{ severity: "error", code: "TRANSITION_NOBODY", path: "transitions.0.allowedBy", message: "Pick at least one actor." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            await user.click(await screen.findByRole("button", { name: /^Show: Pick at least one actor/i }));
+            return await waitFor(() => {
+              const el = document.querySelector<HTMLElement>('fieldset[data-issue-path="transitions.0.allowedBy"]');
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "Wizard #wf-review-problems group",
+          issues: [{ severity: "error", code: "UNKNOWN_REVIEW_PROBLEM", path: "unknownPath", message: "Unmapped review problem." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            await user.click(await screen.findByRole("button", { name: /^Show: Unmapped review problem/i }));
+            return await waitFor(() => {
+              const el = document.getElementById("wf-review-problems");
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "Wizard last-resort h2[tabindex='-1'] inside #wf-wizard-root (N-27da, LD-27-28 :focus-visible)",
+          expectedClass: "navigation",
+          issues: [],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("tab", { name: /Statuses wizard/i }));
+            return document.getElementById("wf-wizard-root")?.querySelector<HTMLElement>('h2[tabindex="-1"]') ?? null;
+          },
+        },
+        {
+          name: "StudioValidationPanel h2[tabindex='-1'] on panel open (N-27df, :focus-visible)",
+          expectedClass: "navigation",
+          issues: [{ severity: "error", code: "STAGE_ALL_DISABLED", path: "stages", message: "Every phase is disabled." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            return await waitFor(() => {
+              const el = document.querySelector<HTMLElement>('aside[aria-label="Validation findings"] h2[tabindex="-1"]');
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "PublishDraftDialog blocking-summary div[tabindex='-1'] on publish refusal (N-27df, :focus)",
+          expectedClass: "programmatic",
+          issues: [],
+          locate: async () => {
+            handlers.set("orders.admin.workflows.drafts.publish", () => {
+              throw Object.assign(new Error("Workflow cannot be published yet."), {
+                data: {
+                  code: "BAD_REQUEST",
+                  issues: [{ severity: "error", code: "STATE_UNREACHABLE", path: "transitions", message: "Status Done is unreachable." }],
+                },
+              });
+            });
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+            await user.click(await screen.findByTestId("publish-draft-confirm"));
+            return await waitFor(() => {
+              const el = document.querySelector<HTMLElement>('[data-testid="publish-blocking-summary"]');
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+      ];
+
+      for (const row of table) {
+        handlers.set("orders.admin.workflows.drafts.get", () => baseDraft({ noStages: row.noStages, issues: row.issues }));
+        const rendered = renderUi(
+          <Route path="/console/workflows/:workflowId/drafts/:draftId" component={WorkflowDesignerPage} />,
+          { path: `/console/workflows/${WF_ID}/drafts/${DRAFT_ID}` },
+        );
+        const el = await row.locate();
+        expectFocusTargetClass(el, row.name, row.expectedClass ?? "programmatic");
+        row.extraAssert?.(el!);
+        rendered.unmount();
+      }
+
+      // N-27df (3): WorkflowImportDialog "Import result" h2 (:focus-visible)
+      const importRendered = renderUi(
+        <WorkflowImportDialog
+          close={() => {}}
+          policies={[]}
+          policyAvailability="ready"
+          reloadPolicies={() => {}}
+          preview={async () => ({
+            packageVersion: 1,
+            exportedAt: "2026-12-24T00:00:00.000Z",
+            blocking: [],
+            references: { policies: [] },
+            workflows: [
+              {
+                key: "imported_wf",
+                name: "Imported Workflow",
+                valid: true,
+                existing: null,
+                findings: [],
+                blockedReasons: [],
+                allowedActions: ["create"],
+                defaultAction: "create",
+              },
+            ],
+          } as unknown as Parameters<typeof WorkflowImportDialog>[0]["preview"] extends (...args: never[]) => Promise<infer R> ? R : never)}
+          apply={async () => ({
+            replayed: false,
+            results: [{ key: "imported_wf", workflowKey: "imported_wf", draftPublicId: DRAFT_ID }],
+          } as unknown as Parameters<typeof WorkflowImportDialog>[0]["apply"] extends (...args: never[]) => Promise<infer R> ? R : never)}
+        />,
+      );
+      const fileInput = await screen.findByLabelText(/Workflow package/i);
+      const file = new File(['{"version":1}'], "pkg.json", { type: "application/json" });
+      await user.upload(fileInput, file);
+      await user.click(screen.getByRole("button", { name: /Preview package/i }));
+      await user.selectOptions(await screen.findByLabelText(/Action for Imported Workflow/i), "create");
+      await user.click(await screen.findByRole("button", { name: /^Continue$/i }));
+      await user.click(await screen.findByLabelText(/I understand that this import creates drafts only/i));
+      await user.click(await screen.findByRole("button", { name: /Import drafts/i }));
+      const importHeading = await screen.findByRole("heading", { level: 2, name: /Import result/i });
+      expectFocusTargetClass(importHeading, 'WorkflowImportDialog "Import result" h2 (N-27df, :focus-visible)', "navigation");
+      importRendered.unmount();
+    });
   });
 });

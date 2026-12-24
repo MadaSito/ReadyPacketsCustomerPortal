@@ -8,7 +8,7 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { StudioSettingGroup } from "@shared/workflowStages";
-import { Badge, Button, Callout, Drawer } from "@/ui";
+import { Badge, Button, Callout, cn, Drawer, NAVIGATION_FOCUS_HEADING_CLASS } from "@/ui";
 import type { WorkflowIssue } from "../model";
 
 export interface StudioValidationPanelProps {
@@ -24,6 +24,8 @@ export interface StudioValidationPanelProps {
   returnFocusRef?: React.RefObject<HTMLElement | null>;
   /** Incremented by the header "Validate" action to move focus into the validation panel. */
   focusSeq?: number;
+  /** Called by the narrow-screen Drawer when it closes so Show jumps can take over focus deterministically. */
+  onDrawerCloseAutoFocus?: (event: Event) => void;
 }
 
 /** Maps a validation issue path to the Studio tab that owns that setting. */
@@ -37,7 +39,7 @@ export function studioGroupForIssuePath(path: string): StudioSettingGroup {
   return "content";
 }
 
-function readIsDesktopValidationDock(): boolean {
+export function readIsDesktopValidationDock(): boolean {
   if (typeof window === "undefined") return true;
   if (typeof window.matchMedia === "function" && window.matchMedia("(min-width: 1280px)").matches) return true;
   return window.innerWidth >= 1280;
@@ -71,6 +73,7 @@ export function StudioValidationPanel({
   onJumpToIssue,
   returnFocusRef,
   focusSeq = 0,
+  onDrawerCloseAutoFocus,
 }: StudioValidationPanelProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const asideRef = useRef<HTMLElement>(null);
@@ -232,6 +235,7 @@ export function StudioValidationPanel({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) handleClose();
         }}
+        onCloseAutoFocus={onDrawerCloseAutoFocus}
         title="Validation"
         description={`${statusText}${warnings.length > 0 ? ` · ${warnings.length} ${warnings.length === 1 ? "warning" : "warnings"}` : ""}`}
         side="right"
@@ -250,7 +254,7 @@ export function StudioValidationPanel({
     >
       <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
         <div className="min-w-0">
-          <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-ink outline-none">
+          <h2 ref={headingRef} tabIndex={-1} className={cn("inline-block text-sm font-semibold text-ink", NAVIGATION_FOCUS_HEADING_CLASS)}>
             Validation
           </h2>
           <p className="text-xs text-muted">

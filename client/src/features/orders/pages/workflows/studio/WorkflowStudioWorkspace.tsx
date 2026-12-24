@@ -4,7 +4,7 @@
  * Zone 2: PhaseStudioEditor (center editor card with 4 primary + 3 secondary setting tabs)
  * Zone 3: StudioValidationPanel (right collapsible panel on >= 1280px, stacked/drawer below)
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { DEFAULT_STAGE_FILE_SYNC, DEFAULT_STAGE_FOLDERS } from "@shared/orderStageFileSync";
 import {
   cloneWorkflowStage,
@@ -14,10 +14,15 @@ import {
 } from "@shared/workflowStages";
 import { cn } from "@/ui";
 import type { PhaseSlotRenderer, PhaseStatusOption } from "@/ui/phases";
-import { issueFieldId, type WorkflowIssue } from "../model";
+import { type WorkflowIssue } from "../model";
+import { focusIssueTarget, resolveStudioIssueFocusTarget } from "./issueFocus";
 import { PhaseListRail } from "./PhaseListRail";
 import { PhaseStudioEditor } from "./PhaseStudioEditor";
-import { StudioValidationPanel, studioGroupForIssuePath } from "./StudioValidationPanel";
+import {
+  readIsDesktopValidationDock,
+  StudioValidationPanel,
+  studioGroupForIssuePath,
+} from "./StudioValidationPanel";
 
 export interface WorkflowStudioWorkspaceProps {
   stages: readonly WorkflowStage[];
@@ -213,83 +218,120 @@ export function WorkflowStudioWorkspace({
     setActiveGroup("content");
   };
 
+  const pendingDrawerJumpRef = useRef<(() => void) | null>(null);
+
+  const handleDrawerCloseAutoFocus = (event: Event) => {
+    const pending = pendingDrawerJumpRef.current;
+    if (!pending) return;
+    pendingDrawerJumpRef.current = null;
+    event.preventDefault();
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => pending());
+    } else {
+      pending();
+    }
+  };
+
   const handleJumpToIssue = (issue: WorkflowIssue, group: StudioSettingGroup) => {
+    const closingDrawer = validationOpen && !readIsDesktopValidationDock();
+    if (issue.path === "stages") {
+      const focusStagesRoot = () => {
+        focusIssueTarget(resolveStudioIssueFocusTarget("stages"));
+      };
+      if (closingDrawer) {
+        pendingDrawerJumpRef.current = focusStagesRoot;
+        onValidationOpenChange(false);
+      } else {
+        window.setTimeout(focusStagesRoot, 0);
+      }
+      return;
+    }
     const match = /^stages\.(\d+)(?:\.|$)/.exec(issue.path);
     if (match) {
       const idx = Number(match[1]);
       if (idx >= 0 && idx < stages.length) {
         setSelectedIndex(idx);
         setActiveGroup(studioGroupForIssuePath(issue.path) ?? group);
-        window.setTimeout(() => {
-          const byId = issue.path ? document.getElementById(issueFieldId(issue.path)) : null;
-          const byData = issue.path
-            ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")).find(
-                (el) => el.dataset.issuePath === issue.path,
-              ) ?? null
-            : null;
-          const fallback = document.querySelector<HTMLElement>(
-            '#studio-phase-settings [aria-invalid="true"], #studio-phase-settings input, #studio-phase-settings textarea, #studio-phase-settings select',
-          );
-          (byId ?? byData ?? fallback)?.focus();
-        }, 0);
+        const focusStageTarget = () => {
+          focusIssueTarget(resolveStudioIssueFocusTarget(issue.path));
+        };
+        if (closingDrawer) {
+          pendingDrawerJumpRef.current = focusStageTarget;
+          onValidationOpenChange(false);
+        } else {
+          window.setTimeout(focusStageTarget, 0);
+        }
+      } else if (closingDrawer) {
+        onValidationOpenChange(false);
       }
       return;
     }
-    onJumpToNonStageIssue?.(issue);
+    const runNonStageJump = () => {
+      onJumpToNonStageIssue?.(issue);
+    };
+    if (closingDrawer) {
+      pendingDrawerJumpRef.current = runNonStageJump;
+      onValidationOpenChange(false);
+    } else {
+      runNonStageJump();
+    }
   };
 
   return (
-    <div
-      className={cn(
-        "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-4",
-        validationOpen
-          ? "lg:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)] xl:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)_minmax(17rem,20rem)]"
-          : "lg:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)]",
-      )}
-    >
-      <PhaseListRail
-        stages={stages}
-        selectedIndex={safeIndex}
-        onSelect={setSelectedIndex}
-        onMove={handleMove}
-        onClone={handleClone}
-        onToggleDisabled={handleToggleDisabled}
-        onRemove={handleRemove}
-        onAdd={handleAdd}
-        errorCounts={errorCounts}
-        disabled={disabled}
-      />
-
-      {activeStage ? (
-        <PhaseStudioEditor
-          stage={activeStage}
-          stageIndex={safeIndex}
-          activeGroup={activeGroup}
-          onActiveGroupChange={setActiveGroup}
-          onChange={(nextStage) => {
-            onStagesChange(stages.map((s, idx) => (idx === safeIndex ? nextStage : s)));
-          }}
-          onToggleDisabled={() => handleToggleDisabled(safeIndex)}
-          statusOptions={statusOptions}
-          takenStatuses={takenStatuses}
-          workflowStatusKeys={workflowStatusKeys}
-          errors={activeStageErrors}
-          slots={slots}
+    <div className="flex min-w-0 flex-col gap-2">
+      <div
+        className={cn(
+          "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-4",
+          validationOpen
+            ? "lg:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)] xl:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)_minmax(17rem,20rem)]"
+            : "lg:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)]",
+        )}
+      >
+        <PhaseListRail
+          stages={stages}
+          selectedIndex={safeIndex}
+          onSelect={setSelectedIndex}
+          onMove={handleMove}
+          onClone={handleClone}
+          onToggleDisabled={handleToggleDisabled}
+          onRemove={handleRemove}
+          onAdd={handleAdd}
+          errorCounts={errorCounts}
           disabled={disabled}
         />
-      ) : null}
 
-      <StudioValidationPanel
-        open={validationOpen}
-        onClose={() => onValidationOpenChange(false)}
-        issues={issues}
-        dirty={dirty}
-        cloneChecklist={cloneChecklist}
-        onDismissCloneChecklist={() => setCloneChecklist(null)}
-        onJumpToIssue={handleJumpToIssue}
-        returnFocusRef={validationToggleRef}
-        focusSeq={validationFocusSeq}
-      />
+        {activeStage ? (
+          <PhaseStudioEditor
+            stage={activeStage}
+            stageIndex={safeIndex}
+            activeGroup={activeGroup}
+            onActiveGroupChange={setActiveGroup}
+            onChange={(nextStage) => {
+              onStagesChange(stages.map((s, idx) => (idx === safeIndex ? nextStage : s)));
+            }}
+            onToggleDisabled={() => handleToggleDisabled(safeIndex)}
+            statusOptions={statusOptions}
+            takenStatuses={takenStatuses}
+            workflowStatusKeys={workflowStatusKeys}
+            errors={activeStageErrors}
+            slots={slots}
+            disabled={disabled}
+          />
+        ) : null}
+
+        <StudioValidationPanel
+          open={validationOpen}
+          onClose={() => onValidationOpenChange(false)}
+          issues={issues}
+          dirty={dirty}
+          cloneChecklist={cloneChecklist}
+          onDismissCloneChecklist={() => setCloneChecklist(null)}
+          onJumpToIssue={handleJumpToIssue}
+          returnFocusRef={validationToggleRef}
+          focusSeq={validationFocusSeq}
+          onDrawerCloseAutoFocus={handleDrawerCloseAutoFocus}
+        />
+      </div>
     </div>
   );
 }

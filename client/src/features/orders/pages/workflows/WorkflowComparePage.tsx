@@ -124,7 +124,13 @@ export function WorkflowCompareView({
                     : "No field changes in this phase."}
                 </p>
               ) : (
-                <div className="min-w-0 max-w-full overflow-x-auto">
+                <div
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WCAG scrollable region must be keyboard-focusable (S27-13)
+                  tabIndex={0}
+                  role="region"
+                  aria-label={`Changes for ${stage.label} (${stage.stageKey})`}
+                  className="min-w-0 max-w-full overflow-x-auto rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+                >
                   <table className="w-full min-w-[28rem] border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-line text-muted">
@@ -251,6 +257,35 @@ export default function WorkflowComparePage() {
     );
   }
 
+  const isRateLimitedError = (err: unknown): boolean => {
+    const safe = safeError(err);
+    return safe?.domainCode === "RATE_LIMITED" || safe?.reasonCode === "RATE_LIMITED";
+  };
+
+  if (isRateLimitedError(versions.error) || isRateLimitedError(compareQuery.error)) {
+    return (
+      <>
+        {header}
+        <Callout tone="warning" title="Too many comparisons right now" live="assertive">
+          <p className="text-sm text-body">
+            Please wait a moment before comparing versions again.
+          </p>
+          <div className="mt-3">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (versions.error) void versions.refetch();
+                if (compareQuery.error) void compareQuery.refetch();
+              }}
+            >
+              Try again
+            </Button>
+          </div>
+        </Callout>
+      </>
+    );
+  }
+
   if (versions.error) {
     return (
       <>
@@ -273,25 +308,6 @@ export default function WorkflowComparePage() {
   }
 
   if (compareQuery.error) {
-    // server/trpc/trpc.ts:181 throws DomainError("RATE_LIMITED", "RATE_LIMITED", ...) for .meta({ rateLimit: "expensive" })
-    const safe = safeError(compareQuery.error);
-    if (safe?.domainCode === "RATE_LIMITED" || safe?.reasonCode === "RATE_LIMITED") {
-      return (
-        <>
-          {header}
-          <Callout tone="warning" title="Too many comparisons right now" live="assertive">
-            <p className="text-sm text-body">
-              Please wait a moment before comparing versions again.
-            </p>
-            <div className="mt-3">
-              <Button variant="secondary" onClick={() => void compareQuery.refetch()}>
-                Try again
-              </Button>
-            </div>
-          </Callout>
-        </>
-      );
-    }
     return (
       <>
         {header}

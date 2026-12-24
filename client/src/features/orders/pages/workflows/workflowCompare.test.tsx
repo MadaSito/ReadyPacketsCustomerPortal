@@ -364,4 +364,79 @@ describe("Increment 27 — LD-27-9 & LD-27-10 WorkflowComparePage & WorkflowVers
     const hint = screen.getByText("Choose two different versions.");
     expect(compareBtn).toHaveAttribute("aria-describedby", hint.id);
   });
+
+  it("LD-27-22 S27-13: compare table scrollers have tabindex 0, role region, and distinct accessible names", () => {
+    const diff = diffWorkflowDefinitions(
+      {
+        states: BASE_STATES,
+        stages: [
+          makeStage({ key: "intake", customerLabel: "Intake v1" }),
+          makeStage({ key: "review", customerLabel: "Review v1", statusKeys: ["in_review"] }),
+        ],
+      },
+      {
+        states: BASE_STATES,
+        stages: [
+          makeStage({ key: "intake", customerLabel: "Intake v2" }),
+          makeStage({ key: "review", customerLabel: "Review v2", statusKeys: ["in_review"] }),
+        ],
+      },
+    );
+    const { container } = renderUi(
+      <main>
+        <WorkflowCompareView
+          workflowName="Standard Flow"
+          fromLabel="Version 1"
+          toLabel="Version 2"
+          diff={diff}
+        />
+      </main>,
+    );
+    const scrollers = Array.from(container.querySelectorAll<HTMLElement>(".overflow-x-auto"));
+    expect(scrollers.length).toBe(2);
+    const names = new Set<string>();
+    for (const scroller of scrollers) {
+      expect(scroller.getAttribute("tabindex")).toBe("0");
+      expect(scroller.getAttribute("role")).toBe("region");
+      const label = scroller.getAttribute("aria-label") ?? "";
+      expect(label.length).toBeGreaterThan(0);
+      names.add(label);
+    }
+    expect(names.size).toBe(2);
+  });
+
+  it("LD-27-22 S27-14: batched 429 RATE_LIMITED on versions query shows rate-limit callout instead of generic error; other errors stay generic", async () => {
+    handlers.set("orders.admin.workflows.versions", () => {
+      throw { data: { safe: { domainCode: "RATE_LIMITED", reasonCode: "RATE_LIMITED", safeMessage: "Too many requests." } } };
+    });
+    handlers.set("orders.admin.workflows.compareVersions", () => {
+      throw { data: { safe: { domainCode: "RATE_LIMITED", reasonCode: "RATE_LIMITED", safeMessage: "Too many requests." } } };
+    });
+
+    const r1 = renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/compare" component={WorkflowComparePage} />
+      </main>,
+      { path: `/admin/workflows/${WF_ID}/compare?from=${V1_ID}&to=${V2_ID}` },
+    );
+    expect(await screen.findByText("Too many comparisons right now")).toBeInTheDocument();
+    expect(screen.getByText(/Please wait a moment before comparing versions again\./i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Try again/i })).toBeInTheDocument();
+    r1.unmount();
+
+    handlers.set("orders.admin.workflows.versions", () => {
+      throw { data: { safe: { domainCode: "INTERNAL", reasonCode: "INTERNAL", safeMessage: "Something went wrong." } } };
+    });
+    handlers.set("orders.admin.workflows.compareVersions", () => {
+      throw { data: { safe: { domainCode: "INTERNAL", reasonCode: "INTERNAL", safeMessage: "Something went wrong." } } };
+    });
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/compare" component={WorkflowComparePage} />
+      </main>,
+      { path: `/admin/workflows/${WF_ID}/compare?from=${V1_ID}&to=${V2_ID}` },
+    );
+    expect(await screen.findByText("Something went wrong.")).toBeInTheDocument();
+    expect(screen.queryByText("Too many comparisons right now")).not.toBeInTheDocument();
+  });
 });

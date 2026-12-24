@@ -10,8 +10,10 @@ import { CheckCircle2, Upload } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { findDisabledGatedStages, workflowStagesSchema } from "@shared/workflowStages";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
-import { Button, Callout, Checkbox, Dialog, Field, StepUpCancelledError, Textarea, useStepUp } from "@/ui";
+import { Button, Callout, Checkbox, cn, Dialog, Field, NAVIGATION_FOCUS_HEADING_CLASS, PROGRAMMATIC_FOCUS_TARGET_CLASS, StepUpCancelledError, Textarea, useStepUp } from "@/ui";
 import { errorsOf, type WorkflowIssue } from "./model";
+
+export type PublishDefaultState = "already_default" | "not_default" | "unknown";
 
 export interface PublishDraftTarget {
   publicId: string;
@@ -19,8 +21,13 @@ export interface PublishDraftTarget {
   rowVersion: number;
   /** The draft proposes a new workflow (not a new version of a published one). */
   newWorkflow: boolean;
-  /** True when the target published workflow is already the default workflow for new orders (S27-7). */
-  isAlreadyDefault?: boolean;
+  /**
+   * Whether the target published workflow is already the default (`LD-27-16` / `S27-7`):
+   * - `"already_default"`: omit the checkbox and state that new orders will use this version once published.
+   * - `"not_default"`: show the checkbox with the standard default-stays-as-is copy.
+   * - `"unknown"`: list is loading or unavailable; show neutral copy that is true in both cases.
+   */
+  defaultState?: PublishDefaultState;
   /** Optional prefilled change note (for example "Restored from version N"). */
   initialChangeNote?: string | null;
   /** Non-blocking warnings for customer-allowed transition labels matching /finish order|start phase/i (Q2). */
@@ -61,15 +68,32 @@ export interface PublishDraftStageSummary {
   staffLabel?: string | null;
 }
 
-function stageNameForIssuePath(path: string, stages?: readonly PublishDraftStageSummary[]): string | null {
+function stageInfoForIssuePath(
+  path: string,
+  stages?: readonly PublishDraftStageSummary[],
+): { phaseNumber: number; label: string } | null {
   if (!stages || stages.length === 0) return null;
   const match = /^stages(?:\.|\[)(\d+)\]?/.exec(path);
   if (!match) return null;
   const idx = Number(match[1]);
   const stage = stages[idx];
   if (!stage) return null;
-  const label = stage.customerLabel?.trim() || stage.staffLabel?.trim() || stage.key;
-  return `Phase ${idx + 1} (${label})`;
+  const name = stage.customerLabel?.trim() || stage.staffLabel?.trim() || stage.key;
+  return { phaseNumber: idx + 1, label: `Phase ${idx + 1} (${name})` };
+}
+
+function formatBlockingIssueText(
+  issue: WorkflowIssue,
+  stages?: readonly PublishDraftStageSummary[],
+): { text: string; phaseLabel: string | null } {
+  const info = stageInfoForIssuePath(issue.path, stages);
+  if (!info) return { text: issue.message, phaseLabel: null };
+  // LD-27-17: server owns phase naming ("Phase N (Label): ..."); only add fallback prefix when this phase's own number is absent at the start.
+  const startsWithPhaseNumber = new RegExp(`^Phase ${info.phaseNumber}\\b`).test(issue.message.trimStart());
+  return {
+    text: startsWithPhaseNumber ? issue.message : `${info.label}: ${issue.message}`,
+    phaseLabel: info.label,
+  };
 }
 
 export interface PublishDraftDialogProps {
@@ -136,6 +160,8 @@ export function PublishDraftDialog({
   };
   const close = () => finish(false);
 
+  const effectiveDefaultState: PublishDefaultState = draft.newWorkflow ? "not_default" : (draft.defaultState ?? "unknown");
+
   const run = async () => {
     setProblem(null);
     setBlockingIssues([]);
@@ -147,7 +173,7 @@ export function PublishDraftDialog({
       const payload = {
         draftId: draft.publicId,
         expectedVersion: draft.rowVersion,
-        makeDefault,
+        makeDefault: effectiveDefaultState === "already_default" ? false : makeDefault,
         ...(changeNote.trim() ? { changeNote: changeNote.trim() } : {}),
         ...(disabledGates.length > 0 ? { acknowledgedDisabledGates: disabledGates.map((g) => g.key) } : {}),
       };
@@ -211,7 +237,7 @@ export function PublishDraftDialog({
           </>
         }
       >
-        <div ref={confirmationRef} tabIndex={-1} role="status" aria-labelledby={confirmationId} className="flex items-start gap-3 rounded-[var(--radius-control)] outline-none" data-testid="workflow-published">
+        <div ref={confirmationRef} tabIndex={-1} role="status" aria-labelledby={confirmationId} className={cn("flex items-start gap-3", NAVIGATION_FOCUS_HEADING_CLASS, "rounded-[var(--radius-control)]")} data-testid="workflow-published">
           <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-success" />
           <div className="min-w-0 break-words">
             <p id={confirmationId} className="font-semibold text-ink">
@@ -249,23 +275,32 @@ export function PublishDraftDialog({
     >
       <div className="flex flex-col gap-4">
         {problem ? (
-          <div ref={blockingSummaryRef} tabIndex={-1} className="outline-none" data-testid="publish-blocking-summary">
-            <Callout tone="danger" live="assertive">
+          <div
+            ref={blockingSummaryRef}
+            tabIndex={-1}
+            role={blockingIssues.length > 0 ? "region" : undefined}
+            aria-label={blockingIssues.length > 0 ? "Blocking publish issues" : undefined}
+            className={PROGRAMMATIC_FOCUS_TARGET_CLASS}
+            data-testid="publish-blocking-summary"
+          >
+            {/* LD-27-19: omit live="assertive" when focus moves here so screen readers announce once, not twice. */}
+            <Callout tone="danger" live={blockingIssues.length > 0 ? undefined : "assertive"}>
               <p>{problem}</p>
               {blockingIssues.length > 0 ? (
                 <ul className="mt-2 grid gap-1.5 list-disc ps-5 text-sm">
                   {blockingIssues.map((issue, idx) => {
-                    const phaseName = stageNameForIssuePath(issue.path, stages);
-                    const prefix = phaseName && !issue.message.includes(phaseName) ? `${phaseName}: ` : "";
+                    const { text } = formatBlockingIssueText(issue, stages);
+                    const showLabel = `Show ${text.length > 90 ? `${text.slice(0, 90)}…` : text}`;
                     return (
                       <li key={`${issue.code}-${issue.path}-${idx}`} className="break-words">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span>{`${prefix}${issue.message}`}</span>
+                          <span>{text}</span>
                           {onJumpToIssue ? (
                             <Button
                               size="sm"
                               variant="secondary"
                               className="min-h-11 min-w-11"
+                              aria-label={showLabel}
                               onClick={() => {
                                 onOpenChange(false);
                                 onJumpToIssue(issue);
@@ -318,19 +353,25 @@ export function PublishDraftDialog({
             </div>
           </Callout>
         ) : null}
-        <Checkbox
-          label="Use for new orders (default workflow)"
-          description={
-            draft.newWorkflow
-              ? "If you leave this off, new orders keep using the current default. You can choose it later with “Set as default” on the Workflows list."
-              : draft.isAlreadyDefault
-                ? "This workflow is already the default, so new orders will use this version once published."
-                : "If you leave this off, the current default stays as it is. You can change it any time with “Set as default” on the Workflows list."
-          }
-          checked={makeDefault}
-          onCheckedChange={setMakeDefault}
-          disabled={publish.isPending}
-        />
+        {effectiveDefaultState === "already_default" ? (
+          <p className="text-sm text-body" data-testid="publish-already-default-note">
+            This workflow is already the default, so new orders will use this version once published.
+          </p>
+        ) : (
+          <Checkbox
+            label="Use for new orders (default workflow)"
+            description={
+              draft.newWorkflow
+                ? "If you leave this off, new orders keep using the current default. You can choose it later with “Set as default” on the Workflows list."
+                : effectiveDefaultState === "not_default"
+                  ? "If you leave this off, the current default stays as it is. You can change it any time with “Set as default” on the Workflows list."
+                  : "Turn this on to ensure new orders use this workflow once published. You can also manage the default on the Workflows list."
+            }
+            checked={makeDefault}
+            onCheckedChange={setMakeDefault}
+            disabled={publish.isPending}
+          />
+        )}
         <Field label="Change note (optional)" hint="Shown in the version list, for example why the change was made.">
           <Textarea value={changeNote} maxLength={500} rows={3} disabled={publish.isPending} onChange={(event) => setChangeNote(event.target.value)} />
         </Field>

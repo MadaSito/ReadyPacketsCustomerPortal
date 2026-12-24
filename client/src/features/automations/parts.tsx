@@ -693,7 +693,7 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error, di
     const chosen = Array.isArray(value) ? (value as string[]) : [];
     const options = templateFields(draft.trigger, catalogue).filter((f) => !f.personal);
     return (
-      <fieldset className="flex flex-col gap-2">
+      <fieldset className="flex flex-col gap-3">
         <legend className="text-sm font-medium text-ink">{field.label}{field.required ? " (required)" : ""}</legend>
         {hint ? <p className="text-sm text-muted">{hint}</p> : null}
         {options.length === 0 ? <p className="text-sm text-muted">This trigger has no fields to send.</p> : options.map((f) => (

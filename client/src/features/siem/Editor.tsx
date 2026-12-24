@@ -122,7 +122,7 @@ function Wizard({ original }: { original?: Destination }) {
     const value = secrets[kind];
     const set = (nextValue: string | null | undefined) => setSecrets((previous) => ({ ...previous, [kind]: nextValue }));
     return (
-      <div className="space-y-1">
+      <div className="space-y-3">
         <Field label={label} hint={configured ? "Configured. Leave blank to keep the saved value." : "Optional. Saved values are never shown."}>
           {kind === "authSecret"
             ? <Input type="password" autoComplete="new-password" maxLength={maxLength} value={value ?? ""} disabled={value === null} onChange={(e) => set(e.target.value)} />
@@ -187,7 +187,7 @@ function Wizard({ original }: { original?: Destination }) {
           <fieldset>
             <legend className="mb-1 font-semibold text-ink">Audit categories</legend>
             <p className="mb-2 text-sm text-muted">Choose at least one category to forward.</p>
-            <div className="grid gap-x-5 sm:grid-cols-2">
+            <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
               {categoryKeys.map((category) => <Checkbox key={category} label={CATEGORIES[category]} checked={categories.includes(category)}
                 onCheckedChange={(checked) => setCategories((previous) => checked ? [...previous.filter((value) => value !== category), category] : previous.filter((value) => value !== category))} />)}
             </div>

@@ -18,6 +18,7 @@ import {
   type WorkflowStage,
 } from "@shared/workflowStages";
 import { SafePolicyText } from "@/lib/agreementGate/SafePolicyText";
+import { PROGRAMMATIC_FOCUS_TARGET_CLASS } from "../focusTarget";
 import { Badge } from "../Badge";
 import { WorkflowStatusBadge } from "../StatusColor";
 import { AcknowledgementSection } from "./AcknowledgementSection";
@@ -205,13 +206,13 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
         {show("content") ? (
           <>
             <Field id={id("customer-label")} label="Customer-facing phase label" required hint="Customers see this in the progress bar and phase steps." error={errors.customerLabel}>
-              <Input value={stage.customerLabel} maxLength={60} disabled={disabled} onChange={(event) => set("customerLabel", event.currentTarget.value)} />
+              <Input data-issue-path={`stages.${index}.customerLabel`} value={stage.customerLabel} maxLength={60} disabled={disabled} onChange={(event) => set("customerLabel", event.currentTarget.value)} />
             </Field>
             <Field id={id("staff-label")} label="Staff label" required hint="Shown in the console." error={errors.staffLabel}>
-              <Input value={stage.staffLabel} maxLength={60} disabled={disabled} onChange={(event) => set("staffLabel", event.currentTarget.value)} />
+              <Input data-issue-path={`stages.${index}.staffLabel`} value={stage.staffLabel} maxLength={60} disabled={disabled} onChange={(event) => set("staffLabel", event.currentTarget.value)} />
             </Field>
             <Field id={id("key")} label="Stable phase key" required hint="Lowercase letters, digits and underscores. Keep the key once customers have files or questions in this phase." error={errors.key ?? keyWarning}>
-              <Input value={stage.key} maxLength={48} spellCheck={false} autoCapitalize="off" autoComplete="off" className="font-mono" disabled={disabled}
+              <Input data-issue-path={`stages.${index}.key`} value={stage.key} maxLength={48} spellCheck={false} autoCapitalize="off" autoComplete="off" className="font-mono" disabled={disabled}
                 onChange={(event) => set("key", event.currentTarget.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))} />
             </Field>
           </>
@@ -220,7 +221,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
         <div className="grid min-w-0 gap-4 @md:grid-cols-2">
           {show("progress") ? (
           <Field id={id("weight")} label="Progress weight" hint={`Share of the progress bar this phase represents (1–${STAGE_WEIGHT_MAX}).`} error={errors.weight}>
-            <Input inputMode="numeric" value={String(stage.weight)} disabled={disabled}
+            <Input data-issue-path={`stages.${index}.weight`} inputMode="numeric" value={String(stage.weight)} disabled={disabled}
               onChange={(event) => {
                 const n = Number(event.currentTarget.value.replace(/\D/g, "").slice(0, 3));
                 set("weight", Math.min(STAGE_WEIGHT_MAX, Math.max(1, Number.isFinite(n) && n > 0 ? n : 1)));
@@ -239,6 +240,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
             error={errors.completesOn}
           >
             <Select
+              data-issue-path={`stages.${index}.completesOn`}
               value={stage.completesOn}
               disabled={disabled}
               onChange={(event) => {
@@ -347,7 +349,12 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       ) : null}
 
       {show("content") ? (
-      <fieldset className="grid min-w-0 gap-2" aria-describedby={statusError ? id("status-error") : id("status-hint")}>
+      <fieldset
+        tabIndex={-1}
+        data-issue-path={`stages.${index}.statusKeys`}
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+        aria-describedby={statusError ? id("status-error") : id("status-hint")}
+      >
         <legend className="text-sm font-medium text-ink">Statuses in this phase <span className="text-danger" aria-hidden="true">*</span><span className="sr-only"> (required)</span></legend>
         <p id={id("status-hint")} className="text-sm text-muted">Choose at least one, up to {MAX_STAGE_STATUSES}. A status belongs to one phase only.</p>
         <div className="grid min-w-0 gap-x-4 gap-y-2 @md:grid-cols-2 @3xl:grid-cols-3">
@@ -378,7 +385,11 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       ) : null}
 
       {show("content") ? (
-      <fieldset className="grid min-w-0 gap-2">
+      <fieldset
+        tabIndex={-1}
+        data-issue-path={`stages.${index}.actions`}
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+      >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Customer actions enabled in this phase</legend>
         <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @4xl:grid-cols-3">
           {CUSTOMER_ACTIONS.map((action) => (
@@ -443,13 +454,15 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
 
       {show("folders") ? (
       <Region id={id("sync")} headingLevel={headingLevel} title="Folders and Microsoft 365 file sync" description="Where this phase's documents and audio go inside the managed customer and order folder, and which approved destinations receive copies. The portal stays authoritative.">
-        {slot("fileSync", { folders: stage.folders, fileSync: stage.fileSync },
-          (next) => {
-            const value = next as Pick<WorkflowStage, "folders" | "fileSync">;
-            onChange({ ...stage, folders: value.folders ?? stage.folders, fileSync: value.fileSync ?? stage.fileSync });
-          },
-          { ...prefixed(subErrors(errors, "folders"), "folders"), ...prefixed(subErrors(errors, "fileSync"), "fileSync") },
-          "Folder and file sync settings are not available in this portal yet. Uploads use the phase's default folders.")}
+        <div data-issue-path={`stages.${index}.fileSync`} className="min-w-0">
+          {slot("fileSync", { folders: stage.folders, fileSync: stage.fileSync },
+            (next) => {
+              const value = next as Pick<WorkflowStage, "folders" | "fileSync">;
+              onChange({ ...stage, folders: value.folders ?? stage.folders, fileSync: value.fileSync ?? stage.fileSync });
+            },
+            { ...prefixed(subErrors(errors, "folders"), "folders"), ...prefixed(subErrors(errors, "fileSync"), "fileSync") },
+            "Folder and file sync settings are not available in this portal yet. Uploads use the phase's default folders.")}
+        </div>
       </Region>
       ) : null}
 
@@ -561,7 +574,11 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       ) : null}
 
       {show("gates") ? (
-      <fieldset className="grid min-w-0 gap-2">
+      <fieldset
+        tabIndex={-1}
+        data-issue-path={`stages.${index}.adminTasks`}
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+      >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Administrator tasks in this phase</legend>
         <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @4xl:grid-cols-4">
           {ADMIN_TASKS.filter((task) =>
@@ -585,10 +602,12 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
             (next) => setStageActions({ ...(next as Record<string, unknown>), webhookTargetKey }),
             actionsSlotErrors,
             "Email, status, completion and alert actions are not available in this portal yet.")}
-          {slot("webhook", webhookTargetKey ?? null,
-            (next) => setStageActions({ ...actionsWithoutWebhook, webhookTargetKey: (next as string | null) ?? undefined }),
-            actionErrors.webhookTargetKey ? { "": actionErrors.webhookTargetKey } : {},
-            "Webhook targets are not available in this portal yet.")}
+          <div data-issue-path={`stages.${index}.stageActions.webhookTargetKey`} className="min-w-0">
+            {slot("webhook", webhookTargetKey ?? null,
+              (next) => setStageActions({ ...actionsWithoutWebhook, webhookTargetKey: (next as string | null) ?? undefined }),
+              actionErrors.webhookTargetKey ? { "": actionErrors.webhookTargetKey } : {},
+              "Webhook targets are not available in this portal yet.")}
+          </div>
         </div>
         {!slots?.has("actions") && !slots?.has("webhook") ? <p className="flex items-center gap-1.5 text-xs text-muted"><Bell aria-hidden="true" className="size-3.5" />Nothing will run for this phase.</p> : null}
       </Region>

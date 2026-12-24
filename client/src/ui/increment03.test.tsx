@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { FlowCanvas, INERT_PREVIEW_CSP, InertMailPreview, Input, Field, SsoButton, Wizard, type FlowNode, type FlowSelection } from "@/ui";
+import { FlowCanvas, INERT_PREVIEW_CSP, InertMailPreview, Input, Field, NAVIGATION_FOCUS_HEADING_CLASS, SsoButton, Wizard, type FlowNode, type FlowSelection } from "@/ui";
 import { expectNoAxeViolations, renderUi } from "./testing";
 
 describe("Wizard", () => {
@@ -54,6 +54,17 @@ describe("Wizard", () => {
     await userEvent.click(screen.getByRole("button", { name: "Publish" }));
     expect(onDone).toHaveBeenCalledTimes(1);
     await expectNoAxeViolations();
+  });
+
+  it("applies NAVIGATION_FOCUS_HEADING_CLASS (:focus-visible only) to the step heading (LD-27-28)", () => {
+    renderUi(<Demo onDone={vi.fn()} />);
+    const heading = screen.getByRole("heading", { level: 2, name: "Statuses" });
+    expect(heading).toHaveAttribute("tabindex", "-1");
+    for (const token of NAVIGATION_FOCUS_HEADING_CLASS.split(/\s+/).filter(Boolean)) {
+      expect(heading.className).toContain(token);
+    }
+    expect(heading.className).not.toMatch(/(?:^|\s)focus:outline-/);
+    expect(heading.className).not.toMatch(/(?:^|\s)outline-none(?:\s|$)/);
   });
 });
 

@@ -299,7 +299,7 @@ export default function AdminWorkflowsPage() {
               header: "Draft",
               primary: true,
               cell: (draft) => (
-                <div className="grid min-w-0 gap-2">
+                <div className="grid min-w-0 gap-3">
                   <Link href={`/admin/workflows/drafts/${draft.publicId}`} className="inline-flex min-h-11 items-center font-semibold text-link underline-offset-2 hover:underline">
                     {draft.name}
                   </Link>
@@ -325,10 +325,12 @@ export default function AdminWorkflowsPage() {
                   rowVersion: draft.rowVersion,
                   errorCount: draft.errorCount,
                   newWorkflow: draft.workflowPublicId === null,
-                  isAlreadyDefault: Boolean(
-                    draft.workflowPublicId &&
-                      workflows.data?.some((w) => w.publicId === draft.workflowPublicId && w.isDefault),
-                  ),
+                  defaultState: (() => {
+                    if (draft.workflowPublicId === null) return "not_default";
+                    const target = rows.find((w) => w.publicId === draft.workflowPublicId);
+                    if (!target) return "unknown";
+                    return target.isDefault ? "already_default" : "not_default";
+                  })(),
                 }}
               />
               <Button

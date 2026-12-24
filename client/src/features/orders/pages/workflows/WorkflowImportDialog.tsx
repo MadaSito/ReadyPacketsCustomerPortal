@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import type { TransferApplyInput, TransferApplyResult, TransferPreview } from "@server/modules/orders";
 import { errorMessage, safeError } from "@/lib/trpc";
-import { Badge, Button, Callout, Checkbox, Dialog, Field, Input, Select, StepUpCancelledError, Wizard } from "@/ui";
+import { Badge, Button, Callout, Checkbox, cn, Dialog, Field, Input, NAVIGATION_FOCUS_HEADING_CLASS, Select, StepUpCancelledError, Wizard } from "@/ui";
 import { newIdempotencyKey } from "../../shared";
 import { readWorkflowFile, workflowFileProblem } from "./transferFiles";
 
@@ -197,7 +197,7 @@ export function WorkflowImportDialog({ close, preview, apply, policies, policyAv
     size="lg" initialFocusRef={fileInput}>
     {result ? <div className="grid min-w-0 gap-4">
       <div role="status">
-        <h2 tabIndex={-1} ref={resultHeading} className="text-lg font-semibold text-ink">Import result</h2>
+        <h2 tabIndex={-1} ref={resultHeading} className={cn("inline-block text-lg font-semibold text-ink", NAVIGATION_FOCUS_HEADING_CLASS)}>Import result</h2>
         <p className="text-sm text-body">{draftCountText(result.results.filter((workflow) => workflow.draftPublicId).length)} Review each draft before publishing.</p>
         {result.replayed ? <p className="text-sm text-muted">Showing the result of the original import. No duplicate drafts were created.</p> : null}
       </div>
