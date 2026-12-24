@@ -199,6 +199,7 @@ export interface ProductionOrderPreview {
     alreadyDelivered: boolean;
     activeState: ProductionDispatchState | null;
     validationErrors: ProductionValidationError[];
+    warnings?: ProductionValidationError[];
     disabledReasons: ProductionDisabledReason[];
     payload: P201Payload | null;
   };

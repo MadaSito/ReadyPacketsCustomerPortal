@@ -113,3 +113,6 @@ e8805076af2deddd5b99266415573fae001bedc6:server/modules/integrations/production/
 ef2f85e3441183a14d9bc55b19bc05a2eb740348:server/modules/trash/trash.test.ts:generic-api-key:2524
 # 2026-12-22, increment 24: synthetic value in a configuration-transfer test; reviewed by the lead; not a credential
 8f215edb4dd20075933f984cd40a489d626b82eb:server/modules/platform/configTransfer.example.test.ts:generic-api-key:68
+# 2026-12-23, increment 27: two synthetic workflow keys in tests; reviewed; neither is a credential
+aad6f0b2ebdf195b8780327ff9bc5047851db16f:server/modules/orders/workflowDesigner.test.ts:generic-api-key:512
+fd457b6c1a63397b9cf1ff0e451687bc2fd565d0:server/modules/orders/increment27DisabledStages.test.ts:generic-api-key:277
