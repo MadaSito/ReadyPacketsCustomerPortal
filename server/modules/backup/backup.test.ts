@@ -43,6 +43,7 @@ import { fileDownloadTickets, orderFiles } from "../files/schema.js";
 import { createObjectStorage } from "../files/storage.js";
 import { createFilesModule } from "../files/index.js";
 import { identityTokens, userSessions, users } from "../identity/schema.js";
+import { knowledgeArticleAttachments, knowledgeArticles, knowledgeCategories } from "../knowledge/schema.js";
 import { jobRuns, mailOutbox } from "../jobs/schema.js";
 import { platformPresentationImages, platformSettings } from "../platform/schema.js";
 import { createSettingsStore } from "../platform/settingsStore.js";
@@ -96,6 +97,9 @@ const TEST_SCHEMA = {
   platformPresentationImages,
   orderFiles,
   fileDownloadTickets,
+  knowledgeCategories,
+  knowledgeArticles,
+  knowledgeArticleAttachments,
   auditEvents,
   auditChain,
   auditChainHead,
@@ -2021,6 +2025,223 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
         await tdb.db.delete(orderFiles).where(eq(orderFiles.publicId, publicId));
         await realStorage.delete(storageKey).catch(() => undefined);
       }
+    }
+  });
+  // ---------------------------------------------------------------------------------------------------------------
+  // M-P16 (LD-P1): knowledge article attachments are backed up (manifest /2); /1 archives stay restorable.
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /** Seeds one article with one live and one soft-deleted attachment (each with its object unless `withObjects` is false). */
+  async function seedKnowledgeAttachments(
+    deps: ModuleDeps,
+    realStorage: ReturnType<typeof createObjectStorage>,
+    tag: string,
+    withObjects = true,
+  ) {
+    const base = deps.clock.now().getTime() + 7_000_000 + Math.floor(Math.random() * 1_000_000);
+    const articlePublicId = ulid(base - 1);
+    await tdb.db.insert(knowledgeArticles).values({
+      publicId: articlePublicId,
+      slug: `m-p16-${tag}-${articlePublicId.toLowerCase()}`,
+      title: "Synthetic article",
+      summary: "Synthetic summary",
+      bodyHtml: "<p>Synthetic body</p>",
+      bodyText: "Synthetic body",
+      tagsJson: "[]",
+      authorUserId: adminUserId,
+      updatedByUserId: adminUserId,
+    });
+    const [article] = await tdb.db.select({ id: knowledgeArticles.id }).from(knowledgeArticles)
+      .where(eq(knowledgeArticles.publicId, articlePublicId));
+    const seeded: Array<{ publicId: string; storageKey: string; bytes: Buffer }> = [];
+    for (const [i, deletedAt] of [null, new Date(base + 50)].entries()) {
+      const bytes = Buffer.from(`m-p16 ${tag} synthetic knowledge attachment ${i}`, "utf8");
+      const storageKey = realStorage.newKey("files");
+      const digest = { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+      const stored = withObjects ? await realStorage.put(storageKey, Readable.from([bytes])) : digest;
+      const publicId = ulid(base + i);
+      seeded.push({ publicId, storageKey, bytes });
+      await tdb.db.insert(knowledgeArticleAttachments).values({
+        publicId,
+        articleId: article!.id,
+        uploadedByUserId: adminUserId,
+        storageKey,
+        displayNameEnc: deps.crypto.encrypt(`m-p16-${i}.txt`, `knowledge_article_attachments.display_name:${publicId}`),
+        byteSize: stored.size,
+        sha256: stored.sha256,
+        contentType: "text/plain",
+        extension: "txt",
+        deletedAt,
+        createdAt: new Date(base + i),
+      });
+    }
+    return {
+      seeded,
+      async cleanup() {
+        for (const { publicId, storageKey } of seeded) {
+          await tdb.db.delete(knowledgeArticleAttachments).where(eq(knowledgeArticleAttachments.publicId, publicId));
+          await realStorage.delete(storageKey).catch(() => undefined);
+        }
+        await tdb.db.delete(knowledgeArticles).where(eq(knowledgeArticles.publicId, articlePublicId));
+      },
+    };
+  }
+
+  function restoreForTest(mod: ReturnType<typeof createBackupModule>, backupPublicId: string, tag: string) {
+    const targetDbName = `rp_test_restore_${randomBytes(4).toString("hex")}`;
+    createdRestoreDbs.push(targetDbName);
+    const targetStorageDir = path.join(sandboxRootDir, `m-p16-${tag}-${randomBytes(3).toString("hex")}`);
+    const run = () => mod.restoreToIsolatedTargetDirect({
+      backupPublicId,
+      targetDatabaseName: targetDbName,
+      targetStorageDir,
+      recoveryDatabaseUrl: recoveryMysqlUrl,
+      continuityMode: "quarantine_credentials",
+      confirmationText: expectedRestoreConfirmationText(backupPublicId, targetDbName),
+      actorUserId: adminUserId,
+      ...(allowSameUserFallback ? { allowSameUserInTestOnly: true } : {}),
+    });
+    return { run, targetDbName, targetStorageDir };
+  }
+
+  function m16Harness(writerInTestOnly?: { manifestVersion: "rp.backup.manifest/1" | "rp.backup.manifest/2"; collectKnowledgeAttachments: boolean }) {
+    const env: NodeJS.ProcessEnv = { RP_BACKUP_KEY_FILE: keyFilePath, RP_RECOVERY_SANDBOX_DIR: sandboxRootDir };
+    const built = buildRealStorageHarness(env, tdb.db, allowSameUserFallback ? undefined : recoveryMysqlUrl);
+    const mod = writerInTestOnly
+      ? createBackupModule(built.deps, {
+        env,
+        databaseUrlOverride: tdb.url,
+        ...(allowSameUserFallback ? {} : { recoveryDatabaseUrlOverride: recoveryMysqlUrl }),
+        writerInTestOnly,
+      })
+      : built.mod;
+    return { ...built, mod };
+  }
+
+  it("M-P16: knowledge article attachments, live and soft-deleted, are in the backup and come back on an isolated restore", async () => {
+    const { deps, mod, realStorage } = m16Harness();
+    const kb = await seedKnowledgeAttachments(deps, realStorage, "v2");
+    try {
+      const archive = await mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
+      expect(archive.state).toBe("completed");
+
+      const { run, targetDbName, targetStorageDir } = restoreForTest(mod, archive.publicId, "v2");
+      const drill = await run();
+      expect(drill.state).toBe("completed");
+      expect(drill.integrity?.passed).toBe(true);
+      expect(drill.integrity?.warnings).toBeUndefined();
+
+      // The restored database holds both attachment rows ...
+      const restoredConn = await mysql.createConnection({ uri: `${baseMysqlUrl()}/${targetDbName}` });
+      try {
+        const [rows] = await restoredConn.query<mysql.RowDataPacket[]>(
+          "SELECT COUNT(*) AS n FROM knowledge_article_attachments WHERE public_id IN (?, ?)",
+          [kb.seeded[0]!.publicId, kb.seeded[1]!.publicId],
+        );
+        expect(Number(rows[0]?.n)).toBe(2);
+      } finally {
+        await restoredConn.end();
+      }
+
+      // ... so the archive must carry their objects (every row whose object must still exist), and the restore must
+      // bring them back byte for byte.
+      const [fileKeys] = await tdb.db.select({ n: sql<number>`COUNT(DISTINCT ${orderFiles.storageKey})` }).from(orderFiles).where(isNull(orderFiles.purgedAt));
+      const [imageKeys] = await tdb.db.select({ n: sql<number>`COUNT(DISTINCT ${platformPresentationImages.storageKey})` })
+        .from(platformPresentationImages).where(isNull(platformPresentationImages.deletedAt));
+      expect.soft(archive.objectCount, "archive objectCount counts the knowledge attachment objects")
+        .toBe(Number(fileKeys!.n) + Number(imageKeys!.n) + kb.seeded.length);
+      const restored = await Promise.all(kb.seeded.map(async ({ storageKey, bytes }) =>
+        (await readFile(path.join(targetStorageDir, storageKey)).catch(() => null))?.equals(bytes) ?? false));
+      expect.soft(restored, "both knowledge attachment objects are restored byte for byte").toEqual([true, true]);
+    } finally {
+      await kb.cleanup();
+    }
+  });
+
+  it("M-P16: a backup refuses a knowledge attachment row whose object is missing on disk (MISSING_STORAGE_OBJECT)", async () => {
+    const { deps, mod, realStorage } = m16Harness();
+    const kb = await seedKnowledgeAttachments(deps, realStorage, "missing", false);
+    try {
+      await expect(mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId })).rejects.toMatchObject({
+        reasonCode: "MISSING_STORAGE_OBJECT",
+      });
+    } finally {
+      await kb.cleanup();
+    }
+  });
+
+  it("M-P16: a /1 archive (made before this fix) whose database has attachment rows stays restorable and reports ARCHIVE_MISSING_KNOWLEDGE_OBJECTS with the count", async () => {
+    const { deps, harness, mod, realStorage } = m16Harness({ manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: false });
+    const kb = await seedKnowledgeAttachments(deps, realStorage, "v1");
+    try {
+      const archive = await mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
+      expect(archive.state).toBe("completed");
+
+      if (!allowSameUserFallback) {
+        // Scratch-restore verification (recovery credentials configured): completes, with the named warning.
+        const verified = await mod.verifyBackupDirect(archive.publicId);
+        expect(verified.state).toBe("completed");
+        expect(verified.reasonCode).toBe("ARCHIVE_MISSING_KNOWLEDGE_OBJECTS");
+        const vAudit = harness.audit.events.filter((e) => e.eventName === "backup.verify.completed" && e.resource?.publicId === archive.publicId);
+        expect(vAudit.at(-1)?.safeCounts?.knowledge_objects_absent).toBe(2);
+        expect(vAudit.at(-1)?.attributes?.warning).toBe("ARCHIVE_MISSING_KNOWLEDGE_OBJECTS");
+      }
+
+      const { run } = restoreForTest(mod, archive.publicId, "v1");
+      const drill = await run();
+      expect(drill.state).toBe("completed");
+      expect(drill.integrity?.passed).toBe(true);
+      expect(drill.integrity?.objectHashMismatches).toBe(0);
+      expect(drill.integrity?.warnings).toEqual([{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2 }]);
+      const [stored] = await tdb.db.select().from(backupRestoreDrills).where(eq(backupRestoreDrills.publicId, drill.publicId));
+      expect(stored?.integrityReportJson?.warnings).toEqual([{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2 }]);
+      const rAudit = harness.audit.events.filter((e) => e.eventName === "backup.restore.completed" && e.resource?.publicId === archive.publicId);
+      expect(rAudit.at(-1)?.safeCounts?.knowledge_objects_absent).toBe(2);
+    } finally {
+      await kb.cleanup();
+    }
+  });
+
+  it("M-P16: a /1 archive with no attachment rows verifies and restores exactly as before (no warning)", async () => {
+    const { mod } = m16Harness({ manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: false });
+    const [kbRows] = await tdb.db.select({ n: sql<number>`COUNT(*)` }).from(knowledgeArticleAttachments);
+    expect(Number(kbRows!.n)).toBe(0);
+    const archive = await mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
+    expect(archive.state).toBe("completed");
+    const verified = await mod.verifyBackupDirect(archive.publicId);
+    expect(verified.state).toBe("completed");
+    expect(verified.reasonCode).toBeNull();
+    const { run } = restoreForTest(mod, archive.publicId, "v1-empty");
+    const drill = await run();
+    expect(drill.state).toBe("completed");
+    expect(drill.integrity?.passed).toBe(true);
+    expect(drill.integrity?.objectHashMismatches).toBe(0);
+    expect(drill.integrity?.warnings).toBeUndefined();
+  });
+
+  it("M-P16: a /2 archive whose database has attachment rows without objects fails the restore (no warning bypass), and a /1 manifest that lists attachments is refused as malformed", async () => {
+    // A /2 manifest without the attachment objects: no released writer produces this; the reader must not pass it.
+    const broken = m16Harness({ manifestVersion: "rp.backup.manifest/2", collectKnowledgeAttachments: false });
+    const kb = await seedKnowledgeAttachments(broken.deps, broken.realStorage, "v2-broken");
+    try {
+      const archive = await broken.mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
+      expect(archive.state).toBe("completed");
+      const { run } = restoreForTest(broken.mod, archive.publicId, "v2-broken");
+      await expect(run()).rejects.toMatchObject({ code: "CONFLICT", reasonCode: "INTEGRITY_CHECK_FAILED" });
+      const [failed] = await tdb.db.select().from(backupRestoreDrills)
+        .where(eq(backupRestoreDrills.backupId, (await tdb.db.select({ id: backupArchives.id }).from(backupArchives)
+          .where(eq(backupArchives.publicId, archive.publicId)))[0]!.id));
+      expect(failed?.integrityReportJson?.objectHashMismatches).toBe(2);
+      expect(failed?.integrityReportJson?.warnings).toBeUndefined();
+
+      // A /1 manifest that lists knowledge attachment objects is not a genuine /1 archive.
+      const forged = m16Harness({ manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: true });
+      const forgedArchive = await forged.mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
+      await expect(forged.mod.verifyBackupDirect(forgedArchive.publicId)).rejects.toMatchObject({
+        reasonCode: "ARCHIVE_MALFORMED",
+      });
+    } finally {
+      await kb.cleanup();
     }
   });
 });

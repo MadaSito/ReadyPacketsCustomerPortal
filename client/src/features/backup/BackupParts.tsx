@@ -11,7 +11,8 @@ import {
   StepUpCancelledError, Textarea, useStepUp, useToast,
 } from "@/ui";
 import {
-  BASE, CONTINUITY_LABELS, CUSTODY_LABELS, HOLD_REASONS, TRIGGER_LABELS, formatBytes, formatDuration,
+  BASE, CONTINUITY_LABELS, CUSTODY_LABELS, HOLD_REASONS, KNOWLEDGE_WARNING, KNOWLEDGE_WARNING_VERIFY_TEXT, TRIGGER_LABELS,
+  formatBytes, formatDuration, knowledgeAbsentText,
   type Archive, type RestoreDrill, type Verification,
 } from "./model";
 
@@ -202,7 +203,12 @@ export function VerificationsTable({ rows }: { rows: readonly Verification[] }) 
       empty={<EmptyState icon={KeyRound} title="Never verified" description="Verification decrypts and checks every chunk, the database dump and every file without restoring anything." headingLevel={3} />}
       columns={[
         { key: "when", header: "When", primary: true, cell: (r) => <DateTime value={r.createdAt} format="datetime" /> },
-        { key: "state", header: "Result", cell: (r) => <span className="flex flex-wrap gap-1"><StatusBadge state={r.state} />{r.reasonCode ? <code className="text-xs break-all">{r.reasonCode}</code> : null}</span> },
+        {
+          key: "state", header: "Result", cell: (r) => (
+            <span className="flex flex-wrap gap-1"><StatusBadge state={r.state} />{r.reasonCode ? <code className="text-xs break-all">{r.reasonCode}</code> : null}
+              {r.state === "completed" && r.reasonCode === KNOWLEDGE_WARNING ? <span className="text-xs">{KNOWLEDGE_WARNING_VERIFY_TEXT}</span> : null}</span>
+          ),
+        },
         { key: "chunks", header: "Chunks", align: "end", hideOnMobile: true, cell: (r) => r.chunksVerified?.toLocaleString() ?? "—" },
         { key: "sql", header: "Database dump matches", cell: (r) => yesNo(r.sqlSha256Matched) },
         { key: "files", header: "Files checked", align: "end", cell: (r) => r.objectsVerified?.toLocaleString() ?? "—" },
@@ -223,6 +229,7 @@ export function VerificationsTable({ rows }: { rows: readonly Verification[] }) 
 export function DrillReport({ drill }: { drill: RestoreDrill }) {
   const c = drill.continuity;
   const i = drill.integrity;
+  const knowledgeAbsent = i?.warnings?.find((w) => w.code === KNOWLEDGE_WARNING)?.count ?? 0;
   return (
     <div className="space-y-4">
       <KeyValueList columns={2} items={[
@@ -236,6 +243,11 @@ export function DrillReport({ drill }: { drill: RestoreDrill }) {
         <Section title="Integrity checks" headingLevel={3}>
           {i.passed ? <Callout tone="success" title="Integrity checks passed">Schema, table row counts and file hashes match the backup manifest.</Callout>
             : <Callout tone="danger" title="Integrity checks did not pass">Do not promote this restored copy. Review the mismatches below.</Callout>}
+          {knowledgeAbsent > 0 ? (
+            <Callout tone="warning" title="Knowledge article attachments were not restored">
+              {knowledgeAbsentText(knowledgeAbsent)}
+            </Callout>
+          ) : null}
           <KeyValueList columns={2} items={[
             { label: "Schema migrations", value: `${i.restoredMigrationCount} of ${i.expectedMigrationCount}${i.schemaMigrationsMatched ? " (match)" : " (mismatch)"}` },
             { label: "Tables checked", value: i.tablesChecked.toLocaleString() },

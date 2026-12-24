@@ -321,6 +321,15 @@ describe("build and download", () => {
     expect(await reason(mod.redeemDownloadTicket(admin, ticket))).toBe("DOWNLOAD_TICKET_INVALID");
   });
 
+  it("N-P20: a ready archive whose ZIP object is absent (restored from a backup) fails as unavailable, not an internal error", async () => {
+    const id = await buildReady(admin, null);
+    for (const key of [...h.storage.objects.keys()]) if (key.startsWith("exports/")) h.storage.objects.delete(key);
+    const { ticket } = await mod.issueDownloadTicket(admin, id);
+    const error = await mod.redeemDownloadTicket(admin, ticket).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(DomainError);
+    expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "ARCHIVE_BYTES_UNAVAILABLE" });
+  });
+
   it("sets both Content-Disposition names from the authorised phase's customer label", async () => {
     const id = await buildReady(customer);
     const { ticket } = await mod.issueDownloadTicket(customer, id);

@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { and, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
-import { conflict, notFound } from "../../core/errors.js";
+import { conflict, DomainError, notFound } from "../../core/errors.js";
 import { ulid, ULID_PATTERN } from "../../core/ids.js";
 import type { ClaimedJob, Db, JobResult, SessionPrincipal } from "../../core/types.js";
 import { actorOf, assertActorCurrent, assertAuditCapability, type AuditCtx } from "./access.js";
@@ -338,7 +338,11 @@ export async function openExportDownload(
   if (row.status !== "completed" || !row.objectKey) throw conflict("EXPORT_NOT_READY", "This export is not ready to download.");
   if (row.expiresAt && row.expiresAt.getTime() <= ctx.deps.clock.now().getTime()) throw conflict("EXPORT_EXPIRED", "This export has expired. Please request a new one.");
   // Open the object first so a missing object never produces an "attempted" row for bytes that cannot exist.
-  const stream = await ctx.deps.storage.get(row.objectKey);
+  // N-P20: a row whose object is absent (for example restored from a backup, which does not carry short-lived
+  // exports) fails cleanly as unavailable instead of an internal error.
+  const stream = await ctx.deps.storage.get(row.objectKey).catch(() => {
+    throw new DomainError("UNAVAILABLE", "AUDIT_EXPORT_BYTES_UNAVAILABLE", "This export file is unavailable. Please request a new one.");
+  });
   try {
     // Durable ATTEMPT before any byte is sent; the truthful result is recorded by recordDownloadResult.
     await ctx.deps.db.transaction(async (tx) => {

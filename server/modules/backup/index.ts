@@ -20,7 +20,14 @@ import { isFlagEnabled, readSetting, writeSetting } from "../platform/index.js";
 import { assertBackupActorInTx, assertBackupPrincipalPrecheck } from "./actorGuard.js";
 import { createBackupConfigImportHook } from "./configImportHook.js";
 import { registerConfigImportHook } from "../platform/configImportHooks.js";
-import { createBackupBundleStream, readAndValidateBackupBundle, sealManifest, type BundleObjectSource } from "./bundle.js";
+import {
+  BACKUP_MANIFEST_V2,
+  type BackupManifestVersion,
+  createBackupBundleStream,
+  readAndValidateBackupBundle,
+  sealManifest,
+  type BundleObjectSource,
+} from "./bundle.js";
 import { reconcileAndVerifyIsolatedRestore } from "./continuity.js";
 import { decryptBackupStream, encryptBackupStream } from "./crypto.js";
 import { requireBackupKeyring, resolveBackupKeyring, type BackupKeySourceOptions } from "./keys.js";
@@ -53,6 +60,7 @@ import {
   type OffHostCopyStatus,
   type StoredContinuityReport,
   type StoredIntegrityReport,
+  ARCHIVE_MISSING_KNOWLEDGE_OBJECTS,
 } from "./schema.js";
 import {
   BACKUP_OFFHOST_ENABLED,
@@ -186,6 +194,13 @@ export interface BackupModuleOptions extends BackupKeySourceOptions {
   databaseUrlOverride?: string;
   /** Optional dedicated scratch/recovery MySQL URL (`RP_RECOVERY_DATABASE_URL`) for isolated scratch verification & CLI drills. */
   recoveryDatabaseUrlOverride?: string;
+  /**
+   * Unit tests only (M-P16): override what the archive writer emits so the reader's compatibility paths run against
+   * real archives. `{ manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: false }` is exactly the
+   * pre-M-P16 writer; the other combinations are archives no released writer produces. Never set in the application
+   * container or the backup CLI.
+   */
+  writerInTestOnly?: { manifestVersion: BackupManifestVersion; collectKnowledgeAttachments: boolean };
 }
 
 export interface BackupModule extends ModuleLifecycle {
@@ -487,6 +502,26 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           }
         }
 
+        // M-P16 (LD-P1): every knowledge article attachment row, soft-deleted included. Soft-delete keeps the object
+        // and there is no purge, so every row's object must still exist after a restore.
+        if (existingTables.has("knowledge_article_attachments") && (options.writerInTestOnly?.collectKnowledgeAttachments ?? true)) {
+          const [kRows] = await conn.query(
+            "SELECT `public_id` AS publicId, `storage_key` AS storageKey, `byte_size` AS byteSize, `sha256` FROM `knowledge_article_attachments` ORDER BY `id` ASC",
+          );
+          for (const r of kRows as { publicId: string; storageKey: string; byteSize: number; sha256: string }[]) {
+            if (!collected.has(r.storageKey)) {
+              collected.set(r.storageKey, {
+                storageKey: r.storageKey,
+                expectedSize: Number(r.byteSize),
+                expectedSha256: String(r.sha256),
+                sourceTable: "knowledge_article_attachments",
+                recordPublicId: String(r.publicId),
+                open: () => deps.storage.get(r.storageKey),
+              });
+            }
+          }
+        }
+
         if (existingTables.has("platform_presentation_images")) {
           const [imgRows] = await conn.query(
             "SELECT `public_id` AS publicId, `storage_key` AS storageKey, `byte_size` AS byteSize, `sha256` FROM `platform_presentation_images` WHERE `deleted_at` IS NULL ORDER BY `id` ASC",
@@ -713,7 +748,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
         }),
         buildManifest: (facts) => {
           const manifest = sealManifest({
-            manifestVersion: "rp.backup.manifest/1",
+            manifestVersion: options.writerInTestOnly?.manifestVersion ?? BACKUP_MANIFEST_V2,
             backupPublicId: archivePublicId,
             installationId: deps.config.installationId,
             releaseRef: deps.config.releaseRef,
@@ -982,6 +1017,8 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       // Optional isolated scratch-target restore + continuity + semantic integrity check when dedicated scratch
       // recovery credentials (`RP_RECOVERY_DATABASE_URL(_FILE)`) are configured!
       let verificationScope: "byte_and_manifest" | "scratch_restore_verified" = "byte_and_manifest";
+      // M-P16: the `/1` knowledge warning from the scratch restore (non-blocking; never set for a `/2` archive).
+      let knowledgeObjectsAbsent = 0;
       const scratchRecoveryUrl = configuredScratchRecoveryUrl();
       if (scratchRecoveryUrl) {
         const scratchDbName = `rp_vfy_${verificationPublicId.slice(-16).toLowerCase()}`;
@@ -1038,6 +1075,8 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
             );
           }
           verificationScope = "scratch_restore_verified";
+          knowledgeObjectsAbsent =
+            integrity.warnings?.find((w) => w.code === ARCHIVE_MISSING_KNOWLEDGE_OBJECTS)?.count ?? 0;
         } finally {
           if (reservedScratchDb) {
             const cleanupConn = await openValidatedMysqlConnection(scratchRecoveryUrl, { withoutDatabase: true }).catch(
@@ -1067,7 +1106,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           publicId: verificationPublicId,
           backupId: archive.id,
           state: "completed",
-          reasonCode: null,
+          reasonCode: knowledgeObjectsAbsent > 0 ? ARCHIVE_MISSING_KNOWLEDGE_OBJECTS : null,
           authenticatedBytes: decStats.authenticatedBytes,
           chunksVerified: decStats.chunksVerified,
           sqlSha256Matched: true,
@@ -1104,10 +1143,12 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
               authenticated_bytes: decStats.authenticatedBytes,
               chunks: decStats.chunksVerified,
               objects: parsedBundle.objectsRead.size,
+              ...(knowledgeObjectsAbsent > 0 ? { knowledge_objects_absent: knowledgeObjectsAbsent } : {}),
             },
             attributes: {
               key_readiness: keyReadiness,
               verification_scope: verificationScope,
+              ...(knowledgeObjectsAbsent > 0 ? { warning: ARCHIVE_MISSING_KNOWLEDGE_OBJECTS } : {}),
             },
           },
           tx,

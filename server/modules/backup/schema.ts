@@ -57,6 +57,19 @@ export interface StoredIntegrityReport {
   objectsChecked: number;
   objectHashMismatches: number;
   passed: boolean;
+  /**
+   * M-P16 (LD-P1): named, non-blocking findings. Only `ARCHIVE_MISSING_KNOWLEDGE_OBJECTS` exists: a
+   * `rp.backup.manifest/1` archive (written before knowledge attachments were backed up) restored a database whose
+   * knowledge attachment rows have no object; `count` is the number of such rows. Never set for a `/2` archive, whose
+   * missing objects count in `objectHashMismatches`. Absent on reports stored before this field existed.
+   */
+  warnings?: RestoreIntegrityWarning[];
+}
+
+export const ARCHIVE_MISSING_KNOWLEDGE_OBJECTS = "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS";
+export interface RestoreIntegrityWarning {
+  code: typeof ARCHIVE_MISSING_KNOWLEDGE_OBJECTS;
+  count: number;
 }
 
 export const backupArchives = mysqlTable(

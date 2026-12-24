@@ -278,6 +278,20 @@ describe("audit center (real MySQL, real emitter)", () => {
       expect(await countEvents("audit.export.completed")).toBe(1);
     });
 
+    it("N-P20: a completed export whose object is absent (restored from a backup) fails as unavailable, with no download attempt recorded", async () => {
+      await emit(2);
+      const { id } = await mod.requestExport(admin, { format: "jsonl", profile: "external", query: window() });
+      const [result] = await h.jobs.runAll("audit.export.generate");
+      expect(result).toMatchObject({ outcome: "completed" });
+      const [row] = await t.db.select().from(auditSchema.auditExports).where(eq(auditSchema.auditExports.publicId, id));
+      await h.deps.storage.delete(row!.objectKey!);
+      const attempts = await countEvents("audit.export.download_attempted");
+      const error = await mod.openExportDownload(admin, id).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(DomainError);
+      expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+      expect(await countEvents("audit.export.download_attempted")).toBe(attempts);
+    });
+
     it("cancels the job if the requester is no longer an active admin", async () => {
       const { id } = await mod.requestExport(admin, { format: "csv", profile: "external", query: window() });
       users.set(admin.userId, { ...users.get(admin.userId)!, role: "staff" });

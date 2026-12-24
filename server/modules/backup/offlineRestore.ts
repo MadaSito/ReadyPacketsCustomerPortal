@@ -485,11 +485,13 @@ export async function executeIsolatedCliRestore(options: {
             sessions_revoked: continuity.sessionsRevoked,
             tokens_retired: continuity.singleUseTokensRetired,
             objects_checked: integrity.objectsChecked,
+            ...knowledgeWarningCounts(integrity),
           },
           attributes: {
             target_database: options.targetDatabaseName,
             continuity_mode: continuityMode,
             manual_review_required: true,
+            ...knowledgeWarningAttributes(integrity),
           },
         });
         if (continuity.auditChainVerified === "verified") {
@@ -551,11 +553,13 @@ export async function executeIsolatedCliRestore(options: {
               tokens_retired: continuity.singleUseTokensRetired,
               objects_checked: integrity.objectsChecked,
               tables_checked: integrity.tablesChecked,
+              ...knowledgeWarningCounts(integrity),
             },
             attributes: {
               target_database: options.targetDatabaseName,
               continuity_mode: continuityMode,
               audit_chain: continuity.auditChainVerified,
+              ...knowledgeWarningAttributes(integrity),
             },
           },
           tx,
@@ -634,4 +638,15 @@ export async function executeIsolatedCliRestore(options: {
   } finally {
     await reservedDb?.release();
   }
+}
+
+/** M-P16: the `/1` knowledge warning, as audit counts and attributes (empty when there is none). */
+export function knowledgeWarningCounts(integrity: StoredIntegrityReport): Record<string, number> {
+  const warning = integrity.warnings?.find((w) => w.code === "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS");
+  return warning ? { knowledge_objects_absent: warning.count } : {};
+}
+export function knowledgeWarningAttributes(integrity: StoredIntegrityReport): Record<string, string> {
+  return integrity.warnings?.some((w) => w.code === "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS")
+    ? { warning: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS" }
+    : {};
 }

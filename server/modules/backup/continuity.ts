@@ -22,13 +22,19 @@ import { conflict } from "../../core/errors.js";
 import type { Clock, Db, FieldCrypto, Logger, ObjectStorage } from "../../core/types.js";
 import { createChainService } from "../audit/chain.js";
 import { createAuditEmitter } from "../audit/emitter.js";
-import type { BackupManifest } from "./bundle.js";
+import { BACKUP_MANIFEST_V1, type BackupManifest } from "./bundle.js";
 import {
   inspectDatabaseSnapshot,
   openValidatedMysqlPool,
   parseValidatedMysqlTarget,
 } from "./mysqlCli.js";
-import type { ContinuityMode, StoredContinuityReport, StoredIntegrityReport } from "./schema.js";
+import {
+  ARCHIVE_MISSING_KNOWLEDGE_OBJECTS,
+  type ContinuityMode,
+  type RestoreIntegrityWarning,
+  type StoredContinuityReport,
+  type StoredIntegrityReport,
+} from "./schema.js";
 
 async function countTableRows(conn: mysql.PoolConnection | mysql.Connection, tableName: string): Promise<number> {
   const [rows] = await conn.query(`SELECT COUNT(*) AS cnt FROM \`${tableName}\``);
@@ -604,6 +610,28 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
         }
       }
 
+      // M-P16 (LD-P1): knowledge article attachments, every row (soft-deleted included). A `/2` archive carries them,
+      // so a missing one is a hard mismatch like any other object. A `/1` archive was written before they were backed
+      // up: the restore still completes and the absent count is reported as a named warning, never as a mismatch.
+      const warnings: RestoreIntegrityWarning[] = [];
+      if (tableSet.has("knowledge_article_attachments")) {
+        const [kRows] = await targetConn.query(
+          "SELECT storage_key AS storageKey, byte_size AS byteSize, sha256 FROM `knowledge_article_attachments`",
+        );
+        let knowledgeMissing = 0;
+        for (const r of kRows as { storageKey: string; byteSize: number; sha256: string }[]) {
+          const st = await options.isolatedStorage.stat(r.storageKey);
+          if (!st || st.size !== Number(r.byteSize) || st.sha256 !== r.sha256) {
+            knowledgeMissing += 1;
+          }
+        }
+        if (options.manifest.manifestVersion === BACKUP_MANIFEST_V1) {
+          if (knowledgeMissing > 0) warnings.push({ code: ARCHIVE_MISSING_KNOWLEDGE_OBJECTS, count: knowledgeMissing });
+        } else {
+          dbReferencedMissingObjects += knowledgeMissing;
+        }
+      }
+
       // Release targetConn before `inspectDatabaseSnapshot` opens its own verified read-only snapshot connection.
       targetConn.release();
 
@@ -668,6 +696,7 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
           objectsChecked: options.manifest.objectInventory.items.length,
           objectHashMismatches,
           passed,
+          ...(warnings.length > 0 ? { warnings } : {}),
         },
       };
     } catch (err) {

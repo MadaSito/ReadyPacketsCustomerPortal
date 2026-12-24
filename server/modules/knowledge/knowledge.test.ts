@@ -521,6 +521,44 @@ describe("knowledge module (Package F) + Public API v1 providers (knowledge & ti
     ).rejects.toThrow();
   });
 
+  it("M-P16: an attachment whose object is absent (restored from an older backup) fails cleanly as unavailable, with no completed download audit and the ticket unspent", async () => {
+    const staffCaller = callerFor(staff.principal);
+    const list = await staffCaller.knowledge.admin.articles.list({});
+    const customerArt = list.items.find((a) => a.slug === "preparing-exhibits")!;
+    const plan = await knowledge.beginAttachmentUpload(staff.principal, customerArt.publicId);
+    const content = "%PDF-1.4 m-p16 synthetic payload";
+    const stagedKey = h.deps.storage.newKey("staging");
+    const info = await h.deps.storage.put(stagedKey, Buffer.from(content, "utf8"));
+    const att = await knowledge.commitAttachmentUpload(staff.principal, plan, {
+      displayName: "M-P16-Synthetic.pdf",
+      info,
+      classification: { extension: "pdf", mime: "application/pdf" },
+    } satisfies StagedUpload);
+    const [row] = await tdb.db
+      .select({ storageKey: knowledgeTables.knowledgeArticleAttachments.storageKey })
+      .from(knowledgeTables.knowledgeArticleAttachments)
+      .where(eq(knowledgeTables.knowledgeArticleAttachments.publicId, att.publicId));
+    // The row exists but its object does not, as after restoring a `/1` backup.
+    await h.deps.storage.delete(row!.storageKey);
+
+    const issued = await callerFor(aliceCustomer.principal).knowledge.attachments.issueDownloadTicket({
+      attachmentPublicId: att.publicId,
+    });
+    const downloaded = () => h.audit.events.filter((e) =>
+      e.eventName === "knowledge.attachment.downloaded" && e.resource?.publicId === att.publicId);
+    await expect(knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket)).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+      reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+    });
+    expect(downloaded()).toHaveLength(0);
+
+    // The failed attempt rolled back, so once the object is back the same ticket still works exactly once.
+    await h.deps.storage.put(row!.storageKey, Buffer.from(content, "utf8"));
+    const dl = await knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket);
+    expect(await readStreamToString(dl.stream)).toBe(content);
+    expect(downloaded()).toHaveLength(1);
+  });
+
   it("encrypts optional feedback comments at rest, updates helpful counts idempotently per user, and runs retention cleanup", async () => {
     const staffCaller = callerFor(staff.principal);
     const list = await staffCaller.knowledge.admin.articles.list({});

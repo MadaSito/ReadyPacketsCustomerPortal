@@ -153,3 +153,11 @@ export function recommendedArchive(items: readonly Archive[]): Archive | null {
     ?? items.find((a) => a.state === "completed" && a.verificationStatus === "verified")
     ?? null;
 }
+
+/** M-P16: the named warning for a backup made before knowledge article attachments were included. */
+export const KNOWLEDGE_WARNING = "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS";
+export const KNOWLEDGE_WARNING_VERIFY_TEXT =
+  "Backups made before this version did not include files attached to knowledge articles.";
+export function knowledgeAbsentText(count: number): string {
+  return `${KNOWLEDGE_WARNING_VERIFY_TEXT} ${count.toLocaleString()} ${count === 1 ? "file is" : "files are"} absent after this restore; those attachments cannot be opened until they are uploaded again.`;
+}

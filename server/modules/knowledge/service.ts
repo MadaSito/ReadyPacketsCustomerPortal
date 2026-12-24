@@ -1699,6 +1699,7 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
     const now = clock.now();
     const tokenHash = crypto.hashToken(ticket);
 
+    let opened: Readable | undefined;
     const verified = await db.transaction(async (tx) => {
       await assertKnowledgeActorInTx(deps, principal, tx);
 
@@ -1752,6 +1753,14 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
         // Fallback
       }
 
+      // M-P16: open the bytes BEFORE the "downloaded" audit is written. A row whose object is absent (for example
+      // after restoring a backup made before attachments were backed up) fails cleanly as unavailable, with no
+      // "completed" download audit; the transaction rolls back, so the ticket is not spent.
+      opened?.destroy(); // a retried transaction body must not leak the previous handle
+      opened = await storage.get(attachment.storageKey).catch(() => {
+        throw new DomainError("UNAVAILABLE", "ATTACHMENT_BYTES_UNAVAILABLE", "The attachment file is unavailable.");
+      });
+
       await audit.record(
         {
           category: "file",
@@ -1777,12 +1786,14 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
           createdAt: attachment.createdAt,
         },
       };
+    }).catch((error: unknown) => {
+      opened?.destroy();
+      throw error;
     });
 
-    const stream = await storage.get(verified.storageKey);
     return {
       attachment: verified.view,
-      stream,
+      stream: opened!,
     };
   }
 

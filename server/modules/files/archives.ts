@@ -433,7 +433,11 @@ export function createFileArchivesModule(deps: ModuleDeps): FileArchivesModule {
               resource: { type: "file_archive", publicId: row.publicId }, orderPublicId: row.orderPublicId, safeCounts: { files: row.fileCount, bytes: row.zipBytes ?? 0 },
             }, tx);
             await tx.update(fileArchives).set({ downloadCount: row.downloadCount + 1, lastDownloadedAt: clock.now() }).where(eq(fileArchives.id, row.id));
-            const stream = await storage.get(crypto.decrypt(row.objectKeyEnc, keyAad(row.publicId)));
+            // N-P20: an absent object (for example a row restored from a backup, which does not carry short-lived
+            // archives) fails cleanly as unavailable; the transaction, with its "attempted" audit, rolls back.
+            const stream = await storage.get(crypto.decrypt(row.objectKeyEnc, keyAad(row.publicId))).catch(() => {
+              throw new DomainError("UNAVAILABLE", "ARCHIVE_BYTES_UNAVAILABLE", "This archive file is unavailable. Prepare it again.");
+            });
             opened.stream = stream;
             return { stream, filename, size: row.zipBytes ?? 0, archiveId: row.publicId };
           });

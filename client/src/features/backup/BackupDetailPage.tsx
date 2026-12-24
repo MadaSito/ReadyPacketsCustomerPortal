@@ -12,7 +12,7 @@ import {
 } from "@/ui";
 import { ArchiveFacts, DrillReport, HoldDialog, useCan, VerificationsTable } from "./BackupParts";
 import { RemoteCopiesSection } from "./OffsiteParts";
-import { BASE, CONTINUITY_LABELS, RELEASE_REASONS, formatDuration, PUBLIC_ID, type Archive, type BackupDetail, type Hold, type RestoreDrill } from "./model";
+import { BASE, CONTINUITY_LABELS, KNOWLEDGE_WARNING, KNOWLEDGE_WARNING_VERIFY_TEXT, RELEASE_REASONS, formatDuration, PUBLIC_ID, type Archive, type BackupDetail, type Hold, type RestoreDrill } from "./model";
 
 /** Archives above this size are better copied with the host CLI; the browser holds the whole file in memory. */
 const BROWSER_DOWNLOAD_LIMIT = 2 * 1024 * 1024 * 1024;
@@ -100,7 +100,9 @@ export default function BackupDetailPage() {
   const runVerify = async () => {
     try {
       const result = await stepUp.run(() => verify.mutateAsync({ backupPublicId: archive.publicId }), { reason: "Verifying a backup requires a fresh confirmation." });
-      toast.show(result.state === "completed"
+      toast.show(result.state === "completed" && result.reasonCode === KNOWLEDGE_WARNING
+        ? { title: "Backup verified, with a warning", description: KNOWLEDGE_WARNING_VERIFY_TEXT, tone: "warning" }
+        : result.state === "completed"
         ? { title: "Backup verified", description: "Every chunk, the database dump and every file checked out.", tone: "success" }
         : { title: "Verification did not pass", description: result.reasonCode ? `Reason: ${result.reasonCode}` : "See the verification history.", tone: "danger" });
     } catch (error) {

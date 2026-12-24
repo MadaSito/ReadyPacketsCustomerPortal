@@ -90,6 +90,8 @@ export interface RestoreIntegrityReport {
   objectsChecked: number;
   objectHashMismatches: number;
   passed: boolean;
+  /** M-P16: only for a `/1` archive whose restored database has knowledge attachment rows without files. Non-blocking. */
+  warnings?: readonly { code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS"; count: number }[];
 }
 
 export interface RestoreDrillSummary {
@@ -190,7 +192,7 @@ export interface BackupModule extends ModuleLifecycle {
 
 - **Mandatory TLS Enforcement (`server/db/connectionOptions.ts`)**: Every MySQL driver connection, connection pool, `mysqldump`, and `mysql` child process in `mysqlCli.ts`, `continuity.ts`, `offlineRestore.ts`, `index.ts`, and `scripts/ops/**` validates its URL exclusively via `connectionOptionsFromUrl(url)`. Child processes use `--defaults-file=<0600-temp-file> --no-login-paths` (never `--defaults-extra-file`), `protocol=TCP`, `local-infile=0`, and isolated empty `HOME`/`MYSQL_HOME`, translating `?tls=required` + `&tlsCaFile=...` into `ssl-mode=VERIFY_IDENTITY`, `tls-version=TLSv1.2,TLSv1.3`, and `ssl-ca=<path>` (or `ssl-mode=DISABLED` only when `?tls=off`).
 - **Consistent Database Snapshot Boundary**: `mysqldump` runs with `--single-transaction --quick --skip-triggers --skip-events --skip-routines --hex-blob --set-gtid-purged=OFF --no-tablespaces`. Table names, exact per-table row counts, and `__drizzle_migrations` count/hash are parsed directly from `mysqldump`'s own stdout byte stream (`StreamingDumpInspector`), guaranteeing zero skew between `manifest.databaseDump` and `sql/database.sql.gz` even under heavy concurrent writes.
-- **Object Inventory Boundary**: Immediately after `mysqldump` starts its snapshot, private object references (`order_files WHERE purged_at IS NULL` and `platform_presentation_images WHERE deleted_at IS NULL`) are read inside a single `REPEATABLE READ` `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` transaction, and each immutable content-addressed file on disk is pre-verified (`size` + `sha256`) before sealing the archive. Because MySQL 8.4 cannot export an InnoDB snapshot descriptor into a spawned `mysqldump` process without `FLUSH TABLES WITH READ LOCK` (which would stall live portal writes), an upload committed in the narrow millisecond window between `mysqldump`'s `START TRANSACTION` and the read-only inventory `START TRANSACTION` may appear as an extra content-addressed object in `objects/*`; `continuity.ts` verifies every row referenced by the restored SQL dump exists in `isolatedStorage` with matching SHA-256 and refuses if any referenced object is missing or corrupted.
+- **Object Inventory Boundary**: Immediately after `mysqldump` starts its snapshot, private object references (`order_files WHERE purged_at IS NULL`, `platform_presentation_images WHERE deleted_at IS NULL` and, since manifest `rp.backup.manifest/2` (M-P16), every `knowledge_article_attachments` row, soft-deleted included: the rule is every row whose object must still exist) are read inside a single `REPEATABLE READ` `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` transaction, and each immutable content-addressed file on disk is pre-verified (`size` + `sha256`) before sealing the archive. Because MySQL 8.4 cannot export an InnoDB snapshot descriptor into a spawned `mysqldump` process without `FLUSH TABLES WITH READ LOCK` (which would stall live portal writes), an upload committed in the narrow millisecond window between `mysqldump`'s `START TRANSACTION` and the read-only inventory `START TRANSACTION` may appear as an extra content-addressed object in `objects/*`; `continuity.ts` verifies every row referenced by the restored SQL dump exists in `isolatedStorage` with matching SHA-256 and refuses if any referenced object is missing or corrupted.
 
 ## 4. tRPC Procedures (`trpc.backup.admin.*`) **[impl]**
 
@@ -240,3 +242,13 @@ Router mounted at `trpc.backup` (`server/modules/backup/router.ts`). **There is 
 - A backup dumps every base table, including `trash_purge_runs` and the trash columns on `users` and `orders`. Bytes of files that are already purged (`order_files.purged_at`) are not collected.
 - **Permanently deleted data remains in the backups taken before the deletion until those backups expire under the retention policy.** A legal hold keeps them longer. Purging does not rewrite existing backups.
 - **Restoring an older backup brings deleted items back**: anything trashed or purged after that backup returns in the state it had then. The restored `trash_purge_runs` table is also from that time. After a restore, look up the purges made after the backup was taken in an audit copy kept outside the restored database (the SIEM or syslog destination), and purge those items again before reopening the portal.
+
+## Manifest versions and knowledge attachments (M-P16, LD-P1)
+
+- The writer emits `rp.backup.manifest/2`: the object inventory covers knowledge article attachments (`sourceTable: "knowledge_article_attachments"`). The reader accepts `/1` and `/2`. A `/1` manifest that lists knowledge attachment objects is refused as `ARCHIVE_MALFORMED`. An older portal refuses any `/2` archive as `ARCHIVE_MALFORMED` (fail closed).
+- `/2`: a restored knowledge attachment row without its file counts in `objectHashMismatches`, so the restore fails (`INTEGRITY_CHECK_FAILED`) like any other missing object.
+- `/1`, attachment rows present: the restore completes. `integrity.warnings = [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count }]`, the audit event has `safeCounts.knowledge_objects_absent` and `attributes.warning`, and the drill report shows it in plain words. A scratch-restore verification completes with `reasonCode: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS"`; the count is in the `backup.verify.completed` audit event, because the verification row has no count column. No other finding is downgraded to a warning.
+- `/1`, no attachment rows: identical to before.
+- The backup refuses (`MISSING_STORAGE_OBJECT`) when a knowledge attachment row's file is missing on disk, as for order files.
+- `BackupModuleOptions.writerInTestOnly` exists for unit tests only. It is never set by the application container or the CLI.
+
