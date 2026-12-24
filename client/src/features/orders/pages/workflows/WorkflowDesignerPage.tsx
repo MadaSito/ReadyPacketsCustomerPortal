@@ -432,7 +432,7 @@ function DraftEditor({
    */
   const jump = (issue: WorkflowIssue) => {
     setFindingsOpen(false);
-    const isStageIssue = issue.path.startsWith("stages.");
+    const isStageIssue = issue.path === "stages" || issue.path.startsWith("stages.");
     const nonce = Date.now() + Math.random();
     if (isStageIssue) {
       setTab("phases");
@@ -738,34 +738,36 @@ function DraftEditor({
               value: "wizard",
               label: "Statuses wizard",
               content: (
-                <Wizard
-                  steps={WIZARD_STEPS.map((s) => ({ id: s.id, label: s.label }))}
-                  current={step}
-                  onNext={() => void onNext()}
-                  onBack={stepIndex > 0 ? () => goTo(WIZARD_STEPS[stepIndex - 1]!.id) : undefined}
-                  onStepSelect={(id) => goTo(id as WizardStepId)}
-                  completed={visited}
-                  nextLabel={step === "review" ? "Publish" : "Save and continue"}
-                  nextDisabled={step === "review" && (busy || (!dirty && !publishable))}
-                  busy={busy}
-                  secondaryAction={step === "review" ? null : saveButton}
-                >
-                  <StepBody
-                    step={step}
-                    work={work}
-                    issues={displayIssues}
-                    stepIssues={stepIssues(step)}
-                    blocked={stepBlocked}
-                    findingsOpen={findingsOpen}
-                    edit={edit}
-                    setDefinition={setDefinition}
-                    newWorkflow={initial.workflowPublicId === null}
-                    publishable={publishable && !dirty}
-                    dirty={dirty}
-                    onJump={jump}
-                    onRequestRemoveStatus={setPendingRemovalIndex}
-                  />
-                </Wizard>
+                <div id="wf-wizard-root">
+                  <Wizard
+                    steps={WIZARD_STEPS.map((s) => ({ id: s.id, label: s.label }))}
+                    current={step}
+                    onNext={() => void onNext()}
+                    onBack={stepIndex > 0 ? () => goTo(WIZARD_STEPS[stepIndex - 1]!.id) : undefined}
+                    onStepSelect={(id) => goTo(id as WizardStepId)}
+                    completed={visited}
+                    nextLabel={step === "review" ? "Publish" : "Save and continue"}
+                    nextDisabled={step === "review" && (busy || (!dirty && !publishable))}
+                    busy={busy}
+                    secondaryAction={step === "review" ? null : saveButton}
+                  >
+                    <StepBody
+                      step={step}
+                      work={work}
+                      issues={displayIssues}
+                      stepIssues={stepIssues(step)}
+                      blocked={stepBlocked}
+                      findingsOpen={findingsOpen}
+                      edit={edit}
+                      setDefinition={setDefinition}
+                      newWorkflow={initial.workflowPublicId === null}
+                      publishable={publishable && !dirty}
+                      dirty={dirty}
+                      onJump={jump}
+                      onRequestRemoveStatus={setPendingRemovalIndex}
+                    />
+                  </Wizard>
+                </div>
               ),
             },
             { value: "canvas", label: "Canvas", content: <CanvasView work={work} issues={displayIssues} findingsOpen={findingsOpen} edit={edit} setDefinition={setDefinition} onRequestRemoveStatus={setPendingRemovalIndex} /> },
@@ -946,7 +948,14 @@ function PhasesView(props: {
     return (
       <Card>
         <div className="flex flex-col gap-3">
-          <h2 className="text-lg font-semibold text-ink">Phases</h2>
+          <h2
+            id="studio-phases-heading"
+            data-issue-path="stages"
+            tabIndex={-1}
+            className="text-lg font-semibold text-ink outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+          >
+            Phases
+          </h2>
           <p className="text-body">
             This draft has no phases yet. Customers then see progress by status, as before. Start phases from the statuses below,
             then review each phase before you publish. Existing orders keep the version they started with.
@@ -1186,9 +1195,22 @@ function StepBody(props: StepBodyProps) {
 function ReviewStep({ work, issues, newWorkflow, publishable, dirty, onJump }: StepBodyProps) {
   const { definition } = work;
   const catalogColors = useCatalogColors();
+  const reviewProblemsTitle = errorsOf(issues).length
+    ? "Fix these problems before publishing"
+    : "Warnings (publishing is still allowed)";
   return (
     <>
-      <IssueList issues={issues} title={errorsOf(issues).length ? "Fix these problems before publishing" : "Warnings (publishing is still allowed)"} onJump={onJump} />
+      {issues.length > 0 ? (
+        <div
+          id="wf-review-problems"
+          role="group"
+          aria-label={reviewProblemsTitle}
+          tabIndex={-1}
+          className="rounded-[var(--radius-card)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+        >
+          <IssueList issues={issues} title={reviewProblemsTitle} onJump={onJump} />
+        </div>
+      ) : null}
       {publishable ? <Callout tone="success">The draft has no problems and is ready to publish.</Callout> : null}
       {dirty ? <Callout tone="info">You have unsaved changes. Publishing saves them first.</Callout> : null}
       <p className="text-sm text-body">Publish opens a short dialog to add a change note and choose whether this becomes the default workflow for new orders.</p>

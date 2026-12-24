@@ -63,7 +63,7 @@ export function findTaggedIssueElement(issuePath: string): HTMLElement | null {
     tagged.find((el) => el.getAttribute("data-issue-path") === issuePath) ??
     tagged.find((el) => {
       const p = el.getAttribute("data-issue-path");
-      return Boolean(p && issuePath.startsWith(`${p}.`));
+      return Boolean(p && p !== "stages" && issuePath.startsWith(`${p}.`));
     }) ??
     null
   );
@@ -85,22 +85,32 @@ export function resolveStudioIssueFocusTarget(
   if (options?.includeWizardFallbacks) {
     if (options.fallbackMessage) {
       const byMessage =
-        Array.from(document.querySelectorAll<HTMLElement>('[aria-invalid="true"]')).find((element) =>
-          (element.getAttribute("aria-describedby") ?? "")
-            .split(" ")
-            .some((id) => id && document.getElementById(id)?.textContent?.includes(options.fallbackMessage!)),
+        Array.from(document.querySelectorAll<HTMLElement>('[aria-invalid="true"]')).find(
+          (element) =>
+            !isDisallowedFallbackTarget(element) &&
+            (element.getAttribute("aria-describedby") ?? "")
+              .split(" ")
+              .some((id) => id && document.getElementById(id)?.textContent?.includes(options.fallbackMessage!)),
         ) ?? null;
       if (byMessage?.isConnected) return byMessage;
     }
     const stepProblems = document.getElementById("wf-step-problems");
     if (stepProblems?.isConnected) return stepProblems;
+    const reviewProblems = document.getElementById("wf-review-problems");
+    if (reviewProblems?.isConnected) return reviewProblems;
+    const wizardHeading =
+      document.getElementById("wf-wizard-root")?.querySelector<HTMLElement>('h2[tabindex="-1"]') ?? null;
+    if (wizardHeading?.isConnected) return wizardHeading;
   }
 
   if (options?.allowStudioPanelFallback === false) return null;
 
   const studioRoot = document.getElementById("studio-phase-settings");
   const activePanel = studioRoot?.querySelector<HTMLElement>('[role="tabpanel"]') ?? null;
-  if (!activePanel?.isConnected) return null;
+  if (!activePanel?.isConnected) {
+    const phasesHeading = document.getElementById("studio-phases-heading");
+    return phasesHeading?.isConnected ? phasesHeading : null;
+  }
 
   const panelHeading = activePanel.querySelector<HTMLElement>(PANEL_HEADING_SELECTOR);
   const fallback = firstSafeInvalidIn(activePanel) ?? firstTextEntryIn(activePanel) ?? panelHeading;

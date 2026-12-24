@@ -16,6 +16,7 @@ import { PhaseQuestionsSection, type StageQuestionTemplate } from "@/ui/phases/P
 import type { PhaseFileSyncSlotValue, PhaseSlotProps, PhaseWebhookSlotValue } from "@/ui/phases/slotTypes";
 import AdminWorkflowsPage from "../../AdminWorkflowsPage";
 import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
+import { WIZARD_STEPS } from "../model";
 import WorkflowDesignerPage from "../WorkflowDesignerPage";
 import { CustomerPreviewModal } from "./CustomerPreviewModal";
 import { StudioValidationPanel, studioGroupForIssuePath } from "./StudioValidationPanel";
@@ -2014,135 +2015,6 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     }
   });
 
-  it("LD-27-24 S27-16: narrow 320px Drawer Show deterministically hands focus to stage and non-stage targets without landing on body", async () => {
-    const user = userEvent.setup();
-    const originalInnerWidth = window.innerWidth;
-    const originalMatchMedia = window.matchMedia;
-    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 320 });
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-
-    const nonStagePaths = [
-      { code: "INITIAL_REQUIRED", path: "states", message: "Non-stage check: states" },
-      { code: "STATE_UNREACHABLE", path: "states.0", message: "Non-stage check: states.0" },
-      { code: "STATE_KEY_DUPLICATE", path: "states.0.key", message: "Non-stage check: states.0.key" },
-      { code: "STATE_LABEL_REQUIRED", path: "states.0.label", message: "Non-stage check: states.0.label" },
-      { code: "STATE_CUSTOMER_LABEL_REQUIRED", path: "states.0.customerLabel", message: "Non-stage check: states.0.customerLabel" },
-      { code: "STATE_PHASE_UNKNOWN", path: "states.0.phase", message: "Non-stage check: states.0.phase" },
-      { code: "TERMINAL_REQUIREMENTS", path: "states.0.requirements", message: "Non-stage check: states.0.requirements" },
-      { code: "UPLOAD_LABEL_REQUIRED", path: "states.0.requirements.uploads.0.label", message: "Non-stage check: upload label" },
-      { code: "ACK_TITLE_REQUIRED", path: "states.0.requirements.acknowledgements.0.title", message: "Non-stage check: ack title" },
-      { code: "DOC_LABEL_REQUIRED", path: "states.0.requirements.documents.0.label", message: "Non-stage check: doc label" },
-      { code: "NO_PATH_TO_FINISH", path: "transitions", message: "Non-stage check: transitions" },
-      { code: "TRANSITION_DUPLICATE", path: "transitions.0", message: "Non-stage check: transitions.0" },
-      { code: "TRANSITION_FROM_UNKNOWN", path: "transitions.0.from", message: "Non-stage check: transitions.0.from" },
-      { code: "TRANSITION_TO_UNKNOWN", path: "transitions.0.to", message: "Non-stage check: transitions.0.to" },
-      { code: "TRANSITION_NOBODY", path: "transitions.0.allowedBy", message: "Non-stage check: transitions.0.allowedBy" },
-      { code: "TRANSITION_ACTION_LABEL_EMPTY", path: "transitions.0.actionLabel", message: "Non-stage check: transitions.0.actionLabel" },
-      { code: "PHASE_UNUSED", path: "phases.0", message: "Non-stage check: phases.0" },
-      { code: "PHASE_KEY_REQUIRED", path: "phases.0.key", message: "Non-stage check: phases.0.key" },
-      { code: "PHASE_LABEL_REQUIRED", path: "phases.0.label", message: "Non-stage check: phases.0.label" },
-      { code: "GATE_KEY_FORMAT", path: "acceptanceGates.0.key", message: "Non-stage check: acceptanceGates.0.key" },
-      { code: "GATE_POLICY_REQUIRED", path: "acceptanceGates.0.policyPublicId", message: "Non-stage check: acceptanceGates.0.policyPublicId" },
-      { code: "GATE_STEP_REQUIRED", path: "acceptanceGates.0.point", message: "Non-stage check: acceptanceGates.0.point" },
-      { code: "WORKFLOW_FOLDER_INVALID", path: "storageFolder", message: "Non-stage check: storageFolder" },
-      { code: "STAGE_ALL_DISABLED", path: "stages", message: "Non-stage check: stages" },
-    ] as const;
-
-    try {
-      // 1) Controlled narrow Drawer harness verifying deterministic onCloseAutoFocus handoff
-      //    for BOTH a stage issue and every non-stage producer path.
-      const jumped: string[] = [];
-      function NarrowHarness() {
-        const [open, setOpen] = useState(true);
-        const [nonStageHeading, setNonStageHeading] = useState<string | null>(null);
-        return (
-          <main id="main">
-            <button type="button" onClick={() => setOpen(true)}>
-              Reopen validation
-            </button>
-            <h2 id="wf-step-problems" tabIndex={-1}>
-              {nonStageHeading ?? "Wizard step problems"}
-            </h2>
-            <WorkflowStudioWorkspace
-              stages={[
-                {
-                  ...makeStage({ key: "intake", customerLabel: "Intake" }),
-                  questions: [
-                    {
-                      key: "q1",
-                      prompt: "First question",
-                      required: false,
-                    },
-                  ],
-                },
-              ]}
-              onStagesChange={() => undefined}
-              statusOptions={[{ key: "new", label: "New", tone: "info" }]}
-              workflowStatusKeys={["new"]}
-              issues={[
-                {
-                  code: "STAGE_QUESTIONS_ACTION_OFF",
-                  path: "stages.0.questions",
-                  message: "Narrow stage check: stages.0.questions",
-                  severity: "warning",
-                },
-                ...nonStagePaths.map((p) => ({ ...p, severity: "warning" as const })),
-              ]}
-              validationOpen={open}
-              onValidationOpenChange={setOpen}
-              onJumpToNonStageIssue={(issue) => {
-                jumped.push(issue.path);
-                setNonStageHeading(issue.message);
-                const el = document.getElementById("wf-step-problems");
-                el?.focus();
-              }}
-            />
-          </main>
-        );
-      }
-
-      renderUi(<NarrowHarness />);
-
-      // Stage issue from 320px Drawer: drawer closes and focus lands on Question 1 textarea (not body, not button).
-      const drawer = screen.getByRole("dialog", { name: "Validation" });
-      await user.click(within(drawer).getByRole("button", { name: /Narrow stage check: stages\.0\.questions/i }));
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog", { name: "Validation" })).not.toBeInTheDocument();
-        assertAllowedShowLanding(document.activeElement, "text-entry");
-        expect(document.activeElement?.tagName).toBe("TEXTAREA");
-      });
-
-      // Every non-stage producer path from 320px Drawer: drawer closes and focus lands on #wf-step-problems (never body).
-      for (const item of nonStagePaths) {
-        await user.click(screen.getByRole("button", { name: "Reopen validation" }));
-        const d = await screen.findByRole("dialog", { name: "Validation" });
-        await user.click(
-          within(d).getByRole("button", {
-            name: `${item.message}${item.code}`,
-          }),
-        );
-        await waitFor(() => {
-          expect(screen.queryByRole("dialog", { name: "Validation" })).not.toBeInTheDocument();
-          assertAllowedShowLanding(document.activeElement, "heading");
-          expect(document.activeElement?.id).toBe("wf-step-problems");
-        });
-      }
-      expect(jumped).toEqual(nonStagePaths.map((p) => p.path));
-    } finally {
-      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
-      window.matchMedia = originalMatchMedia;
-    }
-  });
-
   describe("N-27cr (LD-27-25): PhaseQuestionsSection reorder focus & stable row keys", () => {
     function renderQuestionsHarness(initial: readonly StageQuestionTemplate[]) {
       let latest: StageQuestionTemplate[] = [...initial];
@@ -2491,6 +2363,354 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       } finally {
         restoreViewport();
       }
+    });
+  });
+
+  describe("LD-27-26: terminal wizard fallback, bare stages path, code-to-step routing, and N-27cz(a) repeat separator", () => {
+    function assertValidShowLanding(el: Element | null) {
+      expect(el).not.toBeNull();
+      const target = el as HTMLElement;
+      expect(target.isConnected).toBe(true);
+      expect(target).not.toBe(document.body);
+      expect(target).not.toBe(document.documentElement);
+
+      const tag = target.tagName;
+      const role = (target.getAttribute("role") ?? "").toLowerCase();
+      const inputType = tag === "INPUT" ? ((target as HTMLInputElement).type || "text").toLowerCase() : "";
+
+      // Never a button, switch, checkbox, or link
+      expect(tag).not.toBe("BUTTON");
+      expect(tag).not.toBe("A");
+      expect(["button", "switch", "checkbox", "link"]).not.toContain(role);
+      expect(["checkbox", "radio", "button", "submit", "reset"]).not.toContain(inputType);
+
+      // Must be a text field / select OR a named landmark/group/fieldset/heading
+      const isTextOrSelect =
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        (tag === "INPUT" && ["text", "search", "email", "url", "tel", "number", "password"].includes(inputType));
+
+      if (!isTextOrSelect) {
+        const ariaLabel = target.getAttribute("aria-label")?.trim() ?? "";
+        const labelledById = target.getAttribute("aria-labelledby")?.trim() ?? "";
+        const labelledByText = labelledById
+          ? labelledById
+              .split(/\s+/)
+              .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+              .join(" ")
+              .trim()
+          : "";
+        const legendText =
+          tag === "FIELDSET" ? (target.querySelector(":scope > legend")?.textContent?.trim() ?? "") : "";
+        const headingText = /^H[1-6]$/.test(tag) ? (target.textContent?.trim() ?? "") : "";
+        const accessibleName = ariaLabel || labelledByText || legendText || headingText;
+        expect(accessibleName.length).toBeGreaterThan(0);
+      }
+    }
+
+    function setViewportDesktop(isDesktop: boolean) {
+      const originalInnerWidth = window.innerWidth;
+      const originalMatchMedia = window.matchMedia;
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: isDesktop ? 1440 : 320 });
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes("min-width: 1280px") ? isDesktop : false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+      return () => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
+        window.matchMedia = originalMatchMedia;
+      };
+    }
+
+    function setupDesignerDraft(
+      draftId: string,
+      issues: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }>,
+    ) {
+      const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FC2";
+      handlers.set("orders.admin.workflows.drafts.get", () => ({
+        publicId: draftId,
+        workflowPublicId: WF_ID,
+        workflowKey: "ld2726_wf",
+        name: "LD-27-26 Workflow",
+        rowVersion: 1,
+        publishable: false,
+        layout: { nodes: [] },
+        issues,
+        definition: {
+          version: 1,
+          name: "LD-27-26 Workflow",
+          storageFolder: "shared-folder",
+          states: [
+            { key: "new", label: "<b>New</b>", customerLabel: "New", kind: "initial", tone: "info" },
+            { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+          ],
+          transitions: [
+            {
+              from: "new",
+              to: "completed",
+              allowedBy: ["staff"],
+              notifyCustomer: false,
+              requiresNote: false,
+              actionLabel: "Finish",
+            },
+          ],
+          stages: [
+            makeStage({
+              key: "intake",
+              customerLabel: "Intake",
+              statusKeys: ["new"],
+            }),
+            makeStage({
+              key: "closing",
+              customerLabel: "Closing",
+              statusKeys: ["completed"],
+            }),
+          ],
+        },
+      }));
+      handlers.set("orders.admin.statuses.list", () => []);
+      handlers.set("orders.statusCatalog.list", () => []);
+      handlers.set("compliance.policies.listPublished", () => []);
+      handlers.set("storage.fileSync.listTargets", () => []);
+      handlers.set("orders.admin.workflows.list", () => [
+        { publicId: WF_ID, key: "ld2726_wf", name: "LD-27-26 Workflow", isDefault: false },
+      ]);
+    }
+
+    const fiveCases = [
+      {
+        name: "STAGE_PAYMENT_MULTIPLE on bare stages path",
+        issue: {
+          severity: "error" as const,
+          code: "STAGE_PAYMENT_MULTIPLE",
+          path: "stages",
+          message: "Only one enabled phase may collect payment.",
+        },
+        expectStaysOnPhases: true,
+        expectedWizardHeading: null as string | null,
+      },
+      {
+        name: "TEXT_MARKUP on states.0.label",
+        issue: {
+          severity: "error" as const,
+          code: "TEXT_MARKUP",
+          path: "states.0.label",
+          message: "Status label must not contain HTML markup.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Statuses",
+      },
+      {
+        name: "STAGE_TRANSITION_TO_DISABLED on transitions.0.to",
+        issue: {
+          severity: "error" as const,
+          code: "STAGE_TRANSITION_TO_DISABLED",
+          path: "transitions.0.to",
+          message: "Transition targets a status inside a disabled phase.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Transitions",
+      },
+      {
+        name: "WORKFLOW_FOLDER_SHARED on storageFolder",
+        issue: {
+          severity: "warning" as const,
+          code: "WORKFLOW_FOLDER_SHARED",
+          path: "storageFolder",
+          message: "Storage folder is shared with another workflow.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Status requirements",
+      },
+      {
+        name: "unknown code with unknown path falls back to review named target",
+        issue: {
+          severity: "error" as const,
+          code: "FUTURE_UNKNOWN_CODE",
+          path: "unknownSection.0.thing",
+          message: "Unexpected future validation problem.",
+        },
+        expectStaysOnPhases: false,
+        expectedWizardHeading: "Review and publish",
+      },
+    ];
+
+    for (const mode of [
+      { label: "narrow (320px real Drawer)", isDesktop: false },
+      { label: "wide (1440px docked panel)", isDesktop: true },
+    ]) {
+      for (const tc of fiveCases) {
+        it(`real WorkflowDesignerPage (${mode.label}): ${tc.name}`, async () => {
+          const restoreViewport = setViewportDesktop(mode.isDesktop);
+          try {
+            const user = userEvent.setup();
+            const draftId = `draft-ld2726-${tc.issue.code.toLowerCase()}-${mode.isDesktop ? "wide" : "narrow"}`;
+            setupDesignerDraft(draftId, [tc.issue]);
+            renderUi(
+              <main id="main">
+                <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+              </main>,
+              { path: `/admin/workflows/drafts/${draftId}` },
+            );
+
+            await screen.findByLabelText(/Customer-facing phase label/i);
+
+            if (!mode.isDesktop) {
+              await user.click(screen.getByRole("button", { name: /^Validation/i }));
+              await screen.findByRole("dialog", { name: /Validation/i });
+            }
+
+            await user.click(screen.getByRole("button", { name: new RegExp(tc.issue.message, "i") }));
+
+            await waitFor(() => {
+              if (!mode.isDesktop) {
+                expect(screen.queryByRole("dialog", { name: /Validation/i })).not.toBeInTheDocument();
+              }
+              assertValidShowLanding(document.activeElement);
+            });
+
+            if (tc.expectStaysOnPhases) {
+              // Must stay on Phases tab and never switch to the wizard
+              expect(screen.getByRole("tab", { name: /^Phases$/i })).toHaveAttribute("aria-selected", "true");
+              expect(screen.queryByRole("heading", { level: 2, name: "Review & publish" })).not.toBeInTheDocument();
+            } else if (tc.expectedWizardHeading) {
+              expect(
+                screen.getByRole("heading", { level: 2, name: tc.expectedWizardHeading }),
+              ).toBeInTheDocument();
+            }
+          } finally {
+            restoreViewport();
+          }
+        });
+      }
+    }
+
+    const wizardStepNoExactTargetTable: Array<{
+      stepId: (typeof WIZARD_STEPS)[number]["id"];
+      issue: { severity: "error" | "warning"; code: string; path: string; message: string };
+    }> = [
+      {
+        stepId: "statuses",
+        issue: {
+          severity: "error",
+          code: "INITIAL_TERMINAL",
+          path: "states.99.nonexistent",
+          message: "Starting status cannot also be a final status.",
+        },
+      },
+      {
+        stepId: "transitions",
+        issue: {
+          severity: "error",
+          code: "STATE_UNREACHABLE",
+          path: "states.99.nonexistent",
+          message: "Status is unreachable from the start.",
+        },
+      },
+      {
+        stepId: "who",
+        issue: {
+          severity: "error",
+          code: "TRANSITION_NOBODY",
+          path: "transitions.99.allowedBy",
+          message: "No role may move this transition.",
+        },
+      },
+      {
+        stepId: "notices",
+        issue: {
+          severity: "error",
+          code: "TEXT_MARKUP",
+          path: "transitions.99.actionLabel",
+          message: "Action label must not contain HTML markup.",
+        },
+      },
+      {
+        stepId: "rules",
+        issue: {
+          severity: "warning",
+          code: "WORKFLOW_FOLDER_SHARED",
+          path: "storageFolder.nonexistent",
+          message: "Shared storage folder warning.",
+        },
+      },
+      {
+        stepId: "review",
+        issue: {
+          severity: "error",
+          code: "UNKNOWN_REVIEW_ONLY",
+          path: "mystery.99.field",
+          message: "Unknown review-only problem.",
+        },
+      },
+    ];
+
+    it("covers every WIZARD_STEPS id with a named fallback when no exact target exists", async () => {
+      // Ensure the table stays exhaustive against WIZARD_STEPS
+      expect(wizardStepNoExactTargetTable.map((row) => row.stepId)).toEqual(WIZARD_STEPS.map((s) => s.id));
+
+      const restoreViewport = setViewportDesktop(true);
+      try {
+        for (const row of wizardStepNoExactTargetTable) {
+          const stepTitle = WIZARD_STEPS.find((s) => s.id === row.stepId)!.label;
+          const user = userEvent.setup();
+          const draftId = `draft-ld2726-step-${row.stepId}`;
+          setupDesignerDraft(draftId, [row.issue]);
+          const rendered = renderUi(
+            <main id="main">
+              <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+            </main>,
+            { path: `/admin/workflows/drafts/${draftId}` },
+          );
+
+          await screen.findByLabelText(/Customer-facing phase label/i);
+          await user.click(screen.getByRole("button", { name: new RegExp(row.issue.message, "i") }));
+
+          await waitFor(() => {
+            expect(screen.getByRole("heading", { level: 2, name: stepTitle })).toBeInTheDocument();
+            assertValidShowLanding(document.activeElement);
+          });
+
+          rendered.unmount();
+        }
+      } finally {
+        restoreViewport();
+      }
+    });
+
+    it("N-27cz(a): PhaseQuestionsSection repeat separator cannot collide with a literal question key", () => {
+      // A literal key matching the old '__dup_1' pattern alongside duplicate 'q_1' keys
+      // must still produce distinct DOM ids and labels because the separator is outside [a-z0-9_-].
+      const items: StageQuestionTemplate[] = [
+        { key: "q_1", prompt: "First q_1", required: false },
+        { key: "q_1", prompt: "Second q_1", required: false },
+        { key: "q_1__dup_1", prompt: "Literal dup-named key", required: false },
+      ];
+      renderUi(
+        <PhaseQuestionsSection
+          questions={items}
+          onChange={() => undefined}
+          errors={{}}
+          disabled={false}
+          id={(s) => `stage-0-${s}`}
+          stageIndex={0}
+          stageLabel="Intake"
+        />,
+      );
+      const q1 = screen.getByLabelText(/Question 1 prompt/i) as HTMLTextAreaElement;
+      const q2 = screen.getByLabelText(/Question 2 prompt/i) as HTMLTextAreaElement;
+      const q3 = screen.getByLabelText(/Question 3 prompt/i) as HTMLTextAreaElement;
+      const ids = new Set([q1.id, q2.id, q3.id]);
+      expect(ids.size).toBe(3);
+      expect(q1.labels?.length).toBe(1);
+      expect(q2.labels?.length).toBe(1);
+      expect(q3.labels?.length).toBe(1);
     });
   });
 });

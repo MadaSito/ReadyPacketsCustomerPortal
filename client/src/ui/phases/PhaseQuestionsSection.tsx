@@ -35,7 +35,7 @@ function computeRowKeys(questions: readonly StageQuestionTemplate[]): string[] {
   return questions.map((q) => {
     const count = seen.get(q.key) ?? 0;
     seen.set(q.key, count + 1);
-    return count === 0 ? q.key : `${q.key}__dup_${count}`;
+    return count === 0 ? q.key : `${q.key}:${count}`;
   });
 }
 
