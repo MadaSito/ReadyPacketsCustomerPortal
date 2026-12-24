@@ -1167,11 +1167,14 @@ describe("Factory reset screens (Increment 25)", () => {
 
     // 2. Preview renders -> focus moves to visible Callout h2 heading with NAVIGATION_FOCUS_HEADING_CLASS.
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
-    const previewTitle = await screen.findByRole("heading", {
-      level: 2,
-      name: "Destructive action: review every count before scheduling",
+    let previewTitle!: HTMLElement;
+    await waitFor(() => {
+      previewTitle = screen.getByRole("heading", {
+        level: 2,
+        name: "Destructive action: review every count before scheduling",
+      });
+      expect(document.activeElement).toBe(previewTitle);
     });
-    expect(document.activeElement).toBe(previewTitle);
     expect(previewTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
 
     // 2b. Refresh preview (remounts PreviewConfirmPanel with new previewToken) MUST NOT hijack focus back to title.
@@ -1202,13 +1205,19 @@ describe("Factory reset screens (Increment 25)", () => {
 
     // 4. Confirm succeeds -> Active panel visible Callout h2 takes focus; Cancel -> Report Callout h2 takes focus.
     await user.click(scheduleBtn);
-    const activeTitle = await screen.findByRole("heading", { level: 2, name: /Factory reset scheduled/i });
-    expect(document.activeElement).toBe(activeTitle);
+    let activeTitle!: HTMLElement;
+    await waitFor(() => {
+      activeTitle = screen.getByRole("heading", { level: 2, name: /Factory reset scheduled/i });
+      expect(document.activeElement).toBe(activeTitle);
+    });
     expect(activeTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
 
     await user.click(screen.getByRole("button", { name: "Cancel reset" }));
-    const cancelledTitle = await screen.findByRole("heading", { level: 2, name: "Factory reset cancelled" });
-    expect(document.activeElement).toBe(cancelledTitle);
+    let cancelledTitle!: HTMLElement;
+    await waitFor(() => {
+      cancelledTitle = screen.getByRole("heading", { level: 2, name: "Factory reset cancelled" });
+      expect(document.activeElement).toBe(cancelledTitle);
+    });
     expect(cancelledTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
 
     await expectNoAxeViolations(container);
@@ -1257,8 +1266,11 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(document.activeElement).toBe(document.body);
 
     await user.click(screen.getByRole("button", { name: "Start reset" }));
-    const completedTitle = await screen.findByRole("heading", { level: 2, name: "Factory reset completed" });
-    expect(document.activeElement).toBe(completedTitle);
+    let completedTitle!: HTMLElement;
+    await waitFor(() => {
+      completedTitle = screen.getByRole("heading", { level: 2, name: "Factory reset completed" });
+      expect(document.activeElement).toBe(completedTitle);
+    });
     expect(completedTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
   });
 
@@ -1579,10 +1591,13 @@ describe("Factory reset screens (Increment 25)", () => {
         requestId: "req_q25_2b_err",
       }),
     );
-    const errHeading = await screen.findByText("Action could not be completed");
-    const errWrapper = errHeading.closest('[role="alert"]')?.parentElement;
-    expect(document.activeElement).toBe(errWrapper);
-    expect(document.activeElement).not.toBe(document.body);
+    await waitFor(() => {
+      const errHeading = screen.getByText("Action could not be completed");
+      const errWrapper = errHeading.closest('[role="alert"]')?.parentElement;
+      expect(errWrapper).toBeTruthy();
+      expect(document.activeElement).toBe(errWrapper);
+      expect(document.activeElement).not.toBe(document.body);
+    });
   });
 
   it("Q25-4: polls failed and paused runs, shows the abandoned report when another admin abandons, stops polling, and respects side-nav focus", async () => {
@@ -1643,10 +1658,12 @@ describe("Factory reset screens (Increment 25)", () => {
 
         await vi.advanceTimersByTimeAsync(5_500);
 
-        const abandonedTitle = await screen.findByRole("heading", { level: 2, name: "Factory reset abandoned" });
-        expect(screen.getByText(`Run ${abandonedReport.runId}`)).toBeInTheDocument();
-        expect(document.activeElement).toBe(abandonedTitle);
-        expect(document.activeElement).not.toBe(document.body);
+        await waitFor(() => {
+          const abandonedTitle = screen.getByRole("heading", { level: 2, name: "Factory reset abandoned" });
+          expect(screen.getByText(`Run ${abandonedReport.runId}`)).toBeInTheDocument();
+          expect(document.activeElement).toBe(abandonedTitle);
+          expect(document.activeElement).not.toBe(document.body);
+        });
 
         // Polling stops once terminal.
         const callsAfter = currentCalls;
@@ -1870,11 +1887,13 @@ describe("Factory reset screens (Increment 25)", () => {
     await user.click(screen.getByRole("button", { name: "Return to readiness checks" }));
     await screen.findByRole("button", { name: "Preview factory reset" });
     expect(screen.queryByRole("heading", { level: 2, name: "Factory reset abandoned" })).not.toBeInTheDocument();
-    const readinessH2 = await screen.findByRole("heading", {
-      level: 2,
-      name: "Latest factory reset run: abandoned",
+    await waitFor(() => {
+      const readinessH2 = screen.getByRole("heading", {
+        level: 2,
+        name: "Latest factory reset run: abandoned",
+      });
+      expect(document.activeElement).toBe(readinessH2);
     });
-    expect(document.activeElement).toBe(readinessH2);
     first.unmount();
   });
 
@@ -2136,11 +2155,13 @@ describe("Factory reset screens (Increment 25)", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(reportSpy).not.toHaveBeenCalled();
       expect(screen.queryByRole("heading", { level: 2, name: "Factory reset abandoned" })).not.toBeInTheDocument();
-      const readinessH2 = await screen.findByRole("heading", {
-        level: 2,
-        name: "Latest factory reset run: abandoned",
+      await waitFor(() => {
+        const readinessH2 = screen.getByRole("heading", {
+          level: 2,
+          name: "Latest factory reset run: abandoned",
+        });
+        expect(document.activeElement).toBe(readinessH2);
       });
-      expect(document.activeElement).toBe(readinessH2);
     } finally {
       vi.useRealTimers();
     }
