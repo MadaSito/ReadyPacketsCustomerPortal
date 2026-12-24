@@ -397,14 +397,19 @@ Verification:
   client 139 of 139 files, 2091 tests passed). The failure is L-CI16 below.
 - **CI on `main` at `9818d2ba`** (lead-verified): 19 success, 1 skipped (Dependency review), 1 failure (L-CI17
   below). The tests job passed with the same counts as the final head.
-- **Code review** (reviewer source reading, lead-reported): approved.
+- **Review** (reviewer-measured, lead-reported): go for the whole pull request at `8c1fe0e7`. On `58259cea` the
+  reviewer ran type-check and lint, 56 server test files with 882 tests (factory reset, audit, SIEM, platform,
+  promotions, storage, SharePoint, SSO and the 7 factory-reset integration files) and the client factory-reset suite
+  (36 tests), plus mutation checks of the reset logic; on `8c1fe0e7`, the client factory-reset suite (36 tests) again,
+  with the two mutations for the last test-only change.
 - **Live QA** (tester-reported, not clicked by the lead): passed on `58259cea`, whose product code is identical to
   the final head (the only change since then is one client test file).
 - **Not tested:** real P101 and P201 delivery to the production receiver after a reset; Retry and Redeliver;
   the Docker install path of the reset; promotion batching at volume; off-server copies of backups; a live server.
 
 Follow-ups recorded at merge (IDs only; details in the contract and review notes): N-25ci, N-25cj, N-25ck, N-25cb,
-N-25by, Q25-14, N-25cl.
+N-25by, Q25-14, N-25cl, and L-25cm (the client factory-reset focus test Q25-2(b) failed once in CI, see L-CI18;
+being investigated: product focus timing is ruled out first, then a test-only fix in its own pull request).
 
 CI notes (runner set-up refusals, the runner exit 75 at "Make the runner look like a new server", the runner's own
 `outbound-proxy` on port 443 of a loopback address; no product step ran in any of them; saved logs kept):
@@ -417,6 +422,9 @@ CI notes (runner set-up refusals, the runner exit 75 at "Make the runner look li
 - **L-CI17** (`main` at `9818d2ba`): "auto-install (ubuntu-26.04-arm, with alias)" refused; accepted without a rerun
   because the tree of `main` is identical to the tree of `8c1fe0e7`, where that job passed, and the certificate job
   passed on `main`. Every L-CI3 cell has a passing run on this tree across the two runs.
+- **L-CI18** (PR #99 head `b6d732b0`): the tests job failed in the client step on one factory-reset focus test,
+  Q25-2(b), which asserts focus immediately after the error text appears; the server step passed (242 files, 3255
+  tests). Two other jobs stopped at the runner refusal. The run was superseded by a new head; no rerun.
 
 Open notes from the build (follow-ups found during the build; owner decisions, no change made unless stated):
 
