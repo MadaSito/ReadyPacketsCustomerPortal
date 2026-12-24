@@ -1550,4 +1550,61 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     expect(screen.getByText(/Turn this on to ensure new orders use this workflow once published\./i)).toBeInTheDocument();
     expect(screen.queryByText(/the current default stays as it is/i)).not.toBeInTheDocument();
   });
+
+  it("LD-27-22 S27-11: every Studio Show button moves focus to a focusable target and never leaves document.activeElement on body", async () => {
+    const user = userEvent.setup();
+    const issueKinds: Array<{ code: string; path: string; message: string; severity: "error" | "warning" }> = [
+      { code: "STAGE_STATUSES_EMPTY", path: "stages.0.statusKeys", message: "Phase 1 (Intake): choose at least one status.", severity: "error" },
+      { code: "STAGE_LABEL_REQUIRED", path: "stages.0.customerLabel", message: "Phase 1 (Intake): enter a customer-facing label.", severity: "error" },
+      { code: "STAGE_KEY_RETIRED", path: "stages.0.key", message: "Phase 1 (Intake): phase key is retired.", severity: "error" },
+      { code: "STAGE_WEIGHT_INVALID", path: "stages.0.weight", message: "Phase 1 (Intake): weight must be at least 1.", severity: "error" },
+      { code: "STAGE_ACTIONS_REVIEW", path: "stages.0.actions", message: "Phase 1 (Intake): review customer actions.", severity: "warning" },
+      { code: "STAGE_TASKS_REVIEW", path: "stages.0.adminTasks", message: "Phase 1 (Intake): review administrator tasks.", severity: "warning" },
+      { code: "STAGE_QUESTION_PROMPT_REQUIRED", path: "stages.0.questions.0.prompt", message: "Phase 1 (Intake): enter a question prompt.", severity: "error" },
+    ];
+    const stageWithQuestion = {
+      ...makeStage({ key: "intake", customerLabel: "Intake" }),
+      statusKeys: [],
+      questions: [
+        {
+          key: "q1",
+          prompt: "",
+          answerType: "short_text",
+          required: false,
+          options: [],
+          helpText: null,
+        },
+      ],
+    };
+
+    renderUi(
+      <main id="main">
+        <WorkflowStudioWorkspace
+          stages={[stageWithQuestion]}
+          onStagesChange={() => undefined}
+          statusOptions={[
+            { key: "new", label: "New", tone: "info" },
+            { key: "review", label: "Review", tone: "warning" },
+          ]}
+          workflowStatusKeys={["new", "review"]}
+          issues={issueKinds}
+          validationOpen={true}
+          onValidationOpenChange={() => undefined}
+        />
+      </main>,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Validation findings" });
+    const issueButtons = within(panel).getAllByRole("button", { name: /Phase 1 \(Intake\):/i });
+    expect(issueButtons.length).toBe(issueKinds.length);
+
+    for (const btn of issueButtons) {
+      await user.click(btn);
+      await waitFor(() => {
+        expect(document.activeElement).not.toBeNull();
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.getElementById("studio-phase-settings")?.contains(document.activeElement)).toBe(true);
+      });
+    }
+  });
 });

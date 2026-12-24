@@ -37,7 +37,7 @@ export function studioGroupForIssuePath(path: string): StudioSettingGroup {
   return "content";
 }
 
-function readIsDesktopValidationDock(): boolean {
+export function readIsDesktopValidationDock(): boolean {
   if (typeof window === "undefined") return true;
   if (typeof window.matchMedia === "function" && window.matchMedia("(min-width: 1280px)").matches) return true;
   return window.innerWidth >= 1280;

@@ -439,12 +439,28 @@ function DraftEditor({
       goTo(stepOfIssue(issue));
     }
     const stageMatch = /^stages\.(\d+)\./.exec(issue.path);
+    const focusableIn = (container: HTMLElement | null): HTMLElement | null => {
+      if (!container) return null;
+      return container.querySelector<HTMLElement>(
+        'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [role="checkbox"]:not([disabled])',
+      );
+    };
+    const resolveTarget = (candidate: HTMLElement | null): HTMLElement | null => {
+      if (!candidate) return null;
+      if (candidate.tagName === "FIELDSET" || candidate.tagName === "SECTION") {
+        return focusableIn(candidate) ?? candidate;
+      }
+      return candidate;
+    };
     const focusTarget = (attempt: number) => {
-      const byDataPath = issue.path
-        ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")).find(
-            (element) => element.getAttribute("data-issue-path") === issue.path,
-          ) ?? null
-        : null;
+      const tagged = issue.path ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")) : [];
+      const byDataPath =
+        tagged.find((element) => element.getAttribute("data-issue-path") === issue.path) ??
+        tagged.find((element) => {
+          const p = element.getAttribute("data-issue-path");
+          return Boolean(p && issue.path.startsWith(`${p}.`));
+        }) ??
+        null;
       if (!byDataPath && stageMatch) {
         const toggle = document.querySelector<HTMLButtonElement>(`[data-phase-toggle-index="${stageMatch[1]}"]`);
         if (toggle && toggle.getAttribute("aria-expanded") === "false") {
@@ -452,13 +468,18 @@ function DraftEditor({
           if (attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
         }
       }
-      const exact = byDataPath ?? (issue.path ? document.getElementById(issueFieldId(issue.path)) : null);
+      const exact = resolveTarget(byDataPath) ?? (issue.path ? document.getElementById(issueFieldId(issue.path)) : null);
       const byMessage = exact
         ? null
         : Array.from(document.querySelectorAll<HTMLElement>("[aria-invalid='true']")).find((element) =>
             (element.getAttribute("aria-describedby") ?? "").split(" ").some((id) => id && document.getElementById(id)?.textContent?.includes(issue.message)),
-          );
-      const target = exact ?? byMessage ?? document.getElementById("wf-step-problems");
+          ) ?? null;
+      const studioRoot = document.getElementById("studio-phase-settings");
+      const studioFallback =
+        studioRoot?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+        focusableIn(studioRoot) ??
+        studioRoot;
+      const target = exact ?? byMessage ?? document.getElementById("wf-step-problems") ?? studioFallback;
       if (!target && attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
       if (!target) return;
       target.scrollIntoView?.({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });

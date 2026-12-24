@@ -99,8 +99,9 @@ export function PhaseStudioEditor({
   return (
     <section
       id="studio-phase-settings"
+      tabIndex={-1}
       aria-label="Phase settings"
-      className="min-w-0"
+      className="min-w-0 focus-visible:outline-none"
     >
       <Card className="min-w-0">
         <div className="flex min-w-0 flex-col gap-4">

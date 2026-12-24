@@ -17,7 +17,11 @@ import type { PhaseSlotRenderer, PhaseStatusOption } from "@/ui/phases";
 import { issueFieldId, type WorkflowIssue } from "../model";
 import { PhaseListRail } from "./PhaseListRail";
 import { PhaseStudioEditor } from "./PhaseStudioEditor";
-import { StudioValidationPanel, studioGroupForIssuePath } from "./StudioValidationPanel";
+import {
+  readIsDesktopValidationDock,
+  StudioValidationPanel,
+  studioGroupForIssuePath,
+} from "./StudioValidationPanel";
 
 export interface WorkflowStudioWorkspaceProps {
   stages: readonly WorkflowStage[];
@@ -214,6 +218,10 @@ export function WorkflowStudioWorkspace({
   };
 
   const handleJumpToIssue = (issue: WorkflowIssue, group: StudioSettingGroup) => {
+    const closingDrawer = validationOpen && !readIsDesktopValidationDock();
+    if (closingDrawer) {
+      onValidationOpenChange(false);
+    }
     const match = /^stages\.(\d+)(?:\.|$)/.exec(issue.path);
     if (match) {
       const idx = Number(match[1]);
@@ -221,17 +229,33 @@ export function WorkflowStudioWorkspace({
         setSelectedIndex(idx);
         setActiveGroup(studioGroupForIssuePath(issue.path) ?? group);
         window.setTimeout(() => {
+          const focusableIn = (container: HTMLElement | null): HTMLElement | null =>
+            container?.querySelector<HTMLElement>(
+              'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [role="checkbox"]:not([disabled])',
+            ) ?? null;
           const byId = issue.path ? document.getElementById(issueFieldId(issue.path)) : null;
-          const byData = issue.path
-            ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")).find(
-                (el) => el.dataset.issuePath === issue.path,
-              ) ?? null
-            : null;
-          const fallback = document.querySelector<HTMLElement>(
-            '#studio-phase-settings [aria-invalid="true"], #studio-phase-settings input, #studio-phase-settings textarea, #studio-phase-settings select',
-          );
-          (byId ?? byData ?? fallback)?.focus();
-        }, 0);
+          const tagged = issue.path ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")) : [];
+          const byDataRaw =
+            tagged.find((el) => el.dataset.issuePath === issue.path) ??
+            tagged.find((el) => Boolean(el.dataset.issuePath && issue.path.startsWith(`${el.dataset.issuePath}.`))) ??
+            null;
+          const byData =
+            byDataRaw && (byDataRaw.tagName === "FIELDSET" || byDataRaw.tagName === "SECTION")
+              ? focusableIn(byDataRaw) ?? byDataRaw
+              : byDataRaw;
+          const studioRoot = document.getElementById("studio-phase-settings");
+          const fallback =
+            studioRoot?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+            focusableIn(studioRoot) ??
+            studioRoot;
+          const target = byId ?? byData ?? fallback;
+          if (!target) return;
+          target.scrollIntoView?.({
+            block: "center",
+            behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+          });
+          target.focus({ preventScroll: true });
+        }, closingDrawer ? 60 : 0);
       }
       return;
     }

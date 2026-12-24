@@ -157,24 +157,27 @@ export function Checkbox({ label, description, checked, defaultChecked, onChecke
   return (
     <div className={cn("flex flex-col gap-1", className)}>
       <div className="flex items-start gap-3">
-        <span className="inline-flex min-h-11 min-w-11 items-center justify-center -m-2.5">
-          <RCheckbox.Root
-            id={cid}
-            name={name}
-            checked={checked}
-            defaultChecked={defaultChecked}
-            onCheckedChange={(value) => onCheckedChange?.(value === true)}
-            disabled={disabled}
-            required={required}
-            aria-describedby={[descId, errId].filter(Boolean).join(" ") || undefined}
-            aria-invalid={error ? true : undefined}
-            className="inline-flex size-5 items-center justify-center rounded border-2 border-control-border bg-surface data-[state=checked]:border-action data-[state=checked]:bg-action data-[state=checked]:text-on-action aria-invalid:border-danger disabled:opacity-60"
+        <RCheckbox.Root
+          id={cid}
+          name={name}
+          checked={checked}
+          defaultChecked={defaultChecked}
+          onCheckedChange={(value) => onCheckedChange?.(value === true)}
+          disabled={disabled}
+          required={required}
+          aria-describedby={[descId, errId].filter(Boolean).join(" ") || undefined}
+          aria-invalid={error ? true : undefined}
+          className="group inline-flex min-h-11 min-w-11 shrink-0 -m-2.5 cursor-pointer items-center justify-center rounded focus-visible:outline-none disabled:cursor-not-allowed"
+        >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none inline-flex size-5 items-center justify-center rounded border-2 border-control-border bg-surface group-data-[state=checked]:border-action group-data-[state=checked]:bg-action group-data-[state=checked]:text-on-action group-aria-invalid:border-danger group-disabled:opacity-60 group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-action"
           >
             <RCheckbox.Indicator>
               <Check aria-hidden="true" className="size-3.5" strokeWidth={3} />
             </RCheckbox.Indicator>
-          </RCheckbox.Root>
-        </span>
+          </span>
+        </RCheckbox.Root>
         <div className="min-w-0 pt-0.5">
           <label htmlFor={cid} className="text-sm font-medium text-ink">
             {label}
