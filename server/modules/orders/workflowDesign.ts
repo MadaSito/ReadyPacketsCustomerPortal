@@ -523,12 +523,12 @@ function validateRouteADepth(definition: WorkflowDraftDefinition, error: Report)
   const template = definition.storageFolder?.trim() || DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
   if (!template.includes("{phase}")) return;
   const base = template.split("/").length - 1;
-  for (const stage of parsed.data)
+  for (const [index, stage] of parsed.data.entries())
     for (const [kind, folder] of [["Document", stage.folders.documents], ["Audio", stage.folders.audio]] as const) {
       const parts = base + folder.split("/").length;
       if (parts > ORDER_FOLDER_SEGMENTS_MAX) {
-        const name = stage.staffLabel.trim() || stage.key;
-        error("WORKFLOW_FOLDER_INVALID", "storageFolder", `Default storage folder: with the ${kind} folder of phase “${name}” in place of {phase}, the path has ${parts} parts; use at most ${ORDER_FOLDER_SEGMENTS_MAX}. Shorten the default storage folder or that phase folder.`);
+        // N-27ca: the phase is named like every other issue (checked, capped label), never the raw staff label.
+        error("WORKFLOW_FOLDER_INVALID", "storageFolder", `Default storage folder: with the ${kind} folder of ${phaseName(index, stage)} in place of {phase}, the path has ${parts} parts; use at most ${ORDER_FOLDER_SEGMENTS_MAX}. Shorten the default storage folder or that phase folder.`);
         return;
       }
     }

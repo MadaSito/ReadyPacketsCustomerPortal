@@ -237,6 +237,8 @@ export const STAGE_ISSUE_LABEL_MAX = 40;
 /** N-27bq: label candidates are cut to this many code points before they are checked, so cost is bounded. */
 const STAGE_ISSUE_LABEL_SCAN = STAGE_ISSUE_LABEL_MAX * 4;
 
+const LONE_SURROGATE = /\p{Cs}/u;
+
 const graphemesOf = (text: string): string[] =>
   typeof Intl.Segmenter === "function"
     ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (part) => part.segment)
@@ -256,11 +258,15 @@ export function phaseLabelForMessage(stage: unknown): string | null {
     const codePoints = Array.from(candidate);
     const cut = codePoints.length > STAGE_ISSUE_LABEL_SCAN;
     const cleaned = normalizeStageQuestionPrompt((cut ? codePoints.slice(0, STAGE_ISSUE_LABEL_SCAN).join("") : candidate).replace(/\s+/gu, " "));
-    if (cleaned === null) continue;
+    // N-27cc: a lone surrogate is not plain text.
+    if (cleaned === null || LONE_SURROGATE.test(cleaned)) continue;
     const parts = graphemesOf(cleaned);
     // A cut candidate may end inside a grapheme: drop its last part and always show the ellipsis.
     if (!cut && parts.length <= STAGE_ISSUE_LABEL_MAX) return cleaned;
-    return `${parts.slice(0, Math.min(parts.length - 1, STAGE_ISSUE_LABEL_MAX - 1)).join("").trimEnd()}…`;
+    const body = parts.slice(0, Math.min(parts.length - 1, STAGE_ISSUE_LABEL_MAX - 1)).join("").trimEnd();
+    // N-27cc: nothing left to show (one grapheme longer than the cut): try the next candidate, never a bare "…".
+    if (!body) continue;
+    return `${body}…`;
   }
   return null;
 }
@@ -271,8 +277,19 @@ export function phaseName(index: number, stage: unknown): string {
   return label ? `Phase ${index + 1} (${label})` : `Phase ${index + 1}`;
 }
 
-/** One voice for every issue on a phase: "Phase N (Label): sentence". The sentence never repeats the label. */
-export const phaseIssueText = (index: number, stage: unknown, sentence: string): string => `${phaseName(index, stage)}: ${sentence}`;
+/** N-27cd: the sentence after the phase prefix starts with a capital letter (sources stay as written). */
+const capitalFirst = (sentence: string): string => {
+  const first = sentence.codePointAt(0);
+  if (first === undefined) return sentence;
+  const char = String.fromCodePoint(first);
+  return char.toUpperCase() + sentence.slice(char.length);
+};
+
+/**
+ * One voice for every issue on a phase: "Phase N (Label): Sentence". The sentence never repeats the label; its first
+ * letter is capitalised here, in one place (N-27cd).
+ */
+export const phaseIssueText = (index: number, stage: unknown, sentence: string): string => `${phaseName(index, stage)}: ${capitalFirst(sentence)}`;
 
 /**
  * Increment 26 (L-26a, L-26g, L-26h, N-26g, N-26w): single shared strip helper used across draft save,

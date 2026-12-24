@@ -22,7 +22,7 @@ import {
   STAGE_LABEL_MAX,
   STAGE_WEIGHT_MAX,
   STAGE_WEIGHT_MIN,
-  phaseName,
+  phaseIssueText,
 } from "../../../shared/workflowStages.js";
 
 // N-27bn: the label check and the phase name live in shared/workflowStages.ts so every phase message uses one voice.
@@ -141,5 +141,6 @@ export function stageIssueMessage(issue: Issue, rawStages: readonly unknown[]): 
     if (issue.code === "too_big") return `Use at most ${MAX_STAGES} phases.`;
     return "Check the list of phases.";
   }
-  return `${phaseName(first, rawStages[first])}: ${sentence(phaseSentence(issue, rest))}`;
+  // N-27cd: the same prefix and capitalisation as every other phase issue.
+  return phaseIssueText(first, rawStages[first], sentence(phaseSentence(issue, rest)));
 }
