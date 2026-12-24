@@ -308,10 +308,13 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
 Increment 25 adds one additive migration, `0023_increment_25_factory_reset`: a new table `factory_reset_runs` and its
 index. It changes no existing table. After the upgrade, 24 migrations are applied (`0000` to `0023`).
 
-<!-- delivery_builder: facts from deploy/upgrade.sh (factory_reset_gate, restore_old_release_after_refusal), deploy/factory-reset-release.sh, deploy/docker/rp-docker.sh, scripts/ops/lib/factoryResetRelease.ts, server/modules/factoryReset/{manifest,runner}.ts and server/modules/backup/index.ts (deleteLocalArchives) on feat/increment-25-factory-reset at fec7549f, with assurance_builder's statement of the script's behaviour. Contract: docs/engineering/INCREMENT_25_CONTRACT.md (L-25x, N-25w). -->
+<!-- Facts from deploy/upgrade.sh (factory_reset_gate, restore_old_release_after_refusal), deploy/factory-reset-release.sh, deploy/docker/rp-docker.sh, scripts/ops/lib/factoryResetRelease.ts, server/modules/factoryReset/{manifest,runner}.ts and server/modules/backup/index.ts (deleteLocalArchives) on feat/increment-25-factory-reset at fec7549f. Contract: docs/engineering/INCREMENT_25_CONTRACT.md (L-25x, N-25w). -->
 
 From increment 25, `deploy/upgrade.sh` refuses to upgrade while a factory reset is open. There is no bypass:
 `--yes` does not skip it, and no flag, setting or file turns it off. Finish, cancel or abandon the reset first.
+
+Do not start an upgrade while a factory reset is scheduled: cancel it, or let it finish, first. The upgrade refuses in
+that case anyway (see below).
 
 ### What the check looks at
 

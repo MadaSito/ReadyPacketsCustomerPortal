@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-23 (increment 26 merge record merged as `662d75ee` through PR #86; audit digest fix L-A2 merged as `242fa6b5` through PR #89; P101 and P201 gates merged as `a92c3677` through PR #88; two synthetic increment 27 test fingerprints added to the secret-scanning ignore list as `ff10bb96` through PR #90; runner port check wait L-CI4 merged as `f56ede34` through PR #92; `main` is at `f56ede34`). Earlier: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-24 (increment 25, factory reset, merged to `main` as `9818d2ba` through PR #78; `main` is at `9818d2ba`). Earlier: 2026-12-23 (increment 26 merge record merged as `662d75ee` through PR #86; audit digest fix L-A2 merged as `242fa6b5` through PR #89; P101 and P201 gates merged as `a92c3677` through PR #88; two synthetic increment 27 test fingerprints added to the secret-scanning ignore list as `ff10bb96` through PR #90; runner port check wait L-CI4 merged as `f56ede34` through PR #92; `main` is at `f56ede34`). Earlier: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -382,14 +382,51 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
-## Increment 25 (in build): factory reset
+## Increment 25: factory reset (merged 2026-12-24 as `9818d2ba`, PR #78)
 
-Branch `feat/increment-25-factory-reset`. Contract: `docs/engineering/INCREMENT_25_CONTRACT.md`.
-Migration `0023_increment_25_factory_reset` (additive, new table `factory_reset_runs`): 24 migrations (`0000`–`0023`),
-renumbered from `0022` after increment 26 merged (lead ruling).
-This section holds open notes recorded during the build; the final summary is written at merge.
+Branch `feat/increment-25-factory-reset`, PR #78. Contract: `docs/engineering/INCREMENT_25_CONTRACT.md`. Merged to
+`main` on 2026-12-24 as `9818d2ba` (merge commit, parents `22646903` and the final head `8c1fe0e7`) with the lead's
+authorisation. Migration `0023_increment_25_factory_reset` (additive, new table `factory_reset_runs`): 24 migrations
+(`0000`–`0023`), renumbered from `0022` after increment 26 merged (lead ruling).
 
-Open notes (follow-ups found during the build; owner decisions, no change made unless stated):
+Verification:
+
+- **CI on the final head `8c1fe0e7`** (lead-verified): 17 success, 2 skipped, 1 failure after one rerun of the failed
+  jobs. All four native upgrade cells, the two self-signed auto-install cells, the migration check (`drizzle-kit
+  generate` reports no changes) and the tests job passed (server 241 of 241 files, 3234 tests passed and 4 todo;
+  client 139 of 139 files, 2091 tests passed). The failure is L-CI16 below.
+- **CI on `main` at `9818d2ba`** (lead-verified): 19 success, 1 skipped (Dependency review), 1 failure (L-CI17
+  below). The tests job passed with the same counts as the final head.
+- **Review** (reviewer-measured, lead-reported): go for the whole pull request at `8c1fe0e7`. On `58259cea` the
+  reviewer ran type-check and lint, 56 server test files with 882 tests (factory reset, audit, SIEM, platform,
+  promotions, storage, SharePoint, SSO and the 7 factory-reset integration files) and the client factory-reset suite
+  (36 tests), plus mutation checks of the reset logic; on `8c1fe0e7`, the client factory-reset suite (36 tests) again,
+  with the two mutations for the last test-only change.
+- **Live QA** (tester-reported, not clicked by the lead): passed on `58259cea`, whose product code is identical to
+  the final head (the only change since then is one client test file).
+- **Not tested:** real P101 and P201 delivery to the production receiver after a reset; Retry and Redeliver;
+  the Docker install path of the reset; promotion batching at volume; off-server copies of backups; a live server.
+
+Follow-ups recorded at merge (IDs only; details in the contract and review notes): N-25ci, N-25cj, N-25ck, N-25cb,
+N-25by, Q25-14, N-25cl, and L-25cm (the client factory-reset focus test Q25-2(b) failed once in CI, see L-CI18;
+being investigated: product focus timing is ruled out first, then a test-only fix in its own pull request).
+
+CI notes (runner set-up refusals, the runner exit 75 at "Make the runner look like a new server", the runner's own
+`outbound-proxy` on port 443 of a loopback address; no product step ran in any of them; saved logs kept):
+
+- **L-CI15** (PR #78 head `fb8e9bee`): "upgrade from 89c5cb8 on ubuntu-26.04" refused; accepted without a rerun
+  because the arm64 cell of that baseline passed.
+- **L-CI16** (PR #78 final head `8c1fe0e7`): "auto-install (public certificate path, ACME test authority)" refused on
+  the first run and on its one rerun; accepted because the same job passed on `58259cea`, and the only change since that
+  head is one client test file.
+- **L-CI17** (`main` at `9818d2ba`): "auto-install (ubuntu-26.04-arm, with alias)" refused; accepted without a rerun
+  because the tree of `main` is identical to the tree of `8c1fe0e7`, where that job passed, and the certificate job
+  passed on `main`. Every L-CI3 cell has a passing run on this tree across the two runs.
+- **L-CI18** (PR #99 head `b6d732b0`): the tests job failed in the client step on one factory-reset focus test,
+  Q25-2(b), which asserts focus immediately after the error text appears; the server step passed (242 files, 3255
+  tests). Two other jobs stopped at the runner refusal. The run was superseded by a new head; no rerun.
+
+Open notes from the build (follow-ups found during the build; owner decisions, no change made unless stated):
 
 - **T-2** (Low, owner: automations): `server/modules/automations/service.ts` (around line 4264) tests
   `users.status = 'tombstoned'`, which is not a status value. It is harmless because the same condition also tests
