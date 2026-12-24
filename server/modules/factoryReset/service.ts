@@ -14,7 +14,7 @@ import {
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { BACKUPS_DELETED, EVIDENCE_FROM_STAGE, LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET_PREVIEW, SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice, backupsOutcomeForRun, backupsOutcomeNotice, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { BACKUPS_DELETED, LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET_PREVIEW, SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice, backupsOutcomeForRun, backupsOutcomeNotice, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -408,10 +408,12 @@ export function createFactoryResetService(deps: ModuleDeps) {
       }
     }
     if (state === "completed" || state === "abandoned" || (started && (state === "failed" || state === "paused"))) {
-      // L-25bw: a run stopped before EVIDENCE_FROM_STAGE (or before evidence sealed for it) erased no customer/order data.
-      const dataErased = state === "completed"
-        || progress.sealedThroughStageIndex >= EVIDENCE_FROM_STAGE
-        || Object.entries(progress.removed).some(([k, n]) => k !== "removed_sessions" && n > 0);
+      // L-25bw / N-25cf: a run that has not completed and has not committed any non-session removal erased no data.
+      const nonSessionRemoved = Object.entries(progress.removed).reduce(
+        (sum, [k, n]) => (k === "removed_sessions" ? sum : sum + n),
+        0,
+      );
+      const dataErased = state === "completed" || nonSessionRemoved > 0;
       const backupsLine = backupsOutcomeNotice(effectiveOptions.backups, deps.config.installKind, {
         requestedDelete: options.backups,
         removedBackups: progress.removed.removed_backups ?? 0,

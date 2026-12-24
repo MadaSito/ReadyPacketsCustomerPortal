@@ -22,8 +22,8 @@ import { isOwnerWriteOnly, listSettingDefinitions } from "../platform/settingsRe
 import { categoryOf, recordChunkedCountAudit, type Category } from "./categories.js";
 import { enabledSiemDestinations, noticeRecipients, ownedByRemoved, removedRoles, rows } from "./inventory.js";
 import {
-  CONFIGURATION_PREREQUISITES, NAMESPACES, OBJECT_KEY_COLUMNS, OBJECT_OWNERS, STAGE_TABLES, TABLE_MANIFEST, TABLE_STAGES,
-  type TableStage,
+  CONFIGURATION_ATOMIC_GROUPS, CONFIGURATION_PREREQUISITES, NAMESPACES, OBJECT_KEY_COLUMNS, OBJECT_OWNERS,
+  STAGE_TABLES, TABLE_MANIFEST, TABLE_STAGES, type TableStage,
 } from "./manifest.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetStage } from "./schema.js";
 import type { ResetOptions } from "./token.js";
@@ -270,6 +270,13 @@ export function createRunner(deps: ModuleDeps) {
       }
       n = affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${where} LIMIT ${DELETE_BATCH}`));
       add(progress, categoryOf(table), n);
+      if (configuration && table === "platform_settings") {
+        // Q25-12: only claim mail settings were cleared (and require mail setup) once the platform_settings unit commits.
+        progress.notices = [...new Set([
+          ...progress.notices.map((line) => (line === NOTICES_QUEUED_MAIL_READY ? NOTICES_QUEUED : line)),
+          MAIL_SETTINGS_RESET,
+        ])];
+      }
       if (n < DELETE_BATCH) progress.done.push(table);
       return n < DELETE_BATCH;
     });
@@ -425,11 +432,39 @@ export function createRunner(deps: ModuleDeps) {
     return result.done;
   }
 
+  /**
+   * Q25-13 (LD-25-18): delete a coupled small configuration family in ONE fenced transaction (strictly child-first,
+   * without joining to parent tables so pre-existing orphans are also removed).
+   */
+  async function atomicTablesBatch(fence: Fence, tables: readonly string[]): Promise<void> {
+    await unit(fence, async (tx, run, progress) => {
+      const options = optionsOf(run);
+      const idSet = await tablesWithId(tx);
+      for (const table of tables) {
+        if (progress.done.includes(table)) continue;
+        if (!(table in progress.watermarks)) {
+          progress.watermarks[table] = idSet.has(table)
+            ? Number((await rows<{ n: unknown }>(tx, sql`SELECT COALESCE(MAX(id), 0) AS n FROM ${sql.identifier(table)}`))[0]?.n ?? 0)
+            : null;
+        }
+        const where = predicateFor(table, options, true);
+        const n = affected(await tx.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${where}`));
+        add(progress, categoryOf(table), n);
+        progress.done.push(table);
+      }
+    });
+  }
+
   async function configurationBatch(fence: Fence, run: RunRow): Promise<boolean> {
     if (!optionsOf(run).configuration) return true;
     const progress = parseProgress(run.countsJson);
     const next = [...CONFIGURATION_PREREQUISITES, ...STAGE_TABLES.configuration].find((t) => !progress.done.includes(t));
-    if (next) { await tableBatch(fence, next, true); return false; }
+    if (next) {
+      const group = CONFIGURATION_ATOMIC_GROUPS.find((g) => g.includes(next));
+      if (group) await atomicTablesBatch(fence, group);
+      else await tableBatch(fence, next, true);
+      return false;
+    }
     return reseed(fence);
   }
 
@@ -555,6 +590,16 @@ export function createRunner(deps: ModuleDeps) {
    * `platform.factory_reset.started` and the first two stages' events are covered by the first check (stage index
    * EVIDENCE_FROM_STAGE): stages 0 and 1 delete nothing (sessions are revoked in place; the external report reads).
    */
+  function safeErrorMeta(error: unknown): { errno: number | string | null; errorName: string } {
+    const err = error as { errno?: unknown; code?: unknown; cause?: { errno?: unknown; code?: unknown }; name?: unknown } | null | undefined;
+    const rawErrno = err?.errno ?? err?.cause?.errno ?? err?.code ?? err?.cause?.code ?? null;
+    const errno = typeof rawErrno === "number" || typeof rawErrno === "string" ? rawErrno : null;
+    const errorName = error instanceof Error && error.name
+      ? error.name
+      : (typeof err?.name === "string" && err.name ? err.name : "unknown");
+    return { errno, errorName };
+  }
+
   async function ensureEvidence(fence: Fence, run: RunRow): Promise<void> {
     const progress = parseProgress(run.countsJson);
     if (run.stageIndex < EVIDENCE_FROM_STAGE || progress.sealedThroughStageIndex >= run.stageIndex) return;
@@ -566,16 +611,26 @@ export function createRunner(deps: ModuleDeps) {
     let sealed: { headSeq: number } | null = null;
     for (let attempt = 0; attempt < SEAL_ATTEMPTS && !sealed; attempt += 1) {
       if (attempt > 0 && now().getTime() - sealStarted >= SEAL_RETRY_BUDGET_MS) break;
-      // L-25bv: verify the fence and renew the lease before EVERY attempt (including the first) so each attempt
-      // starts with a full LEASE_MS. Re-throw LeaseLost; turn any other DB error (e.g. a lock-wait timeout behind a
-      // long abandon transaction) into AUDIT_SEAL_INCOMPLETE so a raw database error never surfaces to the admin.
+      // L-25bv / L-25cd: verify the fence and renew the lease before EVERY attempt (including the first) so each attempt
+      // starts with a full LEASE_MS. Re-throw LeaseLost; log safe metadata only (never message/SQL) and turn any other DB
+      // error (e.g. a lock-wait timeout behind a long abandon transaction) into AUDIT_SEAL_INCOMPLETE.
       try {
         await unit(fence, async () => {});
       } catch (error) {
         if (error instanceof LeaseLost) throw error;
+        deps.logger.warn("factory reset lease renewal failed", {
+          runPublicId: fence.runPublicId,
+          ...safeErrorMeta(error),
+        });
         break;
       }
-      const result = await deps.services.auditCenter.sealPending().catch(() => null);
+      const result = await deps.services.auditCenter.sealPending().catch((error: unknown) => {
+        deps.logger.warn("factory reset audit seal failed", {
+          runPublicId: fence.runPublicId,
+          ...safeErrorMeta(error),
+        });
+        return null;
+      });
       if (result && await sealedUpToMark()) sealed = result;
     }
     if (!sealed) {
@@ -669,10 +724,9 @@ export function createRunner(deps: ModuleDeps) {
           idempotencyKey: `factory-reset:${run.publicId}:finished:${r.publicId}`, expiresAt,
         }, tx);
       }
-      // Q25-8: tell the administrator to set up mail first only when option iii clears mail settings or mail is not configured.
-      const needsMailSetup = optionsOf(run).configuration || !mailConfigured;
-      const notices = [needsMailSetup ? NOTICES_QUEUED : NOTICES_QUEUED_MAIL_READY];
-      if (optionsOf(run).configuration) notices.push(MAIL_SETTINGS_RESET);
+      // Q25-8 / Q25-12: reflect actual mail route status here; MAIL_SETTINGS_RESET and the switch to NOTICES_QUEUED
+      // are recorded only if/when the configuration stage's platform_settings unit actually commits.
+      const notices = [mailConfigured ? NOTICES_QUEUED_MAIL_READY : NOTICES_QUEUED];
       // N-25t + L-25bc + Q25-11: derive the backups notice from the recorded outcome (never the requested option alone).
       const backupsOutcome = backupsOutcomeForRun(run, "completed", deps.config.installKind);
       notices.push(backupsOutcomeNotice(backupsOutcome, deps.config.installKind, {

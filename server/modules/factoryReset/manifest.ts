@@ -354,20 +354,45 @@ export const STAGE_TABLES: Readonly<Record<TableStage, readonly string[]>> = Obj
     "backup_archives",
   ],
   configuration: [
-    "api_settings", "automation_secrets", "automation_versions", "automations", "cart_upsell_offers",
-    "catalog_groups", "catalog_product_versions", "catalog_products", "community_categories",
-    "identity_session_restrictions", "intake_questionnaire_versions", "integration_webhook_inbound_endpoints",
-    "integration_webhook_subscriptions", "knowledge_article_attachments", "knowledge_article_relations",
-    "knowledge_article_tags", "knowledge_article_versions", "mail_template_versions", "onboarding_wizard_draft",
-    "onboarding_wizard_versions", "order_status_catalog", "order_workflow_drafts", "order_workflow_imports",
-    "order_workflow_version_layouts", "order_workflow_versions", "order_workflows", "platform_presentation_images",
-    "platform_settings", "policy_enforcement_preferences", "policy_notice_preferences", "policy_versions",
-    "promo_codes", "report_definitions", "sharepoint_sync_config", "sso_configuration", "sso_role_mappings",
-    "sso_saml_certificates", "storage_assignments", "storage_connections", "storage_order_folder_templates",
-    "trash_retention_state", "intake_questionnaires", "knowledge_articles", "mail_templates", "onboarding_wizard",
-    "policy_documents", "promo_batches", "knowledge_categories",
+    "api_settings",
+    "automation_secrets", "automation_versions", "automations",
+    "promo_codes", "promo_batches",
+    "cart_upsell_offers", "catalog_product_versions", "catalog_products", "catalog_groups",
+    "community_categories", "identity_session_restrictions",
+    "intake_questionnaire_versions", "intake_questionnaires",
+    "integration_webhook_inbound_endpoints", "integration_webhook_subscriptions",
+    "knowledge_article_attachments",
+    "knowledge_article_relations", "knowledge_article_tags", "knowledge_article_versions", "knowledge_articles", "knowledge_categories",
+    "mail_template_versions", "mail_templates",
+    "onboarding_wizard_draft", "onboarding_wizard_versions", "onboarding_wizard",
+    "order_status_catalog",
+    "order_workflow_drafts", "order_workflow_imports", "order_workflow_version_layouts", "order_workflow_versions", "order_workflows",
+    "platform_presentation_images", "platform_settings",
+    "policy_enforcement_preferences", "policy_notice_preferences", "policy_versions", "policy_documents",
+    "report_definitions", "sharepoint_sync_config",
+    "sso_configuration", "sso_role_mappings", "sso_saml_certificates",
+    "storage_assignments", "storage_connections", "storage_order_folder_templates",
+    "trash_retention_state",
   ],
 });
+
+/**
+ * Q25-13 (LD-25-18): small configuration table families with parent/child or bidirectional current-version references
+ * that must commit in one fenced unit (strictly child-first, without joining to the parent so pre-existing orphans are
+ * also removed). None of these tables own object-storage keys (`OBJECT_KEY_COLUMNS`).
+ */
+export const CONFIGURATION_ATOMIC_GROUPS: readonly (readonly string[])[] = Object.freeze([
+  ["automation_secrets", "automation_versions", "automations"],
+  ["promo_codes", "promo_batches"],
+  ["cart_upsell_offers", "catalog_product_versions", "catalog_products", "catalog_groups"],
+  ["intake_questionnaire_versions", "intake_questionnaires"],
+  ["knowledge_article_relations", "knowledge_article_tags", "knowledge_article_versions", "knowledge_articles", "knowledge_categories"],
+  ["mail_template_versions", "mail_templates"],
+  ["onboarding_wizard_draft", "onboarding_wizard_versions", "onboarding_wizard"],
+  ["order_workflow_drafts", "order_workflow_version_layouts", "order_workflow_versions", "order_workflows"],
+  ["policy_enforcement_preferences", "policy_notice_preferences", "policy_versions", "policy_documents"],
+  ["storage_assignments", "storage_connections"],
+]);
 
 /** Every table the run acts on, in delete order. */
 export const DELETE_ORDER: readonly string[] = Object.freeze(TABLE_STAGES.flatMap((stage) => STAGE_TABLES[stage]));

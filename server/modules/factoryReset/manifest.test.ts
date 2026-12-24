@@ -11,9 +11,11 @@ import { migrate } from "drizzle-orm/mysql2/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import {
+  CONFIGURATION_ATOMIC_GROUPS,
   DELETE_ORDER,
   KEPT_ROW_REFERENCES,
   MANIFEST_VERSION,
+  OBJECT_KEY_COLUMNS,
   STAGE_TABLES,
   TABLE_STAGES,
   NAMESPACES,
@@ -212,5 +214,26 @@ describe("factory reset manifest (static rules)", () => {
 
   it("derives a stable manifest version from the content (A4)", () => {
     expect(MANIFEST_VERSION).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("keeps CONFIGURATION_ATOMIC_GROUPS disjoint, object-key-free, and ordered with STAGE_TABLES.configuration (Q25-13)", () => {
+    const seen = new Set<string>();
+    const cfg = STAGE_TABLES.configuration;
+    for (const group of CONFIGURATION_ATOMIC_GROUPS) {
+      expect(group.length).toBeGreaterThanOrEqual(2);
+      let prevIdx = -1;
+      for (const table of group) {
+        expect(seen.has(table), `duplicate table ${table} in CONFIGURATION_ATOMIC_GROUPS`).toBe(false);
+        seen.add(table);
+        expect(table in OBJECT_KEY_COLUMNS, `atomic group table ${table} must not own object keys`).toBe(false);
+        const idx = cfg.indexOf(table);
+        expect(idx, `${table} must be in STAGE_TABLES.configuration`).toBeGreaterThanOrEqual(0);
+        expect(idx, `${table} must follow STAGE_TABLES.configuration child-first order`).toBeGreaterThan(prevIdx);
+        prevIdx = idx;
+      }
+    }
+    // Catalogue family specifically deletes versions and products before groups.
+    expect(cfg.indexOf("catalog_product_versions")).toBeLessThan(cfg.indexOf("catalog_products"));
+    expect(cfg.indexOf("catalog_products")).toBeLessThan(cfg.indexOf("catalog_groups"));
   });
 });

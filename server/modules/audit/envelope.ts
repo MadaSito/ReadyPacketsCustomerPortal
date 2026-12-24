@@ -581,8 +581,11 @@ export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent 
     } else if (tokenListVocab) {
       if (typeof value === "string" && isValidSortedTokenList(value, tokenListVocab)) attributes[key] = value;
       else withheld += 1;
-    } else if (key === "digest") {
+    } else if (key === "digest" || key === "inventory_sha256") {
       if (typeof value === "string" && SHA256_HEX.test(value)) attributes[key] = value;
+      else withheld += 1;
+    } else if (key === "part_index" || key === "part_total") {
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) attributes[key] = value;
       else withheld += 1;
     } else if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) {
       attributes[key] = value;

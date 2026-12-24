@@ -870,6 +870,46 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(entryRenewedLeaseMs).toBeGreaterThanOrEqual(attempt1EndMs + (LEASE_MS - 50_000) - 1_000);
     expect(entryRes).toMatchObject({ state: "failed", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
 
+    // (3c) L-25cd: a non-LeaseLost DB error during fenced lease renewal logs safe metadata only (errno + errorName,
+    // never error.message or SQL text), breaks cleanly to AUDIT_SEAL_INCOMPLETE, and is never rethrown out of the runner.
+    await freshStepUp();
+    const warnSpy = vi.spyOn(sys.container.services.logger, "warn");
+    const origTx = sys.t.db.transaction.bind(sys.t.db);
+    let injectedRenewalError = false;
+    const renewalErrSpy = vi.spyOn(sys.t.db, "transaction").mockImplementation(async (fn) => {
+      // Target only the first runner unit() transaction (fenced lease renewal in ensureEvidence), not rate-limit or claim().
+      if (!injectedRenewalError && fn.toString().includes("lockFenced")) {
+        injectedRenewalError = true;
+        throw Object.assign(new Error("Lock wait timeout exceeded; SELECT * FROM secret_sql_text"), {
+          name: "MySqlLockWaitError",
+          errno: 1205,
+        });
+      }
+      return origTx(fn);
+    });
+    const renewalSealSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending");
+    try {
+      const renewalErrRes = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runSlow }));
+      expect(renewalErrRes).toMatchObject({ state: "failed", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
+      expect(renewalSealSpy).not.toHaveBeenCalled();
+      const renewalCall = warnSpy.mock.calls.find(([msg]) => msg === "factory reset lease renewal failed");
+      expect(renewalCall).toBeDefined();
+      const [warnMsg, warnFields] = renewalCall!;
+      expect(warnMsg).toBe("factory reset lease renewal failed");
+      expect(warnFields).toEqual({
+        runPublicId: runSlow,
+        errno: 1205,
+        errorName: "MySqlLockWaitError",
+      });
+      const serialized = JSON.stringify(warnFields);
+      expect(serialized).not.toContain("secret_sql_text");
+      expect(serialized).not.toContain("Lock wait timeout exceeded");
+    } finally {
+      renewalErrSpy.mockRestore();
+      renewalSealSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+
     // (4) Fence change between attempts stops the loop without calling sealPending again.
     await freshStepUp();
     const fenceSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
@@ -1096,7 +1136,7 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     sys.clock.advance(5 * 60_000 + 1);
     const runAbandonedBeforeStart = await confirmAndWait({ staff: false, backups: true, configuration: false });
     await sys.t.pool.query(
-      "UPDATE factory_reset_runs SET state = 'abandoned', finished_at = NOW(), last_reason_code = 'HOST_RELEASE' WHERE public_id = ?",
+      "UPDATE factory_reset_runs SET state = 'abandoned', active_slot = NULL, finished_at = NOW(), last_reason_code = 'HOST_RELEASE' WHERE public_id = ?",
       [runAbandonedBeforeStart],
     );
     await freshStepUp();
@@ -1108,5 +1148,292 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(abandonedBeforeStart.notices).toContain(BACKUPS_NOT_DELETED_NOTHING_ERASED);
     expect(abandonedBeforeStart.notices).not.toContain(BACKUPS_NOT_DELETED);
     expect(abandonedBeforeStart.notices).not.toContain(BACKUPS_DELETED);
+
+    // Case D (N-25cf): failed AFTER evidence sealed for orders stage, BEFORE first batch commits (only removed_sessions > 0)
+    // -> nothing-erased wording; once one non-session batch commits (removed_orders = 1) -> erased wording.
+    sys.clock.advance(5 * 60_000 + 1);
+    const runSealedNoBatch = await confirmAndWait({ staff: false, backups: true, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runSealedNoBatch }));
+    const ordersIdx = FACTORY_RESET_STAGES.indexOf("orders");
+    const [[sealedRow]] = (await sys.t.pool.query(
+      "SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runSealedNoBatch],
+    )) as unknown as [[{ c: string }]];
+    const sealedProg = JSON.parse(sealedRow!.c) as { sealedThroughStageIndex: number; removed: Record<string, number> };
+    sealedProg.sealedThroughStageIndex = ordersIdx;
+    sealedProg.removed = { removed_sessions: 1 };
+    await sys.t.pool.query(
+      "UPDATE factory_reset_runs SET state = 'failed', stage = 'orders', stage_index = ?, last_reason_code = 'STAGE_FAILED', counts_json = ? WHERE public_id = ?",
+      [ordersIdx, JSON.stringify(sealedProg), runSealedNoBatch],
+    );
+    await freshStepUp();
+    const failedBeforeBatch = Browser.ok(await admin.browser.query<Run & { effectiveOptions: { backups: string } }>(
+      "factoryReset.report", { runId: runSealedNoBatch },
+    ));
+    expect(failedBeforeBatch.state).toBe("failed");
+    expect(failedBeforeBatch.notices).toContain(BACKUPS_PENDING_DELETE_NOTHING_ERASED);
+    expect(failedBeforeBatch.notices).not.toContain(BACKUPS_PENDING_DELETE);
+
+    // Commit one non-session batch (removed_orders = 1) -> now erased wording applies.
+    sealedProg.removed.removed_orders = 1;
+    await sys.t.pool.query(
+      "UPDATE factory_reset_runs SET counts_json = ? WHERE public_id = ?",
+      [JSON.stringify(sealedProg), runSealedNoBatch],
+    );
+    const failedAfterBatch = Browser.ok(await admin.browser.query<Run & { effectiveOptions: { backups: string } }>(
+      "factoryReset.report", { runId: runSealedNoBatch },
+    ));
+    expect(failedAfterBatch.state).toBe("failed");
+    expect(failedAfterBatch.notices).toContain(BACKUPS_PENDING_DELETE);
+    expect(failedAfterBatch.notices).not.toContain(BACKUPS_PENDING_DELETE_NOTHING_ERASED);
+
+    // Clean up runSealedNoBatch.
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    const abandonedAfterBatch = Browser.ok(await admin.browser.mutate<Run>(
+      "factoryReset.abandon", { runId: runSealedNoBatch, confirmationHost: HOST },
+    ));
+    expect(abandonedAfterBatch.notices).toContain(BACKUPS_NOT_DELETED);
+  });
+
+  it("Q25-12 (LD-25-17): mail-cleared and setup notices appear only after the configuration platform_settings unit commits", async () => {
+    const mailRouteSpy = vi.spyOn(sys.container.services.jobAdmin, "hasSecurityMailRoute").mockResolvedValue(true);
+    const origSeal = sys.container.services.auditCenter.sealPending.bind(sys.container.services.auditCenter);
+    try {
+      // Subcase A: options.configuration = true, fails in configuration BEFORE platform_settings commits, then abandoned.
+      sys.clock.advance(5 * 60_000 + 1);
+      const runBeforeCfg = await confirmAndWait({ staff: false, backups: false, configuration: true });
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+      const failAtConfigSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+        const [[row]] = (await sys.t.pool.query(
+          "SELECT stage FROM factory_reset_runs WHERE public_id = ?", [runBeforeCfg],
+        )) as unknown as [[{ stage: string | null }]];
+        if (row?.stage === "configuration") {
+          sys.clock.advance(SEAL_RETRY_BUDGET_MS + 1_000);
+          throw new Error("synthetic configuration failure before platform_settings commits");
+        }
+        return origSeal();
+      });
+      try {
+        const stopped = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runBeforeCfg }));
+        expect(stopped.state).toBe("failed");
+        expect(stopped.stage).toBe("configuration");
+      } finally {
+        failAtConfigSpy.mockRestore();
+      }
+      sys.clock.advance(61_000);
+      await freshStepUp();
+      const abandonedBefore = Browser.ok(await admin.browser.mutate<Run>(
+        "factoryReset.abandon", { runId: runBeforeCfg, confirmationHost: HOST },
+      ));
+      expect(abandonedBefore.state).toBe("abandoned");
+      expect(abandonedBefore.notices).not.toContain(MAIL_SETTINGS_RESET);
+      expect(abandonedBefore.notices).not.toContain(NOTICES_QUEUED);
+      expect(abandonedBefore.notices).toContain(NOTICES_QUEUED_MAIL_READY);
+
+      // Subcase B: options.configuration = true, platform_settings commits, fails in objects_sweep, then abandoned.
+      sys.clock.advance(5 * 60_000 + 1);
+      const runAfterCfg = await confirmAndWait({ staff: false, backups: false, configuration: true });
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+      const failAfterConfigSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+        const [[row]] = (await sys.t.pool.query(
+          "SELECT stage FROM factory_reset_runs WHERE public_id = ?", [runAfterCfg],
+        )) as unknown as [[{ stage: string | null }]];
+        if (row?.stage === "objects_sweep") {
+          sys.clock.advance(SEAL_RETRY_BUDGET_MS + 1_000);
+          throw new Error("synthetic failure after configuration committed");
+        }
+        return origSeal();
+      });
+      try {
+        const stoppedAfter = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runAfterCfg }));
+        expect(stoppedAfter.state).toBe("failed");
+        expect(stoppedAfter.stage).toBe("objects_sweep");
+      } finally {
+        failAfterConfigSpy.mockRestore();
+      }
+      sys.clock.advance(61_000);
+      await freshStepUp();
+      const abandonedAfter = Browser.ok(await admin.browser.mutate<Run>(
+        "factoryReset.abandon", { runId: runAfterCfg, confirmationHost: HOST },
+      ));
+      expect(abandonedAfter.state).toBe("abandoned");
+      expect(abandonedAfter.notices).toContain(MAIL_SETTINGS_RESET);
+      expect(abandonedAfter.notices).toContain(NOTICES_QUEUED);
+      expect(abandonedAfter.notices).not.toContain(NOTICES_QUEUED_MAIL_READY);
+    } finally {
+      mailRouteSpy.mockRestore();
+    }
+  });
+
+  it("Q25-13 (LD-25-18): every configuration unit boundary leaves zero orphans, cleans pre-existing orphans, and preserves or frees Packet 1 Standard", async () => {
+    const countSql = async (q: string): Promise<number> => {
+      const [[row]] = (await sys.t.pool.query(q)) as unknown as [[{ n: number }]];
+      return Number(row?.n ?? 0);
+    };
+    const assertZeroConfigOrphans = async () => {
+      expect(await countSql("SELECT COUNT(*) AS n FROM catalog_products p LEFT JOIN catalog_groups g ON g.id = p.group_id WHERE g.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM catalog_product_versions v LEFT JOIN catalog_products p ON p.id = v.product_id WHERE p.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM catalog_products p LEFT JOIN catalog_product_versions v ON v.id = p.current_version_id WHERE p.current_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM automation_versions v LEFT JOIN automations a ON a.id = v.automation_id WHERE a.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM automation_secrets s LEFT JOIN automations a ON a.id = s.automation_id WHERE a.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM order_workflow_versions v LEFT JOIN order_workflows w ON w.id = v.workflow_id WHERE w.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM order_workflows w LEFT JOIN order_workflow_versions v ON v.id = w.current_version_id WHERE w.current_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM intake_questionnaire_versions v LEFT JOIN intake_questionnaires q ON q.id = v.questionnaire_id WHERE q.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM intake_questionnaires q LEFT JOIN intake_questionnaire_versions v ON v.id = q.current_published_version_id WHERE q.current_published_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM mail_template_versions v LEFT JOIN mail_templates t ON t.id = v.template_id WHERE t.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM mail_templates t LEFT JOIN mail_template_versions v ON v.id = t.active_published_version_id WHERE t.active_published_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM onboarding_wizard_versions v LEFT JOIN onboarding_wizard w ON w.id = v.wizard_id WHERE w.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM onboarding_wizard w LEFT JOIN onboarding_wizard_versions v ON v.id = w.current_version_id WHERE w.current_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM policy_versions v LEFT JOIN policy_documents d ON d.id = v.document_id WHERE d.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM policy_documents d LEFT JOIN policy_versions v ON v.id = d.current_published_version_id WHERE d.current_published_version_id IS NOT NULL AND v.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM knowledge_articles a LEFT JOIN knowledge_categories c ON c.id = a.category_id WHERE c.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM knowledge_article_versions v LEFT JOIN knowledge_articles a ON a.id = v.article_id WHERE a.id IS NULL")).toBe(0);
+      expect(await countSql("SELECT COUNT(*) AS n FROM promo_codes c LEFT JOIN promo_batches b ON b.id = c.batch_id WHERE b.id IS NULL")).toBe(0);
+    };
+
+    const seedPacket1Standard = async () => {
+      const grp = Browser.ok(await admin.browser.mutate<{ publicId: string }>("orders.admin.catalog.createGroup", {
+        name: "Synthetic Packet 1", description: "Synthetic", sortOrder: 0, active: true, groupKey: "syn-packet-1", packetNumber: 1,
+      }));
+      const prod = Browser.ok(await admin.browser.mutate<{ publicId: string; rowVersion: number }>("orders.admin.catalog.createProduct", {
+        groupId: grp.publicId, productKey: "syn-packet-1-standard", sortOrder: 0, active: true,
+        name: "Synthetic Packet 1 Standard", description: "Synthetic tier", features: ["Synthetic feature"],
+        priceMinor: 10_000, currency: "USD", packetNumber: 1, tier: "Standard",
+      }));
+      return { groupId: grp.publicId, productId: prod.publicId, rowVersion: prod.rowVersion };
+    };
+
+    const origSeal = sys.container.services.auditCenter.sealPending.bind(sys.container.services.auditCenter);
+    // Clean any leftover catalog rows from earlier tests in this file so Packet 1 Standard starts fresh.
+    await sys.t.pool.query("DELETE FROM cart_upsell_offers");
+    await sys.t.pool.query("DELETE FROM catalog_product_versions");
+    await sys.t.pool.query("DELETE FROM catalog_products");
+    await sys.t.pool.query("DELETE FROM catalog_groups");
+
+    // (1) + (3a): Seed Packet 1 Standard, enter configuration stage, step through EVERY unit boundary and assert zero orphans.
+    const seeded = await seedPacket1Standard();
+    sys.clock.advance(5 * 60_000 + 1);
+    const runBoundaries = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+    // Pause right upon entering the configuration stage before any configuration unit runs.
+    const pauseAtConfig = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+      const [[row]] = (await sys.t.pool.query(
+        "SELECT stage FROM factory_reset_runs WHERE public_id = ?", [runBoundaries],
+      )) as unknown as [[{ stage: string | null }]];
+      if (row?.stage === "configuration") {
+        sys.clock.advance(SEAL_RETRY_BUDGET_MS + 1_000);
+        throw new Error("pause at configuration entry");
+      }
+      return origSeal();
+    });
+    try {
+      const entered = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runBoundaries }));
+      expect(entered.stage).toBe("configuration");
+    } finally {
+      pauseAtConfig.mockRestore();
+    }
+
+    // Step one unit at a time through the entire configuration stage, checking invariants at every single unit boundary.
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    let unitsChecked = 0;
+    let sawIntactBeforeClear = false;
+    let sawCleanAfterClear = false;
+    let currentStage: string | null = "configuration";
+    while (currentStage === "configuration") {
+      sys.clock.advance(5 * 60_000 + 1);
+      await freshStepUp();
+      const stepped = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runBoundaries }));
+      unitsChecked += 1;
+      await assertZeroConfigOrphans();
+      const gCount = await countSql("SELECT COUNT(*) AS n FROM catalog_groups");
+      const pCount = await countSql("SELECT COUNT(*) AS n FROM catalog_products");
+      const vCount = await countSql("SELECT COUNT(*) AS n FROM catalog_product_versions");
+      // Catalogue is either completely intact or completely cleared — never split across a boundary.
+      expect((gCount > 0 && pCount > 0 && vCount > 0) || (gCount === 0 && pCount === 0 && vCount === 0)).toBe(true);
+      if (gCount > 0) sawIntactBeforeClear = true;
+      if (gCount === 0 && !sawCleanAfterClear) sawCleanAfterClear = true;
+      currentStage = stepped.stage;
+    }
+    expect(unitsChecked).toBeGreaterThanOrEqual(15);
+    expect(sawIntactBeforeClear).toBe(true);
+    expect(sawCleanAfterClear).toBe(true);
+
+    // Abandon right after configuration (at objects_sweep) and verify Packet 1 Standard + key can be created again cleanly.
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    const abandonedAfterCat = Browser.ok(await admin.browser.mutate<Run>(
+      "factoryReset.abandon", { runId: runBoundaries, confirmationHost: HOST },
+    ));
+    expect(abandonedAfterCat.state).toBe("abandoned");
+    const recreated = await seedPacket1Standard();
+    expect(recreated.productId).not.toBe(seeded.productId);
+
+    // (3b): Abandon BEFORE the catalogue unit commits -> Packet 1 Standard is still visible and editable.
+    sys.clock.advance(5 * 60_000 + 1);
+    const runBeforeCat = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+    const pauseBeforeCat = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+      const [[row]] = (await sys.t.pool.query(
+        "SELECT stage FROM factory_reset_runs WHERE public_id = ?", [runBeforeCat],
+      )) as unknown as [[{ stage: string | null }]];
+      if (row?.stage === "configuration") {
+        sys.clock.advance(SEAL_RETRY_BUDGET_MS + 1_000);
+        throw new Error("pause before catalogue unit");
+      }
+      return origSeal();
+    });
+    try {
+      Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runBeforeCat }));
+    } finally {
+      pauseBeforeCat.mockRestore();
+    }
+    // Commit just 1 configuration prerequisite unit (well before catalogue), then abandon.
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    sys.clock.advance(5 * 60_000 + 1);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runBeforeCat }));
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runBeforeCat, confirmationHost: HOST }));
+    await assertZeroConfigOrphans();
+    const listed = Browser.ok(await admin.browser.query<{ products: { publicId: string; rowVersion: number }[] }[]>("orders.admin.catalog.list"));
+    const visibleProd = listed.flatMap((g) => g.products).find((p) => p.publicId === recreated.productId);
+    expect(visibleProd).toBeDefined();
+    Browser.ok(await admin.browser.mutate("orders.admin.catalog.updateProduct", {
+      productId: recreated.productId, expectedVersion: visibleProd!.rowVersion, groupId: recreated.groupId,
+      sortOrder: 0, active: true, name: "Synthetic Packet 1 Standard Edited", description: "Edited after abandon",
+      features: ["Synthetic feature"], priceMinor: 12_000, currency: "USD", packetNumber: 1, tier: "Standard",
+    }));
+
+    // (2): Pre-existing orphan catalog_products (missing group + missing versions, reproducing tester's DB state)
+    // is completely cleaned by a later reset, freeing the key and Packet 1 Standard tier.
+    await sys.t.pool.query("DELETE FROM catalog_product_versions");
+    await sys.t.pool.query("DELETE FROM catalog_groups");
+    expect(await countSql("SELECT COUNT(*) AS n FROM catalog_products p LEFT JOIN catalog_groups g ON g.id = p.group_id WHERE g.id IS NULL")).toBe(1);
+    sys.clock.advance(5 * 60_000 + 1);
+    const runCleanOrphans = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+    const startedClean = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runCleanOrphans }));
+    const doneClean = startedClean.state === "running" ? await continueUntilDone(runCleanOrphans) : startedClean;
+    expect(doneClean.state).toBe("completed");
+    expect(await countSql("SELECT COUNT(*) AS n FROM catalog_products")).toBe(0);
+    expect(await countSql("SELECT COUNT(*) AS n FROM catalog_groups")).toBe(0);
+    expect(await countSql("SELECT COUNT(*) AS n FROM catalog_product_versions")).toBe(0);
+    await assertZeroConfigOrphans();
+    // Recreate Packet 1 Standard with the exact same productKey after cleanup.
+    await seedPacket1Standard();
   });
 });
