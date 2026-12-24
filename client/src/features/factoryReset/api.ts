@@ -3,7 +3,10 @@
  * Contract source: `docs/engineering/INCREMENT_25_CONTRACT.md` (r2.1, Frozen API).
  */
 import { useMemo } from "react";
+import { BACKUPS_OUTCOMES, type BackupsOutcome } from "@shared/factoryResetOutcomes";
 import { useTRPCClient } from "@/lib/trpc";
+
+export { BACKUPS_OUTCOMES, type BackupsOutcome };
 
 export type ResetOptions = {
   staff: boolean;
@@ -128,6 +131,16 @@ export type RunState =
 
 export type NotRemovedReason = "invalid_key" | "object_missing" | "still_referenced" | "held";
 
+export type EffectiveBackupsOption = BackupsOutcome;
+
+export type EvidenceSummary =
+  | "independent_delivery"
+  | "delivered_not_counted"
+  | "no_channel"
+  | "pending"
+  | "not_completed"
+  | "failed";
+
 export type RunView = {
   runId: string;
   state: RunState;
@@ -135,6 +148,11 @@ export type RunView = {
   stageIndex: number;
   stageCount: number;
   options: ResetOptions;
+  effectiveOptions?: {
+    staff: boolean;
+    configuration: boolean;
+    backups: EffectiveBackupsOption;
+  };
   confirmedAt: string;
   windowEndsAt: string;
   startDeadline: string;
@@ -146,6 +164,8 @@ export type RunView = {
   notRemoved: (CountLine & { reason: NotRemovedReason })[];
   evidence: {
     state: "pending" | "sent" | "none_acknowledged" | "failed";
+    summary?: EvidenceSummary;
+    notCounted?: { mail: number; siem: number };
     mail: { recipients: number; sent: number; failed: number; otherThanActor: number };
     siem: { destinationName: string; status: "delivered" | "failed" | "skipped" }[];
   };
@@ -160,10 +180,17 @@ export type RunView = {
 
 export type InstallationKind = "native" | "docker";
 
+export type ReadinessLastRun = {
+  runId: string;
+  state: "completed" | "cancelled" | "expired" | "failed" | "abandoned";
+  finishedAt: string;
+};
+
 export type Readiness = {
   checks: { code: ReasonCode; ok: boolean; plainReason: string }[];
   canPreview: boolean;
   openRun: RunView | null;
+  lastRun?: ReadinessLastRun | null;
   installationKind: InstallationKind;
 };
 
@@ -368,7 +395,7 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   EVIDENCE_PENDING: "Evidence delivery is still pending. Refresh the run status before starting.",
   EVIDENCE_NOT_INDEPENDENT: "Evidence must reach a destination or recipient other than the acting administrator.",
   AUDIT_SEAL_INCOMPLETE: "The audit log could not be sealed in time, so the next step did not proceed. Review the run or try again.",
-  SIEM_SPOOL_INCOMPLETE: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start.",
+  SIEM_SPOOL_INCOMPLETE: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start. Fix the destination or disable it, then continue.",
   WINDOW_OPEN: "The 10-minute cancel window is still open. Wait until it ends before starting.",
   WINDOW_CLOSED: "The cancel window has ended; this run can no longer be cancelled.",
   RUN_EXPIRED: "The start deadline passed before the reset started. The gate has been released.",
@@ -386,6 +413,70 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
  * Formats the remaining duration until a server-provided ISO timestamp.
  * Returns "0m 00s" once reached. Never invents deadlines on the client.
  */
+export function describeEvidenceDelivery(
+  evidence: RunView["evidence"],
+  options?: { liveRun?: boolean },
+): {
+  label: string;
+  tone: "info" | "success" | "warning" | "danger" | "neutral";
+} {
+  const summary: string =
+    evidence.summary ??
+    (evidence.state === "sent"
+      ? "independent_delivery"
+      : evidence.state === "pending"
+        ? "pending"
+        : evidence.state === "failed"
+          ? "failed"
+          : evidence.mail.sent > 0 || evidence.siem.some((dest) => dest.status === "delivered")
+            ? "delivered_not_counted"
+            : "no_channel");
+
+  switch (summary) {
+    case "independent_delivery":
+      return { label: "Delivered to independent off-box channels", tone: "success" };
+    case "delivered_not_counted":
+      return { label: "Sent — no independent off-box evidence (acknowledged)", tone: "warning" };
+    case "no_channel":
+      return { label: "No off-box channels configured (acknowledged)", tone: "warning" };
+    case "pending":
+      return { label: "Delivery pending", tone: "info" };
+    case "not_completed":
+      if (options?.liveRun) {
+        return { label: "Delivery pending", tone: "info" };
+      }
+      return { label: "Not completed", tone: "neutral" };
+    case "failed":
+      return { label: "Delivery failed", tone: "danger" };
+    default:
+      return { label: "Evidence delivery status could not be determined", tone: "neutral" };
+  }
+}
+
+export function describeEffectiveBackups(
+  backups: BackupsOutcome | string,
+  requestedDelete: boolean,
+  removedBackupsCount = 0,
+): string {
+  const requestedNote = requestedDelete ? "deletion was requested" : "keep was requested";
+  switch (backups) {
+    case "kept":
+      return `Backups were not deleted (${requestedNote})`;
+    case "to_delete":
+      return "Local backups scheduled for deletion";
+    case "deleted":
+      return "Local backups deleted";
+    case "partly_deleted":
+      return removedBackupsCount > 0
+        ? `Some backup archives were deleted before the run stopped (${removedBackupsCount} ${removedBackupsCount === 1 ? "archive" : "archives"} removed)`
+        : "Some backup archives were deleted before the run stopped";
+    case "skipped_docker":
+      return `Backups were not deleted — skipped on Docker installation (${requestedNote})`;
+    default:
+      return "Backup archive outcome could not be determined";
+  }
+}
+
 export function formatRemaining(targetIso: string, nowMs: number): string {
   const diffMs = Math.max(0, new Date(targetIso).getTime() - nowMs);
   const totalSeconds = Math.ceil(diffMs / 1000);

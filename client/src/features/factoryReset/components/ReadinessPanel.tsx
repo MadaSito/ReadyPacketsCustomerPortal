@@ -2,8 +2,9 @@
  * Factory reset readiness checklist and scope options (D2, D3, D4).
  * Options default to off; uses native checkboxes for keyboard and screen-reader accessibility.
  */
-import { Badge, Button, Callout, Card } from "@/ui";
-import type { Readiness, ResetOptions } from "../api";
+import { Link } from "wouter";
+import { Badge, Button, Callout, Card, formatDateTime } from "@/ui";
+import { RUN_STATE_META, type Readiness, type ResetOptions } from "../api";
 
 interface ReadinessPanelProps {
   readiness: Readiness;
@@ -25,9 +26,29 @@ export function ReadinessPanel({
   refreshing,
 }: ReadinessPanelProps) {
   const failedChecks = readiness.checks.filter((check) => !check.ok);
+  const lastRun = readiness.lastRun ?? null;
+  const lastRunMeta = lastRun ? RUN_STATE_META[lastRun.state] : null;
 
   return (
     <div className="grid min-w-0 gap-4">
+      {lastRun && lastRunMeta ? (
+        <Callout
+          tone={lastRun.state === "expired" || lastRun.state === "failed" || lastRun.state === "abandoned" ? "warning" : "info"}
+          title={`Latest factory reset run: ${lastRunMeta.label.toLowerCase()}`}
+          actions={
+            <Button asChild variant="secondary" size="sm" className="min-h-11 min-w-11">
+              <Link href={`/admin/factory-reset/report/${encodeURIComponent(lastRun.runId)}`}>
+                View report
+              </Link>
+            </Button>
+          }
+        >
+          <p>
+            Run {lastRun.runId} ended as {lastRunMeta.label.toLowerCase()} on {formatDateTime(lastRun.finishedAt)}.
+          </p>
+        </Callout>
+      ) : null}
+
       <Card
         title="Readiness checks"
         description="Every check must pass before you can preview or schedule a factory reset."
@@ -36,7 +57,7 @@ export function ReadinessPanel({
             <Badge tone={readiness.canPreview ? "success" : "warning"}>
               {readiness.canPreview ? "Ready to preview" : `${failedChecks.length} check${failedChecks.length === 1 ? "" : "s"} blocking`}
             </Badge>
-            <Button variant="ghost" size="sm" onClick={onRefresh} loading={refreshing}>
+            <Button variant="ghost" size="sm" className="min-h-11 min-w-11" onClick={onRefresh} loading={refreshing}>
               Recheck
             </Button>
           </div>

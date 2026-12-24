@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueList } from "@/ui";
 import {
+  describeEvidenceDelivery,
   formatRemaining,
   RUN_STATE_META,
   STAGE_LABELS,
@@ -22,16 +23,6 @@ interface RunActivePanelProps {
   onRefresh: () => void;
   refreshing: boolean;
 }
-
-const EVIDENCE_STATE_META: Record<
-  RunView["evidence"]["state"],
-  { label: string; tone: "info" | "success" | "warning" | "danger" }
-> = {
-  pending: { label: "Delivery pending", tone: "info" },
-  sent: { label: "Delivered", tone: "success" },
-  none_acknowledged: { label: "None configured (acknowledged)", tone: "warning" },
-  failed: { label: "Delivery failed", tone: "danger" },
-};
 
 export function RunActivePanel({
   run,
@@ -61,7 +52,8 @@ export function RunActivePanel({
   }, [actionError]);
 
   const stateMeta = RUN_STATE_META[run.state];
-  const evidenceMeta = EVIDENCE_STATE_META[run.evidence.state];
+  const evidenceMeta = describeEvidenceDelivery(run.evidence, { liveRun: true });
+  const notCountedTotal = (run.evidence.notCounted?.mail ?? 0) + (run.evidence.notCounted?.siem ?? 0);
   const windowOpen = new Date(run.windowEndsAt).getTime() > nowMs;
   const startExpired = new Date(run.startDeadline).getTime() <= nowMs;
   const progressPct =
@@ -87,7 +79,7 @@ export function RunActivePanel({
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={stateMeta.tone}>{stateMeta.label}</Badge>
-            <Button variant="ghost" size="sm" onClick={onRefresh} loading={refreshing}>
+            <Button variant="ghost" size="sm" className="min-h-11 min-w-11" onClick={onRefresh} loading={refreshing}>
               Refresh
             </Button>
           </div>
@@ -300,6 +292,11 @@ export function RunActivePanel({
             { label: "SIEM destinations", value: <span className="tabular-nums">{run.evidence.siem.length}</span> },
           ]}
         />
+        {notCountedTotal > 0 ? (
+          <p className="mt-3 text-xs text-text-secondary">
+            {notCountedTotal} {notCountedTotal === 1 ? "delivery was" : "deliveries were"} sent on channels changed within 24 hours before confirmation and did not count as independent evidence.
+          </p>
+        ) : null}
         {run.evidence.siem.length > 0 ? (
           <ul className="mt-3 grid gap-2 sm:grid-cols-2">
             {run.evidence.siem.map((dest) => (

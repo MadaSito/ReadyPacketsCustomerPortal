@@ -74,10 +74,12 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [factors, setFactors] = useState<StepUpFactors>(DEFAULT_FACTORS);
   const pendingRef = useRef<Pending | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const request = useCallback(
     (options?: { reason?: string }) =>
       new Promise<boolean>((resolve) => {
+        openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const next = { reason: options?.reason, resolve };
         pendingRef.current = next;
         setPending(next);
@@ -114,7 +116,7 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
   return (
     <StepUpContext.Provider value={value}>
       {children}
-      {pending ? <StepUpDialog key={dialogKey} reason={pending.reason} factors={factors} onDone={finish} /> : null}
+      {pending ? <StepUpDialog key={dialogKey} reason={pending.reason} factors={factors} onDone={finish} returnFocusRef={openerRef} /> : null}
     </StepUpContext.Provider>
   );
 }
@@ -130,10 +132,12 @@ function StepUpDialog({
   reason,
   factors,
   onDone,
+  returnFocusRef,
 }: {
   reason?: string;
   factors: StepUpFactors;
   onDone: (ok: boolean) => void;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
 }) {
   const api = useAuthApi();
   const allowed = deriveFactorMethods(
@@ -211,6 +215,7 @@ function StepUpDialog({
       open
       onOpenChange={(open) => !open && !busy && onDone(false)}
       dismissible={!busy}
+      returnFocusRef={returnFocusRef}
       title="Confirm it's you"
       description={reason ?? "This action needs a recent verification. Enter your password and a second factor."}
       size="sm"

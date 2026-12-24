@@ -255,6 +255,7 @@ describe("useStepUp", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Do it: StepUpCancelledError" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Do it: StepUpCancelledError" })).toHaveFocus());
     expect(action).toHaveBeenCalledTimes(1);
   });
 });

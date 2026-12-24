@@ -11,7 +11,9 @@ import type { AuthApi } from "@/lib/authApi";
 import { TRPCProvider } from "@/lib/trpc";
 import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import MaintenancePage from "@/features/jobs/pages/MaintenancePage";
-import type { PreviewView, Readiness, RunView } from "./api";
+import { BACKUPS_OUTCOMES } from "@shared/factoryResetOutcomes";
+import { describeEffectiveBackups, describeEvidenceDelivery, type PreviewView, type Readiness, type RunView } from "./api";
+import { RunReportPanel } from "./components/RunReportPanel";
 import FactoryResetPage from "./pages/FactoryResetPage";
 import FactoryResetReportPage from "./pages/FactoryResetReportPage";
 
@@ -23,6 +25,7 @@ class FakeTrpcError extends Error {
       reasonCode: string;
       safeMessage: string;
       requestId: string;
+      details?: Record<string, unknown>;
     },
   ) {
     super(safe.safeMessage);
@@ -621,5 +624,174 @@ describe("Factory reset screens (Increment 25)", () => {
       });
     });
     await expectNoAxeViolations(dockerRender.container);
+  });
+
+  it("D3 + D5 + N-25z + D12: renders lastRun link, honest evidence summaries (delivered_not_counted / not_completed + notCounted), and effectiveOptions.backups", async () => {
+    const expiredRun: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_exp_01",
+      state: "expired",
+      startedAt: null,
+      finishedAt: "2026-12-23T20:10:00.000Z",
+      options: { staff: false, backups: true, configuration: false },
+      effectiveOptions: { staff: false, configuration: false, backups: "kept" },
+      evidence: {
+        state: "pending",
+        summary: "not_completed",
+        notCounted: { mail: 1, siem: 0 },
+        mail: { recipients: 1, sent: 0, failed: 0, otherThanActor: 0 },
+        siem: [],
+      },
+      plainStatus: "The start deadline passed before the reset started.",
+    };
+
+    const readinessRender = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({
+        ...readyFixture,
+        openRun: null,
+        lastRun: {
+          runId: "run_exp_01",
+          state: "expired",
+          finishedAt: "2026-12-23T20:10:00.000Z",
+        },
+      }),
+      "factoryReset.current": () => null,
+    });
+
+    await screen.findByText(/Latest factory reset run: expired/i);
+    const reportLink = screen.getByRole("link", { name: "View report" });
+    expect(reportLink).toHaveAttribute("href", "/admin/factory-reset/report/run_exp_01");
+    expect(reportLink.className).toContain("min-h-11");
+    readinessRender.unmount();
+
+    const reportRender = renderUi(
+      <main>
+        <RunReportPanel run={expiredRun} />
+      </main>,
+    );
+    expect(screen.getByText("Effective options")).toBeInTheDocument();
+    expect(screen.getByText("Backups were not deleted (deletion was requested)")).toBeInTheDocument();
+    expect(screen.getAllByText("Not completed").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/1 delivery was sent on channels changed within 24 hours/i)).toBeInTheDocument();
+    reportRender.unmount();
+
+    const partlyDeletedRun: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_part_03",
+      state: "abandoned",
+      options: { staff: false, backups: true, configuration: false },
+      effectiveOptions: { staff: false, configuration: false, backups: "partly_deleted" },
+      removed: [{ category: "backups", label: "Local backup archives", count: 3 }],
+    };
+    const partlyRender = renderUi(
+      <main>
+        <RunReportPanel run={partlyDeletedRun} />
+      </main>,
+    );
+    expect(
+      screen.getByText("Some backup archives were deleted before the run stopped (3 archives removed)"),
+    ).toBeInTheDocument();
+    partlyRender.unmount();
+
+    const dockerDeliveredRun: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_doc_02",
+      state: "completed",
+      options: { staff: false, backups: true, configuration: true },
+      effectiveOptions: { staff: false, configuration: true, backups: "skipped_docker" },
+      evidence: {
+        state: "none_acknowledged",
+        summary: "delivered_not_counted",
+        notCounted: { mail: 1, siem: 1 },
+        mail: { recipients: 1, sent: 1, failed: 0, otherThanActor: 0 },
+        siem: [{ destinationName: "SIEM A", status: "delivered" }],
+      },
+    };
+    const dockerRunRender = renderUi(
+      <main>
+        <RunReportPanel run={dockerDeliveredRun} />
+      </main>,
+    );
+    expect(
+      screen.getByText(/Backups were not deleted — skipped on Docker installation \(deletion was requested\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Sent — no independent off-box evidence (acknowledged)").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/2 deliveries were sent on channels changed within 24 hours/i)).toBeInTheDocument();
+    dockerRunRender.unmount();
+
+    const unknownValuesRun: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_unk_04",
+      state: "completed",
+      effectiveOptions: {
+        staff: false,
+        configuration: false,
+        backups: "future_backups_state" as RunView["effectiveOptions"] extends { backups: infer B } ? B : never,
+      },
+      evidence: {
+        ...scheduledRunFixture.evidence,
+        summary: "future_evidence_state" as NonNullable<RunView["evidence"]["summary"]>,
+      },
+    };
+    renderUi(
+      <main>
+        <RunReportPanel run={unknownValuesRun} />
+      </main>,
+    );
+    expect(screen.getByText("Backup archive outcome could not be determined")).toBeInTheDocument();
+    expect(screen.getAllByText("Evidence delivery status could not be determined").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/future_backups_state/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/future_evidence_state/)).not.toBeInTheDocument();
+
+    for (const outcome of BACKUPS_OUTCOMES) {
+      const label = describeEffectiveBackups(outcome, true, 2);
+      expect(label).not.toBe("Backup archive outcome could not be determined");
+      expect(label.toLowerCase()).not.toContain("cancelled");
+    }
+    expect(
+      describeEvidenceDelivery({ ...expiredRun.evidence, summary: "not_completed" }, { liveRun: true }).label,
+    ).toBe("Delivery pending");
+  });
+
+  it("D9 + D14: surfaces WINDOW_OPEN windowEndsAt timestamp and enforces 44px Try again button on readiness error", async () => {
+    const user = userEvent.setup();
+    const errRender = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => {
+        throw new FakeTrpcError(500, {
+          domainCode: "INTERNAL",
+          reasonCode: "INTERNAL",
+          safeMessage: "Temporary network error",
+          requestId: "req_err_01",
+        });
+      },
+      "factoryReset.current": () => null,
+    });
+    const retryBtn = await screen.findByRole("button", { name: "Try again" });
+    expect(retryBtn.className).toContain("min-h-11");
+    expect(retryBtn.className).toContain("min-w-11");
+    errRender.unmount();
+
+    const openRun: RunView = {
+      ...scheduledRunFixture,
+      state: "scheduled",
+      can: { cancel: true, start: true, continue: false, abandon: false },
+    };
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, canPreview: false, openRun }),
+      "factoryReset.current": () => openRun,
+      "factoryReset.start": () => {
+        throw new FakeTrpcError(409, {
+          domainCode: "WINDOW_OPEN",
+          reasonCode: "WINDOW_OPEN",
+          safeMessage: "The 10-minute cancel window is still open.",
+          requestId: "req_win_01",
+          details: { windowEndsAt: "2026-12-23T20:15:00.000Z" },
+        });
+      },
+    });
+
+    const startBtn = await screen.findByRole("button", { name: "Start reset" });
+    await user.click(startBtn);
+    await screen.findByText(/The cancel window ends at/i);
   });
 });

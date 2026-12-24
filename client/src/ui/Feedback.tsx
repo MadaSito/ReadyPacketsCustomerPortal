@@ -184,7 +184,7 @@ function GenericErrorState({ error, title = "We couldn't load this", message, on
       live="assertive"
       title={title}
       className={className}
-      actions={onRetry ? <Button variant="secondary" size="sm" onClick={onRetry}>Try again</Button> : undefined}
+      actions={onRetry ? <Button variant="secondary" size="sm" className="min-h-11 min-w-11" onClick={onRetry}>Try again</Button> : undefined}
     >
       <p>{message ?? errorMessage(error)}</p>
       {safe?.requestId && safe.requestId !== "unknown" ? <p className="mt-1 text-xs text-muted">Reference: <code>{safe.requestId}</code></p> : null}

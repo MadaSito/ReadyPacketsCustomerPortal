@@ -5,6 +5,8 @@
 import { Link } from "wouter";
 import { Badge, Button, Callout, Card, formatDateTime, KeyValueList } from "@/ui";
 import {
+  describeEffectiveBackups,
+  describeEvidenceDelivery,
   honestCategoryNote,
   NOT_REMOVED_REASON_LABELS,
   RUN_STATE_META,
@@ -28,6 +30,24 @@ const SPOOL_TONES: Record<
 
 export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
   const stateMeta = RUN_STATE_META[run.state];
+  const evidenceMeta = describeEvidenceDelivery(run.evidence);
+  const notCountedTotal = (run.evidence.notCounted?.mail ?? 0) + (run.evidence.notCounted?.siem ?? 0);
+  const removedBackupsCount = run.removed.find((line) => line.category === "backups")?.count ?? 0;
+  const optionsSummary = run.effectiveOptions
+    ? [
+        run.effectiveOptions.staff ? "Remove staff" : null,
+        describeEffectiveBackups(run.effectiveOptions.backups, run.options.backups, removedBackupsCount),
+        run.effectiveOptions.configuration ? "Reset configuration" : null,
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : [
+        run.options.staff ? "Remove staff" : null,
+        run.options.backups ? "Delete local backups" : null,
+        run.options.configuration ? "Reset configuration" : null,
+      ]
+        .filter(Boolean)
+        .join(", ") || "Core operational data only";
 
   return (
     <div className="grid min-w-0 gap-4">
@@ -62,14 +82,8 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
                 : run.actingAdministrator.publicId,
             },
             {
-              label: "Options selected",
-              value: [
-                run.options.staff ? "Remove staff" : null,
-                run.options.backups ? "Delete local backups" : null,
-                run.options.configuration ? "Reset configuration" : null,
-              ]
-                .filter(Boolean)
-                .join(", ") || "Core operational data only",
+              label: run.effectiveOptions ? "Effective options" : "Options selected",
+              value: optionsSummary,
             },
             ...(run.abandonedBy
               ? [
@@ -154,16 +168,24 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
       </div>
 
       <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-        <Card title="Evidence delivery">
+        <Card
+          title="Evidence delivery"
+          actions={<Badge tone={evidenceMeta.tone}>{evidenceMeta.label}</Badge>}
+        >
           <KeyValueList
             columns={2}
             items={[
-              { label: "Status", value: run.evidence.state },
+              { label: "Status", value: evidenceMeta.label },
               { label: "Mail recipients", value: <span className="tabular-nums">{run.evidence.mail.recipients}</span> },
               { label: "Mail sent / failed", value: <span className="tabular-nums">{run.evidence.mail.sent} / {run.evidence.mail.failed}</span> },
               { label: "Recipients other than actor", value: <span className="tabular-nums">{run.evidence.mail.otherThanActor}</span> },
             ]}
           />
+          {notCountedTotal > 0 ? (
+            <p className="mt-3 text-xs text-text-secondary">
+              {notCountedTotal} {notCountedTotal === 1 ? "delivery was" : "deliveries were"} sent on channels changed within 24 hours before confirmation and did not count as independent evidence.
+            </p>
+          ) : null}
           {run.evidence.siem.length > 0 ? (
             <ul className="mt-3 grid gap-2">
               {run.evidence.siem.map((dest) => (

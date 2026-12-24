@@ -6,7 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { errorMessage, safeError } from "@/lib/trpc";
-import { Callout, ErrorState, PageHeader, Skeleton, StepUpCancelledError, useStepUp } from "@/ui";
+import { Callout, ErrorState, formatDateTime, PageHeader, Skeleton, StepUpCancelledError, useStepUp } from "@/ui";
 import {
   isTerminalRunState,
   REASON_FALLBACK_MESSAGES,
@@ -31,11 +31,21 @@ const DEFAULT_OPTIONS: ResetOptions = {
 function formatFactoryResetError(error: unknown): { code: ReasonCode | null; message: string } {
   const safe = safeError(error);
   const code = (safe?.domainCode as ReasonCode | undefined) ?? null;
-  if (safe?.safeMessage) return { code, message: safe.safeMessage };
-  if (code && REASON_FALLBACK_MESSAGES[code]) {
-    return { code, message: REASON_FALLBACK_MESSAGES[code] };
+  const windowEndsAt =
+    code === "WINDOW_OPEN" && typeof safe?.details?.windowEndsAt === "string"
+      ? safe.details.windowEndsAt
+      : null;
+  const baseMessage =
+    safe?.safeMessage ??
+    (code && REASON_FALLBACK_MESSAGES[code]) ??
+    errorMessage(error, "The factory reset action could not be completed.");
+  if (windowEndsAt) {
+    const formattedEnd = formatDateTime(windowEndsAt);
+    if (!baseMessage.includes(formattedEnd)) {
+      return { code, message: `${baseMessage} The cancel window ends at ${formattedEnd}.` };
+    }
   }
-  return { code, message: errorMessage(error, "The factory reset action could not be completed.") };
+  return { code, message: baseMessage };
 }
 
 export default function FactoryResetPage() {
