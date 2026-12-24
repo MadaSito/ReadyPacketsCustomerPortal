@@ -1397,10 +1397,37 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     const dCancel = await staffCaller.production.order.requestP101({ orderPublicId: oCancel.orderPublicId });
     mockOrders.get(oCancel.orderPublicId)!.scope.statusKey = "canceled";
 
+    // 4. L-P10: Order moved to custom cancel-key status after queueing -> `ORDER_CANCELED`, zero HTTP, `payload_enc = NULL`
+    const oCustomCancelKey = seedOrderAndCustomer({
+      orderId: 804,
+      orderPublicId: "01JORDER000000000000000804",
+      reference: "ORD-CANCEL-804",
+      packets: [{ packetNumber: 5, tier: "Premium" }],
+    });
+    const dCustomCancelKey = await staffCaller.production.order.requestP101({
+      orderPublicId: oCustomCancelKey.orderPublicId,
+    });
+    mockOrders.get(oCustomCancelKey.orderPublicId)!.scope.statusKey = "canceled_by_customer";
+
+    // 5. L-P10: Order moved to custom catalogue-canceled status (`statusCanceled: true`) after queueing -> `ORDER_CANCELED`, zero HTTP, `payload_enc = NULL`
+    const oCatalogCancel = seedOrderAndCustomer({
+      orderId: 805,
+      orderPublicId: "01JORDER000000000000000805",
+      reference: "ORD-CANCEL-805",
+      packets: [{ packetNumber: 5, tier: "Premium" }],
+    });
+    const dCatalogCancel = await staffCaller.production.order.requestP101({
+      orderPublicId: oCatalogCancel.orderPublicId,
+    });
+    mockOrders.get(oCatalogCancel.orderPublicId)!.scope.statusKey = "voided_custom";
+    mockOrders.get(oCatalogCancel.orderPublicId)!.scope.statusCanceled = true;
+
     const results = await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
     expect(results).toEqual([
       { outcome: "failed", reasonCode: "ORDER_LOCKED", retryable: false },
       { outcome: "failed", reasonCode: "ORDER_OWNER_CHANGED", retryable: false },
+      { outcome: "failed", reasonCode: "ORDER_CANCELED", retryable: false },
+      { outcome: "failed", reasonCode: "ORDER_CANCELED", retryable: false },
       { outcome: "failed", reasonCode: "ORDER_CANCELED", retryable: false },
     ]);
     expect(httpCalls).toHaveLength(0);
@@ -1409,6 +1436,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       [dHold.publicId, "ORDER_LOCKED"],
       [dReassign.publicId, "ORDER_OWNER_CHANGED"],
       [dCancel.publicId, "ORDER_CANCELED"],
+      [dCustomCancelKey.publicId, "ORDER_CANCELED"],
+      [dCatalogCancel.publicId, "ORDER_CANCELED"],
     ] as const) {
       const [row] = await tdb.db
         .select()

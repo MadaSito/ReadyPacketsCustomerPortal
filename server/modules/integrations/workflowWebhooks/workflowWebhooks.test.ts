@@ -1327,6 +1327,216 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
     }
   });
 
+  it("L-P10: paid or bypassed orders in built-in or custom canceled statuses are refused with ORDER_CANCELED for P101 and P201 across all payment/phase rule-table combinations, while non-canceled staff bypass stays unchanged", async () => {
+    const admin = makeStepUpAdmin(h);
+    await configureWebhooksAndProduction(admin);
+    const { ownerUserId } = seedOrder({ orderId: 710, lockState: "none" });
+    await mod.production.setWorkflowAutoQueue(admin, {
+      workflowKey: "default_packet_v3",
+      p101OnPaymentConfirmed: true,
+      p201OnPhase1Locked: true,
+    });
+
+    const noPaymentStages: NonNullable<MockOrderRecord["stages"]> = [
+      {
+        key: "fulfillment",
+        label: "Fulfillment",
+        statusKeys: ["intake_open"],
+        completesOn: "status",
+        progression: "staff_only",
+      },
+    ];
+
+    let nextId = 8000;
+    const addOrder = (opts: {
+      publicId: string;
+      reference: string;
+      statusKey: string;
+      statusCanceled?: boolean;
+      currentStageKey: string;
+      paymentState: NonNullable<MockOrderRecord["paymentState"]>;
+      intakeLocked?: boolean;
+      stages?: MockOrderRecord["stages"];
+    }) => {
+      const id = nextId++;
+      mockOrders.set(opts.publicId, {
+        access: {
+          id,
+          publicId: opts.publicId,
+          reference: opts.reference,
+          ownerUserId,
+          ownerPublicId: mockUsers.get(ownerUserId)!.publicId,
+          statusKey: opts.statusKey,
+          lockState: "none",
+          locked: false,
+          readOnlyImported: false,
+          accessRole: "staff",
+          canWrite: true,
+          origin: "portal",
+          version: 1,
+          workflowVersionId: 7,
+        },
+        scope: {
+          orderId: id,
+          orderPublicId: opts.publicId,
+          reference: opts.reference,
+          ownerUserId,
+          statusKey: opts.statusKey,
+          ...(opts.statusCanceled !== undefined ? { statusCanceled: opts.statusCanceled } : {}),
+          lockState: "none",
+          origin: "portal",
+          packets: [{ packetNumber: 1, tier: "Standard" }],
+          otherItemCount: 0,
+        },
+        workflowKey: "default_packet_v3",
+        currentStageKey: opts.currentStageKey,
+        intakeLocked: opts.intakeLocked ?? true,
+        paymentState: opts.paymentState,
+        stages: opts.stages,
+      });
+      return id;
+    };
+
+    const canceledStatuses: readonly { label: string; statusKey: string; statusCanceled?: boolean }[] = [
+      { label: "built_in", statusKey: "canceled", statusCanceled: true },
+      { label: "custom_key", statusKey: "canceled_by_customer" },
+      { label: "custom_catalog", statusKey: "voided_custom", statusCanceled: true },
+    ];
+
+    const ruleTableCases: readonly {
+      tag: string;
+      currentStageKey: string;
+      paymentState: NonNullable<MockOrderRecord["paymentState"]>;
+      stages?: MockOrderRecord["stages"];
+    }[] = [
+      // Payment phase present, past payment (staff bypass & paid)
+      { tag: "past_unpaid", currentStageKey: "phase_1_intake", paymentState: "unpaid" },
+      { tag: "past_paid", currentStageKey: "phase_1_intake", paymentState: "paid" },
+      // Payment phase present, unmapped stage (stage index -1) with paid
+      { tag: "unmap_paid", currentStageKey: "", paymentState: "paid" },
+      // Payment phase present, on payment phase across all payment states
+      { tag: "pay_paid", currentStageKey: "awaiting_payment", paymentState: "paid" },
+      { tag: "pay_nreq", currentStageKey: "awaiting_payment", paymentState: "not_required" },
+      { tag: "pay_unpd", currentStageKey: "awaiting_payment", paymentState: "unpaid" },
+      { tag: "pay_pend", currentStageKey: "awaiting_payment", paymentState: "pending_async" },
+      { tag: "pay_pref", currentStageKey: "awaiting_payment", paymentState: "partially_refunded" },
+      { tag: "pay_refd", currentStageKey: "awaiting_payment", paymentState: "refunded" },
+      // No payment phase across all payment states
+      { tag: "np_paid", currentStageKey: "fulfillment", paymentState: "paid", stages: noPaymentStages },
+      { tag: "np_nreq", currentStageKey: "fulfillment", paymentState: "not_required", stages: noPaymentStages },
+      { tag: "np_unpd", currentStageKey: "fulfillment", paymentState: "unpaid", stages: noPaymentStages },
+      { tag: "np_pend", currentStageKey: "fulfillment", paymentState: "pending_async", stages: noPaymentStages },
+      { tag: "np_pref", currentStageKey: "fulfillment", paymentState: "partially_refunded", stages: noPaymentStages },
+      { tag: "np_refd", currentStageKey: "fulfillment", paymentState: "refunded", stages: noPaymentStages },
+    ];
+
+    let caseSeq = 0;
+    for (const statusVariant of canceledStatuses) {
+      for (const tc of ruleTableCases) {
+        caseSeq += 1;
+        const suffix = String(caseSeq).padStart(4, "0");
+        const orderPublicId = `01JLP10CANC00000000000${suffix}`;
+        addOrder({
+          publicId: orderPublicId,
+          reference: `RP-LP10-${statusVariant.label}-${tc.tag}`,
+          statusKey: statusVariant.statusKey,
+          statusCanceled: statusVariant.statusCanceled,
+          currentStageKey: tc.currentStageKey,
+          paymentState: tc.paymentState,
+          intakeLocked: true,
+          stages: tc.stages,
+        });
+
+        const preview = await mod.production.previewOrder(admin, { orderPublicId });
+        expect(preview.p101.eligible).toBe(false);
+        expect(preview.p101.validationErrors.map((e) => e.code)).toContain("ORDER_CANCELED");
+        expect(preview.p201.eligible).toBe(false);
+        expect(preview.p201.validationErrors.map((e) => e.code)).toContain("ORDER_CANCELED");
+
+        await expect(mod.production.requestP101(admin, { orderPublicId })).rejects.toMatchObject({
+          reasonCode: "ORDER_CANCELED",
+        });
+        await expect(
+          mod.production.requestP201(admin, { orderPublicId, phase1ArtifactsConfirmed: true }),
+        ).rejects.toMatchObject({
+          reasonCode: "ORDER_CANCELED",
+        });
+
+        // Automatic P101 (even with bypassPaymentStageCheck: true) and automatic P201 must also refuse with ORDER_CANCELED
+        const autoP101 = await tdb.db.transaction((tx) =>
+          mod.production.enqueueWorkflowDispatch(
+            {
+              phase: "P101",
+              orderPublicId,
+              stageKey: tc.currentStageKey || null,
+              triggerSource: "lifecycle_payment_confirmed",
+              idempotencyKey: `lp10-auto-p101-${suffix}`,
+              actor: admin,
+              bypassPaymentStageCheck: true,
+            },
+            tx,
+          ),
+        );
+        expect(autoP101).toMatchObject({ outcome: "refused_precondition", reasonCode: "ORDER_CANCELED" });
+
+        const autoP201 = await tdb.db.transaction((tx) =>
+          mod.production.enqueueWorkflowDispatch(
+            {
+              phase: "P201",
+              orderPublicId,
+              stageKey: tc.currentStageKey || null,
+              triggerSource: "lifecycle_phase1_locked",
+              idempotencyKey: `lp10-auto-p201-${suffix}`,
+              actor: admin,
+            },
+            tx,
+          ),
+        );
+        expect(autoP201).toMatchObject({ outcome: "refused_precondition", reasonCode: "ORDER_CANCELED" });
+      }
+    }
+
+    // Staff bypass regression: non-canceled order advanced past payment while unpaid still allows P101 and P201
+    const staffBypassId = "01JLP10BYPASS0000000000001";
+    addOrder({
+      publicId: staffBypassId,
+      reference: "RP-LP10-STAFF-BYPASS",
+      statusKey: "intake_open",
+      statusCanceled: false,
+      currentStageKey: "phase_1_intake",
+      paymentState: "unpaid",
+      intakeLocked: true,
+    });
+    const bypassPreviewBeforeP101 = await mod.production.previewOrder(admin, { orderPublicId: staffBypassId });
+    expect(bypassPreviewBeforeP101.p101.eligible).toBe(true);
+    const p101BypassItem = await mod.production.requestP101(admin, { orderPublicId: staffBypassId });
+    expect(p101BypassItem.state).toBe("queued");
+
+    // Deliver P101 so the P101 hard gate is satisfied, then verify P201 is eligible and queues under staff bypass
+    const prodHandler = h.jobs.handlers.get(PRODUCTION_DELIVERY_JOB)!;
+    const p101Job = h.jobs.enqueued.find(
+      (j) =>
+        j.type === PRODUCTION_DELIVERY_JOB &&
+        (j.payload as { dispatchId: string }).dispatchId === p101BypassItem.publicId,
+    )!;
+    await prodHandler({
+      jobId: p101Job.jobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      attempt: 1,
+      fencingToken: 1,
+      correlationId: p101BypassItem.correlationId,
+      payload: p101Job.payload as never,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+
+    const bypassPreviewAfterP101 = await mod.production.previewOrder(admin, { orderPublicId: staffBypassId });
+    expect(bypassPreviewAfterP101.p201.eligible).toBe(true);
+    expect(
+      (await mod.production.requestP201(admin, { orderPublicId: staffBypassId, phase1ArtifactsConfirmed: true })).state,
+    ).toBe("queued");
+  });
+
   it("L-P1: skips and audits automatic P201 when no intake phase exists, allows manual P201 with warning and intake_gate, and keeps PHASE1_INTAKE_NOT_LOCKED when intake exists", async () => {
     const admin = makeStepUpAdmin(h);
     await configureWebhooksAndProduction(admin);

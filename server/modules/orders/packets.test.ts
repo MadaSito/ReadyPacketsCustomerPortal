@@ -12,7 +12,7 @@ import { createTestDeps, type fakePrincipal, type TestHarness } from "../../../t
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createOrdersModule, type OrdersModule } from "./index.js";
 import { ordersRouter } from "./router.js";
-import { orderLineItems, orders } from "./schema.js";
+import { orderLineItems, orders, orderStatusCatalog } from "./schema.js";
 import { percentOf, priceOrder } from "./pricing.js";
 import { FakeEngagement, FakeFiles, fakeIdentity, idemKey, insertUser, ordersTestSchema, type TestUser } from "./testSupport.js";
 import type { OfferingsImportInput } from "./catalog.js";
@@ -266,6 +266,7 @@ describe("offerings import, packet rules, bundle discount, quote, production sco
       reference: created.reference,
       ownerUserId: alice.id,
       statusKey: row!.statusKey,
+      statusCanceled: false,
       lockState: row!.lockState,
       origin: "portal",
       packets: [
@@ -277,6 +278,39 @@ describe("offerings import, packet rules, bundle discount, quote, production sco
     expect(await mod.getProductionScope(999_999)).toBeNull();
     const stored = await t.db.select().from(orderLineItems).where(eq(orderLineItems.orderId, row!.id));
     expect(stored.map((i) => i.tier).sort()).toEqual(["Basic", "Basic", null].sort());
+  });
+
+  it("L-P10: getProductionScope marks statusCanceled true for custom canceled statuses and category='canceled' catalogue rows", async () => {
+    const created = await mod.orders.create(alice.principal, {
+      projectName: "L-P10 Status Cancel Check",
+      items: [{ productPublicId: ids["synthetic-41-basic"]!, quantity: 1 }],
+      idempotencyKey: idemKey(),
+    });
+    const [row] = await t.db.select().from(orders).where(eq(orders.publicId, created.publicId));
+    expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(false);
+
+    // Custom status key containing "cancel" (created via standard catalogue rule)
+    await t.db.update(orders).set({ statusKey: "canceled_by_customer" }).where(eq(orders.id, row!.id));
+    expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(true);
+
+    // Legacy/custom catalogue row whose key omits "cancel" but category is "canceled"
+    await t.db.insert(orderStatusCatalog).values({
+      publicId: "01JLP10CATVOID000000000001",
+      key: "voided_legacy",
+      staffLabel: "Voided",
+      customerLabel: "Canceled",
+      tone: "neutral",
+      category: "canceled",
+      attention: "none",
+      position: 99,
+      retired: false,
+    });
+    await t.db.update(orders).set({ statusKey: "voided_legacy" }).where(eq(orders.id, row!.id));
+    expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(true);
+
+    // Active status remains false
+    await t.db.update(orders).set({ statusKey: "awaiting_payment" }).where(eq(orders.id, row!.id));
+    expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(false);
   });
 
   it("disabled rule: no discount and bundle is null", async () => {

@@ -110,7 +110,7 @@ checkCatalogViability(items: { productPublicId?: string; name: string; currency:
 //   Preflight: subtotal − discount = total, 0 ≤ discount ≤ subtotal, Σ lines = subtotal, packetNumber/tier both set or both null.
 
 // Production webhooks (integrations_engineer): trusted — the caller authorises first. Runs in the caller's tx, no locks.
-getProductionScope(orderId: number, opts?: { tx?: DbOrTx }): Promise<{ orderId; orderPublicId; reference; ownerUserId; statusKey;
+getProductionScope(orderId: number, opts?: { tx?: DbOrTx }): Promise<{ orderId; orderPublicId; reference; ownerUserId; statusKey; statusCanceled?;
   lockState; origin; packets: { packetNumber: number; tier: "Basic" | "Standard" | "Premium" }[] /* ascending */; otherItemCount: number } | null>
 
 // Offerings import (scripts/ops/catalog-import.ts, portable_contract_engineer)
