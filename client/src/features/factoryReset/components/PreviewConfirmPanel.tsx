@@ -4,7 +4,7 @@
  * required acknowledgements (including evidence_channels_changed), and typed canonical host confirmation.
  */
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueList } from "@/ui";
+import { Badge, Button, Callout, Card, Checkbox, Field, formatDateTime, Input, KeyValueList } from "@/ui";
 import {
   acknowledgementCopyForPreview,
   formatRemaining,
@@ -38,7 +38,12 @@ export function PreviewConfirmPanel({
   const [checkedAcks, setCheckedAcks] = useState<Partial<Record<RequiredAcknowledgement, boolean>>>({});
   const [typedHost, setTypedHost] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
@@ -74,9 +79,21 @@ export function PreviewConfirmPanel({
 
   const independence =
     preview.evidence.independence ?? (preview.evidence.offBoxEvidence ? "independent" : "no_channel");
+  const mailResetPreviewCopy = preview.mailSettingsResetNotice
+    ? preview.mailSettingsResetNotice.replace(/\balso cleared\b/i, "will also clear")
+    : "This reset will also clear the mail settings, so completion notices cannot be sent until mail is set up again.";
+  const backupsNoticeTitle = preview.options.backups
+    ? "Delete local backup archives: enabled"
+    : preview.backupsNotice && /docker/i.test(preview.backupsNotice)
+      ? "Local backups: not managed on Docker"
+      : "Delete local backup archives: kept on this server";
 
   return (
     <div className="grid min-w-0 gap-4">
+      <h2 ref={headingRef} tabIndex={-1} className="sr-only outline-none">
+        Factory reset preview and confirmation
+      </h2>
+
       <Callout tone="danger" title="Destructive action: review every count before scheduling">
         Scheduling a factory reset opens a {preview.cancelWindowMinutes}-minute cancel window before any data is deleted, locks the system gate, and requires fresh administrator verification.
         Preview expires in <span className="font-semibold tabular-nums">{formatRemaining(preview.expiresAt, nowMs)}</span> ({formatDateTime(preview.expiresAt)}).
@@ -94,7 +111,7 @@ export function PreviewConfirmPanel({
             <p>{confirmError}</p>
             {previewStale ? (
               <div className="mt-3">
-                <Button variant="secondary" size="sm" onClick={onRefreshPreview}>
+                <Button variant="secondary" size="sm" className="min-h-11 min-w-11" onClick={onRefreshPreview}>
                   Refresh preview
                 </Button>
               </div>
@@ -111,16 +128,16 @@ export function PreviewConfirmPanel({
               return (
                 <li
                   key={line.category}
-                  className="rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                  className="rounded-lg border border-line bg-surface-soft px-3 py-2"
                 >
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-medium text-text-primary">{line.label}</span>
-                    <span className="text-sm font-semibold tabular-nums text-text-primary">
+                    <span className="text-sm font-medium text-ink">{line.label}</span>
+                    <span className="text-sm font-semibold tabular-nums text-ink">
                       {line.count.toLocaleString()}
                     </span>
                   </div>
                   {honestNote ? (
-                    <p className="mt-1 text-xs text-text-secondary">{honestNote}</p>
+                    <p className="mt-1 text-sm text-muted">{honestNote}</p>
                   ) : null}
                 </li>
               );
@@ -134,10 +151,10 @@ export function PreviewConfirmPanel({
               {preview.kept.map((line) => (
                 <li
                   key={line.category}
-                  className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                  className="flex items-baseline justify-between gap-2 rounded-lg border border-line bg-surface-soft px-3 py-2"
                 >
-                  <span className="text-sm font-medium text-text-primary">{line.label}</span>
-                  <span className="text-sm font-semibold tabular-nums text-text-primary">
+                  <span className="text-sm font-medium text-ink">{line.label}</span>
+                  <span className="text-sm font-semibold tabular-nums text-ink">
                     {line.count.toLocaleString()}
                   </span>
                 </li>
@@ -147,8 +164,8 @@ export function PreviewConfirmPanel({
 
           {preview.stays.length > 0 ? (
             <div className="mt-3">
-              <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted">Always preserved</p>
-              <ul className="grid gap-1 text-sm text-text-secondary">
+              <p className="mb-1.5 text-sm font-semibold uppercase tracking-wide text-muted">Always preserved</p>
+              <ul className="grid gap-1 text-sm text-muted">
                 {preview.stays.map((item) => (
                   <li key={item} className="flex items-start gap-2">
                     <span aria-hidden="true">-</span>
@@ -164,25 +181,25 @@ export function PreviewConfirmPanel({
       {preview.options.configuration ? (
         <Card
           title="Configuration reset to shipped defaults"
-          description="Session restrictions return to the shipped default (off). Mail, SIEM, and administrator sign-in settings remain configured."
+          description="Session restrictions return to the shipped default (off). Mail settings are cleared and must be set up again after the reset. SIEM and administrator sign-in settings stay configured."
         >
           {preview.resetByConfiguration.length > 0 ? (
             <ul className="grid gap-2 sm:grid-cols-2">
               {preview.resetByConfiguration.map((line) => (
                 <li
                   key={line.category}
-                  className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2"
+                  className="flex items-baseline justify-between gap-2 rounded-lg border border-line px-3 py-2"
                 >
-                  <span className="text-sm text-text-primary">{line.label}</span>
-                  <span className="text-sm font-semibold tabular-nums text-text-primary">
+                  <span className="text-sm text-ink">{line.label}</span>
+                  <span className="text-sm font-semibold tabular-nums text-ink">
                     {line.count.toLocaleString()}
                   </span>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-text-secondary">
-              Storefront, branding, catalog, and workflow settings will return to shipped defaults, and session restrictions return to the shipped default (off).
+            <p className="text-sm text-muted">
+              Storefront, branding, catalog, workflow, and mail settings will return to shipped defaults, and session restrictions return to the shipped default (off).
             </p>
           )}
         </Card>
@@ -217,7 +234,7 @@ export function PreviewConfirmPanel({
               { label: "Other administrators notified", value: <span className="tabular-nums">{preview.evidence.otherRecipients}</span> },
               { label: "Enabled SIEM destinations", value: <span className="tabular-nums">{preview.evidence.siemDestinations}</span> },
               {
-                label: "Off-box evidence",
+                label: "External evidence",
                 value: (
                   <Badge tone={independence === "independent" ? "success" : "warning"}>
                     {independence === "independent"
@@ -240,14 +257,14 @@ export function PreviewConfirmPanel({
           />
           {independence === "only_recent_channels" ? (
             <div className="mt-3">
-              <Callout tone="warning" title="No independent off-box evidence">
+              <Callout tone="warning" title="No independent external evidence">
                 The only channels outside this server were added or changed in the last 24 hours, so they do not count as independent evidence.
               </Callout>
             </div>
           ) : independence === "no_channel" ? (
             <div className="mt-3">
-              <Callout tone="warning" title="No independent off-box evidence">
-                No mail route or enabled SIEM destination is configured outside this server, so independent off-box evidence will not be sent for this reset.
+              <Callout tone="warning" title="No independent external evidence">
+                No mail route or enabled SIEM destination is configured outside this server, so independent external evidence will not be sent for this reset.
               </Callout>
             </div>
           ) : null}
@@ -255,17 +272,13 @@ export function PreviewConfirmPanel({
             <div className="mt-3">
               <Callout
                 tone={preview.options.backups ? "info" : "warning"}
-                title={
-                  preview.options.backups
-                    ? "Delete local backup archives: enabled"
-                    : "Delete local backup archives: kept on this server"
-                }
+                title={backupsNoticeTitle}
               >
                 {preview.backupsNotice}
               </Callout>
             </div>
           ) : null}
-          <p className="mt-3 text-xs text-text-secondary">{preview.backupRecommendation}</p>
+          <p className="mt-3 text-sm text-muted">{preview.backupRecommendation}</p>
         </Card>
       </div>
 
@@ -278,11 +291,11 @@ export function PreviewConfirmPanel({
             {preview.external.map((entry) => (
               <li
                 key={entry.label}
-                className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2"
+                className="flex items-baseline justify-between gap-2 rounded-lg border border-line px-3 py-2"
               >
-                <span className="text-sm text-text-primary">{entry.label}</span>
-                <span className="text-sm font-semibold tabular-nums text-text-secondary">
-                  {entry.count === null ? "Configured" : `${entry.count.toLocaleString()} local`}
+                <span className="text-sm text-ink">{entry.label}</span>
+                <span className="text-sm font-semibold tabular-nums text-muted">
+                  {entry.count === null ? "Count not available" : `${entry.count.toLocaleString()} local`}
                 </span>
               </li>
             ))}
@@ -297,32 +310,25 @@ export function PreviewConfirmPanel({
         {preview.mailSettingsReset ? (
           <div className="mb-4">
             <Callout tone="warning" title="Mail settings will be cleared">
-              {preview.mailSettingsResetNotice ??
-                "This reset also cleared the mail settings, so completion notices cannot be sent until mail is set up again."}
+              {mailResetPreviewCopy}
             </Callout>
           </div>
         ) : null}
         <form className="grid gap-4" onSubmit={handleSubmit}>
           {preview.requiredAcknowledgements.length > 0 ? (
-            <fieldset className="grid gap-2.5">
-              <legend className="mb-1 text-sm font-medium text-text-primary">Required acknowledgements</legend>
+            <fieldset className="grid gap-3">
+              <legend className="mb-1 text-sm font-medium text-ink">Required acknowledgements</legend>
               {preview.requiredAcknowledgements.map((ack) => (
-                <label
-                  key={ack}
-                  className="flex cursor-pointer items-start gap-3 rounded-lg border border-border-subtle p-3"
-                >
-                  <input
-                    type="checkbox"
-                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-brand-primary"
+                <div key={ack} className="rounded-lg border border-line p-3">
+                  <Checkbox
+                    id={`factory-reset-ack-${ack}`}
+                    label={acknowledgementCopyForPreview(ack, preview.evidence.independence)}
                     checked={Boolean(checkedAcks[ack])}
-                    onChange={(event) =>
-                      setCheckedAcks((prev) => ({ ...prev, [ack]: event.target.checked }))
+                    onCheckedChange={(checked) =>
+                      setCheckedAcks((prev) => ({ ...prev, [ack]: checked }))
                     }
                   />
-                  <span className="text-sm text-text-primary">
-                    {acknowledgementCopyForPreview(ack, preview.evidence.independence)}
-                  </span>
-                </label>
+                </div>
               ))}
             </fieldset>
           ) : null}

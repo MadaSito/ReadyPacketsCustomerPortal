@@ -7,6 +7,7 @@ import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueLis
 import {
   describeEvidenceDelivery,
   formatRemaining,
+  isTerminalRunState,
   RUN_STATE_META,
   STAGE_LABELS,
   type RunView,
@@ -38,7 +39,12 @@ export function RunActivePanel({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showAbandonForm, setShowAbandonForm] = useState(false);
   const [abandonHost, setAbandonHost] = useState("");
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
@@ -52,15 +58,23 @@ export function RunActivePanel({
   }, [actionError]);
 
   const stateMeta = RUN_STATE_META[run.state];
-  const evidenceMeta = describeEvidenceDelivery(run.evidence, { liveRun: true });
+  const evidenceMeta = describeEvidenceDelivery(run.evidence, {
+    liveRun: !isTerminalRunState(run.state),
+    runState: run.state,
+  });
   const notCountedTotal = (run.evidence.notCounted?.mail ?? 0) + (run.evidence.notCounted?.siem ?? 0);
   const windowOpen = new Date(run.windowEndsAt).getTime() > nowMs;
   const startExpired = new Date(run.startDeadline).getTime() <= nowMs;
+  const displayStage = run.stage ? Math.min(run.stageCount, run.stageIndex + 1) : run.stageIndex;
   const progressPct =
     run.stageCount > 0 ? Math.min(100, Math.round((run.stageIndex / run.stageCount) * 100)) : 0;
 
   return (
     <div className="grid min-w-0 gap-4">
+      <h2 ref={headingRef} tabIndex={-1} className="sr-only outline-none">
+        Factory reset in progress
+      </h2>
+
       <Callout tone={run.state === "failed" ? "danger" : "warning"} title={`Factory reset ${stateMeta.label.toLowerCase()}`}>
         <p>{run.plainStatus}</p>
       </Callout>
@@ -138,7 +152,7 @@ export function RunActivePanel({
             </div>
 
             {windowOpen || run.evidence.state === "pending" ? (
-              <p className="text-xs text-text-secondary">
+              <p className="text-sm text-muted">
                 No data is deleted until you start the reset. Start becomes available once the cancel window ends and evidence delivery completes.
               </p>
             ) : null}
@@ -147,11 +161,11 @@ export function RunActivePanel({
           <div className="grid gap-4">
             <div>
               <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                <span className="font-medium text-text-primary">
+                <span className="font-medium text-ink">
                   {run.stage ? STAGE_LABELS[run.stage] : "Preparing next stage"}
                 </span>
-                <span className="tabular-nums text-text-secondary">
-                  Stage {run.stageIndex} of {run.stageCount} ({progressPct}%)
+                <span className="tabular-nums text-muted">
+                  Stage {displayStage} of {run.stageCount} ({progressPct}%)
                 </span>
               </div>
               <div
@@ -159,11 +173,11 @@ export function RunActivePanel({
                 aria-label="Factory reset progress"
                 aria-valuemin={0}
                 aria-valuemax={run.stageCount}
-                aria-valuenow={run.stageIndex}
-                className="h-2.5 w-full overflow-hidden rounded-full bg-surface-subtle"
+                aria-valuenow={displayStage}
+                className="h-2.5 w-full overflow-hidden rounded-full bg-surface-sunken"
               >
                 <div
-                  className="h-full rounded-full bg-brand-primary transition-all"
+                  className="h-full rounded-full bg-action transition-all"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -230,15 +244,15 @@ export function RunActivePanel({
 
             {showAbandonForm && run.can.abandon ? (
               <form
-                className="grid gap-3 rounded-lg border border-border-subtle bg-surface-subtle/40 p-4"
+                className="grid gap-3 rounded-lg border border-line bg-surface-soft p-4"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (!abandonHost.trim()) return;
                   onAbandon(abandonHost.trim());
                 }}
               >
-                <p className="text-sm text-text-primary">
-                  Abandoning stops the reset at stage {run.stageIndex}, writes the partial report, releases the reset gate, and leaves maintenance mode enabled so you can inspect or restore from backup.
+                <p className="text-sm text-ink">
+                  Abandoning stops the reset at stage {displayStage}, writes the partial report, releases the reset gate, and leaves maintenance mode enabled so you can inspect or restore from backup.
                 </p>
                 <Field
                   label="Type this installation's canonical host name to abandon"
@@ -293,7 +307,7 @@ export function RunActivePanel({
           ]}
         />
         {notCountedTotal > 0 ? (
-          <p className="mt-3 text-xs text-text-secondary">
+          <p className="mt-3 text-sm text-muted">
             {notCountedTotal} {notCountedTotal === 1 ? "delivery was" : "deliveries were"} sent on channels changed within 24 hours before confirmation and did not count as independent evidence.
           </p>
         ) : null}
@@ -302,9 +316,9 @@ export function RunActivePanel({
             {run.evidence.siem.map((dest) => (
               <li
                 key={dest.destinationName}
-                className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2 text-sm"
+                className="flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-sm"
               >
-                <span>{dest.destinationName}</span>
+                <span className="text-ink">{dest.destinationName}</span>
                 <Badge tone={dest.status === "delivered" ? "success" : dest.status === "failed" ? "danger" : "neutral"}>
                   {dest.status}
                 </Badge>
@@ -316,7 +330,7 @@ export function RunActivePanel({
 
       {run.notices.length > 0 ? (
         <Card title="Notices">
-          <ul className="grid gap-1.5 text-sm text-text-secondary">
+          <ul className="grid gap-1.5 text-sm text-muted">
             {run.notices.map((notice) => (
               <li key={notice} className="flex items-start gap-2">
                 <span aria-hidden="true">-</span>

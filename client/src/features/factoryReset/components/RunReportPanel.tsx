@@ -2,6 +2,7 @@
  * Factory reset final report view (B1.5, D10, D11).
  * Shows outcome, honest removed/erased counts, notRemoved reasons, evidence and spool status, and external systems.
  */
+import { useEffect, useRef } from "react";
 import { Link } from "wouter";
 import { Badge, Button, Callout, Card, formatDateTime, KeyValueList } from "@/ui";
 import {
@@ -29,36 +30,47 @@ const SPOOL_TONES: Record<
 };
 
 export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
   const stateMeta = RUN_STATE_META[run.state];
-  const evidenceMeta = describeEvidenceDelivery(run.evidence);
+  const evidenceMeta = describeEvidenceDelivery(run.evidence, {
+    liveRun: false,
+    runState: run.state,
+  });
   const notCountedTotal = (run.evidence.notCounted?.mail ?? 0) + (run.evidence.notCounted?.siem ?? 0);
   const removedBackupsCount = run.removed.find((line) => line.category === "backups")?.count ?? 0;
-  const optionsSummary = run.effectiveOptions
-    ? [
-        run.effectiveOptions.staff ? "Remove staff" : null,
-        describeEffectiveBackups(run.effectiveOptions.backups, run.options.backups, removedBackupsCount),
-        run.effectiveOptions.configuration ? "Reset configuration" : null,
-      ]
-        .filter(Boolean)
-        .join(", ")
-    : [
-        run.options.staff ? "Remove staff" : null,
-        run.options.backups ? "Delete local backups" : null,
-        run.options.configuration ? "Reset configuration" : null,
-      ]
-        .filter(Boolean)
-        .join(", ") || "Core operational data only";
+  const displayStage = run.stage ? Math.min(run.stageCount, run.stageIndex + 1) : run.stageIndex;
+  const requestedOptionsSummary =
+    [
+      run.options.staff ? "Remove staff" : null,
+      run.options.backups ? "Delete local backups" : null,
+      run.options.configuration ? "Reset configuration" : null,
+    ]
+      .filter(Boolean)
+      .join(", ") || "Core operational data only";
+  const backupsOutcomeSummary = run.effectiveOptions
+    ? describeEffectiveBackups(run.effectiveOptions.backups, run.options.backups, removedBackupsCount)
+    : null;
+  const didNotStart = run.state === "cancelled" || run.state === "expired";
 
   return (
     <div className="grid min-w-0 gap-4">
+      <h2 ref={headingRef} tabIndex={-1} className="sr-only outline-none">
+        Factory reset report
+      </h2>
+
       <Callout
         tone={run.state === "completed" ? "success" : run.state === "abandoned" ? "danger" : "info"}
         title={`Factory reset ${stateMeta.label.toLowerCase()}`}
       >
         <p>{run.plainStatus}</p>
         {run.state === "abandoned" ? (
-          <p className="mt-1 text-xs">
-            Stopped at stage {run.stageIndex} of {run.stageCount}. Abandoned by:{" "}
+          <p className="mt-1 text-sm">
+            Stopped at stage {displayStage} of {run.stageCount}. Abandoned by:{" "}
             {run.abandonedBy === "host_operator" ? "Host operator" : "Administrator"}.
           </p>
         ) : null}
@@ -82,9 +94,17 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
                 : run.actingAdministrator.publicId,
             },
             {
-              label: run.effectiveOptions ? "Effective options" : "Options selected",
-              value: optionsSummary,
+              label: "Options selected",
+              value: requestedOptionsSummary,
             },
+            ...(backupsOutcomeSummary
+              ? [
+                  {
+                    label: "Backups",
+                    value: backupsOutcomeSummary,
+                  },
+                ]
+              : []),
             ...(run.abandonedBy
               ? [
                   {
@@ -121,23 +141,23 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
                 return (
                   <li
                     key={line.category}
-                    className="rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                    className="rounded-lg border border-line bg-surface-soft px-3 py-2"
                   >
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-sm font-medium text-text-primary">{line.label}</span>
-                      <span className="text-sm font-semibold tabular-nums text-text-primary">
+                      <span className="text-sm font-medium text-ink">{line.label}</span>
+                      <span className="text-sm font-semibold tabular-nums text-ink">
                         {line.count.toLocaleString()}
                       </span>
                     </div>
                     {honestNote ? (
-                      <p className="mt-1 text-xs text-text-secondary">{honestNote}</p>
+                      <p className="mt-1 text-sm text-muted">{honestNote}</p>
                     ) : null}
                   </li>
                 );
               })}
             </ul>
           ) : (
-            <p className="text-sm text-text-secondary">No data was removed in this run.</p>
+            <p className="text-sm text-muted">No data was removed in this run.</p>
           )}
         </Card>
 
@@ -147,22 +167,22 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
               {run.notRemoved.map((line) => (
                 <li
                   key={`${line.category}-${line.reason}`}
-                  className="rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2"
+                  className="rounded-lg border border-line bg-surface-soft px-3 py-2"
                 >
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-medium text-text-primary">{line.label}</span>
-                    <span className="text-sm font-semibold tabular-nums text-text-primary">
+                    <span className="text-sm font-medium text-ink">{line.label}</span>
+                    <span className="text-sm font-semibold tabular-nums text-ink">
                       {line.count.toLocaleString()}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-text-secondary">
+                  <p className="mt-1 text-sm text-muted">
                     Reason: {NOT_REMOVED_REASON_LABELS[line.reason]}
                   </p>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-text-secondary">No skipped or held items recorded.</p>
+            <p className="text-sm text-muted">No skipped or held items recorded.</p>
           )}
         </Card>
       </div>
@@ -182,7 +202,7 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
             ]}
           />
           {notCountedTotal > 0 ? (
-            <p className="mt-3 text-xs text-text-secondary">
+            <p className="mt-3 text-sm text-muted">
               {notCountedTotal} {notCountedTotal === 1 ? "delivery was" : "deliveries were"} sent on channels changed within 24 hours before confirmation and did not count as independent evidence.
             </p>
           ) : null}
@@ -191,9 +211,9 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
               {run.evidence.siem.map((dest) => (
                 <li
                   key={dest.destinationName}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2 text-sm"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-sm"
                 >
-                  <span>{dest.destinationName}</span>
+                  <span className="text-ink">{dest.destinationName}</span>
                   <Badge tone={dest.status === "delivered" ? "success" : dest.status === "failed" ? "danger" : "neutral"}>
                     {dest.status}
                   </Badge>
@@ -209,15 +229,19 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
               {run.spool.map((item) => (
                 <li
                   key={item.destinationName}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2 text-sm"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-sm"
                 >
-                  <span>{item.destinationName}</span>
+                  <span className="text-ink">{item.destinationName}</span>
                   <Badge tone={SPOOL_TONES[item.state]}>{item.state}</Badge>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-text-secondary">No SIEM spool destinations configured.</p>
+            <p className="text-sm text-muted">
+              {didNotStart
+                ? "Reset did not start, so no audit entries were queued for SIEM."
+                : "No SIEM spool destinations configured."}
+            </p>
           )}
         </Card>
       </div>
@@ -228,11 +252,11 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
             {run.external.map((entry) => (
               <li
                 key={entry.label}
-                className="flex items-baseline justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2"
+                className="flex items-baseline justify-between gap-2 rounded-lg border border-line px-3 py-2"
               >
-                <span className="text-sm text-text-primary">{entry.label}</span>
-                <span className="text-sm font-semibold tabular-nums text-text-secondary">
-                  {entry.count === null ? "Configured" : `${entry.count.toLocaleString()} local`}
+                <span className="text-sm text-ink">{entry.label}</span>
+                <span className="text-sm font-semibold tabular-nums text-muted">
+                  {entry.count === null ? "Count not available" : `${entry.count.toLocaleString()} local`}
                 </span>
               </li>
             ))}
@@ -242,7 +266,7 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
 
       {run.notices.length > 0 ? (
         <Card title="Notices">
-          <ul className="grid gap-1.5 text-sm text-text-secondary">
+          <ul className="grid gap-1.5 text-sm text-muted">
             {run.notices.map((notice) => (
               <li key={notice} className="flex items-start gap-2">
                 <span aria-hidden="true">-</span>

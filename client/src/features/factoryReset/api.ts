@@ -327,7 +327,7 @@ export const ACKNOWLEDGEMENT_COPY: Record<RequiredAcknowledgement, string> = {
   evidence_exported:
     "I have exported any issued invoices, receipts, and policy acceptance records that must be retained before they are removed.",
   no_off_box_evidence:
-    "I understand no independent mail route or enabled SIEM destination is configured outside this server, so independent off-box evidence will not be sent for this reset.",
+    "I understand no independent mail route or enabled SIEM destination is configured outside this server, so independent external evidence will not be sent for this reset.",
   evidence_channels_changed:
     "I have reviewed recent changes to mail or SIEM destinations and confirm the current evidence channels are expected.",
 };
@@ -415,7 +415,7 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
  */
 export function describeEvidenceDelivery(
   evidence: RunView["evidence"],
-  options?: { liveRun?: boolean },
+  options?: { liveRun?: boolean; runState?: RunState },
 ): {
   label: string;
   tone: "info" | "success" | "warning" | "danger" | "neutral";
@@ -434,14 +434,17 @@ export function describeEvidenceDelivery(
 
   switch (summary) {
     case "independent_delivery":
-      return { label: "Delivered to independent off-box channels", tone: "success" };
+      return { label: "Delivered to independent external channels", tone: "success" };
     case "delivered_not_counted":
-      return { label: "Sent — no independent off-box evidence (acknowledged)", tone: "warning" };
+      return { label: "Sent, no independent external evidence (acknowledged)", tone: "warning" };
     case "no_channel":
-      return { label: "No off-box channels configured (acknowledged)", tone: "warning" };
+      return { label: "No external channels configured (acknowledged)", tone: "warning" };
     case "pending":
       return { label: "Delivery pending", tone: "info" };
     case "not_completed":
+      if (options?.runState && isTerminalRunState(options.runState)) {
+        return { label: "Not completed", tone: "neutral" };
+      }
       if (options?.liveRun) {
         return { label: "Delivery pending", tone: "info" };
       }
@@ -471,7 +474,7 @@ export function describeEffectiveBackups(
         ? `Some backup archives were deleted before the run stopped (${removedBackupsCount} ${removedBackupsCount === 1 ? "archive" : "archives"} removed)`
         : "Some backup archives were deleted before the run stopped";
     case "skipped_docker":
-      return `Backups were not deleted — skipped on Docker installation (${requestedNote})`;
+      return `Backups were not deleted; skipped on Docker installation (${requestedNote})`;
     default:
       return "Backup archive outcome could not be determined";
   }

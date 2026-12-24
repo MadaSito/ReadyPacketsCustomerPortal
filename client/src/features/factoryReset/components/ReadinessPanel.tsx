@@ -1,10 +1,10 @@
 /**
  * Factory reset readiness checklist and scope options (D2, D3, D4).
- * Options default to off; uses native checkboxes for keyboard and screen-reader accessibility.
+ * Options default to off; uses accessible 44 px checkboxes for keyboard and screen-reader accessibility.
  */
 import { Link } from "wouter";
-import { Badge, Button, Callout, Card, formatDateTime } from "@/ui";
-import { RUN_STATE_META, type Readiness, type ResetOptions } from "../api";
+import { Badge, Button, Callout, Card, Checkbox, formatDateTime } from "@/ui";
+import { isTerminalRunState, RUN_STATE_META, type Readiness, type ResetOptions } from "../api";
 
 interface ReadinessPanelProps {
   readiness: Readiness;
@@ -26,14 +26,15 @@ export function ReadinessPanel({
   refreshing,
 }: ReadinessPanelProps) {
   const failedChecks = readiness.checks.filter((check) => !check.ok);
-  const lastRun = readiness.lastRun ?? null;
+  const lastRun =
+    readiness.lastRun && isTerminalRunState(readiness.lastRun.state) ? readiness.lastRun : null;
   const lastRunMeta = lastRun ? RUN_STATE_META[lastRun.state] : null;
 
   return (
     <div className="grid min-w-0 gap-4">
       {lastRun && lastRunMeta ? (
         <Callout
-          tone={lastRun.state === "expired" || lastRun.state === "failed" || lastRun.state === "abandoned" ? "warning" : "info"}
+          tone={lastRun.state === "expired" || lastRun.state === "abandoned" ? "warning" : "info"}
           title={`Latest factory reset run: ${lastRunMeta.label.toLowerCase()}`}
           actions={
             <Button asChild variant="secondary" size="sm" className="min-h-11 min-w-11">
@@ -67,11 +68,11 @@ export function ReadinessPanel({
           {readiness.checks.map((check) => (
             <li
               key={check.code}
-              className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border-subtle bg-surface-subtle/40 px-3 py-2.5"
+              className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-line bg-surface-soft px-3 py-2.5"
             >
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-text-primary">{check.plainReason}</p>
-                <p className="text-xs text-text-muted">{check.code}</p>
+                <p className="text-sm font-medium text-ink">{check.plainReason}</p>
+                <p className="text-sm text-muted">{check.code}</p>
               </div>
               <Badge tone={check.ok ? "success" : "danger"}>{check.ok ? "Pass" : "Blocked"}</Badge>
             </li>
@@ -86,60 +87,36 @@ export function ReadinessPanel({
         <fieldset className="grid gap-3">
           <legend className="sr-only">Optional factory reset scope</legend>
 
-          <div className="flex items-start gap-3 rounded-lg border border-border-subtle p-3">
-            <input
+          <div className="rounded-lg border border-line p-3">
+            <Checkbox
               id="factory-reset-opt-staff"
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-brand-primary"
+              label="Remove staff accounts"
+              description="Removes staff accounts and their sessions, factors, and API keys. Administrators are always kept. Staff still referenced by kept records are erased in place as empty placeholders."
               checked={options.staff}
-              onChange={(event) => onOptionsChange({ ...options, staff: event.target.checked })}
+              onCheckedChange={(checked) => onOptionsChange({ ...options, staff: checked })}
             />
-            <div className="min-w-0 flex-1">
-              <label htmlFor="factory-reset-opt-staff" className="block cursor-pointer text-sm font-medium text-text-primary">
-                Remove staff accounts
-              </label>
-              <p className="text-xs text-text-secondary">
-                Removes staff accounts and their sessions, factors, and API keys. Administrators are always kept. Staff still referenced by kept records are erased in place as empty placeholders.
-              </p>
-            </div>
           </div>
 
           {readiness.installationKind === "native" ? (
-            <div className="flex items-start gap-3 rounded-lg border border-border-subtle p-3">
-              <input
+            <div className="rounded-lg border border-line p-3">
+              <Checkbox
                 id="factory-reset-opt-backups"
-                type="checkbox"
-                className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-brand-primary"
+                label="Delete local backup archives"
+                description="Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Copies stored outside this server and copies made outside the portal are not touched. Refused if any unreleased legal hold exists."
                 checked={options.backups}
-                onChange={(event) => onOptionsChange({ ...options, backups: event.target.checked })}
+                onCheckedChange={(checked) => onOptionsChange({ ...options, backups: checked })}
               />
-              <div className="min-w-0 flex-1">
-                <label htmlFor="factory-reset-opt-backups" className="block cursor-pointer text-sm font-medium text-text-primary">
-                  Delete local backup archives
-                </label>
-                <p className="text-xs text-text-secondary">
-                  Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.
-                </p>
-              </div>
             </div>
           ) : null}
 
-          <div className="flex items-start gap-3 rounded-lg border border-border-subtle p-3">
-            <input
+          <div className="rounded-lg border border-line p-3">
+            <Checkbox
               id="factory-reset-opt-config"
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-brand-primary"
+              label="Reset configuration to shipped defaults"
+              description="Resets storefront, branding, catalog, workflow, and mail settings to defaults, and session restrictions return to the shipped default (off). SIEM and administrator sign-in settings stay; set up mail again after the reset before sending notices."
               checked={options.configuration}
-              onChange={(event) => onOptionsChange({ ...options, configuration: event.target.checked })}
+              onCheckedChange={(checked) => onOptionsChange({ ...options, configuration: checked })}
             />
-            <div className="min-w-0 flex-1">
-              <label htmlFor="factory-reset-opt-config" className="block cursor-pointer text-sm font-medium text-text-primary">
-                Reset configuration to shipped defaults
-              </label>
-              <p className="text-xs text-text-secondary">
-                Resets storefront, branding, catalog, and workflow settings to defaults, and session restrictions return to the shipped default (off). Mail, SIEM, and administrator sign-in settings stay so you keep access and evidence channels.
-              </p>
-            </div>
           </div>
         </fieldset>
 

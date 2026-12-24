@@ -329,7 +329,8 @@ describe("Factory reset screens (Increment 25)", () => {
       "factoryReset.abandon": abandonSpy,
     });
 
-    expect(await screen.findByRole("progressbar", { name: "Factory reset progress" })).toHaveAttribute("aria-valuenow", "3");
+    expect(await screen.findByRole("progressbar", { name: "Factory reset progress" })).toHaveAttribute("aria-valuenow", "4");
+    expect(screen.getByText(/Stage 4 of 16/)).toBeInTheDocument();
     expect(screen.getByText(/Held by you/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Continue reset" }));
@@ -534,7 +535,7 @@ describe("Factory reset screens (Increment 25)", () => {
 
     expect(
       await screen.findByText(
-        "This reset also cleared the mail settings, so completion notices cannot be sent until mail is set up again.",
+        "This reset will also clear the mail settings, so completion notices cannot be sent until mail is set up again.",
       ),
     ).toBeInTheDocument();
 
@@ -561,7 +562,7 @@ describe("Factory reset screens (Increment 25)", () => {
     await screen.findByRole("button", { name: "Preview factory reset" });
     expect(
       screen.getByText(
-        "Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
+        "Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Copies stored outside this server and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
       ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
@@ -596,7 +597,7 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(nativeCheckbox).not.toBeChecked();
     expect(
       screen.getByText(
-        "Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Off-server copies and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
+        "Native installations only. Deletes the backup archive files the portal lists on this server, including pre-upgrade backups. Copies stored outside this server and copies made outside the portal are not touched. Refused if any unreleased legal hold exists.",
       ),
     ).toBeInTheDocument();
     await expectNoAxeViolations(nativeRender.container);
@@ -642,6 +643,7 @@ describe("Factory reset screens (Increment 25)", () => {
         mail: { recipients: 1, sent: 0, failed: 0, otherThanActor: 0 },
         siem: [],
       },
+      spool: [],
       plainStatus: "The start deadline passed before the reset started.",
     };
 
@@ -669,10 +671,13 @@ describe("Factory reset screens (Increment 25)", () => {
         <RunReportPanel run={expiredRun} />
       </main>,
     );
-    expect(screen.getByText("Effective options")).toBeInTheDocument();
+    expect(screen.getByText("Options selected")).toBeInTheDocument();
+    expect(screen.getByText("Delete local backups")).toBeInTheDocument();
+    expect(screen.getByText("Backups")).toBeInTheDocument();
     expect(screen.getByText("Backups were not deleted (deletion was requested)")).toBeInTheDocument();
     expect(screen.getAllByText("Not completed").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/1 delivery was sent on channels changed within 24 hours/i)).toBeInTheDocument();
+    expect(screen.getByText("Reset did not start, so no audit entries were queued for SIEM.")).toBeInTheDocument();
     reportRender.unmount();
 
     const partlyDeletedRun: RunView = {
@@ -713,9 +718,9 @@ describe("Factory reset screens (Increment 25)", () => {
       </main>,
     );
     expect(
-      screen.getByText(/Backups were not deleted — skipped on Docker installation \(deletion was requested\)/i),
+      screen.getByText(/Backups were not deleted; skipped on Docker installation \(deletion was requested\)/i),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("Sent — no independent off-box evidence (acknowledged)").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Sent, no independent external evidence (acknowledged)").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/2 deliveries were sent on channels changed within 24 hours/i)).toBeInTheDocument();
     dockerRunRender.unmount();
 
@@ -793,5 +798,50 @@ describe("Factory reset screens (Increment 25)", () => {
     const startBtn = await screen.findByRole("button", { name: "Start reset" });
     await user.click(startBtn);
     await screen.findByText(/The cancel window ends at/i);
+  });
+
+  it("follow-up QA: 44px Checkbox targets, Docker backups heading, null external count copy, terminal lastRun guard, and view heading focus", async () => {
+    const user = userEvent.setup();
+    const dockerPreview: PreviewView = {
+      ...previewFixture,
+      options: { staff: false, backups: false, configuration: false },
+      backupsNotice: "Local backup archives are not managed by this portal on Docker installations.",
+      external: [{ label: "External payment processor", count: null }],
+    };
+
+    const { container } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({
+        ...readyFixture,
+        installationKind: "native" as const,
+        lastRun: {
+          runId: "run_live_ignored",
+          state: "running",
+          finishedAt: null,
+        },
+      }),
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => dockerPreview,
+    });
+
+    const staffCheckbox = await screen.findByRole("checkbox", { name: "Remove staff accounts" });
+    expect(staffCheckbox.className).toContain("min-h-11");
+    expect(staffCheckbox.className).toContain("min-w-11");
+    expect(screen.queryByText(/Latest factory reset run/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+    const previewHeading = await screen.findByRole("heading", { name: "Factory reset preview and confirmation" });
+    expect(document.activeElement).toBe(previewHeading);
+    expect(screen.getByText("Local backups: not managed on Docker")).toBeInTheDocument();
+    expect(screen.getByText("Count not available")).toBeInTheDocument();
+    expect(screen.queryByText("Configured")).not.toBeInTheDocument();
+
+    expect(
+      describeEvidenceDelivery(
+        { ...scheduledRunFixture.evidence, summary: "not_completed" },
+        { liveRun: true, runState: "abandoned" },
+      ).label,
+    ).toBe("Not completed");
+
+    await expectNoAxeViolations(container);
   });
 });
