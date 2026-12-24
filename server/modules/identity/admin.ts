@@ -355,7 +355,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
               if (error instanceof DomainError && error.reasonCode === "USER_NOT_FOUND") return null; // purged meanwhile
               throw error;
             });
-            if (!row || row.role !== "customer" || isErasedRow(row) || (row.customerRef !== null && GENERATED_CUSTOMER_REF_PATTERN.test(row.customerRef))) return false;
+            if (!row || row.role !== "customer" || isErasedRow(row) /* name erased or being erased: never converted */ || (row.customerRef !== null && GENERATED_CUSTOMER_REF_PATTERN.test(row.customerRef))) return false;
             const names = namePartsOf(deps.crypto, row);
             for (let attempt = 0; attempt < 6; attempt += 1) {
               const candidate = generateCustomerRef(names);

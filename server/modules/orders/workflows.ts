@@ -6,24 +6,31 @@ import { and, asc, count, desc, eq, inArray, or } from "drizzle-orm";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { ulid } from "../../core/ids.js";
+import { ATTRIBUTE_STRING_RE } from "../audit/envelope.js";
+import { scanValue } from "../../observability/redact.js";
 import type { ActorCheck } from "./actor.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { orders, orderStatusCatalog, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
 import type { OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { compileRuntimeDefinition, STANDARD_V3_DEFINITION, STANDARD_V3_WORKFLOW_KEY, STANDARD_V3_WORKFLOW_NAME } from "./stageModel.js";
-import { stageAckHasPolicy, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { MAX_STAGE_STATUSES, phaseIssueText, stageAckHasPolicy, stageKeySchema, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { diffWorkflowDefinitions, type DiffableWorkflowDefinition, type WorkflowVersionDiff } from "../../../shared/workflowDiff.js";
+import { z } from "zod";
 import { DEFAULT_WORKFLOW, usesWorkflowRules, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
 import {
   BLANK_DRAFT,
+  disabledGatedStageKeysForPublish,
   draftDefinitionSchema,
   hasErrors,
   layoutSchema,
   pruneLayout,
+  retiredStageKeysFromLineage,
   toDraft,
   toPhasesDraft,
   toPublishable,
   validateDraft,
+  type StageKeyLineageContext,
   type WorkflowDraftDefinition,
   type WorkflowIssue,
   type WorkflowLayout,
@@ -39,16 +46,36 @@ export interface WorkflowDeps {
   rulesEnabled?: (tx?: Tx) => Promise<boolean>;
   /** L-P1: reads `feature.integrations.production`. Absent = disabled. */
   productionEnabled?: (db?: DbOrTx) => Promise<boolean>;
-  /** Increment 07 (D6/D7): integrations / storage checks of phase webhook and file-sync targets (throws on refusal). */
-  checkStageTargets?: (stages: readonly WorkflowStage[], tx: Tx) => Promise<void>;
+  /** Increment 07 (D6/D7) + Increment 27 (N-27au): integrations / storage checks of phase webhook and file-sync targets (throws on enabled-phase refusal, returns warnings for disabled phases). */
+  checkStageTargets?: (stages: readonly WorkflowStage[], tx: Tx) => Promise<WorkflowIssue[] | void>;
   /**
    * Increment 10 (D2.1): is a phase policy an active customer-facing document with a published portal version?
    * null = the acceptance provider (or its port) is missing. Absent dep ⇒ publish of a policy phase fails closed.
    */
   phasePolicyAvailable?: (policyPublicId: string, db: DbOrTx) => Promise<boolean | null>;
+  /**
+   * Increment 27 (C8 / N-27g, LD-27-1): the last editor's display name from identity (ports.ts editorDisplayNameInTx).
+   * Absent ⇒ `updatedByDisplayName` is always null.
+   */
+  editorDisplayName?: (db: DbOrTx, userId: number) => Promise<string | null>;
 }
 
-/** D2.1: blocking STAGE_ACK_POLICY_UNAVAILABLE issues for phases whose chosen policy cannot be accepted now. */
+/**
+ * Increment 27 (C8 / N-27g): the last editor's name for drafts.get / drafts.save. Identity owns the name, its
+ * encryption context and the trash / erasure rules (LD-27-1); this only maps "no editor" or "no lookup" to null.
+ */
+export async function lastEditorDisplayName(
+  lookup: WorkflowDeps["editorDisplayName"], db: DbOrTx, userId: number | null,
+): Promise<string | null> {
+  if (!lookup || userId === null) return null;
+  return lookup(db, userId);
+}
+
+/**
+ * D2.1 + Increment 27 (N-27au): STAGE_ACK_POLICY_UNAVAILABLE issues for phases whose chosen policy cannot be accepted
+ * now. Enabled phases emit a blocking error; disabled phases emit a non-blocking warning ("Fix before enabling this
+ * phase.") so a broken policy reference on a disabled phase does not block publishing.
+ */
 async function stagePolicyIssues(deps: Pick<WorkflowDeps, "phasePolicyAvailable">, stages: readonly WorkflowStage[], db: DbOrTx): Promise<WorkflowIssue[]> {
   const issues: WorkflowIssue[] = [];
   for (const [index, stage] of stages.entries()) {
@@ -56,20 +83,58 @@ async function stagePolicyIssues(deps: Pick<WorkflowDeps, "phasePolicyAvailable"
     if (!stageAckHasPolicy(ack) || !ack.policyPublicId) continue;
     const available = deps.phasePolicyAvailable ? await deps.phasePolicyAvailable(ack.policyPublicId, db) : null;
     if (available === true) continue;
+    if (stage.disabled) {
+      issues.push({
+        severity: "warning",
+        code: "STAGE_ACK_POLICY_DISABLED_WARNING",
+        path: `stages.${index}.acknowledgement.policyPublicId`,
+        message:
+          available === null
+            ? phaseIssueText(index, stage, "the policy centre could not be checked. Fix before enabling this phase.")
+            : phaseIssueText(index, stage, "the chosen policy is not available. Fix before enabling this phase."),
+      });
+      continue;
+    }
     issues.push({
       severity: "error",
       code: "STAGE_ACK_POLICY_UNAVAILABLE",
       path: `stages.${index}.acknowledgement.policyPublicId`,
       message:
         available === null
-          ? `Phase ${stage.customerLabel}: the policy centre could not be checked. Try again later.`
-          : `Phase ${stage.customerLabel}: the chosen policy is not available. Choose an active policy for customers with a published version.`,
+          ? phaseIssueText(index, stage, "the policy centre could not be checked. Try again later.")
+          : phaseIssueText(index, stage, "the chosen policy is not available. Choose an active policy for customers with a published version."),
     });
   }
   return issues;
 }
 
 /** Only phases that already parse are checked on draft save (an unfinished phase is reported by the designer). */
+/**
+ * Increment 27 (§6.6): drafts may hold an unfinished phase (a fresh clone has no statuses yet). For comparison only,
+ * a phase may have no statuses; anything else that does not parse is left out and counted, never echoed back.
+ */
+const comparableStageSchema = workflowStageSchema.extend({ statusKeys: z.array(stageKeySchema).max(MAX_STAGE_STATUSES) });
+function comparableStages(stages: readonly unknown[] | undefined): { stages: WorkflowStage[]; omitted: number } {
+  let omitted = 0;
+  const parsed = (stages ?? []).flatMap((stage) => {
+    const result = comparableStageSchema.safeParse(stage);
+    if (!result.success) omitted += 1;
+    return result.success ? [result.data as WorkflowStage] : [];
+  });
+  return { stages: parsed, omitted };
+}
+
+export interface WorkflowCompareResult extends WorkflowVersionDiff {
+  workflowId: string;
+  fromVersionId: string;
+  fromVersionNumber: number;
+  toVersionId: string | null;
+  toVersionNumber: number | null;
+  toDraftId: string | null;
+  /** Draft phases that could not be read for comparison (unfinished beyond missing statuses). */
+  omittedDraftStages: number;
+}
+
 function parsedStages(stages: readonly unknown[] | undefined): WorkflowStage[] {
   return (stages ?? []).flatMap((stage) => {
     const parsed = workflowStageSchema.safeParse(stage);
@@ -88,6 +153,49 @@ export interface BoundWorkflow {
 const DEFAULT_KEY = "standard";
 
 export type ConvertDefaultResult = { draftId: string; created: boolean; draftName: string; outcome: "created" | "opened" | "needs_confirm" | "converted" };
+
+/**
+ * Increment 27 (§6.1 / §6.2, STAGE_KEY_RETIRED_REUSE):
+ * Loads the stage-key lineage context for an existing workflow (`workflowId`).
+ * - `historicalKeys`: every stage key across every published version of `workflowId`.
+ * - `allowedLineageKeys`: stage keys present in any of `allowedVersionIds` (e.g. `baseVersionId` and `restoredFromVersionId`).
+ * For a brand-new workflow (`workflowId === null`), returns `undefined` (fresh lineage).
+ */
+function buildStageKeyLineageFromVersionRows(
+  rows: ReadonlyArray<{ id: number; definition: unknown }>,
+  allowedVersionIds: readonly (number | null | undefined)[],
+): StageKeyLineageContext | undefined {
+  if (rows.length === 0) return undefined;
+  const allowedIds = new Set(allowedVersionIds.filter((id): id is number => typeof id === "number"));
+  const historicalKeys = new Set<string>();
+  const allowedLineageKeys = new Set<string>();
+  for (const row of rows) {
+    const stages = (row.definition as WorkflowDefinition | null)?.stages;
+    if (!Array.isArray(stages)) continue;
+    const isAllowed = allowedIds.has(row.id);
+    for (const stage of stages) {
+      if (typeof stage?.key === "string" && stage.key.trim()) {
+        const key = stage.key.trim();
+        historicalKeys.add(key);
+        if (isAllowed) allowedLineageKeys.add(key);
+      }
+    }
+  }
+  return { historicalKeys, allowedLineageKeys };
+}
+
+export async function loadStageKeyLineage(
+  tx: DbOrTx,
+  workflowId: number | null,
+  allowedVersionIds: readonly (number | null | undefined)[],
+): Promise<StageKeyLineageContext | undefined> {
+  if (workflowId === null) return undefined;
+  const rows = await tx
+    .select({ id: orderWorkflowVersions.id, definition: orderWorkflowVersions.definition })
+    .from(orderWorkflowVersions)
+    .where(eq(orderWorkflowVersions.workflowId, workflowId));
+  return buildStageKeyLineageFromVersionRows(rows, allowedVersionIds);
+}
 
 export function createWorkflowService(deps: WorkflowDeps) {
   /** Versions are immutable, so caching by id is safe. */
@@ -195,12 +303,16 @@ export function createWorkflowService(deps: WorkflowDeps) {
     return deps.productionEnabled(db);
   }
 
-  async function assertPublishable(draft: WorkflowDraftDefinition, db: DbOrTx): Promise<WorkflowIssue[]> {
+  async function assertPublishable(
+    draft: WorkflowDraftDefinition,
+    db: DbOrTx,
+    stageKeyLineage?: StageKeyLineageContext,
+  ): Promise<WorkflowIssue[]> {
     const [statusCategories, productionEnabled] = await Promise.all([
       loadStatusCategories(db),
       loadProductionEnabled(db),
     ]);
-    const issues = validateDraft(draft, { statusCategories, productionEnabled });
+    const issues = validateDraft(draft, { statusCategories, stageKeyLineage, productionEnabled });
     if (!hasErrors(issues)) return issues;
     const errors = issues.filter((issue) => issue.severity === "error").slice(0, 50);
     throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
@@ -225,10 +337,11 @@ export function createWorkflowService(deps: WorkflowDeps) {
     workflowPublicId: string | null,
     baseVersionNumber: number | null,
     statusCategories?: ReadonlyMap<string, OrderStatusCategory>,
+    stageKeyLineage?: StageKeyLineageContext,
     productionEnabled = false,
   ) {
     const definition = draftDefinitionSchema.parse(row.definition);
-    const issues = validateDraft(definition, { ...(statusCategories ? { statusCategories } : {}), productionEnabled });
+    const issues = validateDraft(definition, { ...(statusCategories ? { statusCategories } : {}), stageKeyLineage, productionEnabled });
     return {
       publicId: row.publicId,
       workflowPublicId,
@@ -242,6 +355,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
       updatedAt: row.updatedAt,
       issues,
       publishable: !hasErrors(issues),
+      retiredStageKeys: retiredStageKeysFromLineage(stageKeyLineage),
     };
   }
 
@@ -341,9 +455,26 @@ export function createWorkflowService(deps: WorkflowDeps) {
         loadStatusCategories(deps.db),
         loadProductionEnabled(deps.db),
       ]);
+      // Increment 27 (N-27ao): load version rows once per distinct workflowId, sequentially, and reuse.
+      const distinctWorkflowIds = new Set<number>();
+      for (const { draft } of rows) {
+        if (draft.workflowId !== null) distinctWorkflowIds.add(draft.workflowId);
+      }
+      const versionsByWorkflow = new Map<number, Array<{ id: number; definition: unknown }>>();
+      for (const wfId of distinctWorkflowIds) {
+        const versionRows = await deps.db
+          .select({ id: orderWorkflowVersions.id, definition: orderWorkflowVersions.definition })
+          .from(orderWorkflowVersions)
+          .where(eq(orderWorkflowVersions.workflowId, wfId));
+        versionsByWorkflow.set(wfId, versionRows);
+      }
       return rows.map(({ draft, workflowPublicId }) => {
         const definition = draftDefinitionSchema.parse(draft.definition);
-        const issues = validateDraft(definition, { statusCategories, productionEnabled });
+        const versionRows = draft.workflowId !== null ? versionsByWorkflow.get(draft.workflowId) : undefined;
+        const stageKeyLineage = versionRows
+          ? buildStageKeyLineageFromVersionRows(versionRows, [draft.baseVersionId, draft.restoredFromVersionId])
+          : undefined;
+        const issues = validateDraft(definition, { statusCategories, stageKeyLineage, productionEnabled });
         return {
           publicId: draft.publicId,
           workflowPublicId,
@@ -365,10 +496,16 @@ export function createWorkflowService(deps: WorkflowDeps) {
         loadStatusCategories(deps.db),
         loadProductionEnabled(deps.db),
       ]);
-      const view = { ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories, productionEnabled), restoredFromVersionNumber: context.restoredFromVersionNumber };
+      const stageKeyLineage = await loadStageKeyLineage(deps.db, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
+      const view = {
+        ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories, stageKeyLineage, productionEnabled),
+        restoredFromVersionNumber: context.restoredFromVersionNumber,
+        updatedByDisplayName: await lastEditorDisplayName(deps.editorDisplayName, deps.db, row.updatedByUserId),
+      };
       const policyIssues = await stagePolicyIssues(deps, parsedStages(view.definition.stages), deps.db);
       if (policyIssues.length === 0) return view;
-      return { ...view, issues: [...view.issues, ...policyIssues], publishable: false };
+      const combined = [...view.issues, ...policyIssues];
+      return { ...view, issues: combined, publishable: !hasErrors(combined) };
     },
 
     /**
@@ -703,7 +840,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
         await assertDesigner(principal, tx, false);
         const row = await loadDraftRow(tx, input.draftId, true);
         if (row.version !== input.expectedVersion) throw staleDraft();
-        if (definition.stages?.length) await deps.checkStageTargets?.(parsedStages(definition.stages), tx);
+        const targetWarnings = (definition.stages?.length ? await deps.checkStageTargets?.(parsedStages(definition.stages), tx) : undefined) ?? [];
         const acceptanceGatesRemoved = countRemovedAcceptanceGates(row.definition, definition);
         await tx
           .update(orderWorkflowDrafts)
@@ -736,8 +873,17 @@ export function createWorkflowService(deps: WorkflowDeps) {
           loadStatusCategories(tx),
           loadProductionEnabled(tx),
         ]);
-        const issues = validateDraft(definition, { statusCategories, productionEnabled });
-        return { rowVersion: row.version + 1, issues, publishable: !hasErrors(issues) };
+        const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
+        const policyIssues = definition.stages?.length ? await stagePolicyIssues(deps, parsedStages(definition.stages), tx) : [];
+        const issues = [...validateDraft(definition, { statusCategories, stageKeyLineage, productionEnabled }), ...targetWarnings, ...policyIssues];
+        const updatedByDisplayName = await lastEditorDisplayName(deps.editorDisplayName, tx, principal.userId);
+        return {
+          rowVersion: row.version + 1,
+          issues,
+          publishable: !hasErrors(issues),
+          retiredStageKeys: retiredStageKeysFromLineage(stageKeyLineage),
+          updatedByDisplayName,
+        };
       });
     },
 
@@ -767,26 +913,57 @@ export function createWorkflowService(deps: WorkflowDeps) {
      * started on. Lock order: draft row, then workflow row. Refuses when the workflow was published again after
      * the draft started (WORKFLOW_CHANGED_SINCE_DRAFT). Requires fresh step-up. The draft is removed on success.
      */
-    async publishDraft(principal: SessionPrincipal, input: { draftId: string; expectedVersion: number; makeDefault: boolean; changeNote?: string }) {
+    async publishDraft(
+      principal: SessionPrincipal,
+      input: {
+        draftId: string;
+        expectedVersion: number;
+        makeDefault: boolean;
+        changeNote?: string;
+        acknowledgedDisabledGates?: string[];
+      },
+    ) {
       return deps.db.transaction(async (tx) => {
         await assertDesigner(principal, tx, true);
         const row = await loadDraftRow(tx, input.draftId, true);
         if (row.version !== input.expectedVersion) throw staleDraft();
         const draft = draftDefinitionSchema.parse(row.definition);
-        const issues = await assertPublishable(draft, tx);
+        const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
+        const issues = await assertPublishable(draft, tx, stageKeyLineage);
         const definition = toPublishable(draft);
         await assertRulesAllowed(definition, tx);
+        // Increment 27 (H-27a.3, N-27r, L-27ap): disabling a phase with a payment trigger, policy acknowledgement,
+        // staff review gate, or definition-level acceptanceGate requires explicit admin acknowledgement.
+        // Fail closed on stage parse failure so malformed stages can never bypass acknowledgement.
+        const disabledGated = disabledGatedStageKeysForPublish(definition);
+        if (disabledGated.length > 0) {
+          const acked = new Set(input.acknowledgedDisabledGates ?? []);
+          const missing = disabledGated.filter((key) => !acked.has(key));
+          if (missing.length > 0) {
+            throw validation(
+              "STAGE_DISABLED_GATE_UNACKNOWLEDGED",
+              `Confirm disabling gated phase${missing.length === 1 ? "" : "s"} (${missing.join(", ")}) before publishing.`,
+              {
+                disabledGatedStages: disabledGated,
+                unacknowledgedDisabledGates: missing,
+              },
+            );
+          }
+        }
+        let extraWarningsCount = 0;
         if (definition.stages?.length) {
           // Fail closed: a format-3 publish needs the target checks wired.
           if (!deps.checkStageTargets) throw validation("STAGE_TARGETS_UNCHECKED", "Phase targets could not be checked. Try again later.");
-          await deps.checkStageTargets(definition.stages, tx);
+          const targetWarnings = (await deps.checkStageTargets(definition.stages, tx)) ?? [];
           const policyIssues = await stagePolicyIssues(deps, definition.stages, tx);
-          if (policyIssues.length)
+          const blockingPolicyIssues = policyIssues.filter((issue) => issue.severity === "error");
+          if (blockingPolicyIssues.length)
             throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
-              issues: policyIssues.map((issue) => issue.message),
-              issuePaths: policyIssues.map((issue) => issue.path),
-              issueCodes: policyIssues.map((issue) => issue.code),
+              issues: blockingPolicyIssues.map((issue) => issue.message),
+              issuePaths: blockingPolicyIssues.map((issue) => issue.path),
+              issueCodes: blockingPolicyIssues.map((issue) => issue.code),
             });
+          extraWarningsCount = targetWarnings.length + policyIssues.length;
         }
         const layout = pruneLayout(row.layout ? layoutSchema.parse(row.layout) : null, draft);
         const [hasDefault] = await tx.select({ id: orderWorkflows.id }).from(orderWorkflows).where(eq(orderWorkflows.isDefault, true)).limit(1);
@@ -829,6 +1006,14 @@ export function createWorkflowService(deps: WorkflowDeps) {
           restoredFromVersionNumber = source?.n ?? null;
         }
         await tx.delete(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.id, row.id));
+        // L-27ax: always record acknowledged disabled-gate count in safeCounts; emit the comma-joined key list only
+        // when it fits ATTRIBUTE_STRING_RE (<= 128 chars) and passes scanValue, otherwise flag truncation explicitly.
+        const ackJoined = disabledGated.join(",");
+        const ackListSafe =
+          disabledGated.length > 0 &&
+          ackJoined.length <= 128 &&
+          ATTRIBUTE_STRING_RE.test(ackJoined) &&
+          scanValue(ackJoined).hits.length === 0;
         await deps.audit.record(
           {
             category: "admin",
@@ -842,10 +1027,19 @@ export function createWorkflowService(deps: WorkflowDeps) {
               make_default: makeDefault,
               source: row.source,
               draft_id: row.publicId,
-              warnings: issues.length,
+              warnings: issues.length + extraWarningsCount,
               ...(restoredFromVersionNumber !== null ? { restored_from_version_number: restoredFromVersionNumber } : {}),
+              ...(disabledGated.length > 0
+                ? ackListSafe
+                  ? { acknowledged_disabled_gates: ackJoined }
+                  : { acknowledged_disabled_gates_truncated: true }
+                : {}),
             },
-            safeCounts: { states: definition.states.length, transitions: definition.transitions.length },
+            safeCounts: {
+              states: definition.states.length,
+              transitions: definition.transitions.length,
+              ...(disabledGated.length > 0 ? { acknowledged_disabled_gates: disabledGated.length } : {}),
+            },
           },
           tx,
         );
@@ -967,15 +1161,107 @@ export function createWorkflowService(deps: WorkflowDeps) {
       };
     },
 
+    /**
+     * Increment 27 (§6.6, C10, L-27d): phase-by-phase comparison of a published version with another version or the
+     * workflow's open draft. Check order: the router has checked workflows.manage; then the workflow exists; then
+     * every target belongs to it (NOT_FOUND otherwise, the same for "missing" and "another workflow's"); only then
+     * are definitions read. Public IDs only; the shared diff caps every value at 500 characters and the response at
+     * 128 KiB. Read-only, no audit (Increment 34 adds audit.read, N-27j).
+     */
+    async compareVersions(input: { workflowId: string; fromVersionId: string; toVersionId?: string; toDraftId?: string }): Promise<WorkflowCompareResult> {
+      if ((input.toVersionId === undefined) === (input.toDraftId === undefined)) {
+        throw validation("COMPARE_TARGET_REQUIRED", "Choose exactly one version or draft to compare with.");
+      }
+      const [workflow] = await deps.db.select({ id: orderWorkflows.id, publicId: orderWorkflows.publicId })
+        .from(orderWorkflows).where(eq(orderWorkflows.publicId, input.workflowId)).limit(1);
+      if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+      const versionIds = [input.fromVersionId, ...(input.toVersionId !== undefined ? [input.toVersionId] : [])];
+      const owned = await deps.db.select({ id: orderWorkflowVersions.id, publicId: orderWorkflowVersions.publicId, versionNumber: orderWorkflowVersions.versionNumber })
+        .from(orderWorkflowVersions)
+        .where(and(inArray(orderWorkflowVersions.publicId, versionIds), eq(orderWorkflowVersions.workflowId, workflow.id)));
+      const from = owned.find((v) => v.publicId === input.fromVersionId);
+      const toVersion = input.toVersionId !== undefined ? owned.find((v) => v.publicId === input.toVersionId) : undefined;
+      if (!from || (input.toVersionId !== undefined && !toVersion)) throw notFound("WORKFLOW_VERSION_NOT_FOUND");
+      let toDraftRowId: number | undefined;
+      if (input.toDraftId !== undefined) {
+        const [draft] = await deps.db.select({ id: orderWorkflowDrafts.id }).from(orderWorkflowDrafts)
+          .where(and(eq(orderWorkflowDrafts.publicId, input.toDraftId), eq(orderWorkflowDrafts.workflowId, workflow.id))).limit(1);
+        if (!draft) throw notFound("WORKFLOW_DRAFT_NOT_FOUND");
+        toDraftRowId = draft.id;
+      }
+      // Only now: the payloads.
+      const definitionOf = async (versionRowId: number): Promise<WorkflowDefinition> => {
+        const [row] = await deps.db.select({ definition: orderWorkflowVersions.definition }).from(orderWorkflowVersions)
+          .where(eq(orderWorkflowVersions.id, versionRowId)).limit(1);
+        if (!row) throw notFound("WORKFLOW_VERSION_NOT_FOUND");
+        return workflowDefinitionSchema.parse(row.definition);
+      };
+      const fromDef = await definitionOf(from.id);
+      let toDef: DiffableWorkflowDefinition;
+      let omittedDraftStages = 0;
+      if (toVersion) {
+        toDef = await definitionOf(toVersion.id);
+      } else {
+        const [row] = await deps.db.select({ definition: orderWorkflowDrafts.definition }).from(orderWorkflowDrafts)
+          .where(eq(orderWorkflowDrafts.id, toDraftRowId!)).limit(1);
+        if (!row) throw notFound("WORKFLOW_DRAFT_NOT_FOUND");
+        const draft = draftDefinitionSchema.safeParse(row.definition);
+        if (!draft.success) throw validation("WORKFLOW_DRAFT_INVALID", "The draft could not be read for comparison.");
+        const { stages, omitted } = comparableStages(draft.data.stages);
+        omittedDraftStages = omitted;
+        toDef = { states: draft.data.states, ...(draft.data.phases ? { phases: draft.data.phases } : {}), ...(draft.data.stages?.length ? { stages, stagesExplicit: true as const } : {}) };
+        // N-27az: a draft that HAS phases is compared on its parseable phases only, even when none parses (no derived
+        // list from states/phases); a draft without a stages array keeps the legacy derivation.
+      }
+      const diff = diffWorkflowDefinitions(fromDef as DiffableWorkflowDefinition, toDef);
+      return {
+        workflowId: workflow.publicId,
+        fromVersionId: from.publicId,
+        fromVersionNumber: from.versionNumber,
+        toVersionId: toVersion?.publicId ?? null,
+        toVersionNumber: toVersion?.versionNumber ?? null,
+        toDraftId: input.toDraftId ?? null,
+        omittedDraftStages,
+        ...diff,
+      };
+    },
+
     /** Validation for a draft body that has not been saved yet (wizard "Check" button). */
-    async validate(definition: unknown): Promise<{ issues: WorkflowIssue[]; publishable: boolean }> {
+    async validate(
+      definition: unknown,
+      options?: { draftId?: string; workflowId?: string },
+    ): Promise<{ issues: WorkflowIssue[]; publishable: boolean }> {
       const parsed = draftDefinitionSchema.safeParse(definition);
       if (!parsed.success) return { issues: [{ severity: "error", code: "DRAFT_SHAPE", path: "", message: "The workflow is too large or has unsupported values." }], publishable: false };
       const [statusCategories, productionEnabled] = await Promise.all([
         loadStatusCategories(deps.db),
         loadProductionEnabled(deps.db),
       ]);
-      const issues = validateDraft(parsed.data, { statusCategories, productionEnabled });
+      let stageKeyLineage: StageKeyLineageContext | undefined;
+      if (options?.draftId) {
+        const [draftRow] = await deps.db
+          .select({
+            workflowId: orderWorkflowDrafts.workflowId,
+            baseVersionId: orderWorkflowDrafts.baseVersionId,
+            restoredFromVersionId: orderWorkflowDrafts.restoredFromVersionId,
+          })
+          .from(orderWorkflowDrafts)
+          .where(eq(orderWorkflowDrafts.publicId, options.draftId))
+          .limit(1);
+        if (draftRow) {
+          stageKeyLineage = await loadStageKeyLineage(deps.db, draftRow.workflowId, [draftRow.baseVersionId, draftRow.restoredFromVersionId]);
+        }
+      } else if (options?.workflowId) {
+        const [wfRow] = await deps.db
+          .select({ id: orderWorkflows.id, currentVersionId: orderWorkflows.currentVersionId })
+          .from(orderWorkflows)
+          .where(eq(orderWorkflows.publicId, options.workflowId))
+          .limit(1);
+        if (wfRow) {
+          stageKeyLineage = await loadStageKeyLineage(deps.db, wfRow.id, [wfRow.currentVersionId]);
+        }
+      }
+      const issues = validateDraft(parsed.data, { statusCategories, stageKeyLineage, productionEnabled });
       return { issues, publishable: !hasErrors(issues) };
     },
 
@@ -1015,6 +1301,15 @@ export function createWorkflowService(deps: WorkflowDeps) {
       const definition = parseDefinition(input.definition);
       await assertPublishable(toDraft(definition), deps.db);
       await assertRulesAllowed(definition);
+      // Increment 27 (N-27aw): internal create has no acknowledgement prompt; refuse disabled gated phases.
+      const disabledGated = disabledGatedStageKeysForPublish(definition);
+      if (disabledGated.length > 0) {
+        throw validation(
+          "STAGE_DISABLED_GATE_UNACKNOWLEDGED",
+          `Cannot publish disabled gated phase${disabledGated.length === 1 ? "" : "s"} (${disabledGated.join(", ")}) without explicit acknowledgement.`,
+          { disabledGatedStages: disabledGated, unacknowledgedDisabledGates: disabledGated },
+        );
+      }
       return deps.db.transaction(async (tx) => {
         await assertDesigner(principal, tx, true);
         const [taken] = await tx.select({ id: orderWorkflows.id }).from(orderWorkflows).where(eq(orderWorkflows.workflowKey, input.workflowKey)).limit(1);
@@ -1050,6 +1345,15 @@ export function createWorkflowService(deps: WorkflowDeps) {
       const definition = parseDefinition(input.definition);
       await assertPublishable(toDraft(definition), deps.db);
       await assertRulesAllowed(definition);
+      // Increment 27 (N-27aw): internal publish has no acknowledgement prompt; refuse disabled gated phases.
+      const disabledGated = disabledGatedStageKeysForPublish(definition);
+      if (disabledGated.length > 0) {
+        throw validation(
+          "STAGE_DISABLED_GATE_UNACKNOWLEDGED",
+          `Cannot publish disabled gated phase${disabledGated.length === 1 ? "" : "s"} (${disabledGated.join(", ")}) without explicit acknowledgement.`,
+          { disabledGatedStages: disabledGated, unacknowledgedDisabledGates: disabledGated },
+        );
+      }
       return deps.db.transaction(async (tx) => {
         await assertDesigner(principal, tx, true);
         const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, input.workflowId)).limit(1).for("update");

@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { deriveStages, MAX_STAGES, type DerivableDefinition } from "./workflowStages.js";
+import {
+  cloneWorkflowStage,
+  computeProgress,
+  deriveStages,
+  findDisabledGatedStages,
+  isDisabledGatedStage,
+  MAX_STAGES,
+  STAGE_KEY_MAX_LENGTH,
+  STAGE_QUESTION_KEY_MAX_LENGTH,
+  stageKeySchema,
+  stageQuestionKeySchema,
+  stripStageDefaults,
+  validateDisabledStages,
+  workflowStageSchema,
+  type DerivableDefinition,
+  type WorkflowStage,
+} from "./workflowStages.js";
 
 type State = DerivableDefinition["states"][number];
 const state = (key: string, kind: string, phase?: string): State => ({
@@ -66,5 +82,302 @@ describe("deriveStages (format 1, unchanged)", () => {
       states: [state("submitted", "initial"), state("in_review", "active"), state("rejected", "terminal"),
         state("delivered", "active"), state("completed", "terminal"), state("canceled", "terminal")],
     })).toEqual([["submitted", ["submitted"]], ["in_review", ["in_review"]], ["delivered", ["delivered"]], ["completed", ["completed"]]]);
+  });
+});
+
+function makeStage(overrides: Partial<WorkflowStage> = {}): WorkflowStage {
+  return workflowStageSchema.parse({
+    key: "intake",
+    customerLabel: "Intake",
+    staffLabel: "Intake",
+    statusKeys: ["new"],
+    actions: {
+      uploadDocuments: true,
+      answerQuestions: false,
+      recordAudio: false,
+      uploadAudio: false,
+      teamFileReview: false,
+    },
+    folders: { documents: "{phase_key}/Documents", audio: "{phase_key}/Audio" },
+    fileSync: { originals: null, conversionStaging: null, intakeDelivery: null },
+    acknowledgement: { policy: "none" },
+    progression: "next",
+    adminTasks: [],
+    completesOn: "manual",
+    weight: 1,
+    ...overrides,
+  });
+}
+
+describe("Increment 27: disabled phases, progress denominator, and single-phase clone", () => {
+  it("H-27a.1: emits blocking errors STAGE_TRANSITION_TO_DISABLED and STAGE_TARGET_DISABLED", () => {
+    const stages = [
+      makeStage({
+        key: "intake",
+        customerLabel: "Intake",
+        statusKeys: ["new"],
+        stageActions: { setStatusKey: "review" },
+      }),
+      makeStage({ key: "review", customerLabel: "Review", statusKeys: ["review"], disabled: true }),
+      makeStage({ key: "done", customerLabel: "Done", statusKeys: ["completed"] }),
+    ];
+    const issues = validateDisabledStages({
+      stages,
+      transitions: [
+        { from: "new", to: "review" },
+        { from: "new", to: "completed" },
+      ],
+      initialState: "new",
+      terminalKeys: new Set(["completed"]),
+    });
+    const codes = issues.map((i) => i.code);
+    expect(codes).toContain("STAGE_TRANSITION_TO_DISABLED");
+    expect(codes).toContain("STAGE_TARGET_DISABLED");
+    expect(codes).not.toContain("STAGE_PATH_BROKEN_BY_DISABLED");
+  });
+
+  it("H-27a.2: emits STAGE_PATH_BROKEN_BY_DISABLED, STAGE_INITIAL_DISABLED, and STAGE_ALL_DISABLED", () => {
+    const broken = validateDisabledStages({
+      stages: [
+        makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] }),
+        makeStage({ key: "review", customerLabel: "Review", statusKeys: ["review"], disabled: true }),
+        makeStage({ key: "done", customerLabel: "Done", statusKeys: ["completed"] }),
+      ],
+      transitions: [
+        { from: "new", to: "review" },
+        { from: "review", to: "completed" },
+      ],
+      initialState: "new",
+      terminalKeys: new Set(["completed"]),
+    });
+    expect(broken.map((i) => i.code)).toContain("STAGE_PATH_BROKEN_BY_DISABLED");
+
+    const initialDisabled = validateDisabledStages({
+      stages: [
+        makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"], disabled: true }),
+        makeStage({ key: "done", customerLabel: "Done", statusKeys: ["completed"] }),
+      ],
+      transitions: [],
+      initialState: "new",
+      terminalKeys: new Set(["completed"]),
+    });
+    expect(initialDisabled.map((i) => i.code)).toContain("STAGE_INITIAL_DISABLED");
+
+    const allDisabled = validateDisabledStages({
+      stages: [
+        makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"], disabled: true }),
+      ],
+      transitions: [],
+      initialState: "new",
+    });
+    expect(allDisabled.map((i) => i.code)).toEqual(["STAGE_ALL_DISABLED"]);
+  });
+
+  it("H-27a.3: identifies disabled gated phases (payment, policy ack, review_submission)", () => {
+    expect(isDisabledGatedStage(makeStage({ disabled: false, completesOn: "payment" }))).toBe(false);
+    expect(isDisabledGatedStage(makeStage({ disabled: true, completesOn: "payment" }))).toBe(true);
+    expect(isDisabledGatedStage(makeStage({ disabled: true, adminTasks: ["review_submission"] }))).toBe(true);
+    expect(
+      isDisabledGatedStage(
+        makeStage({
+          disabled: true,
+          acknowledgement: { policy: "required", source: "policy", policyPublicId: "01ARZ3NDEKTSV4RRFFQ69G5FAV" },
+        }),
+      ),
+    ).toBe(true);
+    expect(isDisabledGatedStage(makeStage({ disabled: true }))).toBe(false);
+  });
+
+  it("N-27h: excludes disabled stages from computeProgress denominator so 100% stays reachable", () => {
+    const stages = [
+      { key: "intake", weight: 2, disabled: false },
+      { key: "skipped", weight: 5, disabled: true },
+      { key: "review", weight: 2 },
+    ];
+    // 2 of 4 active weight completed -> 50% (not 2 of 9 = 22%).
+    expect(
+      computeProgress({
+        stages,
+        completedStageKeys: new Set(["intake"]),
+        statusCategory: "working",
+        explicitPercent: null,
+      }),
+    ).toEqual({ derived: 50, shown: 50 });
+
+    // Done status reaches 100% even though the disabled stage is not in completedStageKeys.
+    expect(
+      computeProgress({
+        stages,
+        completedStageKeys: new Set(["intake", "review"]),
+        statusCategory: "done",
+        explicitPercent: null,
+      }),
+    ).toEqual({ derived: 100, shown: 100 });
+  });
+
+  it("stripStageDefaults drops disabled: false and keeps disabled: true", () => {
+    expect(stripStageDefaults({ key: "a", disabled: false })).toEqual({ key: "a" });
+    expect(stripStageDefaults({ key: "a", disabled: true })).toEqual({ key: "a", disabled: true });
+  });
+
+  it("C3 / L-27b / N-27n: cloneWorkflowStage regenerates keys, clears side effects & payment trigger, and lists cleared bindings", () => {
+    const source = makeStage({
+      key: "payment_step",
+      customerLabel: "Payment",
+      staffLabel: "Payment",
+      statusKeys: ["awaiting_payment"],
+      completesOn: "payment",
+      stageActions: { emailTemplateKey: "order_paid", setStatusKey: "in_progress" },
+      acknowledgement: { policy: "required", source: "policy", policyPublicId: "01ARZ3NDEKTSV4RRFFQ69G5FAV" },
+      folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: true, createAudio: true },
+      fileSync: { originals: "01ARZ3NDEKTSV4RRFFQ69G5FAV", conversionStaging: null, intakeDelivery: null },
+      questions: [{ key: "billing_ref", prompt: "Enter billing reference", required: true }],
+    });
+
+    const { stage: cloned, clearedBindings } = cloneWorkflowStage(
+      source,
+      [source],
+      new Set(["payment_step_copy"]),
+    );
+
+    expect(cloned.key).toBe("payment_step_copy_2");
+    expect(cloned.customerLabel).toBe("Payment (copy)");
+    expect(cloned.staffLabel).toBe("Payment (copy)");
+    expect(cloned.statusKeys).toEqual([]);
+    expect(cloned.completesOn).toBe("manual");
+    expect(cloned.stageActions).toBeUndefined();
+    expect(cloned.acknowledgement).toEqual({ policy: "none" });
+    expect(cloned.folders).toEqual({
+      documents: "{phase_key}/Docs",
+      audio: "{phase_key}/Audio",
+      createDocuments: false,
+      createAudio: false,
+    });
+    expect(cloned.fileSync).toEqual({ originals: null, conversionStaging: null, intakeDelivery: null });
+    expect(cloned.questions).toEqual([
+      { key: "billing_ref_copy", prompt: "Enter billing reference", required: true },
+    ]);
+    expect(clearedBindings.length).toBeGreaterThanOrEqual(4);
+    expect(clearedBindings.some((b) => /payment/i.test(b))).toBe(true);
+    expect(clearedBindings.some((b) => /status/i.test(b))).toBe(true);
+  });
+
+  it("STAGE_PATH_BROKEN_BY_DISABLED only blames disabling (branching, pre-existing gap, empty statusKeys)", () => {
+    // (a) Branching workflow with one unrelated disabled phase publishes clean (zero STAGE_PATH_BROKEN_BY_DISABLED).
+    const branching = validateDisabledStages({
+      stages: [
+        makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] }),
+        makeStage({ key: "fast_track", customerLabel: "Fast track", statusKeys: ["fast"] }),
+        makeStage({ key: "manual_review", customerLabel: "Manual review", statusKeys: ["review"] }),
+        makeStage({ key: "optional_disabled", customerLabel: "Optional", statusKeys: ["opt"], disabled: true }),
+        makeStage({ key: "done", customerLabel: "Done", statusKeys: ["completed"] }),
+      ],
+      transitions: [
+        { from: "new", to: "fast" },
+        { from: "new", to: "review" },
+        { from: "fast", to: "completed" },
+        { from: "review", to: "completed" },
+      ],
+      initialState: "new",
+      terminalKeys: new Set(["completed"]),
+    });
+    expect(branching).toEqual([]);
+
+    // (b) Same gap without any disabled phase is not STAGE_PATH_BROKEN_BY_DISABLED.
+    const preExistingGap = validateDisabledStages({
+      stages: [
+        makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] }),
+        makeStage({ key: "island", customerLabel: "Island", statusKeys: ["island"] }),
+        makeStage({ key: "done", customerLabel: "Done", statusKeys: ["completed"] }),
+      ],
+      transitions: [{ from: "new", to: "completed" }],
+      initialState: "new",
+      terminalKeys: new Set(["completed"]),
+    });
+    expect(preExistingGap).toEqual([]);
+
+    // (c) A phase with empty statusKeys does not produce STAGE_PATH_BROKEN_BY_DISABLED.
+    const emptyStatus = validateDisabledStages({
+      stages: [
+        makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] }),
+        { ...makeStage({ key: "unassigned", customerLabel: "Unassigned" }), statusKeys: [] },
+        makeStage({ key: "disabled_step", customerLabel: "Disabled", statusKeys: ["dis"], disabled: true }),
+        makeStage({ key: "done", customerLabel: "Done", statusKeys: ["completed"] }),
+      ],
+      transitions: [{ from: "new", to: "completed" }],
+      initialState: "new",
+      terminalKeys: new Set(["completed"]),
+    });
+    expect(emptyStatus).toEqual([]);
+  });
+
+  it("L-27v: cloneWorkflowStage produces schema-valid stage & question keys from max-length (48-char) source keys", () => {
+    const maxStageKey = "a".repeat(STAGE_KEY_MAX_LENGTH);
+    const maxQuestionKey = "9" + "q-".repeat(23) + "z";
+    expect(maxQuestionKey.length).toBe(STAGE_QUESTION_KEY_MAX_LENGTH);
+    const source = makeStage({
+      key: maxStageKey,
+      customerLabel: "L".repeat(60),
+      staffLabel: "S".repeat(60),
+      questions: [{ key: maxQuestionKey, prompt: "Prompt", required: false }],
+    });
+    const { stage: cloned } = cloneWorkflowStage(source, [source]);
+    expect(cloned.key.length).toBeLessThanOrEqual(STAGE_KEY_MAX_LENGTH);
+    expect(cloned.questions![0]!.key.length).toBeLessThanOrEqual(STAGE_QUESTION_KEY_MAX_LENGTH);
+    expect(stageKeySchema.safeParse(cloned.key).success).toBe(true);
+    expect(stageQuestionKeySchema.safeParse(cloned.questions![0]!.key).success).toBe(true);
+    expect(() => workflowStageSchema.parse({ ...cloned, statusKeys: ["new"] })).not.toThrow();
+  });
+
+  it("N-27r: findDisabledGatedStages detects definition-level acceptanceGates on disabled phase statuses", () => {
+    const gatedByDefinition = makeStage({
+      key: "intake",
+      customerLabel: "Intake",
+      statusKeys: ["submitted"],
+      disabled: true,
+      completesOn: "manual",
+      acknowledgement: { policy: "none" },
+      adminTasks: [],
+    });
+    const enabledStage = makeStage({
+      key: "review",
+      customerLabel: "Review",
+      statusKeys: ["in_review"],
+      disabled: false,
+    });
+    const found = findDisabledGatedStages({
+      stages: [gatedByDefinition, enabledStage],
+      acceptanceGates: [
+        { key: "terms_gate", policyPublicId: "pol_terms", point: { stepKey: "submitted" } },
+        { key: "review_gate", policyPublicId: "pol_review", point: { stepKey: "in_review" } },
+      ],
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0]?.key).toBe("intake");
+    expect(found[0]?.acceptanceGateKeys).toEqual(["terms_gate"]);
+    expect(found[0]?.reasons.join(" ")).toContain("terms_gate");
+  });
+
+  it("N-27ak: findDisabledGatedStages trims whitespace around acceptanceGates[].point.stepKey", () => {
+    const disabledStage = makeStage({
+      key: "intake",
+      customerLabel: "Intake",
+      statusKeys: ["status_x"],
+      disabled: true,
+    });
+    const found = findDisabledGatedStages({
+      stages: [disabledStage],
+      acceptanceGates: [
+        { key: "trimmed_gate", policyPublicId: "pol_x", point: { stepKey: " status_x " } },
+      ],
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0]?.acceptanceGateKeys).toEqual(["trimmed_gate"]);
+  });
+
+  it("N-27an: cloneWorkflowStage avoids retired/reserved stage keys passed as optional third argument", () => {
+    const source = makeStage({ key: "phase_1", customerLabel: "Phase 1", statusKeys: ["submitted"] });
+    const { stage: cloned } = cloneWorkflowStage(source, [source], ["phase_1_copy", "phase_1_copy_2"]);
+    expect(cloned.key).toBe("phase_1_copy_3");
   });
 });

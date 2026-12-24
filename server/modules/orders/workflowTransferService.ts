@@ -22,7 +22,8 @@ import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../.
 import type { Services } from "../../container.js";
 import type { ActorCheck } from "./actor.js";
 import { orderWorkflowDrafts, orderWorkflowImports, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions } from "./schema.js";
-import { draftDefinitionSchema, layoutSchema, pruneLayout, toDraft, type WorkflowDraftDefinition, type WorkflowLayout } from "./workflowDesign.js";
+import { draftDefinitionSchema, layoutSchema, pruneLayout, toDraft, validateStageKeyLineage, type StageKeyLineageContext, type WorkflowDraftDefinition, type WorkflowLayout } from "./workflowDesign.js";
+import { loadStageKeyLineage } from "./workflows.js";
 import { workflowDefinitionSchema } from "./workflowTypes.js";
 import {
   analysePackage,
@@ -76,6 +77,16 @@ export interface TransferStatus {
   maxWorkflows: number;
 }
 
+export interface TransferBlockedAction {
+  action: "draft";
+  severity: "error";
+  code: "STAGE_KEY_RETIRED_REUSE";
+  /** The phase key that is refused. */
+  key: string;
+  path: string;
+  message: string;
+}
+
 export interface TransferPreview {
   digest: string;
   formatVersion: number;
@@ -90,6 +101,13 @@ export interface TransferPreview {
     findings: TransferFinding[];
     existing: { workflowPublicId: string | null; name: string; hasDraft: boolean } | null;
     suggestedKey: string;
+    /**
+     * Increment 27 (L-27c / L-27k): actions refused for this workflow although it is otherwise valid. Today only
+     * "draft" (add a draft to the existing workflow) when the file reuses a phase key that workflow retired; applyImport
+     * refuses exactly these. The client disables that choice and shows `message`. Always sent by this server (an
+     * empty list when nothing is blocked); optional in the type only so older client fixtures still type-check.
+     */
+    blockedActions?: TransferBlockedAction[];
   }[];
   references: {
     policies: {
@@ -204,6 +222,20 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
     return matches;
   }
 
+  /** The first retired-key reuse for "add as a draft of the existing workflow" (preview and apply both use this). */
+  function retiredKeyReuse(definition: Pick<WorkflowDraftDefinition, "stages">, lineage: StageKeyLineageContext, workflowName: string) {
+    const issue = validateStageKeyLineage(definition, lineage).find((candidate) => candidate.severity === "error");
+    if (!issue) return null;
+    const index = Number(issue.path.split(".")[1]);
+    const raw = (definition.stages?.[index] as { key?: unknown } | undefined)?.key;
+    const key = typeof raw === "string" ? raw : ""; // still blocked (fail closed) when the key cannot be read
+    return {
+      key,
+      path: `definition.${issue.path}`,
+      message: `“${workflowName.slice(0, 60)}” once had a phase with the key “${key}”, so this file cannot be added as its draft. Rename that phase in the file, or choose “Create as new workflow”.`,
+    };
+  }
+
   async function buildPreview(parsed: ParsedPackage, local: LocalPolicy[], db: DbOrTx, tx: Tx): Promise<TransferPreview> {
     const { pkg } = parsed;
     const analysis = analysePackage(parsed);
@@ -213,9 +245,18 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
     const keys = analysis.keys.slice(0, TRANSFER_MAX_WORKFLOWS);
     const [existing, taken] = await Promise.all([existingByKey(db, keys), takenKeys(db, keys)]);
     const assigned = new Set<string>();
+    const lineageByWorkflow = new Map<number, Awaited<ReturnType<typeof loadStageKeyLineage>>>();
+    for (const found of existing.values())
+      if (found.workflowId !== null) lineageByWorkflow.set(found.workflowId, await loadStageKeyLineage(db, found.workflowId, [found.currentVersionId]));
     const workflows = pkg.workflows.slice(0, TRANSFER_MAX_WORKFLOWS).map((workflow) => {
       const findings = workflowFindings(workflow, analysis.refs, resolution, rulesEnabled);
       const found = existing.get(workflow.key);
+      // Increment 27 (L-27c / L-27k): adding a draft to the existing workflow must not reuse a phase key that workflow
+      // retired. One rule (validateStageKeyLineage), shared with applyImport through retiredKeyReuse(): the preview
+      // blocks only the "draft" action (blockedActions); "Create as new workflow" has no history and stays allowed.
+      const lineage = found?.workflowId ? lineageByWorkflow.get(found.workflowId) : undefined;
+      const reuse = lineage ? retiredKeyReuse(toDraftDefinition(workflow.definition, resolution), lineage, found!.name) : null;
+      const blockedActions: TransferBlockedAction[] = reuse ? [{ action: "draft", severity: "error", code: "STAGE_KEY_RETIRED_REUSE", ...reuse }] : [];
       const suggestedKey = /^[a-z][a-z0-9_]{1,47}$/.test(workflow.key) ? uniqueKey(workflow.key, (key) => taken.has(key) || assigned.has(key)) : workflow.key;
       assigned.add(suggestedKey);
       return {
@@ -226,6 +267,7 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
         findings: findings.slice(0, 100),
         existing: found ? { workflowPublicId: found.workflowPublicId, name: found.name, hasDraft: found.hasDraft } : null,
         suggestedKey,
+        blockedActions,
       };
     });
     return {
@@ -524,6 +566,10 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
                 throw validation("IMPORT_NO_EXISTING_WORKFLOW", `There is no workflow with the key “${workflow.key}” to add a draft to. Choose “Create as new workflow”.`, { key: workflow.key });
               const [open] = await tx.select({ publicId: orderWorkflowDrafts.publicId }).from(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.workflowId, target.id)).limit(1);
               if (open) throw new DomainError("CONFLICT", "WORKFLOW_DRAFT_EXISTS", `“${target.name.slice(0, 60)}” already has a draft. Publish or discard it first, or choose “Create as new workflow”.`, { key: workflow.key });
+              // Increment 27 (L-27c / L-27k): the same lineage rule as drafts.save and publish, never a copy of it.
+              const lineage = await loadStageKeyLineage(tx, target.id, [target.currentVersionId]);
+              const reuse = lineage ? retiredKeyReuse(definition, lineage, target.name) : null;
+              if (reuse) throw validation("STAGE_KEY_RETIRED_REUSE", reuse.message, { key: workflow.key, stageKey: reuse.key, issuePaths: [reuse.path] });
               workflowId = target.id;
               baseVersionId = target.currentVersionId;
               workflowKey = target.workflowKey;

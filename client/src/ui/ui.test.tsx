@@ -400,3 +400,31 @@ describe("N-25az shared StepUp and ErrorState", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Checkbox 44px hit target (LD-27-22 S27-12)", () => {
+  it("exposes a 44x44 interactive checkbox root, toggles once inside an outer label, and stays inert when disabled", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const onDisabledChange = vi.fn();
+    renderUi(
+      <div>
+        <label htmlFor="outer-label-cb">
+          <Checkbox id="outer-label-cb" label="Assign status" checked={false} onCheckedChange={onChange} />
+        </label>
+        <Checkbox label="Locked option" checked={false} disabled onCheckedChange={onDisabledChange} />
+      </div>,
+    );
+
+    const active = screen.getByRole("checkbox", { name: "Assign status" });
+    expect(active.className).toContain("min-h-11");
+    expect(active.className).toContain("min-w-11");
+    await user.click(active);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(true);
+
+    const locked = screen.getByRole("checkbox", { name: "Locked option" });
+    expect(locked).toBeDisabled();
+    await user.click(locked);
+    expect(onDisabledChange).not.toHaveBeenCalled();
+  });
+});

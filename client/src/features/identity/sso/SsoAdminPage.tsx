@@ -247,7 +247,7 @@ function SsoAdmin({ data, refetch }: { data: AdminView; refetch: () => Promise<v
           ) : null}
           <fieldset className="min-w-0" aria-describedby={fieldErrors.allowedRoles ? "sso-allowed-roles-error" : undefined}>
             <legend className="mb-1.5 text-sm font-medium text-ink">Who can use single sign-on</legend>
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-6">
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:gap-6">
               {(Object.keys(ROLE_LABELS) as Role[]).map((role) => (
                 <Checkbox
                   key={role}

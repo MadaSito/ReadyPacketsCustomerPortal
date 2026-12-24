@@ -884,7 +884,7 @@ export function AdminCartUpsellsPage() {
           {form.triggerMode === "products" ? (
             <fieldset className="min-w-0 space-y-2 rounded-lg border border-line p-3">
               <legend className="px-1 text-sm font-medium text-ink">Trigger products</legend>
-              <div className="grid max-h-48 gap-2 overflow-y-auto pr-1">
+              <div className="grid max-h-48 gap-3 overflow-y-auto py-1 pr-1">
                 {catalogProducts
                   .filter((p) => p.active)
                   .map((p) => (

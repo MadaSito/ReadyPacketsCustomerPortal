@@ -1526,6 +1526,7 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     handlers.set("compliance.policies.listPublished", () => []);
     handlers.set("storage.fileSync.listTargets", () => []);
 
+    const user = userEvent.setup();
     const { container } = renderUi(
       <main id="main">
         <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
@@ -1538,8 +1539,11 @@ describe("Increment 26 D6: focus targets and dialog accessible names", () => {
     expect(unusedRemoveBtn.textContent).toContain("Remove from workflow");
     expect(unusedRemoveBtn.getAttribute("aria-label")).toBeNull();
 
-    // D7-r3: Remove question buttons include the phase name and are unique across phases
+    // D7-r3: Remove question buttons include the phase name and are unique across phases (studio Questions tab)
+    await user.click(screen.getByRole("tab", { name: /^Questions/i }));
     expect(screen.getByRole("button", { name: "Remove question 1: Intake" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /2\.\s*Review/i }));
     expect(screen.getByRole("button", { name: "Remove question 1: Review" })).toBeInTheDocument();
 
     // Axe check on the Phases tab (catches label-content-name-mismatch / WCAG 2.5.3)

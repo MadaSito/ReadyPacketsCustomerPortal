@@ -187,7 +187,7 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
     else if (options.allowLower || previous === null) percent = computed;
     else percent = Math.max(previous, computed);
     const attention = await attentionOf(tx, { orderId, workflowVersionId: order.workflowVersionId, statusKey: order.statusKey, model, rows, lookup, definition: bound.definition });
-    const patch: Partial<typeof orders.$inferInsert> = {};
+    const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
     if (percent !== previous) patch.progressPercent = percent;
     if (attention !== order.attention) {
       patch.attention = attention;

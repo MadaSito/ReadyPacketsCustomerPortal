@@ -63,6 +63,15 @@ export function isLiveUserRow(row: { trashedAt: Date | null; purgedAt: Date | nu
   return row.trashedAt === null && row.purgedAt === null;
 }
 
+/**
+ * The ONE definition of "name erased or being erased": tombstone (`purged_at`), permanent deletion started
+ * (`purge_started_at`) or the PURGED reason code. Used by order references, the customer-reference conversion and the
+ * editor display-name port; a trashed account is a separate check (`isLiveUserRow`).
+ */
+export function isErasedUserRow(row: { purgedAt: Date | null; purgeStartedAt: Date | null; statusReasonCode: string | null }): boolean {
+  return row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
+}
+
 /** Options for mutation consumers (D2 integration, http_security review). */
 export interface TrashedCheckOptions {
   /**

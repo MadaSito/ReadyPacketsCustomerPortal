@@ -230,7 +230,7 @@ function HoldDialog({ open, onClose, guarded }: { open: boolean; onClose: () => 
         </div>
         <Checkbox label="Cover all categories" checked={all} onCheckedChange={setAll} />
         {!all ? (
-          <fieldset className="grid gap-2 sm:grid-cols-2">
+          <fieldset className="grid gap-3 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-medium text-ink">Categories</legend>
             {CATEGORIES.map((c) => (
               <Checkbox key={c} label={label(c)} checked={cats.includes(c)} onCheckedChange={(v) => setCats(v ? [...cats, c] : cats.filter((x) => x !== c))} />
