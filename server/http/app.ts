@@ -42,6 +42,7 @@ import { API_PATH, SIGNED_WEBHOOK_PATH, TRPC_PATH, acceptsLocalProbe, clientAddr
 import { createEdgeAdmission, edgeAdmissionBucket, type RateLimitBucket } from "./edgeAdmission.js";
 import { formatHttpError, sendSafeError, trpcRetryAfter } from "./errors.js";
 import { createIsolatedHttpRouter, isolatedRoutePrefix, type IsolatedRouterFactories } from "./isolatedRoutes.js";
+import { decideBatch, decideHttp } from "../modules/factoryReset/entryPoints.js";
 import { createModuleHttpRouter } from "./moduleRoutes.js";
 import { previewProfile } from "./previewProfile.js";
 import { isSamlRouteFamily, SAML_ACS_PATH, SAML_METADATA_PATH, SAML_START_PATH } from "./providerPaths.js";
@@ -147,6 +148,19 @@ function tRpcBudget(router: AnyTRPCRouter, calls: readonly string[]): RateLimitC
   return strictest;
 }
 
+/** Increment 25: refuse while a factory reset holds the gate; refuse too when the run state cannot be read. */
+async function factoryResetHeld(services: Services): Promise<boolean> {
+  const gate = (services as Partial<Services>).factoryReset?.gate;
+  if (!gate) return false; // Only test harnesses without the module; the container always constructs it.
+  try {
+    return await gate.isHeld();
+  } catch {
+    services.logger.warn("factory reset gate state unavailable");
+    throw new DomainError("UNAVAILABLE", "FACTORY_RESET_GATE_UNAVAILABLE",
+      "The portal could not confirm its maintenance state. Please try again shortly.", { retryAfterSeconds: 30 });
+  }
+}
+
 function rateLimited(retryAfterSeconds: number): DomainError {
   return new DomainError("RATE_LIMITED", "RATE_LIMITED", "Too many requests. Please wait a moment and try again.", { retryAfterSeconds });
 }
@@ -198,6 +212,12 @@ export function createApp(services: Services, options: AppOptions = {}): Express
   app.set("trust proxy", config.trustedProxies.length ? [...config.trustedProxies] : false);
   const trust = app.get("trust proxy fn") as (address: string, distance: number) => boolean;
   const nonceByRequest = new WeakMap<Request, string>();
+  const refuseWhileFactoryResetHeld = async (): Promise<void> => {
+    if (await factoryResetHeld(services)) {
+      throw new DomainError("MAINTENANCE", "FACTORY_RESET_IN_PROGRESS",
+        "A factory reset is in progress. The portal is unavailable until it finishes.", { retryAfterSeconds: 600 });
+    }
+  };
 
   // 1. Set the request identity before every rejection and preserve correlation in access records.
   app.use((req, res, next) => {
@@ -302,6 +322,22 @@ export function createApp(services: Services, options: AppOptions = {}): Express
     next();
   });
 
+  // Increment 25 (D10.2): factory-reset gate for every non-tRPC entry point, before the isolated routers. Requests
+  // the gate always admits (static GETs, probes, read-only routes) never read the run table; any other request
+  // reads it and is refused while a run holds the gate, or when the state cannot be read (fail closed).
+  app.use(async function factoryResetHttpGate(req, res, next) {
+    if (pathIn(TRPC_PATH, req.path) || decideHttp(req.method, req.path)) return next();
+    try {
+      await refuseWhileFactoryResetHeld();
+    } catch (error) {
+      // Webhook senders and API clients retry on Retry-After (D10.2); errors.ts sets it only for RATE_LIMITED.
+      const seconds = error instanceof DomainError ? error.details?.retryAfterSeconds : undefined;
+      if (typeof seconds === "number" && Number.isFinite(seconds)) res.setHeader("Retry-After", String(Math.max(1, Math.ceil(seconds))));
+      throw error;
+    }
+    next();
+  });
+
   app.use(createIsolatedHttpRouter(services, options.isolatedRouters ?? {
     publicApi: createPublicApiHttpRouter,
     inboundWebhooks: createInboundWebhooksHttpRouter,
@@ -401,6 +437,15 @@ export function createApp(services: Services, options: AppOptions = {}): Express
       setRequestActor({ userId: session.userId, role: session.role, sessionId: session.sessionId });
       res.setHeader("Cache-Control", "no-store");
     }
+    next();
+  });
+
+  // Increment 25 (D10.2, A1, B5): factory-reset gate for tRPC, after session resolution and before CSRF and dispatch.
+  // Exact procedure paths; a batch passes only if every path passes; sign-in steps only as the server-set first step.
+  app.use(async function factoryResetTrpcGate(req, _res, next) {
+    if (!pathIn(TRPC_PATH, req.path)) return next();
+    if (decideBatch(tRpcCalls(req), getHttpState(req).session).allow) return next();
+    await refuseWhileFactoryResetHeld();
     next();
   });
 

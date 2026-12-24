@@ -382,6 +382,34 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## Increment 25 (in build): factory reset
+
+Branch `feat/increment-25-factory-reset`. Contract: `docs/engineering/INCREMENT_25_CONTRACT.md`.
+Migration `0023_increment_25_factory_reset` (additive, new table `factory_reset_runs`): 24 migrations (`0000`–`0023`),
+renumbered from `0022` after increment 26 merged (lead ruling).
+This section holds open notes recorded during the build; the final summary is written at merge.
+
+Open notes (follow-ups found during the build; owner decisions, no change made unless stated):
+
+- **T-2** (Low, owner: automations): `server/modules/automations/service.ts` (around line 4264) tests
+  `users.status = 'tombstoned'`, which is not a status value. It is harmless because the same condition also tests
+  `purged_at`, but misleading; correct it.
+- **T-3** (Low, owner: compliance): `acceptanceLogService.ts` (around lines 2204–2226), `policiesService.ts` (around
+  line 2499) and `compliance/portableService.ts` (around lines 245 and 290) join `users` by role with no liveness
+  check, so an ordinarily purged account may appear in those views. Add the liveness predicate with tests. Not a
+  factory-reset exposure.
+- **N-25j** (owner: identity; declined for now): moving the held-run check into `insertUser` would need the
+  `factory_reset_runs` table in 42 test schemas across modules. The central gate and `provisionLocalAccount` already
+  cover every route.
+- **L-25x** (fixed in this branch; proof is CI only): `deploy/upgrade.sh` now restarts the old release when the
+  third factory-reset check (the one after the services stop) finds an open reset. It still exits non-zero, and it
+  stays fenced and stopped when the table cannot be read. This path is proven only by the native-install CI job
+  (`scripts/ci/native-install-upgrade.sh`); there was no local run of it.
+- **N-25u** (done): `upgradeGateSql.test.ts` checks that the held-run SQL in `upgrade.sh` equals
+  `HELD_SQL_DB_CLOCK`, and checks the three call points.
+- **N-25y** (owner: delivery): `rp-docker.sh` takes no deploy lock for the release command; document it as
+  single-operator.
+
 ## After increment 26: merge record and audit digest fix (PR #86, PR #89)
 
 - **PR #86** (docs only: this file, APPLICATION_CONTEXT, the session log of 2026-12-23 and its index row): merged as

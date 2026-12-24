@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { Button, Checkbox, ErrorState, Tabs, ConfirmDialog, DataTable, Dialog, Drawer, Field, Input, StatusBadge, useStepUp, useToast } from "@/ui";
+import { Button, Callout, Checkbox, ErrorState, NAVIGATION_FOCUS_HEADING_CLASS, Tabs, ConfirmDialog, DataTable, Dialog, Drawer, Field, Input, StatusBadge, useStepUp, useToast } from "@/ui";
 import { OPERATION_STATES } from "@shared/domain";
 import { render } from "@testing-library/react";
 import { expectNoAxeViolations, fakeAuthApi, renderUi } from "./testing";
@@ -255,6 +255,7 @@ describe("useStepUp", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Do it: StepUpCancelledError" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Do it: StepUpCancelledError" })).toHaveFocus());
     expect(action).toHaveBeenCalledTimes(1);
   });
 });
@@ -348,6 +349,131 @@ describe("Tabs: active tab is revealed in the scrolling list (narrow screens)", 
     } finally {
       HTMLElement.prototype.getBoundingClientRect = original;
     }
+  });
+});
+
+describe("N-25az / N-25bk / N-25bm shared StepUp, ErrorState, and Callout", () => {
+  it("StepUp returns focus to a trigger button that disables and blurs to body while pending when cancelled via Escape", async () => {
+    const user = userEvent.setup();
+    function Trigger() {
+      const stepUp = useStepUp();
+      const [pending, setPending] = useState(false);
+      const btnRef = useRef<HTMLButtonElement | null>(null);
+      return (
+        <Button
+          ref={btnRef}
+          disabled={pending}
+          onClick={async () => {
+            setPending(true);
+            try {
+              await stepUp.run(async () => {
+                // Simulate Chromium blurring a focused button as soon as it becomes disabled.
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                btnRef.current?.blur();
+                throw stepUpError;
+              });
+            } catch {
+              // cancelled
+            } finally {
+              setPending(false);
+            }
+          }}
+        >
+          Confirm sensitive action
+        </Button>
+      );
+    }
+
+    const api = fakeAuthApi({ assuranceState: () => Promise.resolve({ mfaEnrolled: true, recoveryCodesAcknowledged: true, passkeyCount: 0, totpEnrolled: true, recoveryCodesRemaining: 8 }) });
+    renderUi(<Trigger />, { api });
+    const btn = screen.getByRole("button", { name: "Confirm sensitive action" });
+    await user.click(btn);
+    await screen.findByRole("dialog");
+    expect(btn).toBeDisabled();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(document.activeElement).toBe(btn));
+  });
+
+  it("StepUp does not overwrite focus when a consumer moves focus to another field on cancel (N-25bk)", async () => {
+    const user = userEvent.setup();
+    function ConsumerWithReasonFocus() {
+      const stepUp = useStepUp();
+      const reasonRef = useRef<HTMLInputElement | null>(null);
+      return (
+        <div>
+          <Input ref={reasonRef} aria-label="Cancellation reason" />
+          <Button
+            onClick={async () => {
+              try {
+                await stepUp.run(async () => {
+                  throw stepUpError;
+                });
+              } catch {
+                setTimeout(() => {
+                  reasonRef.current?.focus();
+                }, 0);
+              }
+            }}
+          >
+            Submit change
+          </Button>
+        </div>
+      );
+    }
+
+    const api = fakeAuthApi({ assuranceState: () => Promise.resolve({ mfaEnrolled: true, recoveryCodesAcknowledged: true, passkeyCount: 0, totpEnrolled: true, recoveryCodesRemaining: 8 }) });
+    renderUi(<ConsumerWithReasonFocus />, { api });
+    const trigger = screen.getByRole("button", { name: "Submit change" });
+    const reasonInput = screen.getByLabelText("Cancellation reason");
+    await user.click(trigger);
+    await screen.findByRole("dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(document.activeElement).toBe(reasonInput);
+  });
+
+  it("Callout defaults to a paragraph title and renders a focusable h2 when titleAs='h2' (N-25bm)", () => {
+    const headingRef = { current: null as HTMLElement | null };
+    renderUi(
+      <div>
+        <Callout tone="info" title="Default paragraph title">
+          Body text
+        </Callout>
+        <Callout
+          tone="warning"
+          titleAs="h2"
+          titleRef={(el) => {
+            headingRef.current = el;
+          }}
+          titleTabIndex={-1}
+          titleClassName={NAVIGATION_FOCUS_HEADING_CLASS}
+          title="Heading callout title"
+        >
+          Heading body
+        </Callout>
+      </div>,
+    );
+
+    const defaultTitle = screen.getByText("Default paragraph title");
+    expect(defaultTitle.tagName).toBe("P");
+    const headingTitle = screen.getByRole("heading", { level: 2, name: "Heading callout title" });
+    expect(headingTitle.tagName).toBe("H2");
+    expect(headingRef.current).toBe(headingTitle);
+    expect(headingTitle).toHaveAttribute("tabindex", "-1");
+    expect(headingTitle.className).toContain("focus-visible:outline-[3px]");
+  });
+
+  it("ErrorState renders a 44 px Try again button for generic consumers", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    renderUi(<ErrorState error={new Error("Network offline")} onRetry={onRetry} />);
+    const retryBtn = screen.getByRole("button", { name: "Try again" });
+    expect(retryBtn.className).toContain("min-h-11");
+    expect(retryBtn.className).toContain("min-w-11");
+    await user.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });
 

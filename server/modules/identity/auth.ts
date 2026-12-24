@@ -6,6 +6,7 @@ import { isLiveUserRow } from "./live.js";
 import { and, eq, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, validation } from "../../core/errors.js";
+import { factoryResetInProgress, heldRun } from "../factoryReset/gate.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEventInput, SessionPrincipal, Tx } from "../../core/types.js";
 import type { TransitionStep, UserRole } from "../../../shared/domain.js";
@@ -138,7 +139,8 @@ export function createAuthService(i: AuthInternals) {
   async function noteRefusal(error: unknown, user: Pick<UserRow, "id" | "role" | "publicId">, authMethod: "local" | "entra"): Promise<void> {
     if (!(error instanceof DomainError)) return;
     const code = error.reasonCode === "SESSION_RESTRICTED" ? String((error.details as { restriction?: string } | undefined)?.restriction ?? "SESSION_RESTRICTED") : error.reasonCode;
-    if (error.reasonCode !== "SESSION_RESTRICTED" && error.reasonCode !== "CUSTOMER_MAINTENANCE") return;
+    // Increment 25 (L-K): a sign-in refused by the factory-reset gate (D10.3) is recorded like the other gates.
+    if (error.reasonCode !== "SESSION_RESTRICTED" && error.reasonCode !== "CUSTOMER_MAINTENANCE" && error.reasonCode !== "FACTORY_RESET_IN_PROGRESS") return;
     await signInLog.note({ kind: "refused", reasonCode: code, userId: user.id, role: user.role, authMethod });
     const event: AuditEventInput = {
       category: "security", eventName: "auth.login.refused", action: "login", outcome: "denied", severity: "WARN",
@@ -307,6 +309,14 @@ export function createAuthService(i: AuthInternals) {
         const [rows] = (await tx.execute(sql`SELECT GET_LOCK(CONCAT('rp.identity.bootstrap.', DATABASE()), 15) AS got`)) as unknown as [{ got: number | null }[]];
         if (Number(rows[0]?.got) !== 1) throw new DomainError("CONFLICT", "BOOTSTRAP_BUSY", "Another administrator bootstrap is in progress. Try again.");
         named = true;
+      }
+      // Increment 25 (A3, A5.5): no account is provisioned while a factory reset holds the gate; an account created
+      // mid-run would survive the reset unseen by its preview. Checked before ADMIN_EXISTS so a run whose actor has
+      // since been disabled still refuses with the reset reason. A gate read error propagates: the caller refuses
+      // (fail closed). A locking read (D12) sees a run committed after this transaction's snapshot. Host recovery
+      // (recover-admin) never provisions, so it is not affected (A3).
+      if (await heldRun(tx, deps.clock.now(), "share")) throw factoryResetInProgress();
+      if (reason === "bootstrap_admin") {
         if ((await repo.countActiveAdmins(tx)) > 0) {
           throw new DomainError("CONFLICT", "ADMIN_EXISTS", "An active administrator already exists. Use the console to add administrators.");
         }

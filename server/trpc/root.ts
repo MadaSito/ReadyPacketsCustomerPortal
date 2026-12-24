@@ -31,6 +31,7 @@ import { opsAlertsRouter } from "../modules/opsAlerts/router.js";
 import { trashRouter } from "../modules/trash/router.js";
 import { fileArchivesRouter } from "../modules/files/archivesRouter.js";
 import { onboardingRouter } from "../modules/onboarding/router.js";
+import { factoryResetRouter } from "../modules/factoryReset/router.js";
 
 export const appRouter = router({
   identity: identityRouter,
@@ -64,6 +65,7 @@ export const appRouter = router({
   trash: trashRouter,
   fileArchives: fileArchivesRouter,
   onboarding: onboardingRouter,
+  factoryReset: factoryResetRouter,
 });
 
 export type AppRouter = typeof appRouter;

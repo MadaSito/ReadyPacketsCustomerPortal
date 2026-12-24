@@ -18,6 +18,7 @@ import {
   type SafeAttributeValue,
   type Severity,
 } from "../../core/types.js";
+import { BACKUPS_OUTCOMES } from "../../../shared/factoryResetOutcomes.js";
 import { isSensitiveCodeValue, SENSITIVE_KEY, scanValue } from "../../observability/redact.js";
 import { OTEL_SEVERITY_NUMBER } from "../../observability/logger.js";
 
@@ -416,6 +417,12 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "source", "from_methods", "to_methods", "from_enabled", "to_enabled",
   // Increment 24: portable selection/export and configuration transfer v2 (closed enums, sorted token lists & booleans only; never query text, id lists, file names or secret values).
   "query_kind", "filter_keys", "selection_kind", "exceeded_limit", "format_version", "categories", "within_limits", "access_critical_confirmed",
+  // Increment 25: factory reset stages, options, and evidence channels (closed enums & booleans only; run_public_id withheld).
+  "stage", "evidence_channel", "evidence_independent", "option_staff", "option_backups", "option_configuration", "reason_code",
+  // Increment 25 (D12): the effective backups outcome on completion (closed enum; never the stored request alone).
+  "backups_outcome",
+  // Increment 25 (LD-25-14 / L-25bx): multi-part safe_counts markers and preview/confirm inventory SHA-256 digest.
+  "part_index", "part_total", "inventory_sha256",
 ]);
 
 export interface TokenListVocabulary {
@@ -496,6 +503,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "protection.signin_bans.cleanup",
     "orders.increment07.startup",
     "backup.remote_copy.sweep",
+    "platform.factory_reset.expiry_sweep",
   ]),
   schedule_key: new Set([
     "audit.chain.seal",
@@ -508,6 +516,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "protection.signin_bans.cleanup",
     "orders.increment07.startup",
     "backup.scheduled.remote_sweep",
+    "factory_reset.expiry.sweep",
   ]),
   original_reason: new Set([
     "JOB_WORKER_STOPPED",
@@ -534,6 +543,29 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "total_bytes",
   ]),
   format_version: new Set(["1", "2"]),
+  // Increment 25: factory reset closed vocabularies (D7 / Frozen API).
+  stage: new Set([
+    "revoke_sessions",
+    "external_records_report",
+    "orders",
+    "files",
+    "messages",
+    "billing_and_policies",
+    "commerce_and_community",
+    "portable_and_trash",
+    "customer_ids",
+    "accounts",
+    "jobs_and_mail",
+    "backups",
+    "configuration",
+    "objects_sweep",
+    "verify",
+    "report",
+  ]),
+  evidence_channel: new Set(["mail", "siem"]),
+  // Increment 25 (D12): factoryReset/runner.ts BACKUPS_OUTCOMES.
+  // Increment 25 (L-25af): the one closed set of shared/factoryResetOutcomes.ts.
+  backups_outcome: new Set<string>(BACKUPS_OUTCOMES),
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {
@@ -549,8 +581,11 @@ export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent 
     } else if (tokenListVocab) {
       if (typeof value === "string" && isValidSortedTokenList(value, tokenListVocab)) attributes[key] = value;
       else withheld += 1;
-    } else if (key === "digest") {
+    } else if (key === "digest" || key === "inventory_sha256") {
       if (typeof value === "string" && SHA256_HEX.test(value)) attributes[key] = value;
+      else withheld += 1;
+    } else if (key === "part_index" || key === "part_total") {
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) attributes[key] = value;
       else withheld += 1;
     } else if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) {
       attributes[key] = value;

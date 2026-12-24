@@ -99,6 +99,16 @@ export async function createCheckpointAsAdmin(ctx: AuditCtx, principal: SessionP
   });
 }
 
+export async function createSystemCheckpoint(
+  ctx: AuditCtx,
+  reason: "factory_reset",
+): Promise<{ publicId: string; seq: number; headHash: string }> {
+  return ctx.deps.db.transaction(async (tx) => {
+    await lockGate(tx, "share");
+    return checkpointWithEvent(ctx, reason, tx, { role: "system" });
+  });
+}
+
 /**
  * Creates a signed checkpoint and, in the SAME transaction, an `audit.checkpoint.created` event carrying the
  * checkpoint seq and head link (HMAC-SHA256, not secret). The event is forwarded to SIEM (both keys are on the
@@ -107,7 +117,7 @@ export async function createCheckpointAsAdmin(ctx: AuditCtx, principal: SessionP
  */
 export async function checkpointWithEvent(
   ctx: AuditCtx,
-  reason: "manual" | "scheduled" | "retention",
+  reason: "manual" | "scheduled" | "retention" | "factory_reset",
   tx?: Tx,
   actor: NonNullable<AuditEventInput["actor"]> = { role: "system" },
 ): Promise<{ publicId: string; seq: number; headHash: string }> {

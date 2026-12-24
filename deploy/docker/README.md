@@ -127,8 +127,12 @@ before starting the web and worker services. Do not run migration SQL by hand. I
 leave the portal stopped and inspect the journal and schema before retrying. See the
 [Increment 05 upgrade notes](../../docs/operations/UPGRADE.md#increment-05-and-migration-0005).
 
-**Known limit: no job checks on this path.** The Docker update path (`rp-docker.sh up`) has no unknown-jobs gate, no
-drain check and no pre-upgrade backup. Before updating a Docker install, start maintenance and wait for 'Queue
+**Known limit: no job or factory reset checks on this path.** The Docker update path (`rp-docker.sh up`) has no
+unknown-jobs gate, no drain check, no pre-upgrade backup and, unlike the native `deploy/upgrade.sh` from increment 25,
+no check for an open factory reset. Before updating, check by hand in Administration -> Factory reset
+(/admin/factory-reset) that no reset is scheduled or started; finish, cancel or abandon it first (see
+[Increment 25 upgrade notes](../../docs/operations/UPGRADE.md#increment-25-factory-reset-and-the-upgrade)). Also check
+/admin/jobs for attempts left 'unknown' and reconcile them. Before updating a Docker install, start maintenance and wait for 'Queue
 drained', take a backup (see [Where the data lives](#where-the-data-lives)), then run `rp-docker.sh up`. Attempts left
 'unknown' after a restore or a Docker update are reconciled one by one in /admin/jobs. The portal is offline while it
 updates, and a job that was running when the worker stopped can be left 'unknown'.
@@ -196,6 +200,8 @@ use the native kit or accept and close the gaps above (backups first).
 - **Slow uploads.** The application closes a request it has not fully received within 120 seconds, so very
   large uploads need a correspondingly fast connection. This is the same in the native kit.
 - **One server.** Web and worker are single instances on one host.
+- **Installation kind.** The image sets `RP_INSTALL_KIND=docker` (and `compose.yaml` sets it again), so the
+  factory reset never offers or accepts its "delete local backups" option on this stack, however the image is started.
 
 ## How it is verified
 

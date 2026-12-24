@@ -119,7 +119,11 @@ export interface AuthApi {
   /** platform.presentation (public): sign-in slideshow + support text. */
   presentation(): Promise<PublicPresentation>;
   /** jobs.maintenanceBanner (public). */
-  maintenanceBanner(): Promise<{ active: boolean; message: string | null }>;
+  maintenanceBanner(): Promise<{
+    active: boolean;
+    message: string | null;
+    factoryReset?: { state: string; stage: string | null; stageIndex: number; stageCount: number } | null;
+  }>;
   /** platform.bootstrap (public): client-visible feature switches + hidden customer nav keys. */
   bootstrap(): Promise<{ features: Record<string, boolean>; customerNavHidden?: CustomerNavKey[] }>;
   me(): Promise<MeResult>;

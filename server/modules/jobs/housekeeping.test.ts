@@ -21,6 +21,7 @@ import {
 } from "./housekeeping.js";
 import { type ActiveClaim, createJobQueue, createMailer, engineFor, ensureMaintenanceGate, JobEngine } from "./queue.js";
 import { jobAttempts, jobMaintenance, jobRuns, mailOutbox, mailTransportAttempts } from "./schema.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const server = (code: number, sqlState = "HY000") => Object.assign(new Error("synthetic"), { errno: code, sqlState, code: `ER_${code}` });
 const connection = (code: string, errno?: number) => Object.assign(new Error("synthetic"), { code, fatal: true, ...(errno ? { errno } : {}) });
@@ -56,7 +57,7 @@ describe("isTransientDatabaseError (R9a, closed classification)", () => {
 
 let t: TestDb;
 beforeAll(async () => {
-  t = await createTestDb({ schema: { jobRuns, jobAttempts, jobMaintenance, auditEvents, mailOutbox, mailTransportAttempts } });
+  t = await createTestDb({ schema: { factoryResetRuns, jobRuns, jobAttempts, jobMaintenance, auditEvents, mailOutbox, mailTransportAttempts } });
 });
 afterAll(async () => t?.cleanup());
 beforeEach(async () => {

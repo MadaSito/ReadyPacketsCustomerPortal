@@ -2934,6 +2934,37 @@ Payment receipts, policy update notices and policy enforcement warnings are edit
 - **Sent** means the mail provider accepted the message. It does not mean the message was delivered or that the policy was accepted.
 - **Failed** includes messages whose outcome was not confirmed or is unknown. A failure never triggers an automatic resend.
 
+## Factory reset: notices and mail afterwards
+
+A factory reset ends by queueing a "finished" notice for every administrator. Notices stay in the mail queue for
+72 hours.
+
+- Notices are sent only once worker maintenance is off and mail is set up. Set up mail first, then turn maintenance
+  off. If maintenance goes off before mail works, the notice is tried, ends "held" (`MAIL_NOT_CONFIGURED`) and is not
+  retried by itself. Resend it from the mail log within the 72 hours.
+- The "reset configuration" option also clears the mail settings (SMTP, Microsoft Graph, sender and routing). After
+  such a reset, completion notices cannot be sent until mail is set up again. The preview says so before you confirm.
+- Expired reset notices. If a confirmed reset passes its start deadline while worker maintenance is on, the portal
+  expires it automatically and sends the expiry notice e-mail directly to administrators. Sealing and the SIEM copy of
+  the expired audit row (`platform.factory_reset.expired`) go through the job queue and follow when worker maintenance
+  ends; if the direct e-mail also fails, the expiry is recorded only on this server until then.
+- Backups. Without the "delete local backup archives" option, the backup archives on this server are kept and still
+  contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back:
+  into a scratch database for a drill, into the live database for a real restore. With the option, the archive files of
+  every backup the portal lists on this server are deleted, for every trigger, including pre-upgrade backups. Their rows
+  stay in the backup list, marked purged, and backup history, legal holds, restore-drill and verification records and
+  the records of off-server copies are kept. The option is refused while any backup legal hold is in force.
+  Restore-drill scratch databases are dropped when each drill ends, not by the reset. In both cases off-server copies (remote backup copies and any copies you made yourself) are
+  never touched by the reset. You, the owner, must deal with them separately. The preview says this next to the option
+  before you confirm, and the report records which choice was made.
+- A backup that starts while a reset is being confirmed is refused and its record is marked failed in the same step,
+  so it never blocks a later confirm as "running".
+- If confirm is blocked by "A backup is being written" and no backup is really running (for example a record left
+  "running" by a crash, or by a refused backup from before this release), the block clears itself; you do not need
+  the host script. A record whose backup job has stopped, or whose job lease has lapsed, stops counting at once. A
+  record with no job (a backup started directly) stops counting 6 hours after it was last updated. The readiness
+  check names such records as abandoned, and confirm marks them as unknown.
+
 ## Installing as an app (PWA)
 
 The portal ships a web app manifest (`client/public/manifest.webmanifest`, "ReadyPackets Customer Portal") and a

@@ -61,3 +61,26 @@ describe("workflow transfer HTTP isolation", () => {
     expect(sessionFetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ json: { packageText } }));
   });
 });
+
+describe("factoryReset HTTP isolation (D2)", () => {
+  it("sends factoryReset queries and mutations as standalone non-batched requests", async () => {
+    sessionFetch.mockClear();
+    sessionFetch.mockImplementation(async (input) => {
+      const target = new URL(String(input), "https://test.invalid");
+      const result = { result: { data: { json: "ok" } } };
+      return Response.json(target.searchParams.has("batch") ? [result] : result);
+    });
+    const client = getUntypedClient(createApiClient());
+    await client.query("factoryReset.readiness");
+    await client.mutation("factoryReset.start", { runId: "run_01" });
+    await client.query("system.health");
+    expect(sessionFetch.mock.calls.map(([url, init]) => {
+      const target = new URL(String(url), "https://test.invalid");
+      return [target.pathname, init?.method, target.searchParams.has("batch")];
+    })).toEqual([
+      ["/api/trpc/factoryReset.readiness", "GET", false],
+      ["/api/trpc/factoryReset.start", "POST", false],
+      ["/api/trpc/system.health", "GET", true],
+    ]);
+  });
+});

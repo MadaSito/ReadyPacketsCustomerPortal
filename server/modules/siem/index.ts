@@ -63,7 +63,10 @@ import type {
   SiemFormat,
   SiemModule,
   SiemReceiptConfirmation,
+  SiemSpoolDestinationResult,
+  SiemSpoolNowResult,
   SiemTestResult,
+  SiemTransmitNowDestinationResult,
   UpdateSiemDestinationInput,
 } from "./types.js";
 import {
@@ -1715,18 +1718,30 @@ export function createSiemModule(deps: ModuleDeps): SiemModule {
     batchSize: number;
     maxAttempts: number;
     spoolMaxEvents: number;
-  }): Promise<number> {
-    const { lease, job, batchSize, maxAttempts, spoolMaxEvents } = params;
+    upToSeq?: number;
+    signal?: AbortSignal;
+    maxPages?: number;
+  }): Promise<{ projected: number; lastSeq: number; spoolFull: boolean; aborted: boolean }> {
+    const { lease, job, batchSize, maxAttempts, spoolMaxEvents, upToSeq, signal, maxPages = 10 } = params;
     const dest = lease.row;
     const auditPort = getAuditPort(deps.services);
-    if (!auditPort) return 0;
+    if (!auditPort) return { projected: 0, lastSeq: dest.lastProjectedSeq, spoolFull: false, aborted: false };
 
     let cursor = dest.auditCursor;
     let lastSeq = dest.lastProjectedSeq;
     let totalProjected = 0;
+    let spoolFull = false;
+    let aborted = false;
 
-    for (let pageIdx = 0; pageIdx < 10; pageIdx += 1) {
-      if (job?.signal.aborted) break;
+    if (upToSeq !== undefined && lastSeq >= upToSeq) {
+      return { projected: 0, lastSeq, spoolFull: false, aborted: false };
+    }
+
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+      if (job?.signal.aborted || signal?.aborted) {
+        aborted = true;
+        break;
+      }
 
       const [spoolRow] = await deps.db
         .select({ count: sql<number>`COUNT(*)` })
@@ -1735,6 +1750,7 @@ export function createSiemModule(deps: ModuleDeps): SiemModule {
       const activeSpool = Number(spoolRow?.count ?? 0);
 
       if (activeSpool >= spoolMaxEvents) {
+        spoolFull = true;
         const nowMs = deps.clock.now().getTime();
         const prevAlert = lastSaturationAuditMs.get(dest.publicId) ?? 0;
         if (nowMs - prevAlert >= 10 * 60 * 1_000) {
@@ -1756,7 +1772,7 @@ export function createSiemModule(deps: ModuleDeps): SiemModule {
       }
 
       const readBudget = Math.min(Math.max(batchSize * 2, 100), 500, spoolMaxEvents - activeSpool);
-      const batch = await auditPort.readEventsAfter(cursor, readBudget);
+      const batch = await auditPort.readEventsAfter(cursor, readBudget, upToSeq);
       const batchPruned = Math.max(0, Math.floor(batch.pruned ?? 0));
       const batchMissing = Math.max(0, Math.floor(batch.missing ?? 0));
       const cursorAdvanced = Boolean(batch.nextCursor && batch.nextCursor !== cursor);
@@ -1891,9 +1907,10 @@ export function createSiemModule(deps: ModuleDeps): SiemModule {
       totalProjected += insertedInPage;
       if (!cursorAdvanced) break;
       cursor = nextCursor;
+      if (upToSeq !== undefined && lastSeq >= upToSeq) break;
     }
 
-    return totalProjected;
+    return { projected: totalProjected, lastSeq, spoolFull, aborted };
   }
 
   async function transmitReadyBatchesForDestination(params: {
@@ -2338,13 +2355,14 @@ export function createSiemModule(deps: ModuleDeps): SiemModule {
       if (!lease) continue;
 
       try {
-        projected += await projectEventsForDestination({
+        const projResult = await projectEventsForDestination({
           lease,
           job,
           batchSize,
           maxAttempts,
           spoolMaxEvents,
         });
+        projected += projResult.projected;
 
         const txResult = await transmitReadyBatchesForDestination({
           lease,
@@ -2362,6 +2380,186 @@ export function createSiemModule(deps: ModuleDeps): SiemModule {
     }
 
     return { projected, delivered, failed, deadLettered };
+  }
+
+  /**
+   * Increment 25 (D8.4): synchronous projection-only pass into `siem_outbox` up to `upToSeq`.
+   * Ignores the drain gate, never transmits, acquires the same per-destination lease as `siem.deliver`,
+   * and reports every configured destination (disabled ones included).
+   */
+  async function spoolNow(options: { upToSeq: number; signal?: AbortSignal }): Promise<SiemSpoolNowResult> {
+    const boundedUpToSeq = Math.max(0, Math.floor(options.upToSeq));
+    const [batchSize, maxAttempts, spoolMaxEvents, allDestinations] = await Promise.all([
+      deps.settings.get(SIEM_BATCH_SIZE.key, (r) => SIEM_BATCH_SIZE.schema.parse(r), SIEM_BATCH_SIZE.default),
+      deps.settings.get(SIEM_MAX_ATTEMPTS.key, (r) => SIEM_MAX_ATTEMPTS.schema.parse(r), SIEM_MAX_ATTEMPTS.default),
+      deps.settings.get(
+        SIEM_SPOOL_MAX_EVENTS.key,
+        (r) => SIEM_SPOOL_MAX_EVENTS.schema.parse(r),
+        SIEM_SPOOL_MAX_EVENTS.default,
+      ),
+      deps.db.select().from(siemDestinations).orderBy(asc(siemDestinations.id)),
+    ]);
+
+    const destinations: SiemSpoolDestinationResult[] = [];
+    let maxCursorSeq = 0;
+
+    for (const row of allDestinations) {
+      if (!row.enabled) {
+        destinations.push({ publicId: row.publicId, spooled: 0, state: "disabled" });
+        continue;
+      }
+      if (options.signal?.aborted) {
+        destinations.push({ publicId: row.publicId, spooled: 0, state: "failing" });
+        continue;
+      }
+
+      const lease = await acquireDestinationLease(row.id);
+      if (!lease) {
+        destinations.push({ publicId: row.publicId, spooled: 0, state: "failing" });
+        continue;
+      }
+
+      try {
+        const res = await projectEventsForDestination({
+          lease,
+          batchSize,
+          maxAttempts,
+          spoolMaxEvents,
+          upToSeq: boundedUpToSeq,
+          signal: options.signal,
+          maxPages: 1_000,
+        });
+        maxCursorSeq = Math.max(maxCursorSeq, Math.min(res.lastSeq, boundedUpToSeq));
+        const state: SiemSpoolDestinationResult["state"] = res.spoolFull
+          ? "spool_full"
+          : res.aborted
+            ? "failing"
+            : "spooled";
+        destinations.push({ publicId: row.publicId, spooled: res.projected, state });
+      } catch {
+        destinations.push({ publicId: row.publicId, spooled: 0, state: "failing" });
+      } finally {
+        await releaseDestinationLease(lease.row.id, lease).catch(() => {});
+      }
+    }
+
+    return {
+      destinations,
+      cursorSeq: Math.min(maxCursorSeq, boundedUpToSeq),
+    };
+  }
+
+  /**
+   * Increment 25 (D8.3 / B3): bounded direct transmission of specific sealed audit events to every enabled
+   * destination through normal egress and TLS checks. Refuses any event that is not yet sealed (`UNSEALED`).
+   */
+  async function transmitNow(options: {
+    eventIds: readonly string[];
+    timeoutMs: number;
+  }): Promise<SiemTransmitNowDestinationResult[]> {
+    const enabledRows = await deps.db
+      .select()
+      .from(siemDestinations)
+      .where(eq(siemDestinations.enabled, true))
+      .orderBy(asc(siemDestinations.id));
+
+    if (enabledRows.length === 0) return [];
+
+    const uniqueEventIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of options.eventIds) {
+      if (typeof id === "string" && id.length > 0 && !seen.has(id)) {
+        seen.add(id);
+        uniqueEventIds.push(id);
+      }
+    }
+    if (uniqueEventIds.length === 0) {
+      return enabledRows.map((dest) => ({ publicId: dest.publicId, status: "skipped" }));
+    }
+
+    const auditPort = getAuditPort(deps.services);
+    if (!auditPort?.readSealedEventsByIds) {
+      return enabledRows.map((dest) => ({
+        publicId: dest.publicId,
+        status: "failed",
+        reasonCode: "AUDIT_UNAVAILABLE",
+      }));
+    }
+
+    const { events: rawEvents, unsealedEventIds } = await auditPort.readSealedEventsByIds(uniqueEventIds);
+    if (unsealedEventIds.length > 0) {
+      return enabledRows.map((dest) => ({
+        publicId: dest.publicId,
+        status: "failed",
+        reasonCode: "UNSEALED",
+      }));
+    }
+
+    const projectedEvents: ExternalAuditEvent[] = [];
+    for (const rawEvent of rawEvents) {
+      const projected = projectAuditEnvelopeForSiem(
+        rawEvent,
+        auditPort.projectForExternal ? (event) => auditPort.projectForExternal!(event) : undefined,
+      );
+      if (!isSiemOperationalSelfEvent(projected.event_name)) {
+        projectedEvents.push(projected);
+      }
+    }
+
+    const boundedTimeoutMs = Math.min(60_000, Math.max(1_000, Math.floor(options.timeoutMs || 10_000)));
+    const txPool = new SiemTlsConnectionPool();
+    const results: SiemTransmitNowDestinationResult[] = [];
+
+    try {
+      for (const dest of enabledRows) {
+        const matching = projectedEvents.filter((event) =>
+          matchesDestinationFilter(event, {
+            minSeverity: dest.minSeverity as Severity,
+            categories: dest.categoriesJson,
+          }),
+        );
+        if (matching.length === 0) {
+          results.push({ publicId: dest.publicId, status: "skipped" });
+          continue;
+        }
+
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), boundedTimeoutMs);
+        timer.unref?.();
+
+        try {
+          const secrets = await readDestinationSecretsFromRow(dest, deps.settings, deps.crypto);
+          const baseConfig = toTransportConfig(dest, deps.config.deploymentProfile);
+          const transportDest = {
+            ...baseConfig,
+            connectTimeoutMs: Math.min(baseConfig.connectTimeoutMs, boundedTimeoutMs),
+            writeTimeoutMs: Math.min(baseConfig.writeTimeoutMs, boundedTimeoutMs),
+          };
+          await deliverProjectedBatch({
+            pool: txPool,
+            dest: transportDest,
+            secrets,
+            events: matching,
+            egress: getEgressPort(deps.services),
+            signal: abort.signal,
+          });
+          results.push({ publicId: dest.publicId, status: "delivered" });
+        } catch (err) {
+          const classified = classifySocketError(err, false);
+          results.push({
+            publicId: dest.publicId,
+            status: "failed",
+            reasonCode: classified.reasonCode,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } finally {
+      await txPool.closeAll().catch(() => {});
+    }
+
+    return results;
   }
 
   async function health(): Promise<ModuleHealth[]> {
@@ -2577,6 +2775,8 @@ export function createSiemModule(deps: ModuleDeps): SiemModule {
     replayDeadLetters,
     purgeDeadLetters,
     runDeliveryCycle,
+    spoolNow,
+    transmitNow,
     health,
     async close() {
       await pool.closeAll();

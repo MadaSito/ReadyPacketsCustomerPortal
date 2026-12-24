@@ -24,6 +24,7 @@ await build({
     migrate: "scripts/ops/migrate.ts",
     "create-admin": "scripts/ops/create-admin.ts",
     "recover-admin": "scripts/ops/recover-admin.ts",
+    "factory-reset-release": "scripts/ops/factory-reset-release.ts",
     "seed-demo": "scripts/ops/seed-demo.ts",
     "catalog-import": "scripts/ops/catalog-import.ts",
     "protection-bans": "scripts/ops/protection-bans.ts",

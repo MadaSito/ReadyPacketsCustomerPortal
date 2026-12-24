@@ -21,6 +21,7 @@ import { createFilesModule } from "../files/index.js";
 import * as filesSchema from "../files/schema.js";
 import { createIdentityModule } from "../identity/index.js";
 import * as identitySchema from "../identity/schema.js";
+import { factoryResetTombstoneColumns } from "../identity/trash.js";
 import { createOrdersModule } from "../orders/index.js";
 import { ordersRouter } from "../orders/router.js";
 import { fakeIdentity, insertUser, ordersTestSchema } from "../orders/testSupport.js";
@@ -776,6 +777,54 @@ describe("increment 09: trash state, tombstones and erasure of portable copies",
     sourcePublicId: ulid(), productPublicId: null, productVersion: null, name: "Packet 1", description: "",
     features: [], packetNumber: 1, tier: "Standard" as const, outcome: "Outcome", timeline: "Five business days",
     deliverables: [{ title: "Summary", detail: "Findings" }], unitPriceMinor: 1000, currency: "USD", quantity: 1, lineTotalMinor: 1000,
+  });
+
+  it("an all-records export after a factory reset carries no reset tombstone, while an ordinary tombstone still travels (increment 25, B1 condition 2)", async () => {
+    const sourceDb = await createTestDb({ schema: testSchema });
+    try {
+      const source = await environment(sourceDb, "inc25-reset-source");
+      const customer = (email: string, name: string) => sourceDb.db.transaction((tx) =>
+        source.services.identity.createPendingCustomer({ email, name, createdAt: CREATED }, { tx }));
+      const live = await customer("live.owner@example.test", "Live Owner");
+      const purged = await customer("purged.owner@example.test", "Purged Owner");
+      const reset = await customer("reset.owner@example.test", "Reset Owner");
+      const { users } = identitySchema;
+      await sourceDb.db.update(users).set({ trashedAt: TRASHED, purgedAt: PURGED, statusReasonCode: "PURGED" }).where(eq(users.id, purged.userId));
+      // The factory reset runner's in-place tombstone, from the function the runner itself uses, so the two cannot drift.
+      await sourceDb.db.update(users).set(factoryResetTombstoneColumns(source.deps.crypto, reset.publicId, PURGED)).where(eq(users.id, reset.userId));
+
+      const admin = source.admins[0]!;
+      const started = await source.services.portable.startExport(admin, { selection: { kind: "all" }, passphrase: PASSPHRASE });
+      expect(await source.jobs.runAll(PORTABLE_EXPORT_JOB)).toEqual([expect.objectContaining({ outcome: "completed" })]);
+      const opened = await source.services.portable.openExport(admin, started.exportId);
+      await collect(opened.stream as AsyncIterable<Buffer>);
+      await opened.finish("completed");
+
+      await inPrivateWorkspace(async (dir) => {
+        const [row] = await sourceDb.db.select().from(portableSchema.portableExports);
+        if (!row?.sha256 || !row.size) throw new Error("no export receipt");
+        await copyExact(source.storage, row.storageKey, `${dir}/inc25.rpkg`, { size: row.size, sha256: row.sha256 });
+        const pkg = await openPackage({ input: `${dir}/inc25.rpkg`, passphrase: PASSPHRASE });
+        try {
+          expect((await pkg.verify()).ok).toBe(true);
+          const records = await collect(pkg.allRecords());
+          const customers = records.filter((entry) => entry.type === "customers").map((entry) => (entry.record as { publicId: string }).publicId);
+          expect(customers).toContain(live.publicId);
+          expect(customers).toContain(purged.publicId);
+          expect(customers).not.toContain(reset.publicId);
+          expect(JSON.stringify(records)).not.toContain(reset.publicId);
+        } finally { await pkg.close(); }
+      });
+
+      // The identity port itself, both ways: live only, and with trash state.
+      const ids = async (includeTrashed: boolean) => (await sourceDb.db.transaction((tx) =>
+        source.services.identity.portableCustomers(tx, null, 500, undefined, includeTrashed ? { includeTrashed: true } : {}))).map((entry) => entry.publicId);
+      expect(await ids(false)).not.toContain(reset.publicId);
+      expect(await ids(true)).toEqual(expect.arrayContaining([live.publicId, purged.publicId]));
+      expect(await ids(true)).not.toContain(reset.publicId);
+    } finally {
+      await sourceDb.cleanup();
+    }
   });
 
   it("carries trash and tombstones through an all-records migration, then erases this module's copies on purge", async () => {

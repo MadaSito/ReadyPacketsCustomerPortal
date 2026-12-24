@@ -118,6 +118,27 @@ export function tombstoneColumns(crypto: FieldCrypto, publicId: string, now: Dat
   };
 }
 
+/**
+ * Increment 25 (B1): the in-place tombstone a factory reset writes for an erased customer. The one definition the
+ * reset runner and the visibility tests share, so the two cannot drift. `trashed_at` stays NULL (T-1 withdrawn,
+ * contract B13.7): a reset tombstone was never in the trash, so no trash read (all gate on trashed_at IS NOT NULL)
+ * can see it; no trash batch, so nothing can be restored. The caller adds `version`.
+ */
+export function factoryResetTombstoneColumns(crypto: FieldCrypto, publicId: string, now: Date) {
+  return {
+    ...tombstoneColumns(crypto, publicId, now),
+    statusReasonCode: "FACTORY_RESET",
+    purgeStartedAt: now,
+    trashedAt: null,
+    trashedByUserId: null,
+    trashBatchId: null,
+    mfaEmailCapableSince: null,
+    mfaChoicePendingSince: null,
+    mfaChangeCoolingUntil: null,
+    mfaMethod: "authenticator" as const,
+  };
+}
+
 function encodeCursor(id: number): string {
   return Buffer.from(String(id), "utf8").toString("base64url");
 }
