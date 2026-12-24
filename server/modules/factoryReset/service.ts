@@ -7,14 +7,14 @@ import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
-import { CATEGORY_LABELS, type Category } from "./categories.js";
+import { CATEGORY_LABELS, recordChunkedCountAudit, type Category } from "./categories.js";
 import { retryOnDeadlock, rowHoldsGate } from "./gate.js";
 import {
   PRECONDITIONS, checkPreconditions, enabledSiemDestinations, lastVerifiedBackupAt, noticeRecipients,
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET_PREVIEW, SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice, backupsOutcomeForRun, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { BACKUPS_DELETED, LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET_PREVIEW, SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice, backupsOutcomeForRun, backupsOutcomeNotice, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -138,6 +138,8 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   MANIFEST_CHANGED: "The portal was upgraded since this reset was confirmed. Start again with a new preview.",
   BACKUPS_NOT_AVAILABLE: "On a Docker installation the portal does not manage local backup archives, so it cannot delete them. "
     + "Any backup archives on this server or its volumes are not touched by a reset; deal with them separately.",
+  LEASE_HELD: "Another administrator session is actively running this reset. Wait for it to finish or pause, then refresh and try again.",
+  EVIDENCE_PENDING: "The portal is still sending the reset notices before the waiting period can finish. Wait a moment, refresh the run status, and try again.",
 });
 
 const refuse = (code: DomainError["code"], reason: string) => new DomainError(code, reason, REASON_TEXT[reason] ?? "The request was refused.");
@@ -395,6 +397,23 @@ export function createFactoryResetService(deps: ModuleDeps) {
     // (a stalled evidence step) or inside the waiting period.
     const inWindow = state === "scheduled" && run.startedAt === null
       && (evidenceState === "pending" || t.getTime() < run.windowEndsAt.getTime());
+    const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
+    const effectiveOptions = effectiveOptionsOf(run, state);
+    // Q25-11: derive the backups notice from the recorded outcome (never the requested option alone), so partly_deleted,
+    // failed, and abandoned runs state what the portal actually did, consistent with effectiveOptions.backups and backups_outcome.
+    const notices = [...progress.notices];
+    if (effectiveOptions.backups !== "deleted") {
+      for (let i = notices.length - 1; i >= 0; i -= 1) {
+        if (notices[i] === BACKUPS_DELETED) notices.splice(i, 1);
+      }
+    }
+    if (state === "completed" || state === "abandoned" || (started && (state === "failed" || state === "paused"))) {
+      const backupsLine = backupsOutcomeNotice(effectiveOptions.backups, deps.config.installKind, {
+        requestedDelete: options.backups,
+        removedBackups: progress.removed.removed_backups ?? 0,
+      });
+      if (!notices.includes(backupsLine)) notices.push(backupsLine);
+    }
     const actor = await rows<{ publicId: string }>(db, sql`SELECT public_id AS publicId FROM users WHERE id = ${run.actorUserId}`);
     return {
       runId: run.publicId,
@@ -402,9 +421,9 @@ export function createFactoryResetService(deps: ModuleDeps) {
       stage: run.stage,
       stageIndex: run.stageIndex,
       stageCount: FACTORY_RESET_STAGES.length,
-      options: parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false }),
+      options,
       // D12: the effective outcome per option (backups skipped on Docker), so the page never reads "deleted" for a skip.
-      effectiveOptions: effectiveOptionsOf(run, state),
+      effectiveOptions,
       confirmedAt: run.confirmedAt.toISOString(),
       windowEndsAt: run.windowEndsAt.toISOString(),
       startDeadline: run.startDeadline.toISOString(),
@@ -446,7 +465,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
       },
       abandonedBy: run.abandonedBy,
       external: progress.external,
-      notices: progress.notices,
+      notices,
     };
   }
 
@@ -735,12 +754,11 @@ export function createFactoryResetService(deps: ModuleDeps) {
         await tx.update(factoryResetRuns).set({
           state: "failed", lastReasonCode: reasonCode, leaseExpiresAt: null, version: locked.version + 1, updatedAt: t,
         }).where(eq(factoryResetRuns.id, locked.id));
-        await audit({
+        await recordChunkedCountAudit(audit, {
           category: "system", eventName: "platform.factory_reset.stage_failed", action: "transition", outcome: "failed", severity: "ERROR",
           reasonCode, actor: { role: "system" }, resource: { type: "factory_reset_run", publicId: locked.publicId },
           correlationId: locked.correlationId ?? undefined, attributes: { stage: locked.stage ?? "revoke_sessions", reason_code: reasonCode },
-          safeCounts: parseProgress(locked.countsJson).removed,
-        }, tx);
+        }, parseProgress(locked.countsJson).removed, tx);
       });
     }
   }
@@ -850,10 +868,12 @@ export function createFactoryResetService(deps: ModuleDeps) {
           actorUserId: principal.userId, sessionId: principal.sessionId, options, requiredAcknowledgements: required,
           counts: inventory.counts, fingerprint: inventory.fingerprint, issuedAt: t.getTime(), expiresAt: expiresAt.getTime(),
         });
-        await audit({
+        const previewCorrelationId = `factory-reset:preview:${ulid(t.getTime())}`;
+        await recordChunkedCountAudit(audit, {
           category: "admin", eventName: "platform.factory_reset.previewed", action: "read", outcome: "completed",
-          actor: { userId: principal.userId, role: principal.role }, attributes: optionAttributes(options), safeCounts: inventory.counts,
-        }, tx);
+          actor: { userId: principal.userId, role: principal.role }, correlationId: previewCorrelationId,
+          attributes: { ...optionAttributes(options), inventory_sha256: inventory.fingerprint },
+        }, inventory.counts, tx);
         const lastVerified = await lastVerifiedBackupAt(tx);
         return {
           options,
@@ -965,6 +985,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
             ...(independence === "independent" ? {} : { reasonCode: INDEPENDENCE_REASON[independence] }),
             attributes: {
               ...optionAttributes(payload.options), evidence_independent: independence === "independent",
+              inventory_sha256: payload.fingerprint,
               ...(independence === "independent" ? {} : { reason_code: INDEPENDENCE_REASON[independence] }),
             },
             ...(staleReconciled > 0 ? { safeCounts: { stale_backups_reconciled: staleReconciled } } : {}),
@@ -1130,7 +1151,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
           state: "abandoned", abandonedBy: "administrator", activeSlot: null, finishedAt: t, leaseExpiresAt: null,
           leaseOwner: null, fencingToken: locked.fencingToken + 1, version: locked.version + 1, updatedAt: t,
         }).where(eq(factoryResetRuns.id, locked.id));
-        await audit({
+        await recordChunkedCountAudit(audit, {
           category: "admin", eventName: "platform.factory_reset.abandoned", action: "transition", outcome: "completed",
           severity: "WARN", ...(locked.lastReasonCode ? { reasonCode: locked.lastReasonCode } : {}),
           actor: { userId: principal.userId, role: principal.role },
@@ -1140,8 +1161,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
             // L-25af: the same closed outcome the run view reports once the run is abandoned.
             backups_outcome: backupsOutcomeNow(locked, "abandoned"),
           },
-          safeCounts: parseProgress(locked.countsJson).removed,
-        }, tx);
+        }, parseProgress(locked.countsJson).removed, tx);
       });
       return view(await runByPublicId(input.runId), principal);
     },

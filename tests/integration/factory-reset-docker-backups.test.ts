@@ -76,7 +76,9 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     expect(p.backupsNotice).not.toContain("no local archives");
     expect(p.backupsNotice).not.toContain("no local backups");
     expect(p.backupsNotice).not.toContain("kept on this server");
-    expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(1);
+    const previewEvents = await docker.audit({ eventName: "platform.factory_reset.previewed" });
+    expect(previewEvents.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(previewEvents.map((e) => e.correlationId)).size).toBe(1);
   });
 
   it("refuses confirm on Docker for a validly signed preview token that carries the backups option", async () => {

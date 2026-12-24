@@ -1,6 +1,7 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { Services } from "../../../server/container.js";
 import { conflict, validation } from "../../../server/core/errors.js";
+import { recordChunkedCountAudit } from "../../../server/modules/factoryReset/categories.js";
 import { noticeRecipients } from "../../../server/modules/factoryReset/inventory.js";
 import { ABANDONED_TEMPLATE, backupsOutcomeForRun, parseProgress } from "../../../server/modules/factoryReset/runner.js";
 import { factoryResetRuns } from "../../../server/modules/factoryReset/schema.js";
@@ -53,14 +54,13 @@ export async function releaseFactoryReset(services: ReleaseServices, typedHost: 
       version: run.version + 1, updatedAt: t,
     }).where(eq(factoryResetRuns.id, run.id));
     const stage = run.stage ?? "revoke_sessions";
-    await audit.record({
+    await recordChunkedCountAudit(audit.record, {
       category: "admin", eventName: "platform.factory_reset.abandoned", action: "transition", outcome: "completed",
       severity: "FATAL", reasonCode: "HOST_RELEASE", actor: { role: "system" },
       resource: { type: "factory_reset_run", publicId: run.publicId }, correlationId: run.correlationId ?? undefined,
       // L-25af: the same closed backups outcome as the administrator's abandon and the run view.
       attributes: { actor_type: "host-operator", stage, reason_code: "HOST_RELEASE", backups_outcome: backupsOutcomeForRun(run, "abandoned", services.config.installKind) },
-      safeCounts: parseProgress(run.countsJson).removed,
-    }, tx);
+    }, parseProgress(run.countsJson).removed, tx);
     const recipients = await noticeRecipients(tx);
     for (const r of recipients) {
       await mailer.enqueue({

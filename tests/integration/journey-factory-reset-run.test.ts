@@ -7,7 +7,14 @@ import { spawnSync } from "node:child_process";
 import { chmod, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, DELETE_BATCH, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED, RUNNER_LIMITS, SIEM_SPOOL_INCOMPLETE_TEXT, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
+import {
+  ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, BACKUPS_NOT_DELETED, DELETE_BATCH, MAIL_SETTINGS_RESET,
+  MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED, NOTICES_QUEUED_MAIL_READY, RUNNER_LIMITS, SEAL_ATTEMPTS,
+  SEAL_RETRY_BUDGET_MS, SIEM_SPOOL_INCOMPLETE_TEXT, STEP_BUDGET_MS, backupsPartlyDeletedInProgressNotice,
+  backupsPartlyDeletedNotice,
+} from "../../server/modules/factoryReset/runner.js";
+import { CATEGORIES } from "../../server/modules/factoryReset/categories.js";
+import { REASON_TEXT } from "../../server/modules/factoryReset/service.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
 import { FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
 import { TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
@@ -33,7 +40,7 @@ type Preview = {
 type Run = {
   runId: string; state: string; stage: string | null; stageIndex: number; lastReasonCode: string | null; abandonedBy: string | null;
   removed: { category: string; count: number }[]; can: { cancel: boolean; start: boolean; continue: boolean; abandon: boolean };
-  lease: { held: boolean; byYou: boolean }; external: { label: string; count: number | null }[];
+  lease: { held: boolean; byYou: boolean }; external: { label: string; count: number | null }[]; notices: string[];
 };
 
 const STAFF_EMAIL = "apollo.staff@example.test";
@@ -526,9 +533,12 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       expect(await removedBackups()).toBe(2);
       for (const key of deletable) await expect(storage.stat(key)).resolves.toBeNull();
       expect(await count("SELECT COUNT(*) AS n FROM backup_archives WHERE storage_key IS NOT NULL AND public_id IN (?)", [archiveIds])).toBe(1);
-      // A failed run can still be continued: the backups are still to be deleted.
+      // A failed run can still be continued: the backups are still to be deleted (Q25-11: honest in-progress count, never BACKUPS_DELETED).
       await freshStepUp();
-      expect(Browser.ok(await admin.browser.query<Effective>("factoryReset.report", { runId })).effectiveOptions.backups).toBe("to_delete");
+      const failedReport = Browser.ok(await admin.browser.query<Run & Effective>("factoryReset.report", { runId }));
+      expect(failedReport.effectiveOptions.backups).toBe("to_delete");
+      expect(failedReport.notices).toContain(backupsPartlyDeletedInProgressNotice(2));
+      expect(failedReport.notices).not.toContain(BACKUPS_DELETED);
 
       // Continue after the failure: the stuck archive fails again, nothing new was purged, and the count stays 2.
       sys.clock.advance(61_000);
@@ -536,10 +546,12 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       expect(await untilStopped()).toMatchObject({ state: "failed", stage: "backups", lastReasonCode: "BACKUP_DELETE_PARTIAL" });
       expect(await removedBackups()).toBe(2);
 
-      // Abandon: the audit and the view both read partly_deleted (2 archives removed before the run stopped).
+      // Abandon: the audit, the view, and Notices all read partly_deleted (2 archives removed; Q25-11: never BACKUPS_DELETED).
       sys.clock.advance(61_000);
       await freshStepUp();
       const abandoned = Browser.ok(await admin.browser.mutate<Run & Effective>("factoryReset.abandon", { runId, confirmationHost: HOST }));
+      expect(abandoned.notices).toContain(backupsPartlyDeletedNotice(2));
+      expect(abandoned.notices).not.toContain(BACKUPS_DELETED);
       expect(abandoned).toMatchObject({ state: "abandoned", effectiveOptions: { backups: "partly_deleted" } });
       const event = (await sys.audit({ eventName: "platform.factory_reset.abandoned" })).at(-1);
       expect(event!.attributes).toMatchObject({ stage: "backups", backups_outcome: "partly_deleted" });
@@ -716,5 +728,257 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     if (after!.state === "held") Browser.ok(await admin.browser.mutate("jobs.admin.resend", { publicId: held!.id }));
     const mail = await sys.inbox(admin.email);
     expect(mail.some((m) => m.subject.startsWith("Factory reset finished on ") && m.text.includes("has finished"))).toBe(true);
+  });
+
+  it("Q25-3: LEASE_HELD and EVIDENCE_PENDING return plain-language REASON_TEXT from the server", async () => {
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate("jobs.admin.setMaintenance", { active: true, expectedActive: false }));
+    sys.clock.advance(5 * 60_000 + 1);
+    const runId = await confirmAndWait();
+
+    // EVIDENCE_PENDING: advance past the window, then mark evidence pending with a live evidence lease so start() cannot finish it and refuses.
+    sys.clock.advance(11 * 60_000);
+    const [[row]] = (await sys.t.pool.query("SELECT evidence_json AS e FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ e: string }]];
+    const evidence = JSON.parse(row!.e) as Record<string, unknown>;
+    evidence.lease = { id: ulid(), until: sys.clock.now().getTime() + 60_000 };
+    await sys.t.pool.query("UPDATE factory_reset_runs SET evidence_state = 'pending', evidence_json = ? WHERE public_id = ?", [JSON.stringify(evidence), runId]);
+    await freshStepUp();
+    const pendingRefused = await admin.browser.mutate("factoryReset.start", { runId });
+    expect(pendingRefused.error?.safe.reasonCode).toBe("EVIDENCE_PENDING");
+    expect(String(pendingRefused.res.body?.error?.json?.message ?? "")).toBe(REASON_TEXT.EVIDENCE_PENDING);
+
+    // Clear pending state, start with budget 0 so lease is live, then check LEASE_HELD wording on abandon.
+    delete evidence.lease;
+    await sys.t.pool.query("UPDATE factory_reset_runs SET evidence_state = 'sent', evidence_json = ? WHERE public_id = ?", [JSON.stringify(evidence), runId]);
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    await freshStepUp();
+    const started = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    expect(started.state).toBe("running");
+    const leaseRefused = await admin.browser.mutate("factoryReset.abandon", { runId, confirmationHost: HOST });
+    expect(leaseRefused.error?.safe.reasonCode).toBe("LEASE_HELD");
+    expect(String(leaseRefused.res.body?.error?.json?.message ?? "")).toBe(REASON_TEXT.LEASE_HELD);
+
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId, confirmationHost: HOST }));
+  });
+
+  it("Q25-6 (LD-25-13): seal retry respects SEAL_RETRY_BUDGET_MS, fast retries up to SEAL_ATTEMPTS, and stops on fence change", async () => {
+    // Prepare a run parked at stage `orders` (first deleting stage) with an unsealed audit row.
+    const prepareAtOrders = async () => {
+      sys.clock.advance(5 * 60_000 + 1);
+      const runId = await confirmAndWait();
+      sys.clock.advance(11 * 60_000);
+      admin = { ...admin, browser: await signInAgain() };
+      RUNNER_LIMITS.stepBudgetMs = 0;
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+      const ordersIdx = FACTORY_RESET_STAGES.indexOf("orders");
+      await sys.t.pool.query("UPDATE factory_reset_runs SET stage = 'orders', stage_index = ? WHERE public_id = ?", [ordersIdx, runId]);
+      // Write a fresh audit row that will not be sealed when sealPending is stubbed to reject.
+      await sys.container.services.audit.record({
+        category: "system", eventName: "platform.factory_reset.expired", action: "transition", outcome: "completed",
+        actor: { role: "system" }, attributes: { reason_code: "RUN_EXPIRED" },
+      });
+      return runId;
+    };
+
+    // (1) Slow failing attempt past SEAL_RETRY_BUDGET_MS: exactly 1 attempt, ends in failed / AUDIT_SEAL_INCOMPLETE.
+    const runSlow = await prepareAtOrders();
+    const slowSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+      sys.clock.advance(SEAL_RETRY_BUDGET_MS + 10_000);
+      throw new Error("synthetic lock wait timeout");
+    });
+    const slowRes = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runSlow }));
+    expect(slowSpy).toHaveBeenCalledTimes(1);
+    slowSpy.mockRestore();
+    expect(slowRes).toMatchObject({ state: "failed", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
+
+    // (2) Fast failures within budget: up to SEAL_ATTEMPTS (3) attempts, ends in failed / AUDIT_SEAL_INCOMPLETE.
+    await freshStepUp();
+    const fastSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+      sys.clock.advance(1_000);
+      throw new Error("synthetic transient seal error");
+    });
+    const fastRes = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runSlow }));
+    expect(fastSpy).toHaveBeenCalledTimes(SEAL_ATTEMPTS);
+    fastSpy.mockRestore();
+    expect(fastRes).toMatchObject({ state: "failed", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
+
+    // (3) Fence change between attempts stops the loop without calling sealPending again.
+    await freshStepUp();
+    const fenceSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+      sys.clock.advance(1_000);
+      await sys.t.pool.query("UPDATE factory_reset_runs SET fencing_token = fencing_token + 1 WHERE public_id = ?", [runSlow]);
+      throw new Error("synthetic seal error before takeover");
+    });
+    const fenceCall = await admin.browser.mutate<Run>("factoryReset.continue", { runId: runSlow });
+    expect(fenceSpy).toHaveBeenCalledTimes(1);
+    fenceSpy.mockRestore();
+    expect(fenceCall.error?.safe.reasonCode ?? "").toBe("LEASE_LOST");
+
+    // Clean up the run.
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runSlow, confirmationHost: HOST }));
+  });
+
+  it("Q25-8: completed report uses mail-ready wording when mail is kept and configured, and setup wording when mail is not configured", async () => {
+    // Branch 1: configuration: false AND mail configured -> NOTICES_QUEUED_MAIL_READY, NOT NOTICES_QUEUED.
+    const readyMailSpy = vi.spyOn(sys.container.services.jobAdmin, "hasSecurityMailRoute").mockResolvedValue(true);
+    try {
+      sys.clock.advance(5 * 60_000 + 1);
+      const runReady = await confirmAndWait({ staff: false, backups: false, configuration: false });
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+      const startedReady = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runReady }));
+      const doneReady = startedReady.state === "running" ? await continueUntilDone(runReady) : startedReady;
+      expect(doneReady.state).toBe("completed");
+      expect(doneReady.notices).toContain(NOTICES_QUEUED_MAIL_READY);
+      expect(doneReady.notices).not.toContain(NOTICES_QUEUED);
+    } finally {
+      readyMailSpy.mockRestore();
+    }
+
+    // Branch 2: configuration: false AND mail NOT configured -> NOTICES_QUEUED ("Set up mail first").
+    const noMailSpy = vi.spyOn(sys.container.services.jobAdmin, "hasSecurityMailRoute").mockResolvedValue(false);
+    try {
+      sys.clock.advance(5 * 60_000 + 1);
+      const runNoMail = await confirmAndWait({ staff: false, backups: false, configuration: false });
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      const startedNoMail = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runNoMail }));
+      const doneNoMail = startedNoMail.state === "running" ? await continueUntilDone(runNoMail) : startedNoMail;
+      expect(doneNoMail.state).toBe("completed");
+      expect(doneNoMail.notices).toContain(NOTICES_QUEUED);
+      expect(doneNoMail.notices).not.toContain(NOTICES_QUEUED_MAIL_READY);
+    } finally {
+      noMailSpy.mockRestore();
+    }
+  });
+
+  it("Q25-10 (LD-25-14): previewed (default & all options) and completed (>16 categories) emit 0 dropped attributes, reassemble exactly, and bind confirmed to inventory_sha256", async () => {
+    type AuditRow = { event_name: string; correlation_id: string | null; attributes: string | Record<string, unknown>; safe_counts: string | Record<string, number>; dropped_attributes: number };
+    const parseJson = <T,>(v: string | T): T => (typeof v === "string" ? (JSON.parse(v) as T) : v);
+    const fetchEvents = async (eventName: string, sinceId: number): Promise<AuditRow[]> => {
+      const [rows] = (await sys.t.pool.query(
+        "SELECT event_name, correlation_id, attributes, safe_counts, dropped_attributes FROM audit_events WHERE event_name = ? AND id > ? ORDER BY id ASC",
+        [eventName, sinceId],
+      )) as unknown as [AuditRow[]];
+      return rows;
+    };
+    const maxAuditId = async () => count("SELECT COALESCE(MAX(id), 0) AS n FROM audit_events");
+
+    // 1. Default options preview: reassemble parts and compare with takeInventory() exactly.
+    for (const opts of [
+      { staff: false, backups: false, configuration: false },
+      { staff: true, backups: true, configuration: true },
+    ]) {
+      const since = await maxAuditId();
+      await freshStepUp();
+      const expected = await takeInventory(sys.t.db, opts);
+      const preview = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options: opts }));
+      const parts = await fetchEvents("platform.factory_reset.previewed", since);
+      expect(parts.length).toBeGreaterThanOrEqual(2);
+      const correlationIds = new Set(parts.map((p) => p.correlation_id));
+      expect(correlationIds.size).toBe(1);
+      const reassembled: Record<string, number> = {};
+      const digests = new Set<string>();
+      for (let i = 0; i < parts.length; i += 1) {
+        const p = parts[i]!;
+        expect(p.dropped_attributes).toBe(0);
+        const attrs = parseJson<Record<string, unknown>>(p.attributes);
+        expect(attrs.part_index).toBe(i + 1);
+        expect(attrs.part_total).toBe(parts.length);
+        expect(typeof attrs.inventory_sha256).toBe("string");
+        digests.add(String(attrs.inventory_sha256));
+        const counts = parseJson<Record<string, number>>(p.safe_counts);
+        expect(Object.keys(counts).length).toBeLessThanOrEqual(16);
+        Object.assign(reassembled, counts);
+      }
+      expect(digests.size).toBe(1);
+      const [previewDigest] = [...digests];
+      expect(previewDigest).toBe(expected.fingerprint);
+      // Compare every non-volatile count (volatile rate-limit counters increment during the HTTP preview call).
+      for (const [k, v] of Object.entries(expected.counts)) {
+        if (k === "removed_other_rows") expect(reassembled[k]).toBeGreaterThanOrEqual(v);
+        else expect(reassembled[k]).toBe(v);
+      }
+      expect(Object.keys(reassembled).sort()).toEqual(Object.keys(expected.counts).sort());
+
+      // Confirm with the default-options preview and prove confirmed carries the exact same inventory_sha256.
+      if (!opts.staff && !opts.backups && !opts.configuration) {
+        const acks = Object.fromEntries(preview.requiredAcknowledgements.map((k) => [k, true]));
+        await freshStepUp();
+        const confirmed = Browser.ok(await admin.browser.mutate<Run>("factoryReset.confirm", {
+          previewToken: preview.previewToken, confirmationHost: HOST, acknowledgements: acks,
+        }));
+        const [confirmedRow] = await fetchEvents("platform.factory_reset.confirmed", since);
+        expect(confirmedRow).toBeDefined();
+        expect(confirmedRow!.dropped_attributes).toBe(0);
+        const confirmedAttrs = parseJson<Record<string, unknown>>(confirmedRow!.attributes);
+        expect(confirmedAttrs.inventory_sha256).toBe(previewDigest);
+
+        // 2. Complete this run with > 16 non-zero removed categories in counts_json -> completed splits cleanly with 0 dropped.
+        sys.clock.advance(11 * 60_000);
+        await freshStepUp();
+        RUNNER_LIMITS.stepBudgetMs = 0;
+        Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: confirmed.runId }));
+        const finalIdx = FACTORY_RESET_STAGES.length - 1;
+        const finalStage = FACTORY_RESET_STAGES[finalIdx]!;
+        const [[runRow]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [confirmed.runId])) as unknown as [[{ c: string }]];
+        const progress = JSON.parse(runRow!.c) as { removed: Record<string, number>; stageBase: Record<string, number>; sealedThroughStageIndex: number };
+        const expectedCompleted: Record<string, number> = {};
+        for (let i = 0; i < 18; i += 1) {
+          const key = `removed_${CATEGORIES[i]!}`;
+          progress.removed[key] = i + 1;
+          expectedCompleted[key] = i + 1;
+        }
+        progress.stageBase = { ...progress.removed };
+        progress.sealedThroughStageIndex = finalIdx;
+        await sys.t.pool.query(
+          "UPDATE factory_reset_runs SET stage = ?, stage_index = ?, counts_json = ? WHERE public_id = ?",
+          [finalStage, finalIdx, JSON.stringify(progress), confirmed.runId],
+        );
+        const sinceComplete = await maxAuditId();
+        RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+        const completedRun = await continueUntilDone(confirmed.runId);
+        expect(completedRun.state).toBe("completed");
+        const completedParts = await fetchEvents("platform.factory_reset.completed", sinceComplete);
+        expect(completedParts).toHaveLength(2);
+        const reassembledCompleted: Record<string, number> = {};
+        for (let i = 0; i < completedParts.length; i += 1) {
+          const cp = completedParts[i]!;
+          expect(cp.dropped_attributes).toBe(0);
+          const ca = parseJson<Record<string, unknown>>(cp.attributes);
+          expect(ca.part_index).toBe(i + 1);
+          expect(ca.part_total).toBe(2);
+          Object.assign(reassembledCompleted, parseJson<Record<string, number>>(cp.safe_counts));
+        }
+        expect(reassembledCompleted).toEqual(expectedCompleted);
+      }
+    }
+
+    // 3. Zero dropped attributes across EVERY factory-reset audit event recorded in the entire run suite.
+    expect(await count("SELECT COUNT(*) AS n FROM audit_events WHERE event_name LIKE 'platform.factory_reset.%' AND dropped_attributes > 0")).toBe(0);
+  });
+
+  it("Q25-11: run that requested backups=true but is abandoned before backups stage reports BACKUPS_NOT_DELETED (never BACKUPS_DELETED)", async () => {
+    sys.clock.advance(5 * 60_000 + 1);
+    const runId = await confirmAndWait({ staff: false, backups: true, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    const abandoned = Browser.ok(await admin.browser.mutate<Run & { effectiveOptions: { backups: string } }>(
+      "factoryReset.abandon", { runId, confirmationHost: HOST },
+    ));
+    expect(abandoned.state).toBe("abandoned");
+    expect(abandoned.effectiveOptions.backups).toBe("kept");
+    expect(abandoned.notices).toContain(BACKUPS_NOT_DELETED);
+    expect(abandoned.notices).not.toContain(BACKUPS_DELETED);
   });
 });

@@ -278,6 +278,14 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
    - Forwarded safe counts: `removed_<category>` and `not_removed_<category>` for the closed category list in the
      Frozen API (every key at most 40 characters), plus `mail_sent`, `mail_failed`, `siem_delivered`,
      `siem_failed`, `siem_skipped`.
+   - Multi-part safe counts and inventory binding (LD-25-14): the audit envelope keeps its global cap
+     (`MAX_SAFE_COUNTS = 16`). Events carrying per-category `safe_counts` (`platform.factory_reset.previewed`,
+     `.stage_completed`, `.stage_failed`, `.completed`, `.abandoned`) emit one event when the counts fit within
+     16 keys, or a deterministic ordered set of parts in canonical `CATEGORIES` order inside the same transaction
+     (all parts or none) sharing one `correlation_id` and carrying local attributes `part_index` (1-based integer)
+     and `part_total` (integer) so `dropped_attributes` is always `0`. Local attribute `inventory_sha256` (64-char
+     lowercase SHA-256 hex digest of the preview fingerprint) is recorded on every part of `.previewed` and on
+     `.confirmed`, binding the confirmed run in the audit trail to the previewed inventory.
    - Nothing personal is recorded, so nothing is withheld except the local run id.
 3. Evidence before any delete (M5, lead's changed Q4). In `confirm`, after the run row commits:
    1. Seal on demand with the same sealer (`ctx.chain.sealPending()`, which takes `audit_chain_head` `FOR UPDATE`, so

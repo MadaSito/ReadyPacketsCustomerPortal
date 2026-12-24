@@ -3,6 +3,8 @@
  * REMOVE_OWNED table. Every table the reset changes has exactly one category; `manifest.test.ts` checks that and that
  * every owner column exists in the live schema.
  */
+import type { AuditEventInput, SafeAttributeValue, Tx } from "../../core/types.js";
+import { MAX_SAFE_COUNTS } from "../audit/envelope.js";
 import { TABLE_MANIFEST } from "./manifest.js";
 
 export const CATEGORIES = [
@@ -143,4 +145,57 @@ export function categoryOf(table: string): Category | null {
   if (explicit) return explicit;
   for (const [prefix, category] of PREFIXES) if (table.startsWith(prefix)) return category;
   return "other_rows";
+}
+
+const CANONICAL_COUNT_ORDER: readonly string[] = [
+  ...CATEGORIES.map((c) => `removed_${c}`),
+  ...CATEGORIES.map((c) => `config_${c}`),
+  ...CATEGORIES.map((c) => `not_removed_${c}`),
+];
+
+/**
+ * LD-25-14: split a category-count map into deterministic chunks of at most `MAX_SAFE_COUNTS` (16) keys
+ * in canonical `CATEGORIES` order so no factory-reset audit event ever drops counts at the envelope cap.
+ */
+export function splitSafeCounts(counts: Readonly<Record<string, number>>, maxPerPart = MAX_SAFE_COUNTS): Record<string, number>[] {
+  const keys = Object.keys(counts);
+  if (keys.length === 0) return [{}];
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const key of CANONICAL_COUNT_ORDER) {
+    if (Object.hasOwn(counts, key)) {
+      ordered.push(key);
+      seen.add(key);
+    }
+  }
+  const rest = keys.filter((k) => !seen.has(k)).sort((a, b) => a.localeCompare(b));
+  ordered.push(...rest);
+  const parts: Record<string, number>[] = [];
+  for (let i = 0; i < ordered.length; i += maxPerPart) {
+    const chunk: Record<string, number> = {};
+    for (const key of ordered.slice(i, i + maxPerPart)) chunk[key] = counts[key]!;
+    parts.push(chunk);
+  }
+  return parts;
+}
+
+/**
+ * LD-25-14: write one audit event when `counts` fits in `MAX_SAFE_COUNTS`, or an ordered set of parts inside
+ * the same transaction (all parts or none) carrying `part_index` (1-based) and `part_total`.
+ */
+export async function recordChunkedCountAudit(
+  record: (event: AuditEventInput, tx?: Tx) => Promise<void>,
+  event: Omit<AuditEventInput, "safeCounts">,
+  counts: Readonly<Record<string, number>>,
+  tx: Tx,
+): Promise<void> {
+  const parts = splitSafeCounts(counts);
+  for (let i = 0; i < parts.length; i += 1) {
+    const partAttributes: Record<string, SafeAttributeValue> = parts.length > 1 ? { part_index: i + 1, part_total: parts.length } : {};
+    await record({
+      ...event,
+      attributes: { ...(event.attributes ?? {}), ...partAttributes },
+      safeCounts: parts[i]!,
+    }, tx);
+  }
 }

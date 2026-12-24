@@ -1,11 +1,15 @@
 /** Increment 25 (N-i, L-25aq, L-25au, N-25av, L-25aw): unit tests for service helpers, wording constants and timer. */
 import { describe, expect, it, vi } from "vitest";
 import { getRequestContext } from "../../core/requestContext.js";
-import type { Logger } from "../../core/types.js";
+import type { Logger, Tx } from "../../core/types.js";
+import { MAX_SAFE_COUNTS, buildEnvelope } from "../audit/envelope.js";
+import { CATEGORIES, recordChunkedCountAudit, splitSafeCounts } from "./categories.js";
 import { createExpirySweepTimer } from "./index.js";
 import {
-  BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, BACKUPS_SKIPPED_DOCKER, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW,
-  SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice,
+  BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, BACKUPS_NOT_DELETED, BACKUPS_PENDING_DELETE,
+  BACKUPS_SKIPPED_DOCKER, LEASE_MS, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED,
+  NOTICES_QUEUED_MAIL_READY, SEAL_ATTEMPTS, SEAL_RETRY_BUDGET_MS, SIEM_SPOOL_INCOMPLETE_TEXT,
+  backupsNotice, backupsOutcomeNotice, backupsPartlyDeletedInProgressNotice, backupsPartlyDeletedNotice,
 } from "./runner.js";
 import { REASON_TEXT, duplicateKey } from "./service.js";
 
@@ -105,5 +109,120 @@ describe("L-25aq: createExpirySweepTimer", () => {
     const callsAfterStop = sweep.mock.calls.length;
     await new Promise((r) => setTimeout(r, 35));
     expect(sweep.mock.calls.length).toBe(callsAfterStop);
+  });
+});
+
+describe("Q25-3, Q25-6 (LD-25-13), Q25-8, Q25-10 (LD-25-14) invariants", () => {
+  it("Q25-3: LEASE_HELD and EVIDENCE_PENDING have plain-language REASON_TEXT entries", () => {
+    expect(REASON_TEXT.LEASE_HELD).toBeDefined();
+    expect(REASON_TEXT.LEASE_HELD).not.toBe("The request was refused.");
+    expect(REASON_TEXT.LEASE_HELD).toContain("session");
+    expect(REASON_TEXT.LEASE_HELD).toContain("refresh");
+
+    expect(REASON_TEXT.EVIDENCE_PENDING).toBeDefined();
+    expect(REASON_TEXT.EVIDENCE_PENDING).not.toBe("The request was refused.");
+    expect(REASON_TEXT.EVIDENCE_PENDING).toContain("notices");
+    expect(REASON_TEXT.EVIDENCE_PENDING).toContain("refresh");
+  });
+
+  it("Q25-6 (LD-25-13): SEAL_RETRY_BUDGET_MS is positive and strictly below LEASE_MS", () => {
+    expect(SEAL_ATTEMPTS).toBeGreaterThanOrEqual(2);
+    expect(SEAL_RETRY_BUDGET_MS).toBeGreaterThan(0);
+    expect(SEAL_RETRY_BUDGET_MS).toBeLessThan(LEASE_MS);
+  });
+
+  it("Q25-8: mail-ready completion notice does not tell the administrator to set up mail first", () => {
+    expect(NOTICES_QUEUED).toContain("Set up mail first");
+    expect(NOTICES_QUEUED_MAIL_READY).not.toContain("Set up mail first");
+    expect(NOTICES_QUEUED_MAIL_READY).toContain("queued");
+    expect(NOTICES_QUEUED_MAIL_READY).toContain("maintenance off");
+  });
+
+  it("Q25-11: backupsOutcomeNotice derives honest wording for every recorded outcome (never claiming deleted unless deleted)", () => {
+    expect(backupsOutcomeNotice("deleted", "native", { requestedDelete: true, removedBackups: 4 })).toBe(BACKUPS_DELETED);
+    expect(backupsOutcomeNotice("skipped_docker", "docker", { requestedDelete: true, removedBackups: 0 })).toBe(BACKUPS_SKIPPED_DOCKER);
+    expect(backupsOutcomeNotice("kept", "native", { requestedDelete: false, removedBackups: 0 })).toBe(BACKUPS_KEPT);
+    expect(backupsOutcomeNotice("kept", "docker", { requestedDelete: false, removedBackups: 0 })).toBe(BACKUPS_DOCKER);
+
+    // Requested delete, but stopped before deleting any archive -> NOT deleted.
+    const notDeleted = backupsOutcomeNotice("kept", "native", { requestedDelete: true, removedBackups: 0 });
+    expect(notDeleted).toBe(BACKUPS_NOT_DELETED);
+    expect(notDeleted).not.toContain("are deleted");
+    expect(notDeleted).toContain("No backup archives");
+
+    // Partly deleted (singular and plural counts).
+    const partlyOne = backupsOutcomeNotice("partly_deleted", "native", { requestedDelete: true, removedBackups: 1 });
+    expect(partlyOne).toBe(backupsPartlyDeletedNotice(1));
+    expect(partlyOne).toContain("1 archive removed");
+    expect(partlyOne).not.toContain("are deleted");
+
+    const partlyThree = backupsOutcomeNotice("partly_deleted", "native", { requestedDelete: true, removedBackups: 3 });
+    expect(partlyThree).toBe(backupsPartlyDeletedNotice(3));
+    expect(partlyThree).toContain("3 archives removed");
+    expect(partlyThree).toContain("remaining backup archives on this server were kept");
+    expect(partlyThree).not.toContain("are deleted");
+
+    // Still open / paused (to_delete) with 0 and >0 removed so far.
+    const pendingZero = backupsOutcomeNotice("to_delete", "native", { requestedDelete: true, removedBackups: 0 });
+    expect(pendingZero).toBe(BACKUPS_PENDING_DELETE);
+    expect(pendingZero).not.toContain("are deleted");
+
+    const pendingTwo = backupsOutcomeNotice("to_delete", "native", { requestedDelete: true, removedBackups: 2 });
+    expect(pendingTwo).toBe(backupsPartlyDeletedInProgressNotice(2));
+    expect(pendingTwo).toContain("2 backup archives have been deleted");
+    expect(pendingTwo).not.toContain("are deleted");
+  });
+
+  it("Q25-10 (LD-25-14): splitSafeCounts chunks deterministically within MAX_SAFE_COUNTS and buildEnvelope accepts part_index, part_total and inventory_sha256 with 0 dropped", async () => {
+    const counts: Record<string, number> = {};
+    for (let i = 0; i < CATEGORIES.length; i += 1) counts[`removed_${CATEGORIES[i]!}`] = i + 1;
+    counts.config_configuration = 7;
+
+    const parts = splitSafeCounts(counts);
+    expect(parts.length).toBeGreaterThan(1);
+    const reassembled: Record<string, number> = {};
+    for (const part of parts) {
+      expect(Object.keys(part).length).toBeLessThanOrEqual(MAX_SAFE_COUNTS);
+      Object.assign(reassembled, part);
+    }
+    expect(reassembled).toEqual(counts);
+
+    // Prove attribute validation accepts part_index, part_total, and inventory_sha256 with 0 dropped.
+    const crypto = { pseudonym: (v: string) => Buffer.from(v).toString("hex").padEnd(32, "0").slice(0, 32) };
+    const digest = "a".repeat(64);
+    for (let i = 0; i < parts.length; i += 1) {
+      const env = buildEnvelope({
+        category: "admin",
+        eventName: "platform.factory_reset.previewed",
+        action: "read",
+        outcome: "completed",
+        actor: { userId: 1, role: "admin" },
+        correlationId: "factory-reset:preview:01TESTCORRELATION0000000000",
+        attributes: {
+          option_staff: true, option_backups: true, option_configuration: true,
+          part_index: i + 1, part_total: parts.length, inventory_sha256: digest,
+        },
+        safeCounts: parts[i]!,
+      }, {
+        config: { serviceName: "test", installationId: "inst-1", releaseRef: "test", deploymentProfile: "development" },
+        crypto, request: undefined, eventId: `01TESTEVENT00000000000000${i}`, observedAt: new Date("2026-12-24T12:00:00.000Z"), durability: "durable",
+      });
+      expect(env.dropped_attributes).toBe(0);
+      expect(env.attributes.part_index).toBe(i + 1);
+      expect(env.attributes.part_total).toBe(parts.length);
+      expect(env.attributes.inventory_sha256).toBe(digest);
+      expect(env.safe_counts).toEqual(parts[i]);
+    }
+
+    // All-or-nothing: a failure on part 2 propagates so the enclosing tx rolls back.
+    let calls = 0;
+    const fakeTx = {} as Tx;
+    await expect(recordChunkedCountAudit(async () => {
+      calls += 1;
+      if (calls === 2) throw new Error("audit write failed");
+    }, {
+      category: "admin", eventName: "platform.factory_reset.previewed", action: "read", outcome: "completed",
+      actor: { userId: 1, role: "admin" },
+    }, counts, fakeTx)).rejects.toThrow("audit write failed");
   });
 });
