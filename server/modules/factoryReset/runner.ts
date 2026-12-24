@@ -781,8 +781,9 @@ export const BACKUPS_DELETED = "The backup archives the portal lists on this ser
   + "contain the erased customers and orders; deal with them separately.";
 /** N-25ad: report notice and audit reason when a run asked to delete backups on an installation that keeps none. */
 export const BACKUPS_SKIPPED_REASON = "BACKUPS_SKIPPED_DOCKER";
-/** N-25ae: says plainly that nothing was deleted and any archives were kept, as BACKUPS_KEPT does. */
-export const BACKUPS_SKIPPED_DOCKER = "This installation keeps no backups, so the backups step deleted no backup archives: "
+/** N-25ae + L-25bh: says plainly that nothing was deleted and any archives were kept, as BACKUPS_KEPT does, without claiming none exist. */
+export const BACKUPS_SKIPPED_DOCKER =
+  "On a Docker installation the portal does not manage local backup archives, so the backups step deleted no backup archives: "
   + "any archives on this server were kept and may still contain the erased customers and orders. Copies you made outside "
   + "the portal and off-server backup copies are never touched by a reset; deal with them separately.";
 /** L-25au + L-25bc + L-25bg: preview and report notice on a Docker installation (describes portal behaviour, not disk contents). */

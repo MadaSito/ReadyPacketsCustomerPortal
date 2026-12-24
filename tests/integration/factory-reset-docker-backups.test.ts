@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ulid } from "../../server/core/ids.js";
 import { BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, BACKUPS_SKIPPED_DOCKER, BACKUPS_SKIPPED_REASON } from "../../server/modules/factoryReset/runner.js";
 import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
+import { REASON_TEXT } from "../../server/modules/factoryReset/service.js";
 import { signPreviewToken } from "../../server/modules/factoryReset/token.js";
 import { createObjectStorage } from "../../server/modules/files/storage.js";
 import { createFieldCrypto } from "../../server/security/fieldCrypto.js";
@@ -62,11 +63,18 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
     const refused = await dockerAdmin.browser.mutate("factoryReset.preview", { options: BACKUPS });
     expect(refused.error?.safe.reasonCode).toBe("BACKUPS_NOT_AVAILABLE");
+    const refusalMessage = String(refused.res.body?.error?.json?.message ?? "");
+    expect(refusalMessage).toBe(REASON_TEXT.BACKUPS_NOT_AVAILABLE);
+    expect(refusalMessage).not.toContain("keeps no backups");
+    expect(refusalMessage).not.toContain("no local archives");
+    expect(refusalMessage).not.toContain("no local backups");
     expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(0);
     const p = Browser.ok(await dockerAdmin.browser.mutate<{ backupsNotice: string }>("factoryReset.preview", { options: NO_OPTIONS }));
     expect(p.backupsNotice).toBe(BACKUPS_DOCKER);
     expect(p.backupsNotice).not.toBe(BACKUPS_KEPT);
-    expect(p.backupsNotice).not.toContain("no local backups on this server");
+    expect(p.backupsNotice).not.toContain("keeps no backups");
+    expect(p.backupsNotice).not.toContain("no local archives");
+    expect(p.backupsNotice).not.toContain("no local backups");
     expect(p.backupsNotice).not.toContain("kept on this server");
     expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(1);
   });
@@ -136,9 +144,13 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     const progress = JSON.parse(row!.countsJson) as { notices: string[]; removed: Record<string, number> };
     expect(progress.notices).toContain(BACKUPS_SKIPPED_DOCKER);
     expect(progress.notices).not.toContain(BACKUPS_DELETED);
-    // N-25ae: the notice says the archives were kept, as BACKUPS_KEPT does, and never that the step "deleted nothing".
+    // N-25ae + L-25bh: the notice says the archives were kept, as BACKUPS_KEPT does, never "deleted nothing" or "keeps no backups".
+    expect(BACKUPS_SKIPPED_DOCKER).toContain("does not manage local backup archives");
     expect(BACKUPS_SKIPPED_DOCKER).toContain("were kept");
     expect(BACKUPS_SKIPPED_DOCKER).not.toContain("deleted nothing");
+    expect(BACKUPS_SKIPPED_DOCKER).not.toContain("keeps no backups");
+    expect(BACKUPS_SKIPPED_DOCKER).not.toContain("no local archives");
+    expect(BACKUPS_SKIPPED_DOCKER).not.toContain("no local backups");
     expect(progress.removed.backups ?? 0).toBe(0);
     const stages = await docker.audit({ eventName: "platform.factory_reset.stage_completed" });
     const backupsStage = stages.filter((e) => e.attributes.stage === "backups");
@@ -154,17 +166,28 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     expect(completed!.attributes).toMatchObject({ option_backups: true, backups_outcome: "skipped_docker" });
   }, 180_000);
 
-  it("L-25bc + L-25bg: a Docker run with backups=false while an archive row exists records BACKUPS_DOCKER on preview and report without claiming none exist", async () => {
+  it("L-25bc + L-25bg + L-25bh: on Docker while an archive row exists, backups=true refuses with BACKUPS_NOT_AVAILABLE and backups=false records BACKUPS_DOCKER on preview and report", async () => {
     const [archiveRows] = await docker.t.pool.query(
       "SELECT COUNT(*) AS n FROM backup_archives WHERE storage_key IS NOT NULL",
     );
     expect(Number((archiveRows as { n: number }[])[0]!.n)).toBeGreaterThan(0);
 
     Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const refusedWithArchive = await dockerAdmin.browser.mutate("factoryReset.preview", { options: BACKUPS });
+    expect(refusedWithArchive.error?.safe.reasonCode).toBe("BACKUPS_NOT_AVAILABLE");
+    const refusalMessage = String(refusedWithArchive.res.body?.error?.json?.message ?? "");
+    expect(refusalMessage).toBe(REASON_TEXT.BACKUPS_NOT_AVAILABLE);
+    expect(refusalMessage).toContain("does not manage local backup archives");
+    expect(refusalMessage).not.toContain("keeps no backups");
+    expect(refusalMessage).not.toContain("no local archives");
+    expect(refusalMessage).not.toContain("no local backups");
+
     const p = Browser.ok(await dockerAdmin.browser.mutate<{ previewToken: string; requiredAcknowledgements: string[]; backupsNotice: string }>(
       "factoryReset.preview", { options: NO_OPTIONS }));
     expect(p.backupsNotice).toBe(BACKUPS_DOCKER);
-    expect(p.backupsNotice).not.toContain("no local backups on this server");
+    expect(p.backupsNotice).not.toContain("keeps no backups");
+    expect(p.backupsNotice).not.toContain("no local archives");
+    expect(p.backupsNotice).not.toContain("no local backups");
     Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
     const acknowledgements = Object.fromEntries(p.requiredAcknowledgements.map((key) => [key, true]));
     const confirmed = Browser.ok(await dockerAdmin.browser.mutate<{ runId: string }>("factoryReset.confirm", {

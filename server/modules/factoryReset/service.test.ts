@@ -4,7 +4,7 @@ import { getRequestContext } from "../../core/requestContext.js";
 import type { Logger } from "../../core/types.js";
 import { createExpirySweepTimer } from "./index.js";
 import {
-  BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW,
+  BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, BACKUPS_SKIPPED_DOCKER, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW,
   SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice,
 } from "./runner.js";
 import { REASON_TEXT, duplicateKey } from "./service.js";
@@ -44,14 +44,18 @@ describe("LD-25-7 wording constants (L-25aw, N-25av, L-25au)", () => {
     );
   });
 
-  it("L-25au + L-25bg: backupsNotice returns the Docker behaviour notice on docker and kept/deleted on native", () => {
+  it("L-25au + L-25bg + L-25bh: Docker backup strings describe portal behaviour without claiming no archives exist", () => {
     expect(backupsNotice(false, "native")).toBe(BACKUPS_KEPT);
     expect(backupsNotice(true, "native")).toBe(BACKUPS_DELETED);
     expect(backupsNotice(false, "docker")).toBe(BACKUPS_DOCKER);
-    expect(BACKUPS_DOCKER).toContain("does not manage local backup archives");
+    for (const copy of [BACKUPS_DOCKER, BACKUPS_SKIPPED_DOCKER, REASON_TEXT.BACKUPS_NOT_AVAILABLE]) {
+      expect(copy).toContain("does not manage local backup archives");
+      expect(copy).not.toContain("keeps no backups");
+      expect(copy).not.toContain("no local archives");
+      expect(copy).not.toContain("no local backups");
+      expect(copy).not.toContain("kept on this server");
+    }
     expect(BACKUPS_DOCKER).toContain("deletes no backup archives");
-    expect(BACKUPS_DOCKER).not.toContain("no local backups on this server");
-    expect(BACKUPS_DOCKER).not.toContain("kept on this server");
   });
 });
 

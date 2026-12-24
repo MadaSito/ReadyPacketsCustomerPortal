@@ -136,7 +136,8 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   RUN_NOT_FOUND: "That reset was not found.",
   INVALID_STATE: "That action is not available in the reset's current state.",
   MANIFEST_CHANGED: "The portal was upgraded since this reset was confirmed. Start again with a new preview.",
-  BACKUPS_NOT_AVAILABLE: "This installation keeps no backups, so there are no local archives to delete.",
+  BACKUPS_NOT_AVAILABLE: "On a Docker installation the portal does not manage local backup archives, so it cannot delete them. "
+    + "Any backup archives on this server or its volumes are not touched by a reset; deal with them separately.",
 });
 
 const refuse = (code: DomainError["code"], reason: string) => new DomainError(code, reason, REASON_TEXT[reason] ?? "The request was refused.");
@@ -881,8 +882,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
           // Lead 3:13 PM + N-25av: option iii resets the mail settings; the preview says so in preview tense before confirm.
           mailSettingsReset: options.configuration,
           mailSettingsResetNotice: options.configuration ? MAIL_SETTINGS_RESET_PREVIEW : null,
-          // N-25t + L-25au: next to the backups option, before confirm: what kept (or deleted) archives mean for erased data,
-          // or on Docker that this installation keeps no local backup archives.
+          // N-25t + L-25au + L-25bg: next to the backups option, before confirm: what kept (or deleted) archives mean for erased data,
+          // or on Docker that the portal does not manage local backup archives.
           backupsNotice: backupsNotice(options.backups, deps.config.installKind),
           requiredAcknowledgements: required,
           confirmationHost: hostOf(deps.config.canonicalOrigin),

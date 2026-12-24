@@ -440,7 +440,7 @@ removed.
 
 | Aspect | Native | Docker |
 | --- | --- | --- |
-| Option `backups` | shown | hidden ("This installation keeps no backups") |
+| Option `backups` | shown | hidden (the portal does not manage local backup archives on Docker) |
 | Backup exclusion D12 | needed | not applicable |
 | Storage root | `/var/lib/readypackets/storage` | storage volume, same code |
 | Off-server copies | listed | operator volume copies, listed as external |
@@ -1309,8 +1309,9 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     - Backups option native only (D7.2, D14; lead's ruling of 2026-12-23): the server reads `RP_INSTALL_KIND`
       (`native` | `docker`, default `native`; `deploy/docker/compose.yaml` sets `docker`). `readiness` returns
       `installationKind`. On Docker, `preview` and `confirm` with `backups: true` refuse CONFLICT
-      `BACKUPS_NOT_AVAILABLE` ("This installation keeps no backups, so there are no local archives to delete.")
-      before any read or write; the client hides the option there. Test:
+      `BACKUPS_NOT_AVAILABLE` ("On a Docker installation the portal does not manage local backup archives, so it cannot
+      delete them. Any backup archives on this server or its volumes are not touched by a reset; deal with them
+      separately."; L-25bh) before any read or write; the client hides the option there. Test:
       `tests/integration/factory-reset-docker-backups.test.ts`.
     - Increment 26 interaction: migration `0022_increment_26` adds no table. It changes `order_questions` (new
       `template_key` column, nullable `asked_by_user_id`, a unique index); `order_questions` is already `REMOVE`
