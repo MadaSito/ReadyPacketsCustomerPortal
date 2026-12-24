@@ -14,6 +14,7 @@ import {
   deriveStages,
   findDisabledGatedStages,
   MAX_STAGES,
+  phaseIssueText,
   stageAutoAcceptIssues,
   stageCustomerSubmits,
   validateDisabledStages,
@@ -664,11 +665,11 @@ function validateDraftStages(
   // Review L-A: team acceptance only applies to phases the customer submits; elsewhere it has no effect.
   parsed.data.forEach((stage, index) => {
     if (WORKFLOW_MARKUP_RE.test(stage.staffLabel))
-      error("TEXT_MARKUP", `stages.${index}.staffLabel`, `Phase ${index + 1}: ${WORKFLOW_MARKUP_MESSAGE}`);
+      error("TEXT_MARKUP", `stages.${index}.staffLabel`, phaseIssueText(index, stage, WORKFLOW_MARKUP_MESSAGE));
     if (WORKFLOW_MARKUP_RE.test(stage.customerLabel))
-      error("TEXT_MARKUP", `stages.${index}.customerLabel`, `Phase ${index + 1}: ${WORKFLOW_MARKUP_MESSAGE}`);
+      error("TEXT_MARKUP", `stages.${index}.customerLabel`, phaseIssueText(index, stage, WORKFLOW_MARKUP_MESSAGE));
     if (stage.adminTasks.includes("review_submission") && !stageCustomerSubmits(stage))
-      warn("STAGE_ACCEPTANCE_UNUSED", `stages.${index}.adminTasks`, "Team acceptance only applies to phases the customer submits, so it has no effect on this phase.");
+      warn("STAGE_ACCEPTANCE_UNUSED", `stages.${index}.adminTasks`, phaseIssueText(index, stage, "team acceptance only applies to phases the customer submits, so it has no effect on this phase."));
   });
   if (
     productionEnabled &&

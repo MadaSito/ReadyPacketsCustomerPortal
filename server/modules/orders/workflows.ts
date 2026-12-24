@@ -14,7 +14,7 @@ import { orders, orderStatusCatalog, orderWorkflowDrafts, orderWorkflows, orderW
 import type { OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { compileRuntimeDefinition, STANDARD_V3_DEFINITION, STANDARD_V3_WORKFLOW_KEY, STANDARD_V3_WORKFLOW_NAME } from "./stageModel.js";
-import { MAX_STAGE_STATUSES, stageAckHasPolicy, stageKeySchema, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { MAX_STAGE_STATUSES, phaseIssueText, stageAckHasPolicy, stageKeySchema, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
 import { diffWorkflowDefinitions, type DiffableWorkflowDefinition, type WorkflowVersionDiff } from "../../../shared/workflowDiff.js";
 import { z } from "zod";
 import { DEFAULT_WORKFLOW, usesWorkflowRules, workflowDefinitionSchema, type WorkflowDefinition } from "./workflowTypes.js";
@@ -90,8 +90,8 @@ async function stagePolicyIssues(deps: Pick<WorkflowDeps, "phasePolicyAvailable"
         path: `stages.${index}.acknowledgement.policyPublicId`,
         message:
           available === null
-            ? `Phase ${stage.customerLabel}: the policy centre could not be checked. Fix before enabling this phase.`
-            : `Phase ${stage.customerLabel}: the chosen policy is not available. Fix before enabling this phase.`,
+            ? phaseIssueText(index, stage, "the policy centre could not be checked. Fix before enabling this phase.")
+            : phaseIssueText(index, stage, "the chosen policy is not available. Fix before enabling this phase."),
       });
       continue;
     }
@@ -101,8 +101,8 @@ async function stagePolicyIssues(deps: Pick<WorkflowDeps, "phasePolicyAvailable"
       path: `stages.${index}.acknowledgement.policyPublicId`,
       message:
         available === null
-          ? `Phase ${stage.customerLabel}: the policy centre could not be checked. Try again later.`
-          : `Phase ${stage.customerLabel}: the chosen policy is not available. Choose an active policy for customers with a published version.`,
+          ? phaseIssueText(index, stage, "the policy centre could not be checked. Try again later.")
+          : phaseIssueText(index, stage, "the chosen policy is not available. Choose an active policy for customers with a published version."),
     });
   }
   return issues;

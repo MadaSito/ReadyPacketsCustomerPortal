@@ -17,6 +17,7 @@ export const STAGE_MARKDOWN_MAX = 4000;
 export const STAGE_DECISION_MESSAGE_MAX = 1000;
 export const STAGE_ALERT_TEXT_MAX = 280;
 export const STAGE_COMPLETION_DELAY_MAX_MINUTES = 43_200; // 30 days
+export const STAGE_WEIGHT_MIN = 1;
 export const STAGE_WEIGHT_MAX = 100;
 export const STAGE_FOLDER_MAX = 400;
 export const MAX_STAGE_TEMPLATE_QUESTIONS = 20;
@@ -51,16 +52,21 @@ export type StageUploadIntent = (typeof STAGE_UPLOAD_INTENTS)[number];
 export const WORKFLOW_MARKUP_RE = /<\s*[a-z!/?]/i;
 export const WORKFLOW_MARKUP_MESSAGE = "Use plain text without HTML or XML tags (for example, <b> or <script>).";
 
+/** Increment 27 (N-27bo): phase key and label bounds, shared by the schema and the plain issue sentences. */
+export const STAGE_KEY_MIN = 2;
+export const STAGE_KEY_MAX = 48;
+export const STAGE_LABEL_MAX = 60;
+
 export const stageKeySchema = z
   .string()
-  .min(2)
-  .max(48)
+  .min(STAGE_KEY_MIN)
+  .max(STAGE_KEY_MAX)
   .regex(/^[a-z][a-z0-9_]*$/, "Use lowercase letters, digits and underscores.");
 const stageLabel = z
   .string()
   .trim()
   .min(1)
-  .max(60)
+  .max(STAGE_LABEL_MAX)
   .transform((value) => value.normalize("NFC"));
 
 /** Plain text (no markup), control characters stripped, NFC. `min` 0 allows an empty value. */
@@ -226,6 +232,48 @@ export function normalizeStageQuestionPrompt(text: string): string | null {
   return cleaned;
 }
 
+/** Increment 27 (S27-2, N-27bn): longest phase label shown inside an issue message, in graphemes. */
+export const STAGE_ISSUE_LABEL_MAX = 40;
+/** N-27bq: label candidates are cut to this many code points before they are checked, so cost is bounded. */
+const STAGE_ISSUE_LABEL_SCAN = STAGE_ISSUE_LABEL_MAX * 4;
+
+const graphemesOf = (text: string): string[] =>
+  typeof Intl.Segmenter === "function"
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (part) => part.segment)
+    : Array.from(text);
+
+/**
+ * Increment 27 (S27-2, N-27bn, N-27bq): the phase's label for an issue message, rendered as plain text. Customer
+ * label, else staff label. Each candidate is cut to STAGE_ISSUE_LABEL_SCAN code points, whitespace collapsed, then
+ * passed through `normalizeStageQuestionPrompt` (control, bidirectional override/isolate and markup characters make
+ * it unusable), then capped at STAGE_ISSUE_LABEL_MAX graphemes with "…". Returns null when neither label is usable.
+ */
+export function phaseLabelForMessage(stage: unknown): string | null {
+  if (!stage || typeof stage !== "object" || Array.isArray(stage)) return null;
+  const record = stage as Record<string, unknown>;
+  for (const candidate of [record.customerLabel, record.staffLabel]) {
+    if (typeof candidate !== "string") continue;
+    const codePoints = Array.from(candidate);
+    const cut = codePoints.length > STAGE_ISSUE_LABEL_SCAN;
+    const cleaned = normalizeStageQuestionPrompt((cut ? codePoints.slice(0, STAGE_ISSUE_LABEL_SCAN).join("") : candidate).replace(/\s+/gu, " "));
+    if (cleaned === null) continue;
+    const parts = graphemesOf(cleaned);
+    // A cut candidate may end inside a grapheme: drop its last part and always show the ellipsis.
+    if (!cut && parts.length <= STAGE_ISSUE_LABEL_MAX) return cleaned;
+    return `${parts.slice(0, Math.min(parts.length - 1, STAGE_ISSUE_LABEL_MAX - 1)).join("").trimEnd()}…`;
+  }
+  return null;
+}
+
+/** "Phase 3 (Review)" or "Phase 3": the 1-based position plus the checked, capped label when there is one. */
+export function phaseName(index: number, stage: unknown): string {
+  const label = phaseLabelForMessage(stage);
+  return label ? `Phase ${index + 1} (${label})` : `Phase ${index + 1}`;
+}
+
+/** One voice for every issue on a phase: "Phase N (Label): sentence". The sentence never repeats the label. */
+export const phaseIssueText = (index: number, stage: unknown, sentence: string): string => `${phaseName(index, stage)}: ${sentence}`;
+
 /**
  * Increment 26 (L-26a, L-26g, L-26h, N-26g, N-26w): single shared strip helper used across draft save,
  * draft clone (`copyDraftId`), transfer export, and transfer import. Removes empty `questions: []` arrays
@@ -317,7 +365,7 @@ export const workflowStageSchema = z.strictObject({
   /** Empty or absent = nothing runs (D5 default). */
   stageActions: stageActionsSchema.optional(),
   completesOn: z.enum(STAGE_COMPLETES_ON).default("manual"),
-  weight: z.number().int().min(1).max(STAGE_WEIGHT_MAX).default(1),
+  weight: z.number().int().min(STAGE_WEIGHT_MIN).max(STAGE_WEIGHT_MAX).default(1),
   /**
    * Increment 27 (H-27a): when true, this phase is absent from the published runtime (never skipped across an
    * untouched status graph). Omitted when false/absent so older definitions re-serialize byte-identically.
@@ -346,20 +394,20 @@ export function validateStages(stages: readonly WorkflowStage[], statusKeys: Rea
   let paymentStages = 0;
   stages.forEach((stage, index) => {
     const at = (...rest: (string | number)[]) => ["stages", index, ...rest];
-    if (keys.has(stage.key)) issues.push({ path: at("key"), code: "STAGE_KEY_DUPLICATE", message: `Phase key ${stage.key} is used twice.` });
+    if (keys.has(stage.key)) issues.push({ path: at("key"), code: "STAGE_KEY_DUPLICATE", message: phaseIssueText(index, stage, `its key ${stage.key} is already used by another phase.`) });
     keys.add(stage.key);
     stage.statusKeys.forEach((statusKey, position) => {
       if (!statusKeys.has(statusKey))
-        issues.push({ path: at("statusKeys", position), code: "STAGE_STATUS_UNKNOWN", message: `Phase ${stage.customerLabel} names a status that is not in this workflow.` });
+        issues.push({ path: at("statusKeys", position), code: "STAGE_STATUS_UNKNOWN", message: phaseIssueText(index, stage, `status ${position + 1} is not in this workflow.`) });
       const taken = owner.get(statusKey);
       if (taken !== undefined && taken !== stage.key)
-        issues.push({ path: at("statusKeys", position), code: "STAGE_STATUS_SHARED", message: `A status can belong to one phase only (${statusKey} is also in ${taken}).` });
+        issues.push({ path: at("statusKeys", position), code: "STAGE_STATUS_SHARED", message: phaseIssueText(index, stage, `a status can belong to one phase only (${statusKey} is also in ${taken}).`) });
       owner.set(statusKey, stage.key);
     });
     if (new Set(stage.statusKeys).size !== stage.statusKeys.length)
-      issues.push({ path: at("statusKeys"), code: "STAGE_STATUS_DUPLICATE", message: `Phase ${stage.customerLabel} lists a status twice.` });
+      issues.push({ path: at("statusKeys"), code: "STAGE_STATUS_DUPLICATE", message: phaseIssueText(index, stage, "it lists a status twice.") });
     if (new Set(stage.adminTasks).size !== stage.adminTasks.length)
-      issues.push({ path: at("adminTasks"), code: "STAGE_TASK_DUPLICATE", message: `Phase ${stage.customerLabel} lists an administrator task twice.` });
+      issues.push({ path: at("adminTasks"), code: "STAGE_TASK_DUPLICATE", message: phaseIssueText(index, stage, "it lists an administrator task twice.") });
     if (stage.questions && stage.questions.length > 0) {
       const seenQuestionKeys = new Set<string>();
       stage.questions.forEach((question, qIndex) => {
@@ -367,7 +415,7 @@ export function validateStages(stages: readonly WorkflowStage[], statusKeys: Rea
           issues.push({
             path: at("questions", qIndex, "key"),
             code: "STAGE_QUESTION_KEY_DUPLICATE",
-            message: `Question key ${question.key} is used twice in phase ${stage.customerLabel}.`,
+            message: phaseIssueText(index, stage, `question key ${question.key} is used twice.`),
           });
         }
         seenQuestionKeys.add(question.key);
@@ -376,22 +424,22 @@ export function validateStages(stages: readonly WorkflowStage[], statusKeys: Rea
         issues.push({
           path: at("questions"),
           code: "STAGE_QUESTIONS_ACTION_OFF",
-          message: "Turn on “Answer questions” for this phase, or remove its questions.",
+          message: phaseIssueText(index, stage, "turn on “Answer questions”, or remove its questions."),
         });
       }
     }
     const completion = stage.stageActions?.completion;
     if (completion?.kind === "range" && completion.min > completion.max)
-      issues.push({ path: at("stageActions", "completion"), code: "STAGE_COMPLETION_RANGE", message: "The lowest percentage must not be above the highest." });
+      issues.push({ path: at("stageActions", "completion"), code: "STAGE_COMPLETION_RANGE", message: phaseIssueText(index, stage, "the lowest percentage must not be above the highest.") });
     const target = stage.stageActions?.setStatusKey;
     if (target !== undefined && !statusKeys.has(target))
-      issues.push({ path: at("stageActions", "setStatusKey"), code: "STAGE_STATUS_UNKNOWN", message: "The status update names a status that is not in this workflow." });
+      issues.push({ path: at("stageActions", "setStatusKey"), code: "STAGE_STATUS_UNKNOWN", message: phaseIssueText(index, stage, "the status update names a status that is not in this workflow.") });
     if (stage.completesOn === "payment") paymentStages += 1;
     if (stage.completesOn === "customer" && stageCustomerCompletionUnreachable(stage, terminalKeys))
       issues.push({
         path: at("completesOn"),
         code: "STAGE_CUSTOMER_COMPLETION_UNREACHABLE",
-        message: "A phase that completes when the customer submits needs something the customer can submit.",
+        message: phaseIssueText(index, stage, "it completes when the customer submits, so it needs something the customer can submit."),
       });
   });
   if (paymentStages > 1) issues.push({ path: ["stages"], code: "STAGE_PAYMENT_MULTIPLE", message: "Only one phase can complete on payment." });
@@ -411,7 +459,7 @@ export function stageCustomerCompletionUnreachable(stage: Pick<WorkflowStage, "s
  * customer may make from the phase's LAST status into the next phase, or the order would stall after submit.
  */
 export function stageAutoAcceptIssues(
-  stages: readonly Pick<WorkflowStage, "completesOn" | "adminTasks" | "statusKeys">[],
+  stages: readonly (Pick<WorkflowStage, "completesOn" | "adminTasks" | "statusKeys"> & Partial<Pick<WorkflowStage, "customerLabel" | "staffLabel">>)[],
   transitions: readonly { from: string; to: string; allowedBy: readonly string[] }[],
 ): StageIssue[] {
   const issues: StageIssue[] = [];
@@ -424,7 +472,7 @@ export function stageAutoAcceptIssues(
       issues.push({
         path: ["stages", index, "completesOn"],
         code: "STAGE_AUTO_ACCEPT_NO_TRANSITION",
-        message: "Automatic acceptance needs a status change the customer may make into the next phase.",
+        message: phaseIssueText(index, stage, "automatic acceptance needs a status change the customer may make into the next phase."),
       });
   });
   return issues;
@@ -579,7 +627,7 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
     issues.push({
       path: ["stages", owner.index, "disabled"],
       code: "STAGE_INITIAL_DISABLED",
-      message: `The initial status "${initialState}" belongs to disabled phase "${owner.stage.customerLabel}". Choose another initial status or re-enable this phase.`,
+      message: phaseIssueText(owner.index, owner.stage, `the initial status "${initialState}" belongs to this disabled phase. Choose another initial status or re-enable this phase.`),
     });
   }
 
@@ -589,7 +637,7 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
       issues.push({
         path: ["transitions", tIndex, "to"],
         code: "STAGE_TRANSITION_TO_DISABLED",
-        message: `Transition from "${transition.from}" to "${transition.to}" targets disabled phase "${owner.stage.customerLabel}".`,
+        message: `Transition from "${transition.from}" to "${transition.to}" targets a disabled phase: ${phaseName(owner.index, owner.stage)}.`,
       });
     }
   });
@@ -602,7 +650,7 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
       issues.push({
         path: ["stages", sIndex, "stageActions", "setStatusKey"],
         code: "STAGE_TARGET_DISABLED",
-        message: `Phase "${stage.customerLabel}" sets status "${target}", which belongs to disabled phase "${owner.stage.customerLabel}".`,
+        message: phaseIssueText(sIndex, stage, `it sets status "${target}", which belongs to a disabled phase: ${phaseName(owner.index, owner.stage)}.`),
       });
     }
   });
@@ -668,7 +716,7 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
       issues.push({
         path: ["stages", curr.index, "statusKeys"],
         code: "STAGE_PATH_BROKEN_BY_DISABLED",
-        message: `Enabled phase "${curr.stage.customerLabel}" has no allowed status transition path to the next enabled phase "${next.stage.customerLabel}".`,
+        message: phaseIssueText(curr.index, curr.stage, `it has no allowed status transition path to the next enabled phase, ${phaseName(next.index, next.stage)}.`),
       });
     }
   }
@@ -683,7 +731,7 @@ export function validateDisabledStages(input: DisabledStageValidationInput): Sta
       issues.push({
         path: ["stages", index, "statusKeys"],
         code: "STAGE_PATH_BROKEN_BY_DISABLED",
-        message: `Enabled phase "${stage.customerLabel}" dead-ends because all of its outgoing transitions target disabled phases.`,
+        message: phaseIssueText(index, stage, "it dead-ends because all of its outgoing transitions target disabled phases."),
       });
     }
   }

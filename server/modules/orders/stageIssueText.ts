@@ -7,15 +7,31 @@
  * `custom`) are kept and only prefixed. Anything unmapped gets a plain generic sentence with the phase number.
  * The code (`STAGE_FIELD_INVALID` or the refinement's named code) and the path stay as they were.
  *
- * Rendered as plain text. A label inside a message is capped at LABEL_MAX characters and dropped when it fails the
- * shared plain-text check (control characters, bidirectional override or isolate characters, markup).
+ * Rendered as plain text. A label inside a message is capped at STAGE_ISSUE_LABEL_MAX graphemes and dropped when it
+ * fails the shared plain-text check (control characters, bidirectional override or isolate characters, markup); see
+ * `phaseLabelForMessage` in shared/workflowStages.ts. A refinement message that is empty or the library default
+ * ("Invalid input") is treated as missing and mapped by field like any other issue (N-27bp).
  */
 import type { z } from "zod";
-import { MAX_STAGE_STATUSES, MAX_STAGE_TEMPLATE_QUESTIONS, MAX_STAGES, normalizeStageQuestionPrompt } from "../../../shared/workflowStages.js";
+import {
+  MAX_STAGE_STATUSES,
+  MAX_STAGE_TEMPLATE_QUESTIONS,
+  MAX_STAGES,
+  STAGE_KEY_MAX,
+  STAGE_KEY_MIN,
+  STAGE_LABEL_MAX,
+  STAGE_WEIGHT_MAX,
+  STAGE_WEIGHT_MIN,
+  phaseName,
+} from "../../../shared/workflowStages.js";
+
+// N-27bn: the label check and the phase name live in shared/workflowStages.ts so every phase message uses one voice.
+export { STAGE_ISSUE_LABEL_MAX, phaseLabelForMessage, phaseName } from "../../../shared/workflowStages.js";
 
 type Issue = z.core.$ZodIssue;
 
-export const STAGE_ISSUE_LABEL_MAX = 40;
+/** N-27bp: the library's default wording for a refinement; treated like a missing message. */
+const LIBRARY_DEFAULT_MESSAGE = /^invalid input\.?$/iu;
 
 const GOVERNANCE_FIELDS: Readonly<Record<string, string>> = {
   documentCount: "the number of documents",
@@ -47,26 +63,6 @@ const FIELD_NAMES: Readonly<Record<string, string>> = {
   disabled: "disabled setting",
 };
 
-/** The phase's label for a message: customer label, else staff label; capped; omitted when not plain text. */
-export function phaseLabelForMessage(stage: unknown): string | null {
-  if (!stage || typeof stage !== "object" || Array.isArray(stage)) return null;
-  const record = stage as Record<string, unknown>;
-  for (const candidate of [record.customerLabel, record.staffLabel]) {
-    if (typeof candidate !== "string") continue;
-    const cleaned = normalizeStageQuestionPrompt(candidate.replace(/\s+/gu, " "));
-    if (cleaned === null) continue;
-    const chars = Array.from(cleaned);
-    return chars.length > STAGE_ISSUE_LABEL_MAX ? `${chars.slice(0, STAGE_ISSUE_LABEL_MAX - 1).join("")}…` : cleaned;
-  }
-  return null;
-}
-
-/** "Phase 3 (Review)" or "Phase 3": the 1-based position plus the checked, capped label when there is one. */
-export function phaseName(index: number, stage: unknown): string {
-  const label = phaseLabelForMessage(stage);
-  return label ? `Phase ${index + 1} (${label})` : `Phase ${index + 1}`;
-}
-
 const sizeOf = (issue: Issue, side: "minimum" | "maximum"): number | null => {
   const value = (issue as unknown as Record<string, unknown>)[side];
   return typeof value === "number" || typeof value === "bigint" ? Number(value) : null;
@@ -76,7 +72,10 @@ const sizeOf = (issue: Issue, side: "minimum" | "maximum"): number | null => {
 function phaseSentence(issue: Issue, rest: readonly PropertyKey[]): string {
   const [field, ...sub] = rest;
   const code = issue.code;
-  if (code === "custom") return issue.message.trim() || "check this phase's settings.";
+  if (code === "custom") {
+    const own = issue.message.trim();
+    if (own && !LIBRARY_DEFAULT_MESSAGE.test(own)) return own;
+  }
   if (code === "unrecognized_keys") return "remove settings the designer does not know.";
   switch (field) {
     case "statusKeys":
@@ -85,13 +84,13 @@ function phaseSentence(issue: Issue, rest: readonly PropertyKey[]): string {
       if (code === "too_big") return `choose at most ${MAX_STAGE_STATUSES} statuses.`;
       return "choose the statuses that belong to it.";
     case "key":
-      if (code === "too_small" || code === "too_big") return "use a key of 2 to 48 characters.";
+      if (code === "too_small" || code === "too_big") return `use a key of ${STAGE_KEY_MIN} to ${STAGE_KEY_MAX} characters.`;
       if (code === "invalid_format") return "start its key with a lowercase letter and use only lowercase letters, digits and underscores.";
       return "give it a key.";
     case "customerLabel":
     case "staffLabel": {
       const name = FIELD_NAMES[field];
-      if (code === "too_big") return `use at most 60 characters for its ${name}.`;
+      if (code === "too_big") return `use at most ${STAGE_LABEL_MAX} characters for its ${name}.`;
       return `enter a ${name}.`;
     }
     case "questions": {
@@ -115,7 +114,8 @@ function phaseSentence(issue: Issue, rest: readonly PropertyKey[]): string {
       return `${what} must be a whole number, or empty for the platform limit.`;
     }
     case "weight":
-      return "use a whole-number weight of at least 1.";
+      // N-27bo: the schema bounds (STAGE_WEIGHT_MIN to STAGE_WEIGHT_MAX), whichever side was crossed.
+      return `use a whole-number weight from ${STAGE_WEIGHT_MIN} to ${STAGE_WEIGHT_MAX}.`;
     case "progression":
     case "completesOn":
     case "adminTasks":

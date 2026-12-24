@@ -3,12 +3,27 @@
  * validation library's own wording never reaches an issue message. Code STAGE_FIELD_INVALID and the path are unchanged.
  */
 import { describe, expect, it } from "vitest";
-import { deriveStages, MAX_STAGE_STATUSES, MAX_STAGE_TEMPLATE_QUESTIONS } from "../../../shared/workflowStages.js";
-import { STAGE_ISSUE_LABEL_MAX, phaseLabelForMessage } from "./stageIssueText.js";
+import type { z } from "zod";
+import {
+  deriveStages,
+  MAX_STAGE_STATUSES,
+  MAX_STAGE_TEMPLATE_QUESTIONS,
+  STAGE_KEY_MAX,
+  STAGE_KEY_MIN,
+  STAGE_LABEL_MAX,
+  STAGE_WEIGHT_MAX,
+  STAGE_WEIGHT_MIN,
+  validateDisabledStages,
+  validateStages,
+  workflowStagesSchema,
+} from "../../../shared/workflowStages.js";
+import { STAGE_ISSUE_LABEL_MAX, phaseLabelForMessage, stageIssueMessage } from "./stageIssueText.js";
 import { toDraft, validateDraft, validateStageKeyLineage } from "./workflowDesign.js";
 import { DEFAULT_WORKFLOW } from "./workflowTypes.js";
 
-const RAW_WORDING = /too small|too big|expected|invalid input|received|>=|<=|\bNaN\b|\bundefined\b|zod/iu;
+/** N-27bp: one pattern for every library wording a message must never carry. */
+const RAW_WORDING =
+  /too small|too big|expected|invalid input|invalid option|invalid key|invalid element|invalid string|unrecognized key|must match pattern|received|>=|<=|\bNaN\b|\bundefined\b|zod/iu;
 const base = () => structuredClone(deriveStages(DEFAULT_WORKFLOW)) as unknown as Record<string, unknown>[];
 
 /** The draft-validation issues on `stages` for a definition whose third phase was patched. */
@@ -40,8 +55,9 @@ describe("S27-2: plain phase issue messages", () => {
   });
 
   it("key: too short, too long, wrong format, missing", () => {
-    expect(only((s) => { s.key = "a"; }).message).toBe("Phase 3 (Review): use a key of 2 to 48 characters.");
-    expect(only((s) => { s.key = `k${"x".repeat(60)}`; }).message).toBe("Phase 3 (Review): use a key of 2 to 48 characters.");
+    const keyLength = `Phase 3 (Review): use a key of ${STAGE_KEY_MIN} to ${STAGE_KEY_MAX} characters.`;
+    expect(only((s) => { s.key = "a".repeat(STAGE_KEY_MIN - 1); }).message).toBe(keyLength);
+    expect(only((s) => { s.key = `k${"x".repeat(STAGE_KEY_MAX)}`; }).message).toBe(keyLength);
     expect(only((s) => { s.key = "Not-Valid"; }).message).toContain("Phase 3 (Review): start its key with a lowercase letter");
     expect(only((s) => { delete s.key; }).message).toBe("Phase 3 (Review): give it a key.");
   });
@@ -50,7 +66,7 @@ describe("S27-2: plain phase issue messages", () => {
     expect(only((s) => { s.customerLabel = "  "; s.staffLabel = "Team review"; })).toMatchObject({
       path: "stages.2.customerLabel", message: "Phase 3 (Team review): enter a customer label.",
     });
-    expect(only((s) => { s.staffLabel = "y".repeat(61); }).message).toBe("Phase 3 (Review): use at most 60 characters for its staff label.");
+    expect(only((s) => { s.staffLabel = "y".repeat(STAGE_LABEL_MAX + 1); }).message).toBe(`Phase 3 (Review): use at most ${STAGE_LABEL_MAX} characters for its staff label.`);
     expect(only((s) => { delete s.customerLabel; delete s.staffLabel; }).message).toBe("Phase 3: enter a customer label.");
   });
 
@@ -72,6 +88,11 @@ describe("S27-2: plain phase issue messages", () => {
     expect(only(governance("many")).message).toBe("Phase 3 (Review): the number of documents must be a whole number, or empty for the platform limit.");
     expect(only((s) => { s.governance = { recordingMaxSeconds: 0 }; }).message)
       .toBe("Phase 3 (Review): the longest recording must be at least 1, or empty for the platform limit.");
+  });
+
+  it("weight: below the minimum, above the maximum (N-27bo), not a whole number, wrong type", () => {
+    const weightSentence = `Phase 3 (Review): use a whole-number weight from ${STAGE_WEIGHT_MIN} to ${STAGE_WEIGHT_MAX}.`;
+    for (const weight of [STAGE_WEIGHT_MIN - 1, STAGE_WEIGHT_MAX + 1, 1.5, "heavy"]) expect(only((s) => { s.weight = weight; }).message).toBe(weightSentence);
   });
 
   it("an unmapped field gets a plain generic sentence with the phase number; an unknown setting is not echoed", () => {
@@ -135,11 +156,77 @@ describe("S27-2: plain phase issue messages", () => {
       const issues = issuesFor(patch, 2, retireAllKeys);
       expect(issues.length).toBeGreaterThan(0);
       for (const issue of issues) {
-        expect(issue.message, `${issue.code} ${issue.path}`).not.toMatch(/too small|too big|expected|invalid input|received/iu);
+        expect(issue.message, `${issue.code} ${issue.path}`).not.toMatch(RAW_WORDING);
         if (issue.path.startsWith("stages.2")) expect(issue.message).toMatch(/^Phase 3( \([^)]*\))?: /u);
         if (issue.code === "STAGE_KEY_RETIRED_REUSE") expect(issue.message).toMatch(/^Phase \d+( \([^)]*\))?: Phase key “/u);
       }
       if (retireAllKeys) expect(issues.some((issue) => issue.code === "STAGE_KEY_RETIRED_REUSE")).toBe(true);
     }
+  });
+
+  it("N-27bp: one synthetic issue per library code (and refinements with the default or an empty message) maps to a plain sentence", () => {
+    const raw = [{}, {}, { customerLabel: "Review" }];
+    const at = (code: string, path: PropertyKey[], extra: Record<string, unknown> = {}) =>
+      ({ code, path: [2, ...path], message: `Invalid input: expected something, received ${code}`, input: undefined, ...extra }) as unknown as z.core.$ZodIssue;
+    const issues = [
+      at("invalid_type", ["statusKeys"], { expected: "array" }),
+      at("too_small", ["statusKeys"], { minimum: 1, origin: "array" }),
+      at("too_big", ["weight"], { maximum: STAGE_WEIGHT_MAX, origin: "number" }),
+      at("invalid_format", ["key"], { format: "regex", pattern: "^[a-z]" }),
+      at("not_multiple_of", ["governance", "documentCount"], { divisor: 1 }),
+      at("unrecognized_keys", [], { keys: ["secretLookingSetting"] }),
+      at("invalid_union", ["acknowledgement"], { errors: [] }),
+      at("invalid_key", ["content"], { origin: "record", issues: [] }),
+      at("invalid_element", ["folders"], { origin: "map", key: "x", issues: [] }),
+      at("invalid_value", ["progression"], { values: ["next", "submit_lock"] }),
+      at("custom", ["statusKeys"], { message: "Invalid input" }),
+      at("custom", ["statusKeys"], { message: "invalid input." }),
+      at("custom", ["statusKeys"], { message: "   " }),
+    ];
+    for (const issue of issues) {
+      const message = stageIssueMessage(issue, raw);
+      expect(message, issue.code).toMatch(/^Phase 3 \(Review\): \S/u);
+      expect(message, issue.code).not.toMatch(RAW_WORDING);
+      expect(message, issue.code).not.toContain("secretLookingSetting");
+    }
+    expect(stageIssueMessage(at("custom", ["statusKeys"], { message: "Invalid input" }), raw)).toBe("Phase 3 (Review): choose the statuses that belong to it.");
+    expect(stageIssueMessage(at("custom", ["acknowledgement"], { message: "Choose a policy for this acknowledgement." }), raw))
+      .toBe("Phase 3 (Review): Choose a policy for this acknowledgement.");
+  });
+
+  it("N-27bq: a label is checked only as far as it is shown (bounded scan) and capped by grapheme, not code point", () => {
+    // A bidirectional override far past anything shown does not hide an otherwise plain label.
+    expect(phaseLabelForMessage({ customerLabel: `${"A".repeat(500)}\u202E` })).toBe(`${"A".repeat(STAGE_ISSUE_LABEL_MAX - 1)}…`);
+    // Flags are two code points each: the cap counts graphemes, so no flag is split.
+    const flags = "\u{1F1EB}\u{1F1F7}".repeat(STAGE_ISSUE_LABEL_MAX + 1);
+    expect(phaseLabelForMessage({ customerLabel: flags })).toBe(`${"\u{1F1EB}\u{1F1F7}".repeat(STAGE_ISSUE_LABEL_MAX - 1)}…`);
+    // Exactly at the cap: shown whole.
+    expect(phaseLabelForMessage({ customerLabel: "\u{1F1EB}\u{1F1F7}".repeat(STAGE_ISSUE_LABEL_MAX) })).toBe("\u{1F1EB}\u{1F1F7}".repeat(STAGE_ISSUE_LABEL_MAX));
+  });
+});
+
+describe("N-27bn: semantic phase messages use the same voice and the checked label", () => {
+  const parsed = () => workflowStagesSchema.parse(base());
+
+  it("STAGE_STATUS_DUPLICATE with a bidirectional-override label: Phase N without the label, label not in the body", () => {
+    const stages = parsed();
+    const evil = "Review\u202Eweiver";
+    stages[2] = { ...stages[2]!, customerLabel: evil, staffLabel: evil, statusKeys: [stages[2]!.statusKeys[0]!, stages[2]!.statusKeys[0]!] };
+    const statusKeys = new Set(stages.flatMap((stage) => stage.statusKeys));
+    const duplicate = validateStages(stages, statusKeys).find((issue) => issue.code === "STAGE_STATUS_DUPLICATE")!;
+    expect(duplicate).toMatchObject({ path: ["stages", 2, "statusKeys"], message: "Phase 3: it lists a status twice." });
+    stages[2] = { ...stages[2]!, customerLabel: "Review", staffLabel: "Team review" };
+    expect(validateStages(stages, statusKeys).find((issue) => issue.code === "STAGE_STATUS_DUPLICATE")!.message).toBe("Phase 3 (Review): it lists a status twice.");
+  });
+
+  it("a disabled-phase message names the phase once, in the same shape, with the checked label", () => {
+    const stages = parsed();
+    stages[0] = { ...stages[0]!, disabled: true, customerLabel: "Intake\u2066x\u2069", staffLabel: "Intake" };
+    const initialState = stages[0]!.statusKeys[0]!;
+    const issues = validateDisabledStages({ stages, transitions: [], initialState });
+    const initial = issues.find((issue) => issue.code === "STAGE_INITIAL_DISABLED")!;
+    expect(initial.path).toEqual(["stages", 0, "disabled"]);
+    expect(initial.message).toBe(`Phase 1 (Intake): the initial status "${initialState}" belongs to this disabled phase. Choose another initial status or re-enable this phase.`);
+    for (const issue of issues) expect(issue.message).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/u);
   });
 });
