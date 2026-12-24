@@ -197,12 +197,14 @@ Because `order_files.stage_key` and acceptance `phase:<key>` records are not ver
   - On every `drafts.save`, `drafts.publish`, and `workflowTransfer` import targeting an existing workflow, compute:
     - `historicalKeys`: all stage keys that appeared in any earlier published version of that workflow;
     - `allowedLineageKeys = baseKeys ∪ restoredFromKeys`, where `baseKeys` are the stage keys of `draft.baseVersionId` and `restoredFromKeys` are the stage keys of `draft.restoredFromVersionId` (when the draft was created via `restoreVersion` on the same workflow, preserving their original meaning).
-  - If a draft contains a stage key in `historicalKeys` that is **not** in `allowedLineageKeys`, the server refuses with `STAGE_KEY_RETIRED_REUSE`.
+  - If a draft contains a stage key in `historicalKeys` that is **not** in `allowedLineageKeys`: `drafts.save` and `drafts.validate` keep the draft and report a blocking issue `STAGE_KEY_RETIRED_REUSE` on `stages.N.key` that names the key (`publishable: false`); `drafts.publish` and a `workflowTransfer` import onto the existing workflow refuse.
+  - Correction (2026-12-23, lead's ruling on QA S27-6): the earlier wording "the server refuses with `STAGE_KEY_RETIRED_REUSE`" on every save was wrong; a save never discards the administrator's edits (see the upgrade-time bullet below).
+  - Wording (2026-12-23, lead's ruling on LD-27-17): the issue names the phase in the same shape as the other phase issues, then the key, for example "Phase 3 (Review): Phase key “intake” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key." Code and path are unchanged; the same text reaches the validation panel, the publish refusal and the import preview. Clients add their own phase prefix only as a fallback, when the message does not start with that phase's own number.
 - **Explicit case matrix (`D3`, `L-27k`):**
   - **Restore of the same workflow (`restoreVersion`):** `restoredFromKeys` is in `allowedLineageKeys` → **allowed** (brings back retired keys with their original meaning).
   - **Draft created by `from: "copy"` from another workflow:** creates a **new workflow** with empty `historicalKeys` → **allowed**.
   - **Import (`workflowTransfer`) onto an existing workflow:** lineage rule **applies** against the target workflow's `historicalKeys` and current published version (`baseKeys`).
-  - **Pre-existing draft at upgrade time:** if a draft already sitting open at upgrade time trips `STAGE_KEY_RETIRED_REUSE` on its next save, the server returns an actionable validation error naming the exact key (`"Phase key '<key>' was retired in an earlier published version of this workflow. Rename it to a new key before saving."`) so the administrator can rename it cleanly without losing their draft.
+  - **Pre-existing draft at upgrade time:** if a draft already sitting open at upgrade time trips `STAGE_KEY_RETIRED_REUSE` on its next save, the save keeps the draft and reports the blocking issue naming the exact key (`"Phase key '<key>' was retired in an earlier published version of this workflow. Rename it to a new key before saving."`) so the administrator can rename it cleanly without losing their draft.
 
 ### 6.5 Unsaved State, Concurrency & Last Editor (`C5`, `D6`, `C8` / `N-27g`)
 

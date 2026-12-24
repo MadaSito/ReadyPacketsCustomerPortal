@@ -24,6 +24,7 @@ import {
 } from "../../../shared/workflowStages.js";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
 import { ORDER_FOLDER_SEGMENTS_MAX } from "../../../shared/orderFolderPlan.js";
+import { phaseName, stageIssueMessage } from "./stageIssueText.js";
 import {
   ACK_BODY_MAX,
   ACK_SOURCES,
@@ -195,7 +196,8 @@ export function validateStageKeyLineage(
         severity: "error",
         code: "STAGE_KEY_RETIRED_REUSE",
         path: `stages.${index}.key`,
-        message: `Phase key “${key}” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key.`,
+        // LD-27-17 (lead's ruling): the server names the phase, same shape as the S27-2 sentences; key still named.
+        message: `${phaseName(index, raw)}: Phase key “${key}” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key.`,
       });
     }
   });
@@ -639,7 +641,8 @@ function validateDraftStages(
     for (const issue of parsed.error.issues.slice(0, 50)) {
       // Increment 10 (D2.1): the acknowledgement refine names its rule (e.g. STAGE_ACK_POLICY_REQUIRED).
       const named = issue.code === "custom" ? (issue.params as { code?: unknown } | undefined)?.code : undefined;
-      error(typeof named === "string" ? named : "STAGE_FIELD_INVALID", ["stages", ...issue.path].join("."), issue.message);
+      // S27-2: a plain sentence naming the phase; never the library's own wording. Code and path unchanged.
+      error(typeof named === "string" ? named : "STAGE_FIELD_INVALID", ["stages", ...issue.path].join("."), stageIssueMessage(issue, raw));
     }
     return;
   }
