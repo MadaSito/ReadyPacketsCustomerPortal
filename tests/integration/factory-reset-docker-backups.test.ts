@@ -9,7 +9,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ulid } from "../../server/core/ids.js";
-import { BACKUPS_DELETED, BACKUPS_SKIPPED_DOCKER, BACKUPS_SKIPPED_REASON } from "../../server/modules/factoryReset/runner.js";
+import { BACKUPS_DELETED, BACKUPS_KEPT, BACKUPS_PREVIEW_DOCKER, BACKUPS_SKIPPED_DOCKER, BACKUPS_SKIPPED_REASON } from "../../server/modules/factoryReset/runner.js";
 import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
 import { signPreviewToken } from "../../server/modules/factoryReset/token.js";
 import { createObjectStorage } from "../../server/modules/files/storage.js";
@@ -58,12 +58,15 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     expect(Browser.ok(await nativeAdmin.browser.query<{ installationKind: string }>("factoryReset.readiness")).installationKind).toBe("native");
   });
 
-  it("refuses a preview with the backups option on Docker, and still previews without it", async () => {
+  it("refuses a preview with the backups option on Docker, and still previews without it with the Docker backups notice (L-25au)", async () => {
     Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
     const refused = await dockerAdmin.browser.mutate("factoryReset.preview", { options: BACKUPS });
     expect(refused.error?.safe.reasonCode).toBe("BACKUPS_NOT_AVAILABLE");
     expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(0);
-    Browser.ok(await dockerAdmin.browser.mutate("factoryReset.preview", { options: NO_OPTIONS }));
+    const p = Browser.ok(await dockerAdmin.browser.mutate<{ backupsNotice: string }>("factoryReset.preview", { options: NO_OPTIONS }));
+    expect(p.backupsNotice).toBe(BACKUPS_PREVIEW_DOCKER);
+    expect(p.backupsNotice).not.toBe(BACKUPS_KEPT);
+    expect(p.backupsNotice).not.toContain("kept on this server");
     expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(1);
   });
 
@@ -84,10 +87,16 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     expect(await auditCount(docker, "platform.factory_reset.confirmed")).toBe(0);
   });
 
-  it("previews the backups option on a native installation", async () => {
+  it("previews the backups option on a native installation with native kept/deleted notices (L-25au)", async () => {
     Browser.ok(await stepUp(native, nativeAdmin.browser, nativeAdmin.password, nativeAdmin.secret));
-    const p = Browser.ok(await nativeAdmin.browser.mutate<{ options: typeof BACKUPS }>("factoryReset.preview", { options: BACKUPS }));
-    expect(p.options.backups).toBe(true);
+    const pOn = Browser.ok(await nativeAdmin.browser.mutate<{ options: typeof BACKUPS; backupsNotice: string }>(
+      "factoryReset.preview", { options: BACKUPS }));
+    expect(pOn.options.backups).toBe(true);
+    expect(pOn.backupsNotice).toBe(BACKUPS_DELETED);
+    const pOff = Browser.ok(await nativeAdmin.browser.mutate<{ options: typeof NO_OPTIONS; backupsNotice: string }>(
+      "factoryReset.preview", { options: NO_OPTIONS }));
+    expect(pOff.options.backups).toBe(false);
+    expect(pOff.backupsNotice).toBe(BACKUPS_KEPT);
   });
 
   it("N-25ad: a run row that still asks to delete backups finishes on Docker and touches no archive", async () => {

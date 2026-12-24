@@ -9,6 +9,7 @@ import { engineFor } from "../../server/modules/jobs/queue.js";
 import { MANIFEST_VERSION } from "../../server/modules/factoryReset/manifest.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
 import { FACTORY_RESET_EXPIRY_SWEEP_JOB, FACTORY_RESET_EXPIRY_SWEEP_SCHEDULE } from "../../server/modules/factoryReset/index.js";
+import { startRuntimeTasks } from "../../server/runtime.js";
 import {
   HOST, bootstrapAdmin, Browser, createSystem, nextTotpStep, stepUp, totpCode, type ReadyAdmin, type System,
 } from "./harness.js";
@@ -321,6 +322,41 @@ describe("L-25af and N-25ag: effectiveOptions.backups after a run can no longer 
     const runId = await insertFinished("expired", {}, 0, { state: "scheduled", optionsJson: BACKUPS_ON, finishedAt: null, lastReasonCode: null });
     expect((await rowOf(runId)).state).toBe("scheduled");
     expect(await reportOf(runId)).toMatchObject({ state: "expired", effectiveOptions: { backups: "kept" } });
+  });
+
+  it("L-25aq: unattended run expires while job maintenance is ON through the real start-up wiring, with one audit and one notice", async () => {
+    const run = await confirmFresh();
+    expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(true);
+    const auditsBefore = await expiredAudits();
+    const sendsBefore = expiredSends();
+
+    const shutdownTasks = await startRuntimeTasks(sys.container.services, "all", { factoryResetSweepIntervalMs: 25 });
+    try {
+      // Advance past the 60-minute start deadline without calling sweepExpired() or any factoryReset.* endpoint.
+      sys.clock.advance(PAST_DEADLINE_MS);
+      await vi.waitFor(async () => {
+        const row = await rowOf(run.runId);
+        expect(row.state).toBe("expired");
+        expect(row.activeSlot).toBeNull();
+      }, { timeout: 5_000, interval: 20 });
+
+      // Let several more ticks fire to confirm idempotency (notice sent once, audit written once).
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      const row = await rowOf(run.runId);
+      expect(row).toMatchObject({ state: "expired", activeSlot: null, lastReasonCode: "RUN_EXPIRED" });
+      expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(false);
+      expect(await expiredAudits()).toBe(auditsBefore + 1);
+      expect(expiredSends() - sendsBefore).toBe(1);
+      expect(typeof notice(row)).toBe("object");
+    } finally {
+      await Promise.all(shutdownTasks.map((task) => task()));
+    }
+
+    await signInAgain();
+    // Confirm job maintenance remained ON throughout (the timer ran outside the draining job queue).
+    const maint = Browser.ok(await admin.browser.query<{ active: boolean }>("jobs.admin.maintenance"));
+    expect(maint.active).toBe(true);
   });
 });
 

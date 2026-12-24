@@ -583,9 +583,7 @@ export function createRunner(deps: ModuleDeps) {
         || enabledNow.some((d) => !spooled.has(d.publicId));
       if (result) await unit(fence, async (_tx, _run, p) => { p.spool = spool; });
       if (incomplete) {
-        throw new DomainError("UNAVAILABLE", "SIEM_SPOOL_INCOMPLETE",
-          "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start. "
-          + "Fix the destination or disable it, then continue.");
+        throw new DomainError("UNAVAILABLE", "SIEM_SPOOL_INCOMPLETE", SIEM_SPOOL_INCOMPLETE_TEXT);
       }
     }
     await unit(fence, async (_tx, _run, p) => { p.sealedThroughStageIndex = run.stageIndex; });
@@ -758,10 +756,17 @@ export const EVIDENCE_FROM_STAGE = FACTORY_RESET_STAGES.indexOf("orders");
 const SEAL_ATTEMPTS = 3;
 /** N-t: the mail module's maximum expiry. */
 const NOTICE_TTL_MS = 72 * 60 * 60_000;
+/** L-25aw: one source for the SIEM spool incomplete status and thrown error text. */
+export const SIEM_SPOOL_INCOMPLETE_TEXT =
+  "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start. "
+  + "Fix the destination or disable it, then continue.";
 export const NOTICES_QUEUED = "Notices are queued. Set up mail first, then turn maintenance off; a notice tried before mail "
   + "is set up is held and must be resent from the mail log within 72 hours.";
 /** N-t: option iii resets the mail delivery settings (SMTP and Microsoft Graph configuration, sender, routing). */
 export const MAIL_SETTINGS_RESET = "This reset also cleared the mail settings, so completion notices cannot be sent until mail is "
+  + "set up again.";
+/** N-25av: preview-tense notice for option iii before confirm (report keeps past-tense MAIL_SETTINGS_RESET). */
+export const MAIL_SETTINGS_RESET_PREVIEW = "This reset will also clear the mail settings, so completion notices cannot be sent until mail is "
   + "set up again.";
 /**
  * N-25t: what the backups choice leaves behind. Shown in the preview next to the option and recorded in the report.
@@ -779,7 +784,12 @@ export const BACKUPS_SKIPPED_REASON = "BACKUPS_SKIPPED_DOCKER";
 export const BACKUPS_SKIPPED_DOCKER = "This installation keeps no backups, so the backups step deleted no backup archives: "
   + "any archives on this server were kept and may still contain the erased customers and orders. Copies you made outside "
   + "the portal and off-server backup copies are never touched by a reset; deal with them separately.";
-export function backupsNotice(deleteBackups: boolean): string {
+/** L-25au: preview notice on a Docker installation, where the portal keeps no local backup archives. */
+export const BACKUPS_PREVIEW_DOCKER = "This installation keeps no local backup archives, so there are no local backups on this server to keep or delete. "
+  + "Copies you made outside the portal and off-server backup copies are never touched by a reset and may still "
+  + "contain the erased customers and orders; deal with them separately.";
+export function backupsNotice(deleteBackups: boolean, installKind: string = "native"): string {
+  if (installKind === "docker") return BACKUPS_PREVIEW_DOCKER;
   return deleteBackups ? BACKUPS_DELETED : BACKUPS_KEPT;
 }
 const SWEEP_MTIME_MARGIN_MS = 5 * 60_000;

@@ -1222,8 +1222,10 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
      set up is held and must be resent from the mail log within 72 hours." (N-25q, the lead's 3:12 PM ruling)
    - SMTP and Microsoft Graph settings (`integrations.smtp.*`, `integrations.graph.*`, `jobs.mail.*`) are in the
      resettable set. Under option iii the report adds "This reset also cleared the mail settings, so completion notices
-     cannot be sent until mail is set up again." The preview carries `mailSettingsReset` (boolean) and
-     `mailSettingsResetNotice` (that sentence, or null) so the screen says it before confirm.
+     cannot be sent until mail is set up again." (`MAIL_SETTINGS_RESET`). The preview carries `mailSettingsReset`
+     (boolean) and `mailSettingsResetNotice` (preview-tense "This reset will also clear the mail settings, so completion
+     notices cannot be sent until mail is set up again.", `MAIL_SETTINGS_RESET_PREVIEW`, or null; N-25av) so the screen
+     renders server wording before confirm without rewriting.
    - Test: a full option iii run. `mail_templates` is empty afterwards, and the notice renders from the template
      registered in code once mail is set up and worker maintenance is off.
    - Found while testing, for the lead: a notice the worker tries before mail is set up ends `held`
@@ -1281,10 +1283,12 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     - N-25r: `readdir` re-reads the whole name list on every call (O(n) names per call), but entries at or before the
       cursor are skipped by a name comparison before any stat, reference check or unlink. No entry is re-examined.
       Recorded as a follow-up for very large stores.
-    - N-25t (wording): the preview carries `backupsNotice` (`BACKUPS_KEPT` or `BACKUPS_DELETED` in `runner.ts`), shown
-      next to the backups option before confirm, and the report's `notices` records the same sentence for the choice
-      made. Kept archives still hold the erased data, and restoring one (or a drill) brings it back. Off-server copies
-      are never touched in either case. The admin guide says the same.
+    - N-25t + L-25au (wording): on native installations, the preview carries `backupsNotice` (`BACKUPS_KEPT` or
+      `BACKUPS_DELETED` in `runner.ts`), shown next to the backups option before confirm, and the report's `notices`
+      records the same sentence for the choice made. On Docker installations (where no local backup archives exist),
+      the preview carries `BACKUPS_PREVIEW_DOCKER` so the client renders server text with no string matching. Kept
+      archives still hold the erased data, and restoring one (or a drill) brings it back. Off-server copies are never
+      touched in either case. The admin guide says the same.
     - N-25w (reviewer's read of e3d730df): `BACKUPS_DELETED` names its scope, the backup archives the portal lists
       (`backup_archives` rows with a `storage_key`). Pre-upgrade backups are such rows (`trigger_kind = 'pre_upgrade'`,
       `upgrade.sh`). Restore-drill scratch databases are dropped in the drill's `finally` (best effort), not by the reset.
@@ -1319,11 +1323,14 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
 C1 (D3) — expiry. One guarded transition from `scheduled` (active slot, read version) to `expired`; exactly one
 caller wins, and only the winner writes `platform.factory_reset.expired` (in the same transaction) and marks the
 expired notice due. After commit the winner claims the notice by compare-and-set and sends the direct mail to the
-administrators as for cancel. Callers: the housekeeping schedule `factory_reset.expiry.sweep` (job type
-`platform.factory_reset.expiry_sweep`, every 5 minutes, routine supersedable class in `jobs/housekeeping.ts`; when
-nothing is overdue, one indexed query for overdue runs plus the bounded query for notices still "due" (N-25ai)), every factory reset read (`readiness`, `current`, `report`) and every
-mutation before it acts. Reads record an expiry they see (it is determined by time, not by the caller); a failure
-to record it there is logged as a warning and never fails the read. A mail failure never undoes the expiry.
+administrators as for cancel. Callers: an unref'd single-flight process timer outside the job queue started by
+`startRuntimeTasks` (`server/runtime.ts`, `FACTORY_RESET_EXPIRY_SWEEP_INTERVAL_MS`, L-25aq — runs even while job
+maintenance is draining without bypassing the drain gate, stopped on shutdown), the housekeeping schedule
+`factory_reset.expiry.sweep` (job type `platform.factory_reset.expiry_sweep`, every 5 minutes, routine supersedable
+class in `jobs/housekeeping.ts`, retained as observable backstop housekeeping when maintenance is off; when nothing is
+overdue, one indexed query for overdue runs plus the bounded query for notices still "due" (N-25ai)), every factory
+reset read (`readiness`, `current`, `report`) and every mutation before it acts. Reads record an expiry they see (it is
+determined by time, not by the caller); a failure to record it there is logged as a warning and never fails the read. A mail failure never undoes the expiry.
 LD-25-3: if the winner stops after its commit but before the claim (or the claim itself fails), the notice stays
 "due"; the sweep, and only the sweep, retries notices still "due" on runs that expired in the last 24 hours (at most
 10 per sweep), through the same compare-and-set claim, so each notice is sent at most once. An attempt interrupted

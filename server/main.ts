@@ -10,6 +10,7 @@ import { ConfigError, loadConfig } from "./config/env.js";
 import { createContainer } from "./container.js";
 import { warnIfMailBrandLogosUnavailable } from "./core/mailBrandAssets.js";
 import { createApp } from "./http/app.js";
+import { startRuntimeTasks } from "./runtime.js";
 
 async function main(): Promise<void> {
   let config;
@@ -52,10 +53,7 @@ async function main(): Promise<void> {
         }),
     );
   }
-  if (config.role === "worker" || config.role === "all") {
-    const worker = await services.jobAdmin.startWorker();
-    shutdownTasks.push(() => worker.stop());
-  }
+  shutdownTasks.push(...await startRuntimeTasks(services, config.role));
 
   let stopping = false;
   const stop = async (signal: string) => {

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmod, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, DELETE_BATCH, MAIL_SETTINGS_RESET, NOTICES_QUEUED, RUNNER_LIMITS, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
+import { ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, DELETE_BATCH, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED, RUNNER_LIMITS, SIEM_SPOOL_INCOMPLETE_TEXT, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
 import { FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
 import { TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
@@ -61,9 +61,9 @@ async function signInAgain(): Promise<Browser> {
 async function confirmAndWait(options = { staff: false, backups: false, configuration: false }): Promise<string> {
   await freshStepUp();
   const p = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options }));
-  // Lead 3:13 PM: the option iii preview says before confirm that completion notices need mail set up again.
+  // Lead 3:13 PM + N-25av: the option iii preview says in preview tense before confirm that completion notices need mail set up again.
   expect(p.mailSettingsReset).toBe(options.configuration);
-  expect(p.mailSettingsResetNotice).toBe(options.configuration ? MAIL_SETTINGS_RESET : null);
+  expect(p.mailSettingsResetNotice).toBe(options.configuration ? MAIL_SETTINGS_RESET_PREVIEW : null);
   // N-25t: the preview says what the backups choice leaves behind.
   expect(p.backupsNotice).toBe(options.backups ? BACKUPS_DELETED : BACKUPS_KEPT);
   await freshStepUp();
@@ -587,18 +587,24 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     sys.clock.advance(61_000);
     await freshStepUp();
     const failedSpool = await untilStopped();
-    expect(failedSpool).toMatchObject({ state: "failed", stage: "orders", lastReasonCode: "SIEM_SPOOL_INCOMPLETE" });
+    expect(failedSpool).toMatchObject({
+      state: "failed", stage: "orders", lastReasonCode: "SIEM_SPOOL_INCOMPLETE", plainStatus: SIEM_SPOOL_INCOMPLETE_TEXT,
+    });
     expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
     // L-25m: a result that leaves an enabled destination out (empty list) is not a pass.
     spool.mockResolvedValue({ destinations: [], cursorSeq: 0 });
     sys.clock.advance(61_000);
     await freshStepUp();
-    expect(await untilStopped()).toMatchObject({ state: "failed", stage: "orders", lastReasonCode: "SIEM_SPOOL_INCOMPLETE" });
+    expect(await untilStopped()).toMatchObject({
+      state: "failed", stage: "orders", lastReasonCode: "SIEM_SPOOL_INCOMPLETE", plainStatus: SIEM_SPOOL_INCOMPLETE_TEXT,
+    });
     expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
     spool.mockRejectedValue(new Error("synthetic spool fault"));
     sys.clock.advance(61_000);
     await freshStepUp();
-    expect(await untilStopped()).toMatchObject({ state: "failed", lastReasonCode: "SIEM_SPOOL_INCOMPLETE" });
+    expect(await untilStopped()).toMatchObject({
+      state: "failed", lastReasonCode: "SIEM_SPOOL_INCOMPLETE", plainStatus: SIEM_SPOOL_INCOMPLETE_TEXT,
+    });
     expect(await count("SELECT COUNT(*) AS n FROM order_name_history")).toBe(1);
     spool.mockRestore();
     await sys.t.pool.query("UPDATE siem_destinations SET enabled = 0 WHERE public_id = ?", [destination]);

@@ -14,7 +14,7 @@ import {
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, backupsNotice, backupsOutcomeForRun, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET_PREVIEW, SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice, backupsOutcomeForRun, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -130,7 +130,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   EVIDENCE_NOT_INDEPENDENT: "No notice reached anyone other than you, so the reset stopped before anything was deleted.",
   AUDIT_SEAL_INCOMPLETE: "The audit log could not be sealed in time, so the reset stopped before anything was deleted.",
   RESET_BUSY: "Another change was being saved at the same moment. Try again.",
-  SIEM_SPOOL_INCOMPLETE: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start.",
+  SIEM_SPOOL_INCOMPLETE: SIEM_SPOOL_INCOMPLETE_TEXT,
   WINDOW_CLOSED: "The waiting period has ended; the reset can no longer be cancelled.",
   RUN_EXPIRED: "The reset was not started in time and has expired.",
   RUN_NOT_FOUND: "That reset was not found.",
@@ -878,11 +878,12 @@ export function createFactoryResetService(deps: ModuleDeps) {
           },
           lastVerifiedBackupAt: lastVerified?.toISOString() ?? null,
           backupRecommendation: "Take and verify a backup before you confirm. A reset cannot be undone.",
-          // Lead 3:13 PM: option iii resets the mail settings; the preview says so before confirm.
+          // Lead 3:13 PM + N-25av: option iii resets the mail settings; the preview says so in preview tense before confirm.
           mailSettingsReset: options.configuration,
-          mailSettingsResetNotice: options.configuration ? MAIL_SETTINGS_RESET : null,
-          // N-25t: next to the backups option, before confirm: what kept (or deleted) archives mean for erased data.
-          backupsNotice: backupsNotice(options.backups),
+          mailSettingsResetNotice: options.configuration ? MAIL_SETTINGS_RESET_PREVIEW : null,
+          // N-25t + L-25au: next to the backups option, before confirm: what kept (or deleted) archives mean for erased data,
+          // or on Docker that this installation keeps no local backup archives.
+          backupsNotice: backupsNotice(options.backups, deps.config.installKind),
           requiredAcknowledgements: required,
           confirmationHost: hostOf(deps.config.canonicalOrigin),
           cancelWindowMinutes: CANCEL_WINDOW_MINUTES as 10,
