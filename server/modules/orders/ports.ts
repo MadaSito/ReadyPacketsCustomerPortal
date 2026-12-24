@@ -3,7 +3,6 @@
  * A missing method fails closed (UNAVAILABLE) instead of silently skipping a security step.
  */
 import { DomainError } from "../../core/errors.js";
-import { getRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, Logger, Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import type { UserRole } from "../../../shared/domain.js";
@@ -253,11 +252,8 @@ export async function editorDisplayNameInTx(
   try {
     return await displayName(tx, userId);
   } catch {
-    const context = getRequestContext();
     logger?.warn("workflow editor display name unavailable", {
       code: "WORKFLOW_EDITOR_NAME_UNAVAILABLE",
-      userId,
-      correlationId: context?.correlationId ?? context?.requestId ?? null,
     });
     return null;
   }
