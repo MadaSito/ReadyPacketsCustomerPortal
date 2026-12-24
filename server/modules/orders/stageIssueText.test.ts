@@ -14,6 +14,7 @@ import {
   STAGE_WEIGHT_MAX,
   STAGE_WEIGHT_MIN,
   phaseIssueText,
+  phaseName,
   validateDisabledStages,
   validateStages,
   workflowStagesSchema,
@@ -306,11 +307,31 @@ describe("L-27az: the remaining phase producers use the same voice", () => {
 
   it("N-27cd: the sentence after the prefix is capitalised in one place; sources stay lowercase", () => {
     expect(phaseIssueText(2, { customerLabel: "Review" }, "use a key.")).toBe("Phase 3 (Review): Use a key.");
-    expect(phaseIssueText(0, {}, "\u00e9tape suivante.")).toBe("Phase 1: \u00c9tape suivante.");
     expect(phaseIssueText(0, {}, "")).toBe("Phase 1: ");
     expect(only((s) => { s.key = "Not-Valid"; }).message).toMatch(/^Phase 3 \(Review\): Start its key/u);
     expect(stageIssueMessage({ code: "custom", path: [2, "acknowledgement"], message: "Choose a policy for this acknowledgement.", input: undefined } as unknown as z.core.$ZodIssue, [{}, {}, { customerLabel: "Review" }]))
       .toBe("Phase 3 (Review): Choose a policy for this acknowledgement.");
+  });
+
+  it("N-27cd (reviewer): only an ASCII a-z first letter is changed; everything else stays as written", () => {
+    expect(phaseIssueText(0, {}, "zone.")).toBe("Phase 1: Zone.");
+    for (const sentence of ["\u00dfe bleibt.", "\u01c6ungla bleibt.", "\u201cquoted\u201d first.", "", "3 statuses are missing.", "\u00e9tape suivante.", "Already capital."]) {
+      expect(phaseIssueText(0, {}, sentence)).toBe(`Phase 1: ${sentence}`);
+    }
+  });
+
+  it("N-27dm: a label holding U+200E, U+200F or U+061C is dropped, for either candidate; a plain right-to-left label is shown", () => {
+    for (const mark of ["\u200e", "\u200f", "\u061c"]) {
+      expect(phaseLabelForMessage({ customerLabel: `Rev${mark}iew` })).toBeNull();
+      expect(phaseLabelForMessage({ customerLabel: `Rev${mark}iew`, staffLabel: "Team" })).toBe("Team");
+      expect(phaseLabelForMessage({ staffLabel: `Te${mark}am` })).toBeNull();
+      expect(phaseLabelForMessage({ customerLabel: 42, staffLabel: `Te${mark}am` })).toBeNull();
+      expect(phaseName(0, { customerLabel: `Rev${mark}iew` })).toBe("Phase 1");
+    }
+    expect(phaseLabelForMessage({ customerLabel: "\u05d1\u05d3\u05d9\u05e7\u05d4" })).toBe("\u05d1\u05d3\u05d9\u05e7\u05d4");
+    expect(phaseLabelForMessage({ customerLabel: "\u0645\u0631\u0627\u062c\u0639\u0629" })).toBe("\u0645\u0631\u0627\u062c\u0639\u0629");
+    // ZWSP stays allowed.
+    expect(phaseLabelForMessage({ customerLabel: "Rev\u200biew" })).toBe("Rev\u200biew");
   });
 });
 

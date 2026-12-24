@@ -238,6 +238,8 @@ export const STAGE_ISSUE_LABEL_MAX = 40;
 const STAGE_ISSUE_LABEL_SCAN = STAGE_ISSUE_LABEL_MAX * 4;
 
 const LONE_SURROGATE = /\p{Cs}/u;
+/** N-27dm: bidirectional marks (LRM, RLM, ALM) can reorder the text around a label; a label holding one is dropped. */
+const BIDI_MARKS = /[\u200e\u200f\u061c]/u;
 
 const graphemesOf = (text: string): string[] =>
   typeof Intl.Segmenter === "function"
@@ -248,7 +250,7 @@ const graphemesOf = (text: string): string[] =>
  * Increment 27 (S27-2, N-27bn, N-27bq): the phase's label for an issue message, rendered as plain text. Customer
  * label, else staff label. Each candidate is cut to STAGE_ISSUE_LABEL_SCAN code points, whitespace collapsed, then
  * passed through `normalizeStageQuestionPrompt` (control, bidirectional override/isolate and markup characters make
- * it unusable), then capped at STAGE_ISSUE_LABEL_MAX graphemes with "…". Returns null when neither label is usable.
+ * it unusable; so do a lone surrogate and the marks U+200E, U+200F and U+061C, N-27cc, N-27dm), then capped at STAGE_ISSUE_LABEL_MAX graphemes with "…". Returns null when neither label is usable.
  */
 export function phaseLabelForMessage(stage: unknown): string | null {
   if (!stage || typeof stage !== "object" || Array.isArray(stage)) return null;
@@ -258,8 +260,8 @@ export function phaseLabelForMessage(stage: unknown): string | null {
     const codePoints = Array.from(candidate);
     const cut = codePoints.length > STAGE_ISSUE_LABEL_SCAN;
     const cleaned = normalizeStageQuestionPrompt((cut ? codePoints.slice(0, STAGE_ISSUE_LABEL_SCAN).join("") : candidate).replace(/\s+/gu, " "));
-    // N-27cc: a lone surrogate is not plain text.
-    if (cleaned === null || LONE_SURROGATE.test(cleaned)) continue;
+    // N-27cc: a lone surrogate is not plain text. N-27dm: nor is a bidirectional mark (with the overrides/isolates).
+    if (cleaned === null || LONE_SURROGATE.test(cleaned) || BIDI_MARKS.test(cleaned)) continue;
     const parts = graphemesOf(cleaned);
     // A cut candidate may end inside a grapheme: drop its last part and always show the ellipsis.
     if (!cut && parts.length <= STAGE_ISSUE_LABEL_MAX) return cleaned;
@@ -277,17 +279,15 @@ export function phaseName(index: number, stage: unknown): string {
   return label ? `Phase ${index + 1} (${label})` : `Phase ${index + 1}`;
 }
 
-/** N-27cd: the sentence after the phase prefix starts with a capital letter (sources stay as written). */
-const capitalFirst = (sentence: string): string => {
-  const first = sentence.codePointAt(0);
-  if (first === undefined) return sentence;
-  const char = String.fromCodePoint(first);
-  return char.toUpperCase() + sentence.slice(char.length);
-};
+/**
+ * N-27cd: the sentence after the phase prefix starts with a capital letter (sources stay as written). Only an ASCII
+ * a-z first letter is changed; anything else (other scripts, "ß", digraphs, punctuation, digits) is left as written.
+ */
+const capitalFirst = (sentence: string): string => (/^[a-z]/u.test(sentence) ? sentence[0]!.toUpperCase() + sentence.slice(1) : sentence);
 
 /**
- * One voice for every issue on a phase: "Phase N (Label): Sentence". The sentence never repeats the label; its first
- * letter is capitalised here, in one place (N-27cd).
+ * One voice for every issue on a phase: "Phase N (Label): Sentence". The sentence never repeats the label; an ASCII
+ * first letter is capitalised here, in one place (N-27cd).
  */
 export const phaseIssueText = (index: number, stage: unknown, sentence: string): string => `${phaseName(index, stage)}: ${capitalFirst(sentence)}`;
 
