@@ -37,18 +37,25 @@ export function studioGroupForIssuePath(path: string): StudioSettingGroup {
   return "content";
 }
 
+function readIsDesktopValidationDock(): boolean {
+  if (typeof window === "undefined") return true;
+  if (typeof window.matchMedia === "function" && window.matchMedia("(min-width: 1280px)").matches) return true;
+  return window.innerWidth >= 1280;
+}
+
 function useIsDesktopValidationDock(): boolean {
-  const [isDesktop, setIsDesktop] = useState(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
-    return window.matchMedia("(min-width: 1280px)").matches;
-  });
+  const [isDesktop, setIsDesktop] = useState(readIsDesktopValidationDock);
 
   useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia("(min-width: 1280px)");
-    const onChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
+    if (typeof window === "undefined") return;
+    const sync = () => setIsDesktop(readIsDesktopValidationDock());
+    const mql = typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 1280px)") : null;
+    mql?.addEventListener("change", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      mql?.removeEventListener("change", sync);
+      window.removeEventListener("resize", sync);
+    };
   }, []);
 
   return isDesktop;
@@ -66,12 +73,29 @@ export function StudioValidationPanel({
   focusSeq = 0,
 }: StudioValidationPanelProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
   const isDesktop = useIsDesktopValidationDock();
 
   useEffect(() => {
     if (!open || focusSeq === 0) return;
     window.setTimeout(() => headingRef.current?.focus(), 0);
   }, [open, focusSeq]);
+
+  useEffect(() => {
+    if (!open || !isDesktop) return;
+    const el = asideRef.current;
+    if (!el) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        event.preventDefault();
+        onClose();
+        window.setTimeout(() => returnFocusRef?.current?.focus(), 0);
+      }
+    };
+    el.addEventListener("keydown", onKeyDown);
+    return () => el.removeEventListener("keydown", onKeyDown);
+  }, [open, isDesktop, onClose, returnFocusRef]);
 
   if (!open) return null;
 
@@ -209,14 +233,8 @@ export function StudioValidationPanel({
 
   return (
     <aside
+      ref={asideRef}
       aria-label="Validation findings"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          event.preventDefault();
-          handleClose();
-        }
-      }}
       className="flex min-w-0 flex-col gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-4 rp-forced-border"
     >
       <div className="flex items-center justify-between gap-2 border-b border-line pb-3">

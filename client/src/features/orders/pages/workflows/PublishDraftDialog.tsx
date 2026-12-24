@@ -114,7 +114,7 @@ export function PublishDraftDialog({ draft, open, onOpenChange, onPublished, onI
         ...(disabledGates.length > 0 ? { acknowledgedDisabledGates: disabledGates.map((g) => g.key) } : {}),
       };
       const result = await stepUp.run(
-        () => publish.mutateAsync(payload as Parameters<typeof publish.mutateAsync>[0]),
+        () => publish.mutateAsync(payload),
         { reason: "Publishing a workflow changes how new orders move." },
       );
       // No toast: the focused confirmation below is the single announcement.
@@ -267,15 +267,16 @@ export function PublishDraftRowAction({ draft, publishedFocusTarget }: { draft: 
 
   const resolvedDraft = useMemo<PublishDraftTarget>(() => {
     if (draft.disabledGatedStages !== undefined) return draft;
-    const def = fullDraft.data?.definition;
-    if (!def) return draft;
+    const loaded = fullDraft.data;
+    if (!loaded?.definition) return draft;
+    const def = loaded.definition;
     const gated = findDisabledGatedStages({
       stages: (def.stages ?? []) as WorkflowStage[],
       acceptanceGates: def.acceptanceGates,
     });
     return {
       ...draft,
-      rowVersion: fullDraft.data.rowVersion,
+      rowVersion: loaded.rowVersion,
       disabledGatedStages: gated.map((g) => ({ key: g.key, label: g.label, reasons: g.reasons })),
     };
   }, [draft, fullDraft.data]);

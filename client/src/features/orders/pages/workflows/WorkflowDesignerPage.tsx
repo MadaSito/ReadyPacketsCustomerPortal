@@ -149,15 +149,9 @@ function DraftEditor({
   const [findingsOpen, setFindingsOpen] = useState(false);
   const [validationOpen, setValidationOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1280 : false));
   const [validationFocusSeq, setValidationFocusSeq] = useState(0);
-  const [lastSavedAt, setLastSavedAt] = useState<string | Date | null>(
-    () => (initial as DraftView & { updatedAt?: string | Date }).updatedAt ?? null,
-  );
-  const [lastEditorName, setLastEditorName] = useState<string | null>(
-    () => (initial as DraftView & { updatedByDisplayName?: string | null }).updatedByDisplayName ?? null,
-  );
-  const [retiredStageKeys, setRetiredStageKeys] = useState<readonly string[]>(
-    () => (initial as DraftView & { retiredStageKeys?: readonly string[] }).retiredStageKeys ?? [],
-  );
+  const [lastSavedAt, setLastSavedAt] = useState<string | Date | null>(() => initial.updatedAt ?? null);
+  const [lastEditorName, setLastEditorName] = useState<string | null>(() => initial.updatedByDisplayName ?? null);
+  const [retiredStageKeys, setRetiredStageKeys] = useState<readonly string[]>(() => initial.retiredStageKeys ?? []);
   const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
   const [studioFocusRequest, setStudioFocusRequest] = useState<{ stageIndex: number; group: StudioSettingGroup; nonce: number } | null>(null);
   const published = useRef<PublishResult | null>(null);
@@ -272,10 +266,8 @@ function DraftEditor({
       setConflict(false);
       setSaveFailed(false);
       setLastSavedAt(new Date().toISOString());
-      const nextEditor = (result as { updatedByDisplayName?: string | null }).updatedByDisplayName;
-      if (nextEditor !== undefined) setLastEditorName(nextEditor);
-      const nextRetired = (result as { retiredStageKeys?: readonly string[] }).retiredStageKeys;
-      if (nextRetired !== undefined) setRetiredStageKeys(nextRetired);
+      if (result.updatedByDisplayName !== undefined) setLastEditorName(result.updatedByDisplayName);
+      if (result.retiredStageKeys !== undefined) setRetiredStageKeys(result.retiredStageKeys);
       if (edits.current === editMark) setDirty(false);
       void queryClient.invalidateQueries({ queryKey: trpc.orders.admin.workflows.drafts.list.queryKey() });
       return result.issues;

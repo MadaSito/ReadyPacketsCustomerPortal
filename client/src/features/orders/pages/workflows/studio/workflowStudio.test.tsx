@@ -79,6 +79,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
   beforeEach(() => {
     handlers.clear();
     calls.length = 0;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
     window.history.replaceState({}, "", "/");
   });
 
@@ -526,7 +527,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
         "Server Fresh Intake",
       );
     });
-    expect(screen.getByText(/Row version 3/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Saved$/)).toBeInTheDocument();
 
     // Next save sends expectedVersion: 3
     await user.click(screen.getByRole("button", { name: /^Save draft$/i }));
@@ -541,9 +542,9 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     const user = userEvent.setup();
     function ThreePhaseHarness() {
       const [stages, setStages] = useState<WorkflowStage[]>([
-        makeStage({ key: "phase_1", customerLabel: "Phase One", statusKeys: [] }),
-        makeStage({ key: "phase_2", customerLabel: "Phase Two", statusKeys: [] }),
-        makeStage({ key: "phase_3", customerLabel: "Phase Three", statusKeys: [] }),
+        makeStage({ key: "phase_1", customerLabel: "Phase One", statusKeys: ["new"] }),
+        makeStage({ key: "phase_2", customerLabel: "Phase Two", statusKeys: ["in_review"] }),
+        makeStage({ key: "phase_3", customerLabel: "Phase Three", statusKeys: ["completed"] }),
       ]);
       const [validationOpen, setValidationOpen] = useState(false);
       return (
@@ -564,7 +565,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     renderUi(<ThreePhaseHarness />);
 
     // Select Phase 3
-    await user.click(screen.getByRole("button", { name: /Phase 3: Phase Three/i }));
+    await user.click(screen.getByRole("button", { name: /3\. Phase Three/i }));
     expect((screen.getByLabelText(/Customer-facing phase label/i) as HTMLInputElement).value).toBe("Phase Three");
 
     // Move Phase 1 down twice (past Phase 2 and Phase 3) -> Phase 3 must stay selected
@@ -575,6 +576,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
 
     // Remove Phase 2 (which is now above Phase 3) -> Phase 3 must stay selected
     await user.click(screen.getByRole("button", { name: /Remove Phase Two/i }));
+    await user.click(screen.getByRole("button", { name: /Confirm remove Phase Two/i }));
     expect((screen.getByLabelText(/Customer-facing phase label/i) as HTMLInputElement).value).toBe("Phase Three");
   });
 
@@ -586,7 +588,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
           key: "phase_a",
           customerLabel: "Intake Review",
           statusKeys: ["new", "in_review"],
-          questions: [{ key: "full_name", label: "Full name", kind: "short_text", required: true }],
+          questions: [{ key: "full_name", prompt: "Full name", required: true }],
         }),
         makeStage({ key: "phase_b", customerLabel: "Final Delivery", statusKeys: ["completed"] }),
       ]);
@@ -609,13 +611,13 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
 
     await user.click(screen.getByRole("button", { name: /Remove Intake Review/i }));
     // Inline confirmation names the phase and what will be removed
-    expect(screen.getByText(/Remove "Intake Review"\?/i)).toBeInTheDocument();
-    expect(screen.getByText(/2 statuses and 1 question will be detached/i)).toBeInTheDocument();
+    expect(screen.getByText(/Remove “Intake Review”\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/unlink 2 statuses and remove 1 question/i)).toBeInTheDocument();
 
     // Confirm removal -> phase removed & focus moves to the newly selected row's button
     await user.click(screen.getByRole("button", { name: /Confirm remove Intake Review/i }));
-    expect(screen.queryByText(/Remove "Intake Review"\?/i)).not.toBeInTheDocument();
-    const remainingRowButton = screen.getByRole("button", { name: /Phase 1: Final Delivery/i });
+    expect(screen.queryByText(/Remove “Intake Review”\?/i)).not.toBeInTheDocument();
+    const remainingRowButton = screen.getByRole("button", { name: /1\. Final Delivery/i });
     expect(remainingRowButton).toBeInTheDocument();
     await waitFor(() => {
       expect(document.activeElement).toBe(remainingRowButton);
@@ -795,7 +797,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
             customerLabel: "Payment phase",
             disabled: true,
             statusKeys: ["in_review"],
-            acceptanceGateKeys: ["row_gate"],
+            completesOn: "payment",
           }),
         ],
       },
@@ -804,18 +806,20 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     renderUi(
       <main>
         <PublishDraftRowAction
-          draftId="draft-row-gate-1"
-          workflowName="Row Gate Workflow"
-          rowVersion={4}
-          publishable
-          onPublished={() => {}}
+          draft={{
+            publicId: "draft-row-gate-1",
+            name: "Row Gate Workflow",
+            rowVersion: 4,
+            newWorkflow: true,
+            errorCount: 0,
+          }}
         />
       </main>,
     );
 
-    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
-    expect(await screen.findByText(/1 disabled phase contains a required gate/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Publish version/i })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /Publish draft Row Gate Workflow/i }));
+    expect(await screen.findByText(/Disabled phases with payment, policy, or review gates/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Publish$/i })).toBeDisabled();
   });
 
   it("N-27ae: header shows Save failed — retry on save failure and Last saved timestamp on success", async () => {
@@ -874,7 +878,9 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     expect(retryBtn).toBeInTheDocument();
 
     await user.click(retryBtn);
-    expect(await screen.findByText(/Last saved/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.querySelector("time[datetime]")).toBeInTheDocument();
+    });
   });
 
   it("C4: TemplateLibraryChooser renders 4 accessible radio cards, supports selection, and passes axe", async () => {

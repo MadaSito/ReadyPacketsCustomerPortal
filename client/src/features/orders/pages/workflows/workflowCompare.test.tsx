@@ -4,12 +4,26 @@
  * moved+changed position display, phases-only scope sentence, and zero axe violations.
  */
 import { screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
+import type * as trpcModule from "@/lib/trpc";
 import { diffWorkflowDefinitions } from "@shared/workflowDiff";
 import type { WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
 import WorkflowComparePage, { WorkflowCompareView } from "./WorkflowComparePage";
+
+vi.mock("@/lib/trpc", async (actual) => {
+  const real = await actual<typeof trpcModule>();
+  const makeProxy = (path: string[]): unknown =>
+    new Proxy(() => {}, {
+      get: (_t, prop) => {
+        if (prop === "queryOptions") return (input?: unknown) => ({ queryKey: [path.join("."), input], queryFn: async () => null });
+        if (prop === "queryKey") return (input?: unknown) => [path.join("."), input];
+        return makeProxy([...path, String(prop)]);
+      },
+    });
+  return { ...real, useTRPC: () => makeProxy([]) as ReturnType<typeof real.useTRPC> };
+});
 
 const BASE_STATES = [
   { key: "submitted", label: "Submitted", customerLabel: "Submitted", kind: "initial" },

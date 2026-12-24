@@ -201,31 +201,10 @@ export default function WorkflowComparePage() {
         : { workflowId, fromVersionId: resolvedFromVersionId, toVersionId: toParam }
       : null;
 
-  // Uses the typed tRPC procedure when present on the server router (or compatible call options while server commits merge).
-  const workflowsApi = trpc.orders.admin.workflows as typeof trpc.orders.admin.workflows & {
-    compareVersions?: {
-      queryOptions: (input: {
-        workflowId: string;
-        fromVersionId: string;
-        toVersionId?: string;
-        toDraftId?: string;
-      }) => {
-        queryKey: readonly unknown[];
-        queryFn: () => Promise<WorkflowCompareResponse>;
-      };
-    };
-  };
-
-  const compareQuery = useQuery<WorkflowCompareResponse>({
-    queryKey: ["orders.admin.workflows.compareVersions", compareInput],
-    queryFn: async () => {
-      if (!compareInput) throw new Error("Missing comparison parameters.");
-      if (workflowsApi.compareVersions?.queryOptions) {
-        const opts = workflowsApi.compareVersions.queryOptions(compareInput);
-        return opts.queryFn();
-      }
-      throw new Error("Version comparison is not available on this server yet.");
-    },
+  const compareQuery = useQuery({
+    ...trpc.orders.admin.workflows.compareVersions.queryOptions(
+      compareInput ?? { workflowId, fromVersionId: resolvedFromVersionId, toVersionId: toParam },
+    ),
     enabled: Boolean(compareInput),
     retry: false,
   });

@@ -300,7 +300,7 @@ describe("diffWorkflowDefinitions (Increment 27 §5.2)", () => {
     };
     const diff = diffWorkflowDefinitions(published, draftAllUnparseable);
     expect(diff.stages).toHaveLength(1);
-    expect(diff.stages[0]?.key).toBe("intake");
+    expect(diff.stages[0]?.stageKey).toBe("intake");
     expect(diff.stages[0]?.kind).toBe("removed");
     expect(diff.summary).toEqual({
       added: 0,
