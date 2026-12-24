@@ -17,6 +17,7 @@ import { createActorCheck, type ActorCheck } from "./actor.js";
 import { orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
 import { BLANK_DRAFT, type WorkflowDraftDefinition } from "./workflowDesign.js";
+import type * as WorkflowDesignModule from "./workflowDesign.js";
 import { DEFAULT_WORKFLOW } from "./workflowTypes.js";
 import { createWorkflowService, PUBLISH_DENIED_REASON_CODES, UNSPECIFIED_ISSUE_CODES } from "./workflows.js";
 import { fakeIdentity, insertUser, ordersTestSchema, type TestUser } from "./testSupport.js";
@@ -29,7 +30,7 @@ import type { WorkflowStage } from "../../../shared/workflowStages.js";
  */
 const designSwitch = vi.hoisted(() => ({ malformedPhases: false }));
 vi.mock("./workflowDesign.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./workflowDesign.js")>();
+  const actual = await importOriginal<typeof WorkflowDesignModule>();
   return {
     ...actual,
     disabledGatedStageKeysForPublish: (definition: Parameters<typeof actual.disabledGatedStageKeysForPublish>[0]) =>
