@@ -1802,6 +1802,7 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
       // LD-P3: as the files module's FILE_BYTES_UNAVAILABLE does, the failure is audited OUTSIDE the rolled-back
       // transaction (so the ticket stays unspent). No storage key and no file name.
       if (error instanceof DomainError && error.reasonCode === "ATTACHMENT_BYTES_UNAVAILABLE" && failedTarget) {
+        const failedAttachmentPublicId = failedTarget.attachmentPublicId;
         await audit.record({
           category: "file",
           eventName: "knowledge.attachment.downloaded",
@@ -1811,6 +1812,13 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
           actor: { userId: principal.userId, role: principal.role },
           resource: { type: "knowledge_attachment", publicId: failedTarget.attachmentPublicId },
           attributes: { article_public_id: failedTarget.articlePublicId },
+        }).catch((auditError: unknown) => {
+          // N-P30: logged with the reason code; the original unavailable error is rethrown, never the audit error.
+          deps.logger.error("knowledge attachment failed-download audit write failed", {
+            attachment_public_id: failedAttachmentPublicId,
+            reason_code: "ATTACHMENT_BYTES_UNAVAILABLE",
+            errorName: auditError instanceof Error ? auditError.name : "unknown",
+          });
         });
       }
       throw error;

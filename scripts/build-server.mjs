@@ -29,6 +29,7 @@ await build({
     "protection-bans": "scripts/ops/protection-bans.ts",
     "run-backup": "scripts/ops/backup/run-backup.ts",
     "verify-backup": "scripts/ops/backup/verify-backup.ts",
+    "knowledge-orphans": "scripts/ops/backup/knowledge-orphans.ts",
     "restore-isolated": "scripts/ops/restore/restore-isolated.ts",
     "generate-keys": "scripts/ops/keys/generate.ts",
     "keys-doctor": "scripts/ops/keys/doctor.ts",

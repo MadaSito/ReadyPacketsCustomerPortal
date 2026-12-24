@@ -576,6 +576,29 @@ describe("knowledge module (Package F) + Public API v1 providers (knowledge & ti
     expect(await readStreamToString(dl.stream)).toBe(content);
     expect(downloaded("completed")).toHaveLength(1);
     expect(downloaded("failed")).toHaveLength(1);
+
+    // N-P30: when the failed-download audit write itself throws, it is logged with the reason code and the caller
+    // still gets the ORIGINAL unavailable error, never the audit error.
+    await h.deps.storage.delete(row!.storageKey);
+    const again = await callerFor(aliceCustomer.principal).knowledge.attachments.issueDownloadTicket({ attachmentPublicId: att.publicId });
+    const original = h.audit.record.bind(h.audit);
+    const record = vi.spyOn(h.audit, "record").mockImplementation(async (event, tx) => {
+      if (event.eventName === "knowledge.attachment.downloaded" && event.outcome === "failed") throw new Error("synthetic audit outage");
+      return original(event, tx);
+    });
+    const error = vi.spyOn(h.deps.logger, "error");
+    try {
+      await expect(knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, again.ticket)).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+        reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+      });
+      expect(error).toHaveBeenCalledWith("knowledge attachment failed-download audit write failed", {
+        attachment_public_id: att.publicId, reason_code: "ATTACHMENT_BYTES_UNAVAILABLE", errorName: "Error",
+      });
+    } finally {
+      record.mockRestore();
+      error.mockRestore();
+    }
   });
 
   it("encrypts optional feedback comments at rest, updates helpful counts idempotently per user, and runs retention cleanup", async () => {

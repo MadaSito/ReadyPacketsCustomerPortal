@@ -7,6 +7,8 @@ type Outputs = inferRouterOutputs<AppRouter>;
 export type BackupList = Outputs["backup"]["admin"]["list"];
 export type Archive = BackupList["items"][number];
 export type BackupDetail = Outputs["backup"]["admin"]["detail"];
+/** LD-P4a: runbook section named when a backup is refused for missing or altered files (matches the server text). */
+export const STORAGE_FINDINGS_RUNBOOK = "docs/operations/BACKUP_AND_RESTORE.md, section 2a (files missing on disk)";
 export type Verification = BackupDetail["verifications"][number];
 export type RestoreDrill = BackupDetail["restores"][number];
 export type Hold = BackupDetail["holds"][number];

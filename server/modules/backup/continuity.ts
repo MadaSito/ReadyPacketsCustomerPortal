@@ -23,6 +23,7 @@ import type { Clock, Db, FieldCrypto, Logger, ObjectStorage } from "../../core/t
 import { createChainService } from "../audit/chain.js";
 import { createAuditEmitter } from "../audit/emitter.js";
 import { BACKUP_MANIFEST_V1, type BackupManifest } from "./bundle.js";
+import { removeKnowledgeAttachmentsWithoutObjects } from "./knowledgeOrphans.js";
 import {
   inspectDatabaseSnapshot,
   openValidatedMysqlPool,
@@ -241,6 +242,15 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
           const [res] = await targetConn.execute("DELETE FROM `file_download_tickets`");
           downloadTicketsCleared = (res as mysql.ResultSetHeader).affectedRows;
           addDelta("file_download_tickets", -downloadTicketsCleared);
+        }
+        // N-P29: knowledge attachment and file archive download tickets are single-use download tickets too; none
+        // issued before the backup may be redeemed against the restored copy. Counted in downloadTicketsCleared.
+        for (const ticketTable of ["knowledge_attachment_tickets", "file_archive_tickets"] as const) {
+          if (!tableSet.has(ticketTable)) continue;
+          const [res] = await targetConn.execute(`DELETE FROM \`${ticketTable}\``);
+          const cleared = (res as mysql.ResultSetHeader).affectedRows;
+          downloadTicketsCleared += cleared;
+          addDelta(ticketTable, -cleared);
         }
 
         // 5. Reconcile user entitlements, passwords, MFA, recovery codes, and passkeys.
@@ -615,7 +625,7 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
       // so a missing one is a hard mismatch like any other object. A `/1` archive was written before they were backed
       // up: the restore still completes and reports a named warning, never a mismatch.
       // LD-P2: for a `/1` archive only, the rows whose object is absent are removed from the restored copy (with
-      // their download tickets, in one transaction). Left in place they would make every later backup fail with
+      // their download tickets, in one transaction; shared with the LD-P4b operator script, knowledgeOrphans.ts). Left in place they would make every later backup fail with
       // MISSING_STORAGE_OBJECT, and an administrator has no way to remove them (removal only soft-deletes).
       const warnings: RestoreIntegrityWarning[] = [];
       if (tableSet.has("knowledge_article_attachments")) {
@@ -729,35 +739,4 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
     await livePool?.end().catch(() => {});
     await targetPool.end().catch(() => {});
   }
-}
-
-/**
- * LD-P2: removes, from the restored copy only, the knowledge attachment rows of a `/1` archive whose object is absent,
- * and the download tickets that name them, in one transaction. Returns the rows removed per table.
- */
-async function removeKnowledgeAttachmentsWithoutObjects(
-  conn: mysql.PoolConnection,
-  missing: readonly { id: number }[],
-  tableSet: ReadonlySet<string>,
-): Promise<{ attachments: number; tickets: number }> {
-  const ids = missing.map((m) => m.id);
-  let attachments = 0;
-  let tickets = 0;
-  await conn.beginTransaction();
-  try {
-    for (let i = 0; i < ids.length; i += 500) {
-      const batch = ids.slice(i, i + 500);
-      if (tableSet.has("knowledge_attachment_tickets")) {
-        const [t] = await conn.query("DELETE FROM `knowledge_attachment_tickets` WHERE attachment_id IN (?)", [batch]);
-        tickets += (t as mysql.ResultSetHeader).affectedRows;
-      }
-      const [a] = await conn.query("DELETE FROM `knowledge_article_attachments` WHERE id IN (?)", [batch]);
-      attachments += (a as mysql.ResultSetHeader).affectedRows;
-    }
-    await conn.commit();
-  } catch (error) {
-    await conn.rollback().catch(() => undefined);
-    throw error;
-  }
-  return { attachments, tickets };
 }

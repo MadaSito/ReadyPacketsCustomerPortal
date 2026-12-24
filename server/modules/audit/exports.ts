@@ -353,9 +353,17 @@ export async function openExportDownload(
   });
   if (!stream) {
     // LD-P2c: as FILE_BYTES_UNAVAILABLE does, the failure is audited (no "attempted" row was written).
+    // N-P30: a failed write of this audit event is logged with the reason code; the caller still gets the original
+    // unavailable error, never the audit error.
     await ctx.deps.audit.record({
       category: "security", eventName: "audit.export.downloaded", action: "download", outcome: "failed", severity: "ERROR",
       reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE", actor: actorOf(principal), resource: { type: "audit_export", publicId: exportId }, correlationId: exportId,
+    }).catch((auditError: unknown) => {
+      ctx.deps.logger.error("audit export failed-download audit write failed", {
+        export_id: row.publicId,
+        reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE",
+        errorName: auditError instanceof Error ? auditError.name : "unknown",
+      });
     });
     throw new DomainError("UNAVAILABLE", "AUDIT_EXPORT_BYTES_UNAVAILABLE", "This export file is unavailable. Please request a new one.");
   }

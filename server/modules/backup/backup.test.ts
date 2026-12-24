@@ -5,11 +5,11 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import express from "express";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -17,7 +17,7 @@ import type { ModuleDeps, Services } from "../../container.js";
 import { conflict, DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import { newRequestContext } from "../../core/requestContext.js";
-import type { SessionPrincipal, Tx } from "../../core/types.js";
+import type { Logger, ObjectStorage, SessionPrincipal, Tx } from "../../core/types.js";
 import { createDatabase } from "../../db/client.js";
 import { setHttpState } from "../../http/requestState.js";
 import { rateLimitCounters } from "../../security/rateLimiterSchema.js";
@@ -39,6 +39,7 @@ import {
   auditEvents,
   auditTombstones,
 } from "../audit/schema.js";
+import { fileArchiveTickets } from "../files/archivesSchema.js";
 import { fileDownloadTickets, orderFiles } from "../files/schema.js";
 import { createObjectStorage } from "../files/storage.js";
 import { createFilesModule } from "../files/index.js";
@@ -55,6 +56,8 @@ import {
   expectedRestoreConfirmationText,
 } from "./index.js";
 import { requireBackupKeyring } from "./keys.js";
+import { KnowledgeOrphansRefusal, confirmationPhrase, runKnowledgeOrphans, type KnowledgeOrphansDeps } from "./knowledgeOrphans.js";
+import { STORAGE_FINDINGS_EXAMPLE_CAP, StorageFindingsError, summariseStorageFindings } from "./storageFindings.js";
 import {
   assertNoLiveSchemaWritePrivilegeFromGrants,
   createPrivateDefaultsFile,
@@ -97,6 +100,7 @@ const TEST_SCHEMA = {
   platformPresentationImages,
   orderFiles,
   fileDownloadTickets,
+  fileArchiveTickets,
   knowledgeCategories,
   knowledgeArticles,
   knowledgeArticleAttachments,
@@ -2136,6 +2140,12 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
   it("M-P16: knowledge article attachments, live and soft-deleted, are in the backup and come back on an isolated restore", async () => {
     const { deps, mod, realStorage } = m16Harness();
     const kb = await seedKnowledgeAttachments(deps, realStorage, "v2");
+    // N-P29: an outstanding file archive download ticket, cleared by restore step 4 like the other ticket tables.
+    const archiveTicketHash = createHash("sha256").update(`n-p29 ${randomBytes(8).toString("hex")}`).digest("hex");
+    await tdb.db.insert(fileArchiveTickets).values({
+      tokenHash: archiveTicketHash, archiveId: 1, userId: adminUserId, sessionId: "n-p29-synthetic",
+      issuedAt: new Date("2026-04-01T12:00:00.000Z"), expiresAt: new Date("2026-04-01T12:10:00.000Z"),
+    });
     try {
       const archive = await mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
       expect(archive.state).toBe("completed");
@@ -2154,12 +2164,13 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
           [kb.seeded[0]!.publicId, kb.seeded[1]!.publicId],
         );
         expect(Number(rows[0]?.n)).toBe(2);
-        // LD-P2a: a /2 restore removes nothing (the /1-only reconcile step does not run): the ticket is still there.
-        const [tickets] = await restoredConn.query<mysql.RowDataPacket[]>(
-          "SELECT COUNT(*) AS n FROM knowledge_attachment_tickets t JOIN knowledge_article_attachments a ON a.id = t.attachment_id WHERE a.public_id = ?",
-          [kb.seeded[0]!.publicId],
-        );
-        expect(Number(tickets[0]?.n)).toBe(1);
+        // N-P29: restore step 4 clears every single-use download ticket table, knowledge attachment and file archive
+        // tickets included (the row counts still match: integrity passed above, with the deltas).
+        const [tickets] = await restoredConn.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM knowledge_attachment_tickets");
+        expect(Number(tickets[0]?.n)).toBe(0);
+        const [archiveTickets] = await restoredConn.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM file_archive_tickets");
+        expect(Number(archiveTickets[0]?.n)).toBe(0);
+        expect(drill.continuity?.downloadTicketsCleared).toBeGreaterThanOrEqual(2);
       } finally {
         await restoredConn.end();
       }
@@ -2175,9 +2186,34 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
         (await readFile(path.join(targetStorageDir, storageKey)).catch(() => null))?.equals(bytes) ?? false));
       expect.soft(restored, "both knowledge attachment objects are restored byte for byte").toEqual([true, true]);
     } finally {
+      await tdb.db.delete(fileArchiveTickets).where(eq(fileArchiveTickets.tokenHash, archiveTicketHash));
       await kb.cleanup();
     }
   });
+
+  /** LD-P4a/b helpers: a module whose audit is the real durable emitter, and a logger that keeps what it is told. */
+  function m16RealAuditHarness() {
+    const built = m16Harness();
+    const logs: { level: string; message: string; context: Record<string, unknown> }[] = [];
+    const logger: Logger = {
+      debug: (message, context = {}) => logs.push({ level: "debug", message, context }),
+      info: (message, context = {}) => logs.push({ level: "info", message, context }),
+      warn: (message, context = {}) => logs.push({ level: "warn", message, context }),
+      error: (message, context = {}) => logs.push({ level: "error", message, context }),
+      child: () => logger,
+    };
+    const audit = createAuditEmitter({ config: built.deps.config, db: tdb.db, clock: built.deps.clock, logger, crypto: built.deps.crypto });
+    const deps: ModuleDeps = { ...built.deps, audit, logger };
+    const env: NodeJS.ProcessEnv = { RP_BACKUP_KEY_FILE: keyFilePath, RP_RECOVERY_SANDBOX_DIR: sandboxRootDir };
+    const mod = createBackupModule(deps, {
+      env,
+      databaseUrlOverride: tdb.url,
+      ...(allowSameUserFallback ? {} : { recoveryDatabaseUrlOverride: recoveryMysqlUrl }),
+    });
+    return { ...built, deps, mod, logs, audit };
+  }
+
+  const objectPath = (storageKey: string) => path.join(liveStorageDir, storageKey);
 
   it("M-P16: a backup refuses a knowledge attachment row whose object is missing on disk (MISSING_STORAGE_OBJECT)", async () => {
     const { deps, mod, realStorage } = m16Harness();
@@ -2188,6 +2224,284 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
       });
     } finally {
       await kb.cleanup();
+    }
+  });
+
+  it("LD-P4a: the refusal names every affected table with counts and the first record public ids (never a storage key or file name), in the error, a warn log, the failed audit and the admin detail", async () => {
+    const { deps, mod, realStorage, logs } = m16RealAuditHarness();
+    const kb = await seedKnowledgeAttachments(deps, realStorage, "ldp4a");
+    try {
+      // One object absent, the other present but altered.
+      await rm(objectPath(kb.seeded[0]!.storageKey));
+      await writeFile(objectPath(kb.seeded[1]!.storageKey), "altered synthetic bytes");
+      const error = await mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(StorageFindingsError);
+      const findings = error as StorageFindingsError;
+      expect(findings.code).toBe("UNAVAILABLE");
+      expect(findings.reasonCode).toBe("MISSING_STORAGE_OBJECT");
+      expect(findings.details?.table_counts).toContain("knowledge_article_attachments:1:1");
+      expect(findings.details?.source_tables).toContain("knowledge_article_attachments");
+      expect(findings.details?.record_public_ids).toEqual(expect.arrayContaining([
+        `knowledge_article_attachments/${kb.seeded[0]!.publicId}`,
+        `knowledge_article_attachments/${kb.seeded[1]!.publicId}`,
+      ]));
+      // Missing first: the absent row is named before the altered one.
+      const ids = findings.details?.record_public_ids as readonly string[];
+      expect(ids.indexOf(`knowledge_article_attachments/${kb.seeded[0]!.publicId}`))
+        .toBeLessThan(ids.indexOf(`knowledge_article_attachments/${kb.seeded[1]!.publicId}`));
+      expect(findings.safeMessage).toContain("knowledge_article_attachments: 1 missing, 1 altered");
+      expect(findings.safeMessage).toContain("BACKUP_AND_RESTORE.md");
+
+      const warn = logs.find((l) => l.level === "warn" && l.context.reason_code === "MISSING_STORAGE_OBJECT");
+      expect(warn?.context).toMatchObject({ objects_missing: expect.any(Number), objects_altered: expect.any(Number) });
+      expect(String(warn?.context.storage_tables)).toContain("knowledge_article_attachments:1:1");
+      expect(String(warn?.context.storage_records)).toContain(kb.seeded[0]!.publicId);
+
+      const [failed] = await tdb.db.select().from(backupArchives).where(eq(backupArchives.reasonCode, "MISSING_STORAGE_OBJECT"))
+        .orderBy(desc(backupArchives.id)).limit(1);
+      expect(failed?.state).toBe("failed");
+      const [event] = await tdb.db.select().from(auditEvents)
+        .where(and(eq(auditEvents.eventName, "backup.archive.failed"), eq(auditEvents.resourcePublicId, failed!.publicId)));
+      expect(event?.reasonCode).toBe("MISSING_STORAGE_OBJECT");
+      expect(event?.safeCounts).toMatchObject({ objects_missing: expect.any(Number), objects_altered: expect.any(Number) });
+      expect(String(event?.attributes.storage_tables)).toContain("knowledge_article_attachments:1:1");
+
+      // Admin detail: tables + counts + the runbook.
+      const detailView = await mod.getBackup(makeAdminPrincipal(), failed!.publicId);
+      expect(detailView.storageFindings?.tables).toEqual(expect.arrayContaining([{ table: "knowledge_article_attachments", missing: 1, corrupted: 1 }]));
+      expect(detailView.storageFindings?.runbook).toContain("BACKUP_AND_RESTORE.md");
+
+      // Never the storage key or the display name, anywhere.
+      const everything = JSON.stringify({ message: findings.safeMessage, details: findings.details, logs, event, detailView });
+      for (const { storageKey } of kb.seeded) {
+        expect(everything).not.toContain(storageKey);
+        expect(everything).not.toContain(storageKey.split("/")[1]);
+      }
+      expect(everything).not.toContain("m-p16-0.txt");
+    } finally {
+      await kb.cleanup();
+    }
+  });
+
+  it("LD-P4a: findings summary caps the named records and keeps complete counts", () => {
+    const findings = Array.from({ length: 7 }, (_, i) => ({
+      kind: (i % 2 === 0 ? "corrupted" : "missing") as "missing" | "corrupted",
+      sourceTable: i < 4 ? "order_files" : "knowledge_article_attachments",
+      recordPublicId: `R${String(i)}`,
+    }));
+    const summary = summariseStorageFindings(findings)!;
+    expect(summary.reasonCode).toBe("MISSING_STORAGE_OBJECT");
+    expect(summary.missing).toBe(3);
+    expect(summary.corrupted).toBe(4);
+    expect(summary.examples).toHaveLength(STORAGE_FINDINGS_EXAMPLE_CAP);
+    expect(summary.examplesMore).toBe(7 - STORAGE_FINDINGS_EXAMPLE_CAP);
+    expect(summary.examples.slice(0, 3).every((e) => ["order_files/R1", "order_files/R3", "knowledge_article_attachments/R5"].includes(e))).toBe(true);
+    expect(summary.tables).toEqual([
+      { table: "knowledge_article_attachments", missing: 1, corrupted: 2 },
+      { table: "order_files", missing: 2, corrupted: 2 },
+    ]);
+    expect(summariseStorageFindings([])).toBeNull();
+    expect(summariseStorageFindings([{ kind: "corrupted", sourceTable: "order_files", recordPublicId: "R" }])?.reasonCode).toBe("CORRUPTED_STORAGE_OBJECT");
+  });
+
+  /* -------------------------------------------------------------------- LD-P4b: knowledge-orphans operator script */
+
+  async function orphanDeps(storageDir = liveStorageDir, storageOverride?: ObjectStorage) {
+    const built = m16RealAuditHarness();
+    const conn = await mysql.createConnection({ uri: tdb.url });
+    const storage = storageOverride ?? (storageDir === liveStorageDir ? built.realStorage : createObjectStorage({ config: { storageDir }, logger: built.deps.logger }));
+    const deps: KnowledgeOrphansDeps = { conn, storage, storageDir, audit: built.audit, logger: built.deps.logger, clock: built.deps.clock };
+    return { built, conn, deps };
+  }
+
+  async function attachmentRows(publicIds: readonly string[]) {
+    return (await tdb.db.select({ publicId: knowledgeArticleAttachments.publicId }).from(knowledgeArticleAttachments)
+      .where(inArray(knowledgeArticleAttachments.publicId, [...publicIds]))).map((r) => r.publicId).sort();
+  }
+
+  async function ticketCount(articleTag: { seeded: { publicId: string }[] }) {
+    const [row] = await tdb.db.select({ n: sql<number>`COUNT(*)` }).from(knowledgeAttachmentTickets)
+      .innerJoin(knowledgeArticleAttachments, eq(knowledgeArticleAttachments.id, knowledgeAttachmentTickets.attachmentId))
+      .where(inArray(knowledgeArticleAttachments.publicId, articleTag.seeded.map((x) => x.publicId)));
+    return Number(row!.n);
+  }
+
+  async function orphanEvents(eventName: string) {
+    return tdb.db.select().from(auditEvents).where(eq(auditEvents.eventName, eventName)).orderBy(desc(auditEvents.id));
+  }
+
+  it("LD-P4b: the dry run lists absent rows (public ids, slug, soft-deleted) and altered rows, proves storage, changes nothing and never prints a storage key", async () => {
+    const { built, conn, deps } = await orphanDeps();
+    const absent = await seedKnowledgeAttachments(built.deps, built.realStorage, "orph-dry-absent", false);
+    const altered = await seedKnowledgeAttachments(built.deps, built.realStorage, "orph-dry-altered");
+    try {
+      await writeFile(objectPath(altered.seeded[0]!.storageKey), "altered synthetic bytes");
+      const all = [...absent.seeded, ...altered.seeded].map((x) => x.publicId);
+      const before = await attachmentRows(all);
+      const report = await runKnowledgeOrphans(deps, { apply: false });
+      expect(report.mode).toBe("dry_run");
+      const mine = report.absent.filter((r) => r.articlePublicId === absent.article.publicId);
+      expect(mine).toEqual([
+        { attachmentPublicId: absent.seeded[0]!.publicId, articlePublicId: absent.article.publicId, articleSlug: absent.article.slug, softDeleted: false },
+        { attachmentPublicId: absent.seeded[1]!.publicId, articlePublicId: absent.article.publicId, articleSlug: absent.article.slug, softDeleted: true },
+      ]);
+      expect(report.altered).toContainEqual({ attachmentPublicId: altered.seeded[0]!.publicId, articlePublicId: altered.article.publicId, articleSlug: altered.article.slug, softDeleted: false });
+      expect(report.absent.some((r) => r.articlePublicId === altered.article.publicId)).toBe(false);
+      expect(report.storage).toMatchObject({ reachable: true, proof: { root: "directory", witnessTable: "knowledge_article_attachments", witnessRecordPublicId: altered.seeded[1]!.publicId } });
+      expect(report.applied).toBeNull();
+      expect(report.nextStep).toContain(confirmationPhrase(report.absent.length));
+      expect(await attachmentRows(all)).toEqual(before);
+      expect(await ticketCount(absent)).toBe(1);
+      const printed = JSON.stringify(report);
+      for (const { storageKey } of [...absent.seeded, ...altered.seeded]) expect(printed).not.toContain(storageKey.split("/")[1]);
+      expect(printed).not.toContain(".txt");
+    } finally {
+      await conn.end();
+      await absent.cleanup();
+      await altered.cleanup();
+    }
+  });
+
+  it("LD-P4b: apply needs the typed count; it then removes exactly the absent rows and their tickets, keeps present and altered rows, audits, and the refused backup completes afterwards", async () => {
+    const { built, conn, deps } = await orphanDeps();
+    const absent = await seedKnowledgeAttachments(built.deps, built.realStorage, "orph-apply-absent", false);
+    const present = await seedKnowledgeAttachments(built.deps, built.realStorage, "orph-apply-present");
+    const altered = await seedKnowledgeAttachments(built.deps, built.realStorage, "orph-apply-altered");
+    try {
+      await writeFile(objectPath(altered.seeded[0]!.storageKey), "altered synthetic bytes");
+      const keep = [...present.seeded, ...altered.seeded].map((x) => x.publicId).sort();
+      await expect(built.mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId })).rejects.toMatchObject({ reasonCode: "MISSING_STORAGE_OBJECT" });
+
+      // Wrong or missing confirmation: nothing removed, the refusal is audited.
+      await expect(runKnowledgeOrphans(deps, { apply: true, confirm: async () => "REMOVE" })).rejects.toMatchObject({ reasonCode: "CONFIRMATION_MISMATCH" });
+      await expect(runKnowledgeOrphans(deps, { apply: true })).rejects.toMatchObject({ reasonCode: "CONFIRMATION_MISMATCH" });
+      expect(await attachmentRows(absent.seeded.map((x) => x.publicId))).toHaveLength(2);
+      expect((await orphanEvents("backup.knowledge_orphans.refused"))[0]?.reasonCode).toBe("CONFIRMATION_MISMATCH");
+
+      let asked = -1;
+      const report = await runKnowledgeOrphans(deps, { apply: true, confirm: async (count) => { asked = count; return confirmationPhrase(count); } });
+      expect(asked).toBe(report.absent.length);
+      expect(report.absent.filter((r) => r.articlePublicId === absent.article.publicId)).toHaveLength(2);
+      expect(report.applied?.attachmentsRemoved).toBe(report.absent.length);
+      expect(report.applied?.ticketsRemoved).toBeGreaterThanOrEqual(1);
+      expect(await attachmentRows(absent.seeded.map((x) => x.publicId))).toEqual([]);
+      const [orphanTicket] = await tdb.db.select({ n: sql<number>`COUNT(*)` }).from(knowledgeAttachmentTickets)
+        .where(eq(knowledgeAttachmentTickets.sessionId, "m-p16-orph-apply-absent"));
+      expect(Number(orphanTicket!.n)).toBe(0);
+      expect(await attachmentRows(keep)).toEqual(keep);
+      expect(await ticketCount(present)).toBe(1);
+      expect(report.altered.map((r) => r.attachmentPublicId)).toContain(altered.seeded[0]!.publicId);
+
+      const [event] = await orphanEvents("backup.knowledge_orphans.removed");
+      expect(event).toMatchObject({ category: "backup", action: "delete", outcome: "completed", reasonCode: "KNOWLEDGE_ATTACHMENTS_WITHOUT_OBJECTS", actorRole: "system" });
+      expect(event?.safeCounts).toMatchObject({ knowledge_attachments_removed: report.absent.length, knowledge_attachments_altered_kept: report.altered.length });
+      expect(String(event?.attributes.knowledge_article_ids)).toContain(absent.article.publicId);
+      expect(String(event?.attributes.knowledge_article_ids).split(",").length).toBeLessThanOrEqual(4);
+      expect(event?.attributes.actor_type).toBe("host-operator");
+
+      // The altered object still blocks a backup (reported, never removed); restore it and the backup completes.
+      await expect(built.mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId })).rejects.toMatchObject({ reasonCode: "CORRUPTED_STORAGE_OBJECT" });
+      await writeFile(objectPath(altered.seeded[0]!.storageKey), altered.seeded[0]!.bytes);
+      const archive = await built.mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
+      expect(archive.state).toBe("completed");
+
+      // With no present knowledge attachment left, the completed backup archive proves storage.
+      await rm(objectPath(present.seeded[0]!.storageKey));
+      await rm(objectPath(present.seeded[1]!.storageKey));
+      await rm(objectPath(altered.seeded[0]!.storageKey));
+      await rm(objectPath(altered.seeded[1]!.storageKey));
+      const later = await runKnowledgeOrphans(deps, { apply: false });
+      expect(later.storage).toMatchObject({ reachable: true, proof: { witnessTable: expect.stringMatching(/^(order_files|platform_presentation_images|backup_archives)$/) } });
+    } finally {
+      await conn.end();
+      await absent.cleanup();
+      await present.cleanup();
+      await altered.cleanup();
+    }
+  });
+
+  it("LD-P4b: refuses when the storage root is missing, a symlink or not a directory, and when every probed object of every table is absent", async () => {
+    const seededBy = m16Harness();
+    const absent = await seedKnowledgeAttachments(seededBy.deps, seededBy.realStorage, "orph-refuse", false);
+    const scratch = await mkdtemp(path.join(tempRoot, "orph-root-"));
+    try {
+      const cases: [string, string][] = [];
+      const missingRoot = path.join(scratch, "not-there");
+      cases.push([missingRoot, "STORAGE_ROOT_MISSING"]);
+      const realDir = path.join(scratch, "real");
+      await mkdir(realDir);
+      const link = path.join(scratch, "link");
+      await symlink(realDir, link);
+      cases.push([link, "STORAGE_ROOT_SYMLINK"]);
+      const regular = path.join(scratch, "regular");
+      await writeFile(regular, "not a directory");
+      cases.push([regular, "STORAGE_ROOT_NOT_DIRECTORY"]);
+      for (const [dir, reasonCode] of cases) {
+        const { conn, deps } = await orphanDeps(dir, createObjectStorage({ config: { storageDir: realDir }, logger: seededBy.deps.logger }));
+        try {
+          for (const apply of [false, true]) {
+            await expect(runKnowledgeOrphans(deps, { apply, confirm: async (n) => confirmationPhrase(n) })).rejects.toMatchObject({ reasonCode });
+          }
+        } finally {
+          await conn.end();
+        }
+      }
+      // An empty, real directory (wrong mount): every object of every table is absent there.
+      const empty = path.join(scratch, "empty");
+      await mkdir(empty, { mode: 0o700 });
+      const { conn, deps } = await orphanDeps(empty);
+      try {
+        const dry = await runKnowledgeOrphans(deps, { apply: false });
+        expect(dry.storage).toMatchObject({ reachable: false, reasonCode: "STORAGE_OBJECTS_ALL_ABSENT" });
+        expect(dry.absent.length).toBeGreaterThanOrEqual(2);
+        let asked = false;
+        await expect(runKnowledgeOrphans(deps, { apply: true, confirm: async (n) => { asked = true; return confirmationPhrase(n); } }))
+          .rejects.toMatchObject({ reasonCode: "STORAGE_OBJECTS_ALL_ABSENT" });
+        expect(asked).toBe(false);
+      } finally {
+        await conn.end();
+      }
+      expect(await attachmentRows(absent.seeded.map((x) => x.publicId))).toHaveLength(2);
+      expect((await orphanEvents("backup.knowledge_orphans.refused"))[0]?.reasonCode).toBe("STORAGE_OBJECTS_ALL_ABSENT");
+    } finally {
+      await absent.cleanup();
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("LD-P4b: a stat error other than not-found (EIO, ENOTDIR) is a refusal and is never counted as absent", async () => {
+    const seededBy = m16Harness();
+    const absent = await seedKnowledgeAttachments(seededBy.deps, seededBy.realStorage, "orph-eio", false);
+    const scratch = await mkdtemp(path.join(tempRoot, "orph-eio-"));
+    try {
+      const failing: ObjectStorage = {
+        ...seededBy.realStorage,
+        stat: async () => { throw Object.assign(new Error("synthetic I/O failure"), { code: "EIO" }); },
+      };
+      const eio = await orphanDeps(liveStorageDir, failing);
+      try {
+        for (const apply of [false, true]) {
+          const error = await runKnowledgeOrphans(eio.deps, { apply, confirm: async (n) => confirmationPhrase(n) }).catch((e: unknown) => e);
+          expect(error).toBeInstanceOf(KnowledgeOrphansRefusal);
+          expect(error).toMatchObject({ reasonCode: "STORAGE_STAT_FAILED", detail: { errno: "EIO" } });
+        }
+      } finally {
+        await eio.conn.end();
+      }
+      // ENOTDIR for real: the "files" namespace of the storage root is a regular file.
+      await writeFile(path.join(scratch, "files"), "not a directory");
+      const notDir = await orphanDeps(scratch);
+      try {
+        const error = await runKnowledgeOrphans(notDir.deps, { apply: true, confirm: async (n) => confirmationPhrase(n) }).catch((e: unknown) => e);
+        expect(error).toMatchObject({ reasonCode: "STORAGE_STAT_FAILED" });
+        expect((error as KnowledgeOrphansRefusal).detail.errno).not.toBe("ENOENT");
+      } finally {
+        await notDir.conn.end();
+      }
+      expect(await attachmentRows(absent.seeded.map((x) => x.publicId))).toHaveLength(2);
+    } finally {
+      await absent.cleanup();
+      await rm(scratch, { recursive: true, force: true });
     }
   });
 

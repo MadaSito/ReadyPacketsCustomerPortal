@@ -1,6 +1,6 @@
 # Backup, Verification & Isolated Disaster-Recovery Runbook
 
-ReadyPackets provides encrypted, tamper-evident backups of the MySQL relational state and immutable object storage (`stored_objects`), paired with cryptographic verification, automated isolated scratch-target continuity checks, legal-hold-aware retention, and an **operator-only CLI restore workflow**.
+ReadyPackets provides encrypted, tamper-evident backups of the MySQL relational state and the private object storage the database references (`RP_STORAGE_DIR`), paired with cryptographic verification, automated isolated scratch-target continuity checks, legal-hold-aware retention, and an **operator-only CLI restore workflow**.
 
 > **Zero-Trust Boundary**: Web-initiated restore is intentionally omitted from the HTTP/tRPC surface. All restores execute exclusively via the operator CLI (`scripts/ops/restore/restore-isolated.ts`) into a newly created, empty isolated target database (`rp_restore_<YYYYMMDD>`) and empty isolated storage directory using dedicated recovery credentials that hold **zero write privileges** on the live production schema.
 
@@ -25,15 +25,53 @@ Understanding what is and is not point-in-time consistent in a live online backu
 
 ### What IS Point-in-Time Consistent
 - **Relational Database (`db/dump.sql.gz`)**: Captured via `mysqldump --single-transaction --quick --routines --triggers --events --hex-blob --set-gtid-purged=OFF` over InnoDB MVCC. All InnoDB tables in `dump.sql.gz` represent a **single transactional point-in-time snapshot** (`T_db`) without locking live reads or writes.
-- **DB-Referenced Object Inventory (`objects/*`)**: As `dump.sql.gz` streams from `mysqldump`, `StreamingDumpInspector` extracts the exact set of `stored_objects` rows (`objectPublicId`, `storageKey`, `sha256`, `sizeBytes`) visible at `T_db` without buffering the SQL dump in memory. Because ReadyPackets object blobs are **immutable and content-addressed by SHA-256**, every blob referenced by `stored_objects` at `T_db` is read with `O_NOFOLLOW` and verified byte-for-byte against the snapshot's recorded `sha256` and `sizeBytes` before being written into the encrypted archive.
+- **DB-Referenced Object Inventory (`objects/*`)** (N-P24): right after `mysqldump` has started its snapshot, the backup reads the object rows itself in one `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` connection (there is no `stored_objects` table: the rows are those of the tables listed in the next bullet, each with `storage_key`, `byte_size` and `sha256`). Before the archive is sealed, every referenced object is opened without following symlinks and its size and SHA-256 are checked against the row. An absent object refuses the backup with `MISSING_STORAGE_OBJECT`; a present object whose size or SHA-256 differs refuses it with `CORRUPTED_STORAGE_OBJECT` (section 2a).
 
 - **Which files are in the archive (M-P16, manifest `rp.backup.manifest/2`)**: the object inventory collects every row whose file must still exist after a restore: `order_files` not yet purged (`purged_at IS NULL`), `platform_presentation_images` not deleted (`deleted_at IS NULL`), and **every** `knowledge_article_attachments` row, soft-deleted ones included (deleting an attachment keeps its file and there is no purge). Shared files are stored once. Policy stamped copies and invoice/receipt PDFs live inside the database (`copy_enc`, `pdf_enc`) and come back with the dump. Short-lived download exports (`audit_exports`, `file_archives` order zips, `portable_exports`), import staging and quarantine objects, and the backups themselves are not in the archive.
 
 ### What Is NOT Included / Edge Cases at `T_db`
 - **Objects uploaded after `T_db`**: Any upload committed to MySQL after `mysqldump` establishes its repeatable-read transaction is absent from both `dump.sql.gz` and the archived object list, preserving relational-to-blob referential integrity.
-- **Concurrent physical purge during backup**: Legal-hold and retention purges are coordinated via two-phase `RETENTION_PURGE_PENDING` states. If an unheld object referenced at `T_db` is physically unlinked from disk before the archiver reads its blob, the backup **fails closed** (`MISSING_REFERENCED_OBJECT`) rather than producing a partial archive.
-- **Unreferenced staging/orphan files on disk**: Files in `STORAGE_LOCAL_DIR` that are not referenced by `stored_objects` at `T_db` (for example, in-flight uploads not yet committed) are excluded from the archive; post-scan orphan counts are recorded in backup telemetry.
+- **Concurrent physical purge during backup**: Legal-hold and retention purges are coordinated via two-phase `RETENTION_PURGE_PENDING` states. If an unheld object referenced at `T_db` is physically unlinked from disk before the backup checks it, the backup **fails closed** (`MISSING_STORAGE_OBJECT`) rather than producing a partial archive.
+- **Unreferenced staging/orphan files on disk**: Files in the storage directory (`RP_STORAGE_DIR`) that no row above references at `T_db` (for example, in-flight uploads not yet committed) are excluded from the archive; post-scan orphan counts are recorded in backup telemetry.
 - **In-memory process state**: Ephemeral rate-limit windows not flushed to MySQL and open SSE/socket connections are not part of backups.
+
+---
+
+## 2a. Files missing on disk block backups (`MISSING_STORAGE_OBJECT`)
+
+### What the operator sees
+A backup (scheduled, manual, `run-backup.js`, or the pre-upgrade backup of `deploy/upgrade.sh`) is refused with reason `MISSING_STORAGE_OBJECT` (a file the database references is absent) or `CORRUPTED_STORAGE_OBJECT` (present, but its size or SHA-256 differs). Every object is checked and every finding is reported at once, by **source table and record public id** only, never the storage key or the file name:
+
+- **Administration -> Backups -> the failed backup**: a "Files missing on disk" (or "Files altered on disk") panel with each table and its counts, and a pointer to this section.
+- **CLI** (`run-backup.js`, stderr JSON): `reasonCode`, `safeMessage` (for example `... (knowledge_article_attachments: 2 missing). See docs/operations/BACKUP_AND_RESTORE.md, section 2a ...`) and `details` with `missing_count`, `corrupted_count`, `table_counts` (`table:missing:altered`), the first 5 `record_public_ids` (`table/public_id`) and `records_more`.
+- **Log**: one warn line `backup refused: referenced private objects are missing or altered` with `reason_code`, `objects_missing`, `objects_altered`, `storage_tables`, `storage_records` and the request/correlation id.
+- **Audit**: `backup.archive.failed` with safe counts `objects_missing` / `objects_altered` and attributes `storage_tables` and `storage_records` (first 4).
+
+If the table is anything other than `knowledge_article_attachments`, or any object is **altered**, do not use the script below: restore the files from a known-good backup or escalate (an altered object is never removed by any tool).
+
+### Knowledge attachments without files: `knowledge-orphans`
+Knowledge attachment rows whose file is absent (typically left by restoring a backup made before knowledge attachments were included) cannot be removed from the application: removing an attachment only soft-deletes it, and soft-deleted rows are backed up too. The operator command removes them.
+
+It runs with the **installed release** (`current/dist/ops/knowledge-orphans.js`): no upgrade is needed, and the portal may be running or stopped. This is also the way out when `deploy/upgrade.sh` stops at `phase=backup` because the pre-upgrade backup (which the installed release runs) is refused for `knowledge_article_attachments`.
+
+1. **Dry run** (default; changes nothing):
+   ```bash
+   sudo bash deploy/knowledge-orphans.sh
+   ```
+   Prints one JSON object: `checked`, `absent` (each row: attachment public id, article public id and slug, `softDeleted`), `altered` (present but different: reported, never removed), `storage` (how reachability was proved, see below) and `nextStep`.
+2. **Apply** (needs a terminal):
+   ```bash
+   sudo bash deploy/knowledge-orphans.sh --apply
+   ```
+   The command repeats the scan and the storage proof, then asks you to type `REMOVE <count>` with the count of absent rows. Anything else removes nothing. It checks the rows again and refuses (`KNOWLEDGE_ORPHANS_CHANGED`) if the set changed meanwhile. It then deletes the rows' download tickets and the rows in one transaction, and writes the audit event `backup.knowledge_orphans.removed` (actor `system`, `actor_type=host-operator`; counts `knowledge_attachments_removed`, `knowledge_attachment_tickets_removed`, `knowledge_articles_affected`, `knowledge_attachments_altered_kept`; up to 4 article public ids in `knowledge_article_ids`). A refused apply is audited as `backup.knowledge_orphans.refused`. Every step is logged with the request and correlation id.
+3. **Run a new backup** straight away and check it completes (Administration -> Backups -> Back up now, or `run-backup.js --verify`), or run the upgrade again.
+
+**How storage reachability is proved.** The command refuses to apply (and the dry run reports `storage.reachable: false`) unless all of these hold:
+
+1. `RP_STORAGE_DIR` exists, is a directory and is not a symbolic link (`STORAGE_ROOT_MISSING`, `STORAGE_ROOT_SYMLINK`, `STORAGE_ROOT_NOT_DIRECTORY`, `STORAGE_ROOT_UNREADABLE`; these refuse the dry run too).
+2. At least one referenced object is present with its recorded size and SHA-256. The code has no install marker file, so the witness is a knowledge attachment found present, otherwise one of the 10 newest `order_files`, `platform_presentation_images` or completed backup archives. The witness table and record public id are printed in `storage.proof`.
+3. If every probed object of every table is absent (a wrong or unmounted directory), it refuses with `STORAGE_OBJECTS_ALL_ABSENT`. If there is no object at all to probe, it refuses with `STORAGE_PRESENCE_UNPROVEN`: upload any file through the application and run it again.
+4. Any error while checking an object other than "not found" (`EACCES`, `EIO`, `ENOTDIR`, ...) refuses with `STORAGE_STAT_FAILED` and the error code; it is never counted as absent.
 
 ---
 
@@ -123,7 +161,7 @@ pnpm tsx scripts/ops/restore/restore-isolated.ts \
 ### Optional Modes & Flags
 - `--mode preserve_continuity` *(default)*:
   - Revokes **100% of sessions** (`auth_sessions`) in the restored target.
-  - Deletes/revokes **all outstanding single-use tokens, password-reset tokens, email verification tokens, magic links, MFA challenge tickets, and file download tickets** so historic tokens captured in the backup cannot be replayed.
+  - Deletes/revokes **all outstanding single-use tokens, password-reset tokens, email verification tokens, magic links, MFA challenge tickets, and download tickets (order files, knowledge attachments and file archives, N-P29)** so historic tokens captured in the backup cannot be replayed.
   - Cancels in-flight background job leases (`job_runs`) so restored workers do not double-execute side effects.
     Attempts that already had an **Unknown outcome** when the backup was taken come back as they were. Reconcile them
     one by one in **Administration → Jobs** (`/admin/jobs`); `deploy/upgrade.sh` refuses to upgrade until then (see

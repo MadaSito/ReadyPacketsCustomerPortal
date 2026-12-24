@@ -84,6 +84,7 @@ const detail = (patch: Partial<BackupDetail> = {}): BackupDetail => ({
   restores: [drill()],
   holds: [],
   remoteCopies: [],
+  storageFindings: null,
   ...patch,
 });
 const offsiteConfigDefault = () => ({
@@ -271,6 +272,42 @@ describe("Backup detail page", () => {
     expect(within(within(dialog).getByRole("list")).getByText("preparing-exhibits")).toBeInTheDocument();
     expect(within(dialog).getByText("and 3 more")).toBeInTheDocument();
     await expectNoAxeViolations(dialog);
+  });
+
+  it("LD-P4a: a backup refused for files missing on disk shows each table with counts and points to the runbook", async () => {
+    handlers["backup.admin.detail"] = () => detail({
+      archive: archive({ state: "failed", reasonCode: "MISSING_STORAGE_OBJECT" }),
+      verifications: [],
+      restores: [],
+      storageFindings: {
+        missing: 3, corrupted: 1,
+        tables: [{ table: "knowledge_article_attachments", missing: 3, corrupted: 0 }, { table: "order_files", missing: 0, corrupted: 1 }],
+        records: ["knowledge_article_attachments/01J0000000000000000000KA01"],
+        runbook: "docs/operations/BACKUP_AND_RESTORE.md, section 2a (files missing on disk)",
+      },
+    });
+    const { container } = renderDetail();
+    expect(await screen.findByText("Files missing on disk")).toBeInTheDocument();
+    expect(screen.getByText(/4 file\(s\) referenced by the database are missing on disk or do not match their record/u)).toBeInTheDocument();
+    const tables = screen.getByRole("list", { name: "Affected tables" });
+    expect(within(tables).getByText("knowledge_article_attachments")).toBeInTheDocument();
+    expect(within(tables).getByText(/3 missing/u)).toBeInTheDocument();
+    expect(within(tables).getByText(/1 altered/u)).toBeInTheDocument();
+    expect(screen.getByText("docs/operations/BACKUP_AND_RESTORE.md, section 2a (files missing on disk)")).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+  });
+
+  it("LD-P4a: without recorded counts the refusal still names the cause and the runbook; other failures show no panel", async () => {
+    handlers["backup.admin.detail"] = () => detail({ archive: archive({ state: "failed", reasonCode: "CORRUPTED_STORAGE_OBJECT" }), storageFindings: null });
+    const first = renderDetail();
+    expect(await screen.findByText("Files altered on disk")).toBeInTheDocument();
+    expect(screen.getByText(/STORAGE_FINDINGS_RUNBOOK|BACKUP_AND_RESTORE\.md, section 2a/u)).toBeInTheDocument();
+    first.unmount();
+    handlers["backup.admin.detail"] = () => detail({ archive: archive({ state: "failed", reasonCode: "BACKUP_EXECUTION_FAILED" }) });
+    renderDetail();
+    expect(await screen.findByRole("heading", { level: 1, name: "Backup" })).toBeInTheDocument();
+    expect(screen.queryByText("Files missing on disk")).toBeNull();
+    expect(screen.queryByText("Files altered on disk")).toBeNull();
   });
 
   it("M-P16: a drill report without the warning shows no knowledge callout", async () => {

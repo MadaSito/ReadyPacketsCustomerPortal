@@ -342,6 +342,26 @@ describe("build and download", () => {
     // ... and the failure is audited outside the rolled-back transaction, as FILE_BYTES_UNAVAILABLE is.
     expect(h.audit.events.filter((e) => e.eventName === "file.archive.downloaded" && e.resource?.publicId === id).at(-1))
       .toMatchObject({ outcome: "failed", reasonCode: "ARCHIVE_BYTES_UNAVAILABLE" });
+
+    // N-P30: when that failed-download audit write itself throws, it is logged with the reason code and the caller
+    // still gets the ORIGINAL unavailable error, never the audit error.
+    const again = await mod.issueDownloadTicket(admin, id);
+    const original = h.audit.record.bind(h.audit);
+    const record = vi.spyOn(h.audit, "record").mockImplementation(async (event, tx) => {
+      if (event.eventName === "file.archive.downloaded" && event.outcome === "failed") throw new Error("synthetic audit outage");
+      return original(event, tx);
+    });
+    const logged = vi.spyOn(h.deps.logger, "error");
+    try {
+      const failure = await mod.redeemDownloadTicket(admin, again.ticket).then(() => null, (e: unknown) => e);
+      expect(failure).toMatchObject({ code: "UNAVAILABLE", reasonCode: "ARCHIVE_BYTES_UNAVAILABLE" });
+      expect(logged).toHaveBeenCalledWith("file archive failed-download audit write failed", {
+        archive_public_id: id, reason_code: "ARCHIVE_BYTES_UNAVAILABLE", errorName: "Error",
+      });
+    } finally {
+      record.mockRestore();
+      logged.mockRestore();
+    }
   });
 
   it("sets both Content-Disposition names from the authorised phase's customer label", async () => {

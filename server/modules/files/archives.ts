@@ -454,9 +454,18 @@ export function createFileArchivesModule(deps: ModuleDeps): FileArchivesModule {
           opened.stream?.destroy();
           // LD-P2c: as FILE_BYTES_UNAVAILABLE does, the failure is audited outside the rolled-back transaction.
           if (error instanceof DomainError && error.reasonCode === "ARCHIVE_BYTES_UNAVAILABLE" && opened.archiveId) {
+            // N-P30: a failed write of this audit event is logged with the reason code; the original unavailable
+            // error is rethrown below, never the audit error.
+            const failedArchiveId = opened.archiveId;
             await audit.record({
               category: "file", eventName: "file.archive.downloaded", action: "download", outcome: "failed", reasonCode: error.reasonCode,
-              actor: actor(principal), resource: { type: "file_archive", publicId: opened.archiveId },
+              actor: actor(principal), resource: { type: "file_archive", publicId: failedArchiveId },
+            }).catch((auditError: unknown) => {
+              deps.logger.error("file archive failed-download audit write failed", {
+                archive_public_id: failedArchiveId,
+                reason_code: "ARCHIVE_BYTES_UNAVAILABLE",
+                errorName: auditError instanceof Error ? auditError.name : "unknown",
+              });
             });
           }
           throw error;

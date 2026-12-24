@@ -92,6 +92,16 @@ import {
   type RemoteCopyJobPayload,
   type UpdateOffsiteBackupConfigInput,
 } from "./offsite.js";
+import { auditEvents } from "../audit/schema.js";
+import {
+  StorageFindingsError,
+  storageFindingsAuditAttributes,
+  storageFindingsAuditCounts,
+  storageFindingsFromAudit,
+  summariseStorageFindings,
+  type BackupStorageFindingsView,
+  type StorageFinding,
+} from "./storageFindings.js";
 
 export {
   BACKUP_JOB_REMOTE_COPY,
@@ -225,6 +235,8 @@ export interface BackupModule extends ModuleLifecycle {
     restores: RestoreDrillSummary[];
     holds: BackupLegalHoldView[];
     remoteCopies: readonly BackupRemoteCopySummary[];
+    /** LD-P4a: for a backup refused by MISSING_/CORRUPTED_STORAGE_OBJECT, the tables and counts it reported. */
+    storageFindings: BackupStorageFindingsView | null;
   }>;
   enqueueBackup(
     principal: SessionPrincipal,
@@ -385,6 +397,29 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       map.set(r.backupId, Number(r.cnt));
     }
     return map;
+  }
+
+  /**
+   * LD-P4a: the admin detail of a backup refused because referenced objects are missing or altered shows the tables
+   * and counts its `backup.archive.failed` event recorded (the archive row holds only the reason code).
+   */
+  async function loadStorageFindings(row: typeof backupArchives.$inferSelect): Promise<BackupStorageFindingsView | null> {
+    if (row.state !== "failed" || (row.reasonCode !== "MISSING_STORAGE_OBJECT" && row.reasonCode !== "CORRUPTED_STORAGE_OBJECT")) {
+      return null;
+    }
+    const conditions = [
+      eq(auditEvents.eventName, "backup.archive.failed"),
+      eq(auditEvents.resourceType, "backup_archive"),
+      eq(auditEvents.resourcePublicId, row.publicId),
+    ];
+    if (row.correlationId) conditions.push(eq(auditEvents.correlationId, row.correlationId));
+    const [event] = await deps.db
+      .select({ safeCounts: auditEvents.safeCounts, attributes: auditEvents.attributes })
+      .from(auditEvents)
+      .where(and(...conditions))
+      .orderBy(desc(auditEvents.occurredAt), desc(auditEvents.id))
+      .limit(1);
+    return event ? storageFindingsFromAudit(event.safeCounts, event.attributes) : null;
   }
 
   async function computeLastKnownGoodId(tx?: Tx): Promise<string | null> {
@@ -578,23 +613,31 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       }
     }
 
-    // Pre-verify every referenced object exists and matches its recorded digest before sealing archive stream
+    // Pre-verify every referenced object exists and matches its recorded digest before sealing archive stream.
+    // LD-P4a: every object is checked and all findings are reported at once (counts per source table, the first few
+    // record public ids, the runbook), never the storage key or file name. Any stat error other than "not found"
+    // propagates unchanged: it is never counted as an absent object.
+    const findings: StorageFinding[] = [];
     for (const item of collected.values()) {
       const stat = await deps.storage.stat(item.storageKey);
       if (!stat) {
-        throw new DomainError(
-          "UNAVAILABLE",
-          "MISSING_STORAGE_OBJECT",
-          "A private storage object referenced by the database is missing on disk; backup refused to prevent silent partial evidence.",
-        );
+        findings.push({ kind: "missing", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
+      } else if (stat.size !== item.expectedSize || stat.sha256 !== item.expectedSha256) {
+        findings.push({ kind: "corrupted", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
       }
-      if (stat.size !== item.expectedSize || stat.sha256 !== item.expectedSha256) {
-        throw new DomainError(
-          "UNAVAILABLE",
-          "CORRUPTED_STORAGE_OBJECT",
-          "A private storage object digest did not match its database record; backup refused.",
-        );
-      }
+    }
+    const findingsSummary = summariseStorageFindings(findings);
+    if (findingsSummary) {
+      deps.logger.warn("backup refused: referenced private objects are missing or altered", {
+        reason_code: findingsSummary.reasonCode,
+        objects_missing: findingsSummary.missing,
+        objects_altered: findingsSummary.corrupted,
+        storage_tables: findingsSummary.tables.map((t) => `${t.table}:${String(t.missing)}:${String(t.corrupted)}`).join(","),
+        storage_records: findingsSummary.examples.join(","),
+        storage_records_more: findingsSummary.examplesMore,
+        runbook: findingsSummary.runbook,
+      });
+      throw new StorageFindingsError(findingsSummary);
     }
 
     return {
@@ -949,7 +992,11 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
               actor: runOpts.actorUserId ? { userId: runOpts.actorUserId, role: "admin" } : { role: "system" },
               resource: { type: "backup_archive", publicId: archivePublicId },
               correlationId,
-              attributes: { trigger },
+              ...(error instanceof StorageFindingsError ? { safeCounts: storageFindingsAuditCounts(error.summary) } : {}),
+              attributes: {
+                trigger,
+                ...(error instanceof StorageFindingsError ? storageFindingsAuditAttributes(error.summary) : {}),
+              },
             },
             tx,
           );
@@ -2072,6 +2119,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           releasedAt: hold.releasedAt,
         })),
         remoteCopies,
+        storageFindings: await loadStorageFindings(row),
       };
     },
 

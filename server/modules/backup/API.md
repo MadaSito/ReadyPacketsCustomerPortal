@@ -70,7 +70,7 @@ export interface RestoreContinuityReport {
   sessionsRevoked: number;
   singleUseTokensRetired: number;
   ephemeralChallengesCleared: number;
-  downloadTicketsCleared: number;
+  downloadTicketsCleared: number; // N-P29: file_download_tickets + knowledge_attachment_tickets + file_archive_tickets
   totpWatermarksAdvanced: number;
   passkeyCountersReconciled: number;
   recoveryCodesReconciled: number;
@@ -149,6 +149,10 @@ export interface BackupModule extends ModuleLifecycle {
     verifications: BackupVerificationSummary[];
     restores: RestoreDrillSummary[]; // Populated by operator CLI drills (`restore-isolated.ts --record-drill` / `--backup-id`)
     holds: BackupLegalHoldView[];
+    remoteCopies: readonly BackupRemoteCopySummary[];
+    // LD-P4a: for a backup refused with MISSING_/CORRUPTED_STORAGE_OBJECT, the counts its backup.archive.failed audit
+    // event recorded; null otherwise (or when that event is no longer kept).
+    storageFindings: { missing: number; corrupted: number; tables: { table: string; missing: number; corrupted: number }[]; records: string[]; runbook: string } | null;
   }>;
   enqueueBackup(principal: SessionPrincipal, input?: { trigger?: "manual" | "pre_upgrade" }): Promise<{ backupPublicId: string; jobId: string }>;
   runBackupDirect(options?: {
@@ -211,7 +215,7 @@ Router mounted at `trpc.backup` (`server/modules/backup/router.ts`). **There is 
 | Procedure | Type | Capability | Step-up | Exact Input | Exact Output |
 | --- | --- | --- | --- | --- | --- |
 | `backup.admin.list` | `query` | `backup.read` | No | `{ cursor?: string; limit?: number /* 1..100 */; state?: OperationState } \| undefined` | `{ items: BackupArchiveSummary[]; nextCursor: string \| null; keyConfigured: boolean; keyCustodyWarning: string \| null; offHostStatusNote: string }` |
-| `backup.admin.detail` | `query` | `backup.read` | No | `{ backupPublicId: string }` | `{ archive: BackupArchiveSummary; verifications: BackupVerificationSummary[]; restores: RestoreDrillSummary[]; holds: BackupLegalHoldView[]; remoteCopies: BackupRemoteCopySummary[] }` |
+| `backup.admin.detail` | `query` | `backup.read` | No | `{ backupPublicId: string }` | `{ archive: BackupArchiveSummary; verifications: BackupVerificationSummary[]; restores: RestoreDrillSummary[]; holds: BackupLegalHoldView[]; remoteCopies: BackupRemoteCopySummary[]; storageFindings: BackupStorageFindingsView \| null }` |
 | `backup.admin.offsiteConfig` | `query` | `backup.read` | No | `void` | `OffsiteBackupConfigView` (`autoCopyAfterVerify`, `windowDays`, `destinations`, `status321`) |
 | `backup.admin.updateOffsiteConfig` | `mutation` | `backup.retention.manage` + `storage.manage` | **Yes** | `{ autoCopyAfterVerify: boolean; windowDays: number /* 1..90 */; destinations: { connectionPublicId: string; assigned: boolean; enabled: boolean; retentionNote?: string }[] /* max 8 assigned */ }` | `OffsiteBackupConfigView` |
 | `backup.admin.copyOffsiteNow` | `mutation` | `backup.run` | **Yes** | `{ backupPublicId: string; connectionPublicId?: string }` | `{ queued: BackupRemoteCopySummary[] }` |
@@ -264,6 +268,9 @@ Router mounted at `trpc.backup` (`server/modules/backup/router.ts`). **There is 
   - No other finding is downgraded to a warning, and nothing is removed for a `/2` archive.
 - `/1`, no attachment rows: identical to before.
 - The backup refuses (`MISSING_STORAGE_OBJECT`) when a knowledge attachment row's file is missing on disk, as for order files.
+- LD-P4a: the pre-verify checks every referenced object and reports all findings at once (`StorageFindingsError`, a `DomainError` with code `UNAVAILABLE`). The reason is `MISSING_STORAGE_OBJECT` when any object is absent, otherwise `CORRUPTED_STORAGE_OBJECT`. `details`: `missing_count`, `corrupted_count`, `source_tables`, `table_counts` (`table:missing:altered`), `record_public_ids` (first 5, `table/public_id`, absent ones first), `records_more`, `runbook`. The same counts go to a warn log line, to `backup.archive.failed` (`safeCounts.objects_missing` / `objects_altered`; attributes `storage_tables`, `storage_records` with the first 4) and to `backup.admin.detail.storageFindings`. Never a storage key or a file name. A stat error other than "not found" is not a finding: it fails the backup as before. Any corrupted object in any table still blocks backups (recorded as N-P31).
+- LD-P4b: `scripts/ops/backup/knowledge-orphans.ts` (`dist/ops/knowledge-orphans.js`, wrapper `deploy/knowledge-orphans.sh`) lists, and with `--apply` plus the typed `REMOVE <count>` removes, the live `knowledge_article_attachments` rows whose file is absent, with their tickets, using the same removal as the `/1` restore (`knowledgeOrphans.ts`). Runbook: `docs/operations/BACKUP_AND_RESTORE.md` section 2a.
+- N-P29: restore step 4 also deletes every `knowledge_attachment_tickets` and `file_archive_tickets` row (expected row counts adjusted), so no download ticket issued before the backup survives a restore.
 - `BackupModuleOptions.writerInTestOnly` exists for unit tests only. It is never set by the application container or the CLI, and `createBackupModule` refuses it (`FORBIDDEN / BACKUP_TEST_WRITER_FORBIDDEN`) when `RP_DEPLOYMENT_PROFILE` or `NODE_ENV` is `production`.
 - The archive row does not store the manifest version, so the archive list and detail cannot mark a `/1` archive without decrypting it; the warning appears only when a scratch-restore verification runs (recovery credentials configured) or on restore. Recorded as N-P22.
 

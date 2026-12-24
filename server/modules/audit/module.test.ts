@@ -305,6 +305,25 @@ describe("audit center (real MySQL, real emitter)", () => {
       expect(await countEvents("audit.export.downloaded")).toBe(failedBefore + 1);
       const [failed] = await t.db.select().from(auditEvents).where(eq(auditEvents.eventName, "audit.export.downloaded")).orderBy(desc(auditEvents.id)).limit(1);
       expect(failed).toMatchObject({ outcome: "failed", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+
+      // N-P30: when that failed-download audit write itself throws, it is logged with the reason code and the
+      // caller still gets the ORIGINAL unavailable error, never the audit error.
+      const original = h.deps.audit.record.bind(h.deps.audit);
+      const record = vi.spyOn(h.deps.audit, "record").mockImplementation(async (event, tx) => {
+        if (event.eventName === "audit.export.downloaded" && event.outcome === "failed") throw new Error("synthetic audit outage");
+        return original(event, tx);
+      });
+      const logged = vi.spyOn(h.deps.logger, "error");
+      try {
+        const error = await mod.openExportDownload(admin, id).then(() => null, (e: unknown) => e);
+        expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+        expect(logged).toHaveBeenCalledWith("audit export failed-download audit write failed", {
+          export_id: id, reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE", errorName: "Error",
+        });
+      } finally {
+        record.mockRestore();
+        logged.mockRestore();
+      }
     });
 
     it("cancels the job if the requester is no longer an active admin", async () => {
