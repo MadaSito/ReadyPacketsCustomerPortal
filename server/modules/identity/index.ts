@@ -379,9 +379,9 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       refHistoryIdAtInTx: orderRef.refHistoryIdAtInTx,
       isTrashedInTx: (tx, userId, opts) => isTrashedUserInTx(tx, userId, opts),
       async displayNameInTx(tx, userId) {
+        const row = await repo.byId(userId, { tx, includeGone: true });
+        if (!row || !isLiveUserRow(row) || isErasedUserRow(row)) return null;
         try {
-          const row = await repo.byId(userId, { tx, includeGone: true });
-          if (!row || !isLiveUserRow(row) || isErasedUserRow(row)) return null;
           const name = deps.crypto.decrypt(row.nameEnc, nameAad(row.publicId)).trim();
           return name === "" ? null : name;
         } catch {

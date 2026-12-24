@@ -3,7 +3,8 @@
  * A missing method fails closed (UNAVAILABLE) instead of silently skipping a security step.
  */
 import { DomainError } from "../../core/errors.js";
-import type { DbOrTx, Tx } from "../../core/types.js";
+import { getRequestContext } from "../../core/requestContext.js";
+import type { DbOrTx, Logger, Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import type { UserRole } from "../../../shared/domain.js";
 
@@ -240,13 +241,24 @@ export async function requirePromotions(services: Services, tx?: DbOrTx): Promis
  * here knows a column or an encryption context. The trimmed name, or null when identity answers null, throws, or the
  * port is missing (fail closed to the neutral label). Never the e-mail address.
  */
-export async function editorDisplayNameInTx(services: Services, tx: DbOrTx, userId: number): Promise<string | null> {
+export async function editorDisplayNameInTx(
+  services: Services,
+  tx: DbOrTx,
+  userId: number,
+  logger?: Logger,
+): Promise<string | null> {
   const identity = (services as Partial<Services>).identity;
   const displayName = method<(tx: DbOrTx, userId: number) => Promise<string | null>>((identity as { users?: unknown } | undefined)?.users, "displayNameInTx");
   if (!displayName) return null;
   try {
     return await displayName(tx, userId);
   } catch {
+    const context = getRequestContext();
+    logger?.warn("workflow editor display name unavailable", {
+      code: "WORKFLOW_EDITOR_NAME_UNAVAILABLE",
+      userId,
+      correlationId: context?.correlationId ?? context?.requestId ?? null,
+    });
     return null;
   }
 }

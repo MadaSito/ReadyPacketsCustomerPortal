@@ -1,4 +1,4 @@
-import { validation } from "../../core/errors.js";
+import { DomainError, validation } from "../../core/errors.js";
 import type { Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import type { WorkflowStage } from "../../../shared/workflowStages.js";
@@ -76,7 +76,8 @@ export async function checkStageTargets(services: Services, stages: readonly Wor
     try {
       await storage.validateStageFileSyncTargets([stage], tx);
     } catch (err) {
-      const detail = err instanceof Error && err.message ? err.message : "File sync target is unavailable.";
+      if (!(err instanceof DomainError) || err.code !== "VALIDATION") throw err;
+      const detail = err.safeMessage || "File sync target is unavailable.";
       warnings.push({
         severity: "warning",
         code: "STAGE_FILE_SYNC_DISABLED_WARNING",

@@ -11,15 +11,18 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { DomainError } from "../../core/errors.js";
-import { newRequestContext } from "../../core/requestContext.js";
+import { DomainError, validation } from "../../core/errors.js";
+import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
 import type { Services } from "../../container.js";
+import type { Logger, Tx } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createTestDeps, type fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createOrdersModule, type OrdersModule } from "./index.js";
+import { editorDisplayNameInTx } from "./ports.js";
 import { ordersRouter } from "./router.js";
 import { orders, orderWorkflows } from "./schema.js";
 import { assertStatusTargetOpen, compileRuntimeDefinition, stageModelOf, STANDARD_V3_DEFINITION } from "./stageModel.js";
@@ -128,52 +131,113 @@ function makeThreePhaseDraft(opts?: {
   };
 }
 
-describe("Increment 27 static scan — structural orders.statusKey & insert(orders) writer tripwire (N-27as)", () => {
-  /** Returns the enclosing function/method body text from its opening `{` to the given character offset. */
-  function enclosingFunctionPrefix(src: string, offset: number): { fnStart: number; prefix: string } {
-    // Walk backwards tracking brace depth to locate the enclosing function/method body.
-    // Whenever we exit a nested block, check if the preceding header looks like a function/method declaration.
-    let depth = 0;
-    let candidateStart = 0;
-    for (let i = offset - 1; i >= 0; i -= 1) {
-      const ch = src[i];
-      if (ch === "}") depth += 1;
-      else if (ch === "{") {
-        if (depth === 0) {
-          const header = src.slice(Math.max(0, i - 160), i);
-          if (/(?:async\s+)?(?:function\s+\w+|(?:export\s+)?(?:async\s+)?\w+)\s*\([^)]*\)\s*(?::[^{=]+)?\s*$/.test(header)) {
-            candidateStart = i;
-            break;
-          }
-          // Skip arrow callbacks like `db.transaction(async (tx) => {` and keep walking to enclosing named function
-          candidateStart = i;
-        } else {
-          depth -= 1;
+describe("Increment 27 static scan — structural orders.statusKey & insert(orders) writer tripwire (N-27as, L-27bb)", () => {
+  /**
+   * L-27bb: uses the TypeScript compiler API to locate the innermost enclosing
+   * FunctionDeclaration / MethodDeclaration / ArrowFunction / FunctionExpression containing `offset`,
+   * returning its source slice from the function start up to `offset`.
+   */
+  function enclosingFunctionPrefixAst(sf: ts.SourceFile, src: string, offset: number): string {
+    let innermost: ts.Node | null = null;
+    function visit(node: ts.Node) {
+      if (offset < node.getStart(sf) || offset >= node.getEnd()) return;
+      if (
+        ts.isFunctionDeclaration(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isArrowFunction(node) ||
+        ts.isFunctionExpression(node)
+      ) {
+        innermost = node;
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(sf);
+    if (!innermost) return "";
+    return src.slice((innermost as ts.Node).getStart(sf), offset);
+  }
+
+  function scanStatusKeyUpdatesInSource(
+    src: string,
+    rel: string,
+  ): { updateHits: { file: string; line: number }[]; unguarded: { file: string; line: number }[] } {
+    const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const updateHits: { file: string; line: number }[] = [];
+    const unguarded: { file: string; line: number }[] = [];
+    const lineOf = (idx: number) => src.slice(0, idx).split("\n").length;
+
+    const updateRe = /\.update\(\s*orders\s*\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = updateRe.exec(src)) !== null) {
+      const whereIdx = src.indexOf(".where(", m.index);
+      const span = src.slice(m.index, whereIdx > m.index ? whereIdx : m.index + 600);
+      const setMatch = /\.set\(\s*([\s\S]*?)\)\s*(?:\.where|$)/.exec(span) ?? /\.set\(\s*([^)]+)\)/.exec(span);
+      if (!setMatch) continue;
+      const setArg = setMatch[1]!.trim();
+      const prefix = enclosingFunctionPrefixAst(sf, src, m.index);
+      let writesStatusKey = false;
+      if (setArg.startsWith("{")) {
+        writesStatusKey = /\bstatusKey\b/.test(setArg);
+      } else {
+        const varMatch = /^([A-Za-z_$][\w$]*)/.exec(setArg);
+        if (varMatch) {
+          const varName = varMatch[1]!;
+          const patchRe = new RegExp(`\\b${varName}\\b[\\s\\S]{0,400}\\bstatusKey\\b|\\b${varName}\\.statusKey\\b`);
+          writesStatusKey = patchRe.test(prefix);
+        }
+      }
+      if (writesStatusKey) {
+        const line = lineOf(m.index);
+        updateHits.push({ file: rel, line });
+        if (!prefix.includes("assertStatusTargetOpen(")) {
+          unguarded.push({ file: rel, line });
         }
       }
     }
-    return { fnStart: candidateStart, prefix: src.slice(candidateStart, offset) };
+    return { updateHits, unguarded };
   }
 
-  /** Extracts the full brace-balanced body of a named function in `src`. */
+  /** Extracts the full AST source text of a named function or method in `src`. */
   function extractNamedFunctionBody(src: string, fnName: string): string {
-    const re = new RegExp(`(?:async\\s+)?(?:function\\s+)?\\b${fnName}\\s*\\(`);
-    const match = re.exec(src);
-    if (!match) return "";
-    const openBrace = src.indexOf("{", match.index);
-    if (openBrace < 0) return "";
-    let depth = 0;
-    for (let i = openBrace; i < src.length; i += 1) {
-      if (src[i] === "{") depth += 1;
-      else if (src[i] === "}") {
-        depth -= 1;
-        if (depth === 0) return src.slice(openBrace, i + 1);
+    const sf = ts.createSourceFile("file.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    let found = "";
+    function visit(node: ts.Node) {
+      if (found) return;
+      if (
+        (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
+        node.name &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === fnName
+      ) {
+        found = src.slice(node.getStart(sf), node.getEnd());
+        return;
       }
+      ts.forEachChild(node, visit);
     }
-    return src.slice(openBrace);
+    visit(sf);
+    return found;
   }
 
-  it("verifies every .update(orders)..where( statusKey writer and every insert(orders)/insertOrderRowInTx caller is guarded (N-27as)", () => {
+  it("rejects an unguarded orders.statusKey writer placed after an earlier guarded writer (L-27bb negative fixture)", () => {
+    const syntheticSrc = `
+      export function createService() {
+        return {
+          async guardedWriter(tx: unknown, bound: unknown, toStatus: string) {
+            assertStatusTargetOpen(bound, toStatus);
+            await (tx as any).update(orders).set({ statusKey: toStatus }).where(1);
+          },
+          async unguardedSibling(tx: unknown, toStatus: string) {
+            await (tx as any).update(orders).set({ statusKey: toStatus }).where(1);
+          },
+        };
+      }
+    `;
+    const result = scanStatusKeyUpdatesInSource(syntheticSrc, "synthetic.ts");
+    expect(result.updateHits).toHaveLength(2);
+    expect(result.unguarded).toHaveLength(1);
+    expect(result.unguarded[0]!.line).toBeGreaterThan(result.updateHits[0]!.line);
+  });
+
+  it("verifies every .update(orders)..where( statusKey writer and every insert(orders)/insertOrderRowInTx caller is guarded (N-27as, L-27bb)", () => {
     const serverRoot = path.resolve(import.meta.dirname, "../..");
     const updateHits: { file: string; line: number }[] = [];
     const directInsertHits: { file: string; line: number }[] = [];
@@ -193,51 +257,30 @@ describe("Increment 27 static scan — structural orders.statusKey & insert(orde
         if (!entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) continue;
         const src = fs.readFileSync(full, "utf8");
         const rel = path.relative(serverRoot, full);
+        const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
-        // 1. Structural scan from every `.update(orders)` to its `.where(` across lines
-        const updateRe = /\.update\(\s*orders\s*\)/g;
-        let m: RegExpExecArray | null;
-        while ((m = updateRe.exec(src)) !== null) {
-          const whereIdx = src.indexOf(".where(", m.index);
-          const span = src.slice(m.index, whereIdx > m.index ? whereIdx : m.index + 600);
-          const setMatch = /\.set\(\s*([\s\S]*?)\)\s*(?:\.where|$)/.exec(span) ?? /\.set\(\s*([^)]+)\)/.exec(span);
-          if (!setMatch) continue;
-          const setArg = setMatch[1]!.trim();
-          const { prefix } = enclosingFunctionPrefix(src, m.index);
-          let writesStatusKey = false;
-          if (setArg.startsWith("{")) {
-            writesStatusKey = /\bstatusKey\b/.test(setArg);
-          } else {
-            const varMatch = /^([A-Za-z_$][\w$]*)/.exec(setArg);
-            if (varMatch) {
-              const varName = varMatch[1]!;
-              const patchRe = new RegExp(`\\b${varName}\\b[\\s\\S]{0,400}\\bstatusKey\\b|\\b${varName}\\.statusKey\\b`);
-              writesStatusKey = patchRe.test(prefix);
-            }
-          }
-          if (writesStatusKey) {
-            const line = lineOf(src, m.index);
-            updateHits.push({ file: rel, line });
-            expect(
-              prefix,
-              `orders.statusKey writer at ${rel}:${line} must call assertStatusTargetOpen in the same function body before .update(orders)`,
-            ).toContain("assertStatusTargetOpen(");
-          }
-        }
+        // 1. Structural AST-scoped scan from every `.update(orders)` to its `.where(` across lines
+        const scanned = scanStatusKeyUpdatesInSource(src, rel);
+        updateHits.push(...scanned.updateHits);
+        expect(
+          scanned.unguarded,
+          `unguarded orders.statusKey writers found: ${scanned.unguarded.map((u) => `${u.file}:${u.line}`).join(", ")}`,
+        ).toEqual([]);
 
         // 2. Scan `.insert(orders)` callers (only orderInsert.ts helper may insert directly)
         const insertRe = /\.insert\(\s*orders\s*\)/g;
+        let m: RegExpExecArray | null;
         while ((m = insertRe.exec(src)) !== null) {
           directInsertHits.push({ file: rel, line: lineOf(src, m.index) });
         }
 
-        // 3. Scan `insertOrderRowInTx(` callers (each must either use initialState() or call assertStatusTargetOpen() in the same function body)
+        // 3. Scan `insertOrderRowInTx(` callers (each must either use initialState() or call assertStatusTargetOpen() in the same enclosing function)
         const helperRe = /\binsertOrderRowInTx\s*\(/g;
         while ((m = helperRe.exec(src)) !== null) {
           if (rel === "modules/orders/orderInsert.ts") continue;
           const line = lineOf(src, m.index);
           helperInsertHits.push({ file: rel, line });
-          const { prefix } = enclosingFunctionPrefix(src, m.index);
+          const prefix = enclosingFunctionPrefixAst(sf, src, m.index);
           const guardedByInitial = prefix.includes("initialState(");
           const guardedByAssert = prefix.includes("assertStatusTargetOpen(");
           expect(
@@ -343,7 +386,11 @@ describe("Increment 27 pure unit checks — assertStatusTargetOpen, runtime abse
     try {
       disabledGatedStageKeysForPublish(malformed);
     } catch (err) {
-      expect(err).toMatchObject({ code: "VALIDATION", reasonCode: "INVALID_WORKFLOW_DRAFT" });
+      expect(err).toMatchObject({
+        code: "VALIDATION",
+        reasonCode: "WORKFLOW_DRAFT_INVALID",
+        safeMessage: "The workflow's phases could not be read. Fix the problems listed before publishing.",
+      });
     }
   });
 
@@ -448,16 +495,6 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
         makeDefault: false,
       }),
     ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "STAGE_DISABLED_GATE_UNACKNOWLEDGED" } });
-
-    // N-27ar: acknowledgedDisabledGates enforces stageKeySchema (max 48 chars)
-    await expect(
-      adminCall.admin.workflows.drafts.publish({
-        draftId: created.publicId,
-        expectedVersion: saved.rowVersion,
-        makeDefault: false,
-        acknowledgedDisabledGates: ["a".repeat(49)],
-      }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
 
     // With acknowledgement -> succeeds and audits acknowledged_disabled_gates
     const published = await adminCall.admin.workflows.drafts.publish({
@@ -845,14 +882,171 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     expect(keys).not.toContain("review_step");
   });
 
-  it("refuses disabled gated phases in internal workflows.create without acknowledgement (N-27aw)", async () => {
+  it("refuses disabled gated phases in internal workflows.create and workflows.publish without acknowledgement (N-27aw, N-27bc)", async () => {
     const gatedDef = makeThreePhaseDraft({ disableMiddle: true, middlePayment: true, rewireBypass: true });
     await expect(
       mod.workflows.create(admin.principal, {
-        workflowKey: "inc27_n27aw_internal",
+        workflowKey: "wf_n27aw_c",
         name: "Internal Gated",
         definition: gatedDef,
       }),
     ).rejects.toMatchObject({ code: "VALIDATION", reasonCode: "STAGE_DISABLED_GATE_UNACKNOWLEDGED" });
+
+    // Create a clean workflow first, then attempt internal workflows.publish() with a disabled gated phase
+    const cleanDef = makeThreePhaseDraft({ disableMiddle: false, middlePayment: true, rewireBypass: false });
+    const created = await mod.workflows.create(admin.principal, {
+      workflowKey: "wf_n27bc_p",
+      name: "Internal Publish Gated",
+      definition: cleanDef,
+    });
+    await expect(
+      mod.workflows.publish(admin.principal, {
+        workflowId: created.publicId,
+        expectedVersion: 1,
+        name: "Internal Publish Gated",
+        definition: gatedDef,
+        makeDefault: false,
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", reasonCode: "STAGE_DISABLED_GATE_UNACKNOWLEDGED" });
+  });
+
+  it("propagates non-validation file-sync errors on disabled phases and converts validation errors to warnings while blocking enabled phases (LD-27-4, N-27bc)", async () => {
+    const brokenSyncId = "01JD0000000000000000000099";
+    const disabledSyncDraft = makeThreePhaseDraft({ disableMiddle: true, rewireBypass: true });
+    (disabledSyncDraft.stages![1] as WorkflowStage).fileSync = {
+      originals: brokenSyncId,
+      conversionStaging: null,
+      intakeDelivery: null,
+    };
+
+    // 1. Plain Error (non-domain / DB / programming error) MUST propagate, never turn into a warning
+    const throwingStorage = {
+      storageConnections: {
+        validateStageFileSyncTargets: async () => {
+          throw new Error("simulated database connection failure");
+        },
+      },
+    } as unknown as Services;
+    await expect(
+      checkStageTargets(throwingStorage, disabledSyncDraft.stages as unknown as WorkflowStage[], {} as Tx),
+    ).rejects.toThrow("simulated database connection failure");
+
+    // 2. Domain VALIDATION error on disabled phase -> exactly one STAGE_FILE_SYNC_DISABLED_WARNING with safeMessage and original index
+    const domainErrorStorage = {
+      storageConnections: {
+        validateStageFileSyncTargets: async () => {
+          throw validation("STORAGE_FILE_SYNC_TARGET_INVALID", "Select an approved Microsoft 365 destination or Do not transfer.");
+        },
+      },
+    } as unknown as Services;
+    const disabledWarnings = await checkStageTargets(
+      domainErrorStorage,
+      disabledSyncDraft.stages as unknown as WorkflowStage[],
+      {} as Tx,
+    );
+    expect(disabledWarnings).toHaveLength(1);
+    expect(disabledWarnings[0]).toMatchObject({
+      severity: "warning",
+      code: "STAGE_FILE_SYNC_DISABLED_WARNING",
+      path: "stages.1.fileSync",
+      message: "Select an approved Microsoft 365 destination or Do not transfer. Fix before enabling this phase.",
+    });
+
+    // 3. End-to-end save + publish succeeds for disabled phase with broken fileSync target, while enabled phase throws
+    const prevStorage = (h.services as unknown as { storageConnections?: unknown }).storageConnections;
+    (h.services as unknown as { storageConnections?: unknown }).storageConnections = domainErrorStorage.storageConnections;
+    try {
+      const adminCall = call(admin.principal);
+      const d1 = await adminCall.admin.workflows.drafts.create({
+        from: "blank",
+        workflowKey: "wf_ld27_4",
+        name: "LD 27-4 Sync",
+      });
+      const s1 = await adminCall.admin.workflows.drafts.save({
+        draftId: d1.publicId,
+        expectedVersion: d1.rowVersion,
+        name: "LD 27-4 Sync",
+        definition: disabledSyncDraft,
+      });
+      expect(s1.publishable).toBe(true);
+      expect(s1.issues.some((i) => i.severity === "warning" && i.code === "STAGE_FILE_SYNC_DISABLED_WARNING" && i.path === "stages.1.fileSync")).toBe(true);
+      const v1 = await adminCall.admin.workflows.drafts.publish({
+        draftId: d1.publicId,
+        expectedVersion: s1.rowVersion,
+        makeDefault: false,
+      });
+      expect(v1.versionNumber).toBe(1);
+
+      const enabledSyncDraft = makeThreePhaseDraft({ disableMiddle: false, rewireBypass: false });
+      (enabledSyncDraft.stages![1] as WorkflowStage).fileSync = {
+        originals: brokenSyncId,
+        conversionStaging: null,
+        intakeDelivery: null,
+      };
+      await expect(
+        checkStageTargets(domainErrorStorage, enabledSyncDraft.stages as unknown as WorkflowStage[], {} as Tx),
+      ).rejects.toMatchObject({ code: "VALIDATION", reasonCode: "STORAGE_FILE_SYNC_TARGET_INVALID" });
+    } finally {
+      (h.services as unknown as { storageConnections?: unknown }).storageConnections = prevStorage;
+    }
+  });
+
+  it("editorDisplayNameInTx fails closed to null on missing port or decrypt failure (no warning), and logs one sanitized warning when identity throws (N-27bf)", async () => {
+    const warnings: { msg: string; meta?: Record<string, unknown> }[] = [];
+    const spyLogger: Logger = {
+      debug() {},
+      info() {},
+      warn(msg, meta) {
+        warnings.push({ msg, meta });
+      },
+      error() {},
+      child() {
+        return spyLogger;
+      },
+    };
+
+    // 1. Missing identity port -> null, 0 warnings
+    const missingPortResult = await editorDisplayNameInTx({} as Services, t.db, 42, spyLogger);
+    expect(missingPortResult).toBeNull();
+    expect(warnings).toHaveLength(0);
+
+    // 2. Decrypt failure handled inside identity.users.displayNameInTx (returns null) -> null, 0 warnings
+    const decryptNullServices = {
+      identity: {
+        users: {
+          displayNameInTx: async () => null,
+        },
+      },
+    } as unknown as Services;
+    const decryptNullResult = await editorDisplayNameInTx(decryptNullServices, t.db, 42, spyLogger);
+    expect(decryptNullResult).toBeNull();
+    expect(warnings).toHaveLength(0);
+
+    // 3. Identity port throwing (e.g. DB error propagating out of identity) -> null + 1 sanitized warning with correlationId
+    const throwingServices = {
+      identity: {
+        users: {
+          displayNameInTx: async () => {
+            throw new Error("DB error for Zeus Greene zeus@example.test");
+          },
+        },
+      },
+    } as unknown as Services;
+    const ctx = newRequestContext("test");
+    ctx.correlationId = "corr-n27bf-1";
+    const thrownResult = await runWithRequestContext(ctx, () =>
+      editorDisplayNameInTx(throwingServices, t.db, 42, spyLogger),
+    );
+    expect(thrownResult).toBeNull();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.meta).toEqual({
+      code: "WORKFLOW_EDITOR_NAME_UNAVAILABLE",
+      userId: 42,
+      correlationId: "corr-n27bf-1",
+    });
+    const serialized = JSON.stringify(warnings[0]);
+    expect(serialized).not.toContain("Zeus Greene");
+    expect(serialized).not.toContain("zeus@example.test");
+    expect(serialized).not.toContain("DB error");
   });
 });

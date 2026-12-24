@@ -253,8 +253,8 @@ export function disabledGatedStageKeysForPublish(
   const parsed = workflowStagesSchema.safeParse(definition.stages);
   if (!parsed.success) {
     throw validation(
-      "INVALID_WORKFLOW_DRAFT",
-      "Workflow phases failed validation; disabled-phase gate acknowledgement cannot be bypassed.",
+      "WORKFLOW_DRAFT_INVALID",
+      "The workflow's phases could not be read. Fix the problems listed before publishing.",
     );
   }
   const found = findDisabledGatedStages({
