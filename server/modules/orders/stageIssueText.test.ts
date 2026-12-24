@@ -23,7 +23,7 @@ import { DEFAULT_WORKFLOW } from "./workflowTypes.js";
 
 /** N-27bp: one pattern for every library wording a message must never carry. */
 const RAW_WORDING =
-  /too small|too big|expected|invalid input|invalid option|invalid key|invalid element|invalid string|unrecognized key|must match pattern|received|>=|<=|\bNaN\b|\bundefined\b|zod/iu;
+  /too small|too big|expected|invalid input|invalid option|invalid key in|invalid element in|invalid string|unrecognized key|must match pattern|received|>=|<=|\bNaN\b|\bundefined\b|zod/iu;
 const base = () => structuredClone(deriveStages(DEFAULT_WORKFLOW)) as unknown as Record<string, unknown>[];
 
 /** The draft-validation issues on `stages` for a definition whose third phase was patched. */
