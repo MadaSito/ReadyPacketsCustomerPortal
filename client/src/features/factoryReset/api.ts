@@ -106,7 +106,8 @@ export type ReasonCode =
   | "EVIDENCE_NOT_INDEPENDENT"
   | "STALE_RUNNING"
   | "STEP_FAILED"
-  | "RESET_BUSY";
+  | "RESET_BUSY"
+  | "CONFIGURATION_GROUP_TOO_LARGE";
 
 export type RequiredAcknowledgement =
   | "evidence_exported"
@@ -403,11 +404,14 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   LEASE_HELD: "Another administrator currently holds the active run lease.",
   LEASE_LOST: "Your run lease expired. Continue the reset to re-acquire the lease.",
   LOCKOUT_RISK: "This reset cannot proceed because it would leave no local MFA administrator.",
-  MANIFEST_CHANGED: "The server release changed while this run was open. Review or abandon the run.",
+  MANIFEST_CHANGED:
+    "The server release changed while this reset was open. Cancel this scheduled reset (or abandon it if it has already started), then preview again.",
   STALE_RUNNING: "The previous runner stopped unexpectedly. You can continue or abandon this run.",
   STEP_FAILED: "A reset stage failed. Review the error and either continue or abandon this run.",
   RESET_BUSY: "Another change was being saved at the same moment. Try again.",
   FACTORY_RESET_IN_PROGRESS: "A factory reset is open and holds the system gate.",
+  CONFIGURATION_GROUP_TOO_LARGE:
+    "A configuration group is too large to clear in one atomic step. Reduce its rows or abandon an in-progress reset, then preview again.",
 };
 
 /**
