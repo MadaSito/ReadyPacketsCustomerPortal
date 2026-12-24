@@ -48,7 +48,7 @@ export function WorkflowCompareView({
   omittedDraftStages = 0,
 }: WorkflowCompareViewProps) {
   return (
-    <div className="grid min-w-0 gap-4">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center gap-2 text-sm text-body">
         <span className="font-semibold text-ink">{workflowName}</span>
         <span aria-hidden="true">·</span>
@@ -83,7 +83,7 @@ export function WorkflowCompareView({
         </Callout>
       ) : null}
 
-      <div className="grid min-w-0 gap-3">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
         {diff.stages.map((stage) => {
           const badge = KIND_BADGE[stage.kind];
           const moved =
@@ -92,13 +92,14 @@ export function WorkflowCompareView({
             stage.fromIndex !== stage.toIndex;
 
           return (
-            <Card key={stage.stageKey} className="grid min-w-0 gap-3 p-4">
+            <Card key={stage.stageKey} className="min-w-0 overflow-hidden">
+              <div className="flex min-w-0 flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold break-words text-ink">
                     {stage.label}
                   </h2>
-                  <p className="font-mono text-xs text-muted">{stage.stageKey}</p>
+                  <p className="font-mono text-xs break-all text-muted">{stage.stageKey}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge tone={badge.tone}>{badge.label}</Badge>
@@ -123,7 +124,7 @@ export function WorkflowCompareView({
                     : "No field changes in this phase."}
                 </p>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="min-w-0 max-w-full overflow-x-auto">
                   <table className="w-full min-w-[28rem] border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-line text-muted">
@@ -142,10 +143,10 @@ export function WorkflowCompareView({
                           <th scope="row" className="py-2 pr-3 font-medium text-ink">
                             {change.label}
                           </th>
-                          <td className="py-2 pr-3 break-words whitespace-pre-wrap text-body">
+                          <td className="max-w-[20rem] py-2 pr-3 [overflow-wrap:anywhere] whitespace-pre-wrap text-body">
                             {change.before ?? "—"}
                           </td>
-                          <td className="py-2 break-words whitespace-pre-wrap text-ink">
+                          <td className="max-w-[20rem] py-2 [overflow-wrap:anywhere] whitespace-pre-wrap text-ink">
                             {change.after ?? "—"}
                           </td>
                         </tr>
@@ -158,6 +159,7 @@ export function WorkflowCompareView({
               {stage.changesTruncated ? (
                 <p className="text-xs font-medium text-muted">More changes not shown.</p>
               ) : null}
+              </div>
             </Card>
           );
         })}
@@ -271,8 +273,9 @@ export default function WorkflowComparePage() {
   }
 
   if (compareQuery.error) {
-    const domainCode = safeError(compareQuery.error)?.domainCode;
-    if (domainCode === "RATE_LIMITED") {
+    // server/trpc/trpc.ts:181 throws DomainError("RATE_LIMITED", "RATE_LIMITED", ...) for .meta({ rateLimit: "expensive" })
+    const safe = safeError(compareQuery.error);
+    if (safe?.domainCode === "RATE_LIMITED" || safe?.reasonCode === "RATE_LIMITED") {
       return (
         <>
           {header}

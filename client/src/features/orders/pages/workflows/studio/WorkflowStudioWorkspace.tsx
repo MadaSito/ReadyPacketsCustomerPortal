@@ -108,8 +108,8 @@ export function WorkflowStudioWorkspace({
   onJumpToNonStageIssue,
   focusRequest,
 }: WorkflowStudioWorkspaceProps) {
-  const [selectedIndex, setSelectedIndex] = useState(() => readInitialDeepLink(stages).stageIndex);
-  const [activeGroup, setActiveGroup] = useState<StudioSettingGroup>(() => readInitialDeepLink(stages).group);
+  const [selectedIndex, setSelectedIndex] = useState(() => focusRequest?.stageIndex ?? readInitialDeepLink(stages).stageIndex);
+  const [activeGroup, setActiveGroup] = useState<StudioSettingGroup>(() => focusRequest?.group ?? readInitialDeepLink(stages).group);
   const [prevFocusRequest, setPrevFocusRequest] = useState(focusRequest);
   const [cloneChecklist, setCloneChecklist] = useState<{ phaseLabel: string; items: readonly string[] } | null>(null);
 
@@ -241,7 +241,7 @@ export function WorkflowStudioWorkspace({
   return (
     <div
       className={cn(
-        "grid min-w-0 items-start gap-4",
+        "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-4",
         validationOpen
           ? "lg:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)] xl:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)_minmax(17rem,20rem)]"
           : "lg:grid-cols-[minmax(16rem,18rem)_minmax(0,1fr)]",

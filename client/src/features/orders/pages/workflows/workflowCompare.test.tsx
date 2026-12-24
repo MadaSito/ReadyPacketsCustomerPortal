@@ -3,21 +3,35 @@
  * Verifies plain-text rendering of markup payloads, explicit non-colour-only badges,
  * moved+changed position display, phases-only scope sentence, and zero axe violations.
  */
-import { screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { diffWorkflowDefinitions } from "@shared/workflowDiff";
 import type { WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
 import WorkflowComparePage, { WorkflowCompareView } from "./WorkflowComparePage";
+import WorkflowVersionsPage from "./WorkflowVersionsPage";
+
+const { handlers } = vi.hoisted(() => ({
+  handlers: new Map<string, (input: unknown) => unknown>(),
+}));
 
 vi.mock("@/lib/trpc", async (actual) => {
   const real = await actual<typeof trpcModule>();
   const makeProxy = (path: string[]): unknown =>
     new Proxy(() => {}, {
       get: (_t, prop) => {
-        if (prop === "queryOptions") return (input?: unknown) => ({ queryKey: [path.join("."), input], queryFn: async () => null });
+        if (prop === "queryOptions") {
+          return (input?: unknown) => ({
+            queryKey: [path.join("."), input],
+            queryFn: async () => {
+              const fn = handlers.get(path.join("."));
+              return fn ? fn(input) : null;
+            },
+          });
+        }
         if (prop === "queryKey") return (input?: unknown) => [path.join("."), input];
         return makeProxy([...path, String(prop)]);
       },
@@ -214,5 +228,140 @@ describe("Increment 27 (§11.3) — WorkflowCompareView", () => {
     );
 
     expect(screen.getByText("Invalid comparison parameters")).toBeInTheDocument();
+  });
+});
+
+describe("Increment 27 — LD-27-9 & LD-27-10 WorkflowComparePage & WorkflowVersionsPage", () => {
+  const WF_ID = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+  const V1_ID = "01JABCDEFGHJKMNPQRSTVWXYZ1";
+  const V2_ID = "01JABCDEFGHJKMNPQRSTVWXYZ2";
+  const DR_ID = "01JABCDEFGHJKMNPQRSTVWXYZ3";
+
+  beforeEach(() => {
+    handlers.clear();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("LD-27-9: WorkflowComparePage shows rate-limited callout and Try again on RATE_LIMITED", async () => {
+    handlers.set("orders.admin.workflows.versions", () => ({
+      workflow: { publicId: WF_ID, name: "Standard Flow" },
+      versions: [
+        { publicId: V2_ID, versionNumber: 2, isCurrent: true, createdAt: "2026-01-02T00:00:00Z", stateCount: 3, transitionCount: 2, stageCount: 1, orderCount: 0, changeNote: null },
+        { publicId: V1_ID, versionNumber: 1, isCurrent: false, createdAt: "2026-01-01T00:00:00Z", stateCount: 3, transitionCount: 2, stageCount: 1, orderCount: 0, changeNote: null },
+      ],
+    }));
+    handlers.set("orders.admin.workflows.compareVersions", () => {
+      throw { data: { safe: { domainCode: "RATE_LIMITED", reasonCode: "RATE_LIMITED", safeMessage: "Too many requests." } } };
+    });
+
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/compare" component={WorkflowComparePage} />
+      </main>,
+      { path: `/admin/workflows/${WF_ID}/compare?from=${V1_ID}&to=${V2_ID}` },
+    );
+
+    expect(await screen.findByText("Too many comparisons right now")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Try again/i })).toBeInTheDocument();
+  });
+
+  it("LD-27-9: WorkflowComparePage renders version labels and phase diff on success", async () => {
+    const diff = diffWorkflowDefinitions(
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "Intake v1" })] },
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "Intake v2" })] },
+    );
+    handlers.set("orders.admin.workflows.versions", () => ({
+      workflow: { publicId: WF_ID, name: "Standard Flow" },
+      versions: [
+        { publicId: V2_ID, versionNumber: 2, isCurrent: true, createdAt: "2026-01-02T00:00:00Z", stateCount: 3, transitionCount: 2, stageCount: 1, orderCount: 0, changeNote: null },
+        { publicId: V1_ID, versionNumber: 1, isCurrent: false, createdAt: "2026-01-01T00:00:00Z", stateCount: 3, transitionCount: 2, stageCount: 1, orderCount: 0, changeNote: null },
+      ],
+    }));
+    handlers.set("orders.admin.workflows.compareVersions", () => ({
+      ...diff,
+      workflowId: WF_ID,
+      fromVersionId: V1_ID,
+      fromVersionNumber: 1,
+      toVersionId: V2_ID,
+      toVersionNumber: 2,
+      toDraftId: null,
+    }));
+
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/compare" component={WorkflowComparePage} />
+      </main>,
+      { path: `/admin/workflows/${WF_ID}/compare?from=${V1_ID}&to=${V2_ID}` },
+    );
+
+    expect(await screen.findByText("Version 1")).toBeInTheDocument();
+    expect(screen.getByText("Version 2")).toBeInTheDocument();
+    expect(screen.getByText("Intake v1")).toBeInTheDocument();
+    expect(screen.getAllByText("Intake v2").length).toBeGreaterThan(0);
+  });
+
+  it("LD-27-9: WorkflowComparePage renders draft comparison with omittedDraftStages warning", async () => {
+    const diff = diffWorkflowDefinitions(
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "Intake" })] },
+      { states: BASE_STATES, stages: [makeStage({ key: "intake", customerLabel: "Intake" })] },
+    );
+    handlers.set("orders.admin.workflows.versions", () => ({
+      workflow: { publicId: WF_ID, name: "Standard Flow" },
+      versions: [
+        { publicId: V2_ID, versionNumber: 2, isCurrent: true, createdAt: "2026-01-02T00:00:00Z", stateCount: 3, transitionCount: 2, stageCount: 1, orderCount: 0, changeNote: null },
+      ],
+    }));
+    handlers.set("orders.admin.workflows.compareVersions", () => ({
+      ...diff,
+      workflowId: WF_ID,
+      fromVersionId: V2_ID,
+      fromVersionNumber: 2,
+      toVersionId: null,
+      toVersionNumber: null,
+      toDraftId: DR_ID,
+      omittedDraftStages: 2,
+    }));
+
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/compare" component={WorkflowComparePage} />
+      </main>,
+      { path: `/admin/workflows/${WF_ID}/compare?draft=${DR_ID}` },
+    );
+
+    expect(await screen.findByText(/2 draft phases could not be compared/i)).toBeInTheDocument();
+    expect(screen.getByText("Current draft")).toBeInTheDocument();
+  });
+
+  it("LD-27-10: WorkflowVersionsPage ties 'Choose two different versions.' via aria-describedby when From equals To and focuses #compare heading", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", `/admin/workflows/${WF_ID}/versions#compare`);
+    handlers.set("orders.admin.workflows.versions", () => ({
+      workflow: { publicId: WF_ID, name: "Standard Flow" },
+      versions: [
+        { publicId: V2_ID, versionNumber: 2, isCurrent: true, createdAt: "2026-01-02T00:00:00Z", stateCount: 3, transitionCount: 2, stageCount: 1, orderCount: 0, changeNote: null },
+        { publicId: V1_ID, versionNumber: 1, isCurrent: false, createdAt: "2026-01-01T00:00:00Z", stateCount: 3, transitionCount: 2, stageCount: 1, orderCount: 0, changeNote: null },
+      ],
+    }));
+
+    renderUi(
+      <main>
+        <Route path="/admin/workflows/:workflowId/versions" component={WorkflowVersionsPage} />
+      </main>,
+      { path: `/admin/workflows/${WF_ID}/versions` },
+    );
+
+    const compareHeading = await screen.findByRole("heading", { name: "Compare two versions" });
+    await waitFor(() => {
+      expect(compareHeading).toHaveFocus();
+    });
+
+    const fromSelect = screen.getByLabelText("From version");
+    await user.selectOptions(fromSelect, V2_ID);
+
+    const compareBtn = screen.getByRole("button", { name: /Compare versions/i });
+    expect(compareBtn).toBeDisabled();
+    const hint = screen.getByText("Choose two different versions.");
+    expect(compareBtn).toHaveAttribute("aria-describedby", hint.id);
   });
 });

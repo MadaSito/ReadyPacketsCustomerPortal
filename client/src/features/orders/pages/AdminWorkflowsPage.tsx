@@ -167,7 +167,7 @@ export default function AdminWorkflowsPage() {
               <h2 id="phases-notice-title" className="text-lg font-semibold text-ink">
                 Your default workflow does not use phases yet
               </h2>
-              <Button size="sm" variant="ghost" aria-label="Dismiss the phases notice" onClick={dismissNotice}>
+              <Button size="sm" variant="ghost" className="min-h-11 min-w-11" aria-label="Dismiss the phases notice" onClick={dismissNotice}>
                 Dismiss
               </Button>
             </div>
@@ -212,6 +212,7 @@ export default function AdminWorkflowsPage() {
                     {wf.isDefault ? null : wf.currentVersionPublicId ? (
                       <Button
                         size="sm"
+                        className="min-h-11 min-w-11"
                         aria-label={`Set as default: ${wf.name}`}
                         onClick={(event) => {
                           defaultFocus.current = event.currentTarget;
@@ -221,13 +222,14 @@ export default function AdminWorkflowsPage() {
                         Set as default
                       </Button>
                     ) : null}
-                    <Button size="sm" variant="secondary" aria-label={`${wf.draftPublicId ? "Continue draft" : "Edit"} ${wf.name}`} loading={createDraft.isPending && createDraft.variables?.workflowId === wf.publicId} onClick={() => void edit(wf)}>
+                    <Button size="sm" variant="secondary" className="min-h-11 min-w-11" aria-label={`${wf.draftPublicId ? "Continue draft" : "Edit"} ${wf.name}`} loading={createDraft.isPending && createDraft.variables?.workflowId === wf.publicId} onClick={() => void edit(wf)}>
                       {wf.draftPublicId ? "Continue draft" : "Edit"}
                     </Button>
                     {wf.currentVersionPublicId ? (
                       <Button
                         size="sm"
                         variant="secondary"
+                        className="min-h-11 min-w-11"
                         leadingIcon={<Copy aria-hidden="true" />}
                         aria-label={`Clone ${wf.name}`}
                         onClick={() =>
@@ -242,14 +244,14 @@ export default function AdminWorkflowsPage() {
                         Clone
                       </Button>
                     ) : null}
-                    <Link href={`/admin/workflows/${wf.publicId}/versions`} aria-label={`Versions of ${wf.name}`} className="text-sm font-semibold text-link underline-offset-2 hover:underline">
+                    <Link href={`/admin/workflows/${wf.publicId}/versions`} aria-label={`Versions of ${wf.name}`} className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-link underline-offset-2 hover:underline">
                       Versions
                     </Link>
                     {wf.versionNumber >= 2 ? (
                       <Link
                         href={`/admin/workflows/${wf.publicId}/versions#compare`}
                         aria-label={`Compare versions of ${wf.name}`}
-                        className="text-sm font-semibold text-link underline-offset-2 hover:underline"
+                        className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-link underline-offset-2 hover:underline"
                       >
                         Compare versions
                       </Link>
@@ -298,7 +300,7 @@ export default function AdminWorkflowsPage() {
               primary: true,
               cell: (draft) => (
                 <div className="grid min-w-0 gap-2">
-                  <Link href={`/admin/workflows/drafts/${draft.publicId}`} className="font-semibold text-link underline-offset-2 hover:underline">
+                  <Link href={`/admin/workflows/drafts/${draft.publicId}`} className="inline-flex min-h-11 items-center font-semibold text-link underline-offset-2 hover:underline">
                     {draft.name}
                   </Link>
                   {draft.workflowPublicId === null ? transfer.selectionControl(draft.workflowKey, draft.name) : null}
@@ -317,11 +319,22 @@ export default function AdminWorkflowsPage() {
           rowActions={(draft) => (
             <div className="flex flex-wrap gap-2 md:justify-end">
               <PublishDraftRowAction
-                draft={{ publicId: draft.publicId, name: draft.name, rowVersion: draft.rowVersion, errorCount: draft.errorCount, newWorkflow: draft.workflowPublicId === null }}
+                draft={{
+                  publicId: draft.publicId,
+                  name: draft.name,
+                  rowVersion: draft.rowVersion,
+                  errorCount: draft.errorCount,
+                  newWorkflow: draft.workflowPublicId === null,
+                  isAlreadyDefault: Boolean(
+                    draft.workflowPublicId &&
+                      workflows.data?.some((w) => w.publicId === draft.workflowPublicId && w.isDefault),
+                  ),
+                }}
               />
               <Button
                 size="sm"
                 variant="secondary"
+                className="min-h-11 min-w-11"
                 leadingIcon={<Copy aria-hidden="true" />}
                 aria-label={`Clone draft ${draft.name}`}
                 onClick={() => setCloning({ kind: "draft", draftPublicId: draft.publicId, draftName: draft.name })}
@@ -332,6 +345,7 @@ export default function AdminWorkflowsPage() {
               <Button
                 size="sm"
                 variant="ghost"
+                className="min-h-11 min-w-11"
                 aria-label={`Discard draft ${draft.name}`}
                 onClick={() => {
                   discardFocus.current = null;

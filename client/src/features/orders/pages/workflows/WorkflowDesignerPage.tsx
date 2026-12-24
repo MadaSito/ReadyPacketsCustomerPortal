@@ -9,7 +9,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Download, Eye, GitCompareArrows, Plus, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useParams } from "wouter";
+import { Link, useLocation, useParams, useSearch } from "wouter";
 import { documentTitle } from "@/app/RouteFocus";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
@@ -125,7 +125,8 @@ function DraftEditor({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
-  const [, navigate] = useLocation();
+  const [locationPath, navigate] = useLocation();
+  const locationSearch = useSearch();
   const save = useMutation(trpc.orders.admin.workflows.drafts.save.mutationOptions());
 
   const [work, setWork] = useState<Editable>({ name: initial.name, definition: initial.definition, layout: initial.layout ?? { nodes: [] } });
@@ -143,7 +144,8 @@ function DraftEditor({
   const [saveFailed, setSaveFailed] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
-  const [pendingNavHref, setPendingNavHref] = useState<string | null>(null);
+  const [pendingNav, setPendingNav] = useState<{ href: string; anchor: HTMLAnchorElement } | null>(null);
+  const bypassLeaveGuardRef = useRef(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [findingsOpen, setFindingsOpen] = useState(false);
@@ -156,6 +158,7 @@ function DraftEditor({
   const [studioFocusRequest, setStudioFocusRequest] = useState<{ stageIndex: number; group: StudioSettingGroup; nonce: number } | null>(null);
   const published = useRef<PublishResult | null>(null);
   const publishButton = useRef<HTMLButtonElement>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
   const previewButton = useRef<HTMLButtonElement>(null);
   const validationToggleButton = useRef<HTMLButtonElement>(null);
   const publishReasonId = useId();
@@ -183,18 +186,28 @@ function DraftEditor({
       event.returnValue = "";
     };
     const onDocumentClick = (event: MouseEvent) => {
+      if (bypassLeaveGuardRef.current) return;
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
       }
       const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
       if (!target) return;
       if (target.target === "_blank" || target.hasAttribute("download")) return;
+      if (target.closest('[data-leave-guard="off"]')) return;
       const href = target.getAttribute("href");
-      if (!href || href.startsWith("#") || /^https?:\/\//i.test(href) || /^mailto:/i.test(href)) return;
-      if (href === `${window.location.pathname}${window.location.search}`) return;
+      if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+      let resolved: URL;
+      try {
+        resolved = new URL(href, window.location.origin);
+      } catch {
+        return;
+      }
+      if (resolved.origin !== window.location.origin) return;
+      const currentSearch = locationSearch ? (locationSearch.startsWith("?") ? locationSearch : `?${locationSearch}`) : "";
+      if (resolved.pathname === locationPath && resolved.search === currentSearch) return;
       event.preventDefault();
       event.stopPropagation();
-      setPendingNavHref(href);
+      setPendingNav({ href: `${resolved.pathname}${resolved.search}${resolved.hash}`, anchor: target });
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     document.addEventListener("click", onDocumentClick, true);
@@ -202,7 +215,7 @@ function DraftEditor({
       window.removeEventListener("beforeunload", onBeforeUnload);
       document.removeEventListener("click", onDocumentClick, true);
     };
-  }, [dirty]);
+  }, [dirty, locationPath, locationSearch]);
 
   const confirmRemoveStatus = (index: number, resolution: StatusRemovalResolution) => {
     const removedKey = work.definition.states[index]?.key ?? "";
@@ -457,14 +470,41 @@ function DraftEditor({
 
   const busy = save.isPending;
   const saveButton = (
-    <Button variant="ghost" onClick={() => void onSaveClick()} loading={save.isPending} disabled={busy}>
+    <Button
+      ref={saveButtonRef}
+      variant="ghost"
+      onClick={() => {
+        void onSaveClick().finally(() => {
+          window.setTimeout(() => {
+            if (!document.activeElement || document.activeElement === document.body) {
+              saveButtonRef.current?.focus();
+            }
+          }, 0);
+        });
+      }}
+      loading={save.isPending}
+      disabled={busy}
+    >
       Save draft
     </Button>
   );
   const errorCount = errorsOf(displayIssues).length;
+  const workflowsList = useQuery({
+    ...trpc.orders.admin.workflows.list.queryOptions(),
+    enabled: publishOpen && Boolean(initial.workflowPublicId),
+  });
+  const isAlreadyDefault = Boolean(
+    initial.workflowPublicId &&
+      workflowsList.data?.some((w) => w.publicId === initial.workflowPublicId && w.isDefault),
+  );
   const warningCount = displayIssues.length - errorCount;
   // Errors are known only after a save; with unsaved edits Publish saves first and re-checks.
-  const blockers = publishBlockers({ errorCount: dirty ? 0 : errorCount, busy, nameMissing: !work.name.trim() });
+  const blockers = publishBlockers({
+    errorCount: dirty ? 0 : errorCount,
+    notPublishable: !dirty && !publishable,
+    busy,
+    nameMissing: !work.name.trim(),
+  });
   const headerActions = (
     <div className="flex max-w-full flex-col items-stretch gap-2 sm:items-end">
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
@@ -554,7 +594,7 @@ function DraftEditor({
             {save.isPending ? (
               <Badge tone="info">Saving…</Badge>
             ) : saveFailed && !conflict ? (
-              <Button size="sm" variant="secondary" onClick={() => void onSaveClick()}>
+              <Button size="sm" variant="secondary" className="min-h-11 min-w-11" onClick={() => void onSaveClick()}>
                 Save failed — retry
               </Button>
             ) : dirty ? (
@@ -569,7 +609,7 @@ function DraftEditor({
             ) : null}
             <Badge tone="neutral">Last saved by: {lastEditorName?.trim() || "Administrator"}</Badge>
             {errorCount ? (
-              <Button size="sm" variant="secondary" aria-expanded={findingsOpen} aria-controls="wf-findings" onClick={() => setFindingsOpen((open) => !open)}>
+              <Button size="sm" variant="secondary" className="min-h-11 min-w-11" aria-expanded={findingsOpen} aria-controls="wf-findings" onClick={() => setFindingsOpen((open) => !open)}>
                 <Badge tone="danger">{`${errorCount} to fix`}</Badge>
                 <span>{findingsOpen ? "Hide problems" : "Show problems"}</span>
               </Button>
@@ -588,6 +628,7 @@ function DraftEditor({
             name: work.name.trim() || initial.name,
             rowVersion,
             newWorkflow: initial.workflowPublicId === null,
+            isAlreadyDefault,
             initialChangeNote: initial.restoredFromVersionNumber
               ? `Restored from version ${initial.restoredFromVersionNumber}`
               : undefined,
@@ -596,6 +637,8 @@ function DraftEditor({
               .map((t) => `${stateLabel(work.definition, t.from)} to ${stateLabel(work.definition, t.to)}: “${t.actionLabel}”`),
             disabledGatedStages,
           }}
+          stages={stages.map((s) => ({ key: s.key, customerLabel: s.customerLabel, staffLabel: s.staffLabel }))}
+          onJumpToIssue={jump}
           open
           onOpenChange={onPublishOpenChange}
           returnFocusRef={publishButton}
@@ -716,9 +759,9 @@ function DraftEditor({
         onConfirm={() => void reloadLatestDraft()}
       />
       <ConfirmDialog
-        open={pendingNavHref !== null}
+        open={pendingNav !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingNavHref(null);
+          if (!open) setPendingNav(null);
         }}
         title="Leave without saving?"
         description="You have unsaved changes in this workflow draft. Staying keeps your edits; discarding leaves without saving."
@@ -726,10 +769,20 @@ function DraftEditor({
         cancelLabel="Stay on draft"
         destructive
         onConfirm={() => {
-          const target = pendingNavHref;
-          setPendingNavHref(null);
+          const target = pendingNav;
+          setPendingNav(null);
           setDirty(false);
-          if (target) navigate(target);
+          if (!target) return;
+          if (target.anchor.isConnected) {
+            bypassLeaveGuardRef.current = true;
+            try {
+              target.anchor.click();
+            } finally {
+              bypassLeaveGuardRef.current = false;
+            }
+          } else {
+            navigate(target.href);
+          }
         }}
       />
       <RemoveStatusDialog
