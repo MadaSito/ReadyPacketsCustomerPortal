@@ -9,7 +9,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ulid } from "../../server/core/ids.js";
-import { BACKUPS_DELETED, BACKUPS_KEPT, BACKUPS_PREVIEW_DOCKER, BACKUPS_SKIPPED_DOCKER, BACKUPS_SKIPPED_REASON } from "../../server/modules/factoryReset/runner.js";
+import { BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, BACKUPS_SKIPPED_DOCKER, BACKUPS_SKIPPED_REASON } from "../../server/modules/factoryReset/runner.js";
 import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
 import { signPreviewToken } from "../../server/modules/factoryReset/token.js";
 import { createObjectStorage } from "../../server/modules/files/storage.js";
@@ -64,8 +64,9 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     expect(refused.error?.safe.reasonCode).toBe("BACKUPS_NOT_AVAILABLE");
     expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(0);
     const p = Browser.ok(await dockerAdmin.browser.mutate<{ backupsNotice: string }>("factoryReset.preview", { options: NO_OPTIONS }));
-    expect(p.backupsNotice).toBe(BACKUPS_PREVIEW_DOCKER);
+    expect(p.backupsNotice).toBe(BACKUPS_DOCKER);
     expect(p.backupsNotice).not.toBe(BACKUPS_KEPT);
+    expect(p.backupsNotice).not.toContain("no local backups on this server");
     expect(p.backupsNotice).not.toContain("kept on this server");
     expect(await auditCount(docker, "platform.factory_reset.previewed")).toBe(1);
   });
@@ -153,11 +154,17 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     expect(completed!.attributes).toMatchObject({ option_backups: true, backups_outcome: "skipped_docker" });
   }, 180_000);
 
-  it("L-25bc: a Docker run with backups=false records the Docker backups notice in its report, not the native kept sentence", async () => {
+  it("L-25bc + L-25bg: a Docker run with backups=false while an archive row exists records BACKUPS_DOCKER on preview and report without claiming none exist", async () => {
+    const [archiveRows] = await docker.t.pool.query(
+      "SELECT COUNT(*) AS n FROM backup_archives WHERE storage_key IS NOT NULL",
+    );
+    expect(Number((archiveRows as { n: number }[])[0]!.n)).toBeGreaterThan(0);
+
     Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
     const p = Browser.ok(await dockerAdmin.browser.mutate<{ previewToken: string; requiredAcknowledgements: string[]; backupsNotice: string }>(
       "factoryReset.preview", { options: NO_OPTIONS }));
-    expect(p.backupsNotice).toBe(BACKUPS_PREVIEW_DOCKER);
+    expect(p.backupsNotice).toBe(BACKUPS_DOCKER);
+    expect(p.backupsNotice).not.toContain("no local backups on this server");
     Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
     const acknowledgements = Object.fromEntries(p.requiredAcknowledgements.map((key) => [key, true]));
     const confirmed = Browser.ok(await dockerAdmin.browser.mutate<{ runId: string }>("factoryReset.confirm", {
@@ -174,15 +181,20 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
 
     const [row] = await docker.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, confirmed.runId));
     const progress = JSON.parse(row!.countsJson) as { notices: string[] };
-    expect(progress.notices).toContain(BACKUPS_PREVIEW_DOCKER);
+    expect(progress.notices).toContain(BACKUPS_DOCKER);
     expect(progress.notices).not.toContain(BACKUPS_KEPT);
     expect(progress.notices).not.toContain(BACKUPS_DELETED);
 
     Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
     const report = Browser.ok(await dockerAdmin.browser.query<{ notices: string[] }>(
       "factoryReset.report", { runId: confirmed.runId }));
-    expect(report.notices).toContain(BACKUPS_PREVIEW_DOCKER);
+    expect(report.notices).toContain(BACKUPS_DOCKER);
     expect(report.notices).not.toContain(BACKUPS_KEPT);
     expect(report.notices).not.toContain(BACKUPS_DELETED);
+
+    const [archiveRowsAfter] = await docker.t.pool.query(
+      "SELECT COUNT(*) AS n FROM backup_archives WHERE storage_key IS NOT NULL",
+    );
+    expect(Number((archiveRowsAfter as { n: number }[])[0]!.n)).toBeGreaterThan(0);
   }, 180_000);
 });

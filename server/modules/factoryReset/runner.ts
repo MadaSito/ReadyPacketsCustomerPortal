@@ -785,12 +785,13 @@ export const BACKUPS_SKIPPED_REASON = "BACKUPS_SKIPPED_DOCKER";
 export const BACKUPS_SKIPPED_DOCKER = "This installation keeps no backups, so the backups step deleted no backup archives: "
   + "any archives on this server were kept and may still contain the erased customers and orders. Copies you made outside "
   + "the portal and off-server backup copies are never touched by a reset; deal with them separately.";
-/** L-25au + L-25bc: preview and report notice on a Docker installation, where the portal keeps no local backup archives. */
-export const BACKUPS_PREVIEW_DOCKER = "This installation keeps no local backup archives, so there are no local backups on this server to keep or delete. "
-  + "Copies you made outside the portal and off-server backup copies are never touched by a reset and may still "
-  + "contain the erased customers and orders; deal with them separately.";
+/** L-25au + L-25bc + L-25bg: preview and report notice on a Docker installation (describes portal behaviour, not disk contents). */
+export const BACKUPS_DOCKER =
+  "On a Docker installation the portal does not manage local backup archives, so this reset deletes no backup archives. "
+  + "Any backup archives on this server or its volumes, copies you made outside the portal and off-server backup copies "
+  + "are not touched by a reset and may still contain the erased customers and orders; deal with them separately.";
 export function backupsNotice(deleteBackups: boolean, installKind: string): string {
-  if (installKind === "docker") return BACKUPS_PREVIEW_DOCKER;
+  if (installKind === "docker") return BACKUPS_DOCKER;
   return deleteBackups ? BACKUPS_DELETED : BACKUPS_KEPT;
 }
 const SWEEP_MTIME_MARGIN_MS = 5 * 60_000;

@@ -1285,10 +1285,11 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
       Recorded as a follow-up for very large stores.
     - N-25t + L-25au (wording): on native installations, the preview carries `backupsNotice` (`BACKUPS_KEPT` or
       `BACKUPS_DELETED` in `runner.ts`), shown next to the backups option before confirm, and the report's `notices`
-      records the same sentence for the choice made. On Docker installations (where no local backup archives exist),
-      both the preview and the report (when `backups` is false; L-25bc) carry `BACKUPS_PREVIEW_DOCKER` so the client
-      renders server text with no string matching. Kept archives still hold the erased data, and restoring one (or a
-      drill) brings it back. Off-server copies are never touched in either case. The admin guide says the same.
+      records the same sentence for the choice made. On Docker installations (where the portal does not manage local
+      backup archives), both the preview and the report (when `backups` is false; L-25bc, L-25bg) carry `BACKUPS_DOCKER`
+      — describing what the portal does without claiming no archives exist on disk or volumes — so the client renders
+      server text with no string matching. Kept archives still hold the erased data, and restoring one (or a drill)
+      brings it back. Off-server copies are never touched in either case. The admin guide says the same.
     - N-25w (reviewer's read of e3d730df): `BACKUPS_DELETED` names its scope, the backup archives the portal lists
       (`backup_archives` rows with a `storage_key`). Pre-upgrade backups are such rows (`trigger_kind = 'pre_upgrade'`,
       `upgrade.sh`). Restore-drill scratch databases are dropped in the drill's `finally` (best effort), not by the reset.
