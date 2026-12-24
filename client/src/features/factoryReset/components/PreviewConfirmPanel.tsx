@@ -478,7 +478,7 @@ export function PreviewConfirmPanel({
           </div>
           <p
             id="factory-reset-schedule-hint"
-            className="min-h-[3.75rem] text-sm text-body [overflow-wrap:anywhere]"
+            className="min-h-[5rem] text-sm text-body [overflow-wrap:anywhere] sm:min-h-[2.5rem]"
           >
             {scheduleHint}
           </p>

@@ -2263,9 +2263,10 @@ describe("Factory reset screens (Increment 25)", () => {
     const hintEl = document.getElementById("factory-reset-schedule-hint");
     expect(hintEl).not.toBeNull();
     expect(hintEl).toBeVisible();
-    // Contrast token (>=4.5:1 in light and dark) and reserved height/wrapping to avoid layout shift at 320 px.
+    // Contrast token (>=4.5:1 in light and dark) and measured height/wrapping to avoid layout shift at 320 px (4 lines = 5rem) and >=640 px (2 lines = 2.5rem).
     expect(hintEl?.className).toContain("text-body");
-    expect(hintEl?.className).toContain("min-h-[3.75rem]");
+    expect(hintEl?.className).toContain("min-h-[5rem]");
+    expect(hintEl?.className).toContain("sm:min-h-[2.5rem]");
     expect(hintEl?.className).toContain("[overflow-wrap:anywhere]");
     expect(hintEl).toHaveTextContent(
       "To schedule, complete all required acknowledgements and type the canonical host name.",
@@ -2333,10 +2334,12 @@ describe("Factory reset screens (Increment 25)", () => {
     expiredView.unmount();
   });
 
-  it("Q25-14 / N-25ck: REASON_FALLBACK_MESSAGES aligns MANIFEST_CHANGED cancel-or-abandon wording and includes CONFIGURATION_GROUP_TOO_LARGE", () => {
+  it("Q25-14 / N-25ck / N-25cr: REASON_FALLBACK_MESSAGES pins plain-language MANIFEST_CHANGED and CONFIGURATION_GROUP_TOO_LARGE copy", () => {
     expect(REASON_FALLBACK_MESSAGES.MANIFEST_CHANGED).toBe(
       "The server release changed while this reset was open. Cancel this scheduled reset (or abandon it if it has already started), then preview again.",
     );
-    expect(REASON_FALLBACK_MESSAGES.CONFIGURATION_GROUP_TOO_LARGE).toContain("configuration group is too large");
+    expect(REASON_FALLBACK_MESSAGES.CONFIGURATION_GROUP_TOO_LARGE).toBe(
+      "One type of configuration has more records than a reset can erase in one safe step. Reduce the number of those records, then preview again. If a reset has already started, abandon it first.",
+    );
   });
 });

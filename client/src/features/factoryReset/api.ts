@@ -411,7 +411,7 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   RESET_BUSY: "Another change was being saved at the same moment. Try again.",
   FACTORY_RESET_IN_PROGRESS: "A factory reset is open and holds the system gate.",
   CONFIGURATION_GROUP_TOO_LARGE:
-    "A configuration group is too large to clear in one atomic step. Reduce its rows or abandon an in-progress reset, then preview again.",
+    "One type of configuration has more records than a reset can erase in one safe step. Reduce the number of those records, then preview again. If a reset has already started, abandon it first.",
 };
 
 /**
