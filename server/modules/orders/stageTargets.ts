@@ -1,7 +1,7 @@
 import { DomainError, validation } from "../../core/errors.js";
 import type { Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
-import type { WorkflowStage } from "../../../shared/workflowStages.js";
+import { phaseIssueText, type WorkflowStage } from "../../../shared/workflowStages.js";
 import type { WorkflowIssue } from "./workflowDesign.js";
 
 type WebhookValidator = {
@@ -32,11 +32,11 @@ export async function checkStageTargets(services: Services, stages: readonly Wor
           severity: "warning",
           code: "STAGE_WEBHOOK_TARGET_DISABLED_WARNING",
           path,
-          message: "Webhook targets cannot be checked right now. Fix before enabling this phase.",
+          message: phaseIssueText(index, stage, "webhook targets cannot be checked right now. Fix before enabling this phase."),
         });
         continue;
       }
-      throw validation("STAGE_WEBHOOK_TARGET_UNAVAILABLE", "Webhook targets cannot be checked right now.", { path });
+      throw validation("STAGE_WEBHOOK_TARGET_UNAVAILABLE", phaseIssueText(index, stage, "webhook targets cannot be checked right now."), { path });
     }
     const result = await webhooks.validateTargetKey(targetKey, tx);
     if (!result.valid) {
@@ -45,11 +45,11 @@ export async function checkStageTargets(services: Services, stages: readonly Wor
           severity: "warning",
           code: "STAGE_WEBHOOK_TARGET_DISABLED_WARNING",
           path,
-          message: `${result.message ?? "Choose an existing webhook target."} Fix before enabling this phase.`,
+          message: phaseIssueText(index, stage, `${result.message ?? "Choose an existing webhook target."} Fix before enabling this phase.`),
         });
         continue;
       }
-      throw validation(result.reasonCode ?? "STAGE_WEBHOOK_TARGET_INVALID", result.message ?? "Choose an existing webhook target.", { path });
+      throw validation(result.reasonCode ?? "STAGE_WEBHOOK_TARGET_INVALID", phaseIssueText(index, stage, result.message ?? "Choose an existing webhook target."), { path });
     }
   }
   const enabledFileSyncStages = stages.filter((stage) => !stage.disabled && Object.values(stage.fileSync ?? {}).some(Boolean));
@@ -69,7 +69,7 @@ export async function checkStageTargets(services: Services, stages: readonly Wor
         severity: "warning",
         code: "STAGE_FILE_SYNC_DISABLED_WARNING",
         path,
-        message: "File sync targets cannot be checked right now. Fix before enabling this phase.",
+        message: phaseIssueText(index, stage, "file sync targets cannot be checked right now. Fix before enabling this phase."),
       });
       continue;
     }
@@ -82,7 +82,7 @@ export async function checkStageTargets(services: Services, stages: readonly Wor
         severity: "warning",
         code: "STAGE_FILE_SYNC_DISABLED_WARNING",
         path,
-        message: `${detail} Fix before enabling this phase.`,
+        message: phaseIssueText(index, stage, `${detail} Fix before enabling this phase.`),
       });
     }
   }

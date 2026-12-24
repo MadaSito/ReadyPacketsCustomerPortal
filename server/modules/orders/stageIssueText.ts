@@ -3,7 +3,7 @@
  *
  * The validation library's own wording ("Too small: expected array to have >=1 items", "Invalid input") never reaches
  * an issue message. Each issue on a phase names the phase by its 1-based position and, when it has a usable label,
- * that label ("Phase 3 (Review): choose at least one status."). Messages written by our own refinements (code
+ * that label ("Phase 3 (Review): Choose at least one status."). Messages written by our own refinements (code
  * `custom`) are kept and only prefixed. Anything unmapped gets a plain generic sentence with the phase number.
  * The code (`STAGE_FIELD_INVALID` or the refinement's named code) and the path stay as they were.
  *
@@ -22,7 +22,7 @@ import {
   STAGE_LABEL_MAX,
   STAGE_WEIGHT_MAX,
   STAGE_WEIGHT_MIN,
-  phaseName,
+  phaseIssueText,
 } from "../../../shared/workflowStages.js";
 
 // N-27bn: the label check and the phase name live in shared/workflowStages.ts so every phase message uses one voice.
@@ -141,5 +141,6 @@ export function stageIssueMessage(issue: Issue, rawStages: readonly unknown[]): 
     if (issue.code === "too_big") return `Use at most ${MAX_STAGES} phases.`;
     return "Check the list of phases.";
   }
-  return `${phaseName(first, rawStages[first])}: ${sentence(phaseSentence(issue, rest))}`;
+  // N-27cd: the same prefix and capitalisation as every other phase issue.
+  return phaseIssueText(first, rawStages[first], sentence(phaseSentence(issue, rest)));
 }

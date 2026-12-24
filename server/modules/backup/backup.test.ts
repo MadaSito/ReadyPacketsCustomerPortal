@@ -9,7 +9,7 @@ import { chmod, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { eq } from "drizzle-orm";
+import { eq, isNull, sql } from "drizzle-orm";
 import express from "express";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -41,12 +41,14 @@ import {
 } from "../audit/schema.js";
 import { fileDownloadTickets, orderFiles } from "../files/schema.js";
 import { createObjectStorage } from "../files/storage.js";
+import { createFilesModule } from "../files/index.js";
 import { identityTokens, userSessions, users } from "../identity/schema.js";
 import { jobRuns, mailOutbox } from "../jobs/schema.js";
 import { platformPresentationImages, platformSettings } from "../platform/schema.js";
 import { createSettingsStore } from "../platform/settingsStore.js";
 import { registerBackupHttpRoutes } from "./http.js";
 import {
+  BACKUP_FILES_PAGE_LIMIT,
   createBackupModule,
   executeIsolatedCliRestore,
   expectedRestoreConfirmationText,
@@ -460,7 +462,7 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
       ownerUserId: customerUserId,
       uploadedByUserId: adminUserId,
       storageKey: fileStorageKey,
-      displayNameEnc: deps.crypto.encrypt("packet-summary.pdf", `order_files.name:${filePublicId}`),
+      displayNameEnc: deps.crypto.encrypt("packet-summary.pdf", `order_files.display_name:${filePublicId}`),
       category: "deliverable",
       visibility: "customer_visible",
       byteSize: storedFile.size,
@@ -1957,5 +1959,70 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
       .from(backupRemoteCopies)
       .where(eq(backupRemoteCopies.backupId, secondRow!.id));
     expect(preservedCopyRows).toBeDefined();
+  });
+
+  it("Q25-1: a backup through the REAL files module pages its files at the files maximum and collects every file exactly once", async () => {
+    const env: NodeJS.ProcessEnv = { RP_BACKUP_KEY_FILE: keyFilePath };
+    const { deps, mod, realStorage } = buildRealStorageHarness(env);
+    const realFiles = createFilesModule(deps);
+    const pages: Array<{ limit: number; publicIds: string[] }> = [];
+    const files = Object.create(realFiles) as typeof realFiles;
+    files.backupFiles = async (tx, options) => {
+      const page = await realFiles.backupFiles(tx, options);
+      pages.push({ limit: options.limit, publicIds: page.items.map((item) => item.publicId) });
+      return page;
+    };
+    (deps.services as unknown as Record<string, unknown>).files = files;
+
+    // 230 synthetic order files: more than two pages of 100, so the cursor crosses two page boundaries.
+    const base = deps.clock.now().getTime() + 5_000_000;
+    const seeded: Array<{ publicId: string; storageKey: string }> = [];
+    try {
+      for (let i = 0; i < 230; i += 1) {
+        const storageKey = realStorage.newKey("files");
+        const stored = await realStorage.put(storageKey, Readable.from([Buffer.from(`q25-1 synthetic file ${i}`, "utf8")]));
+        const publicId = ulid(base + i);
+        seeded.push({ publicId, storageKey });
+        await tdb.db.insert(orderFiles).values({
+          publicId,
+          logicalPublicId: publicId,
+          orderId: 101,
+          orderPublicId: ulid(base - 1),
+          ownerUserId: customerUserId,
+          uploadedByUserId: adminUserId,
+          storageKey,
+          displayNameEnc: deps.crypto.encrypt(`q25-1-${i}.txt`, `order_files.display_name:${publicId}`),
+          category: "deliverable",
+          visibility: "customer_visible",
+          byteSize: stored.size,
+          sha256: stored.sha256,
+          contentType: "text/plain",
+          extension: "txt",
+          createdAt: new Date(base + i),
+        });
+      }
+
+      const archive = await mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
+      expect(archive.state).toBe("completed");
+
+      expect(BACKUP_FILES_PAGE_LIMIT).toBe(100);
+      expect(pages.length).toBeGreaterThanOrEqual(3);
+      expect(pages.every((page) => page.limit === BACKUP_FILES_PAGE_LIMIT && page.publicIds.length <= BACKUP_FILES_PAGE_LIMIT)).toBe(true);
+      const seen = pages.flatMap((page) => page.publicIds);
+      expect(new Set(seen).size).toBe(seen.length); // no file is returned twice across pages
+      for (const { publicId } of seeded) expect(seen.filter((id) => id === publicId)).toHaveLength(1);
+
+      // Every seeded object is in the archive exactly once (the collected set is keyed by storage key).
+      const [fileKeys] = await tdb.db.select({ n: sql<number>`COUNT(DISTINCT ${orderFiles.storageKey})` }).from(orderFiles).where(isNull(orderFiles.purgedAt));
+      const [imageKeys] = await tdb.db.select({ n: sql<number>`COUNT(DISTINCT ${platformPresentationImages.storageKey})` })
+        .from(platformPresentationImages).where(isNull(platformPresentationImages.deletedAt));
+      expect(archive.objectCount).toBe(Number(fileKeys!.n) + Number(imageKeys!.n));
+    } finally {
+      delete (deps.services as unknown as Record<string, unknown>).files;
+      for (const { publicId, storageKey } of seeded) {
+        await tdb.db.delete(orderFiles).where(eq(orderFiles.publicId, publicId));
+        await realStorage.delete(storageKey).catch(() => undefined);
+      }
+    }
   });
 });

@@ -713,8 +713,8 @@ it on** and **When payment is confirmed**.
   Anything the customer still has to do first, such as accepting an acknowledgement on the status, is listed on
   their **Your decision is needed** screen under **Complete these items before continuing**; items only your team can
   finish show "Our team is finishing something before you can continue."
-- **Automatic acceptance needs a way on.** Publishing is refused with "Automatic acceptance needs a status change the
-  customer may make into the next phase." unless the customer may change the status from the phase's last status into
+- **Automatic acceptance needs a way on.** Publishing is refused with "Phase 2 (Review): Automatic acceptance needs a
+  status change the customer may make into the next phase." (with that phase's number and label) unless the customer may change the status from the phase's last status into
   the next phase.
 - **Last phase.** The final phase never moves on by itself. The order waits for your team to close it, unless the
   customer may complete it themselves; then they see **Your decision is needed** with that choice and "This completes

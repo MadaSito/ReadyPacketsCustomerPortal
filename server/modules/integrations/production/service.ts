@@ -443,9 +443,12 @@ function isOrderLockedForProduction(lockState: OrderLockState): boolean {
   return lockState !== "none" && lockState !== "review";
 }
 
-function isOrderCanceledStatus(statusKey: string): boolean {
-  const normalized = statusKey.trim().toLowerCase();
-  return normalized === "canceled" || normalized === "cancelled";
+/**
+ * L-P10 / N-P12: rely solely on the authoritative orders-module `statusCanceled` flag
+ * (`OrdersModule.getProductionScope`, backed by `readStatusLookupInTx` + `isCanceledStatus`).
+ */
+function isOrderCanceledStatus(scope: { statusCanceled: boolean }): boolean {
+  return scope.statusCanceled;
 }
 
 /**
@@ -1463,7 +1466,7 @@ export function createProductionWebhookService(
         message: "This order is locked and cannot dispatch production webhooks.",
       });
     }
-    if (isOrderCanceledStatus(scope.statusKey)) {
+    if (isOrderCanceledStatus(scope)) {
       errors.push({
         code: "ORDER_CANCELED",
         message: "Canceled orders cannot dispatch production webhooks.",
@@ -2038,7 +2041,7 @@ export function createProductionWebhookService(
         const st = await failTerminalBeforeSendInTx(tx, row, now, "ORDER_LOCKED", job.correlationId);
         return terminalDecision(st, "ORDER_LOCKED", row);
       }
-      if (isOrderCanceledStatus(scope.statusKey)) {
+      if (isOrderCanceledStatus(scope)) {
         const st = await failTerminalBeforeSendInTx(tx, row, now, "ORDER_CANCELED", job.correlationId);
         return terminalDecision(st, "ORDER_CANCELED", row);
       }
@@ -3010,7 +3013,7 @@ export function createProductionWebhookService(
       };
     }
 
-    if (isOrderCanceledStatus(scope.statusKey)) {
+    if (isOrderCanceledStatus(scope)) {
       await recordRefusedAuditInTx(tx, {
         phase,
         orderPublicId,
@@ -3300,7 +3303,7 @@ export function createProductionWebhookService(
       };
     }
 
-    if (isOrderCanceledStatus(scope.statusKey)) {
+    if (isOrderCanceledStatus(scope)) {
       await recordRefusedAuditInTx(tx, {
         phase,
         orderPublicId,
@@ -4446,7 +4449,7 @@ export function createProductionWebhookService(
             message: "This order is locked and cannot dispatch production webhooks.",
           });
         }
-        if (isOrderCanceledStatus(candidate.scope.statusKey)) {
+        if (isOrderCanceledStatus(candidate.scope)) {
           baseOrderErrors.push({
             code: "ORDER_CANCELED",
             message: "Canceled orders cannot dispatch production webhooks.",
@@ -4829,7 +4832,7 @@ export function createProductionWebhookService(
             };
           }
 
-          if (isOrderCanceledStatus(scope.statusKey)) {
+          if (isOrderCanceledStatus(scope)) {
             await recordRefusedAuditInTx(tx, {
               phase: "P201",
               orderPublicId: access.publicId,
