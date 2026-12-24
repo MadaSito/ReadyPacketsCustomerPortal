@@ -1731,6 +1731,91 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(screen.queryByText("No SIEM spool destinations configured.")).not.toBeInTheDocument();
   });
 
+  it("Q25-5 (LD-25-17): distinguishes incomplete started runs, completed runs with SIEM destinations and empty spool, and completed runs with zero SIEM destinations", () => {
+    const startedStoppedAtSeal: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_q25_5_seal_abandoned",
+      state: "abandoned",
+      stage: "orders",
+      stageIndex: 2,
+      startedAt: "2026-12-23T20:10:00.000Z",
+      finishedAt: "2026-12-23T20:11:00.000Z",
+      lastReasonCode: "AUDIT_SEAL_INCOMPLETE",
+      abandonedBy: "administrator",
+      evidence: {
+        state: "none_acknowledged",
+        summary: "delivered_not_counted",
+        notCounted: { mail: 2, siem: 1 },
+        mail: { recipients: 3, sent: 3, failed: 0, otherThanActor: 2 },
+        siem: [{ destinationName: "QA SIEM receiver", status: "delivered" }],
+      },
+      spool: [],
+      plainStatus: "Reset stopped at the audit seal before deleting any data.",
+    };
+
+    const { rerender } = renderUi(<RunReportPanel run={startedStoppedAtSeal} />);
+    expect(
+      screen.getByText("No audit entries were queued for SIEM because this reset did not complete."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No SIEM spool destinations configured.")).not.toBeInTheDocument();
+
+    rerender(
+      <RunReportPanel
+        run={{
+          ...startedStoppedAtSeal,
+          runId: "run_q25_5_seal_failed",
+          state: "failed",
+          abandonedBy: null,
+        }}
+      />,
+    );
+    expect(
+      screen.getByText("No audit entries were queued for SIEM because this reset did not complete."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No SIEM spool destinations configured.")).not.toBeInTheDocument();
+
+    const completedRunBase: RunView = {
+      ...scheduledRunFixture,
+      state: "completed",
+      stage: "report",
+      stageIndex: 15,
+      startedAt: "2026-12-23T20:10:00.000Z",
+      finishedAt: "2026-12-23T20:12:00.000Z",
+      plainStatus: "Factory reset completed.",
+    };
+
+    rerender(
+      <RunReportPanel
+        run={{
+          ...completedRunBase,
+          runId: "run_q25_5_completed_with_siem",
+          evidence: {
+            ...completedRunBase.evidence,
+            siem: [{ destinationName: "QA SIEM receiver", status: "delivered" }],
+          },
+          spool: [],
+        }}
+      />,
+    );
+    expect(screen.getByText("No audit entries were queued for SIEM in this run.")).toBeInTheDocument();
+    expect(screen.queryByText("No SIEM spool destinations configured.")).not.toBeInTheDocument();
+
+    rerender(
+      <RunReportPanel
+        run={{
+          ...completedRunBase,
+          runId: "run_q25_5_completed_no_siem",
+          evidence: {
+            ...completedRunBase.evidence,
+            siem: [],
+          },
+          spool: [],
+        }}
+      />,
+    );
+    expect(screen.getByText("No SIEM spool destinations configured.")).toBeInTheDocument();
+  });
+
   it("Q25-7: first press of Return to readiness checks after this tab's own Abandon or completed Start shows readiness and focuses its h2", async () => {
     const user = userEvent.setup();
     const pausedRun: RunView = {

@@ -246,7 +246,11 @@ export function RunReportPanel({ run, onStartAnother, autoFocusHeading = false, 
             <p className="text-sm text-muted">
               {didNotStart
                 ? "Reset did not start, so no audit entries were queued for SIEM."
-                : "No SIEM spool destinations configured."}
+                : run.state !== "completed"
+                  ? "No audit entries were queued for SIEM because this reset did not complete."
+                  : run.evidence.siem.length > 0
+                    ? "No audit entries were queued for SIEM in this run."
+                    : "No SIEM spool destinations configured."}
             </p>
           )}
         </Card>
