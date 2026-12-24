@@ -2899,6 +2899,32 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
     expect(confirmed.dropped_attributes).toBe(1);
 
+    // Q25-14 (LD-25-22): platform.factory_reset.cancelled accepts reason_code MANIFEST_CHANGED with 0 dropped attributes and unchanged forwarded fields.
+    const cancelledManifest = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.factory_reset.cancelled",
+        severity_text: "INFO",
+        action: "transition",
+        outcome: "completed",
+        reason_code: "MANIFEST_CHANGED",
+        actor_role: "admin",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: false,
+        option_backups: false,
+        option_configuration: true,
+      },
+    });
+    expect(cancelledManifest.reason_code).toBe("MANIFEST_CHANGED");
+    expect(cancelledManifest.attributes).toEqual({
+      option_staff: false,
+      option_backups: false,
+      option_configuration: true,
+    });
+    expect(cancelledManifest.dropped_attributes).toBe(0);
+
     // Valid stage, options, reason_code, category safe_counts pass; run_public_id and unknown stage/channel are withheld.
     const r21ReasonCodes = [
       "MANIFEST_CHANGED",

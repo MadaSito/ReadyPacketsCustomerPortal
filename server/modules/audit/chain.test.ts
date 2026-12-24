@@ -167,4 +167,31 @@ describe("audit hash chain (real MySQL)", () => {
     expect(a.publicKeyB64).not.toBe(b.publicKeyB64);
     expect(a.publicKeyB64).not.toContain(h.config.auditChainKey);
   });
+
+  it("N-25cb: sealPending({ lockWaitTimeoutSec }) fails within the bound under a row lock and restores session timeout", async () => {
+    await emit(2);
+    await chain.sealPending();
+    await emit(1);
+    const [[beforeRow]] = (await t.pool.query("SELECT @@SESSION.innodb_lock_wait_timeout AS v")) as unknown as [[{ v: number }]];
+    const defaultTimeout = Number(beforeRow!.v);
+
+    const blocker = await t.pool.getConnection();
+    try {
+      await blocker.beginTransaction();
+      await blocker.query("SELECT * FROM audit_chain_head WHERE id = 1 FOR UPDATE");
+      const t0 = Date.now();
+      // Mutation caught: ignoring lockWaitTimeoutSec would block for the host default (~50s) instead of ~1s.
+      await expect(chain.sealPending({ lockWaitTimeoutSec: 1 })).rejects.toThrow();
+      const elapsedMs = Date.now() - t0;
+      expect(elapsedMs).toBeLessThan(8_000);
+    } finally {
+      await blocker.rollback().catch(() => {});
+      blocker.release();
+    }
+
+    // Session timeout on pool connections is restored and sealing succeeds once the lock is released.
+    const [[afterRow]] = (await t.pool.query("SELECT @@SESSION.innodb_lock_wait_timeout AS v")) as unknown as [[{ v: number }]];
+    expect(Number(afterRow!.v)).toBe(defaultTimeout);
+    expect((await chain.sealPending({ lockWaitTimeoutSec: 5 })).sealed).toBe(1);
+  });
 });

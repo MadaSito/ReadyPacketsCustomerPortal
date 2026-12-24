@@ -10,11 +10,11 @@ import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { CATEGORY_LABELS, recordChunkedCountAudit, type Category } from "./categories.js";
 import { retryOnDeadlock, rowHoldsGate } from "./gate.js";
 import {
-  PRECONDITIONS, checkPreconditions, enabledSiemDestinations, lastVerifiedBackupAt, noticeRecipients,
+  PRECONDITIONS, checkPreconditions, enabledSiemDestinations, findOversizedAtomicGroup, lastVerifiedBackupAt, noticeRecipients,
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { BACKUPS_DELETED, LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET_PREVIEW, SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice, backupsOutcomeForRun, backupsOutcomeNotice, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { BACKUPS_DELETED, LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET_PREVIEW, RUNNER_LIMITS, SIEM_SPOOL_INCOMPLETE_TEXT, backupsNotice, backupsOutcomeForRun, backupsOutcomeNotice, createRunner, parseProgress, safeErrorMeta, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -135,7 +135,8 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   RUN_EXPIRED: "The reset was not started in time and has expired.",
   RUN_NOT_FOUND: "That reset was not found.",
   INVALID_STATE: "That action is not available in the reset's current state.",
-  MANIFEST_CHANGED: "The portal was upgraded since this reset was confirmed. Start again with a new preview.",
+  MANIFEST_CHANGED: "The portal was upgraded since this reset was confirmed. Cancel this scheduled reset (or abandon it if already started), then start again with a new preview.",
+  CONFIGURATION_GROUP_TOO_LARGE: "A configuration group exceeds the single-transaction reset limit. Reduce the number of items in that group, then preview again.",
   BACKUPS_NOT_AVAILABLE: "On a Docker installation the portal does not manage local backup archives, so it cannot delete them. "
     + "Any backup archives on this server or its volumes are not touched by a reset; deal with them separately.",
   LEASE_HELD: "Another administrator session is actively running this reset. Wait for it to finish or pause, then refresh and try again.",
@@ -151,6 +152,16 @@ const acknowledgementsInput = (acks: Partial<Record<Acknowledgement, true>>): Ac
 
 function hostOf(origin: string): string {
   return new URL(origin).host.toLowerCase();
+}
+
+/** N-25ci: sum only finite positive non-session removal counts so NaN/Infinity/corrupt values never poison dataErased. */
+export function sumFiniteNonSessionRemoved(removed: Record<string, unknown>): number {
+  let sum = 0;
+  for (const [k, n] of Object.entries(removed)) {
+    if (k === "removed_sessions") continue;
+    if (typeof n === "number" && Number.isFinite(n) && n > 0) sum += n;
+  }
+  return sum;
 }
 
 export function createFactoryResetService(deps: ModuleDeps) {
@@ -382,7 +393,9 @@ export function createFactoryResetService(deps: ModuleDeps) {
       : state === "cancelled" ? plain.cancelled
         : state === "expired" ? plain.expired
           : state === "failed" && run.startedAt === null ? `${plain.failedBeforeStart} ${REASON_TEXT[run.lastReasonCode ?? ""] ?? ""}`.trim()
-            : REASON_TEXT[run.lastReasonCode ?? ""] ?? "";
+            : state === "failed" && run.lastReasonCode === "CONFIGURATION_GROUP_TOO_LARGE"
+              ? "A configuration group grew past the single-transaction reset limit after this reset was confirmed, so no rows in that group were erased. Abandon this reset, reduce the number of items in that group, and preview again."
+              : REASON_TEXT[run.lastReasonCode ?? ""] ?? "";
     const progress = parseProgress(run.countsJson);
     // Nothing is reported removed before the run starts: the preview counts are the plan, not the outcome (D9.7).
     const removed: CountLine[] = Object.entries(progress.removed).filter(([key]) => key.startsWith("removed_"))
@@ -393,10 +406,11 @@ export function createFactoryResetService(deps: ModuleDeps) {
     const started = run.startedAt !== null;
     const notRemoved = (Object.entries(progress.notRemoved) as [NotRemovedReason, number][]).filter(([, n]) => n > 0)
       .map(([reason, count]) => ({ category: "file_objects" as Category, label: CATEGORY_LABELS.file_objects, count, reason }));
-    // L-H: the same rule as cancel(): a scheduled, unstarted run may be cancelled while its evidence is pending
-    // (a stalled evidence step) or inside the waiting period.
-    const inWindow = state === "scheduled" && run.startedAt === null
-      && (evidenceState === "pending" || t.getTime() < run.windowEndsAt.getTime());
+    // L-H + Q25-14 (LD-25-21/22): the same rule as cancel(): a scheduled, unstarted run may be cancelled while its
+    // evidence is pending (a stalled evidence step), inside the waiting period, or when an upgrade changed the manifest.
+    const manifestChanged = run.manifestVersion !== MANIFEST_VERSION;
+    const canCancel = state === "scheduled" && run.startedAt === null
+      && (evidenceState === "pending" || t.getTime() < run.windowEndsAt.getTime() || manifestChanged);
     const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
     const effectiveOptions = effectiveOptionsOf(run, state);
     // Q25-11: derive the backups notice from the recorded outcome (never the requested option alone), so partly_deleted,
@@ -408,11 +422,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
       }
     }
     if (state === "completed" || state === "abandoned" || (started && (state === "failed" || state === "paused"))) {
-      // L-25bw / N-25cf: a run that has not completed and has not committed any non-session removal erased no data.
-      const nonSessionRemoved = Object.entries(progress.removed).reduce(
-        (sum, [k, n]) => (k === "removed_sessions" ? sum : sum + n),
-        0,
-      );
+      // L-25bw / N-25cf / N-25ci: a run that has not completed and has not committed any finite non-session removal erased no data.
+      const nonSessionRemoved = sumFiniteNonSessionRemoved(progress.removed);
       const dataErased = state === "completed" || nonSessionRemoved > 0;
       const backupsLine = backupsOutcomeNotice(effectiveOptions.backups, deps.config.installKind, {
         requestedDelete: options.backups,
@@ -464,7 +475,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
       lastReasonCode: run.lastReasonCode,
       plainStatus,
       can: {
-        cancel: inWindow,
+        cancel: canCancel,
         start: state === "scheduled" && run.startedAt === null && (evidenceState === "sent" || evidenceState === "none_acknowledged")
           && t.getTime() >= run.windowEndsAt.getTime() && t.getTime() < run.startDeadline.getTime(),
         continue: started && (state === "paused" || state === "failed" || (state === "running" && run.leaseSessionId === principal.sessionId)),
@@ -551,7 +562,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
     });
   }
 
-  /** B3: seal until the confirmed event is in the chain (bounded), then write a signed checkpoint. */
+  /** B3 + N-25cb: seal until the confirmed event is in the chain (bounded lock wait and total bound), then write a signed checkpoint. */
   async function sealConfirmedEvent(eventId: string): Promise<{ seq: number } | null> {
     const center = deps.services.auditCenter;
     const deadline = Date.now() + SEAL_BOUND_MS;
@@ -559,8 +570,17 @@ export function createFactoryResetService(deps: ModuleDeps) {
       const read = await center.readSealedEventsByIds([eventId]);
       const sealed = read.events.find((e) => e.event_id === eventId);
       if (sealed && read.unsealedEventIds.length === 0) return { seq: Number(sealed.chain_seq) };
-      if (Date.now() >= deadline) return null;
-      await center.sealPending();
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return null;
+      const lockWaitTimeoutSec = Math.max(1, Math.min(RUNNER_LIMITS.sealLockWaitTimeoutSec, Math.ceil(remainingMs / 1000)));
+      const ok = await center.sealPending({ lockWaitTimeoutSec }).then(() => true, (error: unknown) => {
+        deps.logger.warn("factory reset confirm audit seal failed", {
+          reasonCode: "AUDIT_SEAL_INCOMPLETE",
+          ...safeErrorMeta(error),
+        });
+        return false;
+      });
+      if (!ok) return null;
     }
   }
 
@@ -854,6 +874,18 @@ export function createFactoryResetService(deps: ModuleDeps) {
           const code = PRECONDITIONS.find(([c]) => facts.failed.has(c))![0];
           throw new DomainError("CONFLICT", code, PRECONDITIONS.find(([c]) => c === code)![1], { failed: [...facts.failed] });
         }
+        if (options.configuration) {
+          const oversized = await findOversizedAtomicGroup(tx, RUNNER_LIMITS.atomicGroupMaxRows);
+          if (oversized) {
+            throw new DomainError(
+              "CONFLICT",
+              "CONFIGURATION_GROUP_TOO_LARGE",
+              `The ${oversized.label} configuration group has ${oversized.rows} rows, which exceeds the single-transaction limit of ${oversized.limit}. `
+                + `Reduce the number of ${oversized.label} items, then preview again.`,
+              { group: oversized.label, rowCount: oversized.rows, limit: oversized.limit },
+            );
+          }
+        }
         const inventory = await takeInventory(tx, options);
         const recipients = await noticeRecipients(tx);
         const destinations = await enabledSiemDestinations(tx);
@@ -958,6 +990,18 @@ export function createFactoryResetService(deps: ModuleDeps) {
             throw new DomainError("CONFLICT", code, PRECONDITIONS.find(([c]) => c === code)![1], { failed: [...facts.failed] });
           }
           const staleReconciled = await reconcileStaleBackups(tx, t);
+          if (payload.options.configuration) {
+            const oversized = await findOversizedAtomicGroup(tx, RUNNER_LIMITS.atomicGroupMaxRows);
+            if (oversized) {
+              throw new DomainError(
+                "CONFLICT",
+                "CONFIGURATION_GROUP_TOO_LARGE",
+                `The ${oversized.label} configuration group has ${oversized.rows} rows, which exceeds the single-transaction limit of ${oversized.limit}. `
+                  + `Reduce the number of ${oversized.label} items, then preview again.`,
+                { group: oversized.label, rowCount: oversized.rows, limit: oversized.limit },
+              );
+            }
+          }
           const inventory = await takeInventory(tx, payload.options);
           if (inventory.fingerprint !== payload.fingerprint) throw refuse("CONFLICT", "PREVIEW_STALE");
           const actor = await rows<{ publicId: string }>(tx, sql`SELECT public_id AS publicId FROM users WHERE id = ${principal.userId}`);
@@ -1029,15 +1073,22 @@ export function createFactoryResetService(deps: ModuleDeps) {
         if (locked.state === "expired") throw refuse("CONFLICT", "RUN_EXPIRED");
         if (locked.state !== "scheduled" || locked.startedAt !== null) throw refuse("CONFLICT", "INVALID_STATE");
         const t = now();
-        // The window is open while evidence is pending and for 10 minutes after it completes.
-        if (locked.evidenceState !== "pending" && t.getTime() >= locked.windowEndsAt.getTime()) throw refuse("CONFLICT", "WINDOW_CLOSED");
+        const manifestChanged = locked.manifestVersion !== MANIFEST_VERSION;
+        // The window is open while evidence is pending, for 10 minutes after it completes, or (Q25-14 / LD-25-21)
+        // when an upgrade changed the manifest while the run was still scheduled.
+        if (!manifestChanged && locked.evidenceState !== "pending" && t.getTime() >= locked.windowEndsAt.getTime()) {
+          throw refuse("CONFLICT", "WINDOW_CLOSED");
+        }
         await tx.update(factoryResetRuns).set({
-          state: "cancelled", activeSlot: null, finishedAt: t, lastReasonCode: null, version: locked.version + 1, updatedAt: t,
+          state: "cancelled", activeSlot: null, finishedAt: t,
+          lastReasonCode: manifestChanged ? "MANIFEST_CHANGED" : null,
+          version: locked.version + 1, updatedAt: t,
         }).where(eq(factoryResetRuns.id, locked.id));
         await audit({
           category: "admin", eventName: "platform.factory_reset.cancelled", action: "transition", outcome: "completed",
           actor: { userId: principal.userId, role: principal.role }, resource: { type: "factory_reset_run", publicId: locked.publicId },
           correlationId: locked.correlationId ?? undefined,
+          ...(manifestChanged ? { reasonCode: "MANIFEST_CHANGED" } : {}),
           attributes: optionAttributes(parseJson(locked.optionsJson, { staff: false, backups: false, configuration: false })),
         }, tx);
         return locked;

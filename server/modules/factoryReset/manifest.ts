@@ -383,18 +383,28 @@ export const STAGE_TABLES: Readonly<Record<TableStage, readonly string[]>> = Obj
  * CONFIG/REMOVE (predicate TRUE). `promo_codes` stays a batched `tableBatch` strictly before `promo_batches` because
  * a single promotion may hold up to 25,000 generated codes.
  */
-export const CONFIGURATION_ATOMIC_GROUPS: readonly (readonly string[])[] = Object.freeze([
-  ["automation_secrets", "automation_versions", "automations"],
-  ["cart_upsell_offers", "catalog_product_versions", "catalog_products", "catalog_groups"],
-  ["intake_questionnaire_versions", "intake_questionnaires"],
-  ["knowledge_article_relations", "knowledge_article_tags", "knowledge_article_versions", "knowledge_articles", "knowledge_categories"],
-  ["mail_template_versions", "mail_templates"],
-  ["onboarding_wizard_draft", "onboarding_wizard_versions", "onboarding_wizard"],
-  ["order_workflow_imports", "order_workflow_drafts", "order_workflow_version_layouts", "order_workflow_versions", "order_workflows"],
-  ["policy_enforcement_preferences", "policy_notice_preferences", "policy_versions", "policy_documents"],
-  ["sso_role_mappings", "sso_saml_certificates", "sso_configuration"],
-  ["sharepoint_sync_config", "storage_order_folder_templates", "storage_assignments", "storage_connections"],
+export interface ConfigurationAtomicGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly tables: readonly string[];
+}
+
+export const CONFIGURATION_ATOMIC_GROUP_SPECS: readonly ConfigurationAtomicGroup[] = Object.freeze([
+  { key: "automations", label: "automations", tables: ["automation_secrets", "automation_versions", "automations"] },
+  { key: "catalog_products", label: "catalog products", tables: ["cart_upsell_offers", "catalog_product_versions", "catalog_products", "catalog_groups"] },
+  { key: "intake_questionnaires", label: "intake questionnaires", tables: ["intake_questionnaire_versions", "intake_questionnaires"] },
+  { key: "knowledge_articles", label: "knowledge articles", tables: ["knowledge_article_relations", "knowledge_article_tags", "knowledge_article_versions", "knowledge_articles", "knowledge_categories"] },
+  { key: "mail_templates", label: "mail templates", tables: ["mail_template_versions", "mail_templates"] },
+  { key: "onboarding_wizard", label: "onboarding wizard", tables: ["onboarding_wizard_draft", "onboarding_wizard_versions", "onboarding_wizard"] },
+  { key: "order_workflows", label: "order workflows", tables: ["order_workflow_imports", "order_workflow_drafts", "order_workflow_version_layouts", "order_workflow_versions", "order_workflows"] },
+  { key: "policies", label: "policies", tables: ["policy_enforcement_preferences", "policy_notice_preferences", "policy_versions", "policy_documents"] },
+  { key: "sso", label: "single sign-on", tables: ["sso_role_mappings", "sso_saml_certificates", "sso_configuration"] },
+  { key: "storage", label: "storage connections", tables: ["sharepoint_sync_config", "storage_order_folder_templates", "storage_assignments", "storage_connections"] },
 ]);
+
+export const CONFIGURATION_ATOMIC_GROUPS: readonly (readonly string[])[] = Object.freeze(
+  CONFIGURATION_ATOMIC_GROUP_SPECS.map((group) => group.tables),
+);
 
 /** Every table the run acts on, in delete order. */
 export const DELETE_ORDER: readonly string[] = Object.freeze(TABLE_STAGES.flatMap((stage) => STAGE_TABLES[stage]));

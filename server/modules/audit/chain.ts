@@ -119,7 +119,7 @@ export interface ChainVerification {
 
 export interface ChainService {
   keys: ChainKeys;
-  sealPending(options?: { fullScan?: boolean; maxBatches?: number }): Promise<{ sealed: number; headSeq: number }>;
+  sealPending(options?: { fullScan?: boolean; maxBatches?: number; lockWaitTimeoutSec?: number }): Promise<{ sealed: number; headSeq: number }>;
   verify(options?: { fromSeq?: number; maxEvents?: number }): Promise<ChainVerification>;
   createCheckpoint(reason: string, db?: DbOrTx): Promise<{ publicId: string; seq: number; headHash: string }>;
   head(): Promise<{ headSeq: number; headHash: string; lastSealedAt: Date | null; lastVerifiedAt: Date | null; lastVerifyOk: boolean | null; lastVerifyBreakSeq: number | null }>;
@@ -146,68 +146,88 @@ export function createChainService(deps: { db: Db; clock: Clock; logger: Logger;
     }
   }
 
-  async function sealOnce(fullScan: boolean): Promise<{ sealed: number; headSeq: number; more: boolean }> {
-    await ensureHead(deps.db);
+  async function sealOnce(fullScan: boolean, lockWaitTimeoutSec?: number): Promise<{ sealed: number; headSeq: number; more: boolean }> {
+    if (lockWaitTimeoutSec === undefined) await ensureHead(deps.db);
     return deps.db.transaction(async (tx) => {
-      const [head] = await tx.select().from(auditChainHead).where(eq(auditChainHead.id, HEAD_ID)).for("update");
-      if (!head) throw new Error("audit chain head missing");
-      assertKeyIdentity(head);
-      if (head.keyRef === null) {
-        // Legacy head without a key binding: bind only if the latest sealed row was produced by this key.
-        const [last] = await tx.select({ keyRef: auditChain.keyRef }).from(auditChain).where(eq(auditChain.seq, head.headSeq));
-        if (head.headSeq > 0 && last?.keyRef !== keys.keyRef) {
-          log.error("audit chain key identity mismatch; sealing refused", { reason_code: "CHAIN_KEY_MISMATCH" });
-          throw new ChainKeyMismatchError();
+      let prevTimeout: number | null = null;
+      if (lockWaitTimeoutSec !== undefined) {
+        const secs = Math.max(1, Math.min(300, Math.floor(lockWaitTimeoutSec)));
+        const [cur] = (await tx.execute(sql`SELECT @@SESSION.innodb_lock_wait_timeout AS v`)) as unknown as [{ v?: unknown }[]];
+        const parsed = Number(cur?.[0]?.v);
+        prevTimeout = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : null;
+        await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${secs}`);
+      }
+      try {
+        let [head] = await tx.select().from(auditChainHead).where(eq(auditChainHead.id, HEAD_ID)).for("update");
+        if (!head) {
+          await ensureHead(tx);
+          [head] = await tx.select().from(auditChainHead).where(eq(auditChainHead.id, HEAD_ID)).for("update");
         }
-        await tx.update(auditChainHead).set({ keyRef: keys.keyRef }).where(eq(auditChainHead.id, HEAD_ID));
-      }
-      const floor = fullScan ? 0 : head.scanWatermark;
-      const candidates = await tx
-        .select({ event: auditEvents })
-        .from(auditEvents)
-        .leftJoin(auditChain, eq(auditChain.eventRowId, auditEvents.id))
-        .where(and(gt(auditEvents.id, floor), isNull(auditChain.eventRowId)))
-        .orderBy(asc(auditEvents.id))
-        .limit(SEAL_BATCH);
-      const now = deps.clock.now();
-      let seq = head.headSeq;
-      let prev = head.headHash;
-      const rows: (typeof auditChain.$inferInsert)[] = [];
-      for (const { event } of candidates) {
-        seq += 1;
-        const digest = eventDigest(rowToEnvelope(event));
-        const link = keys.link(seq, prev, digest);
-        rows.push({ seq, eventRowId: event.id, eventId: event.eventId, eventDigest: digest, prevHash: prev, linkHash: link, keyRef: keys.keyRef, sealedAt: now });
-        prev = link;
-      }
-      for (let i = 0; i < rows.length; i += 100) await tx.insert(auditChain).values(rows.slice(i, i + 100));
+        if (!head) throw new Error("audit chain head missing");
+        assertKeyIdentity(head);
+        if (head.keyRef === null) {
+          // Legacy head without a key binding: bind only if the latest sealed row was produced by this key.
+          const [last] = await tx.select({ keyRef: auditChain.keyRef }).from(auditChain).where(eq(auditChain.seq, head.headSeq));
+          if (head.headSeq > 0 && last?.keyRef !== keys.keyRef) {
+            log.error("audit chain key identity mismatch; sealing refused", { reason_code: "CHAIN_KEY_MISMATCH" });
+            throw new ChainKeyMismatchError();
+          }
+          await tx.update(auditChainHead).set({ keyRef: keys.keyRef }).where(eq(auditChainHead.id, HEAD_ID));
+        }
+        const floor = fullScan ? 0 : head.scanWatermark;
+        const candidates = await tx
+          .select({ event: auditEvents })
+          .from(auditEvents)
+          .leftJoin(auditChain, eq(auditChain.eventRowId, auditEvents.id))
+          .where(and(gt(auditEvents.id, floor), isNull(auditChain.eventRowId)))
+          .orderBy(asc(auditEvents.id))
+          .limit(SEAL_BATCH);
+        const now = deps.clock.now();
+        let seq = head.headSeq;
+        let prev = head.headHash;
+        const rows: (typeof auditChain.$inferInsert)[] = [];
+        for (const { event } of candidates) {
+          seq += 1;
+          const digest = eventDigest(rowToEnvelope(event));
+          const link = keys.link(seq, prev, digest);
+          rows.push({ seq, eventRowId: event.id, eventId: event.eventId, eventDigest: digest, prevHash: prev, linkHash: link, keyRef: keys.keyRef, sealedAt: now });
+          prev = link;
+        }
+        for (let i = 0; i < rows.length; i += 100) await tx.insert(auditChain).values(rows.slice(i, i + 100));
 
-      // Watermark advancement (see header comment).
-      const more = candidates.length === SEAL_BATCH;
-      let watermark = head.scanWatermark;
-      let candidateId = head.watermarkCandidateId;
-      let candidateAt = head.watermarkCandidateAt;
-      if (!more && candidateAt && now.getTime() - candidateAt.getTime() >= HORIZON_MS && candidateId > watermark) {
-        watermark = candidateId;
-        candidateAt = null;
+        // Watermark advancement (see header comment).
+        const more = candidates.length === SEAL_BATCH;
+        let watermark = head.scanWatermark;
+        let candidateId = head.watermarkCandidateId;
+        let candidateAt = head.watermarkCandidateAt;
+        if (!more && candidateAt && now.getTime() - candidateAt.getTime() >= HORIZON_MS && candidateId > watermark) {
+          watermark = candidateId;
+          candidateAt = null;
+        }
+        if (!candidateAt) {
+          const [top] = await tx.select({ maxId: max(auditEvents.id) }).from(auditEvents);
+          candidateId = Number(top?.maxId ?? 0);
+          candidateAt = now;
+        }
+        await tx
+          .update(auditChainHead)
+          .set({
+            headSeq: seq,
+            headHash: prev,
+            scanWatermark: watermark,
+            watermarkCandidateId: candidateId,
+            watermarkCandidateAt: candidateAt,
+            ...(rows.length > 0 ? { lastSealedAt: now } : {}),
+          })
+          .where(eq(auditChainHead.id, HEAD_ID));
+        return { sealed: rows.length, headSeq: seq, more };
+      } finally {
+        if (prevTimeout !== null) {
+          await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${prevTimeout}`).catch(() => {});
+        } else if (lockWaitTimeoutSec !== undefined) {
+          await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = DEFAULT`).catch(() => {});
+        }
       }
-      if (!candidateAt) {
-        const [top] = await tx.select({ maxId: max(auditEvents.id) }).from(auditEvents);
-        candidateId = Number(top?.maxId ?? 0);
-        candidateAt = now;
-      }
-      await tx
-        .update(auditChainHead)
-        .set({
-          headSeq: seq,
-          headHash: prev,
-          scanWatermark: watermark,
-          watermarkCandidateId: candidateId,
-          watermarkCandidateAt: candidateAt,
-          ...(rows.length > 0 ? { lastSealedAt: now } : {}),
-        })
-        .where(eq(auditChainHead.id, HEAD_ID));
-      return { sealed: rows.length, headSeq: seq, more };
     });
   }
 
@@ -226,7 +246,7 @@ export function createChainService(deps: { db: Db; clock: Clock; logger: Logger;
       let headSeq = 0;
       const maxBatches = options.maxBatches ?? 20;
       for (let i = 0; i < maxBatches; i += 1) {
-        const result = await sealOnce(options.fullScan === true);
+        const result = await sealOnce(options.fullScan === true, options.lockWaitTimeoutSec);
         sealed += result.sealed;
         headSeq = result.headSeq;
         if (!result.more) break;

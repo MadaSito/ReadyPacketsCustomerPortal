@@ -10,9 +10,9 @@ import {
   BACKUPS_NOT_DELETED_NOTHING_ERASED, BACKUPS_PENDING_DELETE, BACKUPS_PENDING_DELETE_NOTHING_ERASED,
   BACKUPS_SKIPPED_DOCKER, LEASE_MS, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED,
   NOTICES_QUEUED_MAIL_READY, SEAL_ATTEMPTS, SEAL_RETRY_BUDGET_MS, SIEM_SPOOL_INCOMPLETE_TEXT,
-  backupsNotice, backupsOutcomeNotice, backupsPartlyDeletedInProgressNotice, backupsPartlyDeletedNotice,
+  backupsNotice, backupsOutcomeNotice, backupsPartlyDeletedInProgressNotice, backupsPartlyDeletedNotice, safeErrorMeta,
 } from "./runner.js";
-import { REASON_TEXT, duplicateKey } from "./service.js";
+import { REASON_TEXT, duplicateKey, sumFiniteNonSessionRemoved } from "./service.js";
 
 const dup = (key: string) => ({ code: "ER_DUP_ENTRY", errno: 1062, sqlMessage: `Duplicate entry '1' for key '${key}'` });
 
@@ -241,5 +241,29 @@ describe("Q25-3, Q25-6 (LD-25-13), Q25-8, Q25-10 (LD-25-14) invariants", () => {
       category: "admin", eventName: "platform.factory_reset.previewed", action: "read", outcome: "completed",
       actor: { userId: 1, role: "admin" },
     }, counts, fakeTx)).rejects.toThrow("audit write failed");
+  });
+
+  it("N-25ci: safeErrorMeta enforces strict code/name regexes and finite errno; sumFiniteNonSessionRemoved sums only finite positive numbers", () => {
+    // Valid codes and names pass (mutation: tightening or breaking regex rejects valid codes/names).
+    expect(safeErrorMeta(Object.assign(new Error("lock timeout"), { errno: 1205 }))).toEqual({ errno: 1205, errorName: "Error" });
+    expect(safeErrorMeta({ code: "ER_LOCK_WAIT_TIMEOUT", name: "DatabaseError" })).toEqual({ errno: "ER_LOCK_WAIT_TIMEOUT", errorName: "DatabaseError" });
+    expect(safeErrorMeta({ cause: { code: "ECONNRESET" }, name: "CustomErr2" })).toEqual({ errno: "ECONNRESET", errorName: "CustomErr2" });
+
+    // Invalid codes, non-finite errno, and unsafe names are rejected (mutation: removing regex or Number.isFinite leaks raw strings/SQL/NaN).
+    expect(safeErrorMeta({ errno: Number.NaN, code: "SELECT * FROM users", name: "Error: secret sql" })).toEqual({ errno: null, errorName: "unknown" });
+    expect(safeErrorMeta({ errno: Number.POSITIVE_INFINITY, code: "lower_case", name: "1StartsWithDigit" })).toEqual({ errno: null, errorName: "unknown" });
+    expect(safeErrorMeta({ code: "A".repeat(65), name: "B".repeat(65) })).toEqual({ errno: null, errorName: "unknown" });
+    expect(safeErrorMeta({ code: "A".repeat(64), name: "B".repeat(64) })).toEqual({ errno: "A".repeat(64), errorName: "B".repeat(64) });
+    // Falls through invalid errno to valid cause code.
+    expect(safeErrorMeta({ errno: Number.NaN, cause: { code: "ER_DEADLOCK" }, name: "QueryError" })).toEqual({ errno: "ER_DEADLOCK", errorName: "QueryError" });
+
+    // dataErased helper: NaN / Infinity / strings / sessions never poison or falsely flip the sum
+    // (mutation: removing Number.isFinite turns { removed_orders: 3, removed_invoices: NaN } into NaN -> false, or Infinity -> true).
+    expect(sumFiniteNonSessionRemoved({ removed_sessions: 10, removed_orders: 0 })).toBe(0);
+    expect(sumFiniteNonSessionRemoved({ removed_orders: 3, removed_invoices: Number.NaN })).toBe(3);
+    expect(sumFiniteNonSessionRemoved({ removed_orders: Number.POSITIVE_INFINITY })).toBe(0);
+    expect(sumFiniteNonSessionRemoved({ removed_orders: Number.NEGATIVE_INFINITY, removed_files: -5 })).toBe(0);
+    expect(sumFiniteNonSessionRemoved({ removed_orders: "5", removed_files: null })).toBe(0);
+    expect(sumFiniteNonSessionRemoved({ removed_orders: 2, removed_files: 4, removed_sessions: 99 })).toBe(6);
   });
 });
