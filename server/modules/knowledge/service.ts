@@ -78,6 +78,7 @@ import {
 } from "./search.js";
 import { KNOWLEDGE_CONFIG, KNOWLEDGE_FLAG } from "./settings.js";
 import { createKnowledgeTrashParticipant } from "./trash.js";
+import { storageFailureCode } from "../../core/storageFailure.js";
 import type {
   KnowledgeAdminArticleDetailView,
   KnowledgeArticleDetailView,
@@ -1757,7 +1758,15 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
       // after restoring a backup made before attachments were backed up) fails cleanly as unavailable, with no
       // "completed" download audit; the transaction rolls back, so the ticket is not spent.
       opened?.destroy(); // a retried transaction body must not leak the previous handle
-      opened = await storage.get(attachment.storageKey).catch(() => {
+      // LD-P2c: as the files module's FILE_BYTES_UNAVAILABLE does, every storage read failure maps to UNAVAILABLE;
+      // the cause is logged at warn (Node error code only, never the storage key; the logger adds the request
+      // correlation).
+      opened = await storage.get(attachment.storageKey).catch((cause: unknown) => {
+        logger.warn("knowledge attachment bytes unavailable", {
+          attachment_public_id: attachment.publicId,
+          reason_code: "ATTACHMENT_BYTES_UNAVAILABLE",
+          cause: storageFailureCode(cause),
+        });
         throw new DomainError("UNAVAILABLE", "ATTACHMENT_BYTES_UNAVAILABLE", "The attachment file is unavailable.");
       });
 

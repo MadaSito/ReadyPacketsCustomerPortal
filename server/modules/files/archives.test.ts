@@ -6,7 +6,7 @@ import { PassThrough, Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import yauzl from "yauzl";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { DomainError } from "../../core/errors.js";
@@ -323,11 +323,25 @@ describe("build and download", () => {
 
   it("N-P20: a ready archive whose ZIP object is absent (restored from a backup) fails as unavailable, not an internal error", async () => {
     const id = await buildReady(admin, null);
-    for (const key of [...h.storage.objects.keys()]) if (key.startsWith("exports/")) h.storage.objects.delete(key);
+    const removed = [...h.storage.objects.keys()].filter((key) => key.startsWith("exports/"));
+    for (const key of removed) h.storage.objects.delete(key);
     const { ticket } = await mod.issueDownloadTicket(admin, id);
-    const error = await mod.redeemDownloadTicket(admin, ticket).then(() => null, (e: unknown) => e);
-    expect(error).toBeInstanceOf(DomainError);
-    expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "ARCHIVE_BYTES_UNAVAILABLE" });
+    const warn = vi.spyOn(h.deps.logger, "warn");
+    try {
+      const error = await mod.redeemDownloadTicket(admin, ticket).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(DomainError);
+      expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "ARCHIVE_BYTES_UNAVAILABLE" });
+      // LD-P2c: the cause is logged at warn with the archive public id, never the object key.
+      expect(warn).toHaveBeenCalledWith("file archive bytes unavailable", {
+        archive_public_id: id, reason_code: "ARCHIVE_BYTES_UNAVAILABLE", cause: "Error",
+      });
+      for (const key of removed) expect(JSON.stringify(warn.mock.calls)).not.toContain(key);
+    } finally {
+      warn.mockRestore();
+    }
+    // ... and the failure is audited outside the rolled-back transaction, as FILE_BYTES_UNAVAILABLE is.
+    expect(h.audit.events.filter((e) => e.eventName === "file.archive.downloaded" && e.resource?.publicId === id).at(-1))
+      .toMatchObject({ outcome: "failed", reasonCode: "ARCHIVE_BYTES_UNAVAILABLE" });
   });
 
   it("sets both Content-Disposition names from the authorised phase's customer label", async () => {

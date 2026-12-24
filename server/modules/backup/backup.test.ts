@@ -9,7 +9,7 @@ import { chmod, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { eq, isNull, sql } from "drizzle-orm";
+import { eq, inArray, isNull, sql } from "drizzle-orm";
 import express from "express";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -43,7 +43,7 @@ import { fileDownloadTickets, orderFiles } from "../files/schema.js";
 import { createObjectStorage } from "../files/storage.js";
 import { createFilesModule } from "../files/index.js";
 import { identityTokens, userSessions, users } from "../identity/schema.js";
-import { knowledgeArticleAttachments, knowledgeArticles, knowledgeCategories } from "../knowledge/schema.js";
+import { knowledgeArticleAttachments, knowledgeArticles, knowledgeAttachmentTickets, knowledgeCategories } from "../knowledge/schema.js";
 import { jobRuns, mailOutbox } from "../jobs/schema.js";
 import { platformPresentationImages, platformSettings } from "../platform/schema.js";
 import { createSettingsStore } from "../platform/settingsStore.js";
@@ -100,6 +100,7 @@ const TEST_SCHEMA = {
   knowledgeCategories,
   knowledgeArticles,
   knowledgeArticleAttachments,
+  knowledgeAttachmentTickets,
   auditEvents,
   auditChain,
   auditChainHead,
@@ -2040,9 +2041,10 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
   ) {
     const base = deps.clock.now().getTime() + 7_000_000 + Math.floor(Math.random() * 1_000_000);
     const articlePublicId = ulid(base - 1);
+    const articleSlug = `m-p16-${tag}-${articlePublicId.toLowerCase()}`;
     await tdb.db.insert(knowledgeArticles).values({
       publicId: articlePublicId,
-      slug: `m-p16-${tag}-${articlePublicId.toLowerCase()}`,
+      slug: articleSlug,
       title: "Synthetic article",
       summary: "Synthetic summary",
       bodyHtml: "<p>Synthetic body</p>",
@@ -2075,9 +2077,22 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
         createdAt: new Date(base + i),
       });
     }
+    // LD-P2a: an outstanding download ticket names the live attachment (a dependent row of the attachment).
+    const [live] = await tdb.db.select({ id: knowledgeArticleAttachments.id }).from(knowledgeArticleAttachments)
+      .where(eq(knowledgeArticleAttachments.publicId, seeded[0]!.publicId));
+    await tdb.db.insert(knowledgeAttachmentTickets).values({
+      tokenHash: createHash("sha256").update(`m-p16 ${tag} ticket`).digest("hex"),
+      attachmentId: live!.id,
+      userId: adminUserId,
+      sessionId: `m-p16-${tag}`,
+      issuedAt: new Date(base),
+      expiresAt: new Date(base + 60_000),
+    });
     return {
       seeded,
+      article: { publicId: articlePublicId, slug: articleSlug },
       async cleanup() {
+        await tdb.db.delete(knowledgeAttachmentTickets).where(eq(knowledgeAttachmentTickets.attachmentId, live!.id));
         for (const { publicId, storageKey } of seeded) {
           await tdb.db.delete(knowledgeArticleAttachments).where(eq(knowledgeArticleAttachments.publicId, publicId));
           await realStorage.delete(storageKey).catch(() => undefined);
@@ -2139,6 +2154,12 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
           [kb.seeded[0]!.publicId, kb.seeded[1]!.publicId],
         );
         expect(Number(rows[0]?.n)).toBe(2);
+        // LD-P2a: a /2 restore removes nothing (the /1-only reconcile step does not run): the ticket is still there.
+        const [tickets] = await restoredConn.query<mysql.RowDataPacket[]>(
+          "SELECT COUNT(*) AS n FROM knowledge_attachment_tickets t JOIN knowledge_article_attachments a ON a.id = t.attachment_id WHERE a.public_id = ?",
+          [kb.seeded[0]!.publicId],
+        );
+        expect(Number(tickets[0]?.n)).toBe(1);
       } finally {
         await restoredConn.end();
       }
@@ -2170,36 +2191,76 @@ describe("backup module — encrypted backup, verify, isolated restore, continui
     }
   });
 
-  it("M-P16: a /1 archive (made before this fix) whose database has attachment rows stays restorable and reports ARCHIVE_MISSING_KNOWLEDGE_OBJECTS with the count", async () => {
+  it("M-P16 / LD-P2a: a /1 archive (made before this fix) whose database has attachment rows stays restorable, removes those rows from the restored copy and reports ARCHIVE_MISSING_KNOWLEDGE_OBJECTS with the count and articles", async () => {
     const { deps, harness, mod, realStorage } = m16Harness({ manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: false });
     const kb = await seedKnowledgeAttachments(deps, realStorage, "v1");
+    const expectedWarning = [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2, articles: [kb.article], articlesMore: 0 }];
+    const liveAttachmentRows = async () => Number((await tdb.db.select({ n: sql<number>`COUNT(*)` }).from(knowledgeArticleAttachments)
+      .where(inArray(knowledgeArticleAttachments.publicId, kb.seeded.map((x) => x.publicId))))[0]!.n);
     try {
       const archive = await mod.runBackupDirect({ trigger: "manual", actorUserId: adminUserId });
       expect(archive.state).toBe("completed");
 
       if (!allowSameUserFallback) {
-        // Scratch-restore verification (recovery credentials configured): completes, with the named warning.
+        // Scratch-restore verification (recovery credentials configured): completes, with the same named warning,
+        // and the removal happens in the throwaway scratch copy only: the LIVE rows are still there.
         const verified = await mod.verifyBackupDirect(archive.publicId);
         expect(verified.state).toBe("completed");
         expect(verified.reasonCode).toBe("ARCHIVE_MISSING_KNOWLEDGE_OBJECTS");
         const vAudit = harness.audit.events.filter((e) => e.eventName === "backup.verify.completed" && e.resource?.publicId === archive.publicId);
-        expect(vAudit.at(-1)?.safeCounts?.knowledge_objects_absent).toBe(2);
-        expect(vAudit.at(-1)?.attributes?.warning).toBe("ARCHIVE_MISSING_KNOWLEDGE_OBJECTS");
+        expect(vAudit.at(-1)?.safeCounts).toMatchObject({ knowledge_attachments_removed: 2, knowledge_articles_affected: 1 });
+        expect(vAudit.at(-1)?.attributes).toMatchObject({ warning: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", knowledge_article_ids: kb.article.publicId });
+        expect(await liveAttachmentRows()).toBe(2);
       }
 
-      const { run } = restoreForTest(mod, archive.publicId, "v1");
+      const { run, targetDbName } = restoreForTest(mod, archive.publicId, "v1");
       const drill = await run();
       expect(drill.state).toBe("completed");
       expect(drill.integrity?.passed).toBe(true);
       expect(drill.integrity?.objectHashMismatches).toBe(0);
-      expect(drill.integrity?.warnings).toEqual([{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2 }]);
+      expect(drill.integrity?.tableRowMismatches).toEqual([]);
+      expect(drill.integrity?.warnings).toEqual(expectedWarning);
       const [stored] = await tdb.db.select().from(backupRestoreDrills).where(eq(backupRestoreDrills.publicId, drill.publicId));
-      expect(stored?.integrityReportJson?.warnings).toEqual([{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2 }]);
+      expect(stored?.integrityReportJson?.warnings).toEqual(expectedWarning);
       const rAudit = harness.audit.events.filter((e) => e.eventName === "backup.restore.completed" && e.resource?.publicId === archive.publicId);
-      expect(rAudit.at(-1)?.safeCounts?.knowledge_objects_absent).toBe(2);
+      expect(rAudit.at(-1)?.safeCounts).toMatchObject({ knowledge_attachments_removed: 2, knowledge_articles_affected: 1 });
+      expect(rAudit.at(-1)?.attributes).toMatchObject({ knowledge_article_ids: kb.article.publicId });
+
+      // The restored copy has no attachment row without its object (so its next backup is not blocked), and the
+      // dependent download ticket went with it. The article itself stays.
+      const restoredConn = await mysql.createConnection({ uri: `${baseMysqlUrl()}/${targetDbName}` });
+      try {
+        const [att] = await restoredConn.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM knowledge_article_attachments");
+        expect(Number(att[0]?.n)).toBe(0);
+        const [tkt] = await restoredConn.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM knowledge_attachment_tickets");
+        expect(Number(tkt[0]?.n)).toBe(0);
+        const [art] = await restoredConn.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM knowledge_articles WHERE public_id = ?", [kb.article.publicId]);
+        expect(Number(art[0]?.n)).toBe(1);
+      } finally {
+        await restoredConn.end();
+      }
+      // The live database is never touched by a restore.
+      expect(await liveAttachmentRows()).toBe(2);
     } finally {
       await kb.cleanup();
     }
+  });
+
+  it("LD-P2b: the test-only archive writer is refused at construction in production", () => {
+    const env: NodeJS.ProcessEnv = { RP_BACKUP_KEY_FILE: keyFilePath, RP_RECOVERY_SANDBOX_DIR: sandboxRootDir };
+    const built = buildRealStorageHarness(env, tdb.db, allowSameUserFallback ? undefined : recoveryMysqlUrl);
+    const writerInTestOnly = { manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: false } as const;
+    for (const config of [
+      { ...built.deps.config, deploymentProfile: "production" as const, nodeEnv: "production" as const },
+      { ...built.deps.config, deploymentProfile: "preview" as const, nodeEnv: "production" as const },
+    ]) {
+      expect(() => createBackupModule({ ...built.deps, config }, { env, writerInTestOnly })).toThrow(
+        expect.objectContaining({ code: "FORBIDDEN", reasonCode: "BACKUP_TEST_WRITER_FORBIDDEN" }),
+      );
+    }
+    // Without the option, production construction is unaffected.
+    expect(() => createBackupModule({ ...built.deps, config: { ...built.deps.config, deploymentProfile: "production", nodeEnv: "production" } }, { env }))
+      .not.toThrow();
   });
 
   it("M-P16: a /1 archive with no attachment rows verifies and restores exactly as before (no warning)", async () => {

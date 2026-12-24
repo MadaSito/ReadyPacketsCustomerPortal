@@ -90,8 +90,18 @@ export interface RestoreIntegrityReport {
   objectsChecked: number;
   objectHashMismatches: number;
   passed: boolean;
-  /** M-P16: only for a `/1` archive whose restored database has knowledge attachment rows without files. Non-blocking. */
-  warnings?: readonly { code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS"; count: number }[];
+  /**
+   * M-P16 / LD-P2: only for a `/1` archive whose restored database had knowledge attachment rows without files. Those
+   * rows were removed from the restored copy; `count` is how many. Non-blocking.
+   */
+  warnings?: readonly {
+    code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS";
+    count: number;
+    /** Affected articles, public id + slug only, at most 50. */
+    articles?: readonly { publicId: string; slug: string }[];
+    /** Affected articles beyond the listed ones. */
+    articlesMore?: number;
+  }[];
 }
 
 export interface RestoreDrillSummary {
@@ -243,12 +253,17 @@ Router mounted at `trpc.backup` (`server/modules/backup/router.ts`). **There is 
 - **Permanently deleted data remains in the backups taken before the deletion until those backups expire under the retention policy.** A legal hold keeps them longer. Purging does not rewrite existing backups.
 - **Restoring an older backup brings deleted items back**: anything trashed or purged after that backup returns in the state it had then. The restored `trash_purge_runs` table is also from that time. After a restore, look up the purges made after the backup was taken in an audit copy kept outside the restored database (the SIEM or syslog destination), and purge those items again before reopening the portal.
 
-## Manifest versions and knowledge attachments (M-P16, LD-P1)
+## Manifest versions and knowledge attachments (M-P16, LD-P1, LD-P2)
 
 - The writer emits `rp.backup.manifest/2`: the object inventory covers knowledge article attachments (`sourceTable: "knowledge_article_attachments"`). The reader accepts `/1` and `/2`. A `/1` manifest that lists knowledge attachment objects is refused as `ARCHIVE_MALFORMED`. An older portal refuses any `/2` archive as `ARCHIVE_MALFORMED` (fail closed).
 - `/2`: a restored knowledge attachment row without its file counts in `objectHashMismatches`, so the restore fails (`INTEGRITY_CHECK_FAILED`) like any other missing object.
-- `/1`, attachment rows present: the restore completes. `integrity.warnings = [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count }]`, the audit event has `safeCounts.knowledge_objects_absent` and `attributes.warning`, and the drill report shows it in plain words. A scratch-restore verification completes with `reasonCode: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS"`; the count is in the `backup.verify.completed` audit event, because the verification row has no count column. No other finding is downgraded to a warning.
+- `/1`, attachment rows present: the restore completes. Its reconcile step (which runs in every continuity mode, on the restored copy only, before the integrity check) removes every `knowledge_article_attachments` row whose file is absent, with the `knowledge_attachment_tickets` that name it, in one transaction. Left in place, those rows would make every later backup of the restored portal fail with `MISSING_STORAGE_OBJECT`, and an administrator could not remove them (removing an attachment only soft-deletes it). The expected row counts are adjusted for the removal.
+  - `integrity.warnings = [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count, articles, articlesMore }]`: `count` attachments were removed; `articles` lists the affected articles (public id and slug, at most 50, in id order) and `articlesMore` counts the rest. File names (encrypted) and storage keys are never included.
+  - The `backup.restore.completed` audit event has `safeCounts.knowledge_attachments_removed` and `knowledge_articles_affected`, `attributes.warning`, and `attributes.knowledge_article_ids` with at most the first 4 article public ids (audit attribute strings are capped at 128 characters). The drill report shows the count and the article list in plain words.
+  - A scratch-restore verification does the same removal in its throwaway scratch copy (the live database is not touched) and completes with `reasonCode: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS"`; the counts and ids are in the `backup.verify.completed` audit event, because the verification row has no count column.
+  - No other finding is downgraded to a warning, and nothing is removed for a `/2` archive.
 - `/1`, no attachment rows: identical to before.
 - The backup refuses (`MISSING_STORAGE_OBJECT`) when a knowledge attachment row's file is missing on disk, as for order files.
-- `BackupModuleOptions.writerInTestOnly` exists for unit tests only. It is never set by the application container or the CLI.
+- `BackupModuleOptions.writerInTestOnly` exists for unit tests only. It is never set by the application container or the CLI, and `createBackupModule` refuses it (`FORBIDDEN / BACKUP_TEST_WRITER_FORBIDDEN`) when `RP_DEPLOYMENT_PROFILE` or `NODE_ENV` is `production`.
+- The archive row does not store the manifest version, so the archive list and detail cannot mark a `/1` archive without decrypting it; the warning appears only when a scratch-restore verification runs (recovery credentials configured) or on restore. Recorded as N-P22.
 

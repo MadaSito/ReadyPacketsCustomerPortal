@@ -12,7 +12,7 @@ import {
 } from "@/ui";
 import {
   BASE, CONTINUITY_LABELS, CUSTODY_LABELS, HOLD_REASONS, KNOWLEDGE_WARNING, KNOWLEDGE_WARNING_VERIFY_TEXT, TRIGGER_LABELS,
-  formatBytes, formatDuration, knowledgeAbsentText,
+  formatBytes, formatDuration, knowledgeRemovedText,
   type Archive, type RestoreDrill, type Verification,
 } from "./model";
 
@@ -229,7 +229,7 @@ export function VerificationsTable({ rows }: { rows: readonly Verification[] }) 
 export function DrillReport({ drill }: { drill: RestoreDrill }) {
   const c = drill.continuity;
   const i = drill.integrity;
-  const knowledgeAbsent = i?.warnings?.find((w) => w.code === KNOWLEDGE_WARNING)?.count ?? 0;
+  const knowledge = i?.warnings?.find((w) => w.code === KNOWLEDGE_WARNING);
   return (
     <div className="space-y-4">
       <KeyValueList columns={2} items={[
@@ -243,9 +243,18 @@ export function DrillReport({ drill }: { drill: RestoreDrill }) {
         <Section title="Integrity checks" headingLevel={3}>
           {i.passed ? <Callout tone="success" title="Integrity checks passed">Schema, table row counts and file hashes match the backup manifest.</Callout>
             : <Callout tone="danger" title="Integrity checks did not pass">Do not promote this restored copy. Review the mismatches below.</Callout>}
-          {knowledgeAbsent > 0 ? (
-            <Callout tone="warning" title="Knowledge article attachments were not restored">
-              {knowledgeAbsentText(knowledgeAbsent)}
+          {knowledge && knowledge.count > 0 ? (
+            <Callout tone="warning" title="Knowledge article attachments were removed">
+              <p>{knowledgeRemovedText(knowledge.count)}</p>
+              {knowledge.articles && knowledge.articles.length > 0 ? (
+                <>
+                  <p className="mt-2">Affected articles:</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                    {knowledge.articles.map((a) => <li key={a.publicId} className="break-all"><code className="text-xs">{a.slug}</code></li>)}
+                  </ul>
+                  {knowledge.articlesMore ? <p className="mt-1">{`and ${knowledge.articlesMore.toLocaleString()} more`}</p> : null}
+                </>
+              ) : null}
             </Callout>
           ) : null}
           <KeyValueList columns={2} items={[

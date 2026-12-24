@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import type { UserRole } from "../../../shared/domain.js";
@@ -546,10 +546,20 @@ describe("knowledge module (Package F) + Public API v1 providers (knowledge & ti
     });
     const downloaded = () => h.audit.events.filter((e) =>
       e.eventName === "knowledge.attachment.downloaded" && e.resource?.publicId === att.publicId);
-    await expect(knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket)).rejects.toMatchObject({
-      code: "UNAVAILABLE",
-      reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
-    });
+    const warn = vi.spyOn(h.deps.logger, "warn");
+    try {
+      await expect(knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket)).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+        reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+      });
+      // LD-P2c: the cause is logged at warn with the record public id, never the storage key.
+      expect(warn).toHaveBeenCalledWith("knowledge attachment bytes unavailable", {
+        attachment_public_id: att.publicId, reason_code: "ATTACHMENT_BYTES_UNAVAILABLE", cause: "Error",
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(row!.storageKey);
+    } finally {
+      warn.mockRestore();
+    }
     expect(downloaded()).toHaveLength(0);
 
     // The failed attempt rolled back, so once the object is back the same ticket still works exactly once.

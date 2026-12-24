@@ -2,8 +2,8 @@
  * Audit center service tests on real MySQL with the REAL durable emitter (self-auditing is observable).
  * Synthetic identities only.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { Readable } from "node:stream";
 import { DomainError } from "../../core/errors.js";
 import type { AuditCategory, SessionPrincipal } from "../../core/types.js";
@@ -286,10 +286,25 @@ describe("audit center (real MySQL, real emitter)", () => {
       const [row] = await t.db.select().from(auditSchema.auditExports).where(eq(auditSchema.auditExports.publicId, id));
       await h.deps.storage.delete(row!.objectKey!);
       const attempts = await countEvents("audit.export.download_attempted");
-      const error = await mod.openExportDownload(admin, id).then(() => null, (e: unknown) => e);
-      expect(error).toBeInstanceOf(DomainError);
-      expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+      const failedBefore = await countEvents("audit.export.downloaded");
+      const warn = vi.spyOn(h.deps.logger, "warn");
+      try {
+        const error = await mod.openExportDownload(admin, id).then(() => null, (e: unknown) => e);
+        expect(error).toBeInstanceOf(DomainError);
+        expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+        // LD-P2c: the cause is logged at warn with the export public id, never the object key.
+        expect(warn).toHaveBeenCalledWith("audit export bytes unavailable", {
+          export_id: id, reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE", cause: "Error",
+        });
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(row!.objectKey!);
+      } finally {
+        warn.mockRestore();
+      }
       expect(await countEvents("audit.export.download_attempted")).toBe(attempts);
+      // ... and the failure is audited, as FILE_BYTES_UNAVAILABLE is.
+      expect(await countEvents("audit.export.downloaded")).toBe(failedBefore + 1);
+      const [failed] = await t.db.select().from(auditEvents).where(eq(auditEvents.eventName, "audit.export.downloaded")).orderBy(desc(auditEvents.id)).limit(1);
+      expect(failed).toMatchObject({ outcome: "failed", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
     });
 
     it("cancels the job if the requester is no longer an active admin", async () => {

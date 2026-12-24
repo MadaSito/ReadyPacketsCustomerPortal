@@ -41,6 +41,8 @@ import {
 } from "./mysqlCli.js";
 import {
   executeIsolatedCliRestore,
+  knowledgeWarningAttributes,
+  knowledgeWarningCounts,
   reserveIsolatedStorageDirectory,
   type IsolatedRestoreExecutionResult,
 } from "./offlineRestore.js";
@@ -198,7 +200,7 @@ export interface BackupModuleOptions extends BackupKeySourceOptions {
    * Unit tests only (M-P16): override what the archive writer emits so the reader's compatibility paths run against
    * real archives. `{ manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: false }` is exactly the
    * pre-M-P16 writer; the other combinations are archives no released writer produces. Never set in the application
-   * container or the backup CLI.
+   * container or the backup CLI; `createBackupModule` refuses it in production (LD-P2b).
    */
   writerInTestOnly?: { manifestVersion: BackupManifestVersion; collectKnowledgeAttachments: boolean };
 }
@@ -351,6 +353,10 @@ export function expectedRestoreConfirmationText(backupPublicId: string, targetDa
 }
 
 export function createBackupModule(deps: ModuleDeps, options: BackupModuleOptions = {}): BackupModule {
+  // LD-P2b: the test-only writer can produce an archive that skips knowledge attachments; never in production.
+  if (options.writerInTestOnly && (deps.config.deploymentProfile === "production" || deps.config.nodeEnv === "production")) {
+    throw new DomainError("FORBIDDEN", "BACKUP_TEST_WRITER_FORBIDDEN", "The test-only backup writer is not available in production.");
+  }
   // Increment 24 (C10.2): configuration import writes the off-site policy only through this hook.
   registerConfigImportHook(createBackupConfigImportHook(deps));
   const effectiveDatabaseUrl = () => options.databaseUrlOverride ?? deps.config.databaseUrl;
@@ -1018,7 +1024,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       // recovery credentials (`RP_RECOVERY_DATABASE_URL(_FILE)`) are configured!
       let verificationScope: "byte_and_manifest" | "scratch_restore_verified" = "byte_and_manifest";
       // M-P16: the `/1` knowledge warning from the scratch restore (non-blocking; never set for a `/2` archive).
-      let knowledgeObjectsAbsent = 0;
+      let knowledgeIntegrity: StoredIntegrityReport | null = null;
       const scratchRecoveryUrl = configuredScratchRecoveryUrl();
       if (scratchRecoveryUrl) {
         const scratchDbName = `rp_vfy_${verificationPublicId.slice(-16).toLowerCase()}`;
@@ -1075,8 +1081,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
             );
           }
           verificationScope = "scratch_restore_verified";
-          knowledgeObjectsAbsent =
-            integrity.warnings?.find((w) => w.code === ARCHIVE_MISSING_KNOWLEDGE_OBJECTS)?.count ?? 0;
+          knowledgeIntegrity = integrity;
         } finally {
           if (reservedScratchDb) {
             const cleanupConn = await openValidatedMysqlConnection(scratchRecoveryUrl, { withoutDatabase: true }).catch(
@@ -1106,7 +1111,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           publicId: verificationPublicId,
           backupId: archive.id,
           state: "completed",
-          reasonCode: knowledgeObjectsAbsent > 0 ? ARCHIVE_MISSING_KNOWLEDGE_OBJECTS : null,
+          reasonCode: knowledgeWarningAttributes(knowledgeIntegrity).warning ? ARCHIVE_MISSING_KNOWLEDGE_OBJECTS : null,
           authenticatedBytes: decStats.authenticatedBytes,
           chunksVerified: decStats.chunksVerified,
           sqlSha256Matched: true,
@@ -1143,12 +1148,12 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
               authenticated_bytes: decStats.authenticatedBytes,
               chunks: decStats.chunksVerified,
               objects: parsedBundle.objectsRead.size,
-              ...(knowledgeObjectsAbsent > 0 ? { knowledge_objects_absent: knowledgeObjectsAbsent } : {}),
+              ...knowledgeWarningCounts(knowledgeIntegrity),
             },
             attributes: {
               key_readiness: keyReadiness,
               verification_scope: verificationScope,
-              ...(knowledgeObjectsAbsent > 0 ? { warning: ARCHIVE_MISSING_KNOWLEDGE_OBJECTS } : {}),
+              ...knowledgeWarningAttributes(knowledgeIntegrity),
             },
           },
           tx,

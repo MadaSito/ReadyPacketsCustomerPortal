@@ -154,10 +154,13 @@ export function recommendedArchive(items: readonly Archive[]): Archive | null {
     ?? null;
 }
 
-/** M-P16: the named warning for a backup made before knowledge article attachments were included. */
+/**
+ * M-P16 / LD-P2: the named warning for a backup made before knowledge article attachments were included. On restore,
+ * the portal removes those attachments from their articles in the restored copy (so later backups are not blocked).
+ */
 export const KNOWLEDGE_WARNING = "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS";
 export const KNOWLEDGE_WARNING_VERIFY_TEXT =
-  "Backups made before this version did not include files attached to knowledge articles.";
-export function knowledgeAbsentText(count: number): string {
-  return `${KNOWLEDGE_WARNING_VERIFY_TEXT} ${count.toLocaleString()} ${count === 1 ? "file is" : "files are"} absent after this restore; those attachments cannot be opened until they are uploaded again.`;
+  "This backup was made before files attached to knowledge articles were included. Restoring it removes those attachments from their articles; upload them again afterwards.";
+export function knowledgeRemovedText(count: number): string {
+  return `${count.toLocaleString()} ${count === 1 ? "attachment was" : "attachments were"} removed from ${count === 1 ? "its article" : "their articles"} because ${count === 1 ? "its file was" : "their files were"} not in this backup. Upload ${count === 1 ? "it" : "them"} again.`;
 }

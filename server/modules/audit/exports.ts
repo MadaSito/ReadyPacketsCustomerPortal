@@ -15,6 +15,7 @@ import { CONTENT_TYPES, csvHeader, encodeRecord, exportRecord, type ExportFormat
 import { afterCursor, compileQuery, encodeCursor, ORDER_NEWEST_FIRST, type AuditQuery } from "./query.js";
 import { rowToEnvelope } from "./rows.js";
 import { auditChain, auditEvents, auditExports, auditTombstones } from "./schema.js";
+import { storageFailureCode } from "../../core/storageFailure.js";
 
 export const EXPORT_JOB = "audit.export.generate";
 export const MAX_EXPORT_ROWS = 100_000;
@@ -340,9 +341,24 @@ export async function openExportDownload(
   // Open the object first so a missing object never produces an "attempted" row for bytes that cannot exist.
   // N-P20: a row whose object is absent (for example restored from a backup, which does not carry short-lived
   // exports) fails cleanly as unavailable instead of an internal error.
-  const stream = await ctx.deps.storage.get(row.objectKey).catch(() => {
-    throw new DomainError("UNAVAILABLE", "AUDIT_EXPORT_BYTES_UNAVAILABLE", "This export file is unavailable. Please request a new one.");
+  // LD-P2c: every storage read failure maps to UNAVAILABLE (as FILE_BYTES_UNAVAILABLE does); the cause is logged at
+  // warn with the export public id (Node error code only, never the object key).
+  const stream = await ctx.deps.storage.get(row.objectKey).catch((cause: unknown) => {
+    ctx.deps.logger.warn("audit export bytes unavailable", {
+      export_id: row.publicId,
+      reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE",
+      cause: storageFailureCode(cause),
+    });
+    return null;
   });
+  if (!stream) {
+    // LD-P2c: as FILE_BYTES_UNAVAILABLE does, the failure is audited (no "attempted" row was written).
+    await ctx.deps.audit.record({
+      category: "security", eventName: "audit.export.downloaded", action: "download", outcome: "failed", severity: "ERROR",
+      reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE", actor: actorOf(principal), resource: { type: "audit_export", publicId: exportId }, correlationId: exportId,
+    });
+    throw new DomainError("UNAVAILABLE", "AUDIT_EXPORT_BYTES_UNAVAILABLE", "This export file is unavailable. Please request a new one.");
+  }
   try {
     // Durable ATTEMPT before any byte is sent; the truthful result is recorded by recordDownloadResult.
     await ctx.deps.db.transaction(async (tx) => {

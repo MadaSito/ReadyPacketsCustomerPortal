@@ -253,7 +253,7 @@ describe("Backup detail page", () => {
 
   it("M-P16: explains in plain words that an older backup did not include knowledge article attachments", async () => {
     const warned = drill({
-      integrity: { schemaMigrationsMatched: true, restoredMigrationCount: 12, expectedMigrationCount: 12, tablesChecked: 40, tableRowMismatches: [], objectsChecked: 3, objectHashMismatches: 0, passed: true, warnings: [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2 }] },
+      integrity: { schemaMigrationsMatched: true, restoredMigrationCount: 12, expectedMigrationCount: 12, tablesChecked: 40, tableRowMismatches: [], objectsChecked: 3, objectHashMismatches: 0, passed: true, warnings: [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2, articles: [{ publicId: "01J0000000000000000000KB01", slug: "preparing-exhibits" }], articlesMore: 3 }] },
     });
     handlers["backup.admin.detail"] = () => detail({
       restores: [warned],
@@ -261,13 +261,15 @@ describe("Backup detail page", () => {
     });
     const { container } = renderDetail();
     // The verification table renders a desktop table and a mobile card list, so the text appears once in each.
-    expect((await screen.findAllByText("Backups made before this version did not include files attached to knowledge articles.")).length).toBeGreaterThanOrEqual(1);
+    expect((await screen.findAllByText(/This backup was made before files attached to knowledge articles were included/u)).length).toBeGreaterThanOrEqual(1);
     await expectNoAxeViolations(container);
     await userEvent.click(screen.getAllByRole("button", { name: /Report for restore drill/u })[0]!);
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Integrity checks passed")).toBeInTheDocument();
-    expect(within(dialog).getByText("Knowledge article attachments were not restored")).toBeInTheDocument();
-    expect(within(dialog).getByText(/2 files are absent after this restore/u)).toBeInTheDocument();
+    expect(within(dialog).getByText("Knowledge article attachments were removed")).toBeInTheDocument();
+    expect(within(dialog).getByText("2 attachments were removed from their articles because their files were not in this backup. Upload them again.")).toBeInTheDocument();
+    expect(within(within(dialog).getByRole("list")).getByText("preparing-exhibits")).toBeInTheDocument();
+    expect(within(dialog).getByText("and 3 more")).toBeInTheDocument();
     await expectNoAxeViolations(dialog);
   });
 
@@ -275,7 +277,7 @@ describe("Backup detail page", () => {
     renderDetail();
     await userEvent.click((await screen.findAllByRole("button", { name: /Report for restore drill/u }))[0]!);
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).queryByText("Knowledge article attachments were not restored")).toBeNull();
+    expect(within(dialog).queryByText("Knowledge article attachments were removed")).toBeNull();
   });
 
   it("M-P16: verify of an older backup reports the warning instead of claiming every file checked out", async () => {

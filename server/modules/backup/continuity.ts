@@ -31,6 +31,7 @@ import {
 import {
   ARCHIVE_MISSING_KNOWLEDGE_OBJECTS,
   type ContinuityMode,
+  KNOWLEDGE_WARNING_ARTICLE_CAP,
   type RestoreIntegrityWarning,
   type StoredContinuityReport,
   type StoredIntegrityReport,
@@ -612,23 +613,44 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
 
       // M-P16 (LD-P1): knowledge article attachments, every row (soft-deleted included). A `/2` archive carries them,
       // so a missing one is a hard mismatch like any other object. A `/1` archive was written before they were backed
-      // up: the restore still completes and the absent count is reported as a named warning, never as a mismatch.
+      // up: the restore still completes and reports a named warning, never a mismatch.
+      // LD-P2: for a `/1` archive only, the rows whose object is absent are removed from the restored copy (with
+      // their download tickets, in one transaction). Left in place they would make every later backup fail with
+      // MISSING_STORAGE_OBJECT, and an administrator has no way to remove them (removal only soft-deletes).
       const warnings: RestoreIntegrityWarning[] = [];
       if (tableSet.has("knowledge_article_attachments")) {
         const [kRows] = await targetConn.query(
-          "SELECT storage_key AS storageKey, byte_size AS byteSize, sha256 FROM `knowledge_article_attachments`",
+          "SELECT id, article_id AS articleId, storage_key AS storageKey, byte_size AS byteSize, sha256 FROM `knowledge_article_attachments` ORDER BY id",
         );
-        let knowledgeMissing = 0;
-        for (const r of kRows as { storageKey: string; byteSize: number; sha256: string }[]) {
+        const missing: { id: number; articleId: number }[] = [];
+        for (const r of kRows as { id: number; articleId: number; storageKey: string; byteSize: number; sha256: string }[]) {
           const st = await options.isolatedStorage.stat(r.storageKey);
           if (!st || st.size !== Number(r.byteSize) || st.sha256 !== r.sha256) {
-            knowledgeMissing += 1;
+            missing.push({ id: Number(r.id), articleId: Number(r.articleId) });
           }
         }
-        if (options.manifest.manifestVersion === BACKUP_MANIFEST_V1) {
-          if (knowledgeMissing > 0) warnings.push({ code: ARCHIVE_MISSING_KNOWLEDGE_OBJECTS, count: knowledgeMissing });
-        } else {
-          dbReferencedMissingObjects += knowledgeMissing;
+        if (options.manifest.manifestVersion !== BACKUP_MANIFEST_V1) {
+          dbReferencedMissingObjects += missing.length;
+        } else if (missing.length > 0) {
+          const removed = await removeKnowledgeAttachmentsWithoutObjects(targetConn, missing, tableSet);
+          addDelta("knowledge_article_attachments", -removed.attachments);
+          addDelta("knowledge_attachment_tickets", -removed.tickets);
+          const articleIds = [...new Set(missing.map((m) => m.articleId))].sort((a, b) => a - b);
+          const listed = articleIds.slice(0, KNOWLEDGE_WARNING_ARTICLE_CAP);
+          const articles: { publicId: string; slug: string }[] = [];
+          if (tableSet.has("knowledge_articles")) {
+            const [aRows] = await targetConn.query(
+              "SELECT id, public_id AS publicId, slug FROM `knowledge_articles` WHERE id IN (?) ORDER BY id",
+              [listed],
+            );
+            for (const a of aRows as { publicId: string; slug: string }[]) articles.push({ publicId: a.publicId, slug: a.slug });
+          }
+          warnings.push({
+            code: ARCHIVE_MISSING_KNOWLEDGE_OBJECTS,
+            count: removed.attachments,
+            articles,
+            articlesMore: articleIds.length - articles.length,
+          });
         }
       }
 
@@ -707,4 +729,35 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
     await livePool?.end().catch(() => {});
     await targetPool.end().catch(() => {});
   }
+}
+
+/**
+ * LD-P2: removes, from the restored copy only, the knowledge attachment rows of a `/1` archive whose object is absent,
+ * and the download tickets that name them, in one transaction. Returns the rows removed per table.
+ */
+async function removeKnowledgeAttachmentsWithoutObjects(
+  conn: mysql.PoolConnection,
+  missing: readonly { id: number }[],
+  tableSet: ReadonlySet<string>,
+): Promise<{ attachments: number; tickets: number }> {
+  const ids = missing.map((m) => m.id);
+  let attachments = 0;
+  let tickets = 0;
+  await conn.beginTransaction();
+  try {
+    for (let i = 0; i < ids.length; i += 500) {
+      const batch = ids.slice(i, i + 500);
+      if (tableSet.has("knowledge_attachment_tickets")) {
+        const [t] = await conn.query("DELETE FROM `knowledge_attachment_tickets` WHERE attachment_id IN (?)", [batch]);
+        tickets += (t as mysql.ResultSetHeader).affectedRows;
+      }
+      const [a] = await conn.query("DELETE FROM `knowledge_article_attachments` WHERE id IN (?)", [batch]);
+      attachments += (a as mysql.ResultSetHeader).affectedRows;
+    }
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback().catch(() => undefined);
+    throw error;
+  }
+  return { attachments, tickets };
 }
