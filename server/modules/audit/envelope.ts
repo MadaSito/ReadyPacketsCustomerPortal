@@ -18,6 +18,7 @@ import {
   type SafeAttributeValue,
   type Severity,
 } from "../../core/types.js";
+import { BACKUPS_OUTCOMES } from "../../../shared/factoryResetOutcomes.js";
 import { isSensitiveCodeValue, SENSITIVE_KEY, scanValue } from "../../observability/redact.js";
 import { OTEL_SEVERITY_NUMBER } from "../../observability/logger.js";
 
@@ -561,7 +562,8 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   ]),
   evidence_channel: new Set(["mail", "siem"]),
   // Increment 25 (D12): factoryReset/runner.ts BACKUPS_OUTCOMES.
-  backups_outcome: new Set(["kept", "to_delete", "deleted", "skipped_docker"]),
+  // Increment 25 (L-25af): the one closed set of shared/factoryResetOutcomes.ts.
+  backups_outcome: new Set<string>(BACKUPS_OUTCOMES),
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {

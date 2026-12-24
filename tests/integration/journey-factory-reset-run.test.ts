@@ -298,6 +298,8 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(view).toMatchObject({ state: "abandoned", abandonedBy: "host_operator", lastReasonCode: "HOST_RELEASE" });
     const [event] = (await sys.audit({ eventName: "platform.factory_reset.abandoned" })).filter((e) => e.reasonCode === "HOST_RELEASE");
     expect(event).toMatchObject({ severityText: "FATAL", actorRole: "system" });
+    // L-25af: the host release reports the same closed backups outcome (backups not requested here: kept).
+    expect(event!.attributes).toMatchObject({ stage: expect.any(String), backups_outcome: "kept" });
     expect(await count("SELECT COUNT(*) AS n FROM mail_outbox WHERE template = 'factory_reset.abandoned'")).toBe(released.noticesQueued);
     expect(await count("SELECT COUNT(*) AS n FROM job_maintenance WHERE active = 1")).toBe(1);
     await expect(releaseFactoryReset(services, HOST, "ABANDON")).rejects.toMatchObject({ reasonCode: "HOST_RELEASE_INELIGIBLE" });

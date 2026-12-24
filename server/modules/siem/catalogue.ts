@@ -2872,7 +2872,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     defaultSeverity: "WARN",
     resourceType: "factory_reset_run",
     description: "Administrator abandoned a failed factory-reset run and exited maintenance mode; run_public_id is withheld locally.",
-    forwardedAttributes: ["stage", "reason_code"],
+    forwardedAttributes: ["stage", "reason_code", "backups_outcome"],
     forwardedSafeCounts: [],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,

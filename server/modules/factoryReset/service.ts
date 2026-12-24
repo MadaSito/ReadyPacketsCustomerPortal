@@ -5,6 +5,7 @@
 import { and, desc, eq, gte, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden } from "../../core/errors.js";
+import { getRequestContext } from "../../core/requestContext.js";
 import { ulid } from "../../core/ids.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { CATEGORY_LABELS, type Category } from "./categories.js";
@@ -14,7 +15,7 @@ import {
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, backupsNotice, backupsOutcomeOf, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, backupsNotice, backupsOutcomeForRun, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -258,30 +259,46 @@ export function createFactoryResetService(deps: ModuleDeps) {
   }
 
   /**
-   * D3: expiry outside a caller's transaction (reads, the sweep, and before each mutation). One cheap indexed query
-   * when nothing is overdue, and nothing else. Returns the number of runs this call expired.
-   */
-  /**
    * LD-25-3: a winner that stopped between its commit and the claim (or whose claim threw) leaves the notice "due".
    * Only the sweep retries those, through the same compare-and-set claim; bounded to runs that expired in the last
-   * 24 hours, newest first, a few at a time (the `state, id` index; the evidence column is read for those rows only).
+   * 24 hours, newest first, a few at a time. N-25ah: "due" is filtered in SQL before the limit (an unreadable evidence
+   * column never matches), so older due notices are not hidden behind newer settled ones; the claim re-checks it.
    */
   async function sendStrandedExpiredNotices(): Promise<void> {
     const rows = await db.select({ publicId: factoryResetRuns.publicId, evidenceJson: factoryResetRuns.evidenceJson })
       .from(factoryResetRuns).where(and(
         eq(factoryResetRuns.state, "expired"), gte(factoryResetRuns.finishedAt, new Date(now().getTime() - STRANDED_NOTICE_MS)),
+        sql`(CASE WHEN JSON_VALID(${factoryResetRuns.evidenceJson})
+          THEN JSON_UNQUOTE(JSON_EXTRACT(${factoryResetRuns.evidenceJson}, '$.notices.expired')) END) = 'due'`,
       )).orderBy(desc(factoryResetRuns.id)).limit(STRANDED_NOTICE_LIMIT);
     const due = rows.filter((r) => parseJson<Evidence | null>(r.evidenceJson, null)?.notices?.expired === "due").map((r) => r.publicId);
     await sendExpiredNotices(due);
   }
 
-  /** D3 + LD-25-3: the housekeeping sweep: record overdue expiries, then retry notices a stopped winner left due. */
+  /**
+   * D3 + LD-25-3: the housekeeping sweep: record overdue expiries, then retry notices a stopped winner left due.
+   * N-25ai: a failure of the retry never fails a sweep whose expiry already committed; it is logged as a warning with
+   * the sweep's correlation id and the next sweep retries.
+   */
   async function sweep(): Promise<number> {
     const expired = await expireNow();
-    await sendStrandedExpiredNotices();
+    try {
+      await sendStrandedExpiredNotices();
+    } catch (error) {
+      const context = getRequestContext();
+      deps.logger.warn("factory reset stranded expiry notices failed", {
+        correlationId: context?.correlationId ?? context?.requestId ?? null,
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    }
     return expired;
   }
 
+  /**
+   * D3: expiry outside a caller's transaction (reads, the sweep, and before each mutation). N-25ai: when nothing is
+   * overdue this is one indexed query; the sweep then also runs the bounded stranded-notice query above.
+   * Returns the number of runs this call expired.
+   */
   async function expireNow(): Promise<number> {
     const [overdue] = await db.select({ id: factoryResetRuns.id }).from(factoryResetRuns).where(and(
       eq(factoryResetRuns.activeSlot, 1), eq(factoryResetRuns.state, "scheduled"), lte(factoryResetRuns.startDeadline, now()),
@@ -308,20 +325,24 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   /* ------------------------------------------------------------------------------------------------ views */
 
-  function effectiveOptionsOf(run: RunRow) {
-    const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
-    const backupsStageDone = run.startedAt !== null
-      && (run.state === "completed" || run.stageIndex > FACTORY_RESET_STAGES.indexOf("backups"));
-    const outcome = backupsOutcomeOf(options, deps.config.installKind, backupsStageDone);
-    // LD-25-4: "to_delete" only while a stage can still run (scheduled, or started and running, paused or failed,
-    // which can be continued). A cancelled, expired, abandoned or never-started failed run will delete nothing more.
-    const mayStillRun = run.state === "scheduled"
-      || (run.startedAt !== null && (run.state === "running" || run.state === "paused" || run.state === "failed"));
-    return {
-      staff: options.staff === true, configuration: options.configuration === true,
-      backups: outcome === "to_delete" && !mayStillRun ? "kept" as const : outcome,
-    };
+  /** The state the view reports: a stored `scheduled` run past its deadline is expired, a lapsed lease is paused. */
+  function derivedState(run: RunRow, t: Date): FactoryResetRunState {
+    return run.state === "scheduled" && !rowHoldsGate(run, t) ? "expired"
+      : run.state === "running" && !(run.leaseExpiresAt !== null && run.leaseExpiresAt.getTime() > t.getTime()) ? "paused" : run.state;
   }
+
+  /**
+   * D12 + LD-25-4 + L-25af + N-25ag: the effective options, from the derived state the view reports (a stored
+   * `scheduled` row past its deadline is expired here too, never "to_delete"). `to_delete` only while a stage can still
+   * run (scheduled, or started and running, paused or failed, which can be continued); a run that can no longer run
+   * reports `partly_deleted` when its backups stage removed archives before it stopped, else `kept`.
+   */
+  function effectiveOptionsOf(run: RunRow, state: FactoryResetRunState) {
+    const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
+    return { staff: options.staff === true, configuration: options.configuration === true, backups: backupsOutcomeNow(run, state) };
+  }
+
+  const backupsOutcomeNow = (run: RunRow, state: FactoryResetRunState) => backupsOutcomeForRun(run, state, deps.config.installKind);
 
   /** D5: deliveries on channels changed in the 24 hours before confirm (L-I b): sent, but not counted as independent. */
   function notCountedOf(evidence: Evidence): { mail: number; siem: number } {
@@ -355,9 +376,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
     const names = await siemDestinationNames(db);
     const mailOutcomes = Object.entries(evidence.mail);
     const t = now();
-    const held = rowHoldsGate(run, t);
-    const state: FactoryResetRunState = run.state === "scheduled" && !held ? "expired"
-      : run.state === "running" && !(run.leaseExpiresAt !== null && run.leaseExpiresAt.getTime() > t.getTime()) ? "paused" : run.state;
+    const state = derivedState(run, t);
     const evidenceState = run.evidenceState;
     const plainStatus = state === "scheduled"
       ? (evidenceState === "pending" ? plain.scheduledPending : plain.scheduled)
@@ -388,7 +407,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
       stageCount: FACTORY_RESET_STAGES.length,
       options: parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false }),
       // D12: the effective outcome per option (backups skipped on Docker), so the page never reads "deleted" for a skip.
-      effectiveOptions: effectiveOptionsOf(run),
+      effectiveOptions: effectiveOptionsOf(run, state),
       confirmedAt: run.confirmedAt.toISOString(),
       windowEndsAt: run.windowEndsAt.toISOString(),
       startDeadline: run.startDeadline.toISOString(),
@@ -750,7 +769,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
   }
 
   return {
-    /** D3: the housekeeping sweep's entry (factoryReset/index.ts). One cheap query when nothing is overdue. */
+    /** D3: the housekeeping sweep's entry (factoryReset/index.ts). Two indexed queries when nothing is overdue and no notice is due. */
     sweepExpired: sweep,
 
     /** Any full administrator (K3). No counts of personal data. Records an expiry it sees (D3), nothing else. */
@@ -1118,7 +1137,11 @@ export function createFactoryResetService(deps: ModuleDeps) {
           severity: "WARN", ...(locked.lastReasonCode ? { reasonCode: locked.lastReasonCode } : {}),
           actor: { userId: principal.userId, role: principal.role },
           resource: { type: "factory_reset_run", publicId: locked.publicId }, correlationId: locked.correlationId ?? undefined,
-          attributes: { stage: locked.stage ?? "revoke_sessions", ...(locked.lastReasonCode ? { reason_code: locked.lastReasonCode } : {}) },
+          attributes: {
+            stage: locked.stage ?? "revoke_sessions", ...(locked.lastReasonCode ? { reason_code: locked.lastReasonCode } : {}),
+            // L-25af: the same closed outcome the run view reports once the run is abandoned.
+            backups_outcome: backupsOutcomeNow(locked, "abandoned"),
+          },
           safeCounts: parseProgress(locked.countsJson).removed,
         }, tx);
       });

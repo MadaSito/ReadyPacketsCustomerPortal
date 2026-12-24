@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { findSiemCatalogueEntry, sanitizeProjectedEvent, type ExternalAuditEvent } from "../siem/index.js";
-import { BACKUPS_OUTCOMES, backupsOutcomeOf } from "./runner.js";
+import { BACKUPS_OUTCOMES as SHARED_OUTCOMES } from "../../../shared/factoryResetOutcomes.js";
+import { BACKUPS_OUTCOMES, backupsOutcomeOf, runBackupsOutcome } from "./runner.js";
 
 /** A synthetic completed event as the audit projection hands it to the SIEM sanitiser. */
 function completedEvent(attributes: Record<string, unknown>): ExternalAuditEvent {
@@ -43,5 +44,22 @@ describe("Increment 25 D12: backups_outcome", () => {
     expect(backupsOutcomeOf(on, "docker", true)).toBe("skipped_docker");
     expect(backupsOutcomeOf(on, "native", false)).toBe("to_delete");
     expect(backupsOutcomeOf(on, "native", true)).toBe("deleted");
+  });
+
+  it("L-25af: one closed set, shared with the client, includes partly_deleted; the abandoned audit forwards it too", () => {
+    expect(BACKUPS_OUTCOMES).toBe(SHARED_OUTCOMES);
+    expect([...BACKUPS_OUTCOMES]).toEqual(["kept", "to_delete", "deleted", "partly_deleted", "skipped_docker"]);
+    expect(findSiemCatalogueEntry("platform.factory_reset.abandoned")!.forwardedAttributes).toContain("backups_outcome");
+  });
+
+  it("L-25af: a run that can no longer run reads partly_deleted only when its backups stage removed archives", () => {
+    const on = { backups: true };
+    const ended = { backupsStageDone: false, mayStillRun: false };
+    expect(runBackupsOutcome(on, "native", { ...ended, removedBackups: 2 })).toBe("partly_deleted");
+    expect(runBackupsOutcome(on, "native", { ...ended, removedBackups: 0 })).toBe("kept");
+    expect(runBackupsOutcome(on, "native", { backupsStageDone: false, mayStillRun: true, removedBackups: 2 })).toBe("to_delete");
+    expect(runBackupsOutcome(on, "native", { backupsStageDone: true, mayStillRun: false, removedBackups: 2 })).toBe("deleted");
+    expect(runBackupsOutcome(on, "docker", { ...ended, removedBackups: 0 })).toBe("skipped_docker");
+    expect(runBackupsOutcome({ backups: false }, "native", { ...ended, removedBackups: 0 })).toBe("kept");
   });
 });

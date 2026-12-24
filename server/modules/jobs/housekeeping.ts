@@ -34,8 +34,9 @@ export const SUPERSEDABLE_SCHEDULED_TYPES: ReadonlySet<string> = new Set([
   "orders.increment07.startup",
   // R7: database staging and enqueue of the separate, gated backup.remote_copy job (backup/offsite.ts).
   "backup.remote_copy.sweep",
-  // Increment 25 (D3): one indexed SELECT when nothing is overdue; else the guarded expiry transition and its audit in
-  // one transaction, then the expired mail claimed by compare-and-set first, so a superseded attempt never re-sends.
+  // Increment 25 (D3): one indexed SELECT for overdue runs, then (N-25ai) the bounded query for notices left "due";
+  // an overdue run gets the guarded expiry transition and its audit in one transaction, then the expired mail claimed
+  // by compare-and-set first, so a superseded attempt never re-sends.
   "platform.factory_reset.expiry_sweep",
 ]);
 

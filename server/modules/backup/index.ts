@@ -2184,7 +2184,9 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           });
         }
         if (failed > 0) {
-          throw new DomainError("UNAVAILABLE", "BACKUP_DELETE_PARTIAL", "Some backup files could not be deleted; the next step retries.");
+          // L-25af: the caller counts the archives this call did purge (details.removed) before the step fails.
+          throw new DomainError("UNAVAILABLE", "BACKUP_DELETE_PARTIAL", "Some backup files could not be deleted; the next step retries.",
+            { removed: succeeded.length, failed });
         }
         return { removed: succeeded.length, failed, done: targets.length < limit };
       },

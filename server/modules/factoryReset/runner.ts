@@ -27,6 +27,7 @@ import {
 } from "./manifest.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetStage } from "./schema.js";
 import type { ResetOptions } from "./token.js";
+import { BACKUPS_OUTCOMES, type BackupsOutcome } from "../../../shared/factoryResetOutcomes.js";
 
 export const LEASE_MS = 60_000;
 /** One start/continue call works for at most this long (wall clock), then returns with the run still running. */
@@ -406,10 +407,21 @@ export function createRunner(deps: ModuleDeps) {
       });
       return true;
     }
-    const result = await deps.services.backup.factoryReset.deleteLocalArchives({
-      runPublicId: fence.runPublicId, stage: "backups", assertFence: (tx) => checkFence(tx, fence),
-    });
-    await unit(fence, async (_tx, _run, progress) => { add(progress, "backups", result.removed); });
+    let result: { removed: number; done: boolean };
+    try {
+      result = await deps.services.backup.factoryReset.deleteLocalArchives({
+        runPublicId: fence.runPublicId, stage: "backups", assertFence: (tx) => checkFence(tx, fence),
+      });
+    } catch (error) {
+      // L-25af: a partial failure purged the others first; count them before the step fails, so the run view and the
+      // abandoned audit can say "partly_deleted" instead of "kept".
+      const removed = error instanceof DomainError && error.reasonCode === "BACKUP_DELETE_PARTIAL"
+        ? Number(error.details?.removed ?? 0) : 0;
+      if (Number.isSafeInteger(removed) && removed > 0) await unit(fence, async (_tx, _run, progress) => { add(progress, "backups", removed); });
+      throw error;
+    }
+    const removedNow = result.removed;
+    await unit(fence, async (_tx, _run, progress) => { add(progress, "backups", removedNow); });
     return result.done;
   }
 
@@ -683,15 +695,46 @@ const optionAttributes = (options: ResetOptions) => ({
 });
 
 /**
- * D12: what the backups option actually does on this installation, never the stored request alone. A closed enum
- * shared by the run view (`effectiveOptions.backups`) and the completed audit (`backups_outcome`).
+ * D12: what the backups option actually does on this installation, never the stored request alone. One closed set
+ * (shared/factoryResetOutcomes.ts) for the run view (`effectiveOptions.backups`) and the completed and abandoned
+ * audits (`backups_outcome`).
  */
-export const BACKUPS_OUTCOMES = ["kept", "to_delete", "deleted", "skipped_docker"] as const;
-export type BackupsOutcome = (typeof BACKUPS_OUTCOMES)[number];
+export { BACKUPS_OUTCOMES, type BackupsOutcome };
 export function backupsOutcomeOf(options: Pick<ResetOptions, "backups">, installKind: string, backupsStageDone: boolean): BackupsOutcome {
   if (!options.backups) return "kept";
   if (installKind === "docker") return "skipped_docker";
   return backupsStageDone ? "deleted" : "to_delete";
+}
+
+/**
+ * LD-25-4 + L-25af: the outcome of a run as it stands. `to_delete` only while a stage can still run; a run that can no
+ * longer run before its backups stage completed reports `partly_deleted` when that stage removed any archive (one
+ * call deletes at most 50, and a partial failure stops the run after the others were purged), else `kept`.
+ */
+export function runBackupsOutcome(
+  options: Pick<ResetOptions, "backups">, installKind: string,
+  run: { backupsStageDone: boolean; mayStillRun: boolean; removedBackups: number },
+): BackupsOutcome {
+  const outcome = backupsOutcomeOf(options, installKind, run.backupsStageDone);
+  if (outcome !== "to_delete" || run.mayStillRun) return outcome;
+  return run.removedBackups > 0 ? "partly_deleted" : "kept";
+}
+
+/**
+ * The outcome of one run row in a given (derived) state: the run view, the administrator's abandon and the host
+ * release all use this, so they report the same closed value.
+ */
+export function backupsOutcomeForRun(
+  run: Pick<RunRow, "optionsJson" | "startedAt" | "stageIndex" | "countsJson">, state: string, installKind: string,
+): BackupsOutcome {
+  let options: Pick<ResetOptions, "backups"> = { backups: false };
+  try { options = { backups: (JSON.parse(run.optionsJson) as Partial<ResetOptions>).backups === true }; } catch { /* stored request unreadable: off */ }
+  const backupsStageDone = run.startedAt !== null
+    && (state === "completed" || run.stageIndex > FACTORY_RESET_STAGES.indexOf("backups"));
+  const mayStillRun = state === "scheduled"
+    || (run.startedAt !== null && (state === "running" || state === "paused" || state === "failed"));
+  const removedBackups = parseProgress(run.countsJson).removed.removed_backups ?? 0;
+  return runBackupsOutcome(options, installKind, { backupsStageDone, mayStillRun, removedBackups });
 }
 
 /** Objects not removed, reported under the file-objects category (closed list of reasons in the run view). */

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { engineFor } from "../../server/modules/jobs/queue.js";
 import { MANIFEST_VERSION } from "../../server/modules/factoryReset/manifest.js";
-import { factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
+import { FACTORY_RESET_STAGES, factoryResetRuns } from "../../server/modules/factoryReset/schema.js";
 import { FACTORY_RESET_EXPIRY_SWEEP_JOB, FACTORY_RESET_EXPIRY_SWEEP_SCHEDULE } from "../../server/modules/factoryReset/index.js";
 import {
   HOST, bootstrapAdmin, Browser, createSystem, nextTotpStep, stepUp, totpCode, type ReadyAdmin, type System,
@@ -284,3 +284,43 @@ describe("factory reset expiry (D3), WINDOW_OPEN details (D9) and readiness.last
     Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: run.runId }));
   });
 });
+
+describe("L-25af and N-25ag: effectiveOptions.backups after a run can no longer run", () => {
+  const BACKUPS_ON = JSON.stringify({ staff: false, backups: true, configuration: false });
+  const atBackups = (removedBackups: number): Partial<typeof factoryResetRuns.$inferInsert> => ({
+    optionsJson: BACKUPS_ON, stage: "backups", stageIndex: FACTORY_RESET_STAGES.indexOf("backups"),
+    startedAt: new Date(sys.clock.now().getTime() - 30 * 60_000),
+    countsJson: JSON.stringify({ planned: {}, removed: removedBackups > 0 ? { removed_backups: removedBackups } : {} }),
+  });
+  type Report = { state: string; effectiveOptions: { backups: string } };
+  const reportOf = async (runId: string) => {
+    await freshStepUp();
+    return Browser.ok(await admin.browser.query<Report>("factoryReset.report", { runId }));
+  };
+
+  it("L-25af: abandoned at the backups stage reads partly_deleted when archives were removed, kept when none were", async () => {
+    const partly = await insertFinished("abandoned", {}, 0, atBackups(2));
+    expect(await reportOf(partly)).toMatchObject({ state: "abandoned", effectiveOptions: { backups: "partly_deleted" } });
+    const none = await insertFinished("abandoned", {}, 0, atBackups(0));
+    expect(await reportOf(none)).toMatchObject({ state: "abandoned", effectiveOptions: { backups: "kept" } });
+  });
+
+  it("L-25af: the abandoned audit carries the same outcome (partly_deleted), and the run view agrees", async () => {
+    const runId = await insertFinished("failed", {}, 0, { ...atBackups(3), activeSlot: 1, finishedAt: null, lastReasonCode: "BACKUP_DELETE_PARTIAL" });
+    // While the failed run can still be continued, the backups are still to be deleted.
+    expect((await reportOf(runId)).effectiveOptions.backups).toBe("to_delete");
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate("factoryReset.abandon", { runId, confirmationHost: HOST }));
+    const audits = await sys.audit({ eventName: "platform.factory_reset.abandoned" });
+    expect(audits.at(-1)!.attributes).toMatchObject({ stage: "backups", backups_outcome: "partly_deleted" });
+    expect((await reportOf(runId)).effectiveOptions.backups).toBe("partly_deleted");
+  });
+
+  it("N-25ag: a stored scheduled row past its deadline reads expired and kept, never to_delete", async () => {
+    // Not in the active slot, so no expiry transition rewrites it: the view's derived state alone decides.
+    const runId = await insertFinished("expired", {}, 0, { state: "scheduled", optionsJson: BACKUPS_ON, finishedAt: null, lastReasonCode: null });
+    expect((await rowOf(runId)).state).toBe("scheduled");
+    expect(await reportOf(runId)).toMatchObject({ state: "expired", effectiveOptions: { backups: "kept" } });
+  });
+});
+
