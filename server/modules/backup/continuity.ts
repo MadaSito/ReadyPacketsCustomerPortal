@@ -22,13 +22,21 @@ import { conflict } from "../../core/errors.js";
 import type { Clock, Db, FieldCrypto, Logger, ObjectStorage } from "../../core/types.js";
 import { createChainService } from "../audit/chain.js";
 import { createAuditEmitter } from "../audit/emitter.js";
-import type { BackupManifest } from "./bundle.js";
+import { BACKUP_MANIFEST_V1, type BackupManifest } from "./bundle.js";
+import { removeKnowledgeAttachmentsWithoutObjects } from "./knowledgeOrphans.js";
 import {
   inspectDatabaseSnapshot,
   openValidatedMysqlPool,
   parseValidatedMysqlTarget,
 } from "./mysqlCli.js";
-import type { ContinuityMode, StoredContinuityReport, StoredIntegrityReport } from "./schema.js";
+import {
+  ARCHIVE_MISSING_KNOWLEDGE_OBJECTS,
+  type ContinuityMode,
+  KNOWLEDGE_WARNING_ARTICLE_CAP,
+  type RestoreIntegrityWarning,
+  type StoredContinuityReport,
+  type StoredIntegrityReport,
+} from "./schema.js";
 
 async function countTableRows(conn: mysql.PoolConnection | mysql.Connection, tableName: string): Promise<number> {
   const [rows] = await conn.query(`SELECT COUNT(*) AS cnt FROM \`${tableName}\``);
@@ -234,6 +242,15 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
           const [res] = await targetConn.execute("DELETE FROM `file_download_tickets`");
           downloadTicketsCleared = (res as mysql.ResultSetHeader).affectedRows;
           addDelta("file_download_tickets", -downloadTicketsCleared);
+        }
+        // N-P29: knowledge attachment and file archive download tickets are single-use download tickets too; none
+        // issued before the backup may be redeemed against the restored copy. Counted in downloadTicketsCleared.
+        for (const ticketTable of ["knowledge_attachment_tickets", "file_archive_tickets"] as const) {
+          if (!tableSet.has(ticketTable)) continue;
+          const [res] = await targetConn.execute(`DELETE FROM \`${ticketTable}\``);
+          const cleared = (res as mysql.ResultSetHeader).affectedRows;
+          downloadTicketsCleared += cleared;
+          addDelta(ticketTable, -cleared);
         }
 
         // 5. Reconcile user entitlements, passwords, MFA, recovery codes, and passkeys.
@@ -604,6 +621,52 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
         }
       }
 
+      // M-P16 (LD-P1): knowledge article attachments, every row (soft-deleted included). A `/2` archive carries them,
+      // so a missing one is a hard mismatch like any other object. A `/1` archive was written before they were backed
+      // up: the restore still completes and reports a named warning, never a mismatch.
+      // LD-P2: for a `/1` archive only, the rows whose object is absent are removed from the restored copy (with
+      // their download tickets, in one transaction; shared with the LD-P4b operator script, knowledgeOrphans.ts). Left in place they would make every later backup fail with
+      // MISSING_STORAGE_OBJECT, and an administrator has no way to remove them (removal only soft-deletes).
+      const warnings: RestoreIntegrityWarning[] = [];
+      if (tableSet.has("knowledge_article_attachments")) {
+        const [kRows] = await targetConn.query(
+          "SELECT id, article_id AS articleId, storage_key AS storageKey, byte_size AS byteSize, sha256 FROM `knowledge_article_attachments` ORDER BY id",
+        );
+        const missing: { id: number; articleId: number }[] = [];
+        for (const r of kRows as { id: number; articleId: number; storageKey: string; byteSize: number; sha256: string }[]) {
+          const st = await options.isolatedStorage.stat(r.storageKey);
+          if (!st || st.size !== Number(r.byteSize) || st.sha256 !== r.sha256) {
+            missing.push({ id: Number(r.id), articleId: Number(r.articleId) });
+          }
+        }
+        if (options.manifest.manifestVersion !== BACKUP_MANIFEST_V1) {
+          dbReferencedMissingObjects += missing.length;
+        } else if (missing.length > 0) {
+          const removed = await removeKnowledgeAttachmentsWithoutObjects(targetConn, missing, tableSet);
+          addDelta("knowledge_article_attachments", -removed.attachments);
+          // LD-P6 (N-P43): defensive. Step 4 above clears every knowledge_attachment_tickets row before this point in
+          // every restore mode, so removed.tickets is 0 today; this line only matters if that order ever changes. The
+          // step 4 delta (addDelta(ticketTable, -cleared)) is the one the tests pin.
+          addDelta("knowledge_attachment_tickets", -removed.tickets);
+          const articleIds = [...new Set(missing.map((m) => m.articleId))].sort((a, b) => a - b);
+          const listed = articleIds.slice(0, KNOWLEDGE_WARNING_ARTICLE_CAP);
+          const articles: { publicId: string; slug: string }[] = [];
+          if (tableSet.has("knowledge_articles")) {
+            const [aRows] = await targetConn.query(
+              "SELECT id, public_id AS publicId, slug FROM `knowledge_articles` WHERE id IN (?) ORDER BY id",
+              [listed],
+            );
+            for (const a of aRows as { publicId: string; slug: string }[]) articles.push({ publicId: a.publicId, slug: a.slug });
+          }
+          warnings.push({
+            code: ARCHIVE_MISSING_KNOWLEDGE_OBJECTS,
+            count: removed.attachments,
+            articles,
+            articlesMore: articleIds.length - articles.length,
+          });
+        }
+      }
+
       // Release targetConn before `inspectDatabaseSnapshot` opens its own verified read-only snapshot connection.
       targetConn.release();
 
@@ -668,6 +731,7 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
           objectsChecked: options.manifest.objectInventory.items.length,
           objectHashMismatches,
           passed,
+          ...(warnings.length > 0 ? { warnings } : {}),
         },
       };
     } catch (err) {

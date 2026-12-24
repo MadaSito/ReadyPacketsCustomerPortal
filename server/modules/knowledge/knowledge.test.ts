@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import type { UserRole } from "../../../shared/domain.js";
@@ -519,6 +519,86 @@ describe("knowledge module (Package F) + Public API v1 providers (knowledge & ti
     await expect(
       knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued2.ticket),
     ).rejects.toThrow();
+  });
+
+  it("M-P16: an attachment whose object is absent (restored from an older backup) fails cleanly as unavailable, with no completed download audit and the ticket unspent", async () => {
+    const staffCaller = callerFor(staff.principal);
+    const list = await staffCaller.knowledge.admin.articles.list({});
+    const customerArt = list.items.find((a) => a.slug === "preparing-exhibits")!;
+    const plan = await knowledge.beginAttachmentUpload(staff.principal, customerArt.publicId);
+    const content = "%PDF-1.4 m-p16 synthetic payload";
+    const stagedKey = h.deps.storage.newKey("staging");
+    const info = await h.deps.storage.put(stagedKey, Buffer.from(content, "utf8"));
+    const att = await knowledge.commitAttachmentUpload(staff.principal, plan, {
+      displayName: "M-P16-Synthetic.pdf",
+      info,
+      classification: { extension: "pdf", mime: "application/pdf" },
+    } satisfies StagedUpload);
+    const [row] = await tdb.db
+      .select({ storageKey: knowledgeTables.knowledgeArticleAttachments.storageKey })
+      .from(knowledgeTables.knowledgeArticleAttachments)
+      .where(eq(knowledgeTables.knowledgeArticleAttachments.publicId, att.publicId));
+    // The row exists but its object does not, as after restoring a `/1` backup.
+    await h.deps.storage.delete(row!.storageKey);
+
+    const issued = await callerFor(aliceCustomer.principal).knowledge.attachments.issueDownloadTicket({
+      attachmentPublicId: att.publicId,
+    });
+    const downloaded = (outcome: "completed" | "failed") => h.audit.events.filter((e) =>
+      e.eventName === "knowledge.attachment.downloaded" && e.resource?.publicId === att.publicId && e.outcome === outcome);
+    const warn = vi.spyOn(h.deps.logger, "warn");
+    try {
+      await expect(knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket)).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+        reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+      });
+      // LD-P2c: the cause is logged at warn with the record public id, never the storage key.
+      expect(warn).toHaveBeenCalledWith("knowledge attachment bytes unavailable", {
+        attachment_public_id: att.publicId, reason_code: "ATTACHMENT_BYTES_UNAVAILABLE", cause: "Error",
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(row!.storageKey);
+    } finally {
+      warn.mockRestore();
+    }
+    // LD-P3: no "completed" event, exactly one "failed" event with the reason code, written outside the rollback.
+    expect(downloaded("completed")).toHaveLength(0);
+    expect(downloaded("failed")).toHaveLength(1);
+    expect(downloaded("failed")[0]).toMatchObject({
+      category: "file", action: "download", reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+      attributes: { article_public_id: customerArt.publicId },
+    });
+    expect(JSON.stringify(downloaded("failed"))).not.toContain(row!.storageKey);
+    expect(JSON.stringify(downloaded("failed"))).not.toContain("M-P16-Synthetic");
+
+    // The failed attempt rolled back, so once the object is back the same ticket still works exactly once.
+    await h.deps.storage.put(row!.storageKey, Buffer.from(content, "utf8"));
+    const dl = await knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket);
+    expect(await readStreamToString(dl.stream)).toBe(content);
+    expect(downloaded("completed")).toHaveLength(1);
+    expect(downloaded("failed")).toHaveLength(1);
+
+    // N-P30: when the failed-download audit write itself throws, it is logged with the reason code and the caller
+    // still gets the ORIGINAL unavailable error, never the audit error.
+    await h.deps.storage.delete(row!.storageKey);
+    const again = await callerFor(aliceCustomer.principal).knowledge.attachments.issueDownloadTicket({ attachmentPublicId: att.publicId });
+    const original = h.audit.record.bind(h.audit);
+    const record = vi.spyOn(h.audit, "record").mockImplementation(async (event, tx) => {
+      if (event.eventName === "knowledge.attachment.downloaded" && event.outcome === "failed") throw new Error("synthetic audit outage");
+      return original(event, tx);
+    });
+    const error = vi.spyOn(h.deps.logger, "error");
+    try {
+      await expect(knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, again.ticket)).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+        reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+      });
+      expect(error).toHaveBeenCalledWith("knowledge attachment failed-download audit write failed", {
+        attachment_public_id: att.publicId, reason_code: "ATTACHMENT_BYTES_UNAVAILABLE", errorName: "Error",
+      });
+    } finally {
+      record.mockRestore();
+      error.mockRestore();
+    }
   });
 
   it("encrypts optional feedback comments at rest, updates helpful counts idempotently per user, and runs retention cleanup", async () => {

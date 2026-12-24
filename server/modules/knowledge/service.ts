@@ -78,6 +78,7 @@ import {
 } from "./search.js";
 import { KNOWLEDGE_CONFIG, KNOWLEDGE_FLAG } from "./settings.js";
 import { createKnowledgeTrashParticipant } from "./trash.js";
+import { storageFailureCode } from "../../core/storageFailure.js";
 import type {
   KnowledgeAdminArticleDetailView,
   KnowledgeArticleDetailView,
@@ -1699,6 +1700,8 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
     const now = clock.now();
     const tokenHash = crypto.hashToken(ticket);
 
+    let opened: Readable | undefined;
+    let failedTarget: { attachmentPublicId: string; articlePublicId: string } | undefined;
     const verified = await db.transaction(async (tx) => {
       await assertKnowledgeActorInTx(deps, principal, tx);
 
@@ -1752,6 +1755,23 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
         // Fallback
       }
 
+      // M-P16: open the bytes BEFORE the "downloaded" audit is written. A row whose object is absent (for example
+      // after restoring a backup made before attachments were backed up) fails cleanly as unavailable, with no
+      // "completed" download audit; the transaction rolls back, so the ticket is not spent.
+      opened?.destroy(); // a retried transaction body must not leak the previous handle
+      failedTarget = { attachmentPublicId: attachment.publicId, articlePublicId: article.publicId };
+      // LD-P2c: as the files module's FILE_BYTES_UNAVAILABLE does, every storage read failure maps to UNAVAILABLE;
+      // the cause is logged at warn (Node error code only, never the storage key; the logger adds the request
+      // correlation).
+      opened = await storage.get(attachment.storageKey).catch((cause: unknown) => {
+        logger.warn("knowledge attachment bytes unavailable", {
+          attachment_public_id: attachment.publicId,
+          reason_code: "ATTACHMENT_BYTES_UNAVAILABLE",
+          cause: storageFailureCode(cause),
+        });
+        throw new DomainError("UNAVAILABLE", "ATTACHMENT_BYTES_UNAVAILABLE", "The attachment file is unavailable.");
+      });
+
       await audit.record(
         {
           category: "file",
@@ -1777,12 +1797,36 @@ export function createKnowledgeService(deps: ModuleDeps): KnowledgeModule {
           createdAt: attachment.createdAt,
         },
       };
+    }).catch(async (error: unknown) => {
+      opened?.destroy();
+      // LD-P3: as the files module's FILE_BYTES_UNAVAILABLE does, the failure is audited OUTSIDE the rolled-back
+      // transaction (so the ticket stays unspent). No storage key and no file name.
+      if (error instanceof DomainError && error.reasonCode === "ATTACHMENT_BYTES_UNAVAILABLE" && failedTarget) {
+        const failedAttachmentPublicId = failedTarget.attachmentPublicId;
+        await audit.record({
+          category: "file",
+          eventName: "knowledge.attachment.downloaded",
+          action: "download",
+          outcome: "failed",
+          reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+          actor: { userId: principal.userId, role: principal.role },
+          resource: { type: "knowledge_attachment", publicId: failedTarget.attachmentPublicId },
+          attributes: { article_public_id: failedTarget.articlePublicId },
+        }).catch((auditError: unknown) => {
+          // N-P30: logged with the reason code; the original unavailable error is rethrown, never the audit error.
+          deps.logger.error("knowledge attachment failed-download audit write failed", {
+            attachment_public_id: failedAttachmentPublicId,
+            reason_code: "ATTACHMENT_BYTES_UNAVAILABLE",
+            errorName: auditError instanceof Error ? auditError.name : "unknown",
+          });
+        });
+      }
+      throw error;
     });
 
-    const stream = await storage.get(verified.storageKey);
     return {
       attachment: verified.view,
-      stream,
+      stream: opened!,
     };
   }
 

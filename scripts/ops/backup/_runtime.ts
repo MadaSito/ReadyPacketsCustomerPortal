@@ -164,6 +164,9 @@ export function handleCliError(operation: string, error: unknown): number {
         errorCode: error.code,
         reasonCode: error.reasonCode,
         message: error.message,
+        // LD-P4a: the safe sentence and details (e.g. the tables and counts of MISSING_STORAGE_OBJECT, the runbook).
+        safeMessage: error.safeMessage,
+        ...(error.details ? { details: error.details } : {}),
       }),
     );
     return error.code === "NOT_CONFIGURED" ? 78 : 1;

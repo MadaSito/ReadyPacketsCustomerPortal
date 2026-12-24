@@ -18,6 +18,7 @@ import { liveOrderIdPredicate, liveOrderPredicate } from "../orders/trashGate.js
 import { archiveDownloadName, archiveEntryNames, isSafeEntryName } from "./archiveNames.js";
 import { fileArchiveTickets, fileArchives, type FileArchiveManifestEntry, type FileArchiveScope, type FileArchiveState } from "./archivesSchema.js";
 import { archiveObjectAad as keyAad, removeUnsharedArchive } from "./trash.js";
+import { storageFailureCode } from "../../core/storageFailure.js";
 
 export const ARCHIVE_BUILD_JOB = "files.archive.build";
 export const ARCHIVE_EXPIRE_JOB = "files.archive.expire";
@@ -407,7 +408,7 @@ export function createFileArchivesModule(deps: ModuleDeps): FileArchivesModule {
         //    fixed manifest, the audit row and the object open all happen in ONE transaction. Only the byte stream
         //    continues after commit.
         const stale: { row: ArchiveRow | null } = { row: null };
-        const opened: { stream: Readable | null } = { stream: null };
+        const opened: { stream: Readable | null; archiveId?: string } = { stream: null };
         try {
           return await db.transaction(async (tx) => {
             const p = await live(principal, tx);
@@ -433,12 +434,40 @@ export function createFileArchivesModule(deps: ModuleDeps): FileArchivesModule {
               resource: { type: "file_archive", publicId: row.publicId }, orderPublicId: row.orderPublicId, safeCounts: { files: row.fileCount, bytes: row.zipBytes ?? 0 },
             }, tx);
             await tx.update(fileArchives).set({ downloadCount: row.downloadCount + 1, lastDownloadedAt: clock.now() }).where(eq(fileArchives.id, row.id));
-            const stream = await storage.get(crypto.decrypt(row.objectKeyEnc, keyAad(row.publicId)));
+            // N-P20: an absent object (for example a row restored from a backup, which does not carry short-lived
+            // archives) fails cleanly as unavailable; the transaction, with its "attempted" audit, rolls back.
+            // LD-P2c: every storage read failure maps to UNAVAILABLE (as FILE_BYTES_UNAVAILABLE does); the cause is
+            // logged at warn with the archive public id (Node error code only, never the object key).
+            opened.archiveId = row.publicId;
+            const stream = await storage.get(crypto.decrypt(row.objectKeyEnc, keyAad(row.publicId))).catch((cause: unknown) => {
+              deps.logger.warn("file archive bytes unavailable", {
+                archive_public_id: row.publicId,
+                reason_code: "ARCHIVE_BYTES_UNAVAILABLE",
+                cause: storageFailureCode(cause),
+              });
+              throw new DomainError("UNAVAILABLE", "ARCHIVE_BYTES_UNAVAILABLE", "This archive file is unavailable. Prepare it again.");
+            });
             opened.stream = stream;
             return { stream, filename, size: row.zipBytes ?? 0, archiveId: row.publicId };
           });
         } catch (error) {
           opened.stream?.destroy();
+          // LD-P2c: as FILE_BYTES_UNAVAILABLE does, the failure is audited outside the rolled-back transaction.
+          if (error instanceof DomainError && error.reasonCode === "ARCHIVE_BYTES_UNAVAILABLE" && opened.archiveId) {
+            // N-P30: a failed write of this audit event is logged with the reason code; the original unavailable
+            // error is rethrown below, never the audit error.
+            const failedArchiveId = opened.archiveId;
+            await audit.record({
+              category: "file", eventName: "file.archive.downloaded", action: "download", outcome: "failed", reasonCode: error.reasonCode,
+              actor: actor(principal), resource: { type: "file_archive", publicId: failedArchiveId },
+            }).catch((auditError: unknown) => {
+              deps.logger.error("file archive failed-download audit write failed", {
+                archive_public_id: failedArchiveId,
+                reason_code: "ARCHIVE_BYTES_UNAVAILABLE",
+                errorName: auditError instanceof Error ? auditError.name : "unknown",
+              });
+            });
+          }
           throw error;
         } finally {
           // Revoke outside the rolled-back transaction so the stale archive cannot be retried.

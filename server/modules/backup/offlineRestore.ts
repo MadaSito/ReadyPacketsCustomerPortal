@@ -485,11 +485,13 @@ export async function executeIsolatedCliRestore(options: {
             sessions_revoked: continuity.sessionsRevoked,
             tokens_retired: continuity.singleUseTokensRetired,
             objects_checked: integrity.objectsChecked,
+            ...knowledgeWarningCounts(integrity),
           },
           attributes: {
             target_database: options.targetDatabaseName,
             continuity_mode: continuityMode,
             manual_review_required: true,
+            ...knowledgeWarningAttributes(integrity),
           },
         });
         if (continuity.auditChainVerified === "verified") {
@@ -551,11 +553,13 @@ export async function executeIsolatedCliRestore(options: {
               tokens_retired: continuity.singleUseTokensRetired,
               objects_checked: integrity.objectsChecked,
               tables_checked: integrity.tablesChecked,
+              ...knowledgeWarningCounts(integrity),
             },
             attributes: {
               target_database: options.targetDatabaseName,
               continuity_mode: continuityMode,
               audit_chain: continuity.auditChainVerified,
+              ...knowledgeWarningAttributes(integrity),
             },
           },
           tx,
@@ -634,4 +638,24 @@ export async function executeIsolatedCliRestore(options: {
   } finally {
     await reservedDb?.release();
   }
+}
+
+/**
+ * M-P16 / LD-P2: the `/1` knowledge warning, as audit counts and attributes (empty when there is none). Audit
+ * attribute strings are capped at 128 characters, so at most the first 4 affected article public ids are named; the
+ * full capped list is in the integrity report.
+ */
+export function knowledgeWarningCounts(integrity: StoredIntegrityReport | null | undefined): Record<string, number> {
+  const warning = integrity?.warnings?.find((w) => w.code === "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS");
+  if (!warning) return {};
+  return {
+    knowledge_attachments_removed: warning.count,
+    knowledge_articles_affected: (warning.articles?.length ?? 0) + (warning.articlesMore ?? 0),
+  };
+}
+export function knowledgeWarningAttributes(integrity: StoredIntegrityReport | null | undefined): Record<string, string> {
+  const warning = integrity?.warnings?.find((w) => w.code === "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS");
+  if (!warning) return {};
+  const ids = (warning.articles ?? []).slice(0, 4).map((a) => a.publicId);
+  return { warning: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", ...(ids.length > 0 ? { knowledge_article_ids: ids.join(",") } : {}) };
 }
