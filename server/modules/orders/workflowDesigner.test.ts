@@ -670,6 +670,44 @@ describe("Increment 27 (§6.6, C10, L-27d, N-27t): admin.workflows.compareVersio
     expect(JSON.stringify(result)).not.toContain("Synthetic secret-looking text");
   });
 
+  it("N-27az: a draft whose phases ALL fail to parse is compared with no phases, never a list derived from its statuses", async () => {
+    const w = await threeSnapshots("inc27_cmp_nz");
+    const loaded = await mod.workflows.getDraft(w.draftId);
+    const brokenKey = (n: string) => `broken_${n}`;
+    const broken = [{ key: brokenKey("one"), customerLabel: "Unparseable one" }, { key: brokenKey("two"), customerLabel: "Unparseable two" }];
+    await call(admin.principal).admin.workflows.drafts.save({ draftId: w.draftId, expectedVersion: loaded.rowVersion, name: loaded.name, definition: { ...loaded.definition, stages: broken } });
+    const result = await call(admin.principal).admin.workflows.compareVersions({ workflowId: w.workflowId, fromVersionId: w.v1, toDraftId: w.draftId });
+    expect(result.omittedDraftStages).toBe(2);
+    // Every v1 phase is reported removed; nothing is added, kept or derived on the draft side.
+    expect(result.stages.length).toBeGreaterThan(0);
+    expect(result.stages.every((stage) => stage.kind === "removed")).toBe(true);
+    expect(result.summary).toMatchObject({ added: 0, changed: 0, unchanged: 0, reordered: 0 });
+    expect(JSON.stringify(result)).not.toContain("Unparseable");
+  });
+
+  it("N-27al: a phase that does not fit the 128 KiB diff budget is passed through with changesTruncated and truncated", async () => {
+    const w = await threeSnapshots("inc27_cmp_big");
+    const loaded = await mod.workflows.getDraft(w.draftId);
+    const template = (loaded.definition.stages ?? [])[0] as Record<string, unknown>;
+    const wide = "\u{1F4E6}".repeat(900); // 4 UTF-8 bytes per character; capped at 500 characters per field
+    const stages = Array.from({ length: 20 }, (_, i) => ({
+      ...template,
+      key: `big_${i}`,
+      customerLabel: `Big ${i}`,
+      staffLabel: `Big staff ${i}`,
+      content: { markdown: wide },
+      decisionMessage: wide.slice(0, 900),
+    }));
+    await call(admin.principal).admin.workflows.drafts.save({ draftId: w.draftId, expectedVersion: loaded.rowVersion, name: loaded.name, definition: { ...loaded.definition, stages } });
+    const result = await call(admin.principal).admin.workflows.compareVersions({ workflowId: w.workflowId, fromVersionId: w.v1, toDraftId: w.draftId });
+    expect(result.omittedDraftStages).toBe(0);
+    expect(result.truncated).toBe(true);
+    const cut = result.stages.find((stage) => stage.changesTruncated === true);
+    expect(cut).toBeDefined();
+    const body = { stages: result.stages, summary: result.summary, truncated: result.truncated };
+    expect(new TextEncoder().encode(JSON.stringify(body)).length).toBeLessThanOrEqual(128 * 1024);
+  });
+
   it("refuses targets of another workflow, unknown IDs and new-workflow drafts with NOT_FOUND, before reading payloads", async () => {
     const a = await threeSnapshots("inc27_cmp_c");
     const b = await threeSnapshots("inc27_cmp_d");
