@@ -194,4 +194,87 @@ describe("audit hash chain (real MySQL)", () => {
     expect(Number(afterRow!.v)).toBe(defaultTimeout);
     expect((await chain.sealPending({ lockWaitTimeoutSec: 5 })).sealed).toBe(1);
   });
+
+  it("N-25cp: rejects non-finite lockWaitTimeoutSec, issues no SET SESSION on default job path, and logs safe warn if restore fails", async () => {
+    // 1. Non-finite or <1 lockWaitTimeoutSec is rejected before building SQL.
+    // Mutation caught: passing NaN / Infinity into SET SESSION innodb_lock_wait_timeout.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -3]) {
+      await expect(chain.sealPending({ lockWaitTimeoutSec: bad })).rejects.toThrow(RangeError);
+    }
+
+    // 2. Default scheduled audit.chain.seal job path (no lockWaitTimeoutSec) issues zero SET SESSION statements.
+    // Mutation caught: issuing SET SESSION unconditionally on every scheduled seal job tick.
+    const executedRaw: string[] = [];
+    const spyingDb = Object.create(t.db) as typeof t.db;
+    spyingDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      const origExecute = tx.execute.bind(tx);
+      const proxiedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === "execute") {
+            return (query: Parameters<typeof tx.execute>[0]) => {
+              executedRaw.push(JSON.stringify(query));
+              return origExecute(query);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return fn(proxiedTx);
+    })) as typeof t.db.transaction;
+    const jobChain = createChainService({
+      db: spyingDb, clock: h.clock, logger: silentLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    const res = await jobChain.sealPending();
+    expect(res.sealed).toBe(1);
+    expect(executedRaw.some((q) => /SET\s+SESSION/iu.test(q))).toBe(false);
+
+    // 3. Failure to restore innodb_lock_wait_timeout in finally logs a safe warn (no silent swallow, no SQL/message leak).
+    // Mutation caught: swallowing restore failure silently with .catch(() => {}).
+    const warns: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
+    const childLogger: typeof silentLogger = {
+      ...silentLogger,
+      warn: (msg: string, fields?: Record<string, unknown>) => { warns.push({ msg, fields }); },
+      child: () => childLogger,
+    };
+    let setCalls = 0;
+    const failingRestoreDb = Object.create(t.db) as typeof t.db;
+    failingRestoreDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      const origExecute = tx.execute.bind(tx);
+      const proxiedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === "execute") {
+            return (query: Parameters<typeof tx.execute>[0]) => {
+              const s = JSON.stringify(query);
+              if (/SET\s+SESSION/iu.test(s)) {
+                setCalls += 1;
+                if (setCalls === 2) {
+                  // Restore call fails after the real connection is still restored underneath so the pool stays clean.
+                  return origExecute(query).then(() => {
+                    const err = Object.assign(new Error("SENSITIVE SQL TEXT DO NOT LOG"), { errno: 2013, name: "ConnectionLostError" });
+                    throw err;
+                  });
+                }
+              }
+              return origExecute(query);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return fn(proxiedTx);
+    })) as typeof t.db.transaction;
+    const warnChain = createChainService({
+      db: failingRestoreDb, clock: h.clock, logger: childLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    expect((await warnChain.sealPending({ lockWaitTimeoutSec: 5 })).sealed).toBe(1);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]!.fields).toEqual({
+      reason_code: "AUDIT_CHAIN_LOCK_TIMEOUT_RESTORE_FAILED",
+      errno: 2013,
+      errorName: "ConnectionLostError",
+    });
+    expect(JSON.stringify(warns)).not.toContain("SENSITIVE SQL TEXT");
+  });
 });

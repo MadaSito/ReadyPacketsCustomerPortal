@@ -514,7 +514,9 @@ export function createRunner(deps: ModuleDeps) {
         totalRows += Number((await rows<{ n: unknown }>(tx, sql`SELECT COUNT(*) AS n FROM ${sql.identifier(table)}`))[0]?.n ?? 0);
       }
       if (totalRows > limit) {
-        deps.logger.warn("factory reset configuration group exceeds single-transaction limit", {
+        const earlierErased = Object.entries(progress.removed).some(([k, v]) => k !== "removed_sessions" && Number.isFinite(v) && v > 0)
+          || progress.objectsRemoved > 0;
+        deps.logger.warn("factory reset configuration group exceeds safe step limit", {
           runPublicId: fence.runPublicId,
           reasonCode: "CONFIGURATION_GROUP_TOO_LARGE",
           rowCount: totalRows,
@@ -523,8 +525,11 @@ export function createRunner(deps: ModuleDeps) {
         throw new DomainError(
           "CONFLICT",
           "CONFIGURATION_GROUP_TOO_LARGE",
-          `The ${group.label} configuration group has ${totalRows} rows, which exceeds the single-transaction limit of ${limit}. `
-            + `No rows in this group were deleted. Abandon this reset, reduce the number of ${group.label} items, then start again with a new preview.`,
+          earlierErased
+            ? `There are ${totalRows} ${group.label} records, more than the ${limit} a reset can erase in one safe step, so nothing in that group was erased. `
+              + `Earlier steps of this reset already erased data. Abandon this reset, reduce the number of ${group.label}, then preview again.`
+            : `There are ${totalRows} ${group.label} records, more than the ${limit} a reset can erase in one safe step, so nothing in that group was erased and earlier steps erased no records. `
+              + `Abandon this reset, reduce the number of ${group.label}, then preview again.`,
           { group: group.label, rowCount: totalRows, limit },
         );
       }

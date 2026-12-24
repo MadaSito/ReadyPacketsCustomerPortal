@@ -136,7 +136,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   RUN_NOT_FOUND: "That reset was not found.",
   INVALID_STATE: "That action is not available in the reset's current state.",
   MANIFEST_CHANGED: "The portal was upgraded since this reset was confirmed. Cancel this scheduled reset (or abandon it if already started), then start again with a new preview.",
-  CONFIGURATION_GROUP_TOO_LARGE: "A configuration group exceeds the single-transaction reset limit. Reduce the number of items in that group, then preview again.",
+  CONFIGURATION_GROUP_TOO_LARGE: "A configuration group has more records than a reset can erase in one safe step. Reduce the number of records in that group, then preview again.",
   BACKUPS_NOT_AVAILABLE: "On a Docker installation the portal does not manage local backup archives, so it cannot delete them. "
     + "Any backup archives on this server or its volumes are not touched by a reset; deal with them separately.",
   LEASE_HELD: "Another administrator session is actively running this reset. Wait for it to finish or pause, then refresh and try again.",
@@ -388,15 +388,19 @@ export function createFactoryResetService(deps: ModuleDeps) {
     const t = now();
     const state = derivedState(run, t);
     const evidenceState = run.evidenceState;
+    const progress = parseProgress(run.countsJson);
+    const manifestChanged = run.manifestVersion !== MANIFEST_VERSION;
+    const earlierErased = sumFiniteNonSessionRemoved(progress.removed) > 0 || progress.objectsRemoved > 0;
     const plainStatus = state === "scheduled"
-      ? (evidenceState === "pending" ? plain.scheduledPending : plain.scheduled)
+      ? (manifestChanged ? REASON_TEXT.MANIFEST_CHANGED! : evidenceState === "pending" ? plain.scheduledPending : plain.scheduled)
       : state === "cancelled" ? plain.cancelled
         : state === "expired" ? plain.expired
           : state === "failed" && run.startedAt === null ? `${plain.failedBeforeStart} ${REASON_TEXT[run.lastReasonCode ?? ""] ?? ""}`.trim()
             : state === "failed" && run.lastReasonCode === "CONFIGURATION_GROUP_TOO_LARGE"
-              ? "A configuration group grew past the single-transaction reset limit after this reset was confirmed, so no rows in that group were erased. Abandon this reset, reduce the number of items in that group, and preview again."
+              ? earlierErased
+                ? "A configuration group grew past the number of records a reset can erase in one safe step, so nothing in that group was erased. Earlier steps of this reset already erased data. Abandon this reset, reduce the number of records in that group, then preview again."
+                : "A configuration group grew past the number of records a reset can erase in one safe step, so nothing in that group was erased and earlier steps erased no records. Abandon this reset, reduce the number of records in that group, then preview again."
               : REASON_TEXT[run.lastReasonCode ?? ""] ?? "";
-    const progress = parseProgress(run.countsJson);
     // Nothing is reported removed before the run starts: the preview counts are the plan, not the outcome (D9.7).
     const removed: CountLine[] = Object.entries(progress.removed).filter(([key]) => key.startsWith("removed_"))
       .map(([key, count]) => {
@@ -408,7 +412,6 @@ export function createFactoryResetService(deps: ModuleDeps) {
       .map(([reason, count]) => ({ category: "file_objects" as Category, label: CATEGORY_LABELS.file_objects, count, reason }));
     // L-H + Q25-14 (LD-25-21/22): the same rule as cancel(): a scheduled, unstarted run may be cancelled while its
     // evidence is pending (a stalled evidence step), inside the waiting period, or when an upgrade changed the manifest.
-    const manifestChanged = run.manifestVersion !== MANIFEST_VERSION;
     const canCancel = state === "scheduled" && run.startedAt === null
       && (evidenceState === "pending" || t.getTime() < run.windowEndsAt.getTime() || manifestChanged);
     const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
@@ -476,7 +479,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
       plainStatus,
       can: {
         cancel: canCancel,
-        start: state === "scheduled" && run.startedAt === null && (evidenceState === "sent" || evidenceState === "none_acknowledged")
+        start: state === "scheduled" && run.startedAt === null && !manifestChanged && (evidenceState === "sent" || evidenceState === "none_acknowledged")
           && t.getTime() >= run.windowEndsAt.getTime() && t.getTime() < run.startDeadline.getTime(),
         continue: started && (state === "paused" || state === "failed" || (state === "running" && run.leaseSessionId === principal.sessionId)),
         abandon: started && (state === "paused" || state === "failed"),
@@ -880,8 +883,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
             throw new DomainError(
               "CONFLICT",
               "CONFIGURATION_GROUP_TOO_LARGE",
-              `The ${oversized.label} configuration group has ${oversized.rows} rows, which exceeds the single-transaction limit of ${oversized.limit}. `
-                + `Reduce the number of ${oversized.label} items, then preview again.`,
+              `There are ${oversized.rows} ${oversized.label} records, more than the ${oversized.limit} a reset can erase in one safe step. `
+                + `Reduce the number of ${oversized.label}, then preview again. Nothing was scheduled and nothing was erased.`,
               { group: oversized.label, rowCount: oversized.rows, limit: oversized.limit },
             );
           }
@@ -996,8 +999,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
               throw new DomainError(
                 "CONFLICT",
                 "CONFIGURATION_GROUP_TOO_LARGE",
-                `The ${oversized.label} configuration group has ${oversized.rows} rows, which exceeds the single-transaction limit of ${oversized.limit}. `
-                  + `Reduce the number of ${oversized.label} items, then preview again.`,
+                `There are ${oversized.rows} ${oversized.label} records, more than the ${oversized.limit} a reset can erase in one safe step. `
+                  + `Reduce the number of ${oversized.label}, then preview again. Nothing was scheduled and nothing was erased.`,
                 { group: oversized.label, rowCount: oversized.rows, limit: oversized.limit },
               );
             }

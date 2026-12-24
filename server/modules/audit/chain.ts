@@ -146,16 +146,36 @@ export function createChainService(deps: { db: Db; clock: Clock; logger: Logger;
     }
   }
 
+  const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/u;
+  const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/u;
+
+  function safeRestoreErrorMeta(error: unknown): { errno: number | string | null; errorName: string } {
+    const err = error as { errno?: unknown; code?: unknown; cause?: { errno?: unknown; code?: unknown }; name?: unknown } | null | undefined;
+    let errno: number | string | null = null;
+    for (const candidate of [err?.errno, err?.cause?.errno, err?.code, err?.cause?.code]) {
+      if (typeof candidate === "number" && Number.isFinite(candidate)) { errno = candidate; break; }
+      if (typeof candidate === "string" && SAFE_ERROR_CODE_RE.test(candidate)) { errno = candidate; break; }
+    }
+    const rawName = typeof err?.name === "string" ? err.name : "";
+    return { errno, errorName: SAFE_ERROR_NAME_RE.test(rawName) ? rawName : "Error" };
+  }
+
   async function sealOnce(fullScan: boolean, lockWaitTimeoutSec?: number): Promise<{ sealed: number; headSeq: number; more: boolean }> {
-    if (lockWaitTimeoutSec === undefined) await ensureHead(deps.db);
+    let boundedSecs: number | undefined;
+    if (lockWaitTimeoutSec !== undefined) {
+      if (typeof lockWaitTimeoutSec !== "number" || !Number.isFinite(lockWaitTimeoutSec) || lockWaitTimeoutSec < 1) {
+        throw new RangeError("lockWaitTimeoutSec must be a finite positive number");
+      }
+      boundedSecs = Math.min(300, Math.floor(lockWaitTimeoutSec));
+    }
+    if (boundedSecs === undefined) await ensureHead(deps.db);
     return deps.db.transaction(async (tx) => {
       let prevTimeout: number | null = null;
-      if (lockWaitTimeoutSec !== undefined) {
-        const secs = Math.max(1, Math.min(300, Math.floor(lockWaitTimeoutSec)));
+      if (boundedSecs !== undefined) {
         const [cur] = (await tx.execute(sql`SELECT @@SESSION.innodb_lock_wait_timeout AS v`)) as unknown as [{ v?: unknown }[]];
         const parsed = Number(cur?.[0]?.v);
         prevTimeout = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : null;
-        await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${secs}`);
+        await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${boundedSecs}`);
       }
       try {
         let [head] = await tx.select().from(auditChainHead).where(eq(auditChainHead.id, HEAD_ID)).for("update");
@@ -223,9 +243,19 @@ export function createChainService(deps: { db: Db; clock: Clock; logger: Logger;
         return { sealed: rows.length, headSeq: seq, more };
       } finally {
         if (prevTimeout !== null) {
-          await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${prevTimeout}`).catch(() => {});
-        } else if (lockWaitTimeoutSec !== undefined) {
-          await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = DEFAULT`).catch(() => {});
+          await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = ${prevTimeout}`).catch((error: unknown) => {
+            log.warn("failed to restore innodb_lock_wait_timeout after bounded audit seal", {
+              reason_code: "AUDIT_CHAIN_LOCK_TIMEOUT_RESTORE_FAILED",
+              ...safeRestoreErrorMeta(error),
+            });
+          });
+        } else if (boundedSecs !== undefined) {
+          await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = DEFAULT`).catch((error: unknown) => {
+            log.warn("failed to restore innodb_lock_wait_timeout after bounded audit seal", {
+              reason_code: "AUDIT_CHAIN_LOCK_TIMEOUT_RESTORE_FAILED",
+              ...safeRestoreErrorMeta(error),
+            });
+          });
         }
       }
     });

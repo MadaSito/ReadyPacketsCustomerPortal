@@ -1652,9 +1652,11 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       options: { staff: false, backups: false, configuration: true },
     });
     expect(prevOver.error?.safe.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
-    expect(errMsg(prevOver)).toContain("single sign-on");
-    expect(errMsg(prevOver)).toContain("4 rows");
+    expect(errMsg(prevOver)).toContain("4 single sign-on records");
     expect(errMsg(prevOver)).toContain("3");
+    expect(errMsg(prevOver)).toContain("one safe step");
+    expect(errMsg(prevOver)).toContain("Nothing was scheduled and nothing was erased.");
+    expect(errMsg(prevOver)).not.toContain("single-transaction");
     expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(4);
     expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
 
@@ -1672,6 +1674,8 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       acknowledgements: Object.fromEntries(prevAtLimit.requiredAcknowledgements.map((k) => [k, true])),
     });
     expect(confirmOver.error?.safe.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+    expect(errMsg(confirmOver)).toContain("Nothing was scheduled and nothing was erased.");
+    expect(errMsg(confirmOver)).not.toContain("single-transaction");
     expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(4);
     expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
 
@@ -1701,7 +1705,10 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     }
     expect(cur.state).toBe("failed");
     expect(cur.lastReasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+    expect(cur.plainStatus).toContain("one safe step");
+    expect(cur.plainStatus).toContain("nothing in that group was erased");
     expect(cur.plainStatus).toContain("Abandon this reset");
+    expect(cur.plainStatus).not.toContain("single-transaction");
     // 0 rows deleted in the oversized SSO group.
     expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(4);
     await freshStepUp();
@@ -1709,25 +1716,30 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     await sys.t.pool.query("DELETE FROM sso_role_mappings");
   });
 
-  it("Q25-14 (LD-25-21/22): manifest-mismatched scheduled run can be cancelled past windowEndsAt with step-up, audit, and gate release", async () => {
+  it("Q25-14 / N-25co (LD-25-21/22/23): manifest-mismatched scheduled run hides start, shows reason, and cancels past windowEndsAt with step-up, audit, and gate release", async () => {
     const heldCount = async () => Number(((await sys.t.pool.query(HELD_SQL, [sys.clock.now()])) as unknown as [[{ held: unknown }]])[0]![0]!.held);
     const heldDbClock = async () => Number(((await sys.t.pool.query(HELD_SQL_DB_CLOCK)) as unknown as [[{ held: unknown }]])[0]![0]!.held);
 
-    // 1. Matching-manifest scheduled run past windowEndsAt keeps WINDOW_CLOSED and can.cancel === false.
-    // Mutation caught: allowing late cancel for a matching manifest would succeed instead of WINDOW_CLOSED.
+    // 1. Matching-manifest scheduled run past windowEndsAt keeps WINDOW_CLOSED, can.start === true, and can.cancel === false.
+    // Mutation caught: allowing late cancel for a matching manifest, or breaking can.start / plainStatus for matching manifests.
     sys.clock.advance(5 * 60_000 + 1);
     const runMatch = await confirmAndWait({ staff: false, backups: false, configuration: false });
     sys.clock.advance(11 * 60_000);
     const matchView = Browser.ok(await admin.browser.query<Run>("factoryReset.report", { runId: runMatch }));
+    expect(matchView.can.start).toBe(true);
     expect(matchView.can.cancel).toBe(false);
+    expect(matchView.plainStatus).not.toContain("upgraded");
     await freshStepUp();
     const matchCancel = await admin.browser.mutate<Run>("factoryReset.cancel", { runId: runMatch });
     expect(matchCancel.error?.safe.reasonCode).toBe("WINDOW_CLOSED");
 
     // 2. Simulate an upgrade changing the manifest on the scheduled run past windowEndsAt.
+    // Mutations caught (N-25co): can.start still true on mismatched scheduled run; plainStatus missing MANIFEST_CHANGED guidance.
     await sys.t.pool.query("UPDATE factory_reset_runs SET manifest_version = 'old-manifest-before-upgrade' WHERE public_id = ?", [runMatch]);
     const mismatchView = Browser.ok(await admin.browser.query<Run>("factoryReset.report", { runId: runMatch }));
+    expect(mismatchView.can.start).toBe(false);
     expect(mismatchView.can.cancel).toBe(true);
+    expect(mismatchView.plainStatus).toContain("Cancel this scheduled reset");
     // start() stays refuse-only with MANIFEST_CHANGED.
     await freshStepUp();
     const startRefused = await admin.browser.mutate<Run>("factoryReset.start", { runId: runMatch });
