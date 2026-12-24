@@ -290,7 +290,7 @@ describe("S27-24: workflow.publish.denied (LD-27-29)", () => {
       expect(h.audit.named("workflow.publish.denied")).toHaveLength(0);
       seen.length = 0;
 
-      await runWithRequestContext(request, () => expectError(service.publishDraft(principal, { draftId, expectedVersion, makeDefault: false }), entry.expected));
+      const refusal = await runWithRequestContext(request, () => expectError(service.publishDraft(principal, { draftId, expectedVersion, makeDefault: false }), entry.expected));
       const denied = h.audit.named("workflow.publish.denied");
       expect(denied).toHaveLength(1);
       expect(h.audit.named("workflow.changed")).toHaveLength(0);
@@ -306,10 +306,16 @@ describe("S27-24: workflow.publish.denied (LD-27-29)", () => {
         attributes: { workflow_public_id: resourceLoaded ? workflowPublicId : "none" },
       });
       if (entry.reason === "WORKFLOW_DRAFT_INVALID") {
-        expect(event.attributes).toHaveProperty("issue_codes");
-        expect(event.safeCounts).toMatchObject({ issues: expect.any(Number) });
+        // L-27dt: codes only, never paths or messages: the exact key sets.
+        expect(Object.keys(event.attributes ?? {}).sort()).toEqual(["issue_codes", "workflow_public_id"]);
+        expect(Object.keys(event.safeCounts ?? {}).sort()).toEqual(["issues"]);
+        const details = (refusal as DomainError).details!;
+        expect(event.safeCounts).toEqual({ issues: (details.issueCodes as readonly string[]).length });
+        const text = JSON.stringify(event);
+        for (const message of details.issues as readonly string[]) expect(text).not.toContain(message);
+        for (const issuePath of details.issuePaths as readonly string[]) expect(text).not.toContain(`"${issuePath}"`);
       } else {
-        expect(Object.keys(event.attributes ?? {})).toEqual(["workflow_public_id"]);
+        expect(Object.keys(event.attributes ?? {}).sort()).toEqual(["workflow_public_id"]);
         expect(event.safeCounts).toBeUndefined();
       }
       expect(JSON.stringify(event)).not.toContain("Synthetic");
@@ -351,7 +357,8 @@ describe("S27-24: workflow.publish.denied (LD-27-29)", () => {
       safeCounts: { issues: 0 },
     });
     expect(UNSPECIFIED_ISSUE_CODES).toBe("UNSPECIFIED");
-    expect(denied[0]!.attributes).not.toHaveProperty("issue_codes_truncated");
+    expect(Object.keys(denied[0]!.attributes ?? {}).sort()).toEqual(["issue_codes", "workflow_public_id"]);
+    expect(Object.keys(denied[0]!.safeCounts ?? {}).sort()).toEqual(["issues"]);
     expect(envelopeOf(denied[0]!, request).dropped_attributes).toBe(0);
     expect(await published()).toEqual(before);
   });
@@ -411,6 +418,9 @@ describe("S27-24: workflow.publish.denied (LD-27-29)", () => {
     // Someone else's session, and the same user on another session.
     await runWithRequestContext(contextFor(staff.principal), () => expectError(publish(), "VALIDATION:WORKFLOW_DRAFT_INVALID"));
     await runWithRequestContext({ ...contextFor(admin.principal), actor: { userId: admin.principal.userId, role: "admin", sessionId: "sess_other" } }, () =>
+      expectError(publish(), "VALIDATION:WORKFLOW_DRAFT_INVALID"));
+    // N-27ds: the same session id carried by a different user.
+    await runWithRequestContext({ ...contextFor(admin.principal), actor: { userId: staff.principal.userId, role: "admin", sessionId: admin.principal.sessionId } }, () =>
       expectError(publish(), "VALIDATION:WORKFLOW_DRAFT_INVALID"));
     expect(h.audit.named("workflow.publish.denied")).toHaveLength(0);
   });
