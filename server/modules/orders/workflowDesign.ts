@@ -8,6 +8,7 @@
  * Data only: no code, scripts, expressions or URLs.
  */
 import { z } from "zod";
+import { validation } from "../../core/errors.js";
 import { fallbackStatusCatalogLookup, orderStatusColorSchema, type OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import {
   deriveStages,
@@ -201,11 +202,31 @@ export function validateStageKeyLineage(
   return issues;
 }
 
+/** Increment 27 (N-27an): maximum retired stage keys returned on `drafts.get` / `drafts.save` for client key generators. */
+export const MAX_RETIRED_STAGE_KEYS = 200;
+
+/**
+ * Increment 27 (N-27an): sorted, capped list of retired stage keys (historical minus allowed lineage)
+ * so Studio "Add phase" / "Clone phase" key generators avoid retired keys the admin never typed.
+ */
+export function retiredStageKeysFromLineage(
+  lineage?: StageKeyLineageContext,
+  cap = MAX_RETIRED_STAGE_KEYS,
+): string[] {
+  if (!lineage || lineage.historicalKeys.size === 0) return [];
+  const retired: string[] = [];
+  for (const key of lineage.historicalKeys) {
+    if (!lineage.allowedLineageKeys.has(key)) retired.push(key);
+  }
+  retired.sort();
+  return retired.length > cap ? retired.slice(0, cap) : retired;
+}
+
 /**
  * Increment 27 (H-27a.3, N-27r): returns sorted, deduplicated keys of disabled phases that carry a payment
  * trigger, policy acknowledgement, staff review gate, or definition-level `acceptanceGates` entry whose
  * `point.stepKey` belongs to that disabled phase's `statusKeys`. Delegates directly to `shared/workflowStages.ts`'s
- * `findDisabledGatedStages`.
+ * `findDisabledGatedStages`. Lenient (returns `[]` on parse failure) for non-publish inspection callers.
  */
 export function disabledGatedStageKeys(
   definition: Pick<WorkflowDraftDefinition, "stages" | "acceptanceGates">,
@@ -213,6 +234,29 @@ export function disabledGatedStageKeys(
   if (!definition.stages?.length) return [];
   const parsed = workflowStagesSchema.safeParse(definition.stages);
   if (!parsed.success) return [];
+  const found = findDisabledGatedStages({
+    stages: parsed.data,
+    acceptanceGates: definition.acceptanceGates,
+  });
+  return [...new Set(found.map((info) => info.key))].sort();
+}
+
+/**
+ * Increment 27 (L-27ap): fail-closed variant for `publishDraft`. If `definition.stages` fails
+ * `workflowStagesSchema.safeParse`, throws a `VALIDATION` error instead of returning `[]` so a
+ * malformed stage definition can never bypass the disabled-gate acknowledgement check on publish.
+ */
+export function disabledGatedStageKeysForPublish(
+  definition: Pick<WorkflowDraftDefinition, "stages" | "acceptanceGates">,
+): string[] {
+  if (!definition.stages?.length) return [];
+  const parsed = workflowStagesSchema.safeParse(definition.stages);
+  if (!parsed.success) {
+    throw validation(
+      "INVALID_WORKFLOW_DRAFT",
+      "Workflow phases failed validation; disabled-phase gate acknowledgement cannot be bypassed.",
+    );
+  }
   const found = findDisabledGatedStages({
     stages: parsed.data,
     acceptanceGates: definition.acceptanceGates,

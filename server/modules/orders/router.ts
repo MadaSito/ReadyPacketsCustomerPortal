@@ -248,7 +248,7 @@ const workflowsAdmin = router({
           expectedVersion: version,
           makeDefault: z.boolean(),
           changeNote: nfc(0, 500).optional(),
-          acknowledgedDisabledGates: z.array(statusKey).max(50).optional(),
+          acknowledgedDisabledGates: z.array(stageKeySchema).max(50).optional(),
         }),
       )
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.publishDraft(ctx.session, input)),

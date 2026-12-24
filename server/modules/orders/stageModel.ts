@@ -70,9 +70,10 @@ export function assertStatusTargetOpen(
 ): void {
   const disabledOwner = disabledStageOwningStatus(bound.definition, toStatus);
   if (disabledOwner) {
+    // L-27aq: error is surfaced on customer routes and public APIs — never expose staffLabel.
     throw conflict(
       "STAGE_DISABLED",
-      `Phase “${disabledOwner.staffLabel || disabledOwner.key}” is disabled on this workflow version and cannot be entered.`,
+      "This workflow phase is disabled on this workflow version and cannot be entered.",
     );
   }
 }
