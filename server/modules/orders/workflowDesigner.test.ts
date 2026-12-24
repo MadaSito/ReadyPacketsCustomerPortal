@@ -5,7 +5,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { DomainError } from "../../core/errors.js";
-import { newRequestContext } from "../../core/requestContext.js";
+import { getRequestContext, newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
+import { ulid } from "../../core/ids.js";
+import type { AuditEventInput, RequestContext } from "../../core/types.js";
+import { buildEnvelope } from "../audit/envelope.js";
 import type { Services } from "../../container.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createTestDeps, type fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
@@ -325,6 +328,111 @@ describe("designer service", () => {
     expect(published).toMatchObject({ versionNumber: 1, isDefault: false });
     expect((await mod.workflows.list()).find((workflow) => workflow.workflowKey === "rush")).toMatchObject({ isDefault: false, versionNumber: 1, draftPublicId: null, currentVersionPublicId: expect.any(String) });
     expect((await mod.workflows.currentDefault(t.db))!.workflowKey).toBe("standard");
+  });
+
+  it("S27-24: a publish refused by validation writes exactly one workflow.publish.denied event outside the transaction (codes only, nothing dropped); the versions are unchanged; a successful publish is unchanged", async () => {
+    const versionCount = async () => (await t.db.select({ id: orderWorkflowVersions.id }).from(orderWorkflowVersions)).length;
+    const seen: { event: AuditEventInput; requestId: string | undefined; inTx: boolean }[] = [];
+    const original = h.audit.record.bind(h.audit);
+    h.audit.record = async (event, tx) => {
+      seen.push({ event, requestId: getRequestContext()?.requestId, inTx: tx !== undefined });
+      return original(event, tx);
+    };
+    const envelopeOf = (event: AuditEventInput, request: RequestContext) => buildEnvelope(event, {
+      config: { serviceName: "readypackets", installationId: "inst_test", releaseRef: "test", deploymentProfile: "self_hosted" },
+      crypto: h.deps.crypto, request, eventId: ulid(), observedAt: h.clock.now(), durability: "durable",
+    });
+    try {
+      // A new workflow (no workflow row yet): the blank draft is not publishable.
+      const fresh = await mod.workflows.createDraft(admin.principal, { from: "blank", workflowKey: "s27_24_new", name: "Synthetic refused" });
+      const expectedCodes = [...new Set(validateDraft(BLANK_DRAFT).filter((i) => i.severity === "error").map((i) => i.code))].sort();
+      const before = await versionCount();
+      h.audit.clear();
+      seen.length = 0;
+      const request: RequestContext = {
+        ...newRequestContext("test"),
+        correlationId: ulid(),
+        actor: { userId: admin.principal.userId, role: admin.principal.role, sessionId: admin.principal.sessionId },
+      };
+      const asAdmin = <T>(fn: () => Promise<T>) => runWithRequestContext(request, fn);
+      const refused = await asAdmin(() =>
+        expectError(mod.workflows.publishDraft(admin.principal, { draftId: fresh.publicId, expectedVersion: 1, makeDefault: false }), "VALIDATION:WORKFLOW_DRAFT_INVALID"));
+      const denied = h.audit.named("workflow.publish.denied");
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({
+        category: "admin", action: "publish", outcome: "denied", severity: "WARN", reasonCode: "WORKFLOW_DRAFT_INVALID",
+        actor: { userId: admin.principal.userId, role: "admin" },
+        resource: { type: "order_workflow_draft", publicId: fresh.publicId },
+        attributes: { workflow_public_id: "none", issue_codes: expectedCodes.join(",") },
+        safeCounts: { issues: (refused.details!.issueCodes as readonly string[]).length },
+      });
+      // Codes only: never the messages, paths, labels or the draft's name.
+      const text = JSON.stringify(denied[0]);
+      for (const message of refused.details!.issues as readonly string[]) expect(text).not.toContain(message);
+      expect(text).not.toContain("Synthetic refused");
+      expect(text).not.toContain("issue_paths");
+      const record = seen.find((entry) => entry.event.eventName === "workflow.publish.denied")!;
+      expect(record.inTx).toBe(false);
+      expect(record.requestId).toBe(request.requestId);
+      const envelope = envelopeOf(denied[0]!, request);
+      expect(envelope.dropped_attributes).toBe(0);
+      expect(envelope.correlation_id).toBe(request.correlationId);
+      expect(envelope.request_id).toBe(request.requestId);
+      expect(h.audit.named("workflow.changed")).toHaveLength(0);
+      expect(await versionCount()).toBe(before);
+      expect((await mod.workflows.list()).find((w) => w.workflowKey === "s27_24_new")).toBeUndefined();
+      await mod.workflows.discardDraft(admin.principal, { draftId: fresh.publicId, expectedVersion: 1 });
+
+      // An existing workflow: the resource is the draft; the workflow's public id is a local attribute.
+      const rush = (await mod.workflows.list()).find((w) => w.workflowKey === "rush")!;
+      const draft = await mod.workflows.createDraft(admin.principal, { from: "standard", workflowId: rush.publicId });
+      await mod.workflows.saveDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1, name: "Rush", definition: BLANK_DRAFT });
+      h.audit.clear();
+      // Without the authenticated session in the request context nothing is written (LD-27-29).
+      await expectError(mod.workflows.publishDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 2, makeDefault: false }), "VALIDATION:WORKFLOW_DRAFT_INVALID");
+      expect(h.audit.named("workflow.publish.denied")).toHaveLength(0);
+      await asAdmin(() => expectError(mod.workflows.publishDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 2, makeDefault: false }), "VALIDATION:WORKFLOW_DRAFT_INVALID"));
+      expect(h.audit.named("workflow.publish.denied")).toHaveLength(1);
+      expect(h.audit.named("workflow.publish.denied")[0]).toMatchObject({ resource: { publicId: draft.publicId }, attributes: { workflow_public_id: rush.publicId } });
+      expect(envelopeOf(h.audit.named("workflow.publish.denied")[0]!, request).dropped_attributes).toBe(0);
+      expect(await versionCount()).toBe(before);
+
+      // A stale draft is routine and not audited by this event (LD-27-29).
+      h.audit.clear();
+      await asAdmin(() => expectError(mod.workflows.publishDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1, makeDefault: false }), "CONFLICT:STALE_VERSION"));
+      expect(h.audit.named("workflow.publish.denied")).toHaveLength(0);
+
+      // A successful publish is unchanged: one workflow.changed in the transaction, no denied event.
+      const definition = structuredClone(BLANK_DRAFT);
+      definition.transitions.push({ from: "submitted", to: "completed", allowedBy: ["staff", "admin"], notifyCustomer: true, requiresNote: false });
+      await mod.workflows.saveDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 2, name: "Rush", definition });
+      h.audit.clear();
+      seen.length = 0;
+      const published = await asAdmin(() => mod.workflows.publishDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 3, makeDefault: false }));
+      expect(published).toMatchObject({ workflowPublicId: rush.publicId, versionNumber: 2 });
+      expect(h.audit.named("workflow.publish.denied")).toHaveLength(0);
+      expect(h.audit.named("workflow.changed")).toHaveLength(1);
+      expect(seen.find((entry) => entry.event.eventName === "workflow.changed")!.inTx).toBe(true);
+      expect(await versionCount()).toBe(before + 1);
+    } finally {
+      h.audit.record = original;
+    }
+  });
+
+  it("S27-24: when the audit write fails, the publish is still refused with WORKFLOW_DRAFT_INVALID", async () => {
+    const draft = await mod.workflows.createDraft(admin.principal, { from: "blank", workflowKey: "s27_24_audit_down", name: "Synthetic audit down" });
+    const request: RequestContext = {
+      ...newRequestContext("test"),
+      actor: { userId: admin.principal.userId, role: admin.principal.role, sessionId: admin.principal.sessionId },
+    };
+    h.audit.failRecords = true;
+    try {
+      await runWithRequestContext(request, () =>
+        expectError(mod.workflows.publishDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1, makeDefault: false }), "VALIDATION:WORKFLOW_DRAFT_INVALID"));
+    } finally {
+      h.audit.failRecords = false;
+    }
+    await mod.workflows.discardDraft(admin.principal, { draftId: draft.publicId, expectedVersion: 1 });
   });
 
   it("refuses malformed drafts at the API boundary and validates unsaved bodies without writing", async () => {

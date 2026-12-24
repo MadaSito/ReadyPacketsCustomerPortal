@@ -235,7 +235,7 @@ Because `order_files.stage_key` and acceptance `phase:<key>` records are not ver
 | `orders.admin.workflows.drafts.get` | Existing query (additive `updatedByDisplayName: string \| null`) | `workflows.manage` | No | None | Returns `rowVersion` |
 | `orders.admin.workflows.drafts.save` | Existing mutation (`disabled?`, `L-27c`/`L-27k` lineage check, returns `updatedByDisplayName`) | `workflows.manage` | No | `workflow.draft.changed` | Optimistic `expectedVersion` |
 | `orders.admin.workflows.drafts.validate` | Existing POST query-mutation (`H-27a`, `L-27c`/`L-27k`) | `workflows.manage` | No | None | Stateless |
-| `orders.admin.workflows.drafts.publish` | Existing mutation (`H-27a` + `acknowledgedDisabledGates?`) | `workflows.manage` | **Yes** (`stepUpAt`) | `workflow.changed` (records `acknowledgedDisabledGates`) | Optimistic `expectedVersion` |
+| `orders.admin.workflows.drafts.publish` | Existing mutation (`H-27a` + `acknowledgedDisabledGates?`) | `workflows.manage` | **Yes** (`stepUpAt`) | `workflow.changed` (records `acknowledgedDisabledGates`); refused: `workflow.publish.denied` (S27-24 / LD-27-29: closed reason-code set, after the rollback, session-bound; issue codes and count only for `WORKFLOW_DRAFT_INVALID`) | Optimistic `expectedVersion` |
 | `orders.admin.workflows.compareVersions` | **New** read-only query (`C10`, `D6`, `L-27d`) | `workflows.manage` + same-workflow / non-tombstoned check | No | None (Inc 34 `audit.read` per `N-27j`) | Read-only snapshot |
 
 ---
