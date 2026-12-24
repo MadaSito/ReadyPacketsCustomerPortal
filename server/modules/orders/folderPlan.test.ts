@@ -135,12 +135,14 @@ describe("WORKFLOW_FOLDER_INVALID route A depth (D1)", () => {
   it("flags a format-3 default folder that exceeds 8 parts with the longest phase folder", () => {
     const deep = workflowDefinitionSchema.parse({
       ...v3(),
-      stages: v3().stages!.map((stage) => (stage.key === "phase_3_review" ? { ...stage, staffLabel: "Review", folders: { documents: "a/b/c/d/e", audio: "A" } } : stage)),
+      stages: v3().stages!.map((stage) => (stage.key === "phase_3_review" ? { ...stage, customerLabel: "Review", staffLabel: "Review", folders: { documents: "a/b/c/d/e", audio: "A" } } : stage)),
     });
+    const position = deep.stages!.findIndex((stage) => stage.key === "phase_3_review") + 1;
     const found = issues(deep);
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ path: "storageFolder", severity: "error" });
-    expect(found[0]!.message).toBe("Default storage folder: with the Document folder of phase “Review” in place of {phase}, the path has 9 parts; use at most 8. Shorten the default storage folder or that phase folder.");
+    // N-27ca: the phase is named like every other phase issue (position and checked label).
+    expect(found[0]!.message).toBe(`Default storage folder: with the Document folder of Phase ${position} (Review) in place of {phase}, the path has 9 parts; use at most 8. Shorten the default storage folder or that phase folder.`);
   });
 
   it("accepts the standard workflow, templates without {phase}, and formats 1/2", () => {

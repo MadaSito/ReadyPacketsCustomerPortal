@@ -1286,7 +1286,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
   it("LD-27-17 + LD-27-19: PublishDraftDialog names each phase once for real server refusal sentences, gives Show a descriptive name, and announces once via focus", async () => {
     const user = userEvent.setup();
     const onJumpToIssue = vi.fn();
-    const fieldMsg = "Phase 3 (Review): choose at least one status.";
+    const fieldMsg = "Phase 3 (Review): Choose at least one status.";
     const retiredMsg =
       "Phase 3 (Review): Phase key “intake” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key.";
     const fallbackMsg = "Status list cannot be empty.";
@@ -1350,7 +1350,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
 
     // LD-27-19: each Show button has an accessible name naming the phase and start of the issue.
     const showFieldBtn = screen.getByRole("button", {
-      name: /^Show Phase 3 \(Review\): choose at least one status\./i,
+      name: /^Show Phase 3 \(Review\): Choose at least one status\./i,
     });
     const showRetiredBtn = screen.getByRole("button", {
       name: /^Show Phase 3 \(Review\): Phase key “intake” was used in an earlier published version/i,
@@ -1570,7 +1570,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_STATUSES_EMPTY",
         path: "stages.0.statusKeys",
-        message: "Phase 1 (Intake): choose at least one status.",
+        message: "Phase 1 (Intake): Choose at least one status.",
         severity: "error",
         assertTarget: (active) => {
           const fieldset = document.querySelector('[data-issue-path="stages.0.statusKeys"]');
@@ -1580,7 +1580,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_LABEL_REQUIRED",
         path: "stages.0.customerLabel",
-        message: "Phase 1 (Intake): enter a customer-facing label.",
+        message: "Phase 1 (Intake): Enter a customer-facing label.",
         severity: "error",
         assertTarget: (active) => {
           expect(active?.getAttribute("data-issue-path")).toBe("stages.0.customerLabel");
@@ -1589,7 +1589,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_KEY_RETIRED",
         path: "stages.0.key",
-        message: "Phase 1 (Intake): phase key is retired.",
+        message: "Phase 1 (Intake): Phase key is retired.",
         severity: "error",
         assertTarget: (active) => {
           expect(active?.getAttribute("data-issue-path")).toBe("stages.0.key");
@@ -1598,7 +1598,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_WEIGHT_INVALID",
         path: "stages.0.weight",
-        message: "Phase 1 (Intake): weight must be at least 1.",
+        message: "Phase 1 (Intake): Weight must be at least 1.",
         severity: "error",
         assertTarget: (active) => {
           expect(active?.getAttribute("data-issue-path")).toBe("stages.0.weight");
@@ -1607,7 +1607,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_ACTIONS_REVIEW",
         path: "stages.0.actions",
-        message: "Phase 1 (Intake): review customer actions.",
+        message: "Phase 1 (Intake): Review customer actions.",
         severity: "warning",
         assertTarget: (active) => {
           const fieldset = document.querySelector('[data-issue-path="stages.0.actions"]');
@@ -1618,7 +1618,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_TASKS_REVIEW",
         path: "stages.0.adminTasks",
-        message: "Phase 1 (Intake): review administrator tasks.",
+        message: "Phase 1 (Intake): Review administrator tasks.",
         severity: "warning",
         assertTarget: (active) => {
           const fieldset = document.querySelector('[data-issue-path="stages.0.adminTasks"]');
@@ -1629,7 +1629,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_QUESTION_PROMPT_REQUIRED",
         path: "stages.0.questions.0.prompt",
-        message: "Phase 1 (Intake): enter a question prompt.",
+        message: "Phase 1 (Intake): Enter a question prompt.",
         severity: "error",
         assertTarget: (active, activePanel) => {
           expect(activePanel?.contains(active)).toBe(true);
@@ -1639,7 +1639,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_WEBHOOK_INVALID",
         path: "stages.0.stageActions.webhookTargetKey",
-        message: "Phase 1 (Intake): selected webhook target is unavailable.",
+        message: "Phase 1 (Intake): Selected webhook target is unavailable.",
         severity: "error",
         assertTarget: (active) => {
           expect(active?.getAttribute("aria-label")).toBe("Webhook target");
@@ -1648,7 +1648,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       {
         code: "STAGE_FILESYNC_INVALID",
         path: "stages.0.fileSync",
-        message: "Phase 1 (Intake): selected file sync destination is unavailable.",
+        message: "Phase 1 (Intake): Selected file sync destination is unavailable.",
         severity: "error",
         assertTarget: (active) => {
           expect(active?.getAttribute("aria-label")).toBe("Originals sync target");
@@ -1735,7 +1735,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
             {
               code: "STAGE_WEBHOOK_INVALID",
               path: "stages.0.stageActions.webhookTargetKey",
-              message: "Phase 1 (Intake): webhook slot unavailable.",
+              message: "Phase 1 (Intake): Webhook slot unavailable.",
               severity: "error",
             },
           ]}

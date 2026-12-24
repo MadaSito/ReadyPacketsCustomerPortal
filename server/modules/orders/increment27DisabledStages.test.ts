@@ -39,7 +39,7 @@ import {
   type WorkflowDraftDefinition,
 } from "./workflowDesign.js";
 import { FakeEngagement, FakeFiles, fakeIdentity, idemKey, insertUser, ordersTestSchema, type TestUser } from "./testSupport.js";
-import type { WorkflowStage } from "../../../shared/workflowStages.js";
+import { phaseName, type WorkflowStage } from "../../../shared/workflowStages.js";
 
 const POLICY_ULID = "01JD0000000000000000000001";
 
@@ -1951,7 +1951,8 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
       severity: "warning",
       code: "STAGE_FILE_SYNC_DISABLED_WARNING",
       path: "stages.1.fileSync",
-      message: "Select an approved Microsoft 365 destination or Do not transfer. Fix before enabling this phase.",
+      // L-27az (N-27bz): the phase is named in the same voice as every other phase issue.
+      message: `${phaseName(1, disabledSyncDraft.stages![1])}: Select an approved Microsoft 365 destination or Do not transfer. Fix before enabling this phase.`,
     });
 
     // 3. End-to-end save + publish succeeds for disabled phase with broken fileSync target, while enabled phase throws
