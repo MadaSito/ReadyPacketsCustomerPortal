@@ -10,7 +10,7 @@ import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { STUDIO_SETTING_GROUPS, STUDIO_SETTING_GROUP_LABELS, workflowStageSchema, type WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
-import { PROGRAMMATIC_FOCUS_TARGET_CLASS } from "@/ui";
+import { NAVIGATION_FOCUS_HEADING_CLASS, PROGRAMMATIC_FOCUS_TARGET_CLASS } from "@/ui";
 import { PhaseWebhookSlot } from "@/features/integrations/phaseSlots";
 import { PhaseFileSyncSlot } from "@/features/storage/phaseSlots";
 import { PhaseQuestionsSection, type StageQuestionTemplate } from "@/ui/phases/PhaseQuestionsSection";
@@ -19,6 +19,7 @@ import AdminWorkflowsPage from "../../AdminWorkflowsPage";
 import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
 import { WIZARD_STEPS } from "../model";
 import WorkflowDesignerPage from "../WorkflowDesignerPage";
+import { WorkflowImportDialog } from "../WorkflowImportDialog";
 import { CustomerPreviewModal } from "./CustomerPreviewModal";
 import { StudioValidationPanel, studioGroupForIssuePath } from "./StudioValidationPanel";
 import { TemplateLibraryChooser, type DraftTemplateSource } from "./TemplateLibraryChooser";
@@ -2716,14 +2717,19 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
   });
 
   describe("LD-27-27 S27-20: every tabindex=-1 Show target carries PROGRAMMATIC_FOCUS_TARGET_CLASS", () => {
-    const requiredTokens = PROGRAMMATIC_FOCUS_TARGET_CLASS.split(/\s+/).filter(Boolean);
+    const programmaticTokens = PROGRAMMATIC_FOCUS_TARGET_CLASS.split(/\s+/).filter(Boolean);
+    const navigationTokens = NAVIGATION_FOCUS_HEADING_CLASS.split(/\s+/).filter(Boolean);
 
-    function expectProgrammaticFocusClass(el: HTMLElement | null, label: string) {
+    function expectFocusTargetClass(el: HTMLElement | null, label: string, expectedClass: "programmatic" | "navigation") {
       expect(el, `${label} must be mounted`).not.toBeNull();
       expect(el!.getAttribute("tabindex"), `${label} must be tabindex=-1`).toBe("-1");
       const cls = el!.className;
-      for (const token of requiredTokens) {
+      const tokens = expectedClass === "navigation" ? navigationTokens : programmaticTokens;
+      for (const token of tokens) {
         expect(cls, `${label} missing ${token}`).toContain(token);
+      }
+      if (expectedClass === "navigation") {
+        expect(cls, `${label} must use :focus-visible, not unconditional focus:outline-*`).not.toMatch(/(?:^|\s)focus:outline-/);
       }
       expect(cls, `${label} must not suppress outline on :focus`).not.toMatch(/(?:^|\s)outline-none(?:\s|$)/);
     }
@@ -2774,6 +2780,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       const table: Array<{
         name: string;
         noStages?: boolean;
+        expectedClass?: "programmatic" | "navigation";
         issues: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }>;
         locate: () => Promise<HTMLElement | null>;
         extraAssert?: (el: HTMLElement) => void;
@@ -2884,12 +2891,50 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
           },
         },
         {
-          name: "Wizard last-resort h2[tabindex='-1'] inside #wf-wizard-root (N-27da)",
+          name: "Wizard last-resort h2[tabindex='-1'] inside #wf-wizard-root (N-27da, LD-27-28 :focus-visible)",
+          expectedClass: "navigation",
           issues: [],
           locate: async () => {
             await screen.findByLabelText(/Customer-facing phase label/i);
             await user.click(screen.getByRole("tab", { name: /Statuses wizard/i }));
             return document.getElementById("wf-wizard-root")?.querySelector<HTMLElement>('h2[tabindex="-1"]') ?? null;
+          },
+        },
+        {
+          name: "StudioValidationPanel h2[tabindex='-1'] on panel open (N-27df, :focus-visible)",
+          expectedClass: "navigation",
+          issues: [{ severity: "error", code: "STAGE_ALL_DISABLED", path: "stages", message: "Every phase is disabled." }],
+          locate: async () => {
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /Show problems/i }));
+            return await waitFor(() => {
+              const el = document.querySelector<HTMLElement>('aside[aria-label="Validation findings"] h2[tabindex="-1"]');
+              expect(el).not.toBeNull();
+              return el;
+            });
+          },
+        },
+        {
+          name: "PublishDraftDialog blocking-summary div[tabindex='-1'] on publish refusal (N-27df, :focus)",
+          expectedClass: "programmatic",
+          issues: [],
+          locate: async () => {
+            handlers.set("orders.admin.workflows.drafts.publish", () => {
+              throw Object.assign(new Error("Workflow cannot be published yet."), {
+                data: {
+                  code: "BAD_REQUEST",
+                  issues: [{ severity: "error", code: "STATE_UNREACHABLE", path: "transitions", message: "Status Done is unreachable." }],
+                },
+              });
+            });
+            await screen.findByLabelText(/Customer-facing phase label/i);
+            await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+            await user.click(await screen.findByTestId("publish-draft-confirm"));
+            return await waitFor(() => {
+              const el = document.querySelector<HTMLElement>('[data-testid="publish-blocking-summary"]');
+              expect(el).not.toBeNull();
+              return el;
+            });
           },
         },
       ];
@@ -2901,10 +2946,53 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
           { path: `/console/workflows/${WF_ID}/drafts/${DRAFT_ID}` },
         );
         const el = await row.locate();
-        expectProgrammaticFocusClass(el, row.name);
+        expectFocusTargetClass(el, row.name, row.expectedClass ?? "programmatic");
         row.extraAssert?.(el!);
         rendered.unmount();
       }
+
+      // N-27df (3): WorkflowImportDialog "Import result" h2 (:focus-visible)
+      const importRendered = renderUi(
+        <WorkflowImportDialog
+          close={() => {}}
+          policies={[]}
+          policyAvailability="ready"
+          reloadPolicies={() => {}}
+          preview={async () => ({
+            packageVersion: 1,
+            exportedAt: "2026-12-24T00:00:00.000Z",
+            blocking: [],
+            references: { policies: [] },
+            workflows: [
+              {
+                key: "imported_wf",
+                name: "Imported Workflow",
+                valid: true,
+                existing: null,
+                findings: [],
+                blockedReasons: [],
+                allowedActions: ["create"],
+                defaultAction: "create",
+              },
+            ],
+          } as unknown as Parameters<typeof WorkflowImportDialog>[0]["preview"] extends (...args: never[]) => Promise<infer R> ? R : never)}
+          apply={async () => ({
+            replayed: false,
+            results: [{ key: "imported_wf", workflowKey: "imported_wf", draftPublicId: DRAFT_ID }],
+          } as unknown as Parameters<typeof WorkflowImportDialog>[0]["apply"] extends (...args: never[]) => Promise<infer R> ? R : never)}
+        />,
+      );
+      const fileInput = await screen.findByLabelText(/Workflow package/i);
+      const file = new File(['{"version":1}'], "pkg.json", { type: "application/json" });
+      await user.upload(fileInput, file);
+      await user.click(screen.getByRole("button", { name: /Preview package/i }));
+      await user.selectOptions(await screen.findByLabelText(/Action for Imported Workflow/i), "create");
+      await user.click(await screen.findByRole("button", { name: /^Continue$/i }));
+      await user.click(await screen.findByLabelText(/I understand that this import creates drafts only/i));
+      await user.click(await screen.findByRole("button", { name: /Import drafts/i }));
+      const importHeading = await screen.findByRole("heading", { level: 2, name: /Import result/i });
+      expectFocusTargetClass(importHeading, 'WorkflowImportDialog "Import result" h2 (N-27df, :focus-visible)', "navigation");
+      importRendered.unmount();
     });
   });
 });

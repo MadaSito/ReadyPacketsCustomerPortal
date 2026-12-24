@@ -2,7 +2,7 @@ import { Check } from "lucide-react";
 import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
 import { Button } from "./Button";
 import { cn } from "./cn";
-import { PROGRAMMATIC_FOCUS_TARGET_CLASS } from "./focusTarget";
+import { NAVIGATION_FOCUS_HEADING_CLASS } from "./focusTarget";
 
 export interface WizardStep {
   id: string;
@@ -109,7 +109,7 @@ export function Wizard({ steps, current, onNext, onBack, onStepSelect, completed
           id={headingId}
           ref={headingRef}
           tabIndex={-1}
-          className={cn("self-start text-lg font-semibold text-ink", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+          className={cn("self-start text-lg font-semibold text-ink", NAVIGATION_FOCUS_HEADING_CLASS)}
         >
           {step?.label}
         </h2>

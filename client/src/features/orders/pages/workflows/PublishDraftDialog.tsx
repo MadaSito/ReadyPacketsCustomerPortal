@@ -10,7 +10,7 @@ import { CheckCircle2, Upload } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { findDisabledGatedStages, workflowStagesSchema } from "@shared/workflowStages";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
-import { Button, Callout, Checkbox, Dialog, Field, StepUpCancelledError, Textarea, useStepUp } from "@/ui";
+import { Button, Callout, Checkbox, cn, Dialog, Field, NAVIGATION_FOCUS_HEADING_CLASS, PROGRAMMATIC_FOCUS_TARGET_CLASS, StepUpCancelledError, Textarea, useStepUp } from "@/ui";
 import { errorsOf, type WorkflowIssue } from "./model";
 
 export type PublishDefaultState = "already_default" | "not_default" | "unknown";
@@ -237,7 +237,7 @@ export function PublishDraftDialog({
           </>
         }
       >
-        <div ref={confirmationRef} tabIndex={-1} role="status" aria-labelledby={confirmationId} className="flex items-start gap-3 rounded-[var(--radius-control)] outline-none" data-testid="workflow-published">
+        <div ref={confirmationRef} tabIndex={-1} role="status" aria-labelledby={confirmationId} className={cn("flex items-start gap-3", NAVIGATION_FOCUS_HEADING_CLASS, "rounded-[var(--radius-control)]")} data-testid="workflow-published">
           <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-success" />
           <div className="min-w-0 break-words">
             <p id={confirmationId} className="font-semibold text-ink">
@@ -280,7 +280,7 @@ export function PublishDraftDialog({
             tabIndex={-1}
             role={blockingIssues.length > 0 ? "region" : undefined}
             aria-label={blockingIssues.length > 0 ? "Blocking publish issues" : undefined}
-            className="outline-none"
+            className={PROGRAMMATIC_FOCUS_TARGET_CLASS}
             data-testid="publish-blocking-summary"
           >
             {/* LD-27-19: omit live="assertive" when focus moves here so screen readers announce once, not twice. */}

@@ -8,7 +8,7 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { StudioSettingGroup } from "@shared/workflowStages";
-import { Badge, Button, Callout, Drawer } from "@/ui";
+import { Badge, Button, Callout, cn, Drawer, NAVIGATION_FOCUS_HEADING_CLASS } from "@/ui";
 import type { WorkflowIssue } from "../model";
 
 export interface StudioValidationPanelProps {
@@ -254,7 +254,7 @@ export function StudioValidationPanel({
     >
       <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
         <div className="min-w-0">
-          <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-ink outline-none">
+          <h2 ref={headingRef} tabIndex={-1} className={cn("inline-block text-sm font-semibold text-ink", NAVIGATION_FOCUS_HEADING_CLASS)}>
             Validation
           </h2>
           <p className="text-xs text-muted">
