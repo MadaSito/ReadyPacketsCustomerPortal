@@ -544,8 +544,8 @@ describe("knowledge module (Package F) + Public API v1 providers (knowledge & ti
     const issued = await callerFor(aliceCustomer.principal).knowledge.attachments.issueDownloadTicket({
       attachmentPublicId: att.publicId,
     });
-    const downloaded = () => h.audit.events.filter((e) =>
-      e.eventName === "knowledge.attachment.downloaded" && e.resource?.publicId === att.publicId);
+    const downloaded = (outcome: "completed" | "failed") => h.audit.events.filter((e) =>
+      e.eventName === "knowledge.attachment.downloaded" && e.resource?.publicId === att.publicId && e.outcome === outcome);
     const warn = vi.spyOn(h.deps.logger, "warn");
     try {
       await expect(knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket)).rejects.toMatchObject({
@@ -560,13 +560,22 @@ describe("knowledge module (Package F) + Public API v1 providers (knowledge & ti
     } finally {
       warn.mockRestore();
     }
-    expect(downloaded()).toHaveLength(0);
+    // LD-P3: no "completed" event, exactly one "failed" event with the reason code, written outside the rollback.
+    expect(downloaded("completed")).toHaveLength(0);
+    expect(downloaded("failed")).toHaveLength(1);
+    expect(downloaded("failed")[0]).toMatchObject({
+      category: "file", action: "download", reasonCode: "ATTACHMENT_BYTES_UNAVAILABLE",
+      attributes: { article_public_id: customerArt.publicId },
+    });
+    expect(JSON.stringify(downloaded("failed"))).not.toContain(row!.storageKey);
+    expect(JSON.stringify(downloaded("failed"))).not.toContain("M-P16-Synthetic");
 
     // The failed attempt rolled back, so once the object is back the same ticket still works exactly once.
     await h.deps.storage.put(row!.storageKey, Buffer.from(content, "utf8"));
     const dl = await knowledge.redeemAttachmentDownloadTicket(aliceCustomer.principal, issued.ticket);
     expect(await readStreamToString(dl.stream)).toBe(content);
-    expect(downloaded()).toHaveLength(1);
+    expect(downloaded("completed")).toHaveLength(1);
+    expect(downloaded("failed")).toHaveLength(1);
   });
 
   it("encrypts optional feedback comments at rest, updates helpful counts idempotently per user, and runs retention cleanup", async () => {
