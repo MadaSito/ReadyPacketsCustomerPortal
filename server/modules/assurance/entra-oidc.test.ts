@@ -13,6 +13,7 @@ import { emailColumns, nameColumns } from "../identity/users.js";
 import { assessEntraSignIn, isFreshEntraAuthentication } from "./entra.js";
 import { createAssuranceModule } from "./index.js";
 import * as assuranceSchema from "./schema.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const tenantId = "11111111-1111-4111-8111-111111111111";
 const otherTenant = "22222222-2222-4222-8222-222222222222";
@@ -67,7 +68,7 @@ describe("Assurance through the Entra callback and completion service", () => {
   const endpoint = entraEndpoints(tenantId);
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, sessionRestrictions, signInEvents, ssoAuthRequests, ssoConfiguration, ssoIdentities, ...assuranceSchema } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, sessionRestrictions, signInEvents, ssoAuthRequests, ssoConfiguration, ssoIdentities, ...assuranceSchema } });
   });
   afterAll(() => db?.cleanup());
   beforeEach(async () => {

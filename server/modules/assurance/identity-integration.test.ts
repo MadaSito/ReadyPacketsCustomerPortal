@@ -14,12 +14,13 @@ import { createAssuranceModule } from "./index.js";
 import { assuranceRouter } from "./router.js";
 import * as assuranceSchema from "./schema.js";
 import { totp } from "./store.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const caller = createCallerFactory(router({ identity: identityRouter, assurance: assuranceRouter }));
 
 describe("assurance against real identity policies and sessions", () => {
   let db: TestDb;
-  beforeAll(async () => { db = await createTestDb({ schema: { users, userSessions, identityTokens, sessionRestrictions, signInEvents, ...assuranceSchema } }); });
+  beforeAll(async () => { db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, sessionRestrictions, signInEvents, ...assuranceSchema } }); });
   afterAll(() => db?.cleanup());
 
   it("rotates every assurance elevation, revokes target sessions in all modes and enforces the next password step", async () => {

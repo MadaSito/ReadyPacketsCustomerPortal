@@ -24,7 +24,7 @@ RUN node deploy/check-migration-bundle.mjs migrations \
     && rm -rf node_modules/.bin \
     && rm -f dist/ops/seed-demo.js dist/ops/seed-demo.js.map \
     && test -f dist/server/main.js -a -f dist/public/index.html -a -f dist/ops/migrate.js \
-         -a -f dist/ops/create-admin.js -a -f dist/ops/recover-admin.js -a -f dist/ops/catalog-import.js \
+         -a -f dist/ops/create-admin.js -a -f dist/ops/recover-admin.js -a -f dist/ops/factory-reset-release.js -a -f dist/ops/catalog-import.js \
          -a -f dist/ops/generate-keys.js -a -f dist/ops/protection-bans.js \
          -a -f dist/public/sw.js -a -f dist/public/offline.html -a -f dist/public/manifest.webmanifest \
          -a -f dist/ops/keys-doctor.js -a -f migrations/meta/_journal.json \
@@ -55,7 +55,10 @@ COPY --from=build /src/migrations ./migrations
 COPY --from=build /src/data/catalog ./data/catalog
 COPY --chmod=0444 deploy/docker/healthcheck.mjs ./healthcheck.mjs
 COPY --chmod=0555 deploy/docker/init-secrets.sh /usr/local/bin/rp-init-secrets
+# Increment 25 (N-25ac): the image keeps no backups, so it reports a Docker installation even when it is
+# started outside compose.yaml; the factory reset then refuses its backups option.
 ENV NODE_ENV=production \
+    RP_INSTALL_KIND=docker \
     RP_MIGRATIONS_DIR=/opt/readypackets/migrations
 USER 10001:10001
 EXPOSE 5000

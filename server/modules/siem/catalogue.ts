@@ -1,4 +1,9 @@
 import type { AuditCategory, Severity } from "../../core/types.js";
+import {
+  FACTORY_RESET_EVIDENCE_COUNT_KEYS,
+  FACTORY_RESET_NOT_REMOVED_COUNT_KEYS,
+  FACTORY_RESET_REMOVED_COUNT_KEYS,
+} from "./projection.js";
 
 /**
  * Authoritative SIEM forwarding catalogue for ReadyPackets audit events.
@@ -30,7 +35,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23" | "24" | "26" | "27";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23" | "24" | "25" | "26" | "27";
 }
 
 /**
@@ -2798,6 +2803,157 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: [],
     forwardable: true,
     increment: "24",
+  },
+  {
+    eventName: "platform.factory_reset.previewed",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "factory_reset_run",
+    description:
+      "Administrator generated a factory-reset preview showing estimated category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "part_index", "part_total", "inventory_sha256"],
+    forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.confirmed",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "factory_reset_run",
+    description:
+      "Administrator confirmed a factory-reset run after re-authentication, cooldown, and evidence-channel checks; run_public_id is withheld locally.",
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "evidence_independent", "inventory_sha256"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.refused",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "factory_reset_run",
+    description:
+      "A factory-reset confirmation, start, continue, or preview request was refused by a precondition or guard; run_public_id is withheld locally.",
+    forwardedAttributes: ["reason_code", "stage", "option_staff", "option_backups", "option_configuration"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.cancelled",
+    category: "admin",
+    defaultSeverity: "INFO",
+    resourceType: "factory_reset_run",
+    description: "Administrator cancelled a pending factory-reset run before execution started; run_public_id is withheld locally.",
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.started",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "factory_reset_run",
+    description: "Factory-reset execution started after confirmation and evidence dispatch; run_public_id is withheld locally.",
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.continued",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "factory_reset_run",
+    description: "Administrator resumed an interrupted or failed factory-reset run from its last incomplete stage; run_public_id is withheld locally.",
+    forwardedAttributes: ["stage", "option_staff", "option_backups", "option_configuration"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.abandoned",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "factory_reset_run",
+    description: "Administrator abandoned a failed factory-reset run and exited maintenance mode; run_public_id is withheld locally.",
+    forwardedAttributes: ["stage", "reason_code", "backups_outcome", "part_index", "part_total"],
+    forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.stage_completed",
+    category: "system",
+    defaultSeverity: "INFO",
+    resourceType: "factory_reset_run",
+    description:
+      "A factory-reset execution stage completed with category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
+    forwardedAttributes: ["stage", "part_index", "part_total"],
+    forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.stage_failed",
+    category: "system",
+    defaultSeverity: "ERROR",
+    resourceType: "factory_reset_run",
+    description:
+      "A factory-reset execution stage failed with a closed reason code and partial category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
+    forwardedAttributes: ["stage", "reason_code", "part_index", "part_total"],
+    forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.expired",
+    category: "system",
+    defaultSeverity: "INFO",
+    resourceType: "factory_reset_run",
+    description: "An unstarted factory-reset confirmation or preview expired before execution; run_public_id is withheld locally.",
+    forwardedAttributes: ["reason_code"],
+    forwardedSafeCounts: [],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.completed",
+    category: "system",
+    defaultSeverity: "WARN",
+    resourceType: "factory_reset_run",
+    description:
+      "Factory-reset execution completed all stages with final removed and not-removed category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "backups_outcome", "part_index", "part_total"],
+    forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
+  },
+  {
+    eventName: "platform.factory_reset.evidence_sent",
+    category: "system",
+    defaultSeverity: "INFO",
+    resourceType: "factory_reset_run",
+    description:
+      "Independent off-box factory-reset evidence dispatch recorded per-channel delivery counts (mail and/or SIEM); run_public_id is withheld locally.",
+    forwardedAttributes: ["evidence_channel"],
+    forwardedSafeCounts: [...FACTORY_RESET_EVIDENCE_COUNT_KEYS],
+    withheldLocalKeys: ["run_public_id"],
+    forwardable: true,
+    increment: "25",
   },
   {
     eventName: "siem.cursor.*",

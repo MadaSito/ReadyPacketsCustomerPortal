@@ -179,6 +179,7 @@ the table below.
 | `Usage:` text, then the prompt returns (exit code 64; `echo $?` prints `64`) | No commit was passed to `deploy/upgrade.sh`, usually because `TARGET_SHA` was empty. Nothing was changed. | Set `TARGET_SHA` with `sudo git` as in step 4, check that `printf` prints 40 characters, and run the upgrader again. |
 | `there are N unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading`, followed (from increment 20) by one indented line per job type, for example `audit.chain.seal: 6`, and `(unrecognised type): N` for type names that are not only lower-case letters, digits, `_` and `.` | Background jobs were interrupted (often by a restart or reboot) and their outcome is unknown. The script stopped at this check, before it fenced anything: nothing was stopped, traffic was not fenced, and no backup or migration ran. From increment 20 the check runs before the build and again after it. If it stopped before the build, nothing was built; if it stopped after the build, the new release is built and is reused next time. | Sign in as an administrator; recording a reconciliation needs the maintenance permission (`maintenance.manage`). From increment 22, open **Jobs** and press **Awaiting reconciliation (N)**: it lists only unknown-outcome jobs with no reconciliation recorded, the same jobs this check counts. For a job that reaches another system (see the list below), check that system first. Tick the jobs, or press **Select all N awaiting reconciliation** (at most 100 per request, oldest first; run it again for the rest), then press **Record reconciliation for N selected**. The dialog groups the jobs by type and marks each type **External effect** or **Housekeeping**; when any type has an external effect, tick **I have checked the other systems for the job types listed**. Type `RECONCILED`, press **Record reconciliation**, and confirm in **Confirm it's you** with your **Password** and **6-digit code**. The result lists any job that was not recorded and gives an **Audit reference** for the Audit Centre. If the portal still runs a release before increment 22 (for example while you upgrade to increment 22), it has no bulk action: set **Job status** to **Unknown outcome**, press **Details** on each job whose **Reconciliation recorded** is empty, and use **Record reconciliation** there with the same word and confirmation. Either way this re-runs, retries and resends nothing, and the jobs cannot be retried afterwards; redo a missing effect through its own feature instead. The upgrade check itself is unchanged and cannot be bypassed. Then start Maintenance (section 3), wait for **Queue drained**, and run the same upgrade command again. |
 | `queue is not cleanly drained after stopping services (running=N, unknown=M); inspect job_runs before upgrading` | Traffic is fenced and the services are stopped (`phase=draining`). Jobs were still running, or became unknown, when the worker stopped. No backup or migration ran. | Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in [section 6](#6-recovery-if-an-upgrade-stops-mid-way), then reconcile as in the row above. To prevent it, start Maintenance and wait for **Queue drained** before a `--yes` run. With `--yes` and Maintenance off, the script does not wait for running jobs, and stopping the worker during a job can create a new unknown outcome. |
+| `a factory reset is open on this installation; finish or abandon it before upgrading. …` (from increment 25), sometimes preceded by `a factory reset was confirmed while the upgrade was preparing. The old release was started again and public traffic is open; no backup was taken and no migration ran.` | A factory reset is open. Without the first line, the check ran before the services stopped and nothing was changed: the portal is still running. With it, the reset was confirmed while the upgrade waited; the script started the old release again, removed the fence and the state file, and took no backup and ran no migration. Either way the portal is running. | Open **Administration → Factory reset** (`/admin/factory-reset`) and cancel a scheduled reset, or let a started one finish or abandon it there. Use `sudo bash deploy/factory-reset-release.sh` only for a started reset the portal cannot continue. Then run the same upgrade command again. There is no bypass. Details and the other factory-reset messages: [Increment 25: factory reset and the upgrade](#increment-25-factory-reset-and-the-upgrade). |
 | `fatal: detected dubious ownership in repository at '/opt/readypackets-src'` | `git` ran as your own user in the root-owned clone. | Repeat the command with `sudo`, as in sections 2 and 4. Do not change the clone's owner: `deploy/upgrade.sh` refuses a clone that does not belong to root. |
 | `checked-out HEAD (…) does not match target commit (…)` | The clone is at a different commit from the one you passed. Nothing was changed. | Repeat section 2, then step 4. |
 | `current` points to the new commit, but the portal looks unchanged | The new release runs; an open browser tab or an installed app may still show the old page. | Reload the page (or reopen the installed app once). Increment 18 notes: see [After upgrading to increment 18](#after-upgrading-to-increment-18). |
@@ -301,6 +302,85 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Your own values.** Check **Invoices → Company profile**. Values you set yourself are kept.
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
+
+## Increment 25: factory reset and the upgrade
+
+Increment 25 adds one additive migration, `0023_increment_25_factory_reset`: a new table `factory_reset_runs` and its
+index. It changes no existing table. After the upgrade, 24 migrations are applied (`0000` to `0023`).
+
+<!-- delivery_builder: facts from deploy/upgrade.sh (factory_reset_gate, restore_old_release_after_refusal), deploy/factory-reset-release.sh, deploy/docker/rp-docker.sh, scripts/ops/lib/factoryResetRelease.ts, server/modules/factoryReset/{manifest,runner}.ts and server/modules/backup/index.ts (deleteLocalArchives) on feat/increment-25-factory-reset at fec7549f, with assurance_builder's statement of the script's behaviour. Contract: docs/engineering/INCREMENT_25_CONTRACT.md (L-25x, N-25w). -->
+
+From increment 25, `deploy/upgrade.sh` refuses to upgrade while a factory reset is open. There is no bypass:
+`--yes` does not skip it, and no flag, setting or file turns it off. Finish, cancel or abandon the reset first.
+
+### What the check looks at
+
+The check reads the `factory_reset_runs` table. A reset is open when it holds the active slot and has started, or is
+scheduled with a start deadline that has not passed. A scheduled reset whose deadline has passed does not hold the
+upgrade. Before increment 25 the table does not exist, and the check passes.
+
+The check runs three times:
+
+1. before the new release is built, while the portal is running;
+2. after the build, while the portal is still running;
+3. after the portal and the worker are stopped and the queue is drained, and before the pre-upgrade backup. A reset
+   can still be confirmed in the portal while the `DRAINED` question waits.
+
+### Refusal messages and the state they leave
+
+Every message starts with `ReadyPackets:`, and the script exits 1.
+
+| Message | Where | State of the server afterwards | Steps back |
+| --- | --- | --- | --- |
+| `a factory reset is open on this installation; finish or abandon it before upgrading. See it in Administration -> Factory reset (/admin/factory-reset). A started reset that cannot be continued from the portal can be released on this server only, from an interactive root terminal: sudo bash deploy/factory-reset-release.sh (see docs/operations/UPGRADE.md)` | check 1 or 2 | The portal, the worker and the backup timer keep running. Traffic is not fenced and there is no state file. After check 2 the new release stays built on disk and is reused next time. | Deal with the reset (below), then run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again. |
+| The line `a factory reset was confirmed while the upgrade was preparing. The old release was started again and public traffic is open; no backup was taken and no migration ran.`, then the message above | check 3 | The script has started the old release again: worker and portal started, local health and readiness checked, both units enabled, the backup timer enabled again if it was enabled before, and `/etc/nginx/readypackets-maintenance` and `/etc/readypackets/upgrade-state` removed. No backup was taken and no migration ran. Maintenance in the portal stays as you set it. | Deal with the reset (below), then run the same upgrade command again. |
+| `could not check for the factory_reset_runs table; the upgrade stops because an open factory reset cannot be ruled out` | any check | At check 1 or 2: everything keeps running, as in the first row. At check 3: traffic stays fenced and the services and the timer stay stopped and disabled (`phase=draining`); the script also prints `Upgrade interrupted (draining)`. | Check that the database is up and reachable (`sudo journalctl -u mysql -n 50 --no-pager`). At check 1 or 2, run the upgrade again. At check 3, first follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in [section 6](#6-recovery-if-an-upgrade-stops-mid-way). |
+| `unexpected answer while checking for the factory_reset_runs table` | any check | As the row above. | As the row above. |
+| `could not read factory_reset_runs; the upgrade stops because an open factory reset cannot be ruled out` | any check | As the row above. | As the row above. |
+| `unexpected answer while reading factory_reset_runs` | any check | As the row above. | As the row above. |
+
+If starting the old release again fails at check 3 (for example `local health/readiness or worker active check
+failed`), the run stays fenced at `phase=draining` and prints `Upgrade interrupted (draining)`. Some services may be
+running but are not enabled. Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in
+[section 6](#6-recovery-if-an-upgrade-stops-mid-way): its steps are the same ones the script tried.
+
+### Docker installs: no check, check by hand
+
+The check above is in the native `deploy/upgrade.sh` only. The Docker update command (`rp-docker.sh up`) does not
+check for an open factory reset, and it does not check for attempts left 'unknown', drain the queue or take a backup
+either. Before updating a Docker install, check by hand:
+
+1. Administration -> Factory reset (/admin/factory-reset): no reset is scheduled or started. If one is, deal with it
+   first (below).
+2. /admin/jobs: no attempt is left 'unknown'; reconcile any that are.
+3. Maintenance is on and the queue shows 'Queue drained', and a backup is taken (see the
+   [Docker README](../../deploy/docker/README.md#upgrading-an-existing-stack)).
+
+### Dealing with the open reset
+
+- **Scheduled, not started:** cancel it in **Administration → Factory reset** (`/admin/factory-reset`), or let its
+  start deadline pass.
+- **Started:** let it finish, or abandon it from the same page.
+- **Started, and the portal cannot continue it:** release it from an interactive root terminal on this server only:
+  - native: `sudo bash deploy/factory-reset-release.sh`
+  - Docker: `sudo bash deploy/docker/rp-docker.sh factory-reset-release` (the database container must be running)
+
+  The tool shows the open reset and asks you to retype the portal host and the word `ABANDON`. The reset is marked
+  abandoned, its partial report is kept, and administrators are told by e-mail. The tool does not turn maintenance
+  off, and it deletes, restores and starts nothing. A scheduled reset cannot be released this way; cancel it in the
+  portal. The tool refuses piped input or redirected output. The Docker command takes no deploy lock: run it from one
+  terminal only, and do not run another `rp-docker.sh` command at the same time.
+
+### What "delete local backup archives" removes
+
+The reset option **Delete local backup archives** deletes the archive files of every backup the portal lists on this
+server, for every trigger, including pre-upgrade backups. Their rows stay in the backup list, marked purged, with no
+file. The option is refused while any backup legal hold is in force.
+
+Kept: the backup list rows, backup history, legal holds, restore-drill and verification records, and the records of
+off-server copies. Never touched: off-server copies and copies you made outside the portal; they may still hold the
+erased customers and orders, and you deal with them separately. Restore-drill scratch databases are dropped when each
+drill ends, not by the reset. The upgrade refusal itself takes no backup and deletes none.
 
 ## Increment 26: migration `0022`
 

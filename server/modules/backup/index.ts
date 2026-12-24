@@ -2,6 +2,7 @@
  * Backup & disaster-recovery module — public service surface and factory.
  * Owner: recovery_ops_engineer.
  */
+import { assertFactoryResetNotHeld, factoryResetInProgress, heldRun, retryOnDeadlock } from "../factoryReset/gate.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -241,6 +242,21 @@ export interface BackupModule extends ModuleLifecycle {
     principal: SessionPrincipal,
     input?: { trigger?: "manual" | "pre_upgrade" },
   ): Promise<{ backupPublicId: string; jobId: string }>;
+  /**
+   * Increment 25 (D12, option ii): the factory-reset runner's only entry point into this module. Named and single
+   * purpose, not a flag: it acts only while the run `runPublicId` is `running` at stage `backups` and the caller's
+   * fence (run id, fencing token, lease owner) still holds. It deletes the local archive objects in two phases
+   * (intent, unlink, clear `storage_key`), as retention does. A held archive refuses the whole call. Off-host copies
+   * are not touched. No backup is taken.
+   */
+  readonly factoryReset: {
+    deleteLocalArchives(input: {
+      runPublicId: string;
+      stage: "backups";
+      assertFence: (tx: Tx) => Promise<void>;
+      limit?: number;
+    }): Promise<{ removed: number; failed: number; done: boolean }>;
+  };
   runBackupDirect(options?: {
     trigger?: BackupTrigger;
     actorUserId?: number | null;
@@ -358,6 +374,9 @@ function decodeCursor(cursor: string): { createdAt: Date; id: number } {
     throw validation("INVALID_CURSOR", "Pagination cursor is invalid.");
   }
 }
+
+/** Increment 25 (N-25p): unlinks between two fence re-checks in deleteLocalArchives. */
+export const ARCHIVE_UNLINK_BATCH = 25;
 
 export function expectedRestoreConfirmationText(backupPublicId: string, targetDatabaseName: string): string {
   return `RESTORE ${backupPublicId} TO ${targetDatabaseName}`;
@@ -659,6 +678,8 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     } = {},
   ): Promise<BackupArchiveSummary> {
     const now = deps.clock.now();
+    // Increment 25 (D10.4, D12): no backup starts while a factory reset holds the gate.
+    await assertFactoryResetNotHeld(deps.db, now);
     const trigger = runOpts.trigger ?? "manual";
     const correlationId = runOpts.correlationId ?? getRequestContext()?.correlationId ?? ulid(now.getTime());
     const archivePublicId = runOpts.backupPublicId ?? ulid(now.getTime());
@@ -718,7 +739,10 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     const activeKey = keyring.keys.get(keyring.currentKeyId)!;
 
     // Ensure `backup_archives` row exists in `running` state BEFORE snapshot, fenced inside tx!
-    await deps.db.transaction(async (tx) => {
+    let heldByReset = false;
+    // N-25n: a deadlock with a confirming reset (D12) retries this whole transaction, then a retryable CONFLICT.
+    await retryOnDeadlock(() => deps.db.transaction(async (tx) => {
+      heldByReset = false;
       await runOpts.assertFence?.(tx);
       const [existing] = await tx
         .select({ id: backupArchives.id })
@@ -751,7 +775,20 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           updatedAt: now,
         });
       }
-    });
+      // Increment 25 (D12): decided again after the running row exists, with a locking read. A reset confirmed in
+      // between is seen here; a confirm after this commit sees this running row (its BACKUP_RUNNING locking read).
+      if (await heldRun(tx, deps.clock.now(), "share")) {
+        // N-25o: marked failed in the same transaction, so no `running` row can outlive this refusal.
+        heldByReset = true;
+        await tx.update(backupArchives).set({
+          state: "failed", reasonCode: "FACTORY_RESET_IN_PROGRESS", completedAt: deps.clock.now(), updatedAt: deps.clock.now(),
+        }).where(and(eq(backupArchives.publicId, archivePublicId), eq(backupArchives.state, "running")));
+      }
+    }), "BACKUP_BUSY");
+    if (heldByReset) {
+      deps.logger.warn("A factory reset is in progress; backup skipped.", { backupPublicId: archivePublicId });
+      throw factoryResetInProgress();
+    }
 
     // Unique per-attempt storage key so concurrent or retried workers never overwrite one another's object!
     const storageKey = deps.storage.newKey("backups");
@@ -2199,6 +2236,64 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     },
 
     runBackupDirect,
+
+    factoryReset: {
+      async deleteLocalArchives(input) {
+        if (input.stage !== "backups") throw new DomainError("CONFLICT", "INVALID_STATE", "Not at the backups stage.");
+        const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+        const assertRun = async (tx: Tx) => {
+          const [run] = (await tx.execute(sql`SELECT state, stage FROM factory_reset_runs
+            WHERE public_id = ${input.runPublicId} AND active_slot = 1 FOR SHARE`) as unknown as [{ state: string; stage: string | null }[]])[0];
+          if (!run || run.state !== "running" || run.stage !== "backups") {
+            throw new DomainError("CONFLICT", "INVALID_STATE", "The factory reset is not at the backups stage.");
+          }
+          await input.assertFence(tx);
+        };
+        // Phase 1: intent, under the fence. A held archive refuses (precondition BACKUP_HELD, re-checked here).
+        const targets = await deps.db.transaction(async (tx) => {
+          await assertRun(tx);
+          const [held] = (await tx.execute(sql`SELECT COUNT(*) AS n FROM backup_legal_holds h
+            WHERE h.released_at IS NULL`) as unknown as [{ n: unknown }[]])[0];
+          if (Number(held?.n ?? 0) > 0) throw new DomainError("CONFLICT", "BACKUP_HELD", "A backup is under a legal hold.");
+          const rowsToDelete = await tx.select({ id: backupArchives.id, publicId: backupArchives.publicId, storageKey: backupArchives.storageKey })
+            .from(backupArchives).where(sql`${backupArchives.storageKey} IS NOT NULL`).orderBy(backupArchives.id).limit(limit).for("update");
+          if (rowsToDelete.length > 0) {
+            await tx.update(backupArchives).set({ reasonCode: "FACTORY_RESET_PURGE_PENDING", updatedAt: deps.clock.now() })
+              .where(inArray(backupArchives.id, rowsToDelete.map((r) => r.id)));
+          }
+          return rowsToDelete;
+        });
+        // Phase 2: unlink outside the transaction; a failed unlink keeps the key for a retry. N-25p: the run row and
+        // the fence are checked again before each batch of unlinks, so a host abandon or a lease takeover between
+        // phases stops the deletion at the next batch. A missing object (ENOENT) counts as deleted (storage.delete).
+        const succeeded: number[] = [];
+        let failed = 0;
+        for (const [index, target] of targets.entries()) {
+          if (index % ARCHIVE_UNLINK_BATCH === 0) await deps.db.transaction(assertRun);
+          try {
+            if (target.storageKey) await deps.storage.delete(target.storageKey);
+            succeeded.push(target.id);
+          } catch {
+            failed += 1;
+          }
+        }
+        // Phase 3: clear the keys of unlinked objects, under the fence again.
+        if (succeeded.length > 0) {
+          await deps.db.transaction(async (tx) => {
+            await assertRun(tx);
+            const t = deps.clock.now();
+            await tx.update(backupArchives).set({ storageKey: null, purgedAt: t, reasonCode: "FACTORY_RESET_PURGED", updatedAt: t })
+              .where(inArray(backupArchives.id, succeeded));
+          });
+        }
+        if (failed > 0) {
+          // L-25af: the caller counts the archives this call did purge (details.removed) before the step fails.
+          throw new DomainError("UNAVAILABLE", "BACKUP_DELETE_PARTIAL", "Some backup files could not be deleted; the next step retries.",
+            { removed: succeeded.length, failed });
+        }
+        return { removed: succeeded.length, failed, done: targets.length < limit };
+      },
+    },
 
     async verifyBackup(principal, backupPublicId) {
       assertBackupPrincipalPrecheck(principal, "backup.verify", deps.clock.now());

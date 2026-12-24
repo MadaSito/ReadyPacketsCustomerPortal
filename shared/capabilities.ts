@@ -50,6 +50,7 @@ export const CAPABILITIES = [
   "platform.settings.manage",
   "platform.setup.run",
   "platform.health.read",
+  "platform.factory_reset",
   "integrations.manage",
   "jobs.read",
   "jobs.manage",

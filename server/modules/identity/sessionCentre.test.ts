@@ -18,6 +18,7 @@ import { deriveNameParts } from "./normalize.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, users, userSessions } from "./schema.js";
 import { admission, ipInCidrs, parseCidr, parseIp, DEFAULT_RESTRICTIONS, type Restrictions } from "./sessionPolicy.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 /** D1: tests written with one display name use the same lazy split as legacy accounts. */
 const partsOf = (name: string) => deriveNameParts(name);
@@ -156,7 +157,7 @@ describe("session centre (MySQL)", () => {
   }
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions } });
   });
   afterAll(async () => db?.cleanup());
   beforeEach(async () => {

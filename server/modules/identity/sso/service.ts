@@ -1270,6 +1270,8 @@ export function createSsoService(i: SsoInternals) {
       if (error instanceof DomainError && error.reasonCode === "SESSION_RESTRICTED") {
         throw refusal("SSO_RESTRICTED", String(error.details?.restriction ?? "SESSION_RESTRICTED"));
       }
+      // Increment 25 (L-K): the factory-reset gate (D10.3) is a recorded maintenance refusal, never a raw error.
+      if (error instanceof DomainError && error.reasonCode === "FACTORY_RESET_IN_PROGRESS") throw refusal("SSO_MAINTENANCE", "FACTORY_RESET_IN_PROGRESS");
       throw error;
     });
     const steps = await transitions.derive(user, { mfaVerifiedAt: mfaVerified ? t : null, mfaProof: mfaVerified ? "strong" : null, authMethod: "entra" }, tx);

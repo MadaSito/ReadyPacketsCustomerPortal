@@ -22,6 +22,7 @@ import { createFilesModule } from "../files/index.js";
 import * as filesSchema from "../files/schema.js";
 import { effectiveMatchRawBudget, MATCH_RAW_BUDGET } from "../identity/admin.js";
 import { createIdentityModule } from "../identity/index.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 import * as identitySchema from "../identity/schema.js";
 import { createOrdersModule } from "../orders/index.js";
 import * as ordersSchema from "../orders/schema.js";
@@ -32,7 +33,7 @@ import { queryKindOf, SELECTION_LIMITS } from "./selection.js";
 import { PACKAGE_LIMITS, TRANSFER_MAX_OBJECTS, TRANSFER_MAX_RECORDS } from "./transferPolicy.js";
 
 const testSchema = {
-  ...identitySchema, ...ordersSchema, ...filesSchema, ...portableSchema, ...billingProfileSchema,
+  factoryResetRuns, ...identitySchema, ...ordersSchema, ...filesSchema, ...portableSchema, ...billingProfileSchema,
   orderPolicyAcceptances, policyAcceptances, policyDocuments, policyVersions, policyEnforcementActions, policyEnforcementPreferences,
 };
 const CREATED = new Date("2025-07-15T17:07:33.123Z");

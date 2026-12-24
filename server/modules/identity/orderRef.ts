@@ -28,7 +28,6 @@ export interface OrderOwnerRef {
 }
 
 export function createOrderRefService(deps: ModuleDeps, repo: UserRepo, customerRefAt: (userId: number, at: Date, opts?: { tx?: DbOrTx }) => Promise<string | null>) {
-
   return {
     /**
      * Order creation and reassignment. Locks the owner's users row FOR UPDATE (the owner mutex every history writer
@@ -99,7 +98,7 @@ export function createOrderRefService(deps: ModuleDeps, repo: UserRepo, customer
     async customerRefForOrder(userId: number, anchor: { refHistoryId?: number | null; createdAt?: Date }, opts: { tx?: DbOrTx } = {}): Promise<string | null> {
       const db = opts.tx ?? deps.db;
       const [owner] = await db
-        .select({ customerRef: users.customerRef, purgedAt: users.purgedAt, purgeStartedAt: users.purgeStartedAt, statusReasonCode: users.statusReasonCode })
+        .select({ customerRef: users.customerRef, purgedAt: users.purgedAt, purgeStartedAt: users.purgeStartedAt })
         .from(users)
         .where(eq(users.id, userId))
         .limit(1);

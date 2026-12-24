@@ -3,6 +3,7 @@
  * Every method re-checks the capability server-side (defence in depth behind the router guards) and every
  * mutation is audited inside its transaction (audit failure ⇒ no write).
  */
+import { assertFactoryResetNotHeld } from "../factoryReset/gate.js";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { conflict, DomainError, forbidden, notFound, validation } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
@@ -14,7 +15,7 @@ import { CUSTOMER_REF_PATTERN, namePrefixes, normalizeEmail, normalizeName, type
 import type { ApiCaller, ApiListQuery, ApiPage, CustomerDto } from "../publicApi/ports.js";
 import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
-import { isErasedUserRow, liveUserPredicate } from "./live.js";
+import { isErasedUserRow, isSystemStatusReasonCode, liveUserPredicate, notFactoryResetTombstone } from "./live.js";
 import type { MfaMethod } from "../../../shared/mfaMethod.js";
 import { isMfaMethod, mfaStateOf, promotionRefused } from "./mfaMethod.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
@@ -79,7 +80,11 @@ function escapeLike(value: string): string {
 /** Increment 16: SQL flags for the bulk conversion (case-sensitive match of the generated shape; erased accounts). */
 const standardSql = sql<number>`COALESCE(${users.customerRef} IS NOT NULL AND REGEXP_LIKE(${users.customerRef}, '^RPCUS-[A-Z0-9]{7}-[A-Z0-9]{8}$', 'c'), 0)`;
 /** Null-safe throughout (`<=>`): ordinary accounts have status_reason_code NULL and must evaluate to 0, never NULL. */
-const erasedSql = sql<number>`(${users.purgedAt} IS NOT NULL OR ${users.purgeStartedAt} IS NOT NULL OR (${users.statusReasonCode} <=> 'PURGED'))`;
+/**
+ * L-25i, LD-25-12: the SQL twin of `isErasedUserRow` (live.ts), structural only (timestamps); a PURGED reason code
+ * alone never marks a row erased. identity.test.ts checks that the two agree.
+ */
+export const erasedSql = sql<number>`(${users.purgedAt} IS NOT NULL OR ${users.purgeStartedAt} IS NOT NULL)`;
 /** Increment 16: result of one bulk conversion call. `remaining` counts every customer still not converted (incl. failed). */
 export type StandardiseRunResult = { converted: number; failed: number; remaining: number; nextCursor: string | null; done: boolean };
 
@@ -426,6 +431,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
     eventName: string,
     capability: Capability,
   ): Promise<{ status: UserStatus }> {
+    // L-25i: system reason codes (PURGED, FACTORY_RESET, ...) are never stored by a status change, from any caller.
+    if (isSystemStatusReasonCode(reasonCode)) throw validation("INVALID_INPUT", "That reason code is reserved for the system.");
     return deps.db.transaction(async (tx) => {
       // Break-glass policy lock before any users lock (assurance contract, decision 3).
       if (roles.includes("admin")) await deps.services.assurance.lockLocalAdministratorPolicy(tx);
@@ -800,6 +807,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       await require(principal, "staff.manage", "identity.admin.staff.create");
       return deps.db.transaction(async (tx) => {
         await authorizeInTx(tx, principal, "staff.manage");
+        // Increment 25 (D10.4): no administrator creation while a factory reset holds the gate.
+        if (input.role === "admin") await assertFactoryResetNotHeld(tx, deps.clock.now());
         const created = await auth.insertUser(tx, { email: input.email, ...(input.nameParts ? { nameParts: input.nameParts } : { name: input.name }), role: input.role, status: "pending_activation", origin: "admin" });
         const row = (await repo.byId(created.id, { tx, forUpdate: true }))!;
         const invitation = await sendInvitation(tx, row);
@@ -815,6 +824,8 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
       await require(principal, "staff.manage", "identity.admin.staff.changeRole");
       const outcome = await deps.db.transaction(async (tx) => {
         await deps.services.assurance.lockLocalAdministratorPolicy(tx);
+        // Increment 25 (D10.4): no role change while a factory reset holds the gate.
+        await assertFactoryResetNotHeld(tx, deps.clock.now());
         const row = await loadTarget(tx, principal, "staff.manage", publicId, ["customer", "staff", "admin"]);
         if (row.id === principal.userId) throw conflict("SELF_ROLE_CHANGE", "You cannot change your own role.");
         if (row.version !== expectedVersion) throw conflict("STALE_VERSION", "This account was changed by someone else. Reload and try again.");
@@ -1037,8 +1048,9 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
 
     async portableCustomers(tx: DbOrTx, after: string | null, limit: number, publicIds?: readonly string[], opts: { includeTrashed?: boolean } = {}) {
       const bounded = Math.min(Math.max(limit, 1), 500);
-      const conditions: SQL[] = [eq(users.role, "customer")];
       // Increment 09: live accounts only unless the export asks for trash state (then tombstones come too).
+      // Increment 25 (B1 condition 2): a factory-reset placeholder is never exported, trash state or not.
+      const conditions: SQL[] = [eq(users.role, "customer"), notFactoryResetTombstone()];
       if (!opts.includeTrashed) conditions.push(liveUserPredicate());
       if (after) conditions.push(gt(users.publicId, after));
       if (publicIds) {

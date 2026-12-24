@@ -148,7 +148,10 @@ export const EXTERNAL_STRING_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "signature_mode",
   "slot",
   "source",
+  "stage",
   "stage_key",
+  "evidence_channel",
+  "backups_outcome",
   "status",
   "status_attention",
   "status_category",
@@ -190,6 +193,7 @@ export const EXTERNAL_HEX_DIGEST_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "digest",
   "export_sha256",
   "head_link_hmac_sha256",
+  "inventory_sha256",
   "spec_hash",
   "text_sha256",
 ]);
@@ -237,6 +241,8 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "note_version",
   "order_days",
   "order_retention_days",
+  "part_index",
+  "part_total",
   "pause_minutes",
   "percent",
   "policy_version",
@@ -344,7 +350,59 @@ export const EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "to_enabled",
   "within_limits",
   "access_critical_confirmed",
+  // Increment 25: factory reset option and evidence-independence booleans.
+  "evidence_independent",
+  "option_staff",
+  "option_backups",
+  "option_configuration",
 ]);
+
+/** Closed Increment 25 factory-reset report categories used to build `removed_*` and `not_removed_*` safe_counts keys. */
+export const FACTORY_RESET_CATEGORIES = [
+  "customers",
+  "staff",
+  "staff_erased_in_place",
+  "sessions",
+  "account_factors",
+  "api_keys",
+  "orders",
+  "order_records",
+  "order_files",
+  "file_objects",
+  "messages",
+  "notifications",
+  "support_tickets",
+  "payments",
+  "invoices",
+  "receipts",
+  "policy_acceptances",
+  "policy_copies",
+  "customer_ids_erased",
+  "carts",
+  "intake_submissions",
+  "community_content",
+  "referrals_promotions",
+  "portable_bundles",
+  "trash_records",
+  "job_history",
+  "mail_history",
+  "external_copy_records",
+  "integration_history",
+  "reports",
+  "backups",
+  "configuration",
+  "other_rows",
+] as const;
+
+export const FACTORY_RESET_REMOVED_COUNT_KEYS = FACTORY_RESET_CATEGORIES.map((c) => `removed_${c}` as const);
+export const FACTORY_RESET_NOT_REMOVED_COUNT_KEYS = FACTORY_RESET_CATEGORIES.map((c) => `not_removed_${c}` as const);
+export const FACTORY_RESET_EVIDENCE_COUNT_KEYS = [
+  "mail_sent",
+  "mail_failed",
+  "siem_delivered",
+  "siem_failed",
+  "siem_skipped",
+] as const;
 
 /** Explicit allowlist of `safe_counts` metric keys permitted in external audit projections. */
 export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
@@ -469,6 +527,10 @@ export const EXTERNAL_SAFE_COUNT_KEYS: ReadonlySet<string> = new Set([
   "rejected",
   "access_critical",
   "objects",
+  // Increment 25: factory reset category & evidence counts.
+  ...FACTORY_RESET_REMOVED_COUNT_KEYS,
+  ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS,
+  ...FACTORY_RESET_EVIDENCE_COUNT_KEYS,
 ]);
 
 const SAFE_PURGE_COUNT_KEY_RE = /^(?:deleted|kept)_[a-z0-9_]{1,31}$/;
@@ -493,6 +555,9 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   selection_kind: AUDIT_EXTERNAL_ENUM_VOCABULARIES.selection_kind!,
   exceeded_limit: AUDIT_EXTERNAL_ENUM_VOCABULARIES.exceeded_limit!,
   format_version: AUDIT_EXTERNAL_ENUM_VOCABULARIES.format_version!,
+  stage: AUDIT_EXTERNAL_ENUM_VOCABULARIES.stage!,
+  evidence_channel: AUDIT_EXTERNAL_ENUM_VOCABULARIES.evidence_channel!,
+  backups_outcome: AUDIT_EXTERNAL_ENUM_VOCABULARIES.backups_outcome!,
   category: new Set([...VALID_CATEGORIES, "start", "working", "waiting", "done", "canceled"]),
   status_category: new Set(["start", "working", "waiting", "done", "canceled"]),
   status_tone: new Set(["neutral", "info", "success", "warning", "danger"]),
