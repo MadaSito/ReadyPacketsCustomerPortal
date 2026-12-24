@@ -137,11 +137,16 @@ function makeThreePhaseDraft(opts?: {
  * insertOrderRowInTx callers, and raw SQL writes (N-27as, LD-27-15, N-27bh, LD-27-20, N-27bm).
  * Scope note: a guard call inside a dead branch (e.g. `if (false) assertStatusTargetOpen(...)`) stays out of scope.
  */
-describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tripwire (N-27as, LD-27-15, N-27bh, LD-27-20, N-27bm)", () => {
+describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tripwire (N-27as, LD-27-15, N-27bh, LD-27-20, N-27bm, N-27br, N-27bs, N-27bt)", () => {
   interface AllowlistEntry {
     file: string;
     fnName: string;
     reason: string;
+  }
+
+  interface NonImportAllowlistEntry extends AllowlistEntry {
+    /** Exact normalized source text of the `.update(arg)` / `.insert(arg)` argument (N-27bs). */
+    argText: string;
   }
 
   const NON_LITERAL_UPDATE_ALLOWLIST: readonly AllowlistEntry[] = [
@@ -152,21 +157,27 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     },
   ];
 
-  /** Non-import `.update(arg)` / `.insert(arg)` calls in server/ that are verified non-orders helpers/aliases. */
-  const NON_IMPORT_TABLE_ALLOWLIST: readonly AllowlistEntry[] = [
+  /** Non-import `.update(arg)` / `.insert(arg)` calls in server/, scripts/, portable/ (N-27bs: keyed on file#fnName#argText, exactly 1 match each). */
+  const NON_IMPORT_TABLE_ALLOWLIST: readonly NonImportAllowlistEntry[] = [
     {
       file: "modules/platform/reencrypt.ts",
       fnName: "runBatch",
+      argText: "target.table",
       reason: "generic key-rotation worker updating only the encrypted envelopeColumn on target.table",
-    },
-    {
-      file: "modules/compliance/policyEnforcement.ts",
-      fnName: "setConfig",
-      reason: "local alias `const preference = policyEnforcementPreferences` for policy enforcement table",
     },
   ];
 
   const ALLOWED_RECALC_KEYS = new Set(["progressPercent", "attention", "attentionSince"]);
+  const HASH_CIPHER_CTORS = new Set([
+    "createHash",
+    "createHmac",
+    "createCipheriv",
+    "createDecipheriv",
+    "createSign",
+    "createVerify",
+    "QuickXorHash",
+  ]);
+  const HASH_CIPHER_IDENT_RE = /(?:hash|hmac|cipher|signer|sha|md5)/i;
 
   function isFunctionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
     return (
@@ -225,7 +236,19 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     return null;
   }
 
-  /** Collects all direct named imports and namespace imports regardless of module specifier. */
+  /** Returns true if `expr` is a direct hashing/cipher constructor call (`createHash(...)`, `crypto.createHmac(...)`, `new QuickXorHash()`). */
+  function isHashCipherCtorExpr(expr: ts.Expression): boolean {
+    const u = unwrapExpr(expr);
+    if (ts.isCallExpression(u) || ts.isNewExpression(u)) {
+      const callee = unwrapExpr(u.expression);
+      if (ts.isIdentifier(callee) && HASH_CIPHER_CTORS.has(callee.text)) return true;
+      const member = memberNameOf(callee);
+      if (member && HASH_CIPHER_CTORS.has(member)) return true;
+    }
+    return false;
+  }
+
+  /** Collects all direct named, default, and namespace imports regardless of module specifier. */
   function collectImportBindings(sf: ts.SourceFile): {
     namedImports: Map<string, string>;
     namespaceImports: Set<string>;
@@ -237,7 +260,11 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     for (const stmt of sf.statements) {
       if (!ts.isImportDeclaration(stmt)) continue;
       const clause = stmt.importClause;
-      if (!clause?.namedBindings) continue;
+      if (!clause) continue;
+      if (clause.name) {
+        namedImports.set(clause.name.text, "default");
+      }
+      if (!clause.namedBindings) continue;
       if (ts.isNamedImports(clause.namedBindings)) {
         for (const el of clause.namedBindings.elements) {
           const importedName = el.propertyName ? el.propertyName.text : el.name.text;
@@ -254,20 +281,23 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
   }
 
   /**
-   * Classifies a `.update(arg)` or `.insert(arg)` table argument:
-   * - `"orders"`: resolves directly to an imported `orders` binding or `<ns>.orders`
-   * - `"other_import"`: resolves directly to a DIFFERENT named import or `<ns>.<other>`
+   * Classifies a `.update(arg)`, `.insert(arg)`, or raw SQL interpolated table argument:
+   * - `"orders"`: resolves directly (or via a `const X = <imported>` alias) to imported `orders` or `<ns>.orders`
+   * - `"other_import"`: resolves directly (or via a `const X = <imported>` alias) to a DIFFERENT named/default import or `<ns>.<other>`
    * - `"non_import"`: local variable, parameter, call expression, or unknown expression (fail closed!)
    */
   function classifyTableArg(
     arg: ts.Expression,
     bindings: { namedImports: Map<string, string>; namespaceImports: Set<string> },
+    constTableAliases?: ReadonlyMap<string, "orders" | "other_import">,
   ): "orders" | "other_import" | "non_import" {
     const unwrapped = unwrapExpr(arg);
     if (ts.isIdentifier(unwrapped)) {
       const imported = bindings.namedImports.get(unwrapped.text);
       if (imported === "orders") return "orders";
       if (imported !== undefined) return "other_import";
+      const aliased = constTableAliases?.get(unwrapped.text);
+      if (aliased !== undefined) return aliased;
       return "non_import";
     }
     if (ts.isPropertyAccessExpression(unwrapped) && ts.isIdentifier(unwrapped.expression)) {
@@ -278,36 +308,48 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     return "non_import";
   }
 
-  /** Heuristic to avoid flagging non-SQL `.update(buf)` calls (crypto Hash/Hmac/Cipher) when the argument is not `orders`. */
-  function isLikelyDbHandleOrSqlChain(call: ts.CallExpression): boolean {
-    const parent = call.parent;
-    if (
-      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
-      parent.expression === call &&
-      (memberNameOf(parent) === "set" || memberNameOf(parent) === "values")
-    ) {
-      return true;
+  /**
+   * N-27br inverted receiver rule: returns true ONLY when the receiver of `.update(...)` / `.insert(...)`
+   * is a known hashing/cipher shape:
+   * - a call/new to createHash/createHmac/createCipheriv/createDecipheriv/createSign/createVerify/QuickXorHash,
+   * - a chained `.update(...)` on one,
+   * - an identifier (or member property name) matching `hash|hmac|cipher|signer|sha|md5`, or
+   * - a local variable whose declaration initializer is one of those constructors (`hashVars`).
+   */
+  function isKnownHashingOrCipherReceiver(
+    expr: ts.Expression,
+    hashVars: ReadonlySet<string>,
+  ): boolean {
+    const u = unwrapExpr(expr);
+    if (isHashCipherCtorExpr(u)) return true;
+    if (ts.isCallExpression(u) && memberNameOf(u.expression) === "update") {
+      if (ts.isPropertyAccessExpression(u.expression) || ts.isElementAccessExpression(u.expression)) {
+        return isKnownHashingOrCipherReceiver(u.expression.expression, hashVars);
+      }
     }
-    if (ts.isPropertyAccessExpression(call.expression) || ts.isElementAccessExpression(call.expression)) {
-      const recv = unwrapExpr(call.expression.expression);
-      const recvName = ts.isIdentifier(recv)
-        ? recv.text
-        : ts.isPropertyAccessExpression(recv)
-          ? recv.name.text
-          : null;
-      if (recvName && /^(?:tx|db|database|conn|trx)$/i.test(recvName)) return true;
+    if (ts.isIdentifier(u)) {
+      if (HASH_CIPHER_IDENT_RE.test(u.text)) return true;
+      if (hashVars.has(u.text)) return true;
+    }
+    if (ts.isPropertyAccessExpression(u) && HASH_CIPHER_IDENT_RE.test(u.name.text)) {
+      return true;
     }
     return false;
   }
 
   /**
-   * LD-27-20 (c) / N-27bm: verifies that an allowlisted `.set(id)` argument in `fnNode` is an Identifier
+   * LD-27-20 (c) / N-27bm / N-27bt: verifies that an allowlisted `.set(id)` argument in `fnNode` is an Identifier
    * declared in `fnNode` with annotation `Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">>`
-   * and is NOT passed as an argument to any call expression other than `.set(...)` and `Object.keys(...)`.
+   * initialized to `{}`, and that EVERY value reference to `idName` inside `fnNode` is strictly one of:
+   * 1. its own VariableDeclaration name,
+   * 2. `patch.<one of the three keys> = ...` as the direct LHS of a simple `=` assignment,
+   * 3. `Object.keys(patch)`, or
+   * 4. `.set(patch)` (the exact allowlisted `setCall`).
+   * Any cast, alias, element access, spread, return, or other call fails closed.
    */
   function verifyTypedPatchInFunction(fnNode: ts.Node, idName: string, setCall: ts.CallExpression): boolean {
     let hasExactTypedDecl = false;
-    let escapedToDisallowedCall = false;
+    let disallowedReference = false;
 
     function extractAllowedPickKeys(typeNode: ts.TypeNode | undefined): Set<string> | null {
       if (!typeNode || !ts.isTypeReferenceNode(typeNode)) return null;
@@ -330,39 +372,73 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       return collect(keysNode) ? keys : null;
     }
 
-    function visit(node: ts.Node) {
-      if (escapedToDisallowedCall) return;
-      if (node !== fnNode && isFunctionLike(node)) return;
+    function isAllowedPatchIdentifierRef(id: ts.Identifier): boolean {
+      const parent = id.parent;
+      if (!parent) return false;
+      // Non-value positions (property names on other objects, type references, parameter/property labels)
+      if (ts.isPropertyAccessExpression(parent) && parent.name === id) return true;
+      if (ts.isPropertyAssignment(parent) && parent.name === id) return true;
+      if (ts.isTypeReferenceNode(parent) && parent.typeName === id) return true;
 
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === idName) {
-        const keys = extractAllowedPickKeys(node.type);
+      // 1. Its own declaration: `const patch: Partial<Pick<...>> = {}`
+      if (ts.isVariableDeclaration(parent) && parent.name === id) {
+        const keys = extractAllowedPickKeys(parent.type);
         if (
           keys &&
           keys.size === ALLOWED_RECALC_KEYS.size &&
           [...ALLOWED_RECALC_KEYS].every((k) => keys.has(k)) &&
-          node.initializer &&
-          ts.isObjectLiteralExpression(node.initializer) &&
-          node.initializer.properties.length === 0
+          parent.initializer &&
+          ts.isObjectLiteralExpression(parent.initializer) &&
+          parent.initializer.properties.length === 0
         ) {
           hasExactTypedDecl = true;
+          return true;
         }
+        return false;
       }
 
-      if (ts.isCallExpression(node) && node !== setCall) {
-        const passesId = node.arguments.some((a) => {
-          const u = unwrapExpr(a);
-          return ts.isIdentifier(u) && u.text === idName;
-        });
-        if (passesId) {
-          const isObjectKeys =
-            ts.isPropertyAccessExpression(node.expression) &&
-            ts.isIdentifier(node.expression.expression) &&
-            node.expression.expression.text === "Object" &&
-            node.expression.name.text === "keys";
-          if (!isObjectKeys) {
-            escapedToDisallowedCall = true;
-            return;
-          }
+      // 2. `patch.<allowedKey> = ...` (direct LHS of `=`, no casts/parentheses/element access)
+      if (
+        ts.isPropertyAccessExpression(parent) &&
+        parent.expression === id &&
+        ALLOWED_RECALC_KEYS.has(parent.name.text) &&
+        parent.parent &&
+        ts.isBinaryExpression(parent.parent) &&
+        parent.parent.left === parent &&
+        parent.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+        return true;
+      }
+
+      // 3. `Object.keys(patch)`
+      if (
+        ts.isCallExpression(parent) &&
+        parent.arguments.length === 1 &&
+        parent.arguments[0] === id &&
+        ts.isPropertyAccessExpression(parent.expression) &&
+        ts.isIdentifier(parent.expression.expression) &&
+        parent.expression.expression.text === "Object" &&
+        parent.expression.name.text === "keys"
+      ) {
+        return true;
+      }
+
+      // 4. `.set(patch)` (exact allowlisted setCall, direct unwrapped identifier)
+      if (parent === setCall && setCall.arguments.length === 1 && setCall.arguments[0] === id) {
+        return true;
+      }
+
+      return false;
+    }
+
+    function visit(node: ts.Node) {
+      if (disallowedReference) return;
+      if (node !== fnNode && isFunctionLike(node)) return;
+
+      if (ts.isIdentifier(node) && node.text === idName) {
+        if (!isAllowedPatchIdentifierRef(node)) {
+          disallowedReference = true;
+          return;
         }
       }
 
@@ -370,7 +446,7 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     }
 
     visit(fnNode);
-    return hasExactTypedDecl && !escapedToDisallowedCall;
+    return hasExactTypedDecl && !disallowedReference;
   }
 
   /** Returns true iff `fnNode` contains a real CallExpression to `calleeName` before `beforeOffset` (not inside nested functions). */
@@ -395,14 +471,18 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     return found;
   }
 
-  const RAW_SQL_ORDERS_WRITE_RE = /\b(?:UPDATE\s+[`"]?orders[`"]?(?:\s|$)|INSERT\s+(?:IGNORE\s+)?INTO\s+[`"]?orders[`"]?(?:\s|\(|$))/i;
+  /** N-27br: matches literal SQL writes to `orders` with optional schema prefix (`app.orders`, `` `app`.`orders` ``). */
+  const RAW_SQL_ORDERS_WRITE_RE =
+    /\b(?:UPDATE\s+(?:[`"]?[A-Za-z_][A-Za-z0-9_]*[`"]?\.)?[`"]?orders[`"]?(?:\s|$)|INSERT\s+(?:IGNORE\s+)?INTO\s+(?:[`"]?[A-Za-z_][A-Za-z0-9_]*[`"]?\.)?[`"]?orders[`"]?(?:\s|\(|$))/i;
+  /** N-27br: matches static template text ending in `UPDATE ` or `INSERT [IGNORE] INTO ` immediately before a span `${expr}`. */
+  const RAW_SQL_SPAN_PREFIX_RE = /\b(?:UPDATE|INSERT\s+(?:IGNORE\s+)?INTO)\s*$/i;
 
   function scanSourceAst(
     src: string,
     rel: string,
     opts?: {
       nonLiteralAllowlist?: readonly AllowlistEntry[];
-      nonImportTableAllowlist?: readonly AllowlistEntry[];
+      nonImportTableAllowlist?: readonly NonImportAllowlistEntry[];
     },
   ): {
     updateHits: { file: string; fnName: string; line: number }[];
@@ -412,7 +492,7 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     unguardedHelperInserts: { file: string; fnName: string; line: number }[];
     rawSqlHits: { file: string; fnName: string; line: number }[];
     matchedNonLiteralAllowlist: Set<string>;
-    matchedNonImportAllowlist: Set<string>;
+    matchedNonImportAllowlistCounts: Map<string, number>;
   } {
     const nonLiteralAllowlist = opts?.nonLiteralAllowlist ?? NON_LITERAL_UPDATE_ALLOWLIST;
     const nonImportTableAllowlist = opts?.nonImportTableAllowlist ?? NON_IMPORT_TABLE_ALLOWLIST;
@@ -426,15 +506,78 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     const unguardedHelperInserts: { file: string; fnName: string; line: number }[] = [];
     const rawSqlHits: { file: string; fnName: string; line: number }[] = [];
     const matchedNonLiteralAllowlist = new Set<string>();
-    const matchedNonImportAllowlist = new Set<string>();
+    const matchedNonImportAllowlistCounts = new Map<string, number>();
 
+    // Track scoped const table aliases (`const preference = policyEnforcementPreferences`), local hashing vars
+    // (`const h = createHash(...)`), and local `insertOrderRowInTx` aliases (`const go = insertOrderRowInTx`).
     const fnStack: ts.FunctionLikeDeclaration[] = [];
+    const aliasScopeStack: Map<string, "orders" | "other_import">[] = [new Map()];
+    const hashVarScopeStack: Set<string>[] = [new Set()];
+    const helperAliasScopeStack: Set<string>[] = [new Set(bindings.insertHelperAliases)];
+
+    function mergedTableAliases(): Map<string, "orders" | "other_import"> {
+      const merged = new Map<string, "orders" | "other_import">();
+      for (const scope of aliasScopeStack) {
+        for (const [k, v] of scope) merged.set(k, v);
+      }
+      return merged;
+    }
+
+    function mergedHashVars(): Set<string> {
+      const merged = new Set<string>();
+      for (const scope of hashVarScopeStack) {
+        for (const k of scope) merged.add(k);
+      }
+      return merged;
+    }
+
+    function mergedHelperAliases(): Set<string> {
+      const merged = new Set<string>();
+      for (const scope of helperAliasScopeStack) {
+        for (const k of scope) merged.add(k);
+      }
+      return merged;
+    }
+
+    function recordNonImportAllowlistMatch(key: string) {
+      matchedNonImportAllowlistCounts.set(key, (matchedNonImportAllowlistCounts.get(key) ?? 0) + 1);
+    }
 
     function visit(node: ts.Node) {
       const pushed = isFunctionLike(node);
-      if (pushed) fnStack.push(node);
+      if (pushed) {
+        fnStack.push(node);
+        aliasScopeStack.push(new Map());
+        hashVarScopeStack.push(new Set());
+        helperAliasScopeStack.push(new Set());
+      }
 
-      // 8. Raw SQL writes to `orders` in template literals / string literals
+      // Collect module/function-level const aliases for imported tables (N-27bs), hashing constructors (N-27br),
+      // and local aliases of `insertOrderRowInTx`.
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        const isConst =
+          ts.isVariableDeclarationList(node.parent) &&
+          (node.parent.flags & ts.NodeFlags.Const) !== 0;
+        const init = unwrapExpr(node.initializer);
+        if (isConst) {
+          const tableKind = classifyTableArg(init, bindings, mergedTableAliases());
+          if (tableKind === "orders" || tableKind === "other_import") {
+            aliasScopeStack[aliasScopeStack.length - 1]!.set(node.name.text, tableKind);
+          }
+        }
+        if (isHashCipherCtorExpr(init)) {
+          hashVarScopeStack[hashVarScopeStack.length - 1]!.add(node.name.text);
+        }
+        const currentHelperAliases = mergedHelperAliases();
+        if (
+          (ts.isIdentifier(init) && currentHelperAliases.has(init.text)) ||
+          memberNameOf(init) === "insertOrderRowInTx"
+        ) {
+          helperAliasScopeStack[helperAliasScopeStack.length - 1]!.add(node.name.text);
+        }
+      }
+
+      // 8. Raw SQL writes to `orders` in string literals, template literals, and tagged-template expressions (N-27br)
       if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isStringLiteral(node)) {
         if (RAW_SQL_ORDERS_WRITE_RE.test(node.text)) {
           const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -442,7 +585,21 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
         }
       } else if (ts.isTemplateExpression(node)) {
         const staticText = [node.head.text, ...node.templateSpans.map((s) => s.literal.text)].join(" ");
-        if (RAW_SQL_ORDERS_WRITE_RE.test(staticText)) {
+        let matched = RAW_SQL_ORDERS_WRITE_RE.test(staticText);
+        if (!matched) {
+          const tableAliases = mergedTableAliases();
+          for (let i = 0; i < node.templateSpans.length; i += 1) {
+            const beforeText = i === 0 ? node.head.text : node.templateSpans[i - 1]!.literal.text;
+            if (RAW_SQL_SPAN_PREFIX_RE.test(beforeText)) {
+              const spanKind = classifyTableArg(node.templateSpans[i]!.expression, bindings, tableAliases);
+              if (spanKind === "orders" || spanKind === "non_import") {
+                matched = true;
+                break;
+              }
+            }
+          }
+        }
+        if (matched) {
           const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
           rawSqlHits.push({ file: rel, fnName: nearestDeclaredFunctionName(fnStack), line });
         }
@@ -450,20 +607,31 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
 
       if (ts.isCallExpression(node)) {
         const calleeMember = memberNameOf(node.expression);
+        const tableAliases = mergedTableAliases();
+        const hashVars = mergedHashVars();
 
-        // 1–6. `.update(table)` (both dot and element-access callee)
+        // 1–6. `.update(table)` (both dot and element-access callee) — N-27br inverted receiver rule
         if (calleeMember === "update" && node.arguments.length === 1) {
-          const tableKind = classifyTableArg(node.arguments[0]!, bindings);
-          const relevant = tableKind === "orders" || (tableKind === "non_import" && isLikelyDbHandleOrSqlChain(node));
+          const tableArg = node.arguments[0]!;
+          const tableKind = classifyTableArg(tableArg, bindings, tableAliases);
+          const receiverExpr =
+            ts.isPropertyAccessExpression(node.expression) || ts.isElementAccessExpression(node.expression)
+              ? node.expression.expression
+              : null;
+          const isHashOrCipher = receiverExpr ? isKnownHashingOrCipherReceiver(receiverExpr, hashVars) : false;
+          const relevant = tableKind === "orders" || (tableKind === "non_import" && !isHashOrCipher);
           if (relevant) {
             const fnName = nearestDeclaredFunctionName(fnStack);
             const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
             const innermostFn = fnStack[fnStack.length - 1];
 
             if (tableKind === "non_import") {
-              const allow = nonImportTableAllowlist.find((e) => e.file === rel && e.fnName === fnName);
+              const argText = tableArg.getText(sf).trim();
+              const allow = nonImportTableAllowlist.find(
+                (e) => e.file === rel && e.fnName === fnName && e.argText === argText,
+              );
               if (allow) {
-                matchedNonImportAllowlist.add(`${allow.file}#${allow.fnName}`);
+                recordNonImportAllowlistMatch(`${allow.file}#${allow.fnName}#${allow.argText}`);
               } else {
                 updateHits.push({ file: rel, fnName, line });
                 const guarded = innermostFn ? hasCallBefore(sf, innermostFn, "assertStatusTargetOpen", node.getStart(sf)) : false;
@@ -540,17 +708,26 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
           }
         }
 
-        // 7a. `.insert(table)` (both dot and element-access callee)
+        // 7a. `.insert(table)` (both dot and element-access callee) — N-27br inverted receiver rule
         if (calleeMember === "insert" && node.arguments.length === 1) {
-          const tableKind = classifyTableArg(node.arguments[0]!, bindings);
-          const relevant = tableKind === "orders" || (tableKind === "non_import" && isLikelyDbHandleOrSqlChain(node));
+          const tableArg = node.arguments[0]!;
+          const tableKind = classifyTableArg(tableArg, bindings, tableAliases);
+          const receiverExpr =
+            ts.isPropertyAccessExpression(node.expression) || ts.isElementAccessExpression(node.expression)
+              ? node.expression.expression
+              : null;
+          const isHashOrCipher = receiverExpr ? isKnownHashingOrCipherReceiver(receiverExpr, hashVars) : false;
+          const relevant = tableKind === "orders" || (tableKind === "non_import" && !isHashOrCipher);
           if (relevant) {
             const fnName = nearestDeclaredFunctionName(fnStack);
             const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
             if (tableKind === "non_import") {
-              const allow = nonImportTableAllowlist.find((e) => e.file === rel && e.fnName === fnName);
+              const argText = tableArg.getText(sf).trim();
+              const allow = nonImportTableAllowlist.find(
+                (e) => e.file === rel && e.fnName === fnName && e.argText === argText,
+              );
               if (allow) {
-                matchedNonImportAllowlist.add(`${allow.file}#${allow.fnName}`);
+                recordNonImportAllowlistMatch(`${allow.file}#${allow.fnName}#${allow.argText}`);
               } else {
                 directInsertHits.push({ file: rel, fnName, line });
               }
@@ -560,10 +737,11 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
           }
         }
 
-        // 7b. `insertOrderRowInTx(...)` — bare identifier, aliased import, or property/element access
+        // 7b. `insertOrderRowInTx(...)` — bare identifier, aliased import, local alias, or property/element access
         if (rel !== "modules/orders/orderInsert.ts") {
+          const helperAliases = mergedHelperAliases();
           const isHelperCall =
-            (ts.isIdentifier(node.expression) && bindings.insertHelperAliases.has(node.expression.text)) ||
+            (ts.isIdentifier(node.expression) && helperAliases.has(node.expression.text)) ||
             calleeMember === "insertOrderRowInTx";
           if (isHelperCall) {
             const fnName = nearestDeclaredFunctionName(fnStack);
@@ -581,7 +759,12 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       }
 
       ts.forEachChild(node, visit);
-      if (pushed) fnStack.pop();
+      if (pushed) {
+        fnStack.pop();
+        aliasScopeStack.pop();
+        hashVarScopeStack.pop();
+        helperAliasScopeStack.pop();
+      }
     }
 
     visit(sf);
@@ -593,7 +776,7 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       unguardedHelperInserts,
       rawSqlHits,
       matchedNonLiteralAllowlist,
-      matchedNonImportAllowlist,
+      matchedNonImportAllowlistCounts,
     };
   }
 
@@ -728,12 +911,55 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     expect(helperAliasRes.helperInsertHits).toHaveLength(2);
     expect(helperAliasRes.unguardedHelperInserts).toHaveLength(2);
 
-    // 8. Raw SQL template literals targeting `orders`
+    // Local alias of `insertOrderRowInTx` (`const go = insertOrderRowInTx; go(...)`)
+    const helperLocalAliasNeg = `
+      import { insertOrderRowInTx } from "./orderInsert.js";
+      async function localAlias(tx: any, deps: any, input: any) {
+        const go = insertOrderRowInTx;
+        await go(tx, deps, input);
+      }
+    `;
+    const helperLocalAliasRes = scanSourceAst(helperLocalAliasNeg, "helperLocalAlias.ts", noAllow);
+    expect(helperLocalAliasRes.helperInsertHits).toHaveLength(1);
+    expect(helperLocalAliasRes.unguardedHelperInserts).toHaveLength(1);
+
+    // 8. Raw SQL template literals, interpolated tagged templates, and schema-qualified writes (N-27br)
     const rawSqlNeg = `
+      import { orders } from "./schema.js";
+      import { users } from "../identity/schema.js";
       async function raw1(db: any, s: string) { await db.execute(\`UPDATE orders SET status_key = \${s}\`); }
       async function raw2(db: any) { await db.execute(\`INSERT INTO orders (status_key) VALUES ('x')\`); }
+      async function raw3(db: any, sql: any, s: string) { await db.execute(sql\`update \${orders} set \${orders.statusKey} = \${s}\`); }
+      async function raw4(db: any, s: string) { await db.execute(\`UPDATE app.orders SET status_key = \${s}\`); }
+      async function raw5(db: any) { await db.execute(\`INSERT IGNORE INTO app.orders (status_key) VALUES ('x')\`); }
+      async function rawOtherTable(db: any, sql: any, n: string) { await db.execute(sql\`update \${users} set name = \${n}\`); }
     `;
-    expect(scanSourceAst(rawSqlNeg, "raw.ts", noAllow).rawSqlHits).toHaveLength(2);
+    expect(scanSourceAst(rawSqlNeg, "raw.ts", noAllow).rawSqlHits).toHaveLength(5);
+
+    // N-27br inverted receiver rule: arbitrary receiver (`runner.update(table)`) is flagged; local hash ctor var (`const h = createHash(...)`) is excluded
+    const invertedReceiverNeg = `
+      import { createHash } from "node:crypto";
+      function f(runner: any, table: any, statusKey: string) {
+        const q = runner.update(table);
+        q.set({ statusKey });
+      }
+      function okHash(chunk: Buffer) {
+        const h = createHash("sha256");
+        h.update(chunk);
+        return h.digest("hex");
+      }
+    `;
+    const invertedReceiverRes = scanSourceAst(invertedReceiverNeg, "receiver.ts", noAllow);
+    expect(invertedReceiverRes.updateHits).toHaveLength(1);
+    expect(invertedReceiverRes.unguardedUpdates).toHaveLength(1);
+
+    // N-27bs: const alias of another imported table needs no allowlist entry; non-import allowlist requires exact argText match
+    const constAliasOtherOk = `
+      import { policyEnforcementPreferences } from "./policyEnforcementSchema.js";
+      const preference = policyEnforcementPreferences;
+      async function setConfig(tx: any, row: any) { await tx.insert(preference).values(row); }
+    `;
+    expect(scanSourceAst(constAliasOtherOk, "otherAlias.ts", noAllow).directInsertHits).toEqual([]);
 
     // Additional N-27bh shapes: sibling, patch-outside-tx, spread, parameter, comment-only guard
     const extraShapesNeg = `
@@ -756,7 +982,8 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
     `;
     expect(scanSourceAst(extraShapesNeg, "extra.ts", noAllow).unguardedUpdates).toHaveLength(5);
 
-    // Allowlist verification (c): exact Partial<Pick<..., "progressPercent" | "attention" | "attentionSince">> allowed; untyped or escaping patch flagged
+    // Allowlist verification (N-27bm / N-27bt): exact Partial<Pick<..., "progressPercent" | "attention" | "attentionSince">> allowed;
+    // widened type, Object.assign, cast `(patch as any).statusKey = s`, and alias `const p2: any = patch` all fail closed
     const allowlistOk = `
       import { orders } from "./schema.js";
       async function recalcInTx(tx: any) {
@@ -788,28 +1015,51 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       }
     `;
     expect(scanSourceAst(allowlistEscaped, "modules/orders/stageRuntime.ts").unguardedUpdates).toHaveLength(1);
+
+    const allowlistCastMutated = `
+      import { orders } from "./schema.js";
+      async function recalcInTx(tx: any, s: string) {
+        const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
+        (patch as any).statusKey = s;
+        await tx.update(orders).set(patch);
+      }
+    `;
+    expect(scanSourceAst(allowlistCastMutated, "modules/orders/stageRuntime.ts").unguardedUpdates).toHaveLength(1);
+
+    const allowlistAliased = `
+      import { orders } from "./schema.js";
+      async function recalcInTx(tx: any, s: string) {
+        const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
+        const p2: any = patch;
+        p2.statusKey = s;
+        await tx.update(orders).set(patch);
+      }
+    `;
+    expect(scanSourceAst(allowlistAliased, "modules/orders/stageRuntime.ts").unguardedUpdates).toHaveLength(1);
   });
 
-  it("verifies every orders.statusKey writer, direct insert, insertOrderRowInTx caller, and raw SQL write in server/ (N-27as, LD-27-15, N-27bh, LD-27-20, N-27bm)", () => {
+  it("verifies every orders.statusKey writer, direct insert, insertOrderRowInTx caller, and raw SQL write in server/, scripts/, and portable/ (N-27as, LD-27-15, N-27bh, LD-27-20, N-27bm, N-27br, N-27bs, N-27bt)", () => {
     const serverRoot = path.resolve(import.meta.dirname, "../..");
+    const repoRoot = path.resolve(serverRoot, "..");
     const updateHits: { file: string; fnName: string; line: number }[] = [];
     const directInsertHits: { file: string; fnName: string; line: number }[] = [];
     const helperInsertHits: { file: string; fnName: string; line: number }[] = [];
     const rawSqlHits: { file: string; fnName: string; line: number }[] = [];
     const matchedNonLiteralAllowlist = new Set<string>();
-    const matchedNonImportAllowlist = new Set<string>();
+    const matchedNonImportAllowlistCounts = new Map<string, number>();
 
-    function walk(dir: string) {
+    function walk(dir: string, relBase: string, relPrefix: string) {
+      if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (entry.name === "migrations") continue;
-          walk(full);
+          if (entry.name === "migrations" || entry.name === "node_modules" || entry.name === "dist") continue;
+          walk(full, relBase, relPrefix);
           continue;
         }
         if (!entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) continue;
         const src = fs.readFileSync(full, "utf8");
-        const rel = path.relative(serverRoot, full);
+        const rel = relPrefix + path.relative(relBase, full);
 
         const scanned = scanSourceAst(src, rel);
         updateHits.push(...scanned.updateHits);
@@ -817,7 +1067,9 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
         helperInsertHits.push(...scanned.helperInsertHits);
         rawSqlHits.push(...scanned.rawSqlHits);
         for (const k of scanned.matchedNonLiteralAllowlist) matchedNonLiteralAllowlist.add(k);
-        for (const k of scanned.matchedNonImportAllowlist) matchedNonImportAllowlist.add(k);
+        for (const [k, count] of scanned.matchedNonImportAllowlistCounts) {
+          matchedNonImportAllowlistCounts.set(k, (matchedNonImportAllowlistCounts.get(k) ?? 0) + count);
+        }
 
         expect(
           scanned.unguardedUpdates,
@@ -830,15 +1082,18 @@ describe("Increment 27 static scan — AST orders.statusKey, insert & raw SQL tr
       }
     }
 
-    walk(serverRoot);
+    walk(serverRoot, serverRoot, "");
+    walk(path.join(repoRoot, "scripts"), repoRoot, "");
+    walk(path.join(repoRoot, "portable"), repoRoot, "");
 
-    // Every allowlist entry must be matched (fails if an allowlisted function disappears or is unused)
+    // Every allowlist entry must be matched (N-27bs: non-import entries keyed on file#fnName#argText with exact count 1)
     expect([...matchedNonLiteralAllowlist].sort()).toEqual(
       NON_LITERAL_UPDATE_ALLOWLIST.map((e) => `${e.file}#${e.fnName}`).sort(),
     );
-    expect([...matchedNonImportAllowlist].sort()).toEqual(
-      NON_IMPORT_TABLE_ALLOWLIST.map((e) => `${e.file}#${e.fnName}`).sort(),
+    const expectedNonImportCounts = Object.fromEntries(
+      NON_IMPORT_TABLE_ALLOWLIST.map((e) => [`${e.file}#${e.fnName}#${e.argText}`, 1]),
     );
+    expect(Object.fromEntries(matchedNonImportAllowlistCounts)).toEqual(expectedNonImportCounts);
 
     // Zero raw SQL writes to `orders` outside migrations and tests
     expect(rawSqlHits).toEqual([]);
