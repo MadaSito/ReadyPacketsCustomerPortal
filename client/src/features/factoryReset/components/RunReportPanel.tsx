@@ -18,6 +18,7 @@ interface RunReportPanelProps {
   run: RunView;
   onStartAnother?: () => void;
   autoFocusHeading?: boolean;
+  focusNonce?: number;
 }
 
 const SPOOL_TONES: Record<
@@ -30,14 +31,14 @@ const SPOOL_TONES: Record<
   failing: "danger",
 };
 
-export function RunReportPanel({ run, onStartAnother, autoFocusHeading = false }: RunReportPanelProps) {
+export function RunReportPanel({ run, onStartAnother, autoFocusHeading = false, focusNonce = 0 }: RunReportPanelProps) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     if (autoFocusHeading) {
       headingRef.current?.focus();
     }
-  }, [autoFocusHeading]);
+  }, [autoFocusHeading, focusNonce]);
 
   const stateMeta = RUN_STATE_META[run.state];
   const evidenceMeta = describeEvidenceDelivery(run.evidence);
@@ -58,7 +59,9 @@ export function RunReportPanel({ run, onStartAnother, autoFocusHeading = false }
   const backupsOutcomeSummary = run.effectiveOptions
     ? describeEffectiveBackups(run.effectiveOptions.backups, run.options.backups, removedBackupsCount)
     : null;
-  const didNotStart = run.state === "cancelled" || run.state === "expired";
+  // Server-provided fact: `startedAt` is null whenever a run ended before execution started
+  // (cancelled, expired, or failed before start at evidence delivery).
+  const didNotStart = run.startedAt === null;
 
   return (
     <div className="grid min-w-0 gap-4">

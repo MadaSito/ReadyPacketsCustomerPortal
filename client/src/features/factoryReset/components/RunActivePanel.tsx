@@ -27,6 +27,7 @@ interface RunActivePanelProps {
   run: RunView;
   actionPending: "cancel" | "start" | "continue" | "abandon" | null;
   actionError: string | null;
+  errorNonce?: number;
   onCancel: () => void;
   onStart: () => void;
   onContinue: () => void;
@@ -34,12 +35,14 @@ interface RunActivePanelProps {
   onRefresh: () => void;
   refreshing: boolean;
   autoFocusHeading?: boolean;
+  focusNonce?: number;
 }
 
 export function RunActivePanel({
   run,
   actionPending,
   actionError,
+  errorNonce = 0,
   onCancel,
   onStart,
   onContinue,
@@ -47,6 +50,7 @@ export function RunActivePanel({
   onRefresh,
   refreshing,
   autoFocusHeading = false,
+  focusNonce = 0,
 }: RunActivePanelProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showAbandonForm, setShowAbandonForm] = useState(false);
@@ -59,7 +63,7 @@ export function RunActivePanel({
     if (autoFocusHeading) {
       headingRef.current?.focus();
     }
-  }, [autoFocusHeading]);
+  }, [autoFocusHeading, focusNonce]);
 
   useEffect(() => {
     if (prevStateRef.current !== run.state) {
@@ -77,7 +81,7 @@ export function RunActivePanel({
     if (actionError) {
       errorRef.current?.focus();
     }
-  }, [actionError]);
+  }, [actionError, errorNonce]);
 
   const stateMeta = RUN_STATE_META[run.state];
   const evidenceMeta = describeEvidenceDelivery(run.evidence);
@@ -90,6 +94,16 @@ export function RunActivePanel({
   const currentStageNumber = run.stage ? Math.min(run.stageCount, run.stageIndex + 1) : completedStages;
   const progressPct =
     run.stageCount > 0 ? Math.min(100, Math.round((completedStages / run.stageCount) * 100)) : 0;
+  const backupsOutcome = run.effectiveOptions?.backups;
+  const removedBackupsCount = run.removed.find((line) => line.category === "backups")?.count ?? 0;
+  const backupsDeleted = backupsOutcome === "deleted";
+  const backupsPartlyDeleted =
+    backupsOutcome === "partly_deleted" || (backupsOutcome === "to_delete" && removedBackupsCount > 0);
+  const abandonMaintenanceAdvice = backupsDeleted
+    ? "leaves maintenance mode enabled so you can inspect the portal. Local backups on this server were already deleted by this run; restore from an external backup if needed."
+    : backupsPartlyDeleted
+      ? "leaves maintenance mode enabled so you can inspect the portal. Some local backup archives were already deleted by this run before it stopped; inspect remaining archives or restore from an external backup if needed."
+      : "leaves maintenance mode enabled so you can inspect or restore from backup.";
 
   return (
     <div className="grid min-w-0 gap-4">
@@ -163,18 +177,25 @@ export function RunActivePanel({
               {run.can.cancel ? (
                 <Button
                   variant="secondary"
-                  disabled={actionPending !== null}
+                  aria-disabled={actionPending !== null || undefined}
                   loading={actionPending === "cancel"}
-                  onClick={onCancel}
+                  onClick={() => {
+                    if (actionPending !== null) return;
+                    onCancel();
+                  }}
                 >
                   Cancel reset
                 </Button>
               ) : null}
               <Button
                 variant="danger"
-                disabled={!run.can.start || actionPending !== null}
+                disabled={!run.can.start}
+                aria-disabled={!run.can.start || actionPending !== null || undefined}
                 loading={actionPending === "start"}
-                onClick={onStart}
+                onClick={() => {
+                  if (!run.can.start || actionPending !== null) return;
+                  onStart();
+                }}
               >
                 Start reset
               </Button>
@@ -244,9 +265,12 @@ export function RunActivePanel({
               {run.can.cancel ? (
                 <Button
                   variant="secondary"
-                  disabled={actionPending !== null}
+                  aria-disabled={actionPending !== null || undefined}
                   loading={actionPending === "cancel"}
-                  onClick={onCancel}
+                  onClick={() => {
+                    if (actionPending !== null) return;
+                    onCancel();
+                  }}
                 >
                   Cancel reset
                 </Button>
@@ -255,9 +279,12 @@ export function RunActivePanel({
               {run.can.continue ? (
                 <Button
                   variant="primary"
-                  disabled={actionPending !== null}
+                  aria-disabled={actionPending !== null || undefined}
                   loading={actionPending === "continue"}
-                  onClick={onContinue}
+                  onClick={() => {
+                    if (actionPending !== null) return;
+                    onContinue();
+                  }}
                 >
                   Continue reset
                 </Button>
@@ -266,8 +293,11 @@ export function RunActivePanel({
               {run.can.abandon ? (
                 <Button
                   variant="danger"
-                  disabled={actionPending !== null}
-                  onClick={() => setShowAbandonForm((prev) => !prev)}
+                  aria-disabled={actionPending !== null || undefined}
+                  onClick={() => {
+                    if (actionPending !== null) return;
+                    setShowAbandonForm((prev) => !prev);
+                  }}
                 >
                   {showAbandonForm ? "Hide abandon form" : "Abandon reset"}
                 </Button>
@@ -279,12 +309,12 @@ export function RunActivePanel({
                 className="grid gap-3 rounded-lg border border-line bg-surface-soft p-4"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!abandonHost.trim()) return;
+                  if (!abandonHost.trim() || actionPending !== null) return;
                   onAbandon(abandonHost.trim());
                 }}
               >
                 <p className="text-sm text-ink">
-                  Abandoning stops the reset at stage {currentStageNumber} of {run.stageCount} ({completedStages} completed), writes the partial report, releases the reset gate, and leaves maintenance mode enabled so you can inspect or restore from backup.
+                  Abandoning stops the reset at stage {currentStageNumber} of {run.stageCount} ({completedStages} completed), writes the partial report, releases the reset gate, and {abandonMaintenanceAdvice}
                 </p>
                 <Field
                   label="Type this installation's canonical host name to abandon"
@@ -303,7 +333,8 @@ export function RunActivePanel({
                   <Button
                     type="submit"
                     variant="danger"
-                    disabled={!abandonHost.trim() || actionPending !== null}
+                    disabled={!abandonHost.trim()}
+                    aria-disabled={!abandonHost.trim() || actionPending !== null || undefined}
                     loading={actionPending === "abandon"}
                   >
                     Confirm abandon

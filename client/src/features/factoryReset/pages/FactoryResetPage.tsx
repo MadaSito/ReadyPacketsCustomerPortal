@@ -63,12 +63,22 @@ export default function FactoryResetPage() {
   const [terminalRun, setTerminalRun] = useState<RunView | null>(null);
   const [actionPending, setActionPending] = useState<"cancel" | "start" | "continue" | "abandon" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [errorNonce, setErrorNonce] = useState(0);
   const [pendingFocusView, setPendingFocusView] = useState<"readiness" | "preview" | "active" | "report" | null>(null);
+  const [focusNonce, setFocusNonce] = useState(0);
   const panelContainerRef = useRef<HTMLDivElement | null>(null);
   const lastRunHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const lastActiveRunIdRef = useRef<string | null>(null);
   const handledEndedRunIdRef = useRef<string | null>(null);
   const awaitingFallbackReadinessFocusRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const readinessQuery = useQuery({
     queryKey: ["factoryReset", "readiness"],
@@ -84,10 +94,14 @@ export default function FactoryResetPage() {
       if (confirmPending || confirmRecovering) return 3_000;
       if (query.state.status === "success") {
         const state = query.state.data?.state;
-        return state === "scheduled" || state === "running" || state === "paused" ? 5_000 : false;
+        return state === "scheduled" || state === "running" || state === "paused" || state === "failed"
+          ? 5_000
+          : false;
       }
       const openState = readinessQuery.data?.openRun?.state;
-      return openState === "scheduled" || openState === "running" || openState === "paused" ? 5_000 : false;
+      return openState === "scheduled" || openState === "running" || openState === "paused" || openState === "failed"
+        ? 5_000
+        : false;
     },
   });
 
@@ -170,15 +184,20 @@ export default function FactoryResetPage() {
       if (isTerminalRun(updated)) {
         lastActiveRunIdRef.current = null;
         handledEndedRunIdRef.current = updated.runId;
+        qc.setQueryData(["factoryReset", "current"], null);
         setPendingFocusView("report");
+        setFocusNonce((n) => n + 1);
         setTerminalRun(updated);
       } else {
+        qc.setQueryData(["factoryReset", "current"], updated);
         setPendingFocusView("active");
+        setFocusNonce((n) => n + 1);
       }
       await refreshAll();
     } catch (error) {
       if (error instanceof StepUpCancelledError) return;
       setActionError(formatFactoryResetError(error).message);
+      setErrorNonce((n) => n + 1);
     } finally {
       setActionPending(null);
     }
@@ -218,12 +237,17 @@ export default function FactoryResetPage() {
     }
 
     const endedRunId = lastActiveRunIdRef.current;
+    if (endedRunId && terminalRun?.runId === endedRunId) {
+      lastActiveRunIdRef.current = null;
+      handledEndedRunIdRef.current = endedRunId;
+      return;
+    }
+
     if (
       !endedRunId ||
       !currentSucceeded ||
       handledEndedRunIdRef.current === endedRunId ||
       actionPending !== null ||
-      terminalRun?.runId === endedRunId ||
       preview !== null
     ) {
       return;
@@ -238,9 +262,6 @@ export default function FactoryResetPage() {
       activeEl === document.body ||
       Boolean(panelContainerRef.current?.contains(activeEl));
 
-    let cancelled = false;
-    void qc.invalidateQueries({ queryKey: ["factoryReset", "readiness"] });
-
     void (async () => {
       const canStillFocus = () => {
         const el = document.activeElement;
@@ -250,33 +271,37 @@ export default function FactoryResetPage() {
         );
       };
 
-      if (currentData && isTerminalRun(currentData) && currentData.runId === endedRunId) {
-        if (cancelled) return;
-        if (canStillFocus()) setPendingFocusView("report");
-        setTerminalRun(currentData);
-        return;
-      }
-
       try {
+        if (currentData && isTerminalRun(currentData) && currentData.runId === endedRunId) {
+          if (!mountedRef.current) return;
+          if (canStillFocus()) {
+            setPendingFocusView("report");
+            setFocusNonce((n) => n + 1);
+          }
+          setTerminalRun(currentData);
+          void qc.invalidateQueries({ queryKey: ["factoryReset", "readiness"] });
+          return;
+        }
+
         const report = await api.report({ runId: endedRunId });
-        if (cancelled) return;
-        if (canStillFocus()) setPendingFocusView("report");
+        if (!mountedRef.current) return;
+        if (canStillFocus()) {
+          setPendingFocusView("report");
+          setFocusNonce((n) => n + 1);
+        }
         setTerminalRun(report);
+        void qc.invalidateQueries({ queryKey: ["factoryReset", "readiness"] });
       } catch {
-        if (cancelled) return;
+        if (!mountedRef.current) return;
         awaitingFallbackReadinessFocusRef.current = focusWasInPanelOrBody;
         await refetchReadiness();
-        if (cancelled) return;
+        if (!mountedRef.current) return;
         if (awaitingFallbackReadinessFocusRef.current && lastRunHeadingRef.current && canStillFocus()) {
           lastRunHeadingRef.current.focus();
           awaitingFallbackReadinessFocusRef.current = false;
         }
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [activeRun, actionPending, api, currentData, currentSucceeded, preview, qc, refetchReadiness, terminalRun?.runId]);
 
   useEffect(() => {
@@ -316,13 +341,15 @@ export default function FactoryResetPage() {
         </div>
       ) : null}
 
-      <div ref={panelContainerRef}>
+      <div ref={panelContainerRef} className="min-w-0">
       {activeRun ? (
         <RunActivePanel
           run={activeRun}
           actionPending={actionPending}
           actionError={actionError}
+          errorNonce={errorNonce}
           autoFocusHeading={shouldAutoFocus}
+          focusNonce={focusNonce}
           onCancel={() =>
             void runAction(
               "cancel",
@@ -361,8 +388,12 @@ export default function FactoryResetPage() {
         <RunReportPanel
           run={terminalRun}
           autoFocusHeading={shouldAutoFocus}
+          focusNonce={focusNonce}
           onStartAnother={() => {
+            lastActiveRunIdRef.current = null;
+            handledEndedRunIdRef.current = terminalRun.runId;
             setPendingFocusView("readiness");
+            setFocusNonce((n) => n + 1);
             setTerminalRun(null);
             setPreview(null);
             setConfirmRecovering(false);
@@ -371,14 +402,15 @@ export default function FactoryResetPage() {
         />
       ) : preview ? (
         <PreviewConfirmPanel
-          key={preview.previewToken}
           preview={preview}
           installationKind={readinessQuery.data?.installationKind}
           confirmPending={confirmPending}
           confirmRecovering={confirmRecovering}
           confirmError={confirmError}
           previewStale={previewStale}
+          refreshPending={previewMutation.isPending}
           autoFocusHeading={shouldAutoFocus}
+          focusNonce={focusNonce}
           onConfirm={(input) => void handleConfirm(input)}
           onRefreshPreview={() => {
             setPendingFocusView(null);
@@ -386,6 +418,7 @@ export default function FactoryResetPage() {
           }}
           onBack={() => {
             setPendingFocusView("readiness");
+            setFocusNonce((n) => n + 1);
             setPreview(null);
             setConfirmError(null);
             setConfirmRecovering(false);
@@ -399,12 +432,14 @@ export default function FactoryResetPage() {
           onOptionsChange={setOptions}
           onPreview={() => {
             setPendingFocusView("preview");
+            setFocusNonce((n) => n + 1);
             previewMutation.mutate(effectiveOptions);
           }}
           previewPending={previewMutation.isPending}
           onRefresh={() => void readinessQuery.refetch()}
           refreshing={readinessQuery.isFetching}
           autoFocusHeading={shouldAutoFocus}
+          focusNonce={focusNonce}
           lastRunHeadingRef={lastRunHeadingRef}
         />
       ) : null}

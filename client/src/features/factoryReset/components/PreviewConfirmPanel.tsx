@@ -34,10 +34,12 @@ interface PreviewConfirmPanelProps {
   confirmRecovering?: boolean;
   confirmError: string | null;
   previewStale: boolean;
+  refreshPending?: boolean;
   onConfirm: (input: ConfirmInput) => void;
   onRefreshPreview: () => void;
   onBack: () => void;
   autoFocusHeading?: boolean;
+  focusNonce?: number;
 }
 
 export function PreviewConfirmPanel({
@@ -47,22 +49,37 @@ export function PreviewConfirmPanel({
   confirmRecovering = false,
   confirmError,
   previewStale,
+  refreshPending = false,
   onConfirm,
   onRefreshPreview,
   onBack,
   autoFocusHeading = false,
+  focusNonce = 0,
 }: PreviewConfirmPanelProps) {
   const [checkedAcks, setCheckedAcks] = useState<Partial<Record<RequiredAcknowledgement, boolean>>>({});
   const [typedHost, setTypedHost] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
+  const prevPreviewTokenRef = useRef(preview.previewToken);
 
   useEffect(() => {
     if (autoFocusHeading) {
       headingRef.current?.focus();
     }
-  }, [autoFocusHeading]);
+  }, [autoFocusHeading, focusNonce]);
+
+  useEffect(() => {
+    if (prevPreviewTokenRef.current === preview.previewToken) return;
+    prevPreviewTokenRef.current = preview.previewToken;
+    setCheckedAcks({});
+    setTypedHost("");
+    // If focus dropped to body (for example, the stale-preview callout's Refresh button unmounted),
+    // restore focus to the preview heading so keyboard users never land on BODY.
+    if (document.activeElement === null || document.activeElement === document.body) {
+      headingRef.current?.focus();
+    }
+  }, [preview.previewToken]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
@@ -388,7 +405,16 @@ export function PreviewConfirmPanel({
             <Button type="submit" variant="danger" disabled={!canSubmit} loading={confirmPending}>
               Schedule factory reset
             </Button>
-            <Button type="button" variant="secondary" onClick={onRefreshPreview} disabled={confirmPending}>
+            <Button
+              type="button"
+              variant="secondary"
+              loading={refreshPending}
+              aria-disabled={confirmPending || refreshPending || undefined}
+              onClick={() => {
+                if (confirmPending || refreshPending) return;
+                onRefreshPreview();
+              }}
+            >
               Refresh preview
             </Button>
             <Button type="button" variant="ghost" onClick={onBack} disabled={confirmPending}>

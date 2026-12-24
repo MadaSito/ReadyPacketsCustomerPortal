@@ -54,12 +54,12 @@ function renderConsole(
             Record<string, Parameters<typeof superjson.deserialize>[0]>;
           const paths = url.pathname.slice("/rpc/".length).split(",");
           let status = 200;
-          const result = paths.map((p, index) => {
+          const result = await Promise.all(paths.map(async (p, index) => {
             const respond = records[p];
             if (!respond) throw new Error(`Unexpected test request: ${p}`);
             const input = data[index] === undefined ? undefined : superjson.deserialize(data[index]!);
             try {
-              return { result: { data: superjson.serialize(respond(input)) } };
+              return { result: { data: superjson.serialize(await respond(input)) } };
             } catch (err) {
               if (err instanceof FakeTrpcError) {
                 status = err.httpStatus;
@@ -73,7 +73,7 @@ function renderConsole(
               }
               throw err;
             }
-          });
+          }));
           return Response.json(result, { status });
         },
       }),
@@ -1477,5 +1477,434 @@ describe("Factory reset screens (Increment 25)", () => {
     const alertText = refusal.closest('[role="alert"]')?.textContent ?? refusal.textContent ?? "";
     expect(alertText.toLowerCase()).not.toContain("no local archives");
     expect(alertText.toLowerCase()).not.toContain("keeps no backups");
+  });
+
+  it("Q25-2(a): Refresh preview keeps the button mounted and never drops focus to BODY", async () => {
+    const user = userEvent.setup();
+    let previewCall = 0;
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => {
+        previewCall += 1;
+        return {
+          ...previewFixture,
+          previewToken: `preview_token_${previewCall}`,
+        };
+      },
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+
+    const refreshBtn = await screen.findByRole("button", { name: "Refresh preview" });
+    refreshBtn.focus();
+    expect(document.activeElement).toBe(refreshBtn);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(previewCall).toBe(2);
+    });
+    expect(document.activeElement).toBe(refreshBtn);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("Q25-2(b): Continue reset uses aria-disabled while in flight (never drops focus to BODY) and focuses the h2 or error wrapper on result", async () => {
+    const user = userEvent.setup();
+    const failedRun: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_q25_2b",
+      state: "failed",
+      startedAt: "2026-12-23T20:10:00.000Z",
+      stage: "orders",
+      stageIndex: 2,
+      plainStatus: "Audit seal failed; retry when ready.",
+      can: { cancel: false, start: false, continue: true, abandon: true },
+    };
+    const deferred: {
+      resolve?: (run: RunView) => void;
+      reject?: (err: Error) => void;
+    } = {};
+    let continueAttempt = 0;
+
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({
+        ...readyFixture,
+        canPreview: false,
+        openRun: failedRun,
+      }),
+      "factoryReset.current": () => failedRun,
+      "factoryReset.continue": () =>
+        new Promise<RunView>((resolve, reject) => {
+          continueAttempt += 1;
+          deferred.resolve = resolve;
+          deferred.reject = reject;
+        }),
+    });
+
+    const continueBtn = await screen.findByRole("button", { name: "Continue reset" });
+    continueBtn.focus();
+    expect(document.activeElement).toBe(continueBtn);
+
+    // Trigger Continue by keyboard; button stays enabled in DOM (aria-disabled) so focus stays on it while in flight.
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(continueAttempt).toBe(1);
+    });
+    expect(continueBtn).not.toBeDisabled();
+    expect(continueBtn).toHaveAttribute("aria-disabled", "true");
+    expect(document.activeElement).toBe(continueBtn);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Resolve with the run still failed -> focus moves to the active panel h2 (never BODY).
+    deferred.resolve?.({ ...failedRun, plainStatus: "Still failed after retry." });
+    await waitFor(() => {
+      const h2 = screen.getByRole("heading", { level: 2, name: "Factory reset failed" });
+      expect(document.activeElement).toBe(h2);
+    });
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Trigger Continue again and fail with an error -> focus moves to the error wrapper (never BODY).
+    continueBtn.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(continueAttempt).toBe(2);
+    });
+    expect(document.activeElement).toBe(continueBtn);
+
+    deferred.reject?.(
+      new FakeTrpcError(503, {
+        domainCode: "SIEM_SPOOL_INCOMPLETE",
+        reasonCode: "SIEM_SPOOL_INCOMPLETE",
+        requestId: "req_q25_2b_err",
+      }),
+    );
+    const errHeading = await screen.findByText("Action could not be completed");
+    const errWrapper = errHeading.closest('[role="alert"]')?.parentElement;
+    expect(document.activeElement).toBe(errWrapper);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("Q25-4: polls failed and paused runs, shows the abandoned report when another admin abandons, stops polling, and respects side-nav focus", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      for (const startState of ["failed", "paused"] as const) {
+        const activeRun: RunView = {
+          ...scheduledRunFixture,
+          runId: `run_q25_4_${startState}`,
+          state: startState,
+          startedAt: "2026-12-23T20:10:00.000Z",
+          stage: "orders",
+          stageIndex: 3,
+          plainStatus: startState === "failed" ? "Failed at orders stage." : "Paused at orders stage.",
+          can: { cancel: false, start: false, continue: true, abandon: true },
+        };
+        const abandonedReport: RunView = {
+          ...activeRun,
+          state: "abandoned",
+          finishedAt: "2026-12-23T20:20:00.000Z",
+          abandonedBy: "administrator",
+          plainStatus: "Abandoned by another administrator.",
+          can: { cancel: false, start: false, continue: false, abandon: false },
+        };
+        let currentRun: RunView | null = activeRun;
+        let lastRun: Readiness["lastRun"] = {
+          runId: "run_older_stale",
+          state: "completed",
+          finishedAt: "2026-12-20T10:00:00.000Z",
+        };
+        let currentCalls = 0;
+
+        const rendered = renderConsole(<FactoryResetPage />, {
+          "factoryReset.readiness": () => ({
+            ...readyFixture,
+            canPreview: currentRun === null,
+            openRun: currentRun,
+            lastRun,
+          }),
+          "factoryReset.current": () => {
+            currentCalls += 1;
+            return currentRun;
+          },
+          "factoryReset.report": () => abandonedReport,
+        });
+
+        const refreshBtn = await screen.findByRole("button", { name: "Refresh" });
+        refreshBtn.focus();
+        expect(document.activeElement).toBe(refreshBtn);
+
+        // Another administrator abandons the run.
+        currentRun = null;
+        lastRun = {
+          runId: abandonedReport.runId,
+          state: "abandoned",
+          finishedAt: abandonedReport.finishedAt!,
+        };
+
+        await vi.advanceTimersByTimeAsync(5_500);
+
+        const abandonedTitle = await screen.findByRole("heading", { level: 2, name: "Factory reset abandoned" });
+        expect(screen.getByText(`Run ${abandonedReport.runId}`)).toBeInTheDocument();
+        expect(document.activeElement).toBe(abandonedTitle);
+        expect(document.activeElement).not.toBe(document.body);
+
+        // Polling stops once terminal.
+        const callsAfter = currentCalls;
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(currentCalls).toBe(callsAfter);
+        rendered.unmount();
+      }
+
+      // When focus is inside the side navigation, abandoning externally updates to the report without stealing focus.
+      const pausedRun: RunView = {
+        ...scheduledRunFixture,
+        runId: "run_q25_4_nav",
+        state: "paused",
+        startedAt: "2026-12-23T20:10:00.000Z",
+        stage: "orders",
+        stageIndex: 3,
+        can: { cancel: false, start: false, continue: true, abandon: true },
+      };
+      const abandonedNav: RunView = {
+        ...pausedRun,
+        state: "abandoned",
+        finishedAt: "2026-12-23T20:21:00.000Z",
+        abandonedBy: "administrator",
+        can: { cancel: false, start: false, continue: false, abandon: false },
+      };
+      let navCurrent: RunView | null = pausedRun;
+      const withNav = renderConsole(
+        <div>
+          <nav aria-label="Side navigation">
+            <a href="/admin/audit">Audit log</a>
+          </nav>
+          <FactoryResetPage />
+        </div>,
+        {
+          "factoryReset.readiness": () => ({
+            ...readyFixture,
+            canPreview: navCurrent === null,
+            openRun: navCurrent,
+          }),
+          "factoryReset.current": () => navCurrent,
+          "factoryReset.report": () => abandonedNav,
+        },
+      );
+
+      await screen.findByRole("button", { name: "Refresh" });
+      const navLink = screen.getByRole("link", { name: "Audit log" });
+      navLink.focus();
+      expect(document.activeElement).toBe(navLink);
+
+      navCurrent = null;
+      await vi.advanceTimersByTimeAsync(5_500);
+      await screen.findByRole("heading", { level: 2, name: "Factory reset abandoned" });
+      expect(document.activeElement).toBe(navLink);
+      withNav.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Q25-5: failed-before-start report (startedAt === null) explains reset did not start instead of claiming no SIEM destinations configured", () => {
+    const failedBeforeStart: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_q25_5",
+      state: "failed",
+      startedAt: null,
+      finishedAt: "2026-12-23T20:06:00.000Z",
+      evidence: {
+        state: "failed",
+        summary: "failed",
+        mail: { recipients: 1, sent: 0, failed: 1, otherThanActor: 0 },
+        siem: [{ destinationName: "Primary SIEM", status: "failed" }],
+      },
+      spool: [],
+      plainStatus: "Evidence delivery failed before the reset started.",
+    };
+
+    renderUi(<RunReportPanel run={failedBeforeStart} />);
+
+    expect(
+      screen.getByText("Reset did not start, so no audit entries were queued for SIEM."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No SIEM spool destinations configured.")).not.toBeInTheDocument();
+  });
+
+  it("Q25-7: first press of Return to readiness checks after this tab's own Abandon or completed Start shows readiness and focuses its h2", async () => {
+    const user = userEvent.setup();
+    const pausedRun: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_q25_7_abandon",
+      state: "paused",
+      startedAt: "2026-12-23T20:10:00.000Z",
+      stage: "orders",
+      stageIndex: 3,
+      can: { cancel: false, start: false, continue: true, abandon: true },
+    };
+    const abandonedRun: RunView = {
+      ...pausedRun,
+      state: "abandoned",
+      finishedAt: "2026-12-23T20:15:00.000Z",
+      abandonedBy: "administrator",
+      can: { cancel: false, start: false, continue: false, abandon: false },
+    };
+
+    let currentRun: RunView | null = pausedRun;
+    let lastRun: Readiness["lastRun"] = null;
+    const first = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({
+        ...readyFixture,
+        canPreview: currentRun === null,
+        openRun: currentRun,
+        lastRun,
+      }),
+      "factoryReset.current": () => currentRun,
+      "factoryReset.report": () => abandonedRun,
+      "factoryReset.abandon": () => {
+        currentRun = null;
+        lastRun = {
+          runId: abandonedRun.runId,
+          state: "abandoned",
+          finishedAt: abandonedRun.finishedAt!,
+        };
+        return abandonedRun;
+      },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Abandon reset" }));
+    await user.type(
+      screen.getByLabelText("Type this installation's canonical host name to abandon"),
+      "portal.example.test",
+    );
+    await user.click(screen.getByRole("button", { name: "Confirm abandon" }));
+
+    await screen.findByRole("heading", { level: 2, name: "Factory reset abandoned" });
+
+    // Single click on Return to readiness checks must stay on readiness (not bounce back to report) and focus h2.
+    await user.click(screen.getByRole("button", { name: "Return to readiness checks" }));
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    expect(screen.queryByRole("heading", { level: 2, name: "Factory reset abandoned" })).not.toBeInTheDocument();
+    const readinessH2 = await screen.findByRole("heading", {
+      level: 2,
+      name: "Latest factory reset run: abandoned",
+    });
+    expect(document.activeElement).toBe(readinessH2);
+    first.unmount();
+  });
+
+  it("Q25-9: readiness precondition list and items use min-w-0 and wrapping so 320 px layouts do not overflow", () => {
+    const longCodeReadiness: Readiness = {
+      ...readyFixture,
+      checks: [
+        {
+          code: "SIEM_SPOOL_INCOMPLETE",
+          ok: false,
+          plainReason: "A SIEM spool destination is currently incomplete and blocking readiness.",
+        },
+      ],
+    };
+
+    renderUi(
+      <ReadinessPanel
+        readiness={longCodeReadiness}
+        options={{ staff: false, backups: false, configuration: false }}
+        onOptionsChange={vi.fn()}
+        onPreview={vi.fn()}
+        previewPending={false}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+
+    const list = screen.getByRole("list", { name: "Factory reset readiness checks" });
+    expect(list.className).toContain("min-w-0");
+    const item = list.querySelector("li");
+    expect(item?.className).toContain("min-w-0");
+    const codeEl = screen.getByText("SIEM_SPOOL_INCOMPLETE");
+    expect(codeEl.className).toContain("[overflow-wrap:anywhere]");
+  });
+
+  it("Q25-11b: abandon form advises restoring from backup only when backups still exist, and plainly states when backups were deleted or partly deleted", async () => {
+    const user = userEvent.setup();
+    const basePaused: RunView = {
+      ...scheduledRunFixture,
+      runId: "run_q25_11b",
+      state: "paused",
+      startedAt: "2026-12-23T20:10:00.000Z",
+      stage: "configuration",
+      stageIndex: 10,
+      can: { cancel: false, start: false, continue: true, abandon: true },
+    };
+
+    // 1. Backups still exist (kept)
+    const keptRender = renderUi(
+      <RunActivePanel
+        run={{
+          ...basePaused,
+          effectiveOptions: { staff: false, configuration: false, backups: "kept" },
+        }}
+        actionPending={null}
+        actionError={null}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Abandon reset" }));
+    expect(screen.getByText(/inspect or restore from backup\./)).toBeInTheDocument();
+    keptRender.unmount();
+
+    // 2. Backups already deleted by this run
+    const deletedRender = renderUi(
+      <RunActivePanel
+        run={{
+          ...basePaused,
+          options: { staff: false, configuration: false, backups: true },
+          effectiveOptions: { staff: false, configuration: false, backups: "deleted" },
+        }}
+        actionPending={null}
+        actionError={null}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Abandon reset" }));
+    expect(screen.getByText(/Local backups on this server were already deleted by this run/)).toBeInTheDocument();
+    expect(screen.queryByText(/inspect or restore from backup\./)).not.toBeInTheDocument();
+    deletedRender.unmount();
+
+    // 3. Backups partly deleted before run stopped
+    const partialRender = renderUi(
+      <RunActivePanel
+        run={{
+          ...basePaused,
+          stage: "backups",
+          stageIndex: 9,
+          options: { staff: false, configuration: false, backups: true },
+          effectiveOptions: { staff: false, configuration: false, backups: "partly_deleted" },
+          removed: [{ category: "backups", label: "Local backups", count: 2 }],
+        }}
+        actionPending={null}
+        actionError={null}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Abandon reset" }));
+    expect(screen.getByText(/Some local backup archives were already deleted by this run/)).toBeInTheDocument();
+    expect(screen.queryByText(/inspect or restore from backup\./)).not.toBeInTheDocument();
+    partialRender.unmount();
   });
 });
