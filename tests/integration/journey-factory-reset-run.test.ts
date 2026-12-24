@@ -4,7 +4,7 @@
  * MANIFEST_CHANGED. SYNTHETIC data only (example.test).
  */
 import { spawnSync } from "node:child_process";
-import { utimes } from "node:fs/promises";
+import { chmod, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, DELETE_BATCH, MAIL_SETTINGS_RESET, NOTICES_QUEUED, RUNNER_LIMITS, STEP_BUDGET_MS } from "../../server/modules/factoryReset/runner.js";
@@ -484,6 +484,73 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     const [[report]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string }]];
     expect(JSON.parse(report!.c).notRemoved.still_referenced).toBeGreaterThanOrEqual(1);
     expect(JSON.parse(report!.c).notices).toContain(BACKUPS_DELETED); // N-25t: the report records the choice
+  });
+  it("L-25al/L-25af: a partial archive delete on the first call counts what it purged; continue does not double-count; abandon reads partly_deleted", async () => {
+    const storage = createObjectStorage({ config: { storageDir: sys.config.storageDir }, logger: silentLogger });
+    const now = sys.clock.now();
+    const insertArchive = async (key: string, i: number) => {
+      const publicId = ulid(now.getTime() + 100 + i);
+      await sys.t.pool.query(`INSERT INTO backup_archives (public_id, state, installation_id, release_ref, storage_key, created_at, updated_at)
+        VALUES (?, 'completed', 'synthetic-installation', 'synthetic', ?, ?, ?)`, [publicId, key, now, now]);
+      return publicId;
+    };
+    // Two ordinary archives, and one the storage layer refuses to delete (not owner-only: safe custody fails, not ENOENT).
+    const deletable = [storage.newKey("backups"), storage.newKey("backups")];
+    for (const key of deletable) await storage.put(key, Buffer.from("synthetic archive"));
+    const stuck = storage.newKey("backups");
+    await writeFile(join(sys.config.storageDir, stuck), "synthetic stuck archive");
+    await chmod(join(sys.config.storageDir, stuck), 0o644);
+    const archiveIds = [await insertArchive(deletable[0]!, 0), await insertArchive(stuck, 1), await insertArchive(deletable[1]!, 2)];
+    const removedBackups = async () => {
+      const [[row]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runId])) as unknown as [[{ c: string }]];
+      return (JSON.parse(row!.c) as { removed: Record<string, number> }).removed.removed_backups ?? 0;
+    };
+    const untilStopped = async () => {
+      for (let i = 0; i < 40; i += 1) {
+        const run = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId }));
+        if (run.state !== "running") return run;
+      }
+      throw new Error("run did not stop");
+    };
+    type Effective = { effectiveOptions: { backups: string } };
+
+    const runId = await confirmAndWait({ staff: false, backups: true, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    // A full step budget: the run goes through the earlier stages and reaches backups in a few calls.
+    const started = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    try {
+      const failed = started.state === "running" ? await untilStopped() : started;
+      // The first (and only) call purged the two deletable archives, then threw for the stuck one.
+      expect(failed).toMatchObject({ state: "failed", stage: "backups", lastReasonCode: "BACKUP_DELETE_PARTIAL" });
+      expect(await removedBackups()).toBe(2);
+      for (const key of deletable) await expect(storage.stat(key)).resolves.toBeNull();
+      expect(await count("SELECT COUNT(*) AS n FROM backup_archives WHERE storage_key IS NOT NULL AND public_id IN (?)", [archiveIds])).toBe(1);
+      // A failed run can still be continued: the backups are still to be deleted.
+      await freshStepUp();
+      expect(Browser.ok(await admin.browser.query<Effective>("factoryReset.report", { runId })).effectiveOptions.backups).toBe("to_delete");
+
+      // Continue after the failure: the stuck archive fails again, nothing new was purged, and the count stays 2.
+      sys.clock.advance(61_000);
+      await freshStepUp();
+      expect(await untilStopped()).toMatchObject({ state: "failed", stage: "backups", lastReasonCode: "BACKUP_DELETE_PARTIAL" });
+      expect(await removedBackups()).toBe(2);
+
+      // Abandon: the audit and the view both read partly_deleted (2 archives removed before the run stopped).
+      sys.clock.advance(61_000);
+      await freshStepUp();
+      const abandoned = Browser.ok(await admin.browser.mutate<Run & Effective>("factoryReset.abandon", { runId, confirmationHost: HOST }));
+      expect(abandoned).toMatchObject({ state: "abandoned", effectiveOptions: { backups: "partly_deleted" } });
+      const event = (await sys.audit({ eventName: "platform.factory_reset.abandoned" })).at(-1);
+      expect(event!.attributes).toMatchObject({ stage: "backups", backups_outcome: "partly_deleted" });
+      expect(event!.safeCounts).toMatchObject({ removed_backups: 2 });
+
+    } finally {
+      // Never leave the gate held for the later tests, then clean up the stuck object so later runs see no archive.
+      if (await sys.container.services.factoryReset.gate.isHeld()) await releaseFactoryReset(sys.container.services, HOST, "ABANDON").catch(() => undefined);
+      await rm(join(sys.config.storageDir, stuck), { force: true });
+      await sys.t.pool.query("DELETE FROM backup_archives WHERE public_id IN (?)", [archiveIds]);
+    }
   });
   it("N-r: a stage that deletes does not start until the audit log is sealed and spooled; the run fails continuably and resumes", async () => {
     await sys.t.pool.query(`INSERT INTO order_name_history (order_id, old_name, new_name, actor_role, created_at)

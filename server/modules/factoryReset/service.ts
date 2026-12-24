@@ -5,7 +5,6 @@
 import { and, desc, eq, gte, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden } from "../../core/errors.js";
-import { getRequestContext } from "../../core/requestContext.js";
 import { ulid } from "../../core/ids.js";
 import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { CATEGORY_LABELS, type Category } from "./categories.js";
@@ -277,19 +276,16 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   /**
    * D3 + LD-25-3: the housekeeping sweep: record overdue expiries, then retry notices a stopped winner left due.
-   * N-25ai: a failure of the retry never fails a sweep whose expiry already committed; it is logged as a warning with
-   * the sweep's correlation id and the next sweep retries.
+   * N-25ai: a failure of the retry never fails a sweep whose expiry already committed; it is logged as a warning (the
+   * logger adds the job's correlation id) and the next sweep retries.
    */
   async function sweep(): Promise<number> {
     const expired = await expireNow();
     try {
       await sendStrandedExpiredNotices();
     } catch (error) {
-      const context = getRequestContext();
-      deps.logger.warn("factory reset stranded expiry notices failed", {
-        correlationId: context?.correlationId ?? context?.requestId ?? null,
-        error: error instanceof Error ? error.name : "unknown",
-      });
+      // N-25ao: the logger adds correlation_id from the job's request context.
+      deps.logger.warn("factory reset stranded expiry notices failed", { error: error instanceof Error ? error.name : "unknown" });
     }
     return expired;
   }

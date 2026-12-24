@@ -1347,15 +1347,19 @@ C5 (D12) — the run view and report add `effectiveOptions { staff, configuratio
 `kept` | `to_delete` | `deleted` | `partly_deleted` | `skipped_docker` (one closed set, `shared/factoryResetOutcomes.ts`);
 `options` stays the stored request. N-25ag: the outcome is computed from the state the view reports, so a stored
 `scheduled` run past its deadline reads expired, never `to_delete`. LD-25-4: `to_delete` only while a stage can still
-run (`scheduled`, or started and `running`, `paused` or `failed`). L-25af: a cancelled, expired or abandoned run, or
-one that failed before it started, whose backups stage did not complete reports `partly_deleted` when that stage
-removed archives (`removed_backups` > 0; a partial delete failure counts the archives it did purge before the step
-fails) and `kept` when it removed none. The completed and abandoned audits carry `backups_outcome` (same set),
+run (`scheduled`, or started and `running`, `paused` or `failed`). L-25af: an abandoned run (administrator or host
+release) whose backups stage did not complete reports `partly_deleted` when that stage removed archives
+(`removed_backups` > 0; a partial delete failure counts the archives it did purge before the step fails) and `kept`
+when it removed none; a cancelled or expired run, or one that failed before it started, never started, so it
+reports `kept`. The completed and abandoned audits carry `backups_outcome` (same set),
 forwarded by the catalogue entries of `platform.factory_reset.completed` and `platform.factory_reset.abandoned`; a
 value outside the set is withheld by the projection.
 
 Follow-ups: LD-25-1 (Inc 24 pickers: a tombstoned public id counts as 1 until encrypt); LD-25-2 (the upgrade
-refusal is proven against a CI-made minimal table on a pre-Increment-25 baseline, not the migrated table).
+refusal is proven against a CI-made minimal table on a pre-Increment-25 baseline, not the migrated table);
+N-25am (unlinks still in flight when a run is released or abandoned can make `partly_deleted`/`kept` understate what
+was removed); N-25an (if the count write inside the partial-delete catch fails, its error replaces the original
+BACKUP_DELETE_PARTIAL and the count is dropped).
 
 ## Appendix — table classification (r2 content of the manifest)
 
