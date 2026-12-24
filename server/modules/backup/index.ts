@@ -295,6 +295,12 @@ export interface BackupModule extends ModuleLifecycle {
   ): Promise<boolean>;
 }
 
+/**
+ * Q25-1: the files module's `backupFiles` pages are bounded by its `boundedLimit` rule (1 to 100 per page, refused
+ * with INVALID_FILE_LIMIT above that; files/index.ts). Backup asks for exactly that maximum and follows the cursor.
+ */
+export const BACKUP_FILES_PAGE_LIMIT = 100;
+
 interface FilesBackupCollectorLike {
   backupFiles(
     tx: Tx,
@@ -505,13 +511,14 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       await conn.end().catch(() => {});
     }
 
-    // Also include any custom files collector registered in unit harnesses
+    // Also walk the files module's own backup traversal when it is registered (the application container does; the
+    // backup CLI runtime does not). Q25-1: pages of BACKUP_FILES_PAGE_LIMIT, the files module's maximum.
     const filesMod = deps.services.files as unknown as Partial<FilesBackupCollectorLike> | undefined;
     if (filesMod && typeof filesMod.backupFiles === "function") {
       let cursor: string | undefined;
       while (true) {
         const page = await deps.db.transaction((tx) =>
-          filesMod.backupFiles!(tx, { ...(cursor ? { after: cursor } : {}), limit: 250 }),
+          filesMod.backupFiles!(tx, { ...(cursor ? { after: cursor } : {}), limit: BACKUP_FILES_PAGE_LIMIT }),
         );
         for (const item of page.items) {
           if (!collected.has(item.storageKey)) {
