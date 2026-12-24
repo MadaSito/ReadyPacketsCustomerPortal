@@ -156,6 +156,13 @@ function DraftEditor({
   const [retiredStageKeys, setRetiredStageKeys] = useState<readonly string[]>(() => initial.retiredStageKeys ?? []);
   const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
   const [studioFocusRequest, setStudioFocusRequest] = useState<{ stageIndex: number; group: StudioSettingGroup; nonce: number } | null>(null);
+  const [pendingJump, setPendingJump] = useState<{
+    issue: WorkflowIssue;
+    targetTab: "phases" | "wizard";
+    targetStep?: WizardStepId;
+    nonce: number;
+  } | null>(null);
+  const consumedJumpNonceRef = useRef<number | null>(null);
   const published = useRef<PublishResult | null>(null);
   const publishButton = useRef<HTMLButtonElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -419,48 +426,75 @@ function DraftEditor({
   };
 
   /**
-   * Increment 06 / Increment 26 D7: findings jump to the field. Opens the Phases tab for `stages.*` issues
-   * or the wizard step that owns the problem, then focuses the exact control (by `data-issue-path` or path id),
-   * or a control whose error text matches, or that step's problem list.
+   * Increment 06 / Increment 26 D7 / Increment 27 LD-27-25: findings jump to the field. Opens the Phases tab for
+   * `stages.*` issues or the wizard step that owns the problem, then consumes `pendingJump` in an effect once the
+   * destination tab and step have rendered so focus never lands on a stale panel or unmounted control.
    */
   const jump = (issue: WorkflowIssue) => {
     setFindingsOpen(false);
     const isStageIssue = issue.path.startsWith("stages.");
+    const nonce = Date.now() + Math.random();
     if (isStageIssue) {
       setTab("phases");
       const m = /^stages\.(\d+)\b/.exec(issue.path);
       if (m) {
         const stageIndex = Number(m[1]);
         const group = studioGroupForIssuePath(issue.path);
-        setStudioFocusRequest({ stageIndex, group, nonce: Date.now() + Math.random() });
+        setStudioFocusRequest({ stageIndex, group, nonce });
       }
+      setPendingJump({ issue, targetTab: "phases", nonce });
     } else {
+      const targetStep = stepOfIssue(issue);
       setTab("wizard");
-      goTo(stepOfIssue(issue));
+      goTo(targetStep);
+      setPendingJump({ issue, targetTab: "wizard", targetStep, nonce });
     }
+  };
+
+  useEffect(() => {
+    if (!pendingJump || consumedJumpNonceRef.current === pendingJump.nonce) return;
+    if (tab !== pendingJump.targetTab) return;
+    if (pendingJump.targetTab === "wizard" && pendingJump.targetStep && step !== pendingJump.targetStep) return;
+
+    const { issue, targetTab, nonce } = pendingJump;
+    const isStageIssue = targetTab === "phases";
     const stageMatch = /^stages\.(\d+)\./.exec(issue.path);
-    const focusTarget = (attempt: number) => {
-      const byDataPath = findTaggedIssueElement(issue.path);
-      if (!byDataPath && stageMatch) {
-        const toggle = document.querySelector<HTMLButtonElement>(`[data-phase-toggle-index="${stageMatch[1]}"]`);
-        if (toggle && toggle.getAttribute("aria-expanded") === "false") {
-          toggle.click();
-          if (attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
+
+    const applyFocus = (allowFallback: boolean): boolean => {
+      if (isStageIssue && stageMatch) {
+        const byDataPath = findTaggedIssueElement(issue.path);
+        if (!byDataPath) {
+          const toggle = document.querySelector<HTMLButtonElement>(`[data-phase-toggle-index="${stageMatch[1]}"]`);
+          if (toggle && toggle.getAttribute("aria-expanded") === "false") {
+            toggle.click();
+            return false;
+          }
         }
       }
       const target = resolveStudioIssueFocusTarget(issue.path, {
         fallbackMessage: issue.message,
-        includeWizardFallbacks: true,
+        includeWizardFallbacks: !isStageIssue,
+        allowStudioPanelFallback: isStageIssue && allowFallback,
       });
-      if (!target && attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
-      if (!target) return;
-      focusIssueTarget(target);
-      if (document.activeElement !== target && attempt < 5) {
-        window.setTimeout(() => focusTarget(attempt + 1), 30);
-      }
+      return focusIssueTarget(target);
     };
-    window.setTimeout(() => focusTarget(0), 0);
-  };
+
+    if (applyFocus(!isStageIssue)) {
+      consumedJumpNonceRef.current = nonce;
+      return;
+    }
+
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      applyFocus(true);
+      consumedJumpNonceRef.current = nonce;
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [pendingJump, tab, step]);
 
   const busy = save.isPending;
   const saveButton = (
@@ -1014,13 +1048,20 @@ function StepBody(props: StepBodyProps) {
     rules: "Optional. List what must be uploaded or accepted before an order can leave a status. Workflows without phases can also group statuses so a group locks when the order leaves it. Publishing these rules needs the workflow rules setting turned on in Settings.",
     review: "Check the summary, then publish. Orders already in progress keep the version they started on.",
   };
+  const problemsTitle = blocked ? "Fix these problems to continue" : "Problems found when the draft was last saved";
   const problems =
-    step === "review" || (findingsOpen && !blocked) ? null : (
-      <div id="wf-step-problems" tabIndex={-1} className="outline-none">
+    step === "review" || (findingsOpen && !blocked) || stepIssues.length === 0 ? null : (
+      <div
+        id="wf-step-problems"
+        role="group"
+        aria-label={problemsTitle}
+        tabIndex={-1}
+        className="rounded-[var(--radius-control)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+      >
         <IssueList
           issues={stepIssues}
           live={blocked}
-          title={blocked ? "Fix these problems to continue" : "Problems found when the draft was last saved"}
+          title={problemsTitle}
           onJump={props.onJump}
         />
       </div>

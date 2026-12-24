@@ -74,12 +74,13 @@ export function resolveStudioIssueFocusTarget(
   options?: {
     fallbackMessage?: string;
     includeWizardFallbacks?: boolean;
+    allowStudioPanelFallback?: boolean;
   },
 ): HTMLElement | null {
   const byId = issuePath ? document.getElementById(issueFieldId(issuePath)) : null;
   const byDataRaw = findTaggedIssueElement(issuePath);
   const exact = byId ?? resolveTaggedContainer(byDataRaw);
-  if (exact) return exact;
+  if (exact?.isConnected) return exact;
 
   if (options?.includeWizardFallbacks) {
     if (options.fallbackMessage) {
@@ -89,25 +90,29 @@ export function resolveStudioIssueFocusTarget(
             .split(" ")
             .some((id) => id && document.getElementById(id)?.textContent?.includes(options.fallbackMessage!)),
         ) ?? null;
-      if (byMessage) return byMessage;
+      if (byMessage?.isConnected) return byMessage;
     }
     const stepProblems = document.getElementById("wf-step-problems");
-    if (stepProblems) return stepProblems;
+    if (stepProblems?.isConnected) return stepProblems;
   }
+
+  if (options?.allowStudioPanelFallback === false) return null;
 
   const studioRoot = document.getElementById("studio-phase-settings");
   const activePanel = studioRoot?.querySelector<HTMLElement>('[role="tabpanel"]') ?? null;
-  if (!activePanel) return null;
+  if (!activePanel?.isConnected) return null;
 
   const panelHeading = activePanel.querySelector<HTMLElement>(PANEL_HEADING_SELECTOR);
-  return firstSafeInvalidIn(activePanel) ?? firstTextEntryIn(activePanel) ?? panelHeading;
+  const fallback = firstSafeInvalidIn(activePanel) ?? firstTextEntryIn(activePanel) ?? panelHeading;
+  return fallback?.isConnected ? fallback : null;
 }
 
-export function focusIssueTarget(target: HTMLElement | null): void {
-  if (!target) return;
+export function focusIssueTarget(target: HTMLElement | null): boolean {
+  if (!target?.isConnected) return false;
   target.scrollIntoView?.({
     block: "center",
     behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
   });
   target.focus({ preventScroll: true });
+  return target.isConnected && document.activeElement === target;
 }

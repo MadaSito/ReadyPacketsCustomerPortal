@@ -12,6 +12,7 @@ import { STUDIO_SETTING_GROUPS, STUDIO_SETTING_GROUP_LABELS, workflowStageSchema
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
 import { PhaseWebhookSlot } from "@/features/integrations/phaseSlots";
 import { PhaseFileSyncSlot } from "@/features/storage/phaseSlots";
+import { PhaseQuestionsSection, type StageQuestionTemplate } from "@/ui/phases/PhaseQuestionsSection";
 import type { PhaseFileSyncSlotValue, PhaseSlotProps, PhaseWebhookSlotValue } from "@/ui/phases/slotTypes";
 import AdminWorkflowsPage from "../../AdminWorkflowsPage";
 import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
@@ -2140,5 +2141,356 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
       window.matchMedia = originalMatchMedia;
     }
+  });
+
+  describe("N-27cr (LD-27-25): PhaseQuestionsSection reorder focus & stable row keys", () => {
+    function renderQuestionsHarness(initial: readonly StageQuestionTemplate[]) {
+      let latest: StageQuestionTemplate[] = [...initial];
+      function Harness() {
+        const [items, setItems] = useState<StageQuestionTemplate[]>(() => [...initial]);
+        return (
+          <main>
+            <PhaseQuestionsSection
+              questions={items}
+              onChange={(next) => {
+                latest = next;
+                setItems(next);
+              }}
+              errors={{}}
+              disabled={false}
+              id={(suffix) => `q-test-${suffix}`}
+              stageIndex={0}
+              stageLabel="Intake"
+            />
+          </main>
+        );
+      }
+      const rendered = renderUi(<Harness />);
+      return { ...rendered, getLatest: () => latest };
+    }
+
+    const THREE_QUESTIONS: StageQuestionTemplate[] = [
+      { key: "q_1", prompt: "First", required: false },
+      { key: "q_2", prompt: "Second", required: true },
+      { key: "q_3", prompt: "Third", required: false },
+    ];
+
+    it("moves Q2 up to top without remounting, focuses opposite Move down button, keeps typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q2Input = screen.getByLabelText(/Question 2 prompt/i);
+      const q2RowBefore = q2Input.closest("li");
+      await user.type(q2Input, " edited");
+      const moveUp = screen.getByRole("button", { name: "Move question 2 up" });
+      await user.click(moveUp);
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 1 down" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 1 prompt/i)).toHaveValue("Second edited");
+      expect(screen.getByLabelText(/Question 1 prompt/i).closest("li")).toBe(q2RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_2", "Second edited"],
+        ["q_1", "First"],
+        ["q_3", "Third"],
+      ]);
+    });
+
+    it("moves Q2 down to bottom without remounting, focuses opposite Move up button, keeps typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q2Input = screen.getByLabelText(/Question 2 prompt/i);
+      const q2RowBefore = q2Input.closest("li");
+      await user.type(q2Input, " moved");
+      await user.click(screen.getByRole("button", { name: "Move question 2 down" }));
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 3 up" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 3 prompt/i)).toHaveValue("Second moved");
+      expect(screen.getByLabelText(/Question 3 prompt/i).closest("li")).toBe(q2RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_1", "First"],
+        ["q_3", "Third"],
+        ["q_2", "Second moved"],
+      ]);
+    });
+
+    it("moves Q1 down into middle, keeps focus on same-direction Move down button, preserves typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q1Input = screen.getByLabelText(/Question 1 prompt/i);
+      const q1RowBefore = q1Input.closest("li");
+      await user.type(q1Input, " draft");
+      await user.click(screen.getByRole("button", { name: "Move question 1 down" }));
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 2 down" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 2 prompt/i)).toHaveValue("First draft");
+      expect(screen.getByLabelText(/Question 2 prompt/i).closest("li")).toBe(q1RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_2", "Second"],
+        ["q_1", "First draft"],
+        ["q_3", "Third"],
+      ]);
+    });
+
+    it("moves Q3 up into middle, keeps focus on same-direction Move up button, preserves typed text and order", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness(THREE_QUESTIONS);
+      const q3Input = screen.getByLabelText(/Question 3 prompt/i);
+      const q3RowBefore = q3Input.closest("li");
+      await user.type(q3Input, " updated");
+      await user.click(screen.getByRole("button", { name: "Move question 3 up" }));
+
+      const expectedBtn = screen.getByRole("button", { name: "Move question 2 up" });
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(expectedBtn);
+      expect(screen.getByLabelText(/Question 2 prompt/i)).toHaveValue("Third updated");
+      expect(screen.getByLabelText(/Question 2 prompt/i).closest("li")).toBe(q3RowBefore);
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["q_1", "First"],
+        ["q_3", "Third updated"],
+        ["q_2", "Second"],
+      ]);
+    });
+
+    it("reorders a duplicate-key pair cleanly by position without key collision or focus drop", async () => {
+      const user = userEvent.setup();
+      const { getLatest } = renderQuestionsHarness([
+        { key: "dup_key", prompt: "Dup A", required: false },
+        { key: "dup_key", prompt: "Dup B", required: true },
+      ]);
+      const textareas = screen.getAllByRole("textbox");
+      await user.type(textareas[1]!, " edited");
+      await user.click(screen.getByRole("button", { name: "Move question 2 up" }));
+
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move question 1 down" }));
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["dup_key", "Dup B edited"],
+        ["dup_key", "Dup A"],
+      ]);
+
+      await user.click(screen.getByRole("button", { name: "Move question 1 down" }));
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move question 2 up" }));
+      expect(getLatest().map((q) => [q.key, q.prompt])).toEqual([
+        ["dup_key", "Dup A"],
+        ["dup_key", "Dup B edited"],
+      ]);
+    });
+  });
+
+  describe("LD-27-25 B/C/D: DraftEditor S27-16/S27-17 non-stage Show & S27-18 duplicate question ids", () => {
+    function setupDraftWithIssues(draftId: string) {
+      const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB1";
+      handlers.set("orders.admin.workflows.drafts.get", () => ({
+        publicId: draftId,
+        workflowPublicId: WF_ID,
+        workflowKey: "ld2725_wf",
+        name: "LD-27-25 Workflow",
+        rowVersion: 1,
+        publishable: false,
+        layout: { nodes: [] },
+        issues: [
+          {
+            severity: "error",
+            code: "STATE_UNREACHABLE",
+            path: "states.2",
+            message: "Status Orphan is never reached from the starting status.",
+          },
+          {
+            severity: "error",
+            code: "TRANSITION_NOBODY",
+            path: "transitions.0.allowedBy",
+            message: "Choose at least one role that may move orders from New to Completed.",
+          },
+          {
+            severity: "error",
+            code: "STAGE_QUESTION_KEY_DUPLICATE",
+            path: "stages.0.questions.1.key",
+            message: "Duplicate question key dup_key.",
+          },
+        ],
+        definition: {
+          version: 1,
+          name: "LD-27-25 Workflow",
+          states: [
+            { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+            { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+            { key: "orphan", label: "Orphan", customerLabel: "Orphan", kind: "normal", tone: "neutral" },
+          ],
+          transitions: [
+            { from: "new", to: "completed", allowedBy: [], notifyCustomer: false, requiresNote: false },
+          ],
+          stages: [
+            makeStage({
+              key: "intake",
+              customerLabel: "Intake",
+              statusKeys: ["new"],
+              questions: [
+                { key: "dup_key", prompt: "First duplicate", required: false },
+                { key: "dup_key", prompt: "Second duplicate", required: true },
+              ],
+            }),
+          ],
+        },
+      }));
+      handlers.set("orders.admin.statuses.list", () => []);
+      handlers.set("orders.statusCatalog.list", () => []);
+      handlers.set("compliance.policies.listPublished", () => []);
+      handlers.set("storage.fileSync.listTargets", () => []);
+      handlers.set("orders.admin.workflows.list", () => [
+        { publicId: WF_ID, key: "ld2725_wf", name: "LD-27-25 Workflow", isDefault: false },
+      ]);
+    }
+
+    function setViewportDesktop(isDesktop: boolean) {
+      const originalInnerWidth = window.innerWidth;
+      const originalMatchMedia = window.matchMedia;
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: isDesktop ? 1440 : 320 });
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes("min-width: 1280px") ? isDesktop : false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+      return () => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
+        window.matchMedia = originalMatchMedia;
+      };
+    }
+
+    for (const mode of [
+      { label: "narrow (320px real Drawer)", isDesktop: false },
+      { label: "wide (1440px docked panel)", isDesktop: true },
+    ]) {
+      it(`S27-16 + S27-17 (${mode.label}): real DraftEditor Show on STATE_UNREACHABLE lands on named #wf-step-problems group inside transitions step`, async () => {
+        const restoreViewport = setViewportDesktop(mode.isDesktop);
+        try {
+          const user = userEvent.setup();
+          setupDraftWithIssues(`draft-ld2725-unreach-${mode.isDesktop ? "wide" : "narrow"}`);
+          renderUi(
+            <main id="main">
+              <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+            </main>,
+            { path: `/admin/workflows/drafts/draft-ld2725-unreach-${mode.isDesktop ? "wide" : "narrow"}` },
+          );
+          await screen.findByLabelText(/Customer-facing phase label/i);
+
+          if (!mode.isDesktop) {
+            await user.click(screen.getByRole("button", { name: /^Validation/i }));
+            await screen.findByRole("dialog", { name: /Validation/i });
+          }
+
+          await user.click(screen.getByRole("button", { name: /Status Orphan is never reached/i }));
+
+          await waitFor(() => {
+            const active = document.activeElement as HTMLElement | null;
+            expect(active).not.toBeNull();
+            expect(active).not.toBe(document.body);
+            expect(active?.isConnected).toBe(true);
+            expect(active?.id).toBe("wf-step-problems");
+            expect(active?.getAttribute("role")).toBe("group");
+            const accessibleName = active?.getAttribute("aria-label") || active?.getAttribute("aria-labelledby");
+            expect(Boolean(accessibleName && accessibleName.trim().length > 0)).toBe(true);
+          });
+          // Confirm we are on the Transitions wizard step (where unreachable statuses are wired)
+          expect(screen.getByRole("heading", { level: 2, name: "Transitions" })).toBeInTheDocument();
+        } finally {
+          restoreViewport();
+        }
+      });
+
+      it(`S27-16 + S27-17 (${mode.label}): real DraftEditor Show on TRANSITION_NOBODY lands on tagged 'Who may move...' fieldset inside who step`, async () => {
+        const restoreViewport = setViewportDesktop(mode.isDesktop);
+        try {
+          const user = userEvent.setup();
+          setupDraftWithIssues(`draft-ld2725-trans-${mode.isDesktop ? "wide" : "narrow"}`);
+          renderUi(
+            <main id="main">
+              <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+            </main>,
+            { path: `/admin/workflows/drafts/draft-ld2725-trans-${mode.isDesktop ? "wide" : "narrow"}` },
+          );
+          await screen.findByLabelText(/Customer-facing phase label/i);
+
+          if (!mode.isDesktop) {
+            await user.click(screen.getByRole("button", { name: /^Validation/i }));
+            await screen.findByRole("dialog", { name: /Validation/i });
+          }
+
+          await user.click(screen.getByRole("button", { name: /Choose at least one role that may move orders/i }));
+
+          await waitFor(() => {
+            const active = document.activeElement as HTMLElement | null;
+            expect(active).not.toBeNull();
+            expect(active).not.toBe(document.body);
+            expect(active?.isConnected).toBe(true);
+            expect(active?.tagName).toBe("FIELDSET");
+            expect(active?.getAttribute("data-issue-path")).toBe("transitions.0.allowedBy");
+            const legendText = active?.querySelector("legend")?.textContent?.trim() ?? "";
+            expect(legendText).toMatch(/Who may move an order from New to Completed/i);
+          });
+          expect(screen.getByRole("heading", { level: 2, name: "Who may move" })).toBeInTheDocument();
+        } finally {
+          restoreViewport();
+        }
+      });
+    }
+
+    it("S27-18: duplicate question keys produce unique DOM ids, each prompt has its own label, Show on row 2 lands on row 2, and removeAt focuses remaining row", async () => {
+      const restoreViewport = setViewportDesktop(true);
+      try {
+        const user = userEvent.setup();
+        setupDraftWithIssues("draft-ld2725-dup-ids");
+        renderUi(
+          <main id="main">
+            <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+          </main>,
+          { path: "/admin/workflows/drafts/draft-ld2725-dup-ids" },
+        );
+        await screen.findByLabelText(/Customer-facing phase label/i);
+
+        // Open Questions tab
+        await user.click(screen.getByRole("tab", { name: /^Questions/i }));
+        const q1Prompt = screen.getByLabelText(/Question 1 prompt/i) as HTMLTextAreaElement;
+        const q2Prompt = screen.getByLabelText(/Question 2 prompt/i) as HTMLTextAreaElement;
+
+        // Unique ids & per-row labels
+        expect(q1Prompt.id).not.toBe(q2Prompt.id);
+        expect(q1Prompt.labels?.length).toBe(1);
+        expect(q2Prompt.labels?.length).toBe(1);
+        expect(q1Prompt.value).toBe("First duplicate");
+        expect(q2Prompt.value).toBe("Second duplicate");
+
+        // All checkbox ids unique too
+        const checkboxes = screen.getAllByRole("checkbox", { name: /Require an answer/i });
+        expect(checkboxes).toHaveLength(2);
+        expect(checkboxes[0]!.id).not.toBe(checkboxes[1]!.id);
+
+        // Show on STAGE_QUESTION_KEY_DUPLICATE stages.0.questions.1.key lands on row 2's prompt
+        await user.click(screen.getByRole("button", { name: /Duplicate question key dup_key/i }));
+        await waitFor(() => {
+          expect(document.activeElement).toBe(q2Prompt);
+        });
+
+        // Removing row 1 focuses remaining row's prompt (row 2 -> now row 1)
+        await user.click(screen.getByRole("button", { name: /Remove question 1/i }));
+        await waitFor(() => {
+          const remaining = screen.getByLabelText(/Question 1 prompt/i) as HTMLTextAreaElement;
+          expect(remaining.value).toBe("Second duplicate");
+          expect(document.activeElement).toBe(remaining);
+        });
+      } finally {
+        restoreViewport();
+      }
+    });
   });
 });

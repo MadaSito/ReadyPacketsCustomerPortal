@@ -30,6 +30,15 @@ function nextQuestionKey(existing: readonly StageQuestionTemplate[]): string {
   return `q_${Date.now().toString(36)}`;
 }
 
+function computeRowKeys(questions: readonly StageQuestionTemplate[]): string[] {
+  const seen = new Map<string, number>();
+  return questions.map((q) => {
+    const count = seen.get(q.key) ?? 0;
+    seen.set(q.key, count + 1);
+    return count === 0 ? q.key : `${q.key}__dup_${count}`;
+  });
+}
+
 export function PhaseQuestionsSection({
   questions,
   onChange,
@@ -48,12 +57,27 @@ export function PhaseQuestionsSection({
   stageLabel?: string;
 }) {
   const [touchedKeys, setTouchedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const listRef = useRef<HTMLOListElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const pendingFocusKey = useRef<string | null>(null);
   const pendingFocusAdd = useRef(false);
+  const pendingMoveFocus = useRef<{ index: number; direction: "up" | "down" } | null>(null);
 
   useEffect(() => {
-    if (pendingFocusKey.current) {
+    if (pendingMoveFocus.current) {
+      const { index: targetIndex, direction } = pendingMoveFocus.current;
+      pendingMoveFocus.current = null;
+      const row = listRef.current?.querySelector<HTMLElement>(`li[data-rp-question-index="${targetIndex}"]`);
+      if (row) {
+        const sameDir = row.querySelector<HTMLButtonElement>(`button[data-rp-question-move="${direction}"]`);
+        const oppositeDir = row.querySelector<HTMLButtonElement>(
+          `button[data-rp-question-move="${direction === "up" ? "down" : "up"}"]`,
+        );
+        const targetBtn =
+          sameDir && !sameDir.disabled ? sameDir : oppositeDir && !oppositeDir.disabled ? oppositeDir : null;
+        targetBtn?.focus();
+      }
+    } else if (pendingFocusKey.current) {
       const targetKey = pendingFocusKey.current;
       pendingFocusKey.current = null;
       const el = document.getElementById(id(`question-${targetKey}-prompt`));
@@ -76,6 +100,7 @@ export function PhaseQuestionsSection({
   const addQuestion = () => {
     if (disabled || questions.length >= MAX_STAGE_QUESTIONS) return;
     const key = nextQuestionKey(questions);
+    pendingMoveFocus.current = null;
     pendingFocusKey.current = key;
     pendingFocusAdd.current = false;
     onChange([...questions, { key, prompt: "", required: false }]);
@@ -88,6 +113,9 @@ export function PhaseQuestionsSection({
   const move = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= questions.length) return;
+    pendingFocusKey.current = null;
+    pendingFocusAdd.current = false;
+    pendingMoveFocus.current = { index: target, direction: delta === -1 ? "up" : "down" };
     const copy = [...questions];
     const [moved] = copy.splice(index, 1);
     copy.splice(target, 0, moved!);
@@ -95,16 +123,21 @@ export function PhaseQuestionsSection({
   };
 
   const removeAt = (index: number) => {
-    const nextTarget = questions[index + 1] ?? questions[index - 1] ?? null;
-    if (nextTarget) {
-      pendingFocusKey.current = nextTarget.key;
+    pendingMoveFocus.current = null;
+    const nextQuestions = questions.filter((_, i) => i !== index);
+    const nextRowKeys = computeRowKeys(nextQuestions);
+    const nextFocusIdx = index < nextQuestions.length ? index : nextQuestions.length - 1;
+    if (nextFocusIdx >= 0) {
+      pendingFocusKey.current = nextRowKeys[nextFocusIdx]!;
       pendingFocusAdd.current = false;
     } else {
       pendingFocusKey.current = null;
       pendingFocusAdd.current = true;
     }
-    onChange(questions.filter((_, i) => i !== index));
+    onChange(nextQuestions);
   };
+
+  const rowKeys = computeRowKeys(questions);
 
   return (
     <div className="grid min-w-0 gap-3">
@@ -114,10 +147,11 @@ export function PhaseQuestionsSection({
           No workflow questions configured for this phase. Staff can still ask ad-hoc questions on individual orders.
         </p>
       ) : (
-        <ol className="grid min-w-0 gap-3">
+        <ol ref={listRef} className="grid min-w-0 gap-3">
           {questions.map((question, index) => {
             const number = index + 1;
-            const touched = touchedKeys.has(question.key);
+            const rowKey = rowKeys[index]!;
+            const touched = touchedKeys.has(rowKey);
             const clientPromptError = touched
               ? WORKFLOW_MARKUP_RE.test(question.prompt)
                 ? WORKFLOW_MARKUP_MESSAGE
@@ -129,7 +163,8 @@ export function PhaseQuestionsSection({
             const keyError = errors[`${index}.key`];
             return (
               <li
-                key={`${question.key}-${index}`}
+                key={rowKey}
+                data-rp-question-index={index}
                 className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -140,6 +175,7 @@ export function PhaseQuestionsSection({
                       variant="ghost"
                       label={`Move question ${number} up`}
                       icon={<ArrowUp />}
+                      data-rp-question-move="up"
                       disabled={disabled || index === 0}
                       onClick={() => move(index, -1)}
                     />
@@ -148,6 +184,7 @@ export function PhaseQuestionsSection({
                       variant="ghost"
                       label={`Move question ${number} down`}
                       icon={<ArrowDown />}
+                      data-rp-question-move="down"
                       disabled={disabled || index === questions.length - 1}
                       onClick={() => move(index, 1)}
                     />
@@ -166,7 +203,7 @@ export function PhaseQuestionsSection({
                   data-issue-path={stageIndex !== undefined ? `stages.${stageIndex}.questions.${index}.key` : undefined}
                 >
                   <Field
-                    id={id(`question-${question.key}-prompt`)}
+                    id={id(`question-${rowKey}-prompt`)}
                     label={`Question ${number} prompt`}
                     required
                     hint={`Plain text without markup, 1 to ${MAX_STAGE_QUESTION_PROMPT.toLocaleString()} characters.`}
@@ -178,7 +215,7 @@ export function PhaseQuestionsSection({
                       disabled={disabled}
                       value={question.prompt}
                       data-issue-path={stageIndex !== undefined ? `stages.${stageIndex}.questions.${index}.prompt` : undefined}
-                      onBlur={() => markTouched(question.key)}
+                      onBlur={() => markTouched(rowKey)}
                       onChange={(event) => updateAt(index, { prompt: event.currentTarget.value })}
                     />
                   </Field>
@@ -187,7 +224,7 @@ export function PhaseQuestionsSection({
                   </p>
                 </div>
                 <Checkbox
-                  id={id(`question-${question.key}-required`)}
+                  id={id(`question-${rowKey}-required`)}
                   checked={question.required}
                   disabled={disabled}
                   className="min-h-11 justify-center"

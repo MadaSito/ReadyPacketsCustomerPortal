@@ -67,7 +67,11 @@ export function TransitionRouteFields({ definition, transition, index, issues, o
 export function TransitionWhoFields({ definition, transition, index, issues, onChange }: { definition: DraftDefinition; transition: DraftTransition; index: number; issues: readonly WorkflowIssue[]; onChange: (patch: Partial<DraftTransition>) => void }) {
   const error = fieldError(issues, `transitions.${index}.allowedBy`);
   return (
-    <fieldset className="flex flex-col gap-2">
+    <fieldset
+      data-issue-path={`transitions.${index}.allowedBy`}
+      tabIndex={-1}
+      className="flex flex-col gap-2 rounded-[var(--radius-control)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+    >
       <legend className="mb-1 text-sm font-medium text-ink">
         Who may move an order from {stateLabel(definition, transition.from)} to {stateLabel(definition, transition.to)}
       </legend>
