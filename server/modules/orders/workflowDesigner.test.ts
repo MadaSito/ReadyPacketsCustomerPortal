@@ -677,3 +677,92 @@ describe("Increment 27 (§6.6, C10, L-27d, N-27t): admin.workflows.compareVersio
     }
   });
 });
+
+describe("STAGE_PRODUCTION_INTAKE_MISSING publish warning (L-P1)", () => {
+  const noIntakeDraft = (): WorkflowDraftDefinition => ({
+    states: [
+      { key: "awaiting_payment", label: "Awaiting payment", customerLabel: "Awaiting payment", kind: "initial", tone: "info" },
+      { key: "processing", label: "Processing", customerLabel: "Processing", kind: "active", tone: "info" },
+      { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+    ],
+    transitions: [
+      { from: "awaiting_payment", to: "processing", allowedBy: ["staff", "admin"], notifyCustomer: true, requiresNote: false },
+      { from: "processing", to: "completed", allowedBy: ["staff", "admin"], notifyCustomer: true, requiresNote: false },
+    ],
+    stages: [
+      {
+        key: "payment",
+        staffLabel: "Payment",
+        customerLabel: "Payment",
+        statusKeys: ["awaiting_payment"],
+        progression: "next",
+        completesOn: "payment",
+        actions: {},
+        adminTasks: [],
+        folders: { documents: "Payment", audio: "Payment/Audio" },
+      },
+      {
+        key: "fulfillment",
+        staffLabel: "Fulfillment",
+        customerLabel: "Fulfillment",
+        statusKeys: ["processing", "completed"],
+        progression: "next",
+        completesOn: "manual",
+        actions: {},
+        adminTasks: [],
+        folders: { documents: "Fulfillment", audio: "Fulfillment/Audio" },
+      },
+    ],
+  });
+
+  it("emits a non-blocking warning when production webhooks are enabled and no intake phase exists", () => {
+    const issues = validateDraft(noIntakeDraft(), { productionEnabled: true });
+    expect(issues.filter((i) => i.severity === "error")).toEqual([]);
+    const warn = issues.find((i) => i.code === "STAGE_PRODUCTION_INTAKE_MISSING");
+    expect(warn).toMatchObject({
+      severity: "warning",
+      code: "STAGE_PRODUCTION_INTAKE_MISSING",
+      path: "stages",
+    });
+    expect(warn?.message).toMatch(/automatic Phase II \(P201\).*will not queue/i);
+    expect(warn?.message).toMatch(/manual Phase II \(P201\).*skip/i);
+  });
+
+  it("omits the warning when production webhooks are disabled or a submit_lock intake phase exists", () => {
+    expect(validateDraft(noIntakeDraft(), { productionEnabled: false }).some((i) => i.code === "STAGE_PRODUCTION_INTAKE_MISSING")).toBe(false);
+    expect(validateDraft(noIntakeDraft()).some((i) => i.code === "STAGE_PRODUCTION_INTAKE_MISSING")).toBe(false);
+
+    const withSubmitLock = noIntakeDraft();
+    withSubmitLock.stages![1] = {
+      ...withSubmitLock.stages![1]!,
+      key: "custom_intake",
+      statusKeys: ["processing"],
+      progression: "submit_lock",
+      completesOn: "customer",
+      actions: { uploadDocuments: true },
+    };
+    withSubmitLock.stages!.push({
+      key: "done",
+      staffLabel: "Done",
+      customerLabel: "Done",
+      statusKeys: ["completed"],
+      progression: "next",
+      completesOn: "manual",
+      actions: {},
+      adminTasks: [],
+      folders: { documents: "Done", audio: "Done/Audio" },
+    });
+    expect(validateDraft(withSubmitLock, { productionEnabled: true }).some((i) => i.code === "STAGE_PRODUCTION_INTAKE_MISSING")).toBe(false);
+  });
+
+  it("emits STAGE_PRODUCTION_INTAKE_MISSING when the only intake phase is disabled (Increment 27)", () => {
+    const disabledIntake = noIntakeDraft();
+    disabledIntake.stages![1] = {
+      ...disabledIntake.stages![1]!,
+      progression: "submit_lock",
+      disabled: true,
+    };
+    const issues = validateDraft(disabledIntake, { productionEnabled: true });
+    expect(issues.some((i) => i.severity === "warning" && i.code === "STAGE_PRODUCTION_INTAKE_MISSING")).toBe(true);
+  });
+});

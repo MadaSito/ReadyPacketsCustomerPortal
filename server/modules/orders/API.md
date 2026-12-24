@@ -508,7 +508,7 @@ stages.listForOrder(input: { orderPublicId: string; actor: SessionPrincipal | nu
 stages.assertStageAccess(input: { orderPublicId: string; actor: SessionPrincipal; stageKey: string; mode: "customer_write" | "staff_manage" | "read" }, tx)
   : Promise<{ orderId: number; orderPublicId: string; workflowVersionId: number; stage: WorkflowStage; state: StageRunState | "future"; locked: boolean }>
 stages.refreshAttentionInTx(orderId: number, tx): Promise<void>   // after a question is asked / answered / withdrawn
-stages.contextForRun(orderPublicId: string, tx): Promise<{ orderId; workflowVersionId; statusKey; currentStageKey: string | null; stages: WorkflowStage[]; completionRevision: number; progressPercent: number }>
+stages.contextForRun(orderPublicId: string, tx): Promise<{ orderId; workflowVersionId; statusKey; paymentState: OrderPaymentState; currentStageKey: string | null; stages: WorkflowStage[]; completionRevision: number; progressPercent: number }>
 stages.applyStageStatus(input: { orderPublicId: string; toStatus: string; actor: SessionPrincipal; runPublicId: string; override?: { reason: string } }, tx)
   : Promise<{ fromStatus: string; toStatus: string; version: number }>   // allowed transition of the pinned version, or audited admin override; gates enforced
 stages.applyCompletionPercent(input: { orderPublicId: string; percent: number; expectedRevision: number; source: "stage_run" | "rule" | "job"; sourceRef: string }, tx)

@@ -45,6 +45,8 @@ export interface WorkflowDeps {
   actorCheck: ActorCheck;
   /** Increment 04: reads `orders.workflow_rules.enabled`. Absent = disabled (fail closed). */
   rulesEnabled?: (tx?: Tx) => Promise<boolean>;
+  /** L-P1: reads `feature.integrations.production`. Absent = disabled. */
+  productionEnabled?: (db?: DbOrTx) => Promise<boolean>;
   /** Increment 07 (D6/D7) + Increment 27 (N-27au): integrations / storage checks of phase webhook and file-sync targets (throws on enabled-phase refusal, returns warnings for disabled phases). */
   checkStageTargets?: (stages: readonly WorkflowStage[], tx: Tx) => Promise<WorkflowIssue[] | void>;
   /**
@@ -300,13 +302,21 @@ export function createWorkflowService(deps: WorkflowDeps) {
     return new Map(rows.map((r) => [r.key, r.category]));
   }
 
+  async function loadProductionEnabled(db: DbOrTx): Promise<boolean> {
+    if (!deps.productionEnabled) return false;
+    return deps.productionEnabled(db);
+  }
+
   async function assertPublishable(
     draft: WorkflowDraftDefinition,
     db: DbOrTx,
     stageKeyLineage?: StageKeyLineageContext,
   ): Promise<WorkflowIssue[]> {
-    const statusCategories = await loadStatusCategories(db);
-    const issues = validateDraft(draft, { statusCategories, stageKeyLineage });
+    const [statusCategories, productionEnabled] = await Promise.all([
+      loadStatusCategories(db),
+      loadProductionEnabled(db),
+    ]);
+    const issues = validateDraft(draft, { statusCategories, stageKeyLineage, productionEnabled });
     if (!hasErrors(issues)) return issues;
     const errors = issues.filter((issue) => issue.severity === "error").slice(0, 50);
     throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
@@ -332,9 +342,10 @@ export function createWorkflowService(deps: WorkflowDeps) {
     baseVersionNumber: number | null,
     statusCategories?: ReadonlyMap<string, OrderStatusCategory>,
     stageKeyLineage?: StageKeyLineageContext,
+    productionEnabled = false,
   ) {
     const definition = draftDefinitionSchema.parse(row.definition);
-    const issues = validateDraft(definition, { statusCategories, stageKeyLineage });
+    const issues = validateDraft(definition, { ...(statusCategories ? { statusCategories } : {}), stageKeyLineage, productionEnabled });
     return {
       publicId: row.publicId,
       workflowPublicId,
@@ -444,7 +455,10 @@ export function createWorkflowService(deps: WorkflowDeps) {
         .leftJoin(orderWorkflows, eq(orderWorkflows.id, orderWorkflowDrafts.workflowId))
         .orderBy(desc(orderWorkflowDrafts.updatedAt), desc(orderWorkflowDrafts.id))
         .limit(50);
-      const statusCategories = await loadStatusCategories(deps.db);
+      const [statusCategories, productionEnabled] = await Promise.all([
+        loadStatusCategories(deps.db),
+        loadProductionEnabled(deps.db),
+      ]);
       // Increment 27 (N-27ao): load version rows once per distinct workflowId, sequentially, and reuse.
       const distinctWorkflowIds = new Set<number>();
       for (const { draft } of rows) {
@@ -464,7 +478,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
         const stageKeyLineage = versionRows
           ? buildStageKeyLineageFromVersionRows(versionRows, [draft.baseVersionId, draft.restoredFromVersionId])
           : undefined;
-        const issues = validateDraft(definition, { statusCategories, stageKeyLineage });
+        const issues = validateDraft(definition, { statusCategories, stageKeyLineage, productionEnabled });
         return {
           publicId: draft.publicId,
           workflowPublicId,
@@ -482,10 +496,13 @@ export function createWorkflowService(deps: WorkflowDeps) {
     async getDraft(draftPublicId: string) {
       const row = await loadDraftRow(deps.db, draftPublicId, false);
       const context = await draftContext(deps.db, row);
-      const statusCategories = await loadStatusCategories(deps.db);
+      const [statusCategories, productionEnabled] = await Promise.all([
+        loadStatusCategories(deps.db),
+        loadProductionEnabled(deps.db),
+      ]);
       const stageKeyLineage = await loadStageKeyLineage(deps.db, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
       const view = {
-        ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories, stageKeyLineage),
+        ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories, stageKeyLineage, productionEnabled),
         restoredFromVersionNumber: context.restoredFromVersionNumber,
         updatedByDisplayName: await lastEditorDisplayName(deps.crypto, deps.db, row.updatedByUserId),
       };
@@ -856,10 +873,13 @@ export function createWorkflowService(deps: WorkflowDeps) {
           },
           tx,
         );
-        const statusCategories = await loadStatusCategories(tx);
+        const [statusCategories, productionEnabled] = await Promise.all([
+          loadStatusCategories(tx),
+          loadProductionEnabled(tx),
+        ]);
         const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
         const policyIssues = definition.stages?.length ? await stagePolicyIssues(deps, parsedStages(definition.stages), tx) : [];
-        const issues = [...validateDraft(definition, { statusCategories, stageKeyLineage }), ...targetWarnings, ...policyIssues];
+        const issues = [...validateDraft(definition, { statusCategories, stageKeyLineage, productionEnabled }), ...targetWarnings, ...policyIssues];
         const updatedByDisplayName = await lastEditorDisplayName(deps.crypto, tx, principal.userId);
         return {
           rowVersion: row.version + 1,
@@ -1215,7 +1235,10 @@ export function createWorkflowService(deps: WorkflowDeps) {
     ): Promise<{ issues: WorkflowIssue[]; publishable: boolean }> {
       const parsed = draftDefinitionSchema.safeParse(definition);
       if (!parsed.success) return { issues: [{ severity: "error", code: "DRAFT_SHAPE", path: "", message: "The workflow is too large or has unsupported values." }], publishable: false };
-      const statusCategories = await loadStatusCategories(deps.db);
+      const [statusCategories, productionEnabled] = await Promise.all([
+        loadStatusCategories(deps.db),
+        loadProductionEnabled(deps.db),
+      ]);
       let stageKeyLineage: StageKeyLineageContext | undefined;
       if (options?.draftId) {
         const [draftRow] = await deps.db
@@ -1240,7 +1263,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
           stageKeyLineage = await loadStageKeyLineage(deps.db, wfRow.id, [wfRow.currentVersionId]);
         }
       }
-      const issues = validateDraft(parsed.data, { statusCategories, stageKeyLineage });
+      const issues = validateDraft(parsed.data, { statusCategories, stageKeyLineage, productionEnabled });
       return { issues, publishable: !hasErrors(issues) };
     },
 

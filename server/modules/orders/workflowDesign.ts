@@ -269,6 +269,8 @@ export interface ValidateDraftOptions {
   statusCategories?: ReadonlyMap<string, OrderStatusCategory>;
   /** Increment 27: optional stage-key lineage context for this workflow (retired keys cannot be reused). */
   stageKeyLineage?: StageKeyLineageContext;
+  /** True when the production webhooks feature flag (`integrations.production`) is enabled. */
+  productionEnabled?: boolean;
 }
 
 /** Every issue, in a stable order (states, then transitions, then whole-workflow checks). Pure. */
@@ -387,7 +389,7 @@ export function validateDraft(definition: WorkflowDraftDefinition, options?: Val
       warn("NO_CUSTOMER_NOTICE", "transitions", "No transition notifies the customer. Customers will only see changes when they open the order.");
   }
   validateRules(definition, firstIndexByKey, error, warn);
-  validateDraftStages(definition, firstIndexByKey, error, warn);
+  validateDraftStages(definition, firstIndexByKey, error, warn, options?.productionEnabled === true);
   if (options?.stageKeyLineage) {
     for (const issue of validateStageKeyLineage(definition, options.stageKeyLineage)) {
       issues.push(issue);
@@ -622,6 +624,7 @@ function validateDraftStages(
   statusIndex: Map<string, number>,
   error: (code: string, path: string, message: string) => void,
   warn: (code: string, path: string, message: string) => void,
+  productionEnabled = false,
 ) {
   const raw = definition.stages;
   if (raw === undefined) return;
@@ -664,6 +667,16 @@ function validateDraftStages(
     if (stage.adminTasks.includes("review_submission") && !stageCustomerSubmits(stage))
       warn("STAGE_ACCEPTANCE_UNUSED", `stages.${index}.adminTasks`, "Team acceptance only applies to phases the customer submits, so it has no effect on this phase.");
   });
+  if (
+    productionEnabled &&
+    !parsed.data.some((stage) => stage.disabled !== true && (stage.key === "phase_1_intake" || stage.progression === "submit_lock"))
+  ) {
+    warn(
+      "STAGE_PRODUCTION_INTAKE_MISSING",
+      "stages",
+      "Production webhooks are enabled, but this workflow has no submit-and-lock intake phase: automatic Phase II (P201) webhooks will not queue, and manual Phase II (P201) dispatches will skip the intake-lock check.",
+    );
+  }
 }
 
 /** A published definition as an editable draft (deep copy; requiresNote made explicit). */
