@@ -2798,7 +2798,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     resourceType: "factory_reset_run",
     description:
       "Administrator generated a factory-reset preview showing estimated category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
-    forwardedAttributes: ["option_staff", "option_backups", "option_configuration"],
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "part_index", "part_total", "inventory_sha256"],
     forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,
@@ -2811,7 +2811,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     resourceType: "factory_reset_run",
     description:
       "Administrator confirmed a factory-reset run after re-authentication, cooldown, and evidence-channel checks; run_public_id is withheld locally.",
-    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "evidence_independent"],
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "evidence_independent", "inventory_sha256"],
     forwardedSafeCounts: [],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,
@@ -2872,8 +2872,8 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     defaultSeverity: "WARN",
     resourceType: "factory_reset_run",
     description: "Administrator abandoned a failed factory-reset run and exited maintenance mode; run_public_id is withheld locally.",
-    forwardedAttributes: ["stage", "reason_code", "backups_outcome"],
-    forwardedSafeCounts: [],
+    forwardedAttributes: ["stage", "reason_code", "backups_outcome", "part_index", "part_total"],
+    forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,
     increment: "25",
@@ -2885,7 +2885,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     resourceType: "factory_reset_run",
     description:
       "A factory-reset execution stage completed with category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
-    forwardedAttributes: ["stage"],
+    forwardedAttributes: ["stage", "part_index", "part_total"],
     forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,
@@ -2898,7 +2898,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     resourceType: "factory_reset_run",
     description:
       "A factory-reset execution stage failed with a closed reason code and partial category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
-    forwardedAttributes: ["stage", "reason_code"],
+    forwardedAttributes: ["stage", "reason_code", "part_index", "part_total"],
     forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,
@@ -2923,7 +2923,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     resourceType: "factory_reset_run",
     description:
       "Factory-reset execution completed all stages with final removed and not-removed category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
-    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "backups_outcome"],
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "backups_outcome", "part_index", "part_total"],
     forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,

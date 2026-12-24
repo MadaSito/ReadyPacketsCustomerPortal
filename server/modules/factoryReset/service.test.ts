@@ -6,7 +6,8 @@ import { MAX_SAFE_COUNTS, buildEnvelope } from "../audit/envelope.js";
 import { CATEGORIES, recordChunkedCountAudit, splitSafeCounts } from "./categories.js";
 import { createExpirySweepTimer } from "./index.js";
 import {
-  BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, BACKUPS_NOT_DELETED, BACKUPS_PENDING_DELETE,
+  BACKUPS_DELETED, BACKUPS_DOCKER, BACKUPS_KEPT, BACKUPS_KEPT_NOTHING_ERASED, BACKUPS_NOT_DELETED,
+  BACKUPS_NOT_DELETED_NOTHING_ERASED, BACKUPS_PENDING_DELETE, BACKUPS_PENDING_DELETE_NOTHING_ERASED,
   BACKUPS_SKIPPED_DOCKER, LEASE_MS, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED,
   NOTICES_QUEUED_MAIL_READY, SEAL_ATTEMPTS, SEAL_RETRY_BUDGET_MS, SIEM_SPOOL_INCOMPLETE_TEXT,
   backupsNotice, backupsOutcomeNotice, backupsPartlyDeletedInProgressNotice, backupsPartlyDeletedNotice,
@@ -131,43 +132,59 @@ describe("Q25-3, Q25-6 (LD-25-13), Q25-8, Q25-10 (LD-25-14) invariants", () => {
     expect(SEAL_RETRY_BUDGET_MS).toBeLessThan(LEASE_MS);
   });
 
-  it("Q25-8: mail-ready completion notice does not tell the administrator to set up mail first", () => {
+  it("Q25-8 / N-25bz: mail-ready completion notice states when notices are sent and the 72-hour expiry without a delivery promise", () => {
     expect(NOTICES_QUEUED).toContain("Set up mail first");
     expect(NOTICES_QUEUED_MAIL_READY).not.toContain("Set up mail first");
+    expect(NOTICES_QUEUED_MAIL_READY).not.toContain("will be sent automatically");
     expect(NOTICES_QUEUED_MAIL_READY).toContain("queued");
-    expect(NOTICES_QUEUED_MAIL_READY).toContain("maintenance off");
+    expect(NOTICES_QUEUED_MAIL_READY).toContain("worker maintenance is turned off");
+    expect(NOTICES_QUEUED_MAIL_READY).toContain("within 72 hours");
+    expect(NOTICES_QUEUED_MAIL_READY).toContain("expire and must be resent from the mail log");
   });
 
-  it("Q25-11: backupsOutcomeNotice derives honest wording for every recorded outcome (never claiming deleted unless deleted)", () => {
-    expect(backupsOutcomeNotice("deleted", "native", { requestedDelete: true, removedBackups: 4 })).toBe(BACKUPS_DELETED);
-    expect(backupsOutcomeNotice("skipped_docker", "docker", { requestedDelete: true, removedBackups: 0 })).toBe(BACKUPS_SKIPPED_DOCKER);
-    expect(backupsOutcomeNotice("kept", "native", { requestedDelete: false, removedBackups: 0 })).toBe(BACKUPS_KEPT);
-    expect(backupsOutcomeNotice("kept", "docker", { requestedDelete: false, removedBackups: 0 })).toBe(BACKUPS_DOCKER);
+  it("Q25-11 + L-25bw: backupsOutcomeNotice derives honest wording for every recorded outcome and erasure state", () => {
+    expect(backupsOutcomeNotice("deleted", "native", { requestedDelete: true, removedBackups: 4, dataErased: true })).toBe(BACKUPS_DELETED);
+    expect(backupsOutcomeNotice("skipped_docker", "docker", { requestedDelete: true, removedBackups: 0, dataErased: true })).toBe(BACKUPS_SKIPPED_DOCKER);
+    expect(backupsOutcomeNotice("kept", "native", { requestedDelete: false, removedBackups: 0, dataErased: true })).toBe(BACKUPS_KEPT);
+    expect(backupsOutcomeNotice("kept", "native", { requestedDelete: false, removedBackups: 0, dataErased: false })).toBe(BACKUPS_KEPT_NOTHING_ERASED);
+    expect(BACKUPS_KEPT_NOTHING_ERASED).not.toContain("still contain the erased");
+    expect(backupsOutcomeNotice("kept", "docker", { requestedDelete: false, removedBackups: 0, dataErased: true })).toBe(BACKUPS_DOCKER);
 
-    // Requested delete, but stopped before deleting any archive -> NOT deleted.
-    const notDeleted = backupsOutcomeNotice("kept", "native", { requestedDelete: true, removedBackups: 0 });
+    // Requested delete, data erased, stopped before deleting any archive -> BACKUPS_NOT_DELETED.
+    const notDeleted = backupsOutcomeNotice("kept", "native", { requestedDelete: true, removedBackups: 0, dataErased: true });
     expect(notDeleted).toBe(BACKUPS_NOT_DELETED);
     expect(notDeleted).not.toContain("are deleted");
     expect(notDeleted).toContain("No backup archives");
 
+    // L-25bw: requested delete, stopped before any deleting stage ran -> nothing was erased.
+    const notDeletedNothingErased = backupsOutcomeNotice("kept", "native", { requestedDelete: true, removedBackups: 0, dataErased: false });
+    expect(notDeletedNothingErased).toBe(BACKUPS_NOT_DELETED_NOTHING_ERASED);
+    expect(notDeletedNothingErased).not.toContain("still contain the erased");
+    expect(notDeletedNothingErased).toContain("no customer or order data was erased");
+
     // Partly deleted (singular and plural counts).
-    const partlyOne = backupsOutcomeNotice("partly_deleted", "native", { requestedDelete: true, removedBackups: 1 });
+    const partlyOne = backupsOutcomeNotice("partly_deleted", "native", { requestedDelete: true, removedBackups: 1, dataErased: true });
     expect(partlyOne).toBe(backupsPartlyDeletedNotice(1));
     expect(partlyOne).toContain("1 archive removed");
     expect(partlyOne).not.toContain("are deleted");
 
-    const partlyThree = backupsOutcomeNotice("partly_deleted", "native", { requestedDelete: true, removedBackups: 3 });
+    const partlyThree = backupsOutcomeNotice("partly_deleted", "native", { requestedDelete: true, removedBackups: 3, dataErased: true });
     expect(partlyThree).toBe(backupsPartlyDeletedNotice(3));
     expect(partlyThree).toContain("3 archives removed");
     expect(partlyThree).toContain("remaining backup archives on this server were kept");
     expect(partlyThree).not.toContain("are deleted");
 
-    // Still open / paused (to_delete) with 0 and >0 removed so far.
-    const pendingZero = backupsOutcomeNotice("to_delete", "native", { requestedDelete: true, removedBackups: 0 });
-    expect(pendingZero).toBe(BACKUPS_PENDING_DELETE);
-    expect(pendingZero).not.toContain("are deleted");
+    // Still open / paused (to_delete) with 0 (dataErased true/false) and >0 removed so far.
+    const pendingZeroErased = backupsOutcomeNotice("to_delete", "native", { requestedDelete: true, removedBackups: 0, dataErased: true });
+    expect(pendingZeroErased).toBe(BACKUPS_PENDING_DELETE);
+    expect(pendingZeroErased).not.toContain("are deleted");
 
-    const pendingTwo = backupsOutcomeNotice("to_delete", "native", { requestedDelete: true, removedBackups: 2 });
+    const pendingZeroNothingErased = backupsOutcomeNotice("to_delete", "native", { requestedDelete: true, removedBackups: 0, dataErased: false });
+    expect(pendingZeroNothingErased).toBe(BACKUPS_PENDING_DELETE_NOTHING_ERASED);
+    expect(pendingZeroNothingErased).not.toContain("still contain the erased");
+    expect(pendingZeroNothingErased).toContain("no customer or order data has been erased");
+
+    const pendingTwo = backupsOutcomeNotice("to_delete", "native", { requestedDelete: true, removedBackups: 2, dataErased: true });
     expect(pendingTwo).toBe(backupsPartlyDeletedInProgressNotice(2));
     expect(pendingTwo).toContain("2 backup archives have been deleted");
     expect(pendingTwo).not.toContain("are deleted");

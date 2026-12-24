@@ -282,10 +282,14 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
      (`MAX_SAFE_COUNTS = 16`). Events carrying per-category `safe_counts` (`platform.factory_reset.previewed`,
      `.stage_completed`, `.stage_failed`, `.completed`, `.abandoned`) emit one event when the counts fit within
      16 keys, or a deterministic ordered set of parts in canonical `CATEGORIES` order inside the same transaction
-     (all parts or none) sharing one `correlation_id` and carrying local attributes `part_index` (1-based integer)
-     and `part_total` (integer) so `dropped_attributes` is always `0`. Local attribute `inventory_sha256` (64-char
-     lowercase SHA-256 hex digest of the preview fingerprint) is recorded on every part of `.previewed` and on
-     `.confirmed`, binding the confirmed run in the audit trail to the previewed inventory.
+     (all parts or none) sharing one `correlation_id` and carrying attributes `part_index` (1-based integer)
+     and `part_total` (integer) so `dropped_attributes` is always `0`. Attribute `inventory_sha256` (the
+     preview's `inventory.fingerprint`, a 64-character lowercase SHA-256 hex digest of the canonical inventory) is
+     recorded on every part of `.previewed` and on `.confirmed`, binding the confirmed run in the audit trail to
+     the previewed inventory. `part_index`, `part_total`, and `inventory_sha256` are forwarded in external/SIEM
+     copies (`EXTERNAL_ATTRIBUTE_KEYS`, `siem/projection.ts`, and `siem/catalogue.ts`) so SIEM consumers receive
+     the part markers and digest with `dropped_attributes = 0`. `.previewed` leaves `correlationId` unset so all
+     parts inherit the HTTP request's `correlation_id` from request context.
    - Nothing personal is recorded, so nothing is withheld except the local run id.
 3. Evidence before any delete (M5, lead's changed Q4). In `confirm`, after the run row commits:
    1. Seal on demand with the same sealer (`ctx.chain.sealPending()`, which takes `audit_chain_head` `FOR UPDATE`, so

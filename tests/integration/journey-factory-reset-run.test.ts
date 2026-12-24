@@ -8,7 +8,8 @@ import { chmod, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, BACKUPS_NOT_DELETED, DELETE_BATCH, MAIL_SETTINGS_RESET,
+  ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, BACKUPS_NOT_DELETED, BACKUPS_NOT_DELETED_NOTHING_ERASED,
+  BACKUPS_PENDING_DELETE, BACKUPS_PENDING_DELETE_NOTHING_ERASED, DELETE_BATCH, LEASE_MS, MAIL_SETTINGS_RESET,
   MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED, NOTICES_QUEUED_MAIL_READY, RUNNER_LIMITS, SEAL_ATTEMPTS,
   SEAL_RETRY_BUDGET_MS, SIEM_SPOOL_INCOMPLETE_TEXT, STEP_BUDGET_MS, backupsPartlyDeletedInProgressNotice,
   backupsPartlyDeletedNotice,
@@ -805,7 +806,71 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     fastSpy.mockRestore();
     expect(fastRes).toMatchObject({ state: "failed", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
 
-    // (3) Fence change between attempts stops the loop without calling sealPending again.
+    // (3) L-25bv: a slow first attempt (35 s, < 40 s budget) that has not yet reached the mark is followed by a
+    // fenced lease renewal before attempt 2, so a 50 s lock wait on attempt 2 (85 s total) stays inside the renewed
+    // 60 s lease and attempt 3 does not run because total elapsed (85 s) >= SEAL_RETRY_BUDGET_MS.
+    await freshStepUp();
+    let renewedLeaseMs = 0;
+    let attempt2EndMs = 0;
+    let twoStepCalls = 0;
+    const renewSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+      twoStepCalls += 1;
+      if (twoStepCalls === 1) {
+        sys.clock.advance(35_000);
+        return { sealed: 0, headSeq: 0, headHash: "0".repeat(64) };
+      }
+      // Capture the lease_expires_at renewed by unit(fence, ...) immediately before attempt 2 began.
+      const [[row]] = (await sys.t.pool.query(
+        "SELECT lease_expires_at AS leaseExpiresAt FROM factory_reset_runs WHERE public_id = ?", [runSlow],
+      )) as unknown as [[{ leaseExpiresAt: Date | string }]];
+      renewedLeaseMs = new Date(row!.leaseExpiresAt).getTime();
+      sys.clock.advance(50_000);
+      attempt2EndMs = sys.clock.now().getTime();
+      throw new Error("synthetic 50s lock wait timeout");
+    });
+    const renewRes = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runSlow }));
+    expect(renewSpy).toHaveBeenCalledTimes(2);
+    renewSpy.mockRestore();
+    // Attempt 2 started with a fresh 60 s lease, so even after a 50 s lock wait the lease had 10 s remaining.
+    expect(renewedLeaseMs).toBeGreaterThanOrEqual(attempt2EndMs + (LEASE_MS - 50_000) - 1_000);
+    expect(renewRes).toMatchObject({ state: "failed", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
+
+    // (3b) L-25bv (strengthened): lease nearly expired on entry to ensureEvidence() (only 3 s left), then attempt 1
+    // blocks for the 50 s lock wait. Because unit(fence, no-op) runs before EVERY attempt (including the first), the
+    // lease is renewed before attempt 1 begins and remains valid at the end of the 50 s wait.
+    await freshStepUp();
+    let entryRenewedLeaseMs = 0;
+    let attempt1EndMs = 0;
+    let advancedOnEntry = false;
+    const origExecute = sys.t.db.execute.bind(sys.t.db);
+    const entrySpy = vi.spyOn(sys.t.db, "execute").mockImplementation(async (query: Parameters<typeof origExecute>[0]) => {
+      const result = await origExecute(query);
+      if (!advancedOnEntry && JSON.stringify(query).includes("audit_events")) {
+        advancedOnEntry = true;
+        // Simulate 57 s elapsed since claim(), leaving only 3 s on the original 60 s lease on entry to the loop.
+        sys.clock.advance(LEASE_MS - 3_000);
+      }
+      return result;
+    });
+    const firstAttemptSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
+      const [[row]] = (await sys.t.pool.query(
+        "SELECT lease_expires_at AS leaseExpiresAt FROM factory_reset_runs WHERE public_id = ?", [runSlow],
+      )) as unknown as [[{ leaseExpiresAt: Date | string }]];
+      entryRenewedLeaseMs = new Date(row!.leaseExpiresAt).getTime();
+      sys.clock.advance(50_000);
+      attempt1EndMs = sys.clock.now().getTime();
+      throw new Error("synthetic 50s lock wait on attempt 1");
+    });
+    const entryRes = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runSlow }));
+    entrySpy.mockRestore();
+    firstAttemptSpy.mockRestore();
+    expect(advancedOnEntry).toBe(true);
+    // Lease was renewed before attempt 1, so even after the 50 s lock wait it still had ~10 s left (> attempt1EndMs).
+    expect(entryRenewedLeaseMs).toBeGreaterThan(attempt1EndMs);
+    expect(entryRenewedLeaseMs).toBeGreaterThanOrEqual(attempt1EndMs + (LEASE_MS - 50_000) - 1_000);
+    expect(entryRes).toMatchObject({ state: "failed", lastReasonCode: "AUDIT_SEAL_INCOMPLETE" });
+
+    // (4) Fence change between attempts stops the loop without calling sealPending again.
     await freshStepUp();
     const fenceSpy = vi.spyOn(sys.container.services.auditCenter, "sealPending").mockImplementation(async () => {
       sys.clock.advance(1_000);
@@ -859,11 +924,11 @@ describe("factory reset, checkpoint 2 (the run)", () => {
   });
 
   it("Q25-10 (LD-25-14): previewed (default & all options) and completed (>16 categories) emit 0 dropped attributes, reassemble exactly, and bind confirmed to inventory_sha256", async () => {
-    type AuditRow = { event_name: string; correlation_id: string | null; attributes: string | Record<string, unknown>; safe_counts: string | Record<string, number>; dropped_attributes: number };
+    type AuditRow = { event_name: string; request_id: string | null; correlation_id: string | null; attributes: string | Record<string, unknown>; safe_counts: string | Record<string, number>; dropped_attributes: number };
     const parseJson = <T,>(v: string | T): T => (typeof v === "string" ? (JSON.parse(v) as T) : v);
     const fetchEvents = async (eventName: string, sinceId: number): Promise<AuditRow[]> => {
       const [rows] = (await sys.t.pool.query(
-        "SELECT event_name, correlation_id, attributes, safe_counts, dropped_attributes FROM audit_events WHERE event_name = ? AND id > ? ORDER BY id ASC",
+        "SELECT event_name, request_id, correlation_id, attributes, safe_counts, dropped_attributes FROM audit_events WHERE event_name = ? AND id > ? ORDER BY id ASC",
         [eventName, sinceId],
       )) as unknown as [AuditRow[]];
       return rows;
@@ -881,8 +946,13 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       const preview = Browser.ok(await admin.browser.mutate<Preview>("factoryReset.preview", { options: opts }));
       const parts = await fetchEvents("platform.factory_reset.previewed", since);
       expect(parts.length).toBeGreaterThanOrEqual(2);
+      // L-25bu: previewed parts share the HTTP request's request_id and inherit its correlation_id (never a synthetic factory-reset:preview:* id).
+      const requestIds = new Set(parts.map((p) => p.request_id));
+      expect(requestIds.size).toBe(1);
+      expect([...requestIds][0]).toBeTruthy();
       const correlationIds = new Set(parts.map((p) => p.correlation_id));
       expect(correlationIds.size).toBe(1);
+      expect(String([...correlationIds][0] ?? "")).not.toMatch(/^factory-reset:preview:/);
       const reassembled: Record<string, number> = {};
       const digests = new Set<string>();
       for (let i = 0; i < parts.length; i += 1) {
@@ -964,21 +1034,79 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     expect(await count("SELECT COUNT(*) AS n FROM audit_events WHERE event_name LIKE 'platform.factory_reset.%' AND dropped_attributes > 0")).toBe(0);
   });
 
-  it("Q25-11: run that requested backups=true but is abandoned before backups stage reports BACKUPS_NOT_DELETED (never BACKUPS_DELETED)", async () => {
+  it("Q25-11 + L-25bw: backups=true paused/abandoned before any deleting stage vs after orders stage states what was actually erased", async () => {
+    // Case A: stopped before any deleting stage ran (stage 0/1) -> nothing was erased yet.
     sys.clock.advance(5 * 60_000 + 1);
-    const runId = await confirmAndWait({ staff: false, backups: true, configuration: false });
+    const runEarly = await confirmAndWait({ staff: false, backups: true, configuration: false });
     sys.clock.advance(11 * 60_000);
     await freshStepUp();
     RUNNER_LIMITS.stepBudgetMs = 0;
-    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runEarly }));
     sys.clock.advance(61_000);
     await freshStepUp();
-    const abandoned = Browser.ok(await admin.browser.mutate<Run & { effectiveOptions: { backups: string } }>(
-      "factoryReset.abandon", { runId, confirmationHost: HOST },
+    const pausedEarly = Browser.ok(await admin.browser.query<Run & { effectiveOptions: { backups: string } }>("factoryReset.report", { runId: runEarly }));
+    expect(pausedEarly.state).toBe("paused");
+    expect(pausedEarly.effectiveOptions.backups).toBe("to_delete");
+    expect(pausedEarly.notices).toContain(BACKUPS_PENDING_DELETE_NOTHING_ERASED);
+    expect(pausedEarly.notices).not.toContain(BACKUPS_PENDING_DELETE);
+    expect(pausedEarly.notices).not.toContain(BACKUPS_DELETED);
+
+    const abandonedEarly = Browser.ok(await admin.browser.mutate<Run & { effectiveOptions: { backups: string } }>(
+      "factoryReset.abandon", { runId: runEarly, confirmationHost: HOST },
     ));
-    expect(abandoned.state).toBe("abandoned");
-    expect(abandoned.effectiveOptions.backups).toBe("kept");
-    expect(abandoned.notices).toContain(BACKUPS_NOT_DELETED);
-    expect(abandoned.notices).not.toContain(BACKUPS_DELETED);
+    expect(abandonedEarly.state).toBe("abandoned");
+    expect(abandonedEarly.effectiveOptions.backups).toBe("kept");
+    expect(abandonedEarly.notices).toContain(BACKUPS_NOT_DELETED_NOTHING_ERASED);
+    expect(abandonedEarly.notices).not.toContain(BACKUPS_NOT_DELETED);
+    expect(abandonedEarly.notices).not.toContain(BACKUPS_DELETED);
+
+    // Case B: stopped after a deleting stage ran (orders completed), before backups stage -> data was erased, archives kept.
+    sys.clock.advance(5 * 60_000 + 1);
+    const runAfterDelete = await confirmAndWait({ staff: false, backups: true, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runAfterDelete }));
+    const filesIdx = FACTORY_RESET_STAGES.indexOf("files");
+    const [[row]] = (await sys.t.pool.query("SELECT counts_json AS c FROM factory_reset_runs WHERE public_id = ?", [runAfterDelete])) as unknown as [[{ c: string }]];
+    const prog = JSON.parse(row!.c) as { sealedThroughStageIndex: number; removed: Record<string, number> };
+    prog.sealedThroughStageIndex = filesIdx;
+    prog.removed.removed_orders = 1;
+    await sys.t.pool.query(
+      "UPDATE factory_reset_runs SET stage = 'files', stage_index = ?, counts_json = ? WHERE public_id = ?",
+      [filesIdx, JSON.stringify(prog), runAfterDelete],
+    );
+    sys.clock.advance(61_000);
+    await freshStepUp();
+    const pausedAfterDelete = Browser.ok(await admin.browser.query<Run & { effectiveOptions: { backups: string } }>("factoryReset.report", { runId: runAfterDelete }));
+    expect(pausedAfterDelete.state).toBe("paused");
+    expect(pausedAfterDelete.effectiveOptions.backups).toBe("to_delete");
+    expect(pausedAfterDelete.notices).toContain(BACKUPS_PENDING_DELETE);
+    expect(pausedAfterDelete.notices).not.toContain(BACKUPS_DELETED);
+
+    const abandonedAfterDelete = Browser.ok(await admin.browser.mutate<Run & { effectiveOptions: { backups: string } }>(
+      "factoryReset.abandon", { runId: runAfterDelete, confirmationHost: HOST },
+    ));
+    expect(abandonedAfterDelete.state).toBe("abandoned");
+    expect(abandonedAfterDelete.effectiveOptions.backups).toBe("kept");
+    expect(abandonedAfterDelete.notices).toContain(BACKUPS_NOT_DELETED);
+    expect(abandonedAfterDelete.notices).not.toContain(BACKUPS_DELETED);
+
+    // Case C (L-25bw): abandoned-before-start (started_at IS NULL, state = 'abandoned') -> nothing was erased.
+    sys.clock.advance(5 * 60_000 + 1);
+    const runAbandonedBeforeStart = await confirmAndWait({ staff: false, backups: true, configuration: false });
+    await sys.t.pool.query(
+      "UPDATE factory_reset_runs SET state = 'abandoned', finished_at = NOW(), last_reason_code = 'HOST_RELEASE' WHERE public_id = ?",
+      [runAbandonedBeforeStart],
+    );
+    await freshStepUp();
+    const abandonedBeforeStart = Browser.ok(await admin.browser.query<Run & { effectiveOptions: { backups: string } }>(
+      "factoryReset.report", { runId: runAbandonedBeforeStart },
+    ));
+    expect(abandonedBeforeStart.state).toBe("abandoned");
+    expect(abandonedBeforeStart.effectiveOptions.backups).toBe("kept");
+    expect(abandonedBeforeStart.notices).toContain(BACKUPS_NOT_DELETED_NOTHING_ERASED);
+    expect(abandonedBeforeStart.notices).not.toContain(BACKUPS_NOT_DELETED);
+    expect(abandonedBeforeStart.notices).not.toContain(BACKUPS_DELETED);
   });
 });

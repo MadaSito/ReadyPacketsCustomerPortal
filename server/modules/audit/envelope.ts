@@ -421,6 +421,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "stage", "evidence_channel", "evidence_independent", "option_staff", "option_backups", "option_configuration", "reason_code",
   // Increment 25 (D12): the effective backups outcome on completion (closed enum; never the stored request alone).
   "backups_outcome",
+  // Increment 25 (LD-25-14 / L-25bx): multi-part safe_counts markers and preview/confirm inventory SHA-256 digest.
+  "part_index", "part_total", "inventory_sha256",
 ]);
 
 export interface TokenListVocabulary {

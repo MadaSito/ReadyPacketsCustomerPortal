@@ -193,6 +193,7 @@ export const EXTERNAL_HEX_DIGEST_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "digest",
   "export_sha256",
   "head_link_hmac_sha256",
+  "inventory_sha256",
   "spec_hash",
   "text_sha256",
 ]);
@@ -240,6 +241,8 @@ export const EXTERNAL_NUMERIC_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "note_version",
   "order_days",
   "order_retention_days",
+  "part_index",
+  "part_total",
   "pause_minutes",
   "percent",
   "policy_version",

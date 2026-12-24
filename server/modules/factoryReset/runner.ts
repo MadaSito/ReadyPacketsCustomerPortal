@@ -565,9 +565,15 @@ export function createRunner(deps: ModuleDeps) {
     const sealStarted = now().getTime();
     let sealed: { headSeq: number } | null = null;
     for (let attempt = 0; attempt < SEAL_ATTEMPTS && !sealed; attempt += 1) {
-      if (attempt > 0) {
-        if (now().getTime() - sealStarted >= SEAL_RETRY_BUDGET_MS) break;
-        await db.transaction((tx) => checkFence(tx, fence));
+      if (attempt > 0 && now().getTime() - sealStarted >= SEAL_RETRY_BUDGET_MS) break;
+      // L-25bv: verify the fence and renew the lease before EVERY attempt (including the first) so each attempt
+      // starts with a full LEASE_MS. Re-throw LeaseLost; turn any other DB error (e.g. a lock-wait timeout behind a
+      // long abandon transaction) into AUDIT_SEAL_INCOMPLETE so a raw database error never surfaces to the admin.
+      try {
+        await unit(fence, async () => {});
+      } catch (error) {
+        if (error instanceof LeaseLost) throw error;
+        break;
       }
       const result = await deps.services.auditCenter.sealPending().catch(() => null);
       if (result && await sealedUpToMark()) sealed = result;
@@ -651,6 +657,8 @@ export function createRunner(deps: ModuleDeps) {
 
   async function queueFinishedNotices(fence: Fence): Promise<void> {
     const recipients = await noticeRecipients(db);
+    // N-25bz: read outside unit() — if mail settings change concurrently, the notice wording reflects the route seen
+    // here while notices still sit safely in mail_outbox for 72 h.
     const mailConfigured = await deps.services.jobAdmin.hasSecurityMailRoute();
     await unit(fence, async (tx, run, progress) => {
       // N-t: the outbox is not delivered while worker maintenance is on; the notice waits at the mail maximum (72 h).
@@ -670,6 +678,7 @@ export function createRunner(deps: ModuleDeps) {
       notices.push(backupsOutcomeNotice(backupsOutcome, deps.config.installKind, {
         requestedDelete: optionsOf(run).backups,
         removedBackups: progress.removed.removed_backups ?? 0,
+        dataErased: true,
       }));
       progress.notices = [...new Set([...progress.notices, ...notices])];
     });
@@ -775,9 +784,9 @@ export const SIEM_SPOOL_INCOMPLETE_TEXT =
   + "Fix the destination or disable it, then continue.";
 export const NOTICES_QUEUED = "Notices are queued. Set up mail first, then turn maintenance off; a notice tried before mail "
   + "is set up is held and must be resent from the mail log within 72 hours.";
-/** Q25-8: wording when mail settings were kept and a mail route is already configured. */
-export const NOTICES_QUEUED_MAIL_READY = "Completion notices are queued and will be sent automatically once you turn worker "
-  + "maintenance off (within 72 hours).";
+/** Q25-8 / N-25bz: wording when mail settings were kept and a mail route is already configured (no delivery promise). */
+export const NOTICES_QUEUED_MAIL_READY = "Completion notices are queued and are sent once worker maintenance is turned off. "
+  + "If worker maintenance is not turned off within 72 hours, they expire and must be resent from the mail log.";
 /** N-t: option iii resets the mail delivery settings (SMTP and Microsoft Graph configuration, sender, routing). */
 export const MAIL_SETTINGS_RESET = "This reset also cleared the mail settings, so completion notices cannot be sent until mail is "
   + "set up again.";
@@ -810,16 +819,28 @@ export function backupsNotice(deleteBackups: boolean, installKind: string): stri
   if (installKind === "docker") return BACKUPS_DOCKER;
   return deleteBackups ? BACKUPS_DELETED : BACKUPS_KEPT;
 }
-/** Q25-11: report notice when deleting backups was requested, but the reset stopped before deleting any archive. */
+/** Q25-11: report notice when deleting backups was requested, data was erased, and the reset stopped before deleting any archive. */
 export const BACKUPS_NOT_DELETED =
   "No backup archives on this server were deleted because the reset stopped before the backups stage finished. "
   + "Any backup archives on this server were kept and still contain the erased customers and orders. "
   + "Copies you made outside the portal and off-server backup copies are never touched by a reset; deal with them separately.";
-/** Q25-11: active/paused notice when deleting backups is still pending and none have been removed yet. */
+/** L-25bw: report notice when deleting backups was requested, but the reset stopped before any deleting stage ran. */
+export const BACKUPS_NOT_DELETED_NOTHING_ERASED =
+  "Backup archives on this server were not touched, and no customer or order data was erased before the reset stopped. "
+  + "Off-server backup copies are never touched by a reset.";
+/** L-25bw: report notice when backups were kept by option and the reset stopped before any deleting stage ran. */
+export const BACKUPS_KEPT_NOTHING_ERASED =
+  "Backup archives on this server were kept and not touched, and no customer or order data was erased before the reset stopped. "
+  + "Off-server backup copies are never touched by a reset.";
+/** Q25-11: active/paused notice when deleting backups is still pending after a deleting stage ran and none have been removed yet. */
 export const BACKUPS_PENDING_DELETE =
   "No backup archives on this server have been deleted yet; any backup archives on this server still contain the erased "
   + "customers and orders until the backups stage finishes. Copies you made outside the portal and off-server backup copies "
   + "are never touched by a reset; deal with them separately.";
+/** L-25bw: active/paused notice when deleting backups is still pending and no deleting stage has run yet. */
+export const BACKUPS_PENDING_DELETE_NOTHING_ERASED =
+  "Backup archives on this server have not been touched yet, and no customer or order data has been erased yet. "
+  + "Off-server backup copies are never touched by a reset.";
 /** Q25-11: terminal notice when some local backup archives were deleted before the reset stopped. */
 export function backupsPartlyDeletedNotice(removedBackups: number): string {
   const n = Math.max(1, Math.trunc(removedBackups));
@@ -837,13 +858,14 @@ export function backupsPartlyDeletedInProgressNotice(removedBackups: number): st
     + "backup copies are never touched by a reset; deal with them separately.";
 }
 /**
- * Q25-11: derive the report/run Notices line for backup archives from the recorded `BackupsOutcome` and removed count,
- * never from the requested option alone, so it stays consistent with `effectiveOptions.backups` and `backups_outcome`.
+ * Q25-11 + L-25bw: derive the report/run Notices line for backup archives from the recorded `BackupsOutcome`, removed
+ * count, and whether any deleting stage has run (`dataErased`), never from the requested option alone, so it stays
+ * consistent with `effectiveOptions.backups`, `backups_outcome`, and what was actually erased.
  */
 export function backupsOutcomeNotice(
   outcome: BackupsOutcome,
   installKind: string,
-  opts: { requestedDelete: boolean; removedBackups: number },
+  opts: { requestedDelete: boolean; removedBackups: number; dataErased: boolean },
 ): string {
   switch (outcome) {
     case "deleted":
@@ -853,12 +875,14 @@ export function backupsOutcomeNotice(
     case "skipped_docker":
       return BACKUPS_SKIPPED_DOCKER;
     case "to_delete":
-      return opts.removedBackups > 0
-        ? backupsPartlyDeletedInProgressNotice(opts.removedBackups)
-        : BACKUPS_PENDING_DELETE;
+      if (opts.removedBackups > 0) return backupsPartlyDeletedInProgressNotice(opts.removedBackups);
+      return opts.dataErased ? BACKUPS_PENDING_DELETE : BACKUPS_PENDING_DELETE_NOTHING_ERASED;
     case "kept":
       if (installKind === "docker") return BACKUPS_DOCKER;
-      return opts.requestedDelete ? BACKUPS_NOT_DELETED : BACKUPS_KEPT;
+      if (opts.requestedDelete) {
+        return opts.dataErased ? BACKUPS_NOT_DELETED : BACKUPS_NOT_DELETED_NOTHING_ERASED;
+      }
+      return opts.dataErased ? BACKUPS_KEPT : BACKUPS_KEPT_NOTHING_ERASED;
   }
 }
 const SWEEP_MTIME_MARGIN_MS = 5 * 60_000;

@@ -168,7 +168,7 @@ export function splitSafeCounts(counts: Readonly<Record<string, number>>, maxPer
       seen.add(key);
     }
   }
-  const rest = keys.filter((k) => !seen.has(k)).sort((a, b) => a.localeCompare(b));
+  const rest = keys.filter((k) => !seen.has(k)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   ordered.push(...rest);
   const parts: Record<string, number>[] = [];
   for (let i = 0; i < ordered.length; i += maxPerPart) {
