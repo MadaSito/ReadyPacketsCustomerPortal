@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-23 (increment 26 merge record merged as `662d75ee` through PR #86; audit digest fix L-A2 merged as `242fa6b5` through PR #89; P101 and P201 gates merged as `a92c3677` through PR #88; two synthetic increment 27 test fingerprints added to the secret-scanning ignore list as `ff10bb96` through PR #90; runner port check wait L-CI4 merged as `f56ede34` through PR #92; `main` is at `f56ede34`). Earlier: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -382,6 +382,73 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
+## After increment 26: merge record and audit digest fix (PR #86, PR #89)
+
+- **PR #86** (docs only: this file, APPLICATION_CONTEXT, the session log of 2026-12-23 and its index row): merged as
+  `662d75ee` (merge commit, parents `4f7abe97` and `1ac76faa`; the merge tree equals the tree of `1ac76faa`) with
+  the lead's authorisation. CI on the head `1ac76faa` (lead-verified): 16 success, 2 skipped, 2 failure; both
+  failures stopped at "Make the runner look like a new server" with the runner exit 75 (saved logs
+  `job-159018849395.log`, refusal line 422, and `job-159018849205.log`, refusal line 430). Upgrade baseline
+  `89c5cb8` was green on x64 and `f251a10` on both architectures; the lead accepted the single auto-install arm64
+  job without a re-run, for that PR only (four Markdown files; the same tree without the docs passed that job on
+  `main` `4f7abe97`). Owner-guide overlap on the added lines (reviewer): 0 runs at 12, 8 and 6 words.
+- **CI on `main` at `662d75ee`** (lead-verified): 18 success, 1 skipped (Dependency review), 1 failure: "auto-install
+  (ubuntu-26.04-arm, with alias)", job 159026430411, a runner set-up failure, not re-run. It stopped at "Make the
+  runner look like a new server" with the runner exit 75 (saved log `job-159026430411.log`, refusal line 418, exit
+  line 424); every later step was skipped. Accepted by the lead for that commit only (docs only on top of
+  `4f7abe97`); this does not relax L-CI3.
+- **PR #89** (L-A2, audit digest): `server/modules/audit/envelope.ts` keeps the `digest` attribute on
+  `workflow.exported`, `workflow.import_previewed` and `workflow.imported` when it is exactly 64 lowercase hex
+  characters, and forwards it to external projections and SIEM under the same rule; other values are still dropped.
+  Tests added in `server/modules/audit/formats.test.ts`. Local suites (engineer-reported): type-check and whole-repo
+  lint clean; `formats.test.ts` 24 of 24, `rfc5424.test.ts` 30 of 30, `workflowTransfer.test.ts` 21 of 21; the full
+  suite was not run locally. Code review: approved at the head (lead-reported). CI on the head `3e888202`
+  (lead-verified): 18 success, 2 skipped, 0 failure. Merged as `242fa6b5` (merge commit, parents `662d75ee` and
+  `3e888202`; the head was cut before `662d75ee`, so the merge also carries the PR #86 docs) with the lead's
+  authorisation. CI on `main` at `242fa6b5`: 18 success, 1 skipped (Dependency review), 1
+  failure: "auto-install (ubuntu-26.04, no alias)", job 159037652569, a runner set-up failure, not re-run; it stopped
+  at "Make the runner look like a new server" with the runner exit 75 (saved log `job-159037652569.log`, refusal line
+  419, exit line 425). Lead ruling on this failure: accepted for this commit only: the code change is
+  the two files of PR #89, whose head passed 18 checks with 2 skipped; the failure is a runner set-up refusal before
+  any product step; one rerun of that job was authorised. The rerun (attempt 2, job 159048418181) stopped the same
+  way: "Make the runner look like a new server", the runner exit 75 (saved log `job-159048418181.log`, refusal line
+  419, exit line 425). Not rerun again. This is not a relaxation of L-CI3 for pull requests.
+- **L-CI4, ruled by the lead; merged as `f56ede34` through PR #92:** the runner set-up refusal (runner exit 75, the runner's
+  own `outbound-proxy` on port 443 of a loopback address) stopped 8 jobs across 6 runs on 2026-12-23, on both x64 and
+  arm64. Passing and failing jobs ran on the same runner image versions, so the refusal does not follow an image
+  version or an architecture. The change in PR #92 is a measurement plus a bounded wait and may not fix anything:
+  1. `scripts/ci/runner-port-check.sh` prints the listener table when the ports are free.
+  2. Only when every busy listener is that runner-owned proxy on port 443, it checks again every 10 seconds for at
+     most 3 minutes and prints each attempt; if the proxy still holds the port at the end, the step exits 75 with
+     the same message as today.
+  3. Any other listener, or the proxy on another port, refuses at once as today; no workflow file, product step or
+     tested address, port or process changes. If the logs show that the proxy never releases the port, the wait is
+     removed and the cause is looked at again.
+  PR #92 (head `9d754309`, lead-verified): 18 success, 2 skipped, 0 failure. In all 8 jobs that run the check the
+  ports were free on the first attempt, so the wait path has not run on a real runner (only in the reviewer's
+  stubbed run and a local test), and whether the proxy ever releases port 443 is still unknown. Merged as
+  `f56ede34` (merge commit, parents `ff10bb96` and `9d754309`) with the lead's authorisation; branches opened
+  before it do not get the wait until they merge `main`.
+- **PR #88** (production webhook gates P101 and P201): the automatic P201 request after an intake submission is now
+  skipped, with one audit entry, when the workflow has no submit-and-lock intake phase; a manual P201 still needs a
+  delivered P101 and the operator's confirmation, and shows a warning instead of being blocked. P101 now waits for
+  the payment phase to be passed or the order to be paid when the workflow has a payment phase; without one, it is
+  refused only while the order is unpaid or awaiting an asynchronous payment. Workflow validation warns when the
+  production integration is on and no intake phase exists. CI on the head `0052e300` (lead-verified): 18 success,
+  2 skipped, 0 failure. Merged as `a92c3677` (merge commit, parents `242fa6b5` and `0052e300`) with the lead's
+  authorisation. CI on `main` at `a92c3677` (lead-verified): 18 success, 1 skipped (Dependency review), 1 failure:
+  Secret scanning, job 159050836870, two false positives from synthetic workflow keys in increment 27 tests (fixed
+  by PR #90). Not tested: real delivery to the production receiver, Retry and Redeliver. Follow-ups: N-P7 is handled
+  on the increment 27 branch; L-P10 (a paid order in a custom cancelled-type status can still send P101) is open.
+- **PR #90** (secret-scanning ignore list): the scan reads the full history of every fetched branch, so two synthetic
+  `workflowKey` values in increment 27 test files failed `main` and would fail every pull request. Both lines were
+  read and are not credentials; history cannot be rewritten, so `.gitleaksignore` gained one dated comment and the
+  two exact fingerprints, with no change to the scan, its rules or its allowlist. CI on the head `b5e48816`
+  (lead-verified): 17 success, 2 skipped, 1 failure: "upgrade from f251a10 on ubuntu-26.04", job 159053247218, the
+  runner exit 75 (saved log `job-159053247218.log`, refusal line 425, exit line 431), accepted under L-CI3 because
+  the arm64 cell of that baseline passed; not re-run. Merged as `ff10bb96` (merge commit, parents `a92c3677` and
+  `b5e48816`) with the lead's authorisation. CI on `main` at `ff10bb96` (lead-verified): 19 success, 1 skipped (Dependency review), 0 failure.
+
 ## Increment 26: workflow clean-up, cloning, phase questions, customer upload button, folder switches
 
 Owner's request in the session of 2026-12-23 ([contract](../engineering/INCREMENT_26_CONTRACT.md), [session log](../session-logs/2026-12-23-session-01.md)). PR #80, branch `feat/increment-26-workflow-cleanup`, cut from `main` at `7580adb5`, merged with `main` at `cd42b6e2` (`778ebdb6`) and `485a29a1` (`e924dd20`, migration renumbered). Migration `0022_increment_26` (additive, `order_questions`): 23 migrations (`0000`–`0022`). Increment 26 merges before increment 25; increment 25 renames its migration to `0023` when it merges (lead ruling).
@@ -502,9 +569,9 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 - O2: the automatic P201 is not tried again after a later P101 delivery.
 - O3: the numbering of the customer buttons differs from the phase name; moved to increment 28.
 - O4: a payment confirmed only by a status change does not start the automatic P101.
-- L-A2, follow-up (clicked pass D4): the `digest` attribute is dropped from the `workflow.exported`,
-  `workflow.import_previewed` and `workflow.imported` audit events (`dropped_attributes=1`). It is already on `main`
-  `485a29a1` (code-checked by the tester); a separate PR after the merge (lead ruling).
+- L-A2, follow-up (clicked pass D4): the `digest` attribute was dropped from the `workflow.exported`,
+  `workflow.import_previewed` and `workflow.imported` audit events (`dropped_attributes=1`); already on `main`
+  `485a29a1`. **Fixed** in PR #89 (`242fa6b5`), see above.
 - The folder hint in the designer says Default folders apply to the customer and order root folders; the contract's
   suggested sentence was worded differently. ADMIN_GUIDE follows the built text.
 - The increment 22, 23 and 24 notes stay open as listed there.
