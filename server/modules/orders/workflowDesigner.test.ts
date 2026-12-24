@@ -13,6 +13,7 @@ import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createOrdersModule, type OrderChangeEvent, type OrdersModule } from "./index.js";
 import { ordersRouter } from "./router.js";
 import { users } from "../identity/schema.js";
+import { createIdentityModule } from "../identity/index.js";
 import { cloneWorkflowStage, stripStageDefaults, workflowStageSchema, type WorkflowStage } from "../../../shared/workflowStages.js";
 import { orders, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./schema.js";
 import { BLANK_DRAFT, toDraft, validateDraft, type WorkflowDraftDefinition } from "./workflowDesign.js";
@@ -427,6 +428,20 @@ describe("acceptance gates publish guard (part B)", () => {
 describe("Increment 27 (C8 / N-27g): updatedByDisplayName on drafts.get and drafts.save", () => {
   const setName = async (user: TestUser, name: string) =>
     t.db.update(users).set({ nameEnc: h.deps.crypto.encrypt(name, `users.name:${user.publicId}`) }).where(eq(users.id, user.id));
+  // LD-27-1 / N-27ba: the name comes through identity's own port only (users.displayNameInTx). The fake identity has
+  // no such port, so this block installs the REAL one from the identity module (its single erased definition).
+  type DisplayNamePort = (tx: unknown, userId: number) => Promise<string | null>;
+  type IdentityWithUsers = { users?: { displayNameInTx?: DisplayNamePort } };
+  let savedUsers: IdentityWithUsers["users"];
+  beforeAll(() => {
+    const identity = h.services.identity as unknown as IdentityWithUsers;
+    savedUsers = identity.users;
+    const real = createIdentityModule(h.deps).users.displayNameInTx as DisplayNamePort;
+    identity.users = { ...savedUsers, displayNameInTx: real };
+  });
+  afterAll(() => {
+    (h.services.identity as unknown as IdentityWithUsers).users = savedUsers;
+  });
 
   it("returns the last editor's trimmed full name, null when absent or erased, and never an e-mail address", async () => {
     const editor = await insertUser(h, t.db, { role: "admin", stepUp: true });
@@ -451,8 +466,27 @@ describe("Increment 27 (C8 / N-27g): updatedByDisplayName on drafts.get and draf
     expect((await get()).updatedByDisplayName).toBeNull();
     await t.db.update(users).set({ trashedAt: null, purgedAt: h.clock.now() }).where(eq(users.id, other.id));
     expect((await get()).updatedByDisplayName).toBeNull();
-    await t.db.update(users).set({ nameEnc: "rpenc:v1:unreadable" }).where(eq(users.id, other.id));
+    // N-27ba: permanent deletion started (purge_started_at) or the PURGED reason code is erased too.
+    await t.db.update(users).set({ purgedAt: null, purgeStartedAt: h.clock.now() }).where(eq(users.id, other.id));
+    expect((await get()).updatedByDisplayName).toBeNull();
+    await t.db.update(users).set({ purgeStartedAt: null, statusReasonCode: "PURGED" }).where(eq(users.id, other.id));
+    expect((await get()).updatedByDisplayName).toBeNull();
+    await t.db.update(users).set({ statusReasonCode: null, nameEnc: "rpenc:v1:unreadable" }).where(eq(users.id, other.id));
     expect((await get()).updatedByDisplayName).toBeNull(); // unreadable name: null, never an error
+    await setName(other, "Hera Example");
+    expect((await get()).updatedByDisplayName).toBe("Hera Example");
+    // N-27ba: deactivated but not trashed keeps its name (intended).
+    await t.db.update(users).set({ status: "deactivated" }).where(eq(users.id, other.id));
+    expect((await get()).updatedByDisplayName).toBe("Hera Example");
+    // Fail closed: without identity's display-name port there is no name (the neutral label), never a guess.
+    const identity = h.services.identity as unknown as IdentityWithUsers;
+    const gate = identity.users;
+    identity.users = {};
+    try {
+      expect((await get()).updatedByDisplayName).toBeNull();
+    } finally {
+      identity.users = gate;
+    }
     await t.db.update(orderWorkflowDrafts).set({ updatedByUserId: null }).where(eq(orderWorkflowDrafts.publicId, draft.publicId));
     expect((await get()).updatedByDisplayName).toBeNull();
 

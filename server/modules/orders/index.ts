@@ -33,6 +33,7 @@ import type {
   OrderProductionScope,
 } from "./types.js";
 import { createWorkflowService, type WorkflowService } from "./workflows.js";
+import { editorDisplayNameInTx } from "./ports.js";
 import { createOrdersApiProvider } from "./publicApiProvider.js";
 import { createAccessService, type AccessService } from "./access.js";
 import { createRequirementsService, type FileUploadSlot, type FileUploadSlots, type RequirementsService } from "./requirements.js";
@@ -191,7 +192,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     actorCheck,
     rulesEnabled: (tx) => readSetting(deps.settings, ORDER_WORKFLOW_RULES_ENABLED, tx),
     checkStageTargets: (stages, tx) => checkStageTargets(deps.services, stages, tx),
-    crypto: deps.crypto,
+    editorDisplayName: (db, userId) => editorDisplayNameInTx(deps.services, db, userId),
     // Called only after wiring (gates is created just below).
     phasePolicyAvailable: async (policyPublicId, db) => {
       const info = await gates.phasePolicy({ tx: db, policyPublicId });

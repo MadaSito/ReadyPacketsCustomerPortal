@@ -7,8 +7,7 @@ import { conflict, DomainError, notFound, validation } from "../../core/errors.j
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { ulid } from "../../core/ids.js";
 import type { ActorCheck } from "./actor.js";
-import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, SessionPrincipal, Tx } from "../../core/types.js";
-import { users } from "../identity/schema.js";
+import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { orders, orderStatusCatalog, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
 import type { OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import { liveOrderPredicate } from "./trashGate.js";
@@ -49,25 +48,22 @@ export interface WorkflowDeps {
    * null = the acceptance provider (or its port) is missing. Absent dep ⇒ publish of a policy phase fails closed.
    */
   phasePolicyAvailable?: (policyPublicId: string, db: DbOrTx) => Promise<boolean | null>;
-  /** Increment 27 (C8 / N-27g): decrypts the last editor's name. Absent ⇒ `updatedByDisplayName` is always null. */
-  crypto?: Pick<FieldCrypto, "decrypt">;
+  /**
+   * Increment 27 (C8 / N-27g, LD-27-1): the last editor's display name from identity (ports.ts editorDisplayNameInTx).
+   * Absent ⇒ `updatedByDisplayName` is always null.
+   */
+  editorDisplayName?: (db: DbOrTx, userId: number) => Promise<string | null>;
 }
 
 /**
- * Increment 27 (C8 / N-27g): the last editor's name for drafts.get / drafts.save. The account's full name, trimmed;
- * null when there is no editor, the account is in the trash or erased, the name is empty or cannot be read. Never an
- * e-mail address (the e-mail column is not even selected).
+ * Increment 27 (C8 / N-27g): the last editor's name for drafts.get / drafts.save. Identity owns the name, its
+ * encryption context and the trash / erasure rules (LD-27-1); this only maps "no editor" or "no lookup" to null.
  */
 export async function lastEditorDisplayName(
-  crypto: Pick<FieldCrypto, "decrypt"> | undefined, db: DbOrTx, userId: number | null,
+  lookup: WorkflowDeps["editorDisplayName"], db: DbOrTx, userId: number | null,
 ): Promise<string | null> {
-  if (!crypto || userId === null) return null;
-  const [row] = await db.select({ publicId: users.publicId, nameEnc: users.nameEnc, trashedAt: users.trashedAt, purgedAt: users.purgedAt })
-    .from(users).where(eq(users.id, userId)).limit(1);
-  if (!row || row.trashedAt !== null || row.purgedAt !== null) return null;
-  let name: string;
-  try { name = crypto.decrypt(row.nameEnc, `users.name:${row.publicId}`).trim(); } catch { return null; }
-  return name === "" ? null : name;
+  if (!lookup || userId === null) return null;
+  return lookup(db, userId);
 }
 
 /** D2.1: blocking STAGE_ACK_POLICY_UNAVAILABLE issues for phases whose chosen policy cannot be accepted now. */
@@ -446,7 +442,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
       const view = {
         ...draftView(row, context.workflowPublicId, context.baseVersionNumber, statusCategories, stageKeyLineage),
         restoredFromVersionNumber: context.restoredFromVersionNumber,
-        updatedByDisplayName: await lastEditorDisplayName(deps.crypto, deps.db, row.updatedByUserId),
+        updatedByDisplayName: await lastEditorDisplayName(deps.editorDisplayName, deps.db, row.updatedByUserId),
       };
       const policyIssues = await stagePolicyIssues(deps, parsedStages(view.definition.stages), deps.db);
       if (policyIssues.length === 0) return view;
@@ -817,7 +813,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
         const statusCategories = await loadStatusCategories(tx);
         const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
         const issues = validateDraft(definition, { statusCategories, stageKeyLineage });
-        const updatedByDisplayName = await lastEditorDisplayName(deps.crypto, tx, principal.userId);
+        const updatedByDisplayName = await lastEditorDisplayName(deps.editorDisplayName, tx, principal.userId);
         return { rowVersion: row.version + 1, issues, publishable: !hasErrors(issues), updatedByDisplayName };
       });
     },

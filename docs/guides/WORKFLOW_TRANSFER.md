@@ -60,6 +60,9 @@ Exports, previews and imports are written to the audit log as `workflow.exported
   phase key that workflow used in an earlier version but no longer has. The preview already marks **Draft** as
   unavailable for that workflow and says which key; **Create** stays available. Rename the phase in the file, or
   choose **Create**.
+- Field names for that refusal differ on purpose. In the preview, each `blockedActions` entry's `key` is the **phase**
+  key. In the refusal from the import step (`STAGE_KEY_RETIRED_REUSE` details), `key` is the **workflow** key and
+  `stageKey` is the phase key.
 - Phase questions in an imported file are checked by the same rules as in the designer: at most 20 per phase, a
   valid unique key, a plain-text prompt of 1 to 2,000 characters with no bidirectional override or isolate
   characters, and **Answer questions** on for that phase.

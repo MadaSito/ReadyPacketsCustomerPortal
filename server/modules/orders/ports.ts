@@ -233,3 +233,20 @@ export async function requirePromotions(services: Services, tx?: DbOrTx): Promis
   if (port.isEnabled && !(await port.isEnabled(tx ? { tx } : undefined))) throw promoNotApplicable();
   return port;
 }
+
+/**
+ * Increment 27 (C8 / N-27g, LD-27-1): an account's display name for "last edited by", through identity's own ports.
+ * Identity's `users.displayNameInTx` alone decides (its one erased definition, `isErasedUserRow`, plus trash); nothing
+ * here knows a column or an encryption context. The trimmed name, or null when identity answers null, throws, or the
+ * port is missing (fail closed to the neutral label). Never the e-mail address.
+ */
+export async function editorDisplayNameInTx(services: Services, tx: DbOrTx, userId: number): Promise<string | null> {
+  const identity = (services as Partial<Services>).identity;
+  const displayName = method<(tx: DbOrTx, userId: number) => Promise<string | null>>((identity as { users?: unknown } | undefined)?.users, "displayNameInTx");
+  if (!displayName) return null;
+  try {
+    return await displayName(tx, userId);
+  } catch {
+    return null;
+  }
+}

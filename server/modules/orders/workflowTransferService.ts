@@ -252,9 +252,8 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
       const findings = workflowFindings(workflow, analysis.refs, resolution, rulesEnabled);
       const found = existing.get(workflow.key);
       // Increment 27 (L-27c / L-27k): adding a draft to the existing workflow must not reuse a phase key that workflow
-      // retired. One rule (validateStageKeyLineage); here a warning, because "Create as new workflow" stays possible.
-      // One rule (validateStageKeyLineage), shared with applyImport through retiredKeyReuse(): the preview blocks only
-      // the "draft" action; "Create as new workflow" has no history and stays allowed.
+      // retired. One rule (validateStageKeyLineage), shared with applyImport through retiredKeyReuse(): the preview
+      // blocks only the "draft" action (blockedActions); "Create as new workflow" has no history and stays allowed.
       const lineage = found?.workflowId ? lineageByWorkflow.get(found.workflowId) : undefined;
       const reuse = lineage ? retiredKeyReuse(toDraftDefinition(workflow.definition, resolution), lineage, found!.name) : null;
       const blockedActions: TransferBlockedAction[] = reuse ? [{ action: "draft", severity: "error", code: "STAGE_KEY_RETIRED_REUSE", ...reuse }] : [];

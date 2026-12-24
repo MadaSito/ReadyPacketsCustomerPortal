@@ -26,9 +26,9 @@ import { createTokenService } from "./tokens.js";
 import { createTransitionService } from "./transitions.js";
 import { createOrderRefService, type OrderOwnerRef } from "./orderRef.js";
 import { createMfaMethodService, type MeMfa, type MfaMethodState, type MfaSettingsInput, type MfaSettingsView } from "./mfaMethod.js";
-import { createUserRepo, eraseCustomerRefsInTx, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
+import { createUserRepo, eraseCustomerRefsInTx, nameAad, namePartsOf, toView, type LoadOptions, type UserView } from "./users.js";
 import type { NameParts } from "./normalize.js";
-import { isTrashedUserInTx, liveUserPredicate, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
+import { isErasedUserRow, isLiveUserRow, isTrashedUserInTx, liveUserPredicate, lockGoneUsersInTx, type TrashedCheckOptions } from "./live.js";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { createIdentityTrash, type IdentityTrash } from "./trash.js";
 import type { TrashParticipant } from "../trash/ports.js";
@@ -217,6 +217,12 @@ export interface IdentityModule extends ModuleLifecycle {
      * `{ lock: "share" }` (mutation consumers, Tx only): locking current read held to commit; unknown → true (fail closed).
      */
     isTrashedInTx(tx: DbOrTx, userId: number, opts?: TrashedCheckOptions): Promise<boolean>;
+    /**
+     * Increment 27 (LD-27-1) port (orders, "last edited by"): the trimmed full name, or null when the id is unknown,
+     * trashed, erased or being erased (`isErasedUserRow`), the name is empty or cannot be decrypted. Never the e-mail.
+     * A deactivated (not trashed) account keeps its name. No lock, no audit.
+     */
+    displayNameInTx(tx: DbOrTx, userId: number): Promise<string | null>;
     /** D2.5 for mutation consumers: locks owners FOR SHARE in ascending id order; returns ids that are trashed, tombstoned or unknown. */
     lockGoneInTx(tx: Tx, userIds: readonly number[]): Promise<number[]>;
     /** Increment 17 port (assurance): stored + effective method and facts of a live account; no lock. null when gone. See API.md. */
@@ -372,6 +378,16 @@ export function createIdentityModule(deps: ModuleDeps): IdentityModule {
       orderOwnerRefInTx: orderRef.orderOwnerRefInTx,
       refHistoryIdAtInTx: orderRef.refHistoryIdAtInTx,
       isTrashedInTx: (tx, userId, opts) => isTrashedUserInTx(tx, userId, opts),
+      async displayNameInTx(tx, userId) {
+        try {
+          const row = await repo.byId(userId, { tx, includeGone: true });
+          if (!row || !isLiveUserRow(row) || isErasedUserRow(row)) return null;
+          const name = deps.crypto.decrypt(row.nameEnc, nameAad(row.publicId)).trim();
+          return name === "" ? null : name;
+        } catch {
+          return null;
+        }
+      },
       lockGoneInTx: (tx, userIds) => lockGoneUsersInTx(tx, userIds),
       mfaMethodInTx: mfa.mfaMethodInTx,
       setMfaMethodInTx: mfa.setMfaMethodInTx,

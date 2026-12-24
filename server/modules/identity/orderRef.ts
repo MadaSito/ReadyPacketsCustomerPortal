@@ -13,6 +13,7 @@ import type { DbOrTx, Tx } from "../../core/types.js";
 import { conflict, DomainError, notFound } from "../../core/errors.js";
 import { customerRefHistory, customerRefReservations, users, type UserRow } from "./schema.js";
 import { CUSTOMER_REF_ERASED_PREFIX, customerRefErasureToken, isCustomerRefErasureToken, namePartsOf, type UserRepo } from "./users.js";
+import { isErasedUserRow } from "./live.js";
 
 export interface OrderOwnerRef {
   /** From the same locked row, so callers re-validate eligibility (customer, active) from a current read. */
@@ -27,8 +28,6 @@ export interface OrderOwnerRef {
 }
 
 export function createOrderRefService(deps: ModuleDeps, repo: UserRepo, customerRefAt: (userId: number, at: Date, opts?: { tx?: DbOrTx }) => Promise<string | null>) {
-  const isErased = (row: { purgedAt: Date | null; purgeStartedAt: Date | null; statusReasonCode: string | null }) =>
-    row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
 
   return {
     /**
@@ -110,10 +109,10 @@ export function createOrderRefService(deps: ModuleDeps, repo: UserRepo, customer
         resolved = await resolve(db, userId, owner.customerRef ?? null, anchor, opts);
       } catch (error) {
         // Erased owner: the tombstone answer wins over an anchor problem.
-        if (!(isErased(owner) && error instanceof DomainError && error.reasonCode === "ORDER_REF_ANCHOR_INVALID")) throw error;
+        if (!(isErasedUserRow(owner) && error instanceof DomainError && error.reasonCode === "ORDER_REF_ANCHOR_INVALID")) throw error;
         resolved = null;
       }
-      if (!isErased(owner)) return resolved;
+      if (!isErasedUserRow(owner)) return resolved;
       if (resolved && isCustomerRefErasureToken(resolved)) return resolved;
       // Purge started but not yet tokenised: answer the token the purge will write.
       if (resolved) return customerRefErasureToken(deps.crypto, resolved);
