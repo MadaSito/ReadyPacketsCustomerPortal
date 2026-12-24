@@ -75,6 +75,8 @@ export interface DiffableWorkflowDefinition {
   states: readonly { key: string; label: string; customerLabel: string; kind: string; phase?: string | undefined }[];
   phases?: readonly { key: string; label: string }[] | undefined;
   stages?: readonly WorkflowStage[] | undefined;
+  /** When true, an empty `stages: []` is treated as zero parseable phases instead of falling back to `deriveStages` (N-27az). */
+  stagesExplicit?: true | undefined;
 }
 
 function capText(raw: string | null): string | null {
@@ -202,7 +204,11 @@ const STAGE_FIELD_ALLOWLIST: readonly FieldExtractor[] = [
 ];
 
 function stagesOf(definition: DiffableWorkflowDefinition): { stages: WorkflowStage[]; truncated: boolean } {
-  const list = definition.stages && definition.stages.length > 0 ? [...definition.stages] : deriveStages(definition);
+  // N-27az: when stagesExplicit is true, an empty stages array means zero parseable stages (do not derive from states).
+  const list =
+    definition.stages && (definition.stages.length > 0 || definition.stagesExplicit)
+      ? [...definition.stages]
+      : deriveStages(definition);
   if (list.length > MAX_STAGES) {
     return { stages: list.slice(0, MAX_STAGES), truncated: true };
   }

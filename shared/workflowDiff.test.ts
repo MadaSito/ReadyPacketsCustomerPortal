@@ -287,4 +287,28 @@ describe("diffWorkflowDefinitions (Increment 27 §5.2)", () => {
     expect(diff.stages[0]?.changesTruncated).toBe(true);
     expect(diff.stages[0]!.changes.length).toBeGreaterThan(0);
   });
+
+  it("N-27az: stagesExplicit: true with stages: [] means zero phases and does not derive phases from states", () => {
+    const published = {
+      states: BASE_STATES,
+      stages: [makeStage({ key: "intake", customerLabel: "Intake" })],
+    };
+    const draftAllUnparseable = {
+      states: BASE_STATES,
+      stages: [] as WorkflowStage[],
+      stagesExplicit: true as const,
+    };
+    const diff = diffWorkflowDefinitions(published, draftAllUnparseable);
+    expect(diff.stages).toHaveLength(1);
+    expect(diff.stages[0]?.key).toBe("intake");
+    expect(diff.stages[0]?.kind).toBe("removed");
+    expect(diff.summary).toEqual({
+      added: 0,
+      removed: 1,
+      changed: 0,
+      reordered: 0,
+      disabledChanged: 0,
+      unchanged: 0,
+    });
+  });
 });
