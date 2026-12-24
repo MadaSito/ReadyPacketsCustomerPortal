@@ -299,7 +299,7 @@ export default function AdminWorkflowsPage() {
               header: "Draft",
               primary: true,
               cell: (draft) => (
-                <div className="grid min-w-0 gap-2">
+                <div className="grid min-w-0 gap-3">
                   <Link href={`/admin/workflows/drafts/${draft.publicId}`} className="inline-flex min-h-11 items-center font-semibold text-link underline-offset-2 hover:underline">
                     {draft.name}
                   </Link>

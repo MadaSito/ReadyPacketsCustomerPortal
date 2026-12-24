@@ -223,19 +223,27 @@ export interface DrawerProps {
   width?: "sm" | "md" | "lg";
   /** Hide the visual title (still labels the drawer). */
   hideTitle?: boolean;
+  /** Override or suppress default focus restoration when the drawer closes. */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 const drawerWidths = { sm: "sm:max-w-xs", md: "sm:max-w-md", lg: "sm:max-w-xl" } as const;
 
 /** Side sheet (navigation, filters, detail preview) with the same focus guarantees as Dialog. */
-export function Drawer({ open, onOpenChange, trigger, title, description, side = "right", children, footer, width = "md", hideTitle }: DrawerProps) {
-  const onCloseAutoFocus = useReturnFocus(trigger ? false : open);
+export function Drawer({ open, onOpenChange, trigger, title, description, side = "right", children, footer, width = "md", hideTitle, onCloseAutoFocus: onCloseAutoFocusProp }: DrawerProps) {
+  const defaultOnCloseAutoFocus = useReturnFocus(trigger ? false : open);
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       {trigger ? <RDialog.Trigger asChild>{trigger}</RDialog.Trigger> : null}
       <RDialog.Portal>
         <RDialog.Overlay className={cn(overlayClass, "rp-no-print")} />
         <RDialog.Content
-          onCloseAutoFocus={trigger ? undefined : onCloseAutoFocus}
+          onCloseAutoFocus={(event) => {
+            if (onCloseAutoFocusProp) {
+              onCloseAutoFocusProp(event);
+              if (event.defaultPrevented) return;
+            }
+            if (!trigger) defaultOnCloseAutoFocus(event);
+          }}
           {...(description ? {} : { "aria-describedby": undefined })}
           className={cn(
             "fixed inset-y-0 z-50 flex w-[min(100vw,22rem)] flex-col border-line bg-surface text-body shadow-[var(--shadow-raised)] outline-none sm:w-full rp-forced-border",

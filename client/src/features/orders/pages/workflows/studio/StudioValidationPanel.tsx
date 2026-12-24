@@ -24,6 +24,8 @@ export interface StudioValidationPanelProps {
   returnFocusRef?: React.RefObject<HTMLElement | null>;
   /** Incremented by the header "Validate" action to move focus into the validation panel. */
   focusSeq?: number;
+  /** Called by the narrow-screen Drawer when it closes so Show jumps can take over focus deterministically. */
+  onDrawerCloseAutoFocus?: (event: Event) => void;
 }
 
 /** Maps a validation issue path to the Studio tab that owns that setting. */
@@ -71,6 +73,7 @@ export function StudioValidationPanel({
   onJumpToIssue,
   returnFocusRef,
   focusSeq = 0,
+  onDrawerCloseAutoFocus,
 }: StudioValidationPanelProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const asideRef = useRef<HTMLElement>(null);
@@ -232,6 +235,7 @@ export function StudioValidationPanel({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) handleClose();
         }}
+        onCloseAutoFocus={onDrawerCloseAutoFocus}
         title="Validation"
         description={`${statusText}${warnings.length > 0 ? ` · ${warnings.length} ${warnings.length === 1 ? "warning" : "warnings"}` : ""}`}
         side="right"

@@ -47,7 +47,6 @@ import {
   edgeId,
   errorsOf,
   indexOfId,
-  issueFieldId,
   KIND_LABEL,
   moveState,
   newTransition,
@@ -75,6 +74,7 @@ import { RemoveStatusDialog } from "./RemoveStatusDialog";
 import { AcceptanceGatesEditor, PhasesEditor, RulesReviewSummary, StateRulesFields, StorageFolderEditor } from "./rulesFields";
 import { CustomerPreviewModal } from "./studio/CustomerPreviewModal";
 import { studioGroupForIssuePath } from "./studio/StudioValidationPanel";
+import { findTaggedIssueElement, focusIssueTarget, resolveStudioIssueFocusTarget } from "./studio/issueFocus";
 import { WorkflowStudioWorkspace } from "./studio/WorkflowStudioWorkspace";
 
 export default function WorkflowDesignerPage() {
@@ -439,32 +439,8 @@ function DraftEditor({
       goTo(stepOfIssue(issue));
     }
     const stageMatch = /^stages\.(\d+)\./.exec(issue.path);
-    const focusableIn = (container: HTMLElement | null): HTMLElement | null => {
-      if (!container) return null;
-      return container.querySelector<HTMLElement>(
-        'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]):not([data-studio-panel-nav]), [role="checkbox"]:not([disabled])',
-      );
-    };
-    const resolveTarget = (candidate: HTMLElement | null): HTMLElement | null => {
-      if (!candidate) return null;
-      if (candidate.tagName === "DIV" || candidate.tagName === "FIELDSET" || candidate.tagName === "SECTION") {
-        return (
-          candidate.querySelector<HTMLElement>('[aria-invalid="true"]') ??
-          focusableIn(candidate) ??
-          (candidate.hasAttribute("tabindex") ? candidate : null)
-        );
-      }
-      return candidate;
-    };
     const focusTarget = (attempt: number) => {
-      const tagged = issue.path ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")) : [];
-      const byDataPath =
-        tagged.find((element) => element.getAttribute("data-issue-path") === issue.path) ??
-        tagged.find((element) => {
-          const p = element.getAttribute("data-issue-path");
-          return Boolean(p && issue.path.startsWith(`${p}.`));
-        }) ??
-        null;
+      const byDataPath = findTaggedIssueElement(issue.path);
       if (!byDataPath && stageMatch) {
         const toggle = document.querySelector<HTMLButtonElement>(`[data-phase-toggle-index="${stageMatch[1]}"]`);
         if (toggle && toggle.getAttribute("aria-expanded") === "false") {
@@ -472,26 +448,16 @@ function DraftEditor({
           if (attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
         }
       }
-      const exact = resolveTarget(byDataPath) ?? (issue.path ? document.getElementById(issueFieldId(issue.path)) : null);
-      const byMessage = exact
-        ? null
-        : Array.from(document.querySelectorAll<HTMLElement>("[aria-invalid='true']")).find((element) =>
-            (element.getAttribute("aria-describedby") ?? "").split(" ").some((id) => id && document.getElementById(id)?.textContent?.includes(issue.message)),
-          ) ?? null;
-      const studioRoot = document.getElementById("studio-phase-settings");
-      const activePanel = studioRoot?.querySelector<HTMLElement>('[role="tabpanel"]') ?? null;
-      const panelHeading =
-        activePanel?.querySelector<HTMLElement>('h1[tabindex="-1"], h2[tabindex="-1"], h3[tabindex="-1"], h4[tabindex="-1"]') ??
-        null;
-      const studioFallback =
-        activePanel?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
-        focusableIn(activePanel) ??
-        panelHeading;
-      const target = exact ?? byMessage ?? document.getElementById("wf-step-problems") ?? studioFallback;
+      const target = resolveStudioIssueFocusTarget(issue.path, {
+        fallbackMessage: issue.message,
+        includeWizardFallbacks: true,
+      });
       if (!target && attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
       if (!target) return;
-      target.scrollIntoView?.({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-      target.focus({ preventScroll: true });
+      focusIssueTarget(target);
+      if (document.activeElement !== target && attempt < 5) {
+        window.setTimeout(() => focusTarget(attempt + 1), 30);
+      }
     };
     window.setTimeout(() => focusTarget(0), 0);
   };

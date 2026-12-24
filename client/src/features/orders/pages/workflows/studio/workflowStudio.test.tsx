@@ -10,6 +10,9 @@ import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { STUDIO_SETTING_GROUPS, STUDIO_SETTING_GROUP_LABELS, workflowStageSchema, type WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
+import { PhaseWebhookSlot } from "@/features/integrations/phaseSlots";
+import { PhaseFileSyncSlot } from "@/features/storage/phaseSlots";
+import type { PhaseFileSyncSlotValue, PhaseSlotProps, PhaseWebhookSlotValue } from "@/ui/phases/slotTypes";
 import AdminWorkflowsPage from "../../AdminWorkflowsPage";
 import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
 import WorkflowDesignerPage from "../WorkflowDesignerPage";
@@ -1604,7 +1607,8 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
         severity: "warning",
         assertTarget: (active) => {
           const fieldset = document.querySelector('[data-issue-path="stages.0.actions"]');
-          expect(fieldset?.contains(active)).toBe(true);
+          expect(active).toBe(fieldset);
+          expect(active?.tagName).toBe("FIELDSET");
         },
       },
       {
@@ -1614,7 +1618,8 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
         severity: "warning",
         assertTarget: (active) => {
           const fieldset = document.querySelector('[data-issue-path="stages.0.adminTasks"]');
-          expect(fieldset?.contains(active)).toBe(true);
+          expect(active).toBe(fieldset);
+          expect(active?.tagName).toBe("FIELDSET");
         },
       },
       {
@@ -1624,7 +1629,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
         severity: "error",
         assertTarget: (active, activePanel) => {
           expect(activePanel?.contains(active)).toBe(true);
-          expect(["INPUT", "TEXTAREA", "BUTTON"]).toContain(active?.tagName);
+          expect(["INPUT", "TEXTAREA"]).toContain(active?.tagName);
         },
       },
       {
@@ -1747,5 +1752,393 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       expect(activePanel?.contains(document.activeElement)).toBe(true);
       expect(document.activeElement?.tagName).toBe("H3");
     });
+  });
+
+  function assertAllowedShowLanding(
+    el: Element | null,
+    expectedKind: "text-entry" | "fieldset" | "heading" | "any-allowed",
+  ) {
+    expect(el).not.toBeNull();
+    expect(el).not.toBe(document.body);
+    const tag = el!.tagName;
+    const role = el!.getAttribute("role");
+    expect(tag).not.toBe("BUTTON");
+    expect(tag).not.toBe("A");
+    expect(role).not.toBe("button");
+    expect(role).not.toBe("switch");
+    expect(role).not.toBe("checkbox");
+    expect(role).not.toBe("radio");
+    expect(role).not.toBe("link");
+    if (tag === "INPUT") {
+      const type = (el!.getAttribute("type") ?? "text").toLowerCase();
+      expect(["checkbox", "radio", "button", "submit", "reset", "hidden"]).not.toContain(type);
+    }
+    const isTextEntry = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    const isFieldset = tag === "FIELDSET" && el!.hasAttribute("tabindex");
+    const isHeading = /^H[1-4]$/.test(tag) && el!.hasAttribute("tabindex");
+    const isStepProblems = el!.id === "wf-step-problems" && el!.hasAttribute("tabindex");
+    expect(isTextEntry || isFieldset || isHeading || isStepProblems).toBe(true);
+    if (expectedKind === "text-entry") expect(isTextEntry).toBe(true);
+    if (expectedKind === "fieldset") expect(isFieldset).toBe(true);
+    if (expectedKind === "heading") expect(isHeading || isStepProblems).toBe(true);
+  }
+
+  it("LD-27-24 N-27co/N-27cp: table-driven Show focus over all enumerated stages.* producer paths with real PhaseFileSyncSlot and PhaseWebhookSlot", async () => {
+    const user = userEvent.setup();
+    handlers.set("storage.fileSync.listTargets", () => [
+      { id: "target-1", displayName: "Primary library", enabled: true },
+    ]);
+    handlers.set("integrations.workflowWebhooks.listOptions", () => [
+      {
+        targetKey: "sub-alpha",
+        label: "Alpha outbound",
+        kind: "subscription",
+        configured: true,
+        enabled: true,
+        signingEnabled: true,
+      },
+    ]);
+
+    const realSlotRegistry = {
+      has: (name: string) => name === "fileSync" || name === "webhook",
+      render: (name: string, props: PhaseSlotProps<unknown>) => {
+        if (name === "fileSync") {
+          return <PhaseFileSyncSlot {...(props as PhaseSlotProps<PhaseFileSyncSlotValue>)} />;
+        }
+        if (name === "webhook") {
+          return <PhaseWebhookSlot {...(props as PhaseSlotProps<PhaseWebhookSlotValue>)} />;
+        }
+        return null;
+      },
+    };
+
+    const twoQuestions = [
+      {
+        key: "payment_ref",
+        prompt: "Payment reference",
+        required: true,
+      },
+      {
+        key: "payment_ref",
+        prompt: "Duplicate payment reference",
+        required: false,
+      },
+    ];
+
+    const stageRows: ReadonlyArray<{
+      code: string;
+      path: string;
+      message: string;
+      severity: "error" | "warning";
+      expectedKind: "text-entry" | "fieldset" | "heading";
+      assertSpecific?: (active: Element | null) => void;
+    }> = [
+      { code: "STAGE_KEY_INVALID", path: "stages.0.key", message: "Path check: stages.0.key", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_LABEL_EMPTY", path: "stages.0.customerLabel", message: "Path check: stages.0.customerLabel", severity: "error", expectedKind: "text-entry" },
+      { code: "TEXT_MARKUP", path: "stages.0.staffLabel", message: "Path check: stages.0.staffLabel", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_STATUSES_EMPTY",
+        path: "stages.0.statusKeys",
+        message: "Path check: stages.0.statusKeys",
+        severity: "error",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.statusKeys"),
+      },
+      {
+        code: "STAGE_STATUS_UNKNOWN",
+        path: "stages.0.statusKeys.0",
+        message: "Path check: stages.0.statusKeys.0",
+        severity: "error",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.statusKeys"),
+      },
+      {
+        code: "STAGE_ACTIONS_REVIEW",
+        path: "stages.0.actions",
+        message: "Path check: stages.0.actions",
+        severity: "warning",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.actions"),
+      },
+      { code: "STAGE_CONTENT_REVIEW", path: "stages.0.content", message: "Path check: stages.0.content", severity: "warning", expectedKind: "text-entry" },
+      { code: "STAGE_CONTENT_MARKUP", path: "stages.0.content.markdown", message: "Path check: stages.0.content.markdown", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_PROGRESSION_INVALID", path: "stages.0.progression", message: "Path check: stages.0.progression", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_DECISION_EMPTY", path: "stages.0.decisionMessage", message: "Path check: stages.0.decisionMessage", severity: "warning", expectedKind: "text-entry" },
+      { code: "STAGE_INITIAL_DISABLED", path: "stages.0.disabled", message: "Path check: stages.0.disabled", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_QUESTIONS_ACTION_OFF",
+        path: "stages.0.questions",
+        message: "Path check: stages.0.questions (2 questions)",
+        severity: "warning",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => {
+          expect(el?.tagName).toBe("TEXTAREA");
+          expect((el as HTMLTextAreaElement).value).toBe("Payment reference");
+        },
+      },
+      {
+        code: "STAGE_QUESTION_KEY_DUPLICATE",
+        path: "stages.0.questions.1.key",
+        message: "Path check: stages.0.questions.1.key",
+        severity: "error",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => {
+          expect(el?.tagName).toBe("TEXTAREA");
+          expect((el as HTMLTextAreaElement).value).toBe("Duplicate payment reference");
+        },
+      },
+      {
+        code: "STAGE_QUESTION_PROMPT_REQUIRED",
+        path: "stages.0.questions.0.prompt",
+        message: "Path check: stages.0.questions.0.prompt",
+        severity: "error",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => expect(el?.tagName).toBe("TEXTAREA"),
+      },
+      { code: "STAGE_COMPLETES_ON_INVALID", path: "stages.0.completesOn", message: "Path check: stages.0.completesOn", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_ACCEPTANCE_UNUSED",
+        path: "stages.0.adminTasks",
+        message: "Path check: stages.0.adminTasks",
+        severity: "warning",
+        expectedKind: "fieldset",
+        assertSpecific: (el) => expect(el?.getAttribute("data-issue-path")).toBe("stages.0.adminTasks"),
+      },
+      { code: "STAGE_ACK_POLICY_REQUIRED", path: "stages.0.acknowledgement.policyPublicId", message: "Path check: stages.0.acknowledgement.policyPublicId", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_ACK_SIG_INVALID", path: "stages.0.acknowledgement.signatureMode", message: "Path check: stages.0.acknowledgement.signatureMode", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_ACK_SOURCE_INVALID", path: "stages.0.acknowledgement.source", message: "Path check: stages.0.acknowledgement.source", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_ACTION_STATUS_UNKNOWN", path: "stages.0.stageActions.setStatusKey", message: "Path check: stages.0.stageActions.setStatusKey", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_WEBHOOK_MISSING",
+        path: "stages.0.stageActions.webhookTargetKey",
+        message: "Path check: stages.0.stageActions.webhookTargetKey",
+        severity: "warning",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => expect(el?.tagName).toBe("SELECT"),
+      },
+      { code: "STAGE_COMPLETION_INVALID", path: "stages.0.stageActions.completion", message: "Path check: stages.0.stageActions.completion", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_WEIGHT_RANGE", path: "stages.0.weight", message: "Path check: stages.0.weight", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_GOV_MAX_MB", path: "stages.0.governance.maxFileMb", message: "Path check: stages.0.governance.maxFileMb", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_FOLDER_DOCS", path: "stages.0.folders.documents", message: "Path check: stages.0.folders.documents", severity: "error", expectedKind: "text-entry" },
+      { code: "STAGE_FOLDER_AUDIO", path: "stages.0.folders.audio", message: "Path check: stages.0.folders.audio", severity: "error", expectedKind: "text-entry" },
+      {
+        code: "STAGE_FILESYNC_TARGET_MISSING",
+        path: "stages.0.fileSync",
+        message: "Path check: stages.0.fileSync",
+        severity: "warning",
+        expectedKind: "text-entry",
+        assertSpecific: (el) => {
+          expect(el?.tagName).toBe("SELECT");
+          expect(el?.closest("[data-rp-file-sync-targets]")).not.toBeNull();
+        },
+      },
+    ];
+
+    const stageWithTwoQuestions: WorkflowStage = {
+      ...makeStage({ key: "intake", customerLabel: "Intake" }),
+      questions: twoQuestions,
+    };
+
+    const { unmount } = renderUi(
+      <main id="main">
+        <WorkflowStudioWorkspace
+          stages={[stageWithTwoQuestions]}
+          onStagesChange={() => undefined}
+          statusOptions={[
+            { key: "new", label: "New", tone: "info" },
+            { key: "review", label: "Review", tone: "warning" },
+          ]}
+          workflowStatusKeys={["new", "review"]}
+          issues={stageRows}
+          slots={realSlotRegistry}
+          validationOpen={true}
+          onValidationOpenChange={() => undefined}
+        />
+      </main>,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Validation findings" });
+    const disableBtn = screen.getByRole("button", { name: /Disable phase|Enable phase/i });
+
+    for (const row of stageRows) {
+      const btn = within(panel).getByRole("button", {
+        name: `${row.message}${row.code}`,
+      });
+      await user.click(btn);
+      await waitFor(() => {
+        const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
+        expect(document.activeElement).not.toBe(disableBtn);
+        expect(activePanel?.contains(document.activeElement)).toBe(true);
+        assertAllowedShowLanding(document.activeElement, row.expectedKind);
+        row.assertSpecific?.(document.activeElement);
+      });
+    }
+    unmount();
+
+    // Also verify stages.0.questions with 1 question (must land on Question 1 textarea, never "Remove question 1")
+    // and with 0 questions (must land on panel H3 heading, never "Add question").
+    for (const count of [1, 0] as const) {
+      const stageForCount: WorkflowStage = {
+        ...makeStage({ key: "intake", customerLabel: "Intake" }),
+        questions: count === 1 ? [twoQuestions[0]!] : [],
+      };
+      const rendered = renderUi(
+        <main id="main">
+          <WorkflowStudioWorkspace
+            stages={[stageForCount]}
+            onStagesChange={() => undefined}
+            statusOptions={[{ key: "new", label: "New", tone: "info" }]}
+            workflowStatusKeys={["new"]}
+            issues={[
+              {
+                code: "STAGE_QUESTIONS_ACTION_OFF",
+                path: "stages.0.questions",
+                message: `Questions count ${count} warning`,
+                severity: "warning",
+              },
+            ]}
+            validationOpen={true}
+            onValidationOpenChange={() => undefined}
+          />
+        </main>,
+      );
+      const p = screen.getByRole("complementary", { name: "Validation findings" });
+      await user.click(within(p).getByRole("button", { name: new RegExp(`Questions count ${count} warning`, "i") }));
+      await waitFor(() => {
+        const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
+        expect(activePanel?.contains(document.activeElement)).toBe(true);
+        assertAllowedShowLanding(document.activeElement, count === 1 ? "text-entry" : "heading");
+      });
+      rendered.unmount();
+    }
+  });
+
+  it("LD-27-24 S27-16: narrow 320px Drawer Show deterministically hands focus to stage and non-stage targets without landing on body", async () => {
+    const user = userEvent.setup();
+    const originalInnerWidth = window.innerWidth;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 320 });
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    const nonStagePaths = [
+      { code: "INITIAL_REQUIRED", path: "states", message: "Non-stage check: states" },
+      { code: "STATE_UNREACHABLE", path: "states.0", message: "Non-stage check: states.0" },
+      { code: "STATE_KEY_DUPLICATE", path: "states.0.key", message: "Non-stage check: states.0.key" },
+      { code: "STATE_LABEL_REQUIRED", path: "states.0.label", message: "Non-stage check: states.0.label" },
+      { code: "STATE_CUSTOMER_LABEL_REQUIRED", path: "states.0.customerLabel", message: "Non-stage check: states.0.customerLabel" },
+      { code: "STATE_PHASE_UNKNOWN", path: "states.0.phase", message: "Non-stage check: states.0.phase" },
+      { code: "TERMINAL_REQUIREMENTS", path: "states.0.requirements", message: "Non-stage check: states.0.requirements" },
+      { code: "UPLOAD_LABEL_REQUIRED", path: "states.0.requirements.uploads.0.label", message: "Non-stage check: upload label" },
+      { code: "ACK_TITLE_REQUIRED", path: "states.0.requirements.acknowledgements.0.title", message: "Non-stage check: ack title" },
+      { code: "DOC_LABEL_REQUIRED", path: "states.0.requirements.documents.0.label", message: "Non-stage check: doc label" },
+      { code: "NO_PATH_TO_FINISH", path: "transitions", message: "Non-stage check: transitions" },
+      { code: "TRANSITION_DUPLICATE", path: "transitions.0", message: "Non-stage check: transitions.0" },
+      { code: "TRANSITION_FROM_UNKNOWN", path: "transitions.0.from", message: "Non-stage check: transitions.0.from" },
+      { code: "TRANSITION_TO_UNKNOWN", path: "transitions.0.to", message: "Non-stage check: transitions.0.to" },
+      { code: "TRANSITION_NOBODY", path: "transitions.0.allowedBy", message: "Non-stage check: transitions.0.allowedBy" },
+      { code: "TRANSITION_ACTION_LABEL_EMPTY", path: "transitions.0.actionLabel", message: "Non-stage check: transitions.0.actionLabel" },
+      { code: "PHASE_UNUSED", path: "phases.0", message: "Non-stage check: phases.0" },
+      { code: "PHASE_KEY_REQUIRED", path: "phases.0.key", message: "Non-stage check: phases.0.key" },
+      { code: "PHASE_LABEL_REQUIRED", path: "phases.0.label", message: "Non-stage check: phases.0.label" },
+      { code: "GATE_KEY_FORMAT", path: "acceptanceGates.0.key", message: "Non-stage check: acceptanceGates.0.key" },
+      { code: "GATE_POLICY_REQUIRED", path: "acceptanceGates.0.policyPublicId", message: "Non-stage check: acceptanceGates.0.policyPublicId" },
+      { code: "GATE_STEP_REQUIRED", path: "acceptanceGates.0.point", message: "Non-stage check: acceptanceGates.0.point" },
+      { code: "WORKFLOW_FOLDER_INVALID", path: "storageFolder", message: "Non-stage check: storageFolder" },
+      { code: "STAGE_ALL_DISABLED", path: "stages", message: "Non-stage check: stages" },
+    ] as const;
+
+    try {
+      // 1) Controlled narrow Drawer harness verifying deterministic onCloseAutoFocus handoff
+      //    for BOTH a stage issue and every non-stage producer path.
+      const jumped: string[] = [];
+      function NarrowHarness() {
+        const [open, setOpen] = useState(true);
+        const [nonStageHeading, setNonStageHeading] = useState<string | null>(null);
+        return (
+          <main id="main">
+            <button type="button" onClick={() => setOpen(true)}>
+              Reopen validation
+            </button>
+            <h2 id="wf-step-problems" tabIndex={-1}>
+              {nonStageHeading ?? "Wizard step problems"}
+            </h2>
+            <WorkflowStudioWorkspace
+              stages={[
+                {
+                  ...makeStage({ key: "intake", customerLabel: "Intake" }),
+                  questions: [
+                    {
+                      key: "q1",
+                      prompt: "First question",
+                      required: false,
+                    },
+                  ],
+                },
+              ]}
+              onStagesChange={() => undefined}
+              statusOptions={[{ key: "new", label: "New", tone: "info" }]}
+              workflowStatusKeys={["new"]}
+              issues={[
+                {
+                  code: "STAGE_QUESTIONS_ACTION_OFF",
+                  path: "stages.0.questions",
+                  message: "Narrow stage check: stages.0.questions",
+                  severity: "warning",
+                },
+                ...nonStagePaths.map((p) => ({ ...p, severity: "warning" as const })),
+              ]}
+              validationOpen={open}
+              onValidationOpenChange={setOpen}
+              onJumpToNonStageIssue={(issue) => {
+                jumped.push(issue.path);
+                setNonStageHeading(issue.message);
+                const el = document.getElementById("wf-step-problems");
+                el?.focus();
+              }}
+            />
+          </main>
+        );
+      }
+
+      renderUi(<NarrowHarness />);
+
+      // Stage issue from 320px Drawer: drawer closes and focus lands on Question 1 textarea (not body, not button).
+      const drawer = screen.getByRole("dialog", { name: "Validation" });
+      await user.click(within(drawer).getByRole("button", { name: /Narrow stage check: stages\.0\.questions/i }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Validation" })).not.toBeInTheDocument();
+        assertAllowedShowLanding(document.activeElement, "text-entry");
+        expect(document.activeElement?.tagName).toBe("TEXTAREA");
+      });
+
+      // Every non-stage producer path from 320px Drawer: drawer closes and focus lands on #wf-step-problems (never body).
+      for (const item of nonStagePaths) {
+        await user.click(screen.getByRole("button", { name: "Reopen validation" }));
+        const d = await screen.findByRole("dialog", { name: "Validation" });
+        await user.click(
+          within(d).getByRole("button", {
+            name: `${item.message}${item.code}`,
+          }),
+        );
+        await waitFor(() => {
+          expect(screen.queryByRole("dialog", { name: "Validation" })).not.toBeInTheDocument();
+          assertAllowedShowLanding(document.activeElement, "heading");
+          expect(document.activeElement?.id).toBe("wf-step-problems");
+        });
+      }
+      expect(jumped).toEqual(nonStagePaths.map((p) => p.path));
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

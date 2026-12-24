@@ -129,7 +129,7 @@ export function PhaseQuestionsSection({
             const keyError = errors[`${index}.key`];
             return (
               <li
-                key={question.key}
+                key={`${question.key}-${index}`}
                 className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -161,7 +161,10 @@ export function PhaseQuestionsSection({
                     />
                   </div>
                 </div>
-                <div className="grid min-w-0 gap-1">
+                <div
+                  className="grid min-w-0 gap-1"
+                  data-issue-path={stageIndex !== undefined ? `stages.${stageIndex}.questions.${index}.key` : undefined}
+                >
                   <Field
                     id={id(`question-${question.key}-prompt`)}
                     label={`Question ${number} prompt`}
