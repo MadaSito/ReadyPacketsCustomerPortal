@@ -273,9 +273,9 @@ export default function WorkflowComparePage() {
   }
 
   if (compareQuery.error) {
-    // server/trpc/trpc.ts:181 throws DomainError("RATE_LIMITED", "RATE_LIMITED", ...) for .meta({ rateLimit: "expensive" })
+    // Expensive-procedure rate limiting returns domainCode "RATE_LIMITED" with HTTP 429.
     const safe = safeError(compareQuery.error);
-    if (safe?.domainCode === "RATE_LIMITED" || safe?.reasonCode === "RATE_LIMITED") {
+    if (safe?.domainCode === "RATE_LIMITED") {
       return (
         <>
           {header}

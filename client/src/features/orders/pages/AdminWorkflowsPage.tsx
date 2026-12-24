@@ -325,10 +325,12 @@ export default function AdminWorkflowsPage() {
                   rowVersion: draft.rowVersion,
                   errorCount: draft.errorCount,
                   newWorkflow: draft.workflowPublicId === null,
-                  isAlreadyDefault: Boolean(
-                    draft.workflowPublicId &&
-                      workflows.data?.some((w) => w.publicId === draft.workflowPublicId && w.isDefault),
-                  ),
+                  defaultState: (() => {
+                    if (draft.workflowPublicId === null) return "not_default";
+                    const target = rows.find((w) => w.publicId === draft.workflowPublicId);
+                    if (!target) return "unknown";
+                    return target.isDefault ? "already_default" : "not_default";
+                  })(),
                 }}
               />
               <Button

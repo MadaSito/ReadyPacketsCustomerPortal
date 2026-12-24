@@ -3,13 +3,14 @@
  * Conflict Recovery, Leave Guard, Deep Links, Keyboard Navigation, and Accessibility Tests.
  */
 import { useRef, useState } from "react";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { STUDIO_SETTING_GROUPS, STUDIO_SETTING_GROUP_LABELS, workflowStageSchema, type WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
+import AdminWorkflowsPage from "../../AdminWorkflowsPage";
 import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
 import WorkflowDesignerPage from "../WorkflowDesignerPage";
 import { CustomerPreviewModal } from "./CustomerPreviewModal";
@@ -940,7 +941,10 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     await waitFor(() => {
       expect(cancelBtn).toHaveFocus();
     });
-    expect(screen.getByText(/Confirm removing Review/i)).toBeInTheDocument();
+    const rail = screen.getByRole("complementary", { name: "Workflow phases" });
+    expect(within(rail).getByRole("status")).toHaveTextContent(
+      "Confirm removing Review. Choose Confirm remove or Cancel.",
+    );
 
     // 2. Click Cancel -> closes confirmation and returns focus to Remove Review
     await user.click(cancelBtn);
@@ -1156,8 +1160,9 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     expect(screen.getByText(serverMsg)).toBeInTheDocument();
   });
 
-  it("S27-3: Save draft keeps focus off document.body after save completes", async () => {
+  it("S27-3 + N-27bj: Save draft restores focus to Save button after browser blurs disabled pending button", async () => {
     const user = userEvent.setup();
+    let resolveSave: ((value: unknown) => void) | null = null;
     handlers.set("orders.admin.workflows.drafts.get", () => ({
       publicId: "draft-s27-3",
       workflowPublicId: null,
@@ -1182,13 +1187,13 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     handlers.set("orders.statusCatalog.list", () => []);
     handlers.set("compliance.policies.listPublished", () => []);
     handlers.set("storage.fileSync.listTargets", () => []);
-    handlers.set("orders.admin.workflows.drafts.save", () => ({
-      publicId: "draft-s27-3",
-      rowVersion: 2,
-      issues: [],
-      publishable: true,
-      updatedAt: "2026-12-23T20:00:00.000Z",
-    }));
+    handlers.set(
+      "orders.admin.workflows.drafts.save",
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
 
     renderUi(
       <main id="main">
@@ -1202,10 +1207,32 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     const saveBtn = screen.getByRole("button", { name: /^Save draft$/i });
     await user.click(saveBtn);
 
+    // Reproduce real-browser focus loss when a button becomes disabled while save is in flight.
+    await waitFor(() => {
+      expect(saveBtn).toBeDisabled();
+      expect(resolveSave).not.toBeNull();
+    });
+    act(() => {
+      saveBtn.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => {
+      resolveSave?.({
+        publicId: "draft-s27-3",
+        rowVersion: 2,
+        issues: [],
+        publishable: true,
+        updatedAt: "2026-12-23T20:00:00.000Z",
+      });
+    });
+
     await waitFor(() => {
       expect(screen.getByText(/^Saved$/i)).toBeInTheDocument();
     });
-    expect(document.activeElement).not.toBe(document.body);
+    await waitFor(() => {
+      expect(saveBtn).toHaveFocus();
+    });
   });
 
   it("S27-4 + S27-8: moving phases to rail edges shifts focus to opposite Move button and disabled phases omit opacity-80", async () => {
@@ -1249,9 +1276,13 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     });
   });
 
-  it("S27-6 + S27-7: PublishDraftDialog shows plain-text WORKFLOW_DRAFT_INVALID issues with phase name, focus, Show jump, and accurate already-default copy", async () => {
+  it("LD-27-17 + LD-27-19: PublishDraftDialog names each phase once for real server refusal sentences, gives Show a descriptive name, and announces once via focus", async () => {
     const user = userEvent.setup();
     const onJumpToIssue = vi.fn();
+    const fieldMsg = "Phase 3 (Review): choose at least one status.";
+    const retiredMsg =
+      "Phase 3 (Review): Phase key “intake” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key.";
+    const fallbackMsg = "Status list cannot be empty.";
     handlers.set("orders.admin.workflows.drafts.publish", () => {
       throw {
         data: {
@@ -1260,71 +1291,263 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
             reasonCode: "WORKFLOW_DRAFT_INVALID",
             safeMessage: "This draft has blocking problems and cannot be published yet.",
             details: {
-              issues: ["Phase key intake was retired in an earlier version."],
-              issuePaths: ["stages.0.key"],
-              issueCodes: ["RETIRED_STAGE_KEY"],
+              issues: [fieldMsg, retiredMsg, fallbackMsg],
+              issuePaths: ["stages.2.statusKeys", "stages.2.key", "stages.2.statusKeys"],
+              issueCodes: ["STAGE_FIELD_INVALID", "STAGE_KEY_RETIRED_REUSE", "STAGE_FIELD_INVALID"],
             },
           },
         },
       };
     });
 
-    // S27-7: when workflow is already the default, wording explains new orders will use this version once published
-    const { unmount } = renderUi(
-      <main>
-        <PublishDraftDialog
-          open
-          onOpenChange={() => {}}
-          draft={{
-            publicId: "draft-s27-6",
-            name: "Default Workflow",
-            rowVersion: 3,
-            newWorkflow: false,
-            isAlreadyDefault: true,
-          }}
-          stages={[{ key: "intake", customerLabel: "Intake", staffLabel: "Intake" }]}
-          onJumpToIssue={onJumpToIssue}
-        />
-      </main>,
-    );
-
-    expect(
-      screen.getByText(/This workflow is already the default, so new orders will use this version once published\./i),
-    ).toBeInTheDocument();
-
-    // S27-6: publish refusal renders plain-text issue naming phase, focuses summary, and wires Show jump
-    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
-    const summaryBox = await screen.findByTestId("publish-blocking-summary");
-    expect(summaryBox).toBeInTheDocument();
-    expect(screen.getByText(/The draft has 1 problem to fix before it can be published\./i)).toBeInTheDocument();
-    expect(screen.getByText(/Phase 1 \(Intake\):/)).toBeInTheDocument();
-    expect(screen.getByText(/Phase key intake was retired in an earlier version\./i)).toBeInTheDocument();
-    await waitFor(() => {
-      expect(document.activeElement).toBe(summaryBox);
-    });
-
-    await user.click(screen.getByRole("button", { name: /^Show$/i }));
-    expect(onJumpToIssue).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "stages.0.key", message: "Phase key intake was retired in an earlier version." }),
-    );
-
-    // S27-7: when another workflow is default (isAlreadyDefault: false), keep existing wording
-    unmount();
     renderUi(
       <main>
         <PublishDraftDialog
           open
           onOpenChange={() => {}}
           draft={{
-            publicId: "draft-s27-7-other",
-            name: "Secondary Workflow",
+            publicId: "draft-ld27-17",
+            name: "Default Workflow",
             rowVersion: 3,
             newWorkflow: false,
-            isAlreadyDefault: false,
+            defaultState: "already_default",
           }}
+          stages={[
+            { key: "intake", customerLabel: "Intake", staffLabel: "Intake" },
+            { key: "prep", customerLabel: "Prep", staffLabel: "Prep" },
+            { key: "review", customerLabel: "Review", staffLabel: "Review" },
+          ]}
+          onJumpToIssue={onJumpToIssue}
         />
       </main>,
     );
+
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    const summaryBox = await screen.findByTestId("publish-blocking-summary");
+    expect(summaryBox).toHaveAttribute("role", "region");
+    // LD-27-19: moving focus to the summary is the single announcement; no nested assertive live region.
+    expect(summaryBox.querySelector('[role="alert"], [aria-live="assertive"]')).toBeNull();
+    await waitFor(() => {
+      expect(summaryBox).toHaveFocus();
+    });
+
+    // LD-27-17: real server sentences already naming Phase 3 are NOT double-prefixed; fallback gets prefixed once.
+    const items = Array.from(summaryBox.querySelectorAll("li"));
+    expect(items).toHaveLength(3);
+    expect(items[0]!.textContent).toContain(fieldMsg);
+    expect(items[0]!.textContent?.match(/Phase 3/g)).toHaveLength(1);
+    expect(items[1]!.textContent).toContain(retiredMsg);
+    expect(items[1]!.textContent?.match(/Phase 3/g)).toHaveLength(1);
+    expect(items[2]!.textContent).toContain("Phase 3 (Review): Status list cannot be empty.");
+    expect(items[2]!.textContent?.match(/Phase 3/g)).toHaveLength(1);
+
+    // LD-27-19: each Show button has an accessible name naming the phase and start of the issue.
+    const showFieldBtn = screen.getByRole("button", {
+      name: /^Show Phase 3 \(Review\): choose at least one status\./i,
+    });
+    const showRetiredBtn = screen.getByRole("button", {
+      name: /^Show Phase 3 \(Review\): Phase key “intake” was used in an earlier published version/i,
+    });
+    expect(showRetiredBtn).toBeInTheDocument();
+
+    await user.click(showFieldBtn);
+    expect(onJumpToIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "stages.2.statusKeys", message: fieldMsg }),
+    );
+  });
+
+  it("LD-27-16: WorkflowDesignerPage passes all three default states (already_default, not_default, unknown) into PublishDraftDialog", async () => {
+    const user = userEvent.setup();
+    const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const OTHER_WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    const draftPayload = {
+      publicId: "draft-ld27-16-studio",
+      workflowPublicId: WF_ID,
+      workflowKey: "std_wf",
+      name: "Standard Workflow",
+      rowVersion: 2,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "Standard Workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    };
+    handlers.set("orders.admin.workflows.drafts.get", () => draftPayload);
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("orders.statusCatalog.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+    handlers.set("orders.admin.workflows.drafts.publish", () => ({
+      workflowPublicId: WF_ID,
+      versionNumber: 2,
+      isDefault: true,
+    }));
+
+    // 1. Known already default -> no checkbox, plain sentence, sends makeDefault: false
+    handlers.set("orders.admin.workflows.list", () => [
+      { publicId: WF_ID, key: "std_wf", name: "Standard Workflow", isDefault: true },
+    ]);
+    const r1 = renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-ld27-16-studio" },
+    );
+    await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    await screen.findByTestId("publish-already-default-note");
+    expect(screen.queryByRole("checkbox", { name: /Use for new orders/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/This workflow is already the default, so new orders will use this version once published\./i)).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: /^Publish$/i }).at(-1)!);
+    await waitFor(() => {
+      const pub = calls.find((c) => c.path === "orders.admin.workflows.drafts.publish");
+      expect(pub?.input).toMatchObject({ draftId: "draft-ld27-16-studio", makeDefault: false });
+    });
+    r1.unmount();
+
+    // 2. Known not default -> checkbox + standard copy
+    handlers.set("orders.admin.workflows.list", () => [
+      { publicId: WF_ID, key: "std_wf", name: "Standard Workflow", isDefault: false },
+      { publicId: OTHER_WF_ID, key: "other_wf", name: "Other Workflow", isDefault: true },
+    ]);
+    const r2 = renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-ld27-16-studio" },
+    );
+    await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
     expect(screen.getByText(/If you leave this off, the current default stays as it is\./i)).toBeInTheDocument();
+    r2.unmount();
+
+    // 3. Unknown (workflows.list unavailable) -> checkbox + neutral copy, never "the current default stays as it is"
+    handlers.set("orders.admin.workflows.list", () => {
+      throw new Error("list unavailable");
+    });
+    renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-ld27-16-studio" },
+    );
+    await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
+    expect(screen.getByText(/Turn this on to ensure new orders use this workflow once published\./i)).toBeInTheDocument();
+    expect(screen.queryByText(/the current default stays as it is/i)).not.toBeInTheDocument();
+  });
+
+  it("LD-27-16: AdminWorkflowsPage PublishDraftRowAction handles already_default, not_default, and unknown states", async () => {
+    const user = userEvent.setup();
+    const WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const OTHER_WF_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    const DRAFT_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+
+    handlers.set("orders.admin.workflows.drafts.list", () => [
+      {
+        publicId: DRAFT_ID,
+        workflowPublicId: WF_ID,
+        workflowKey: "std_wf",
+        name: "Standard Workflow",
+        rowVersion: 2,
+        errorCount: 0,
+        warningCount: 0,
+        updatedAt: "2026-12-23T20:00:00.000Z",
+      },
+    ]);
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: DRAFT_ID,
+      workflowPublicId: WF_ID,
+      workflowKey: "std_wf",
+      name: "Standard Workflow",
+      rowVersion: 2,
+      definition: {
+        version: 1,
+        name: "Standard Workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    }));
+
+    const mkWfRow = (publicId: string, workflowKey: string, name: string, isDefault: boolean) => ({
+      publicId,
+      workflowKey,
+      name,
+      isDefault,
+      versionNumber: 1,
+      currentVersionPublicId: "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+      draftPublicId: null,
+      definition: {
+        version: 1,
+        name,
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+      updatedAt: "2026-12-23T20:00:00.000Z",
+    });
+
+    // 1. Known already default
+    handlers.set("orders.admin.workflows.list", () => [
+      mkWfRow(WF_ID, "std_wf", "Standard Workflow", true),
+    ]);
+    const r1 = renderUi(
+      <main id="main">
+        <AdminWorkflowsPage />
+      </main>,
+      { path: "/admin/workflows" },
+    );
+    await user.click((await screen.findAllByRole("button", { name: /Publish draft Standard Workflow/i }))[0]!);
+    await screen.findByTestId("publish-already-default-note");
+    expect(screen.queryByRole("checkbox", { name: /Use for new orders/i })).not.toBeInTheDocument();
+    r1.unmount();
+
+    // 2. Known not default
+    handlers.set("orders.admin.workflows.list", () => [
+      mkWfRow(WF_ID, "std_wf", "Standard Workflow", false),
+      mkWfRow(OTHER_WF_ID, "other_wf", "Other Workflow", true),
+    ]);
+    const r2 = renderUi(
+      <main id="main">
+        <AdminWorkflowsPage />
+      </main>,
+      { path: "/admin/workflows" },
+    );
+    await user.click((await screen.findAllByRole("button", { name: /Publish draft Standard Workflow/i }))[0]!);
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
+    expect(screen.getByText(/If you leave this off, the current default stays as it is\./i)).toBeInTheDocument();
+    r2.unmount();
+
+    // 3. Unknown (target workflow not present in list)
+    handlers.set("orders.admin.workflows.list", () => [
+      mkWfRow(OTHER_WF_ID, "other_wf", "Other Workflow", true),
+    ]);
+    renderUi(
+      <main id="main">
+        <AdminWorkflowsPage />
+      </main>,
+      { path: "/admin/workflows" },
+    );
+    await user.click((await screen.findAllByRole("button", { name: /Publish draft Standard Workflow/i }))[0]!);
+    expect(await screen.findByRole("checkbox", { name: /Use for new orders/i })).toBeInTheDocument();
+    expect(screen.getByText(/Turn this on to ensure new orders use this workflow once published\./i)).toBeInTheDocument();
+    expect(screen.queryByText(/the current default stays as it is/i)).not.toBeInTheDocument();
   });
 });

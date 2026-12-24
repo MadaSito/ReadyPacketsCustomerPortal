@@ -70,7 +70,7 @@ import {
   type WizardStepId,
   type WorkflowIssue,
 } from "./model";
-import { PublishDraftDialog, publishBlockers, type PublishResult } from "./PublishDraftDialog";
+import { PublishDraftDialog, publishBlockers, type PublishDefaultState, type PublishResult } from "./PublishDraftDialog";
 import { RemoveStatusDialog } from "./RemoveStatusDialog";
 import { AcceptanceGatesEditor, PhasesEditor, RulesReviewSummary, StateRulesFields, StorageFolderEditor } from "./rulesFields";
 import { CustomerPreviewModal } from "./studio/CustomerPreviewModal";
@@ -193,7 +193,6 @@ function DraftEditor({
       const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
       if (!target) return;
       if (target.target === "_blank" || target.hasAttribute("download")) return;
-      if (target.closest('[data-leave-guard="off"]')) return;
       const href = target.getAttribute("href");
       if (!href || !href.startsWith("/") || href.startsWith("//")) return;
       let resolved: URL;
@@ -493,10 +492,12 @@ function DraftEditor({
     ...trpc.orders.admin.workflows.list.queryOptions(),
     enabled: publishOpen && Boolean(initial.workflowPublicId),
   });
-  const isAlreadyDefault = Boolean(
-    initial.workflowPublicId &&
-      workflowsList.data?.some((w) => w.publicId === initial.workflowPublicId && w.isDefault),
-  );
+  const defaultState: PublishDefaultState = (() => {
+    if (!initial.workflowPublicId) return "not_default";
+    const target = workflowsList.data?.find((w) => w.publicId === initial.workflowPublicId);
+    if (!target) return "unknown";
+    return target.isDefault ? "already_default" : "not_default";
+  })();
   const warningCount = displayIssues.length - errorCount;
   // Errors are known only after a save; with unsaved edits Publish saves first and re-checks.
   const blockers = publishBlockers({
@@ -628,7 +629,7 @@ function DraftEditor({
             name: work.name.trim() || initial.name,
             rowVersion,
             newWorkflow: initial.workflowPublicId === null,
-            isAlreadyDefault,
+            defaultState,
             initialChangeNote: initial.restoredFromVersionNumber
               ? `Restored from version ${initial.restoredFromVersionNumber}`
               : undefined,
