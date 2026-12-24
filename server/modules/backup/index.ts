@@ -97,10 +97,9 @@ import {
   StorageFindingsError,
   storageFindingsAuditAttributes,
   storageFindingsAuditCounts,
+  createStorageFindingsCollector,
   storageFindingsFromAudit,
-  summariseStorageFindings,
   type BackupStorageFindingsView,
-  type StorageFinding,
 } from "./storageFindings.js";
 
 export {
@@ -617,16 +616,18 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     // LD-P4a: every object is checked and all findings are reported at once (counts per source table, the first few
     // record public ids, the runbook), never the storage key or file name. Any stat error other than "not found"
     // propagates unchanged: it is never counted as an absent object.
-    const findings: StorageFinding[] = [];
+    // Item 7: counts per table plus the first few examples, never one entry per bad object.
+    const findings = createStorageFindingsCollector();
     for (const item of collected.values()) {
       const stat = await deps.storage.stat(item.storageKey);
+      findings.checked();
       if (!stat) {
-        findings.push({ kind: "missing", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
+        findings.add({ kind: "missing", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
       } else if (stat.size !== item.expectedSize || stat.sha256 !== item.expectedSha256) {
-        findings.push({ kind: "corrupted", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
+        findings.add({ kind: "corrupted", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
       }
     }
-    const findingsSummary = summariseStorageFindings(findings);
+    const findingsSummary = findings.summary();
     if (findingsSummary) {
       deps.logger.warn("backup refused: referenced private objects are missing or altered", {
         reason_code: findingsSummary.reasonCode,
@@ -635,6 +636,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
         storage_tables: findingsSummary.tables.map((t) => `${t.table}:${String(t.missing)}:${String(t.corrupted)}`).join(","),
         storage_records: findingsSummary.examples.join(","),
         storage_records_more: findingsSummary.examplesMore,
+        storage_all_absent: findingsSummary.allAbsent,
         runbook: findingsSummary.runbook,
       });
       throw new StorageFindingsError(findingsSummary);

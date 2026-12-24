@@ -11,6 +11,10 @@
  * Usage:
  *   tsx scripts/ops/backup/knowledge-orphans.ts            dry run (default): prints what would be removed
  *   tsx scripts/ops/backup/knowledge-orphans.ts --apply    asks for "REMOVE <count>" on standard input, then removes
+ *   tsx scripts/ops/backup/knowledge-orphans.ts --apply --assert-storage-mounted
+ *       LAST RESORT (LD-P5c), terminal only: when no witness file older than the rows without files exists, the
+ *       operator asserts that RP_STORAGE_DIR is the mounted storage volume. Prints the mount source and filesystem
+ *       type (from /proc/self/mountinfo) and then asks for a second phrase "MOUNTED <RP_STORAGE_DIR> REMOVE <count>".
  *
  * Output: one JSON object on stdout (attachment / article public ids, article slug, soft-deleted flag — never a
  * storage key or file name). Exit codes: 0 done · 1 refused or failed · 64 usage · 78 configuration.
@@ -18,31 +22,57 @@
 import { createInterface } from "node:readline/promises";
 import mysql from "mysql2/promise";
 import { connectionOptionsFromUrl } from "../../../server/db/connectionOptions.js";
-import { KnowledgeOrphansRefusal, confirmationPhrase, runKnowledgeOrphans } from "../../../server/modules/backup/knowledgeOrphans.js";
+import {
+  KnowledgeOrphansRefusal,
+  assertionPhrase,
+  confirmationPhrase,
+  runKnowledgeOrphans,
+  type StorageMountInfo,
+} from "../../../server/modules/backup/knowledgeOrphans.js";
 import { assertNoSecretsInArgv, handleCliError, withBackupCliRuntime } from "./_runtime.js";
 
-const USAGE = "Usage: knowledge-orphans [--apply]";
+const USAGE = "Usage: knowledge-orphans [--apply [--assert-storage-mounted]]";
+const ASSERT_FLAG = "--assert-storage-mounted";
 
-function parseKnowledgeOrphansArgs(argv: readonly string[]): { apply: boolean } | null {
+interface Args { apply: boolean; assertStorage: boolean }
+
+function parseKnowledgeOrphansArgs(argv: readonly string[]): Args | null {
   assertNoSecretsInArgv(argv);
-  if (argv.length === 0) return { apply: false };
-  if (argv.length === 1 && argv[0] === "--apply") return { apply: true };
-  return null;
+  const set = new Set(argv);
+  if (set.size !== argv.length || argv.some((a) => a !== "--apply" && a !== ASSERT_FLAG)) return null;
+  const args = { apply: set.has("--apply"), assertStorage: set.has(ASSERT_FLAG) };
+  // The assertion is apply-only.
+  if (args.assertStorage && !args.apply) return null;
+  return args;
 }
 
-async function readConfirmation(count: number): Promise<string> {
+/** One line reader for the whole run, so a second answer is not lost when the first prompt's reader closes. */
+function lineReader() {
   const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: false });
-  try {
-    process.stderr.write(`Type ${confirmationPhrase(count)} to remove ${String(count)} knowledge attachment row(s) without files: `);
-    for await (const line of rl) return line;
-    return "";
-  } finally {
-    rl.close();
+  const lines = rl[Symbol.asyncIterator]();
+  return {
+    async ask(prompt: string): Promise<string> {
+      process.stderr.write(prompt);
+      const next = await lines.next();
+      return next.done ? "" : String(next.value);
+    },
+    close: () => rl.close(),
+  };
+}
+
+function describeMount(mount: StorageMountInfo): string {
+  if (mount.undetermined !== null) {
+    return `The mount of ${mount.storageDir} could NOT be determined: ${mount.undetermined}. Check it yourself (findmnt -T, df) before you continue.\n`;
   }
+  return (
+    `${mount.storageDir} is on the mount ${String(mount.mountPoint)}: source ${String(mount.source)}, filesystem type ${String(mount.fsType)} ` +
+    "(read from /proc/self/mountinfo).\n" +
+    (mount.mountPoint === "/" ? "WARNING: that is the root filesystem, not a separate storage volume.\n" : "")
+  );
 }
 
 async function main(): Promise<number> {
-  let args: { apply: boolean } | null;
+  let args: Args | null;
   try {
     args = parseKnowledgeOrphansArgs(process.argv.slice(2));
   } catch (error) {
@@ -52,15 +82,31 @@ async function main(): Promise<number> {
     process.stderr.write(`${USAGE}\n`);
     return 64;
   }
-  const { apply } = args;
+  const { apply, assertStorage } = args;
+  if (assertStorage && !process.stdin.isTTY) {
+    process.stderr.write(`${ASSERT_FLAG} needs an interactive terminal.\n${USAGE}\n`);
+    return 64;
+  }
   try {
     return await withBackupCliRuntime(async (_backup, deps) => {
       const conn = await mysql.createConnection(connectionOptionsFromUrl(deps.config.databaseUrl));
+      const reader = lineReader();
       try {
         await conn.query("SET SESSION time_zone = '+00:00'");
         const report = await runKnowledgeOrphans(
           { conn, storage: deps.storage, storageDir: deps.config.storageDir, audit: deps.audit, logger: deps.logger, clock: deps.clock },
-          { apply, confirm: readConfirmation },
+          {
+            apply,
+            assertStorage,
+            confirm: (count) =>
+              reader.ask(`Type ${confirmationPhrase(count)} to remove ${String(count)} knowledge attachment row(s) without files: `),
+            confirmAssertion: (count, mount) => {
+              process.stderr.write(
+                "LAST RESORT: no file older than these rows proves that RP_STORAGE_DIR is the storage volume.\n" + describeMount(mount),
+              );
+              return reader.ask(`If you have checked that this is the mounted storage volume and that it holds earlier files, type ${assertionPhrase(count, mount.storageDir)}: `);
+            },
+          },
         );
         console.log(JSON.stringify({ ok: true, operation: "backup.knowledge_orphans", ...report }));
         return 0;
@@ -79,6 +125,7 @@ async function main(): Promise<number> {
         }
         throw error;
       } finally {
+        reader.close();
         await conn.end().catch(() => undefined);
       }
     });

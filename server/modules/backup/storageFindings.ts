@@ -38,37 +38,74 @@ export interface StorageFindingsSummary {
   /** `<source_table>/<record_public_id>`, first STORAGE_FINDINGS_EXAMPLE_CAP findings in check order. */
   examples: string[];
   examplesMore: number;
+  /** N-P38: every referenced object checked is absent — storage is probably not mounted or is the wrong directory. */
+  allAbsent: boolean;
   runbook: string;
 }
 
-export function summariseStorageFindings(findings: readonly StorageFinding[]): StorageFindingsSummary | null {
-  if (findings.length === 0) return null;
+/**
+ * LD-P4a / item 7: accumulates findings without keeping one entry per bad object — counts per source table plus the
+ * first STORAGE_FINDINGS_EXAMPLE_CAP record public ids of each kind (missing ones are listed first). `checked` counts
+ * every object looked at, so the summary can tell when EVERY referenced object is absent.
+ */
+export interface StorageFindingsCollector {
+  checked(): void;
+  add(finding: StorageFinding): void;
+  summary(): StorageFindingsSummary | null;
+}
+
+export function createStorageFindingsCollector(): StorageFindingsCollector {
   const byTable = new Map<string, StorageFindingsTable>();
+  const missingExamples: string[] = [];
+  const corruptedExamples: string[] = [];
+  let checked = 0;
   let missing = 0;
   let corrupted = 0;
-  for (const f of findings) {
-    const entry = byTable.get(f.sourceTable) ?? { table: f.sourceTable, missing: 0, corrupted: 0 };
-    if (f.kind === "missing") {
-      entry.missing += 1;
-      missing += 1;
-    } else {
-      entry.corrupted += 1;
-      corrupted += 1;
-    }
-    byTable.set(f.sourceTable, entry);
-  }
-  // Missing takes precedence: it is the condition the knowledge clean-up script (LD-P4b) can resolve.
-  const ordered = [...findings].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "missing" ? -1 : 1));
-  const examples = ordered.slice(0, STORAGE_FINDINGS_EXAMPLE_CAP).map((f) => `${f.sourceTable}/${f.recordPublicId}`);
   return {
-    reasonCode: missing > 0 ? "MISSING_STORAGE_OBJECT" : "CORRUPTED_STORAGE_OBJECT",
-    missing,
-    corrupted,
-    tables: [...byTable.values()].sort((a, b) => a.table.localeCompare(b.table)),
-    examples,
-    examplesMore: findings.length - examples.length,
-    runbook: STORAGE_FINDINGS_RUNBOOK,
+    checked() {
+      checked += 1;
+    },
+    add(f) {
+      const entry = byTable.get(f.sourceTable) ?? { table: f.sourceTable, missing: 0, corrupted: 0 };
+      const example = `${f.sourceTable}/${f.recordPublicId}`;
+      if (f.kind === "missing") {
+        entry.missing += 1;
+        missing += 1;
+        if (missingExamples.length < STORAGE_FINDINGS_EXAMPLE_CAP) missingExamples.push(example);
+      } else {
+        entry.corrupted += 1;
+        corrupted += 1;
+        if (corruptedExamples.length < STORAGE_FINDINGS_EXAMPLE_CAP) corruptedExamples.push(example);
+      }
+      byTable.set(f.sourceTable, entry);
+    },
+    summary() {
+      if (missing + corrupted === 0) return null;
+      // Missing takes precedence: it is the condition the knowledge clean-up script (LD-P4b) can resolve.
+      const examples = [...missingExamples, ...corruptedExamples].slice(0, STORAGE_FINDINGS_EXAMPLE_CAP);
+      return {
+        reasonCode: missing > 0 ? "MISSING_STORAGE_OBJECT" : "CORRUPTED_STORAGE_OBJECT",
+        missing,
+        corrupted,
+        tables: [...byTable.values()].sort((a, b) => a.table.localeCompare(b.table)),
+        examples,
+        examplesMore: missing + corrupted - examples.length,
+        allAbsent: missing > 0 && missing >= Math.max(checked, missing),
+        runbook: STORAGE_FINDINGS_RUNBOOK,
+      };
+    },
   };
+}
+
+/**
+ * Summary of a list of findings. `checked` is the number of objects looked at (defaults to the number of findings,
+ * i.e. "every checked object had a finding").
+ */
+export function summariseStorageFindings(findings: readonly StorageFinding[], checked = findings.length): StorageFindingsSummary | null {
+  const collector = createStorageFindingsCollector();
+  for (let i = 0; i < checked; i += 1) collector.checked();
+  for (const f of findings) collector.add(f);
+  return collector.summary();
 }
 
 function tableText(summary: StorageFindingsSummary): string {
@@ -85,7 +122,11 @@ export function storageFindingsMessage(summary: StorageFindingsSummary): string 
   const total = summary.missing + summary.corrupted;
   return (
     `Backup refused: ${String(total)} private file(s) referenced by the database are missing on disk or do not match ` +
-    `their record (${tableText(summary)}). See ${summary.runbook}.`
+    `their record (${tableText(summary)}).` +
+    (summary.allAbsent
+      ? " Every referenced file is absent: the storage directory is probably not mounted or is the wrong directory; check the mount before anything else."
+      : "") +
+    ` See ${summary.runbook}.`
   );
 }
 
@@ -100,6 +141,7 @@ export class StorageFindingsError extends DomainError {
       table_counts: summary.tables.map((t) => `${t.table}:${String(t.missing)}:${String(t.corrupted)}`),
       record_public_ids: summary.examples,
       records_more: summary.examplesMore,
+      all_absent: summary.allAbsent,
       runbook: summary.runbook,
     });
     this.summary = summary;
