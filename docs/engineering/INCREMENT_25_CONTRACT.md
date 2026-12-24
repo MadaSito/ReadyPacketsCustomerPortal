@@ -1286,9 +1286,9 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     - N-25t + L-25au (wording): on native installations, the preview carries `backupsNotice` (`BACKUPS_KEPT` or
       `BACKUPS_DELETED` in `runner.ts`), shown next to the backups option before confirm, and the report's `notices`
       records the same sentence for the choice made. On Docker installations (where no local backup archives exist),
-      the preview carries `BACKUPS_PREVIEW_DOCKER` so the client renders server text with no string matching. Kept
-      archives still hold the erased data, and restoring one (or a drill) brings it back. Off-server copies are never
-      touched in either case. The admin guide says the same.
+      both the preview and the report (when `backups` is false; L-25bc) carry `BACKUPS_PREVIEW_DOCKER` so the client
+      renders server text with no string matching. Kept archives still hold the erased data, and restoring one (or a
+      drill) brings it back. Off-server copies are never touched in either case. The admin guide says the same.
     - N-25w (reviewer's read of e3d730df): `BACKUPS_DELETED` names its scope, the backup archives the portal lists
       (`backup_archives` rows with a `storage_key`). Pre-upgrade backups are such rows (`trigger_kind = 'pre_upgrade'`,
       `upgrade.sh`). Restore-drill scratch databases are dropped in the drill's `finally` (best effort), not by the reset.
@@ -1333,9 +1333,13 @@ reset read (`readiness`, `current`, `report`) and every mutation before it acts.
 determined by time, not by the caller); a failure to record it there is logged as a warning and never fails the read. A mail failure never undoes the expiry.
 LD-25-3: if the winner stops after its commit but before the claim (or the claim itself fails), the notice stays
 "due"; the sweep, and only the sweep, retries notices still "due" on runs that expired in the last 24 hours (at most
-10 per sweep), through the same compare-and-set claim, so each notice is sent at most once. An attempt interrupted
-after the claim may lose the expiry mail (a "claimed" notice is never re-sent, so no duplicate); the audit record,
-forwarded to SIEM, is the durable notice.
+10 per sweep), through the same compare-and-set claim, so each notice is sent at most once. N-25bb: the expiry notice
+mail is sent directly (outside the job queue), so it can go out while job maintenance is on. Sealing
+(`audit.chain.seal`) and the SIEM copy of the expired audit row (`siem.deliver`) go through the job queue and follow
+when job maintenance ends; if the direct mail also fails, the expiry is recorded only on this server until then. An
+attempt interrupted after the claim may lose the expiry mail (a "claimed" notice is never re-sent, so no duplicate);
+the local `platform.factory_reset.expired` audit row is the durable record on this server, and its SIEM copy follows
+when job maintenance ends.
 Start or cancel of an expired run is refused with `RUN_EXPIRED`. N-25ab: when a mutation's own transaction wins the
 expiry and then refuses with `RUN_EXPIRED`, the refusal rolls that expiry back with it: the call writes no audit
 record and sends no mail, and the next sweep or read records the expiry once.

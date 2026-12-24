@@ -86,7 +86,11 @@ describe("L-25aq: createExpirySweepTimer", () => {
       releaseFirst();
       await vi.waitFor(() => expect(warnings).toHaveLength(1));
       expect(warnings[0]!.msg).toBe("factory reset expiry sweep failed");
-      expect(warnings[0]!.meta).toEqual({ component: "factory_reset.expiry_sweep", error: "Error" });
+      expect(warnings[0]!.meta).toEqual({
+        component: "factory_reset.expiry_sweep",
+        reasonCode: "EXPIRY_SWEEP_FAILED",
+        error: "Error",
+      });
       expect(warnings[0]!.correlationId).toMatch(/^factory-reset-sweep:[0-9A-Z]{26}$/u);
     } finally {
       await handle.stop();

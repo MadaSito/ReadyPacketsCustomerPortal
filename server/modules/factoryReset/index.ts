@@ -5,6 +5,7 @@
  * (checkpoint 1); start, continue, abandon and the deletion stages (checkpoint 2, runner.ts).
  */
 import type { ModuleDeps } from "../../container.js";
+import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
 import type { DbOrTx, ModuleLifecycle } from "../../core/types.js";
@@ -60,6 +61,7 @@ export function createExpirySweepTimer(
         // The logger attaches correlation_id, request_id and trace_id from the request context.
         deps.logger.warn("factory reset expiry sweep failed", {
           component: "factory_reset.expiry_sweep",
+          reasonCode: error instanceof DomainError ? error.reasonCode : "EXPIRY_SWEEP_FAILED",
           error: error instanceof Error ? error.name : "unknown",
         });
       }

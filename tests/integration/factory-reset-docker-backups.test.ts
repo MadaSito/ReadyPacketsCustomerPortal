@@ -152,4 +152,37 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     const [completed] = await docker.audit({ eventName: "platform.factory_reset.completed" });
     expect(completed!.attributes).toMatchObject({ option_backups: true, backups_outcome: "skipped_docker" });
   }, 180_000);
+
+  it("L-25bc: a Docker run with backups=false records the Docker backups notice in its report, not the native kept sentence", async () => {
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const p = Browser.ok(await dockerAdmin.browser.mutate<{ previewToken: string; requiredAcknowledgements: string[]; backupsNotice: string }>(
+      "factoryReset.preview", { options: NO_OPTIONS }));
+    expect(p.backupsNotice).toBe(BACKUPS_PREVIEW_DOCKER);
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const acknowledgements = Object.fromEntries(p.requiredAcknowledgements.map((key) => [key, true]));
+    const confirmed = Browser.ok(await dockerAdmin.browser.mutate<{ runId: string }>("factoryReset.confirm", {
+      previewToken: p.previewToken, confirmationHost: HOST, acknowledgements,
+    }));
+
+    docker.clock.advance(11 * 60_000);
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    let run = Browser.ok(await dockerAdmin.browser.mutate<{ state: string }>("factoryReset.start", { runId: confirmed.runId }));
+    for (let i = 0; i < 40 && run.state === "running"; i += 1) {
+      run = Browser.ok(await dockerAdmin.browser.mutate<{ state: string }>("factoryReset.continue", { runId: confirmed.runId }));
+    }
+    expect(run.state).toBe("completed");
+
+    const [row] = await docker.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, confirmed.runId));
+    const progress = JSON.parse(row!.countsJson) as { notices: string[] };
+    expect(progress.notices).toContain(BACKUPS_PREVIEW_DOCKER);
+    expect(progress.notices).not.toContain(BACKUPS_KEPT);
+    expect(progress.notices).not.toContain(BACKUPS_DELETED);
+
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const report = Browser.ok(await dockerAdmin.browser.query<{ notices: string[] }>(
+      "factoryReset.report", { runId: confirmed.runId }));
+    expect(report.notices).toContain(BACKUPS_PREVIEW_DOCKER);
+    expect(report.notices).not.toContain(BACKUPS_KEPT);
+    expect(report.notices).not.toContain(BACKUPS_DELETED);
+  }, 180_000);
 });

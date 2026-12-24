@@ -2944,6 +2944,10 @@ A factory reset ends by queueing a "finished" notice for every administrator. No
   retried by itself. Resend it from the mail log within the 72 hours.
 - The "reset configuration" option also clears the mail settings (SMTP, Microsoft Graph, sender and routing). After
   such a reset, completion notices cannot be sent until mail is set up again. The preview says so before you confirm.
+- Expired reset notices. If a confirmed reset passes its start deadline while worker maintenance is on, the portal
+  expires it automatically and sends the expiry notice e-mail directly to administrators. Sealing and the SIEM copy of
+  the expired audit row (`platform.factory_reset.expired`) go through the job queue and follow when worker maintenance
+  ends; if the direct e-mail also fails, the expiry is recorded only on this server until then.
 - Backups. Without the "delete local backup archives" option, the backup archives on this server are kept and still
   contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back:
   into a scratch database for a drill, into the live database for a real restore. With the option, the archive files of
